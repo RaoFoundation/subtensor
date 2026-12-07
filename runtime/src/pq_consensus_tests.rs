@@ -1067,3 +1067,181 @@ fn audit_fix_pq_pre_verify_defers_auto_register_scan_until_post_signature() {
         );
     });
 }
+
+#[test]
+fn audit_round2_stateless_floor_restricted_mev_proxy_and_validate_deposit_plus_fee() {
+    new_ext().execute_with(|| {
+        use frame_support::traits::Contains;
+        use pallet_hashed_accounts::SecurityFloor;
+
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+
+        // --- Auditor Finding #1 [CRITICAL]: Transient stateless PQ signer must NOT satisfy
+        //     `authority_meets(PqRequired)` or `authority_meets(Committed)` unless permanently
+        //     recorded in `StatelessPqAuthorities`! ---
+        let (s_seed, s_desc, _) =
+            find_fixed_pq_wallet(ConsensusKeyProfile::FixedMlDsa65, true, 101);
+        let s_acct = AccountId::from(descriptor_account_id(&s_desc));
+        let classical_proxy = AccountId::new([0xC7u8; 32]);
+        let _ = Balances::make_free_balance_be(&s_acct, TaoBalance::new(100_000_000_000));
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(s_acct.clone()),
+            classical_proxy.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        // Even while `s_acct` is the active stateless fixed-PQ outer signer, `authority_meets`
+        // MUST return false so `s_acct` (which still has a classical proxy!) cannot take ownership
+        // of a PQ hotkey, receive a PQ coldkey swap, or satisfy `check_pq_authority_ready`.
+        crate::hashed_auth::with_stateless_pq_signer(Some(s_acct.clone()), || {
+            assert!(
+                !HashedAccounts::authority_meets(&s_acct, SecurityFloor::PqRequired),
+                "unrecorded stateless fixed-PQ signer must not transiently satisfy PqRequired"
+            );
+            assert!(
+                !HashedAccounts::authority_meets(&s_acct, SecurityFloor::Committed),
+                "unrecorded stateless fixed-PQ signer must not transiently satisfy Committed"
+            );
+            assert!(
+                HashedAccounts::is_known_pq_parent(&s_acct),
+                "is_known_pq_parent remains true for derived creation gate (which enforces on_record_stateless_pq_parent)"
+            );
+        });
+
+        // Once the classical proxy is removed and `s_acct` creates a protected pure proxy via
+        // `Proxy::create_protected_pure`, `s_acct` is recorded in `StatelessPqAuthorities` BEFORE
+        // `on_register_derived` validates the new pure proxy's delegate list, so creation succeeds
+        // and permanently locks `s_acct` to PQ delegates!
+        assert_ok!(Proxy::remove_proxies(RuntimeOrigin::signed(s_acct.clone())));
+        let pure_call = RuntimeCall::Proxy(pallet_proxy::Call::create_protected_pure {
+            proxy_type: ProxyType::Any,
+            delay: 0,
+            index: 0,
+        });
+        let pure_xt = sign_fixed_mldsa65(&s_seed, &s_acct, pure_call, 0);
+        assert_ok!(Executive::apply_extrinsic(pure_xt).unwrap());
+        assert!(HashedAccounts::is_stateless_pq_authority(&s_acct));
+        assert!(HashedAccounts::authority_meets(
+            &s_acct,
+            SecurityFloor::PqRequired
+        ));
+        assert!(!crate::hashed_auth::HashedProxyPolicy::contains(&(
+            s_acct,
+            classical_proxy,
+        )));
+
+        // --- Auditor Finding #2 [HIGH]: Restricted proxies (`NonTransfer` / `NonFungible` /
+        //     `NonCritical`) of `Sudo::Key` must NOT receive Full Sudo override via
+        //     `Proxy::proxy(Sudo::Key, MevShield::submit_encrypted)`! ---
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+        let sudo_pair = sr25519::Pair::from_seed(&[102u8; 32]);
+        let sudo_acct = AccountId::from(sudo_pair.public().0);
+        let _ = Balances::make_free_balance_be(&sudo_acct, TaoBalance::new(100_000_000_000));
+        pallet_sudo::Key::<Runtime>::put(&sudo_acct);
+
+        let any_pair = sr25519::Pair::from_seed(&[103u8; 32]);
+        let any_acct = AccountId::from(any_pair.public().0);
+        let non_transfer_pair = sr25519::Pair::from_seed(&[104u8; 32]);
+        let non_transfer_acct = AccountId::from(non_transfer_pair.public().0);
+        let non_critical_pair = sr25519::Pair::from_seed(&[105u8; 32]);
+        let non_critical_acct = AccountId::from(non_critical_pair.public().0);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo_acct.clone()),
+            any_acct.clone().into(),
+            ProxyType::Any,
+            0,
+        ));
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo_acct.clone()),
+            non_transfer_acct.clone().into(),
+            ProxyType::NonTransfer,
+            0,
+        ));
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo_acct.clone()),
+            non_critical_acct.clone().into(),
+            ProxyType::NonCritical,
+            0,
+        ));
+
+        let mev_proxy_call = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+            real: sudo_acct.into(),
+            force_proxy_type: None,
+            call: Box::new(RuntimeCall::MevShield(
+                pallet_shield::Call::submit_encrypted {
+                    ciphertext: vec![0xAAu8; 64].try_into().unwrap(),
+                },
+            )),
+        });
+        // Direct Any proxy gets Full Sudo override (validates unfunded).
+        assert_eq!(
+            crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                &any_acct,
+                &mev_proxy_call,
+                false
+            ),
+            pallet_hashed_accounts::SudoOverrideMode::Full
+        );
+        // Restricted NonTransfer and NonCritical proxies MUST get None (rejected unfunded)!
+        assert_eq!(
+            crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                &non_transfer_acct,
+                &mev_proxy_call,
+                false
+            ),
+            pallet_hashed_accounts::SudoOverrideMode::None
+        );
+        assert_eq!(
+            crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                &non_critical_acct,
+                &mev_proxy_call,
+                false
+            ),
+            pallet_hashed_accounts::SudoOverrideMode::None
+        );
+        let restricted_xt = sign_sr25519(&non_transfer_pair, mev_proxy_call, 0);
+        assert_eq!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                restricted_xt,
+                H256::zero()
+            )
+            .err(),
+            Some(InvalidTransaction::Payment.into()),
+            "restricted NonTransfer proxy submitting MevShield must NOT get Sudo fee bypass"
+        );
+
+        // --- Auditor Finding #6 [MEDIUM]: `validate_transaction` must check registration deposit
+        //     AND transaction fee together (rejecting accounts with only `deposit + ED`). ---
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        let (m_low, d_low, _) =
+            find_rotating_wallet(ConsensusKeyProfile::RotatingMlDsa65, true, 106);
+        let low_acct = AccountId::from(descriptor_account_id(&d_low));
+        let deposit = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+        let ed = <Runtime as pallet_balances::Config>::ExistentialDeposit::get();
+        // Fund with strictly `deposit + ed` (enough to reserve `deposit`, NOT enough for tx fee!).
+        let _ = Balances::make_free_balance_be(&low_acct, deposit + ed);
+        let low_xt = sign_rotating_mldsa65_gen(
+            &m_low,
+            &low_acct,
+            0,
+            RuntimeCall::System(frame_system::Call::remark {
+                remark: b"deposit-plus-fee".to_vec(),
+            }),
+            0,
+        );
+        assert_eq!(
+            Executive::validate_transaction(TransactionSource::External, low_xt.clone(), H256::zero())
+                .err(),
+            Some(InvalidTransaction::Payment.into()),
+            "validate_transaction must reject off-curve auto-register tx when balance covers deposit but not deposit + fee"
+        );
+        // After funding `deposit + ed + 10 TAO`, validation and execution both succeed!
+        let _ = Balances::make_free_balance_be(&low_acct, deposit + ed + TaoBalance::new(10_000_000_000));
+        assert!(
+            Executive::validate_transaction(TransactionSource::External, low_xt.clone(), H256::zero())
+                .is_ok()
+        );
+        assert_ok!(Executive::apply_extrinsic(low_xt).unwrap());
+    });
+}

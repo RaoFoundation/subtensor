@@ -316,7 +316,11 @@ fn classify_sudo_call_inner(
             }
         }
         RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted { .. }) => {
-            if *origin == *sudo_key || is_direct_any_sudo_delegate(origin, sudo_key) {
+            if proxy_filters
+                .iter()
+                .all(|proxy_type| matches!(proxy_type, crate::ProxyType::Any))
+                && (*origin == *sudo_key || is_direct_any_sudo_delegate(origin, sudo_key))
+            {
                 SudoOverrideMode::Full
             } else {
                 SudoOverrideMode::None
@@ -864,6 +868,15 @@ pub enum ValidatedAuthorization {
     MlDsa(pallet_hashed_accounts::ValidatedMlDsaProof),
 }
 
+impl ValidatedAuthorization {
+    fn is_auto_register(&self) -> bool {
+        match self {
+            Self::V1(ticket) => ticket.is_auto_register(),
+            Self::MlDsa(ticket) => ticket.is_auto_register(),
+        }
+    }
+}
+
 /// SCALE-transparent: the signed extension fields and metadata are unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking)]
 pub struct AccountTxExtension(
@@ -1010,17 +1023,41 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             };
             let stateless_ctx = stateless.then(|| account.clone());
             let pq_ctx = is_pq.then(|| account.clone());
+            let will_reserve_deposit = ticket.is_auto_register() && !sudo_mode.is_full();
             let (mut valid, val, origin) = with_stateless_pq_signer(stateless_ctx, || {
                 with_pq_outer_signer(pq_ctx, || {
-                    authorized_extension(self.0.clone()).validate(
-                        origin,
-                        call,
-                        info,
-                        len,
-                        implicit,
-                        implication,
-                        source,
-                    )
+                    let run_validate = || {
+                        authorized_extension(self.0.clone()).validate(
+                            origin,
+                            call,
+                            info,
+                            len,
+                            implicit,
+                            implication,
+                            source,
+                        )
+                    };
+                    if will_reserve_deposit {
+                        let deposit = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<
+                            Runtime,
+                        >::get();
+                        match frame_support::storage::with_transaction::<_, DispatchError, _>(
+                            || {
+                                let res = match <crate::Balances as frame_support::traits::ReservableCurrency<_>>::reserve(
+                                &account, deposit,
+                            ) {
+                                Ok(()) => run_validate(),
+                                Err(_) => Err(InvalidTransaction::Payment.into()),
+                            };
+                                frame_support::storage::TransactionOutcome::Rollback(Ok(res))
+                            },
+                        ) {
+                            Ok(res) => res,
+                            Err(_) => Err(InvalidTransaction::Payment.into()),
+                        }
+                    } else {
+                        run_validate()
+                    }
                 })
             })?;
             ensure!(
@@ -1405,12 +1442,13 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         use pallet_hashed_accounts::SecurityFloor;
         let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
         ensure!(
-            proxies
-                .iter()
-                .all(|proxy| crate::HashedAccounts::authority_meets(
-                    &proxy.delegate,
-                    SecurityFloor::PqRequired
-                )),
+            proxies.iter().all(|proxy| {
+                proxy.delegate == *account
+                    || crate::HashedAccounts::authority_meets(
+                        &proxy.delegate,
+                        SecurityFloor::PqRequired,
+                    )
+            }),
             DispatchError::Other("MlDsaRequiresPqDelegates")
         );
         for proxy in &proxies {

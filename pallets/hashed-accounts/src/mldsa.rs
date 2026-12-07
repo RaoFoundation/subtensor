@@ -178,16 +178,13 @@ impl<T: Config> Pallet<T> {
         match floor {
             SecurityFloor::Unrestricted => true,
             SecurityFloor::Committed => {
-                Self::is_protected(account)
-                    || StatelessPqAuthorities::<T>::contains_key(account)
-                    || T::OnRegister::is_stateless_pq_signer(account)
+                Self::is_protected(account) || StatelessPqAuthorities::<T>::contains_key(account)
             }
             SecurityFloor::PqRequired => {
                 matches!(
                     Self::authentication_kind(account),
                     AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq
                 ) || StatelessPqAuthorities::<T>::contains_key(account)
-                    || T::OnRegister::is_stateless_pq_signer(account)
             }
         }
     }
@@ -206,6 +203,7 @@ impl<T: Config> Pallet<T> {
     /// currently authenticated as a stateless fixed PQ signer in the active extrinsic.
     pub fn is_known_pq_parent(account: &AccountId32) -> bool {
         Self::authority_meets(account, SecurityFloor::PqRequired)
+            || T::OnRegister::is_stateless_pq_signer(account)
     }
 
     /// Worst-case cost of one unified identity query. Callers must also budget
@@ -451,6 +449,19 @@ impl<T: Config> Pallet<T> {
         if deposit_payer != owner {
             T::OnRegister::on_sponsored_deposit(&account, deposit_payer, &descriptor)?;
         }
+        // Record stateless PQ parents before `on_register_derived` so pure-proxy creation
+        // (which inserts `Proxies[pure]` with `delegate = spawner`) validates the parent's own
+        // proxy invariants and sees it permanently recorded in `StatelessPqAuthorities`.
+        // `#[transactional]` rolls back these inserts if any subsequent step fails.
+        for dep in &pq_dependencies {
+            if !MlDsaAccounts::<T>::contains_key(dep)
+                && !DerivedAuthorities::<T>::contains_key(dep)
+                && !StatelessPqAuthorities::<T>::contains_key(dep)
+            {
+                T::OnRegister::on_record_stateless_pq_parent(dep)?;
+                StatelessPqAuthorities::<T>::insert(dep, ());
+            }
+        }
         T::OnRegister::on_register_derived(&account, owner, &descriptor)?;
         let deposit: BalanceOf<T> = if full_override {
             Default::default()
@@ -461,15 +472,6 @@ impl<T: Config> Pallet<T> {
             T::Currency::reserve(deposit_payer, deposit)?;
         }
         Self::retain_account_and_alias(&account);
-        for dep in &pq_dependencies {
-            if !MlDsaAccounts::<T>::contains_key(dep)
-                && !DerivedAuthorities::<T>::contains_key(dep)
-                && !StatelessPqAuthorities::<T>::contains_key(dep)
-            {
-                T::OnRegister::on_record_stateless_pq_parent(dep)?;
-                StatelessPqAuthorities::<T>::insert(dep, ());
-            }
-        }
         DerivedAuthorities::<T>::insert(
             &account,
             DerivedAuthorityRecord {

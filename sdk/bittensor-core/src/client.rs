@@ -552,27 +552,27 @@ impl Client {
         self.sign_prepared(call_data, signer, &context, 0)
     }
 
-    fn is_sudo_authorized_at(
+    fn sudo_override_mode_at(
         &self,
         runtime: &Runtime,
         state_hash: &str,
         signer: &Keypair,
         call_data: Option<&[u8]>,
-    ) -> bool {
+    ) -> SudoOverrideMode {
         let sudo_val = match self.query_with_runtime(runtime, "Sudo", "Key", &[], Some(state_hash))
         {
             Ok(v) => v,
-            Err(_) => return false,
+            Err(_) => return SudoOverrideMode::None,
         };
         let Some(sudo_key) = value_account_id(&sudo_val) else {
-            return false;
+            return SudoOverrideMode::None;
         };
         let signer_id = signer.public_key_bytes();
         let Some(bytes) = call_data else {
-            return false;
+            return SudoOverrideMode::None;
         };
         let Ok(decoded) = runtime.decode_spec(&TypeSpec::Call, bytes, true) else {
-            return false;
+            return SudoOverrideMode::None;
         };
         let walk = SudoCallWalk {
             runtime,
@@ -603,6 +603,96 @@ impl Client {
         })
     }
 
+    fn multisig_call_mode(
+        &self,
+        walk: &SudoCallWalk<'_>,
+        origin: [u8; 32],
+        ms_id: [u8; 32],
+        threshold: u16,
+        call: &Value,
+        inner: &Value,
+    ) -> SudoOverrideMode {
+        let maybe_timepoint = call_arg_value(call, "maybe_timepoint").and_then(|v| {
+            if matches!(v, Value::Null) {
+                None
+            } else {
+                let height = field(v, "height").and_then(as_u128)?;
+                let index = field(v, "index").and_then(as_u128)?;
+                Some((height, index))
+            }
+        });
+        let Some(call_hash) = field(inner, "call_hash").and_then(value_bytes).or_else(|| {
+            walk.runtime
+                .encode_spec(&TypeSpec::Call, inner)
+                .ok()
+                .map(|raw| sp_core::hashing::blake2_256(&raw).to_vec())
+        }) else {
+            return SudoOverrideMode::None;
+        };
+        let ms_ss58 = ss58_from_public(ms_id, walk.runtime.ss58_format);
+        let pending = match self.query_with_runtime(
+            walk.runtime,
+            "Multisig",
+            "Multisigs",
+            &[Value::str(ms_ss58), Value::Bytes(call_hash)],
+            Some(walk.state_hash),
+        ) {
+            Ok(v) => v,
+            Err(_) => return SudoOverrideMode::None,
+        };
+        if matches!(pending, Value::Null) {
+            return if maybe_timepoint.is_none() {
+                SudoOverrideMode::DisabledPauseOnly
+            } else {
+                SudoOverrideMode::None
+            };
+        }
+        let Some(tp) = maybe_timepoint else {
+            return SudoOverrideMode::None;
+        };
+        let Some(when) = field(&pending, "when") else {
+            return SudoOverrideMode::None;
+        };
+        let (Some(when_h), Some(when_i)) = (
+            field(when, "height").and_then(as_u128),
+            field(when, "index").and_then(as_u128),
+        ) else {
+            return SudoOverrideMode::None;
+        };
+        if (when_h, when_i) != tp {
+            return SudoOverrideMode::None;
+        }
+        let Some(Value::List(approvals_list)) = field(&pending, "approvals") else {
+            return SudoOverrideMode::None;
+        };
+        let existing_approvals = u16::try_from(approvals_list.len()).unwrap_or(u16::MAX);
+        let already_approved = approvals_list
+            .iter()
+            .any(|a| value_account_id(a) == Some(origin));
+        let approvals = if !already_approved && existing_approvals < threshold {
+            existing_approvals.saturating_add(1)
+        } else {
+            existing_approvals
+        };
+        if approvals >= threshold {
+            // Confirm a valid `max_weight` argument is present (exact dispatch weight is checked
+            // on-chain by `pallet_multisig`).
+            let has_weight = call_arg_value(call, "max_weight").is_some_and(|w| {
+                field(w, "ref_time").and_then(as_u128).is_some()
+                    && field(w, "proof_size").and_then(as_u128).is_some()
+            });
+            if has_weight {
+                SudoOverrideMode::Full
+            } else {
+                SudoOverrideMode::None
+            }
+        } else if already_approved {
+            SudoOverrideMode::None
+        } else {
+            SudoOverrideMode::DisabledPauseOnly
+        }
+    }
+
     fn decoded_call_targets_sudo(
         &self,
         walk: &SudoCallWalk<'_>,
@@ -610,52 +700,88 @@ impl Client {
         call: &Value,
         proxy_filters: &[String],
         depth: usize,
-    ) -> bool {
+    ) -> SudoOverrideMode {
         if depth >= 16 {
-            return false;
+            return SudoOverrideMode::None;
         }
         let Some(module) = field(call, "call_module").and_then(as_str) else {
-            return false;
+            return SudoOverrideMode::None;
         };
         let Some(func) = field(call, "call_function").and_then(as_str) else {
-            return false;
+            return SudoOverrideMode::None;
         };
         if !proxy_filters_allow(proxy_filters, module, func, call) {
-            return false;
+            return SudoOverrideMode::None;
         }
         match (module, func) {
-            ("Sudo", _) => origin == *walk.sudo_key,
+            ("Sudo", _) => {
+                if origin == *walk.sudo_key {
+                    SudoOverrideMode::Full
+                } else {
+                    SudoOverrideMode::None
+                }
+            }
             ("MevShield", "submit_encrypted") => {
-                origin == *walk.sudo_key || self.is_direct_any_sudo_delegate(walk, origin)
+                if proxy_filters.iter().all(|pt| pt == "Any")
+                    && (origin == *walk.sudo_key || self.is_direct_any_sudo_delegate(walk, origin))
+                {
+                    SudoOverrideMode::Full
+                } else {
+                    SudoOverrideMode::None
+                }
             }
             ("Utility", "batch" | "batch_all" | "force_batch") => {
                 let Some(Value::List(calls)) = call_arg_value(call, "calls") else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
-                !calls.is_empty()
-                    && calls.iter().all(|inner| {
-                        self.decoded_call_targets_sudo(
-                            walk,
-                            origin,
-                            inner,
-                            proxy_filters,
-                            depth + 1,
-                        )
-                    })
+                if calls.is_empty() {
+                    return SudoOverrideMode::None;
+                }
+                let mut acc = SudoOverrideMode::Full;
+                for inner in calls {
+                    let mode = self.decoded_call_targets_sudo(
+                        walk,
+                        origin,
+                        inner,
+                        proxy_filters,
+                        depth.saturating_add(1),
+                    );
+                    acc = acc.combine(mode);
+                    if acc == SudoOverrideMode::None {
+                        return SudoOverrideMode::None;
+                    }
+                }
+                acc
             }
             ("Utility", "if_else") => {
-                call_arg_value(call, "main").is_some_and(|m| {
-                    self.decoded_call_targets_sudo(walk, origin, m, proxy_filters, depth + 1)
-                }) && call_arg_value(call, "fallback").is_some_and(|f| {
-                    self.decoded_call_targets_sudo(walk, origin, f, proxy_filters, depth + 1)
-                })
+                let (Some(main), Some(fallback)) = (
+                    call_arg_value(call, "main"),
+                    call_arg_value(call, "fallback"),
+                ) else {
+                    return SudoOverrideMode::None;
+                };
+                let m = self.decoded_call_targets_sudo(
+                    walk,
+                    origin,
+                    main,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                );
+                let f = self.decoded_call_targets_sudo(
+                    walk,
+                    origin,
+                    fallback,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                );
+                m.combine(f)
             }
             ("Utility", "as_derivative" | "as_protected_derivative" | "as_safe_derivative") => {
                 let Some(index) = call_arg_value(call, "index")
                     .and_then(as_u128)
                     .and_then(|v| u16::try_from(v).ok())
                 else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 let child = if func == "as_safe_derivative" {
                     subtensor_hashed::safe::safe_derived_account(
@@ -668,9 +794,15 @@ impl Client {
                     ))
                 };
                 let (Some(child_id), Some(inner)) = (child, call_arg_value(call, "call")) else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
-                self.decoded_call_targets_sudo(walk, child_id, inner, proxy_filters, depth + 1)
+                self.decoded_call_targets_sudo(
+                    walk,
+                    child_id,
+                    inner,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                )
             }
             (
                 "Multisig",
@@ -678,20 +810,20 @@ impl Client {
             ) => {
                 let Some(Value::List(raw_others)) = call_arg_value(call, "other_signatories")
                 else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 let Some(others) = raw_others
                     .iter()
                     .map(value_account_id)
                     .collect::<Option<Vec<_>>>()
                 else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 if others.is_empty()
                     || others.contains(&origin)
-                    || others.windows(2).any(|w| w[0] >= w[1])
+                    || others.windows(2).any(|w| matches!(w, [a, b] if a >= b))
                 {
-                    return false;
+                    return SudoOverrideMode::None;
                 }
                 let threshold_1 = func.contains("threshold_1");
                 let threshold = if threshold_1 {
@@ -701,14 +833,14 @@ impl Client {
                         .and_then(as_u128)
                         .and_then(|v| u16::try_from(v).ok())
                     else {
-                        return false;
+                        return SudoOverrideMode::None;
                     };
                     if t < 2 {
-                        return false;
+                        return SudoOverrideMode::None;
                     }
                     t
                 };
-                let mut members = Vec::with_capacity(others.len() + 1);
+                let mut members = Vec::with_capacity(others.len().saturating_add(1));
                 members.push(origin);
                 members.extend(others);
                 let safe = func.ends_with("_safe");
@@ -717,20 +849,34 @@ impl Client {
                 } else {
                     multisig_account_id(&members, threshold)
                 }) else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
-                call_arg_value(call, "call").is_some_and(|inner| {
-                    self.decoded_call_targets_sudo(walk, ms_id, inner, &[], depth + 1)
-                })
+                let Some(inner) = call_arg_value(call, "call") else {
+                    return SudoOverrideMode::None;
+                };
+                let inner_mode = self.decoded_call_targets_sudo(
+                    walk,
+                    ms_id,
+                    inner,
+                    &[],
+                    depth.saturating_add(1),
+                );
+                if threshold_1 {
+                    return inner_mode;
+                }
+                if !inner_mode.is_full() {
+                    return SudoOverrideMode::None;
+                }
+                self.multisig_call_mode(walk, origin, ms_id, threshold, call, inner)
             }
             ("Proxy", "proxy" | "proxy_announced") => {
                 let Some(real_id) = call_arg_value(call, "real").and_then(value_account_id) else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 if func == "proxy_announced"
                     && call_arg_value(call, "delegate").and_then(value_account_id) != Some(origin)
                 {
-                    return false;
+                    return SudoOverrideMode::None;
                 }
                 let force_type = call_arg_value(call, "force_proxy_type").and_then(|v| {
                     if matches!(v, Value::Null) {
@@ -747,10 +893,10 @@ impl Client {
                     &[Value::str(real_ss58)],
                     Some(walk.state_hash),
                 ) else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 let Some(Value::List(grants)) = tuple_item(&proxies_val, 0) else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 let matched = grants.iter().find_map(|g| {
                     let del = field(g, "delegate").and_then(value_account_id)?;
@@ -763,18 +909,18 @@ impl Client {
                     }
                 });
                 let Some((proxy_type, delay)) = matched else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 let Some(inner) = call_arg_value(call, "call") else {
-                    return false;
+                    return SudoOverrideMode::None;
                 };
                 if func == "proxy" {
                     if delay != 0 {
-                        return false;
+                        return SudoOverrideMode::None;
                     }
                 } else {
                     let Some(inner_hash) = field(inner, "call_hash").and_then(value_bytes) else {
-                        return false;
+                        return SudoOverrideMode::None;
                     };
                     let origin_ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
                     let Ok(anns_val) = self.query_with_runtime(
@@ -784,10 +930,10 @@ impl Client {
                         &[Value::str(origin_ss58)],
                         Some(walk.state_hash),
                     ) else {
-                        return false;
+                        return SudoOverrideMode::None;
                     };
                     let Some(Value::List(anns)) = tuple_item(&anns_val, 0) else {
-                        return false;
+                        return SudoOverrideMode::None;
                     };
                     let Ok(now_val) = self.query_with_runtime(
                         walk.runtime,
@@ -796,10 +942,10 @@ impl Client {
                         &[],
                         Some(walk.state_hash),
                     ) else {
-                        return false;
+                        return SudoOverrideMode::None;
                     };
                     let Some(now) = as_u128(&now_val) else {
-                        return false;
+                        return SudoOverrideMode::None;
                     };
                     let valid_from = self
                         .query_with_runtime(
@@ -828,14 +974,20 @@ impl Client {
                             && now.saturating_sub(ann_height) >= delay
                     });
                     if !mature {
-                        return false;
+                        return SudoOverrideMode::None;
                     }
                 }
                 let mut next_filters = proxy_filters.to_vec();
                 next_filters.push(proxy_type);
-                self.decoded_call_targets_sudo(walk, real_id, inner, &next_filters, depth + 1)
+                self.decoded_call_targets_sudo(
+                    walk,
+                    real_id,
+                    inner,
+                    &next_filters,
+                    depth.saturating_add(1),
+                )
             }
-            _ => false,
+            _ => SudoOverrideMode::None,
         }
     }
 
@@ -848,8 +1000,8 @@ impl Client {
         call_data: Option<&[u8]>,
     ) -> Result<SigningContext, CoreError> {
         let runtime = self.runtime()?;
-        let is_sudo_key_at =
-            |state_hash: &str| self.is_sudo_authorized_at(&runtime, state_hash, signer, call_data);
+        let sudo_mode_at =
+            |state_hash: &str| self.sudo_override_mode_at(&runtime, state_hash, signer, call_data);
         let mut registered = None;
         let mut authority_block = None;
         let stateless = crate::keys::is_fixed_pq_crypto(signer.crypto_type());
@@ -860,9 +1012,10 @@ impl Client {
                 ));
             }
             let state_hash = self.finalized_head()?;
-            let mut cached_is_sudo: Option<bool> = None;
-            let mut check_is_sudo =
-                || -> bool { *cached_is_sudo.get_or_insert_with(|| is_sudo_key_at(&state_hash)) };
+            let mut cached_sudo_mode: Option<SudoOverrideMode> = None;
+            let mut check_sudo_mode = || -> SudoOverrideMode {
+                *cached_sudo_mode.get_or_insert_with(|| sudo_mode_at(&state_hash))
+            };
             if self.query_with_runtime(
                 &runtime,
                 "AdminUtils",
@@ -870,7 +1023,7 @@ impl Client {
                 &[],
                 Some(&state_hash),
             )? != Value::Bool(true)
-                && !check_is_sudo()
+                && !check_sudo_mode().allows_disabled_pause()
             {
                 return Err(CoreError::Policy(
                     "post-quantum authorization is not active".into(),
@@ -887,7 +1040,7 @@ impl Client {
                     Some(&state_hash),
                 )?;
                 if matches!(record, Value::Null) {
-                    if !check_is_sudo() {
+                    if !check_sudo_mode().is_full() {
                         return Err(CoreError::Policy(
                             "hashed account must be registered before use".into(),
                         ));
@@ -932,12 +1085,13 @@ impl Client {
             let query = |pallet, storage, params: &[Value]| {
                 self.query_with_runtime(&runtime, pallet, storage, params, Some(&state_hash))
             };
-            let mut cached_is_sudo: Option<bool> = None;
-            let mut check_is_sudo =
-                || -> bool { *cached_is_sudo.get_or_insert_with(|| is_sudo_key_at(&state_hash)) };
-            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true)
-                && !check_is_sudo()
-            {
+            let mut cached_sudo_mode: Option<SudoOverrideMode> = None;
+            let mut check_sudo_mode = || -> SudoOverrideMode {
+                *cached_sudo_mode.get_or_insert_with(|| sudo_mode_at(&state_hash))
+            };
+            let master_enabled =
+                query("AdminUtils", "HashedAccountsEnabled", &[])? == Value::Bool(true);
+            if !master_enabled && !check_sudo_mode().allows_disabled_pause() {
                 return Err(CoreError::Policy(
                     "hashed account authorization is not active".into(),
                 ));
@@ -955,8 +1109,12 @@ impl Client {
                 .unwrap_or(0);
             let off_curve = crate::keys::rejects_legacy_public_keys(&signer.public_key_bytes());
             let auto_registering = if matches!(record, Value::Null) {
-                if check_is_sudo() {
+                if check_sudo_mode().is_full() {
                     true
+                } else if !master_enabled {
+                    return Err(CoreError::Policy(
+                        "hashed account authorization is not active".into(),
+                    ));
                 } else if off_curve && runtime.supports_off_curve_auto_register() {
                     let deposit = query("HashedAccounts", "HashedAccountRegistrationDeposit", &[])
                         .ok()
@@ -2354,6 +2512,31 @@ fn call_arg_value<'a>(call: &'a Value, name: &str) -> Option<&'a Value> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SudoOverrideMode {
+    None,
+    DisabledPauseOnly,
+    Full,
+}
+
+impl SudoOverrideMode {
+    fn is_full(self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    fn allows_disabled_pause(self) -> bool {
+        matches!(self, Self::DisabledPauseOnly | Self::Full)
+    }
+
+    fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Full, Self::Full) => Self::Full,
+            (Self::None, _) | (_, Self::None) => Self::None,
+            _ => Self::DisabledPauseOnly,
+        }
+    }
+}
+
 struct SudoCallWalk<'a> {
     runtime: &'a Runtime,
     state_hash: &'a str,
@@ -3133,6 +3316,11 @@ mod registered_signing_tests {
                                     }
                                 } else if let Some(raw) = state.extra_storage.get(key) {
                                     json!(hex_prefixed(raw))
+                                } else if key.starts_with(
+                                    "0x7474449cca95dc5d0c00e71735a6d17d3cd15a3fd6e04e47bee3922dbfa92c8d",
+                                ) {
+                                    // Unseeded `Multisig::Multisigs` entry -> None.
+                                    JsonValue::Null
                                 } else if key == account_key {
                                     state.account_reads.push(block.into());
                                     let nonce = if state.unregistered_authority {
@@ -3956,5 +4144,162 @@ mod registered_signing_tests {
                 "non-Any/delayed/outsider must not get shielded Sudo exemption"
             );
         }
+    }
+
+    #[test]
+    fn opening_vs_finalizing_sudo_multisig_uses_tristate_override_mode() {
+        let on_curve_rot = (1u8..=255)
+            .map(|b| Keypair::from_seed(&[b; 32], crate::keys::CRYPTO_MLDSA65).unwrap())
+            .find(|kp| !kp.is_off_curve())
+            .expect("on-curve rotating ML-DSA keypair");
+        let fixed_pq = (1u8..=255)
+            .map(|b| Keypair::from_seed(&[b; 32], crate::keys::CRYPTO_MLDSA65_FIXED).unwrap())
+            .find(Keypair::is_off_curve)
+            .expect("off-curve fixed ML-DSA keypair");
+        let other = Keypair::from_seed(&[88; 32], crate::keys::CRYPTO_SR25519).unwrap();
+
+        let make_as_multi =
+            |node: &MockNode, other_id: [u8; 32], tp: Option<(u32, u32)>, inner: Vec<u8>| {
+                let rt = node.client.runtime().unwrap();
+                let other_ss58 = ss58_from_public(other_id, rt.ss58_format);
+                let tp_val = match tp {
+                    None => Value::Null,
+                    Some((h, i)) => Value::record(vec![
+                        ("height".into(), Value::Uint(u128::from(h))),
+                        ("index".into(), Value::Uint(u128::from(i))),
+                    ]),
+                };
+                node.client
+                    .compose_call(
+                        "Multisig",
+                        "as_multi",
+                        &Value::record(vec![
+                            ("threshold".into(), Value::Uint(2)),
+                            (
+                                "other_signatories".into(),
+                                Value::List(vec![Value::str(other_ss58)]),
+                            ),
+                            ("maybe_timepoint".into(), tp_val),
+                            ("call".into(), Value::Bytes(inner)),
+                            (
+                                "max_weight".into(),
+                                Value::record(vec![
+                                    ("ref_time".into(), Value::Uint(1000)),
+                                    ("proof_size".into(), Value::Uint(1000)),
+                                ]),
+                            ),
+                        ]),
+                    )
+                    .unwrap()
+            };
+
+        // 1. Opening 2-of-2 Sudo multisig (`Multisig::Multisigs` absent, `maybe_timepoint = None`):
+        //    - Off-curve fixed PQ gets `DisabledPauseOnly` -> allowed while paused!
+        let (ms_fixed, _) =
+            multisig_account_id(&[fixed_pq.public_key_bytes(), other.public_key_bytes()], 2)
+                .unwrap();
+        let node_fixed = MockNode::new(&fixed_pq);
+        {
+            let mut st = node_fixed.state.lock().unwrap();
+            st.unregistered_authority = true;
+            st.hashed_accounts_disabled = true;
+            st.sudo_key = Some(ms_fixed);
+            st.nonce_override = Some(0);
+        }
+        let open_fixed = make_as_multi(
+            &node_fixed,
+            other.public_key_bytes(),
+            None,
+            node_fixed.sudo_call(),
+        );
+        let (signed_fixed, _) = node_fixed
+            .client
+            .sign_extrinsic(&open_fixed, &fixed_pq, 0, None)
+            .unwrap();
+        assert_proof(&node_fixed, &fixed_pq, &signed_fixed, &open_fixed, 0, 0);
+
+        //    - Unregistered on-curve rotating signatory opening a 2-of-2 Sudo multisig MUST BE
+        //      REJECTED because `DisabledPauseOnly` never bypasses registration/on-curve rules!
+        let (ms_rot, _) = multisig_account_id(
+            &[on_curve_rot.public_key_bytes(), other.public_key_bytes()],
+            2,
+        )
+        .unwrap();
+        let node_rot = MockNode::new(&on_curve_rot);
+        {
+            let mut st = node_rot.state.lock().unwrap();
+            st.unregistered_authority = true;
+            st.hashed_accounts_disabled = false;
+            st.sudo_key = Some(ms_rot);
+            st.nonce_override = Some(0);
+        }
+        let inner_sudo = node_rot.sudo_call();
+        let open_rot = make_as_multi(
+            &node_rot,
+            other.public_key_bytes(),
+            None,
+            inner_sudo.clone(),
+        );
+        assert!(
+            node_rot
+                .client
+                .sign_extrinsic(&open_rot, &on_curve_rot, 0, None)
+                .is_err(),
+            "opening 2-of-2 Sudo multisig must NOT grant Full unregistered on-curve bypass"
+        );
+
+        // 2. Finalizing 2-of-2 Sudo multisig (`other` already approved -> threshold met!):
+        //    Grants `Full` -> even unregistered on-curve rotating signatory succeeds while paused!
+        let rt = node_rot.client.runtime().unwrap();
+        let info = storage_info(&rt, "Multisig", "Multisigs").unwrap();
+        let call_hash = sp_core::hashing::blake2_256(&inner_sudo);
+        let ms_ss58 = ss58_from_public(ms_rot, rt.ss58_format);
+        let key = hex_prefixed(
+            &rt.storage_key(
+                &info,
+                &[Value::str(ms_ss58), Value::Bytes(call_hash.to_vec())],
+            )
+            .unwrap(),
+        );
+        let pending_val = Value::record(vec![
+            (
+                "when".into(),
+                Value::record(vec![
+                    ("height".into(), Value::Uint(7)),
+                    ("index".into(), Value::Uint(2)),
+                ]),
+            ),
+            ("deposit".into(), Value::Uint(100)),
+            (
+                "depositor".into(),
+                Value::str(ss58_from_public(other.public_key_bytes(), rt.ss58_format)),
+            ),
+            (
+                "approvals".into(),
+                Value::List(vec![Value::str(ss58_from_public(
+                    other.public_key_bytes(),
+                    rt.ss58_format,
+                ))]),
+            ),
+        ]);
+        let mut encoded = Vec::new();
+        rt.encode_id(info.value_type, &pending_val, &mut encoded)
+            .unwrap();
+        {
+            let mut st = node_rot.state.lock().unwrap();
+            st.hashed_accounts_disabled = true;
+            st.extra_storage.insert(key, encoded);
+        }
+        let fin_rot = make_as_multi(
+            &node_rot,
+            other.public_key_bytes(),
+            Some((7, 2)),
+            inner_sudo,
+        );
+        let (signed_fin, _) = node_rot
+            .client
+            .sign_extrinsic(&fin_rot, &on_curve_rot, 0, None)
+            .unwrap();
+        assert_proof(&node_rot, &on_curve_rot, &signed_fin, &fin_rot, 0, 0);
     }
 }

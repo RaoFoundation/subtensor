@@ -287,3 +287,110 @@ async def test_finding_12_and_15_interface_gates_auto_register_and_sudo_classifi
     sub.query = AsyncMock(side_effect=_underfunded_query)
     with pytest.raises(SubstrateRequestException, match=r"registered|deposit|balance|funds"):
         await sub._hashed_snapshot_at(signer, block_hash, call=transfer_call)
+
+
+@pytest.mark.asyncio
+async def test_round2_finding_7_preflight_proxy_and_combined_sender_recipient_reserves(tmp_path):
+    """Unregistered off-curve sender deposit is scoped to fee_payer and not dropped on setup."""
+    deposit_rao = 500_000_000  # 0.5 TAO
+    chain = _setup_hashed_chain(off_curve_auto_register=True, deposit_rao=deposit_rao)
+    sender = _wallet_with_seed(
+        tmp_path, "off_sender_r2", CRYPTO_MLDSA65, off_curve_seed(51, CRYPTO_MLDSA65)
+    )
+    real = Keypair.create_from_seed(bytes([52]) * 32, CRYPTO_SR25519).ss58_address
+    dest_sr = Keypair.create_from_seed(bytes([53]) * 32, CRYPTO_SR25519).ss58_address
+
+    # 1. Proxied transfer where real holds 10 TAO (pays 2 TAO transfer) and off-curve proxy
+    #    signer holds 1 TAO (enough for 0.5 TAO sender auto-register + fee + ED, NOT 2 TAO!).
+    chain.seed(
+        "Proxy",
+        "Proxies",
+        [real],
+        ([{"delegate": sender.coldkeypub.ss58_address, "proxy_type": "Any", "delay": 0}], 0),
+    )
+    chain.seed(
+        "System",
+        "Account",
+        [real],
+        {"data": {"free": 10 * 10**9, "reserved": 0, "frozen": 0}},
+    )
+    chain.seed(
+        "System",
+        "Account",
+        [sender.coldkeypub.ss58_address],
+        {"data": {"free": 1 * 10**9, "reserved": 0, "frozen": 0}},
+    )
+    client = Client("local", substrate=chain)
+    proxied_plan = await client.plan(
+        intents.Transfer(dest_ss58=dest_sr, amount_tao=Balance.from_tao(2.0)),
+        sender,
+        proxy_for=real,
+    )
+    assert not proxied_plan.violations, (
+        f"proxied transfer should not charge real's transfer amount against proxy fee_payer: "
+        f"{proxied_plan.violations}"
+    )
+
+    # 2. Direct transfer from unregistered off-curve sender to unregistered on-curve hashed
+    #    recipient: BOTH sender auto-register (0.5 TAO) AND recipient setup (0.5 TAO) + transfer
+    #    (0.5 TAO) = 1.5 TAO must be required! Funding only 1.1 TAO MUST block in preflight.
+    on_curve_dest = Keypair.create_from_seed(on_curve_seed(54, CRYPTO_HASHED), CRYPTO_HASHED)
+    dest_recv = receiving_address(on_curve_dest)
+    chain.seed(
+        "System",
+        "Account",
+        [sender.coldkeypub.ss58_address],
+        {"data": {"free": 1_100_000_000, "reserved": 0, "frozen": 0}},
+    )
+    combined_plan = await client.plan(
+        intents.Transfer(dest_ss58=dest_recv, amount_tao=Balance.from_tao(0.5)),
+        sender,
+    )
+    assert combined_plan.violations, (
+        "recipient registration preflight must NOT drop sender_auto_register_deposit_rao"
+    )
+
+
+@pytest.mark.asyncio
+async def test_round2_finding_8_wallet_registration_accounts_for_unregistered_off_curve_payer(
+    tmp_path,
+):
+    """Unregistered off-curve rotating payer's own first-spend reserve counts toward cap/balance."""
+    deposit_rao = 500_000_000
+    chain = _setup_hashed_chain(off_curve_auto_register=True, deposit_rao=deposit_rao)
+    chain.mev_key = bytes([0x33]) * 1184
+    payer = _wallet_with_seed(
+        tmp_path, "off_payer", CRYPTO_MLDSA65, off_curve_seed(61, CRYPTO_MLDSA65)
+    )
+    target = _wallet_with_seed(
+        tmp_path, "on_target", CRYPTO_MLDSA65, on_curve_seed(62, CRYPTO_MLDSA65)
+    )
+    chain.seed(
+        "System",
+        "Account",
+        [payer.coldkeypub.ss58_address],
+        {"data": {"free": 10 * 10**9, "reserved": 0, "frozen": 0}},
+    )
+    client = Client("local", substrate=chain)
+    from bittensor.wallet_registration import WalletRegistrationError
+
+    # Target coldkey (0.5 TAO) + unregistered off-curve payer (0.5 TAO) = 1.0 TAO total,
+    # so a cap of 0.5 TAO MUST reject.
+    with pytest.raises(WalletRegistrationError, match="exceeds the approved maximum") as exc:
+        await client.register_wallet(
+            target,
+            payer=payer,
+            roles=("coldkey",),
+            max_registration_deposit=Balance.from_rao(deposit_rao),
+        )
+    assert exc.value.quote is not None
+    assert exc.value.quote.deposit == Balance.from_rao(2 * deposit_rao)
+
+
+def test_round2_finding_11_python_fallback_matches_zip215_negative_zero_y():
+    """Pure-Python _decompresses_edwards_y matches curve25519-dalek ZIP-215 on negative-zero y."""
+    neg_zero_1 = bytes([0x01] + [0x00] * 30 + [0x80])
+    neg_zero_2 = bytes([0xEC] + [0xFF] * 31)
+    for vec in (neg_zero_1, neg_zero_2):
+        assert sp_core._decompresses_edwards_y(vec) is True
+        assert sp_core.rejects_legacy_public_keys(vec) is False

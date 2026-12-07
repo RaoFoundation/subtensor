@@ -766,6 +766,56 @@ class SubstrateConnection:
             signature=signature,
         )
 
+    @staticmethod
+    def _combine_sudo_modes(left: str, right: str) -> str:
+        if left == "full" and right == "full":
+            return "full"
+        if left == "none" or right == "none":
+            return "none"
+        return "disabled_pause_only"
+
+    async def _sudo_override_mode_at(
+        self,
+        signer_address: Optional[str],
+        block_hash: str,
+        *,
+        call: Any = None,
+        codec: Any = None,
+    ) -> str:
+        if not signer_address:
+            return "none"
+        try:
+            sudo_key = await self.query("Sudo", "Key", block_hash=block_hash)
+        except Exception:
+            return "none"
+        if not sudo_key:
+            return "none"
+        candidates: list[Any] = []
+        if call is not None:
+            candidates.append(call)
+        ctx_call = _SUDO_CALL_CONTEXT.get()
+        if ctx_call is not None and ctx_call is not call:
+            candidates.append(ctx_call)
+        if not candidates:
+            return "none"
+        best = "none"
+        try:
+            active_codec = codec if codec is not None else await self._runtimes.codec_at(block_hash)
+            for candidate in candidates:
+                decoded = await self._decode_call_dict(candidate, active_codec)
+                if decoded is None:
+                    continue
+                mode = await self._call_targets_sudo(
+                    signer_address, decoded, str(sudo_key), block_hash, active_codec, ()
+                )
+                if mode == "full":
+                    return "full"
+                if mode == "disabled_pause_only":
+                    best = "disabled_pause_only"
+            return best
+        except Exception:
+            return "none"
+
     async def _is_sudo_key_at(
         self,
         signer_address: Optional[str],
@@ -774,33 +824,10 @@ class SubstrateConnection:
         call: Any = None,
         codec: Any = None,
     ) -> bool:
-        if not signer_address:
-            return False
-        try:
-            sudo_key = await self.query("Sudo", "Key", block_hash=block_hash)
-        except Exception:
-            return False
-        if not sudo_key:
-            return False
-        candidates: list[Any] = []
-        if call is not None:
-            candidates.append(call)
-        ctx_call = _SUDO_CALL_CONTEXT.get()
-        if ctx_call is not None and ctx_call is not call:
-            candidates.append(ctx_call)
-        if not candidates:
-            return False
-        try:
-            active_codec = codec if codec is not None else await self._runtimes.codec_at(block_hash)
-            for candidate in candidates:
-                decoded = await self._decode_call_dict(candidate, active_codec)
-                if decoded is not None and await self._call_targets_sudo(
-                    signer_address, decoded, str(sudo_key), block_hash, active_codec, ()
-                ):
-                    return True
-            return False
-        except Exception:
-            return False
+        return (
+            await self._sudo_override_mode_at(signer_address, block_hash, call=call, codec=codec)
+            == "full"
+        )
 
     async def _decode_call_dict(self, call: Any, codec: Any) -> Optional[dict]:
         if isinstance(call, dict) and "call_module" in call and "call_function" in call:
@@ -874,6 +901,91 @@ class SubstrateConnection:
             for g in grants
         )
 
+    async def _multisig_call_mode(
+        self,
+        origin: str,
+        ms_address: str,
+        threshold: int,
+        args: dict[str, Any],
+        raw_inner: Any,
+        inner: dict,
+        block_hash: str,
+        codec: Any,
+    ) -> str:
+        maybe_tp = args.get("maybe_timepoint")
+        tp: Optional[tuple[int, int]] = None
+        if isinstance(maybe_tp, dict) and "height" in maybe_tp and "index" in maybe_tp:
+            tp = (int(maybe_tp["height"]), int(maybe_tp["index"]))
+        elif maybe_tp is not None:
+            return "none"
+
+        call_hash_hex: Optional[str] = None
+        raw_hash = inner.get("call_hash")
+        if isinstance(raw_hash, str) and raw_hash.startswith("0x") and len(raw_hash) == 66:
+            call_hash_hex = raw_hash.lower()
+        elif isinstance(raw_hash, (bytes, bytearray, memoryview)) and len(raw_hash) == 32:
+            call_hash_hex = "0x" + bytes(raw_hash).hex()
+        elif hasattr(raw_inner, "call_hash"):
+            call_hash_hex = "0x" + bytes(raw_inner.call_hash).hex()
+        elif hasattr(raw_inner, "data"):
+            from hashlib import blake2b
+
+            call_hash_hex = "0x" + blake2b(bytes(raw_inner.data), digest_size=32).hexdigest()
+        elif isinstance(raw_inner, (bytes, bytearray, memoryview)):
+            from hashlib import blake2b
+
+            call_hash_hex = "0x" + blake2b(bytes(raw_inner), digest_size=32).hexdigest()
+        elif hasattr(codec, "call_hash"):
+            try:
+                inner_params = {a["name"]: a["value"] for a in (inner.get("call_args") or [])}
+                composed = (
+                    codec.compose_call(inner["call_module"], inner["call_function"], inner_params)
+                    if hasattr(codec, "compose_call")
+                    else raw_inner
+                )
+                call_hash_hex = "0x" + bytes(codec.call_hash(composed)).hex()
+            except Exception:
+                call_hash_hex = None
+        if call_hash_hex is None:
+            return "none"
+
+        pending = await self.query(
+            "Multisig", "Multisigs", [ms_address, call_hash_hex], block_hash=block_hash
+        )
+        if pending is None:
+            pending = await self.query(
+                "Multisig",
+                "Multisigs",
+                [ms_address, bytes.fromhex(call_hash_hex[2:])],
+                block_hash=block_hash,
+            )
+        if pending is None:
+            return "disabled_pause_only" if tp is None else "none"
+        if tp is None:
+            return "none"
+        when = pending.get("when")
+        if (
+            not isinstance(when, dict)
+            or (int(when.get("height", -1)), int(when.get("index", -1))) != tp
+        ):
+            return "none"
+        approvals_list = pending.get("approvals") or []
+        existing = len(approvals_list)
+        already_approved = origin in {str(a) for a in approvals_list}
+        approvals = existing + 1 if (not already_approved and existing < threshold) else existing
+        if approvals >= threshold:
+            max_weight = args.get("max_weight")
+            if (
+                isinstance(max_weight, dict)
+                and "ref_time" in max_weight
+                and "proof_size" in max_weight
+            ):
+                return "full"
+            return "none"
+        if already_approved:
+            return "none"
+        return "disabled_pause_only"
+
     async def _call_targets_sudo(
         self,
         origin: str,
@@ -883,57 +995,62 @@ class SubstrateConnection:
         codec: Any,
         proxy_filters: tuple[str, ...],
         depth: int = 0,
-    ) -> bool:
+    ) -> str:
         if depth >= 16 or not self._proxy_filters_allow(proxy_filters, call_dict):
-            return False
+            return "none"
         module = call_dict.get("call_module")
         func = call_dict.get("call_function")
         args = {a["name"]: a["value"] for a in (call_dict.get("call_args") or [])}
 
         if module == "Sudo":
-            return origin == sudo_key
+            return "full" if origin == sudo_key else "none"
         if module == "MevShield" and func == "submit_encrypted":
-            return origin == sudo_key or await self._is_direct_any_sudo_delegate(
-                origin, sudo_key, block_hash
-            )
+            if all(pt == "Any" for pt in proxy_filters) and (
+                origin == sudo_key
+                or await self._is_direct_any_sudo_delegate(origin, sudo_key, block_hash)
+            ):
+                return "full"
+            return "none"
         if module == "Utility":
             if func in ("batch", "batch_all", "force_batch"):
                 calls = args.get("calls") or []
                 if not calls:
-                    return False
+                    return "none"
+                acc = "full"
                 for raw_inner in calls:
                     inner = await self._decode_call_dict(raw_inner, codec)
-                    if inner is None or not await self._call_targets_sudo(
+                    if inner is None:
+                        return "none"
+                    mode = await self._call_targets_sudo(
                         origin, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
-                    ):
-                        return False
-                return True
+                    )
+                    acc = self._combine_sudo_modes(acc, mode)
+                    if acc == "none":
+                        return "none"
+                return acc
             if func == "if_else":
                 main = await self._decode_call_dict(args.get("main"), codec)
                 fallback = await self._decode_call_dict(args.get("fallback"), codec)
-                return (
-                    main is not None
-                    and fallback is not None
-                    and await self._call_targets_sudo(
-                        origin, main, sudo_key, block_hash, codec, proxy_filters, depth + 1
-                    )
-                    and await self._call_targets_sudo(
-                        origin, fallback, sudo_key, block_hash, codec, proxy_filters, depth + 1
-                    )
+                if main is None or fallback is None:
+                    return "none"
+                m = await self._call_targets_sudo(
+                    origin, main, sudo_key, block_hash, codec, proxy_filters, depth + 1
                 )
+                f = await self._call_targets_sudo(
+                    origin, fallback, sudo_key, block_hash, codec, proxy_filters, depth + 1
+                )
+                return self._combine_sudo_modes(m, f)
             if func in ("as_derivative", "as_protected_derivative", "as_safe_derivative"):
                 child = self._derivative_ss58(
                     origin, int(args["index"]), safe=(func == "as_safe_derivative")
                 )
                 inner = await self._decode_call_dict(args.get("call"), codec)
-                return (
-                    child is not None
-                    and inner is not None
-                    and await self._call_targets_sudo(
-                        child, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
-                    )
+                if child is None or inner is None:
+                    return "none"
+                return await self._call_targets_sudo(
+                    child, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
                 )
-            return False
+            return "none"
         if module == "Multisig" and func in (
             "as_multi",
             "as_multi_safe",
@@ -942,37 +1059,48 @@ class SubstrateConnection:
         ):
             others = [self._ss58_from_arg(a) for a in (args.get("other_signatories") or [])]
             if any(o is None for o in others):
-                return False
+                return "none"
             other_addrs = [str(o) for o in others]
             other_keys = [bytes.fromhex(_ss58_decode(o)) for o in other_addrs]
             if not other_keys or origin in other_addrs:
-                return False
+                return "none"
             if any(other_keys[i] >= other_keys[i + 1] for i in range(len(other_keys) - 1)):
-                return False
+                return "none"
             safe = func.endswith("_safe")
-            threshold = 1 if "threshold_1" in func else int(args.get("threshold", 0))
-            if "threshold_1" not in func and threshold < 2:
-                return False
+            threshold_1 = "threshold_1" in func
+            threshold = 1 if threshold_1 else int(args.get("threshold", 0))
+            if not threshold_1 and threshold < 2:
+                return "none"
             if threshold < 1 or threshold > len(other_addrs) + 1:
-                return False
+                return "none"
             ms_acct = _multisig_account(
                 [origin, *other_addrs],
                 threshold,
                 SS58_FORMAT,
                 account_mode="safe" if safe else "legacy",
             )
-            inner = await self._decode_call_dict(args.get("call"), codec)
-            return inner is not None and await self._call_targets_sudo(
+            raw_inner = args.get("call")
+            inner = await self._decode_call_dict(raw_inner, codec)
+            if inner is None:
+                return "none"
+            inner_mode = await self._call_targets_sudo(
                 ms_acct.ss58_address, inner, sudo_key, block_hash, codec, (), depth + 1
+            )
+            if threshold_1:
+                return inner_mode
+            if inner_mode != "full":
+                return "none"
+            return await self._multisig_call_mode(
+                origin, ms_acct.ss58_address, threshold, args, raw_inner, inner, block_hash, codec
             )
         if module == "Proxy" and func in ("proxy", "proxy_announced"):
             real = self._ss58_from_arg(args.get("real"))
             if not real:
-                return False
+                return "none"
             if func == "proxy_announced":
                 delegate_arg = self._ss58_from_arg(args.get("delegate"))
                 if delegate_arg != origin:
-                    return False
+                    return "none"
             force_type = args.get("force_proxy_type")
             proxies_val = await self.query("Proxy", "Proxies", [real], block_hash=block_hash)
             grants = (proxies_val or ([], 0))[0] or []
@@ -986,14 +1114,14 @@ class SubstrateConnection:
                 None,
             )
             if matched is None:
-                return False
+                return "none"
             delay = int(matched.get("delay", 0))
             inner = await self._decode_call_dict(args.get("call"), codec)
             if inner is None:
-                return False
+                return "none"
             if func == "proxy":
                 if delay != 0:
-                    return False
+                    return "none"
             else:
                 inner_hash = str(inner.get("call_hash") or "").lower()
                 anns_val = await self.query(
@@ -1011,12 +1139,12 @@ class SubstrateConnection:
                     and now - int(ann.get("height", now + 1)) >= delay
                     for ann in anns
                 ):
-                    return False
+                    return "none"
             next_filters = (*proxy_filters, str(matched.get("proxy_type")))
             return await self._call_targets_sudo(
                 real, inner, sudo_key, block_hash, codec, next_filters, depth + 1
             )
-        return False
+        return "none"
 
     async def _stateless_mldsa_codec(
         self,
@@ -1042,8 +1170,9 @@ class SubstrateConnection:
             )
         if await self.query(
             "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
-        ) is not True and not await self._is_sudo_key_at(
-            signer_address, block_hash, call=call, codec=codec
+        ) is not True and (
+            await self._sudo_override_mode_at(signer_address, block_hash, call=call, codec=codec)
+            not in ("disabled_pause_only", "full")
         ):
             raise SubstrateRequestException("post-quantum authorization is disabled on this chain")
         return codec
@@ -1184,12 +1313,12 @@ class SubstrateConnection:
         master_enabled = await self.query(
             "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
         )
-        is_sudo_key: Optional[bool] = None
+        sudo_mode: Optional[str] = None
         if master_enabled is not True:
-            is_sudo_key = await self._is_sudo_key_at(
+            sudo_mode = await self._sudo_override_mode_at(
                 keypair.ss58_address, block_hash, call=call, codec=codec
             )
-            if not is_sudo_key:
+            if sudo_mode not in ("disabled_pause_only", "full"):
                 raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
@@ -1205,11 +1334,11 @@ class SubstrateConnection:
 
             free_balance = int(((account or {}).get("data") or {}).get("free", 0))
             off_curve = rejects_legacy_public_keys(bytes(keypair.public_key))
-            if is_sudo_key is None:
-                is_sudo_key = await self._is_sudo_key_at(
+            if sudo_mode is None:
+                sudo_mode = await self._sudo_override_mode_at(
                     keypair.ss58_address, block_hash, call=call, codec=codec
                 )
-            if is_sudo_key:
+            if sudo_mode == "full":
                 descriptor = bytes(keypair.hashed_descriptor)
                 return HashedSigningSnapshot(
                     block_hash,
@@ -1221,6 +1350,8 @@ class SubstrateConnection:
                     int((account or {}).get("nonce", 0)),
                     0,
                 )
+            if master_enabled is not True:
+                raise SubstrateRequestException("hashed accounts are not enabled on this chain")
             if (
                 off_curve
                 and free_balance > 0

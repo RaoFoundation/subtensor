@@ -223,6 +223,7 @@ async function assertProtocolLiquidityInjected(preferredNetuid) {
       const previous = watched.find(({ netuid }) => netuid === current.netuid);
       return (
         previous &&
+        current.transferEnabled &&
         (current.alphaInEmission > 0n || current.taoInEmission > 0n) &&
         (current.alpha !== previous.alpha || current.tao !== previous.tao) &&
         (current.alpha >= previous.alpha || current.tao >= previous.tao)
@@ -559,13 +560,15 @@ async function injectionSnapshots() {
 
   const snapshots = [];
   for (const netuid of initializedNetuids) {
-    const [tao, alpha, alphaInEmission, taoInEmission, alphaOutEmission] = await Promise.all([
-      api.query.subtensorModule.subnetTAO(netuid),
-      api.query.subtensorModule.subnetAlphaIn(netuid),
-      api.query.subtensorModule.subnetAlphaInEmission(netuid),
-      api.query.subtensorModule.subnetTaoInEmission(netuid),
-      api.query.subtensorModule.subnetAlphaOutEmission(netuid),
-    ]);
+    const [tao, alpha, alphaInEmission, taoInEmission, alphaOutEmission, transferToggle] =
+      await Promise.all([
+        api.query.subtensorModule.subnetTAO(netuid),
+        api.query.subtensorModule.subnetAlphaIn(netuid),
+        api.query.subtensorModule.subnetAlphaInEmission(netuid),
+        api.query.subtensorModule.subnetTaoInEmission(netuid),
+        api.query.subtensorModule.subnetAlphaOutEmission(netuid),
+        api.query.subtensorModule.transferToggle(netuid),
+      ]);
     snapshots.push({
       netuid,
       tao: tao.toBigInt(),
@@ -573,6 +576,7 @@ async function injectionSnapshots() {
       alphaInEmission: alphaInEmission.toBigInt(),
       taoInEmission: taoInEmission.toBigInt(),
       alphaOutEmission: alphaOutEmission.toBigInt(),
+      transferEnabled: transferToggle.isTrue,
     });
   }
   return snapshots;

@@ -192,10 +192,13 @@ async def register_wallet(
             if supports_auto_register
             else requires_registration(payer_public)
         )
-        if payer_needs_finalized_reg and not await _registered(
-            substrate, payer_account, bytes(payer_public.hashed_descriptor), finalized
-        ):
-            raise ValueError("registration payer must already be registered in finalized state")
+        payer_registered = True
+        if requires_registration(payer_public):
+            payer_registered = await _registered(
+                substrate, payer_account, bytes(payer_public.hashed_descriptor), finalized
+            )
+            if payer_needs_finalized_reg and not payer_registered:
+                raise ValueError("registration payer must already be registered in finalized state")
         for descriptor in missing.values():
             if await descriptor_registration_enabled(substrate, descriptor) is not True:
                 raise ValueError("hashed wallet registration is not enabled for this scheme")
@@ -213,6 +216,16 @@ async def register_wallet(
             else [missing]
         )
         total = 0
+        if not payer_registered:
+            payer_desc = bytes(payer_public.hashed_descriptor)
+            payer_deposit_quote = await quote_hashed_registration_deposit(
+                substrate,
+                "MlDsaRegistrationDeposit" if payer_desc[0] == 2 else "RegistrationDeposit",
+                block_hash=head,
+            )
+            if payer_deposit_quote.amount_rao < 0:
+                raise ValueError("wallet registration reserve cannot be negative")
+            total += payer_deposit_quote.amount_rao
         fee = Balance.from_rao(0)
         transactions = []
         for group in groups:

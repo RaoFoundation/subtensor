@@ -517,11 +517,12 @@ def test_create_multisig_extrinsic_auto_max_weight_works_for_disabled_and_on_cur
             async def request(self, _method: str, _params):
                 return "0x" + "00" * 32
 
-        def __init__(self, **kw):
+        def __init__(self, *, pending_multisig=None, **kw):
             super().__init__(**kw)
             self._runtimes = _MultisigRuntimes()
             self._nonces = self._Nonces()
             self._session = self._Sessions()
+            self._pending_multisig = pending_multisig
             self.signed_calls: list[dict] = []
 
         async def get_chain_finalised_head(self):
@@ -541,7 +542,7 @@ def test_create_multisig_extrinsic_auto_max_weight_works_for_disabled_and_on_cur
 
         async def query(self, module: str, storage_function: str, params=None, block_hash=None):
             if module == "Multisig" and storage_function == "Multisigs":
-                return None
+                return self._pending_multisig
             return await super().query(module, storage_function, params, block_hash)
 
         async def create_signed_extrinsic(self, call, keypair, **_kw):
@@ -561,7 +562,41 @@ def test_create_multisig_extrinsic_auto_max_weight_works_for_disabled_and_on_cur
         "weight": {"ref_time": 999, "proof_size": 77}
     }
     try:
-        for kp in (on_curve_rot, fixed_pq):
+        # 1. Opening a 2-of-2 Sudo multisig (`Multisig.Multisigs == None`) yields
+        #    `DisabledPauseOnly`: off-curve `fixed_pq` succeeds while paused, whereas an
+        #    unregistered on-curve rotating signatory (`on_curve_rot`) MUST fail!
+        ms_rot = iface_mod._multisig_account(
+            [on_curve_rot.ss58_address, other.ss58_address], 2, 42, account_mode="safe"
+        )
+        opening_rot_transport = _MultisigTransport(
+            sudo_ss58=ms_rot.ss58_address,
+            enabled=False,
+            free_balance=0,
+            pending_multisig=None,
+        )
+        try:
+            asyncio.run(
+                opening_rot_transport.create_multisig_extrinsic(
+                    inner_sudo, on_curve_rot, ms_rot, max_weight=None
+                )
+            )
+        except Exception as exc:
+            assert "not enabled" in str(exc) or "registered" in str(exc)
+        else:
+            raise AssertionError(
+                "opening 2-of-2 Sudo multisig must NOT grant Full unregistered on-curve bypass"
+            )
+
+        # 2. Finalizing a 2-of-2 Sudo multisig (`other` already approved -> threshold met)
+        #    grants `Full` for `on_curve_rot`; opening still grants `DisabledPauseOnly` for
+        #    off-curve `fixed_pq`.
+        pending_from_other = {
+            "when": {"height": 5, "index": 1},
+            "deposit": 100,
+            "depositor": other.ss58_address,
+            "approvals": [other.ss58_address],
+        }
+        for kp, pending in ((on_curve_rot, pending_from_other), (fixed_pq, None)):
             ms = iface_mod._multisig_account(
                 [kp.ss58_address, other.ss58_address], 2, 42, account_mode="safe"
             )
@@ -569,6 +604,7 @@ def test_create_multisig_extrinsic_auto_max_weight_works_for_disabled_and_on_cur
                 sudo_ss58=ms.ss58_address,
                 enabled=False,
                 free_balance=0,
+                pending_multisig=pending,
             )
             composed = asyncio.run(
                 transport.create_multisig_extrinsic(inner_sudo, kp, ms, max_weight=None)
@@ -583,6 +619,7 @@ def test_create_multisig_extrinsic_auto_max_weight_works_for_disabled_and_on_cur
                 sudo_ss58="5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
                 enabled=False,
                 free_balance=0,
+                pending_multisig=pending,
             )
             try:
                 asyncio.run(

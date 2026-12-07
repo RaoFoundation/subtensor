@@ -283,10 +283,11 @@ async def _sender_auto_register_deposit_rao(
         return 0
     raw_substrate = getattr(substrate, "_substrate", substrate)
     head = await substrate.block_hash()
+    is_sudo_key_at = getattr(raw_substrate, "_is_sudo_key_at", None)
     if (
         head
-        and hasattr(raw_substrate, "_is_sudo_key_at")
-        and await raw_substrate._is_sudo_key_at(signer_pub.ss58_address, head, call=call)
+        and callable(is_sudo_key_at)
+        and await is_sudo_key_at(signer_pub.ss58_address, head, call=call)
     ):
         return 0
     legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
@@ -1031,8 +1032,11 @@ class Executor:
                 preview.effects.insert(
                     0, "recipient is already set up; no new reserve unless chain state rolls back"
                 )
-        if extras and "sender_auto_register_deposit_rao" in extras:
-            sender_dep = Balance.from_rao(extras["sender_auto_register_deposit_rao"])
+        sender_dep_rao = int((extras or {}).get("sender_auto_register_deposit_rao", 0))
+        fee_payer_id = bytes(ss58_decode(fee_payer))
+        dispatch_origin_id = bytes(ss58_decode(dispatch_origin))
+        if sender_dep_rao > 0:
+            sender_dep = Balance.from_rao(sender_dep_rao)
             preview.effects.insert(
                 0,
                 f"auto-register sender on first spend and permanently reserve {sender_dep}",
@@ -1045,8 +1049,12 @@ class Executor:
             free = int(data.get("free", 0))
             frozen = int(data.get("frozen", 0))
             minimum = int(await self.substrate.constant("Balances", "ExistentialDeposit") or 0)
-            base_required = preview.required_free.rao if preview.required_free is not None else 0
-            required = max(base_required + sender_dep.rao, sender_dep.rao + max(frozen, minimum))
+            base_required = (
+                preview.required_free.rao
+                if preview.required_free is not None and fee_payer_id == dispatch_origin_id
+                else 0
+            )
+            required = max(base_required + sender_dep_rao, sender_dep_rao + max(frozen, minimum))
             preview.required_free = Balance.from_rao(required)
             preview.available_free = Balance.from_rao(free)
             if free < required:
@@ -1087,7 +1095,10 @@ class Executor:
                 else:
                     spend = prepared.spend()
                     amount = spend.rao if isinstance(spend, Balance) else 0
-                    required = amount + deposit.rao + fee.rao + max(frozen, minimum)
+                    own_sender_dep = sender_dep_rao if fee_payer_id == dispatch_origin_id else 0
+                    required = (
+                        amount + deposit.rao + own_sender_dep + fee.rao + max(frozen, minimum)
+                    )
                     preview.required_free = Balance.from_rao(required)
                     preview.available_free = Balance.from_rao(free)
                     preview.estimated_fee = fee
@@ -1151,7 +1162,7 @@ class Executor:
                             str(Balance.from_rao(approval_deposit)),
                         )
                     )
-                reserves.setdefault(fee_payer_id, 0)
+                reserves[fee_payer_id] = reserves.get(fee_payer_id, 0) + sender_dep_rao
                 payers[fee_payer_id] = fee_payer
                 for payer_id, reserve in reserves.items():
                     payer = payers[payer_id]

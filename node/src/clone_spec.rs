@@ -27,7 +27,7 @@ use jsonrpsee::{
     rpc_params,
 };
 use serde_json::{Value, json};
-use sp_runtime::codec::Encode;
+use sp_runtime::codec::{DecodeAll, Encode};
 
 use crate::cli::CloneStateCmd;
 
@@ -376,6 +376,59 @@ fn patch_raw_chainspec_file(
     Ok(())
 }
 
+/// Detect whether an exported raw chainspec comes from a pre-500 legacy runtime whose
+/// `Aura::Authorities` / `Grandpa::Authorities` / `:grandpa_authorities` store untagged
+/// 32-byte `sr25519` / `ed25519` authority keys.
+///
+/// Legacy 32-byte authority lists and post-500 tagged (`>= 33`-byte) hybrid authority lists are
+/// strictly disjoint under `DecodeAll` for non-empty sets. Writing 33-byte tagged entries into a
+/// pre-500 snapshot would leave the exported pre-500 WASM unable to decode its own authority set.
+fn snapshot_uses_legacy_authority_format(top: &serde_json::Map<String, Value>) -> bool {
+    let decode_hex = |key: &str| -> Option<Vec<u8>> {
+        let s = top.get(key)?.as_str()?;
+        hex::decode(s.trim_start_matches("0x")).ok()
+    };
+
+    if let Some(raw) = decode_hex(&storage_key("Aura", "Authorities")) {
+        if let Ok(legacy) =
+            Vec::<sp_consensus_aura::sr25519::AuthorityId>::decode_all(&mut raw.as_slice())
+            && !legacy.is_empty()
+        {
+            return true;
+        }
+        if let Ok(hybrid) = Vec::<node_subtensor_runtime::AuraId>::decode_all(&mut raw.as_slice())
+            && !hybrid.is_empty()
+        {
+            return false;
+        }
+    }
+
+    if let Some(raw) = decode_hex(&storage_key("Grandpa", "Authorities")) {
+        if let Ok(legacy) =
+            Vec::<(sp_consensus_grandpa::AuthorityId, u64)>::decode_all(&mut raw.as_slice())
+            && !legacy.is_empty()
+        {
+            return true;
+        }
+        if let Ok(hybrid) =
+            Vec::<(node_subtensor_runtime::GrandpaId, u64)>::decode_all(&mut raw.as_slice())
+            && !hybrid.is_empty()
+        {
+            return false;
+        }
+    }
+
+    if let Some(raw) = decode_hex(&to_hex(GRANDPA_AUTHORITIES_WELL_KNOWN_KEY))
+        && let Some((&0x01, rest)) = raw.split_first()
+        && let Ok(legacy) = Vec::<(sp_consensus_grandpa::AuthorityId, u64)>::decode_all(&mut &*rest)
+        && !legacy.is_empty()
+    {
+        return true;
+    }
+
+    false
+}
+
 fn patch_raw_spec(spec: &mut Value, validators: &[&'static str]) -> CloneResult<()> {
     let sudo = validators
         .first()
@@ -386,20 +439,40 @@ fn patch_raw_spec(spec: &mut Value, validators: &[&'static str]) -> CloneResult<
         .and_then(Value::as_object_mut)
         .ok_or_else(|| "missing or invalid genesis.raw.top".to_string())?;
 
-    let aura_keys = validators
-        .iter()
-        .map(|seed| crate::chain_spec::authority_keys_from_seed(seed).0)
-        .collect::<Vec<_>>();
+    let use_legacy = snapshot_uses_legacy_authority_format(top);
+    let (aura_encoded, grandpa_encoded) = if use_legacy {
+        let aura_keys = validators
+            .iter()
+            .map(|seed| {
+                crate::chain_spec::get_from_seed::<sp_consensus_aura::sr25519::AuthorityId>(seed)
+            })
+            .collect::<Vec<_>>();
+        let grandpa_entries = validators
+            .iter()
+            .map(|seed| {
+                (
+                    crate::chain_spec::get_from_seed::<sp_consensus_grandpa::AuthorityId>(seed),
+                    1u64,
+                )
+            })
+            .collect::<Vec<_>>();
+        (aura_keys.encode(), grandpa_entries.encode())
+    } else {
+        let aura_keys = validators
+            .iter()
+            .map(|seed| crate::chain_spec::authority_keys_from_seed(seed).0)
+            .collect::<Vec<_>>();
+        let grandpa_entries = validators
+            .iter()
+            .map(|seed| (crate::chain_spec::authority_keys_from_seed(seed).1, 1u64))
+            .collect::<Vec<_>>();
+        (aura_keys.encode(), grandpa_entries.encode())
+    };
+
     top.insert(
         storage_key("Aura", "Authorities"),
-        Value::String(to_hex(&aura_keys.encode())),
+        Value::String(to_hex(&aura_encoded)),
     );
-
-    let grandpa_entries = validators
-        .iter()
-        .map(|seed| (crate::chain_spec::authority_keys_from_seed(seed).1, 1u64))
-        .collect::<Vec<_>>();
-    let grandpa_encoded = grandpa_entries.encode();
 
     top.insert(
         storage_key("Grandpa", "Authorities"),
@@ -653,6 +726,91 @@ mod tests {
         assert_eq!(spec.get("chainType"), Some(&json!("Local")));
         assert_eq!(spec.get("bootNodes"), Some(&json!([])));
         assert_eq!(spec.get("codeSubstitutes"), Some(&json!({})));
+    }
+
+    #[test]
+    fn patch_raw_spec_preserves_legacy_32byte_authority_format_for_pre500_snapshots() {
+        let mut spec = make_minimal_spec();
+        let top = spec
+            .pointer_mut("/genesis/raw/top")
+            .and_then(Value::as_object_mut)
+            .expect("top should be object");
+        let existing_legacy_aura = vec![crate::chain_spec::get_from_seed::<
+            sp_consensus_aura::sr25519::AuthorityId,
+        >("Charlie")];
+        let existing_legacy_grandpa = vec![(
+            crate::chain_spec::get_from_seed::<sp_consensus_grandpa::AuthorityId>("Charlie"),
+            1u64,
+        )];
+        top.insert(
+            storage_key("Aura", "Authorities"),
+            Value::String(to_hex(&existing_legacy_aura.encode())),
+        );
+        top.insert(
+            storage_key("Grandpa", "Authorities"),
+            Value::String(to_hex(&existing_legacy_grandpa.encode())),
+        );
+
+        patch_raw_spec(&mut spec, &["Alice", "Bob"]).expect("patch should succeed");
+
+        let top = spec
+            .pointer("/genesis/raw/top")
+            .and_then(Value::as_object)
+            .expect("top should be object");
+        let aura_raw = hex::decode(
+            top.get(&storage_key("Aura", "Authorities"))
+                .and_then(Value::as_str)
+                .expect("aura")
+                .trim_start_matches("0x"),
+        )
+        .expect("hex");
+        let decoded_aura =
+            Vec::<sp_consensus_aura::sr25519::AuthorityId>::decode_all(&mut aura_raw.as_slice())
+                .expect("pre-500 snapshot must retain legacy 32-byte Aura authorities");
+        assert_eq!(
+            decoded_aura,
+            vec![
+                crate::chain_spec::get_from_seed::<sp_consensus_aura::sr25519::AuthorityId>(
+                    "Alice"
+                ),
+                crate::chain_spec::get_from_seed::<sp_consensus_aura::sr25519::AuthorityId>("Bob"),
+            ]
+        );
+
+        let grandpa_raw = hex::decode(
+            top.get(&storage_key("Grandpa", "Authorities"))
+                .and_then(Value::as_str)
+                .expect("grandpa")
+                .trim_start_matches("0x"),
+        )
+        .expect("hex");
+        let decoded_grandpa = Vec::<(sp_consensus_grandpa::AuthorityId, u64)>::decode_all(
+            &mut grandpa_raw.as_slice(),
+        )
+        .expect("pre-500 snapshot must retain legacy 32-byte GRANDPA authorities");
+        assert_eq!(
+            decoded_grandpa,
+            vec![
+                (
+                    crate::chain_spec::get_from_seed::<sp_consensus_grandpa::AuthorityId>("Alice"),
+                    1u64
+                ),
+                (
+                    crate::chain_spec::get_from_seed::<sp_consensus_grandpa::AuthorityId>("Bob"),
+                    1u64
+                ),
+            ]
+        );
+
+        let wk_raw = hex::decode(
+            top.get(&to_hex(GRANDPA_AUTHORITIES_WELL_KNOWN_KEY))
+                .and_then(Value::as_str)
+                .expect("well-known grandpa")
+                .trim_start_matches("0x"),
+        )
+        .expect("hex");
+        assert_eq!(wk_raw.first(), Some(&0x01));
+        assert_eq!(wk_raw.get(1..), Some(grandpa_raw.as_slice()));
     }
 
     #[test]

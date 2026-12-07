@@ -669,7 +669,10 @@ fn persist_pq_seed(
 fn split_profile_prefix(suri: &str) -> (Option<ConsensusKeyProfile>, &str) {
     let trimmed = suri.trim();
     if trimmed.starts_with(session::PQ_SESSION_URI_PREFIX) {
-        return (None, trimmed);
+        let profile = session::parse_session_uri(trimmed)
+            .ok()
+            .map(|(_, profile, _)| profile);
+        return (profile, trimmed);
     }
     if let Some((prefix, rest)) = trimmed.split_once(':')
         && !prefix.contains(' ')
@@ -1841,5 +1844,74 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir_plain);
+    }
+
+    #[test]
+    fn session_uri_with_raw_rotating_pubkeys_inserts_with_embedded_profile() {
+        let ks = PqKeystore::new(Arc::new(MemoryKeystore::new()), None).expect("ks");
+
+        // Rotating ML-DSA-65 session URI inserted with raw 1952-byte gen-0 public key.
+        let ml_secret = [0x42u8; 32];
+        let (_i, ml_desc, ml_pk0) = session::resolve_consensus_identity_with_mode(
+            &ml_secret,
+            session::ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            true,
+        )
+        .expect("ml identity");
+        let ml_uri = session::format_session_uri(
+            session::ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingMlDsa65,
+            &ml_secret,
+        );
+        ks.insert(AURA, &ml_uri, &ml_pk0)
+            .expect("raw gen-0 rotating ML-DSA pubkey must use embedded session URI profile");
+        let ml_rot = RotatingAuthorityId::new(
+            descriptor_account_id(&ml_desc),
+            ConsensusKeyProfile::RotatingMlDsa65,
+            0,
+            ml_pk0,
+        )
+        .expect("rot");
+        let ml_aura = aura::AuthorityId::from_rotating(ml_rot).expect("aura");
+        assert!(ks.has_keys(&[(ml_aura.raw_bytes().to_vec(), AURA)]));
+        let sig_raw = ks
+            .sign_with(AURA, aura::CRYPTO_ID, ml_aura.raw_bytes(), b"rot-ml")
+            .expect("sign")
+            .expect("sig");
+        let sig = aura::AuthoritySignature::decode(&mut sig_raw.as_slice()).expect("decode");
+        assert!(aura::AuthorityPair::verify(&sig, b"rot-ml", &ml_aura));
+
+        // Rotating classical Sr25519 session URI inserted with raw 32-byte gen-0 public key.
+        let sr_secret = [0x43u8; 32];
+        let (_i, sr_desc, sr_pk0) = session::resolve_consensus_identity_with_mode(
+            &sr_secret,
+            session::ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingSr25519,
+            true,
+        )
+        .expect("sr identity");
+        let sr_uri = session::format_session_uri(
+            session::ConsensusRole::Aura,
+            ConsensusKeyProfile::RotatingSr25519,
+            &sr_secret,
+        );
+        ks.insert(AURA, &sr_uri, &sr_pk0)
+            .expect("raw gen-0 rotating Sr25519 pubkey must use embedded session URI profile");
+        let sr_rot = RotatingAuthorityId::new(
+            descriptor_account_id(&sr_desc),
+            ConsensusKeyProfile::RotatingSr25519,
+            0,
+            sr_pk0,
+        )
+        .expect("rot");
+        let sr_aura = aura::AuthorityId::from_rotating(sr_rot).expect("aura");
+        assert!(ks.has_keys(&[(sr_aura.raw_bytes().to_vec(), AURA)]));
+        let sr_sig_raw = ks
+            .sign_with(AURA, aura::CRYPTO_ID, sr_aura.raw_bytes(), b"rot-sr")
+            .expect("sign")
+            .expect("sig");
+        let sr_sig = aura::AuthoritySignature::decode(&mut sr_sig_raw.as_slice()).expect("decode");
+        assert!(aura::AuthorityPair::verify(&sr_sig, b"rot-sr", &sr_aura));
     }
 }

@@ -616,10 +616,6 @@ async def with_recipient_registration(
         # Registrations cannot be removed or have their descriptor changed.
         # Finality therefore supplies the safety normally provided by the guard.
         return call, {"hashed_registration_finalized_at": finalized_hash}
-    if not registrations:
-        # All unregistered recipients are off-curve rotating accounts that auto-register
-        # on first spend; submit the call directly with no registration batch or deposit.
-        return (await atomic_calls(substrate, call) if as_calls else call), {}
     # A check-only guard fails closed after a reorg without granting proxies the
     # authority to sponsor registration. Only first-use registration reserves.
     guarded = [*registrations, *await atomic_calls(substrate, call)]

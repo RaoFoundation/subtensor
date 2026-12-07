@@ -287,10 +287,8 @@ def _decompresses_edwards_y(account: bytes) -> bool:
     p = _CURVE25519_P
     y = (int.from_bytes(account, "little") & ((1 << 255) - 1)) % p
     yy = (y * y) % p
-    ok, r = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
-    if not ok:
-        return False
-    return not (r == 0 and (account[31] & 0x80) != 0)
+    ok, _r = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
+    return ok
 
 
 def _decompresses_ristretto(account: bytes) -> bool:
