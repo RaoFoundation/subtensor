@@ -951,8 +951,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 588,
-          "url": "/code/pallets/lending/src/lib.rs#L588",
+          "line": 584,
+          "url": "/code/pallets/lending/src/lib.rs#L584",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -969,8 +969,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 584,
-          "url": "/code/pallets/lending/src/lib.rs#L584",
+          "line": 580,
+          "url": "/code/pallets/lending/src/lib.rs#L580",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1247,7 +1247,7 @@
     },
     "CloseInsolvent": {
       "code": "insufficient_balance",
-      "description": "The short cannot pay for its close: its proceeds and collateral cannot pay for the buy-back of its alpha at the current pool price. A close is paid from the locked TAO only, never from the free balance, and it is all or nothing, so the short stays open until the price falls enough or its collateral runs out. The buy-back price includes a safety margin on the rounded-up pool cost. Once the chain has tried to close it, at a random block of the day after its longest duration, it pays the highest rate, and the chain tries the full close again at each interest charge, until the close can be paid or the short defaults. Collateral is fixed at the open and cannot be added. A buying long fails with this error at its close when all its locked alpha would sell for less than the TAO it borrowed, or when the pool takes only a part of that sale: the buying long stays open until the price rises enough or it defaults. A borrow (`close_long`) never fails with this error.",
+      "description": "The short cannot pay for its close: its proceeds and collateral cannot pay for the buy-back of its alpha at the current pool price. A close is paid from the locked TAO only, never from the free balance, and it is all or nothing, so the short stays open until the price falls enough or its collateral runs out. The buy-back price includes a safety margin on the rounded-up pool cost. The chain never closes a short by its age. Collateral is fixed at the open and cannot be added. A buying long fails with this error at its close when all its locked alpha would sell for less than the TAO it borrowed, or when the pool takes only a part of that sale: the buying long stays open until the price rises enough or it defaults. A borrow (`close_long`) never fails with this error.",
       "docs_url": "/docs/errors/chain/CloseInsolvent",
       "markdown_url": "/llms.mdx/docs/errors/chain/CloseInsolvent/content.md",
       "pallets": [
@@ -1257,8 +1257,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 565,
-          "url": "/code/pallets/lending/src/lib.rs#L565",
+          "line": 561,
+          "url": "/code/pallets/lending/src/lib.rs#L561",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1779,8 +1779,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 556,
-          "url": "/code/pallets/lending/src/lib.rs#L556",
+          "line": 552,
+          "url": "/code/pallets/lending/src/lib.rs#L552",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3072,8 +3072,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 559,
-          "url": "/code/pallets/lending/src/lib.rs#L559",
+          "line": 555,
+          "url": "/code/pallets/lending/src/lib.rs#L555",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3152,8 +3152,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 580,
-          "url": "/code/pallets/lending/src/lib.rs#L580",
+          "line": 576,
+          "url": "/code/pallets/lending/src/lib.rs#L576",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3575,8 +3575,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 567,
-          "url": "/code/pallets/lending/src/lib.rs#L567",
+          "line": 563,
+          "url": "/code/pallets/lending/src/lib.rs#L563",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4178,8 +4178,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 577,
-          "url": "/code/pallets/lending/src/lib.rs#L577",
+          "line": 573,
+          "url": "/code/pallets/lending/src/lib.rs#L573",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4196,8 +4196,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 573,
-          "url": "/code/pallets/lending/src/lib.rs#L573",
+          "line": 569,
+          "url": "/code/pallets/lending/src/lib.rs#L569",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5517,8 +5517,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 569,
-          "url": "/code/pallets/lending/src/lib.rs#L569",
+          "line": 565,
+          "url": "/code/pallets/lending/src/lib.rs#L565",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6243,27 +6243,9 @@
         }
       ]
     },
-    "ShortInterestCapExceeded": {
-      "code": "limit_exceeded",
-      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's TAO at the start of the block, less the proceeds of this short. A buy earlier in the same block does not add room. The `market` runtime API gives the room left as `cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short or wait for other shorts to end.",
-      "docs_url": "/docs/errors/chain/ShortInterestCapExceeded",
-      "markdown_url": "/llms.mdx/docs/errors/chain/ShortInterestCapExceeded/content.md",
-      "pallets": [
-        "Lending"
-      ],
-      "sources": [
-        {
-          "pallet": "Lending",
-          "path": "pallets/lending/src/lib.rs",
-          "line": 549,
-          "url": "/code/pallets/lending/src/lib.rs#L549",
-          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
-        }
-      ]
-    },
     "ShortingDisabled": {
       "code": "disabled",
-      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch. `btcli lending params` shows both switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block, which the checks of an open read. Retry in the next block.",
+      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, defaults and settles. Longs have their own switch. `btcli lending params` shows both switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block, which the checks of an open read. Retry in the next block.",
       "docs_url": "/docs/errors/chain/ShortingDisabled",
       "markdown_url": "/llms.mdx/docs/errors/chain/ShortingDisabled/content.md",
       "pallets": [
