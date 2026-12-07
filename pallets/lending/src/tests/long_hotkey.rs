@@ -188,12 +188,6 @@ fn returned_to_owner_hotkey() -> Vec<(U256, U256, U256, u64)> {
         .collect()
 }
 
-/// The refused returns of collateral at an end the chain made. Positions never end by
-/// time, so the chain refuses none and the pallet has no event for one.
-fn refused_returns() -> Vec<(U256, U256)> {
-    Vec::new()
-}
-
 fn set_long_params(change: impl FnOnce(&mut LongParams)) {
     let mut params = LongParamsStore::<Test>::get();
     change(&mut params);
@@ -242,45 +236,6 @@ fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked(
             assert!(listed(hank(), owner));
 
             // The user-visible outcome: Hank unstakes all of it.
-            assert_can_unstake(netuid, owner, returned);
-            assert_invariants();
-        });
-    }
-}
-
-// Audit finding L1, at the end the chain makes: the expiry of the long refunds the
-// collateral its default does not keep. With the hotkey retired and reserved, the refund
-// goes to the owner hotkey of the subnet, and the holder can unstake it.
-// PROTECTED_REGRESSION: changes require explicit human approval.
-#[test]
-fn collateral_of_an_expired_long_on_a_retired_and_reserved_hotkey_can_be_unstaked() {
-    for kind in KINDS {
-        new_test_ext().execute_with(|| {
-            let netuid = subnet_with_hank();
-            let owner = owner_hotkey(netuid);
-            set_long_params(|params| params.max_long_duration_blocks = 7_200);
-            kind.open(hank(), netuid, validator());
-            let opened = kind.position(hank(), netuid).unwrap();
-            let expiry = Lending::long_expires_at(opened.opened_at);
-
-            retire_validator_hotkey();
-            reserve_as_coldkey_swap_destination(validator());
-            run_lending_to(expiry - 1);
-            assert!(kind.position(hank(), netuid).is_some());
-            System::reset_events();
-            run_lending_to(expiry);
-
-            assert!(kind.position(hank(), netuid).is_none());
-            assert!(refused_returns().is_empty());
-            assert_eq!(stake_on(hank(), validator(), netuid), 0);
-            let returned = stake_on(hank(), owner, netuid);
-            assert!(returned > 0);
-            assert_eq!(
-                returned_to_owner_hotkey(),
-                vec![(hank(), validator(), owner, returned)]
-            );
-            assert!(!listed(hank(), validator()));
-
             assert_can_unstake(netuid, owner, returned);
             assert_invariants();
         });

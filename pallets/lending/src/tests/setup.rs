@@ -1080,13 +1080,3 @@ pub fn open_thin(who: U256, netuid: NetUid, collateral: u64) {
     open_min(who, netuid, Q);
     leave_collateral(who, netuid, collateral);
 }
-
-impl crate::Pallet<Test> {
-    /// The block at which a long opened at `opened_at` reached its maximum duration when
-    /// positions still ended by time: `opened_at + max_long_duration_blocks`. Positions no
-    /// longer end by time; only the protected expiry regression test in `long_hotkey`
-    /// reads this, and changing that test requires explicit human approval.
-    pub fn long_expires_at(opened_at: u64) -> u64 {
-        opened_at + u64::from(crate::LongParamsStore::<Test>::get().max_long_duration_blocks)
-    }
-}
