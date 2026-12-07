@@ -7,23 +7,36 @@ use wasm_bindgen::prelude::*;
 
 use crate::errors::{to_js_err, value_err};
 
-/// Crypto type codes, matching the py-substrate-interface / btwallet
-/// convention (`CRYPTO_ED25519 = 0`, `CRYPTO_SR25519 = 1`).
+/// Crypto type codes, matching the py-substrate-interface / btwallet / bittensor-core convention.
 #[wasm_bindgen]
 #[derive(Clone, Copy)]
 pub enum CryptoType {
     Ed25519 = 0,
     Sr25519 = 1,
+    Ecdsa = 2,
     Hashed = 4,
     HashedEd25519 = 6,
+    MlDsa65 = 7,
+    MlDsa65Fixed = 8,
+    Falcon512 = 9,
+    Falcon512Hashed = 10,
+    Falcon1024 = 11,
+    Falcon1024Hashed = 12,
 }
 
 fn crypto_code(crypto_type: Option<CryptoType>) -> u8 {
     match crypto_type.unwrap_or(CryptoType::Sr25519) {
         CryptoType::Ed25519 => keys::CRYPTO_ED25519,
         CryptoType::Sr25519 => keys::CRYPTO_SR25519,
+        CryptoType::Ecdsa => keys::CRYPTO_ECDSA,
         CryptoType::Hashed => keys::CRYPTO_HASHED,
         CryptoType::HashedEd25519 => keys::CRYPTO_HASHED_ED25519,
+        CryptoType::MlDsa65 => keys::CRYPTO_MLDSA65,
+        CryptoType::MlDsa65Fixed => keys::CRYPTO_MLDSA65_FIXED,
+        CryptoType::Falcon512 => keys::CRYPTO_FALCON512,
+        CryptoType::Falcon512Hashed => keys::CRYPTO_FALCON512_HASHED,
+        CryptoType::Falcon1024 => keys::CRYPTO_FALCON1024,
+        CryptoType::Falcon1024Hashed => keys::CRYPTO_FALCON1024_HASHED,
     }
 }
 
@@ -76,12 +89,14 @@ impl Keypair {
         crypto_type: Option<CryptoType>,
         password: Option<String>,
         account_type: Option<String>,
+        off_curve: Option<bool>,
     ) -> Result<Keypair, JsValue> {
-        let inner = keys::Keypair::from_mnemonic(
+        let inner = keys::Keypair::from_mnemonic_with_mode(
             mnemonic,
             keys::account_crypto_type(crypto_code(crypto_type), account_type.as_deref())
                 .map_err(to_js_err)?,
             password.as_deref(),
+            off_curve.unwrap_or(true),
         )
         .map_err(to_js_err)?;
         Ok(Self { inner })
@@ -103,11 +118,13 @@ impl Keypair {
         seed: &[u8],
         crypto_type: Option<CryptoType>,
         account_type: Option<String>,
+        off_curve: Option<bool>,
     ) -> Result<Keypair, JsValue> {
-        let inner = keys::Keypair::from_seed(
+        let inner = keys::Keypair::from_seed_with_mode(
             seed,
             keys::account_crypto_type(crypto_code(crypto_type), account_type.as_deref())
                 .map_err(to_js_err)?,
+            off_curve.unwrap_or(true),
         )
         .map_err(to_js_err)?;
         Ok(Self { inner })
@@ -127,11 +144,13 @@ impl Keypair {
         private_key: &str,
         crypto_type: Option<CryptoType>,
         account_type: Option<String>,
+        off_curve: Option<bool>,
     ) -> Result<Keypair, JsValue> {
-        let inner = keys::Keypair::from_private_key(
+        let inner = keys::Keypair::from_private_key_with_mode(
             private_key,
             keys::account_crypto_type(crypto_code(crypto_type), account_type.as_deref())
                 .map_err(to_js_err)?,
+            off_curve.unwrap_or(true),
         )
         .map_err(to_js_err)?;
         Ok(Self { inner })
@@ -190,9 +209,37 @@ impl Keypair {
         keys::Keypair::generate_mnemonic(n_words.unwrap_or(12) as usize).map_err(to_js_err)
     }
 
+    /// Generate a fresh mnemonic defaulting to off-curve for PQ/rotating wallet types (`offCurve = true`).
+    #[wasm_bindgen(js_name = generateOffCurveMnemonic)]
+    pub fn generate_off_curve_mnemonic(
+        n_words: Option<u32>,
+        crypto_type: Option<CryptoType>,
+        account_type: Option<String>,
+        off_curve: Option<bool>,
+    ) -> Result<String, JsValue> {
+        let code = keys::account_crypto_type(crypto_code(crypto_type), account_type.as_deref())
+            .map_err(to_js_err)?;
+        keys::Keypair::generate_mnemonic_for_crypto(
+            n_words.unwrap_or(12) as usize,
+            code,
+            off_curve.unwrap_or(true),
+        )
+        .map_err(to_js_err)
+    }
+
     #[wasm_bindgen(getter, js_name = cryptoType)]
     pub fn crypto_type(&self) -> u8 {
         self.inner.crypto_type()
+    }
+
+    #[wasm_bindgen(getter, js_name = isOffCurve)]
+    pub fn is_off_curve(&self) -> bool {
+        self.inner.is_off_curve()
+    }
+
+    #[wasm_bindgen(getter, js_name = requiresUpfrontRegistration)]
+    pub fn requires_upfront_registration(&self) -> bool {
+        self.inner.requires_upfront_registration()
     }
 
     #[wasm_bindgen(getter, js_name = publicKey)]
@@ -234,6 +281,14 @@ pub fn verify_signature(
 ) -> Result<bool, JsValue> {
     let message = coerce_message_bytes(message)?;
     keys::verify(&message, signature, ss58_address, crypto_code(crypto_type)).map_err(to_js_err)
+}
+
+/// Return true iff a 32-byte account ID is off both Ed25519 (ZIP-215) and Ristretto255 (Sr25519).
+#[wasm_bindgen(js_name = rejectsLegacyPublicKeys)]
+pub fn rejects_legacy_public_keys(account: &[u8]) -> Result<bool, JsValue> {
+    let bytes = <[u8; 32]>::try_from(account)
+        .map_err(|_| value_err("account ID must be exactly 32 bytes"))?;
+    Ok(keys::rejects_legacy_public_keys(&bytes))
 }
 
 /// Decode an SS58 address to its raw 32-byte public key.

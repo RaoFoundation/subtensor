@@ -11,18 +11,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from dataclasses import replace
 from hashlib import blake2b
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from ..mldsa import supports_fixed_profile
 from ..sp_core import (
+    CRYPTO_ECDSA,
+    ECDSA_SIGNATURE_LEN,
     FALCON_CRYPTO_TYPES,
     PQ_CRYPTO_TYPES,
     PQ_PROFILES,
     REGISTERED_CRYPTO_TYPES,
     is_stateless_pq,
     pq_lengths,
+    rejects_legacy_public_keys,
 )
 from .codec import is_valid_ss58_address as _is_valid_ss58_address
 from .codec import multisig_account as _multisig_account
@@ -172,6 +176,9 @@ class QueryMapResult:
         item = self.records[self._index]
         self._index += 1
         return item
+
+
+_SUDO_CALL_CONTEXT: ContextVar[Any] = ContextVar("_sudo_call_context", default=None)
 
 
 class SubstrateConnection:
@@ -639,7 +646,12 @@ class SubstrateConnection:
                 else await self.get_chain_finalised_head()
             )
             # An unsupported or disabled runtime must not consume a local nonce reservation.
-            codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            codec = await self._stateless_mldsa_codec(
+                block_hash,
+                keypair.crypto_type,
+                signer_address=keypair.ss58_address,
+                call=call,
+            )
             _require_spec_version(codec, expected_spec_version)
             if hashed_signing_snapshot is not None:
                 expected = hashed_signing_snapshot.nonce + hashed_generation_offset
@@ -754,7 +766,273 @@ class SubstrateConnection:
             signature=signature,
         )
 
-    async def _stateless_mldsa_codec(self, block_hash: str, crypto_type: int = 8):
+    async def _is_sudo_key_at(
+        self,
+        signer_address: Optional[str],
+        block_hash: str,
+        *,
+        call: Any = None,
+        codec: Any = None,
+    ) -> bool:
+        if not signer_address:
+            return False
+        try:
+            sudo_key = await self.query("Sudo", "Key", block_hash=block_hash)
+        except Exception:
+            return False
+        if not sudo_key:
+            return False
+        if sudo_key == signer_address:
+            return True
+        candidates: list[Any] = []
+        if call is not None:
+            candidates.append(call)
+        ctx_call = _SUDO_CALL_CONTEXT.get()
+        if ctx_call is not None and ctx_call is not call:
+            candidates.append(ctx_call)
+        if not candidates:
+            return False
+        try:
+            active_codec = codec if codec is not None else await self._runtimes.codec_at(block_hash)
+            for candidate in candidates:
+                decoded = await self._decode_call_dict(candidate, active_codec)
+                if decoded is not None and await self._call_targets_sudo(
+                    signer_address, decoded, str(sudo_key), block_hash, active_codec, ()
+                ):
+                    return True
+            return False
+        except Exception:
+            return False
+
+    async def _decode_call_dict(self, call: Any, codec: Any) -> Optional[dict]:
+        if isinstance(call, dict) and "call_module" in call and "call_function" in call:
+            return call
+        if isinstance(call, str) and call.startswith("0x"):
+            raw = bytes.fromhex(call[2:])
+        elif hasattr(call, "data"):
+            raw = bytes(call.data)
+        elif isinstance(call, (bytes, bytearray, memoryview)):
+            raw = bytes(call)
+        else:
+            return None
+        decoded = codec.decode_call(raw)
+        return decoded if isinstance(decoded, dict) else None
+
+    @staticmethod
+    def _ss58_from_arg(value: Any) -> Optional[str]:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            return SubstrateConnection._ss58_from_arg(value.get("Id"))
+        return None
+
+    @staticmethod
+    def _proxy_filters_allow(filters: tuple[str, ...], call_dict: dict) -> bool:
+        module = call_dict.get("call_module")
+        func = call_dict.get("call_function")
+        for proxy_type in filters:
+            if proxy_type == "Any":
+                continue
+            if (
+                proxy_type == "SudoUncheckedSetCode"
+                and module == "Sudo"
+                and func == "sudo_unchecked_weight"
+            ):
+                args = {a["name"]: a["value"] for a in (call_dict.get("call_args") or [])}
+                nested = args.get("call")
+                if (
+                    isinstance(nested, dict)
+                    and nested.get("call_module") == "System"
+                    and nested.get("call_function") == "set_code"
+                ):
+                    continue
+            return False
+        return True
+
+    @staticmethod
+    def _derivative_ss58(origin_ss58: str, index: int, *, safe: bool) -> Optional[str]:
+        who = bytes.fromhex(_ss58_decode(origin_ss58))
+        idx_bytes = int(index).to_bytes(2, "little")
+        if not safe:
+            digest = blake2b(b"modlpy/utilisuba" + who + idx_bytes, digest_size=32).digest()
+            return _ss58_encode(digest, SS58_FORMAT)
+        domain = b"subtensor/safe-derivative/v1"
+        prefix = bytes([len(domain) << 2]) + domain + who + idx_bytes
+        for attempt in range(64):
+            cand = blake2b(prefix + bytes((attempt,)), digest_size=32).digest()
+            if rejects_legacy_public_keys(cand):
+                return _ss58_encode(cand, SS58_FORMAT)
+        return None
+
+    async def _is_direct_any_sudo_delegate(
+        self, origin: str, sudo_key: str, block_hash: str
+    ) -> bool:
+        proxies_val = await self.query("Proxy", "Proxies", [sudo_key], block_hash=block_hash)
+        grants = (proxies_val or ([], 0))[0] or []
+        return any(
+            g.get("delegate") == origin
+            and g.get("proxy_type") == "Any"
+            and int(g.get("delay", 0)) == 0
+            for g in grants
+        )
+
+    async def _call_targets_sudo(
+        self,
+        origin: str,
+        call_dict: dict,
+        sudo_key: str,
+        block_hash: str,
+        codec: Any,
+        proxy_filters: tuple[str, ...],
+        depth: int = 0,
+    ) -> bool:
+        if depth >= 16 or not self._proxy_filters_allow(proxy_filters, call_dict):
+            return False
+        module = call_dict.get("call_module")
+        func = call_dict.get("call_function")
+        args = {a["name"]: a["value"] for a in (call_dict.get("call_args") or [])}
+
+        if module == "Sudo":
+            return origin == sudo_key
+        if module == "MevShield" and func == "submit_encrypted":
+            return origin == sudo_key or await self._is_direct_any_sudo_delegate(
+                origin, sudo_key, block_hash
+            )
+        if module == "Utility":
+            if func in ("batch", "batch_all", "force_batch"):
+                calls = args.get("calls") or []
+                if not calls:
+                    return False
+                for raw_inner in calls:
+                    inner = await self._decode_call_dict(raw_inner, codec)
+                    if inner is None or not await self._call_targets_sudo(
+                        origin, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
+                    ):
+                        return False
+                return True
+            if func == "with_weight":
+                inner = await self._decode_call_dict(args.get("call"), codec)
+                return inner is not None and await self._call_targets_sudo(
+                    origin, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
+                )
+            if func == "if_else":
+                main = await self._decode_call_dict(args.get("main"), codec)
+                fallback = await self._decode_call_dict(args.get("fallback"), codec)
+                return (
+                    main is not None
+                    and fallback is not None
+                    and await self._call_targets_sudo(
+                        origin, main, sudo_key, block_hash, codec, proxy_filters, depth + 1
+                    )
+                    and await self._call_targets_sudo(
+                        origin, fallback, sudo_key, block_hash, codec, proxy_filters, depth + 1
+                    )
+                )
+            if func in ("as_derivative", "as_protected_derivative", "as_safe_derivative"):
+                child = self._derivative_ss58(
+                    origin, int(args["index"]), safe=(func == "as_safe_derivative")
+                )
+                inner = await self._decode_call_dict(args.get("call"), codec)
+                return (
+                    child is not None
+                    and inner is not None
+                    and await self._call_targets_sudo(
+                        child, inner, sudo_key, block_hash, codec, proxy_filters, depth + 1
+                    )
+                )
+            return False
+        if module == "Multisig" and func in (
+            "as_multi",
+            "as_multi_safe",
+            "as_multi_threshold_1",
+            "as_multi_threshold_1_safe",
+        ):
+            others = [self._ss58_from_arg(a) for a in (args.get("other_signatories") or [])]
+            if any(o is None for o in others):
+                return False
+            other_addrs = [str(o) for o in others]
+            other_keys = [bytes.fromhex(_ss58_decode(o)) for o in other_addrs]
+            if not other_keys or origin in other_addrs:
+                return False
+            if any(other_keys[i] >= other_keys[i + 1] for i in range(len(other_keys) - 1)):
+                return False
+            safe = func.endswith("_safe")
+            threshold = 1 if "threshold_1" in func else int(args.get("threshold", 0))
+            if "threshold_1" not in func and threshold < 2:
+                return False
+            if threshold < 1 or threshold > len(other_addrs) + 1:
+                return False
+            ms_acct = _multisig_account(
+                [origin, *other_addrs],
+                threshold,
+                SS58_FORMAT,
+                account_mode="safe" if safe else "legacy",
+            )
+            inner = await self._decode_call_dict(args.get("call"), codec)
+            return inner is not None and await self._call_targets_sudo(
+                ms_acct.ss58_address, inner, sudo_key, block_hash, codec, (), depth + 1
+            )
+        if module == "Proxy" and func in ("proxy", "proxy_announced"):
+            real = self._ss58_from_arg(args.get("real"))
+            if not real:
+                return False
+            if func == "proxy_announced":
+                delegate_arg = self._ss58_from_arg(args.get("delegate"))
+                if delegate_arg != origin:
+                    return False
+            force_type = args.get("force_proxy_type")
+            proxies_val = await self.query("Proxy", "Proxies", [real], block_hash=block_hash)
+            grants = (proxies_val or ([], 0))[0] or []
+            matched = next(
+                (
+                    g
+                    for g in grants
+                    if g.get("delegate") == origin
+                    and (force_type is None or g.get("proxy_type") == force_type)
+                ),
+                None,
+            )
+            if matched is None:
+                return False
+            delay = int(matched.get("delay", 0))
+            inner = await self._decode_call_dict(args.get("call"), codec)
+            if inner is None:
+                return False
+            if func == "proxy":
+                if delay != 0:
+                    return False
+            else:
+                inner_hash = str(inner.get("call_hash") or "").lower()
+                anns_val = await self.query(
+                    "Proxy", "Announcements", [origin], block_hash=block_hash
+                )
+                anns = (anns_val or ([], 0))[0] or []
+                now = int(await self.get_block_number(block_hash))
+                valid_from = await self.query(
+                    "Proxy", "AnnouncementValidFrom", block_hash=block_hash
+                )
+                if not any(
+                    ann.get("real") == real
+                    and str(ann.get("call_hash") or "").lower() == inner_hash
+                    and (valid_from is None or int(ann.get("height", -1)) >= int(valid_from))
+                    and now - int(ann.get("height", now + 1)) >= delay
+                    for ann in anns
+                ):
+                    return False
+            next_filters = (*proxy_filters, str(matched.get("proxy_type")))
+            return await self._call_targets_sudo(
+                real, inner, sudo_key, block_hash, codec, next_filters, depth + 1
+            )
+        return False
+
+    async def _stateless_mldsa_codec(
+        self,
+        block_hash: str,
+        crypto_type: int = 8,
+        *,
+        signer_address: Optional[str] = None,
+        call: Any = None,
+    ):
         if not block_hash:
             raise SubstrateRequestException("could not resolve finalized runtime")
         codec = await self._runtimes.codec_at(block_hash)
@@ -769,9 +1047,10 @@ class SubstrateConnection:
             raise SubstrateRequestException(
                 "runtime does not support this standard post-quantum account profile"
             )
-        if (
-            await self.query("AdminUtils", "HashedAccountsEnabled", block_hash=block_hash)
-            is not True
+        if await self.query(
+            "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
+        ) is not True and not await self._is_sudo_key_at(
+            signer_address, block_hash, call=call, codec=codec
         ):
             raise SubstrateRequestException("post-quantum authorization is disabled on this chain")
         return codec
@@ -808,7 +1087,12 @@ class SubstrateConnection:
             if signing_snapshot is not None
             else block_hash or await self.get_chain_finalised_head()
         )
-        codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+        codec = await self._stateless_mldsa_codec(
+            block_hash,
+            keypair.crypto_type,
+            signer_address=keypair.ss58_address,
+            call=call,
+        )
         _require_spec_version(codec, expected_spec_version)
         if signing_snapshot is not None and (
             signing_snapshot.address != keypair.ss58_address
@@ -848,14 +1132,39 @@ class SubstrateConnection:
             signature=signature,
         )
 
-    async def _hashed_snapshot_at(self, keypair, block_hash: str) -> HashedSigningSnapshot:
+    async def _hashed_snapshot_at(
+        self, keypair, block_hash: str, *, call: Any = None
+    ) -> HashedSigningSnapshot:
         from ..hashed import descriptor_bytes, raw_bytes
 
         if not block_hash:
             raise SubstrateRequestException("could not resolve finalized account authority block")
         if is_stateless_pq(keypair):
-            await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            await self._stateless_mldsa_codec(
+                block_hash,
+                keypair.crypto_type,
+                signer_address=keypair.ss58_address,
+                call=call,
+            )
             descriptor = bytes(keypair.hashed_descriptor)
+            if not rejects_legacy_public_keys(bytes(keypair.public_key)):
+                state = await self.query(
+                    "HashedAccounts",
+                    "MlDsaAccounts",
+                    [keypair.ss58_address],
+                    block_hash=block_hash,
+                )
+                if state is None:
+                    if not await self._is_sudo_key_at(keypair.ss58_address, block_hash, call=call):
+                        raise SubstrateRequestException(
+                            "hashed account is not registered; fund or swap to its local wallet "
+                            "name from an existing wallet, or have a sponsor register its public "
+                            "descriptor"
+                        )
+                elif descriptor_bytes(state["descriptor"]) != descriptor:
+                    raise SubstrateRequestException(
+                        "registered hashed account does not match this wallet"
+                    )
             account = await self.query(
                 "System", "Account", [keypair.ss58_address], block_hash=block_hash
             )
@@ -882,8 +1191,13 @@ class SubstrateConnection:
         master_enabled = await self.query(
             "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
         )
+        is_sudo_key: Optional[bool] = None
         if master_enabled is not True:
-            raise SubstrateRequestException("hashed accounts are not enabled on this chain")
+            is_sudo_key = await self._is_sudo_key_at(
+                keypair.ss58_address, block_hash, call=call, codec=codec
+            )
+            if not is_sudo_key:
+                raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
                 "HashedAccounts",
@@ -894,6 +1208,23 @@ class SubstrateConnection:
             self.query("System", "Account", [keypair.ss58_address], block_hash=block_hash),
         )
         if state is None:
+            free_balance = int(((account or {}).get("data") or {}).get("free", 0))
+            off_curve = rejects_legacy_public_keys(bytes(keypair.public_key))
+            if (not off_curve or free_balance == 0) and is_sudo_key is None:
+                is_sudo_key = await self._is_sudo_key_at(
+                    keypair.ss58_address, block_hash, call=call, codec=codec
+                )
+            if (off_curve and free_balance > 0) or is_sudo_key:
+                descriptor = bytes(keypair.hashed_descriptor)
+                return HashedSigningSnapshot(
+                    block_hash,
+                    keypair.ss58_address,
+                    keypair.crypto_type,
+                    descriptor,
+                    0,
+                    descriptor[2:],
+                    int((account or {}).get("nonce", 0)),
+                )
             raise SubstrateRequestException(
                 "hashed account is not registered; fund or swap to its local wallet name "
                 "from an existing wallet, or have a sponsor register its public descriptor"
@@ -922,7 +1253,7 @@ class SubstrateConnection:
         )
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call: Any = None
     ) -> HashedSigningSnapshot:
         """Pin both Shield proofs to finalized authority before signing either."""
         if keypair.crypto_type not in REGISTERED_CRYPTO_TYPES:
@@ -930,7 +1261,7 @@ class SubstrateConnection:
         finalized = await self.get_chain_finalised_head()
         if not finalized:
             raise SubstrateRequestException("could not resolve finalized hashed authority")
-        snapshot = await self._hashed_snapshot_at(keypair, finalized)
+        snapshot = await self._hashed_snapshot_at(keypair, finalized, call=call)
         if is_stateless_pq(keypair):
             nonce = (
                 await self._nonces.reserve(keypair.ss58_address, 2)
@@ -974,7 +1305,7 @@ class SubstrateConnection:
             if signing_snapshot is not None
             else (await self.get_chain_finalised_head() if mldsa else await self.get_chain_head())
         )
-        snapshot = await self._hashed_snapshot_at(keypair, block_hash)
+        snapshot = await self._hashed_snapshot_at(keypair, block_hash, call=call)
         if signing_snapshot is not None and snapshot != signing_snapshot:
             raise SubstrateRequestException(
                 "hashed signing snapshot does not match the pinned account authority"
@@ -1068,12 +1399,14 @@ class SubstrateConnection:
         if public.crypto_type not in PQ_CRYPTO_TYPES:
             raise ValueError("offline post-quantum preparation requires a post-quantum descriptor")
         if is_stateless_pq(public):
-            snapshot = await self._hashed_snapshot_at(public, await self.get_chain_finalised_head())
+            snapshot = await self._hashed_snapshot_at(
+                public, await self.get_chain_finalised_head(), call=call
+            )
             snapshot = replace(
                 snapshot, nonce=await self._nonces.next_for(public.ss58_address, use_cache=False)
             )
         else:
-            snapshot = await self.prepare_hashed_snapshot(public)
+            snapshot = await self.prepare_hashed_snapshot(public, call=call)
         codec = await self._runtimes.codec_at(snapshot.block_hash)
         era, era_block_hash = (
             await self._normalize_era_at(era, snapshot.block_hash, codec)
@@ -1099,14 +1432,18 @@ class SubstrateConnection:
         prepared.validate()
         public = Keypair.from_hashed_descriptor(prepared.authority.descriptor)
         if is_stateless_pq(public):
-            current = await self._hashed_snapshot_at(public, await self.get_chain_finalised_head())
+            current = await self._hashed_snapshot_at(
+                public,
+                await self.get_chain_finalised_head(),
+                call=prepared.unsigned.call_data,
+            )
             if prepared.authority.nonce < current.nonce:
                 raise SubstrateRequestException(
                     "post-quantum transaction nonce has already been consumed"
                 )
             current = replace(current, nonce=prepared.authority.nonce)
         else:
-            current = await self.prepare_hashed_snapshot(public)
+            current = await self.prepare_hashed_snapshot(public, call=prepared.unsigned.call_data)
         previous = prepared.authority
         if (current.descriptor, current.generation, current.commitment, current.nonce) != (
             previous.descriptor,
@@ -1294,7 +1631,12 @@ class SubstrateConnection:
         era = {"period": period}
         if is_stateless_pq(keypair):
             block_hash = await self.get_chain_finalised_head()
-            codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            codec = await self._stateless_mldsa_codec(
+                block_hash,
+                keypair.crypto_type,
+                signer_address=keypair.ss58_address,
+                call=call,
+            )
             era, _ = await self._normalize_era_at(era, block_hash, codec)
             inner = await self._sign_stateless_mldsa(
                 call,
@@ -1313,8 +1655,9 @@ class SubstrateConnection:
             return await self.get_payment_info(
                 outer, keypair, nonce=nonce, era=era, _block_hash=block_hash
             )
+        dummy_sig = bytes(ECDSA_SIGNATURE_LEN if keypair.crypto_type == CRYPTO_ECDSA else 64)
         inner = await self.sign_without_nonce_tracking(
-            call, keypair, nonce=nonce + 1, era=era, signature=bytes(64)
+            call, keypair, nonce=nonce + 1, era=era, signature=dummy_sig
         )
         size = shielded_ciphertext_size(len(inner.data))
         outer = await self.compose_call(
@@ -1348,8 +1691,9 @@ class SubstrateConnection:
             )
         else:
             block_hash = None
+            dummy_sig = bytes(ECDSA_SIGNATURE_LEN if keypair.crypto_type == CRYPTO_ECDSA else 64)
             extrinsic = await self.sign_without_nonce_tracking(
-                call, keypair, nonce=nonce, era=era, signature=b"\x00" * 64
+                call, keypair, nonce=nonce, era=era, signature=dummy_sig
             )
         codec = await self._runtimes.codec_at(block_hash)
         length = len(extrinsic.data)
@@ -1406,9 +1750,6 @@ class SubstrateConnection:
         _require_spec_version(codec, expected_spec_version)
         if expected_spec_version is not None:
             _require_spec_version(call, expected_spec_version)
-        if max_weight is None:
-            payment_info = await self.get_payment_info(call, keypair)
-            max_weight = payment_info["weight"]
         pending = await self.query(
             "Multisig",
             "Multisigs",
@@ -1429,6 +1770,30 @@ class SubstrateConnection:
         function = "as_multi" if multisig_account.threshold > 1 else "as_multi_threshold_1"
         if multisig_account.account_mode == "safe":
             function += "_safe"
+        if max_weight is None:
+            probe_args: list[dict[str, Any]] = [
+                {"name": "other_signatories", "value": other_signatories},
+                {"name": "call", "value": call},
+            ]
+            if multisig_account.threshold > 1:
+                probe_args.extend(
+                    [
+                        {"name": "threshold", "value": multisig_account.threshold},
+                        {"name": "maybe_timepoint", "value": maybe_timepoint},
+                        {"name": "max_weight", "value": {"ref_time": 0, "proof_size": 0}},
+                    ]
+                )
+            as_multi_probe = {
+                "call_module": "Multisig",
+                "call_function": function,
+                "call_args": probe_args,
+            }
+            token = _SUDO_CALL_CONTEXT.set(as_multi_probe)
+            try:
+                payment_info = await self.get_payment_info(call, keypair)
+            finally:
+                _SUDO_CALL_CONTEXT.reset(token)
+            max_weight = payment_info["weight"]
         params = {"other_signatories": other_signatories, "call": call}
         if multisig_account.threshold > 1:
             params.update(

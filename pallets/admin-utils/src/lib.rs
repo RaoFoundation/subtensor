@@ -4,11 +4,8 @@
 
 use frame_system::pallet_prelude::BlockNumberFor;
 pub use pallet::*;
-// - we could replace it with Vec<(AuthorityId, u64)>, but we would need
-//   `sp_consensus_grandpa` for `AuthorityId` anyway
-// - we could use a type parameter for `AuthorityId`, but there is
-//   no sense for this as GRANDPA's `AuthorityId` is not a parameter -- it's always the same
-use sp_consensus_grandpa::AuthorityList;
+pub use sp_consensus_grandpa;
+use sp_consensus_grandpa::{AuthorityList, GrandpaAuthorityId};
 use sp_runtime::{DispatchResult, RuntimeAppPublic, Vec, traits::Member};
 
 mod benchmarking;
@@ -66,14 +63,17 @@ pub mod pallet {
         type Aura: crate::AuraInterface<<Self as Config>::AuthorityId, Self::MaxAuthorities>;
 
         /// Implementation of [`GrandpaInterface`]
-        type Grandpa: crate::GrandpaInterface<Self>;
+        type Grandpa: crate::GrandpaInterface<Self, Self::GrandpaAuthorityId>;
 
-        /// The identifier type for an authority.
+        /// The identifier type for an Aura authority.
         type AuthorityId: Member
             + Parameter
             + RuntimeAppPublic
             + MaybeSerializeDeserialize
             + MaxEncodedLen;
+
+        /// The identifier type for a GRANDPA authority.
+        type GrandpaAuthorityId: GrandpaAuthorityId + MaybeSerializeDeserialize;
 
         /// The maximum number of authorities that the pallet can hold.
         type MaxAuthorities: Get<u32>;
@@ -388,7 +388,7 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_root(origin)?;
 
-            T::Aura::change_authorities(new_authorities.clone());
+            T::Aura::change_authorities(new_authorities.clone())?;
 
             log::debug!("Aura authorities changed: {new_authorities:?}");
 
@@ -1740,8 +1740,7 @@ pub mod pallet {
         #[pallet::weight(<T as pallet::Config>::WeightInfo::schedule_grandpa_change(next_authorities.len() as u32))]
         pub fn schedule_grandpa_change(
             origin: OriginFor<T>,
-            // grandpa ID is always the same type, so we don't need to parametrize it via `Config`
-            next_authorities: AuthorityList,
+            next_authorities: AuthorityList<T::GrandpaAuthorityId>,
             in_blocks: BlockNumberFor<T>,
             forced: Option<BlockNumberFor<T>>,
         ) -> DispatchResult {
@@ -3341,30 +3340,32 @@ impl<T: Config> sp_runtime::BoundToRuntimeAppPublic for Pallet<T> {
 use sp_runtime::BoundedVec;
 
 pub trait AuraInterface<AuthorityId, MaxAuthorities> {
-    fn change_authorities(new: BoundedVec<AuthorityId, MaxAuthorities>);
+    fn change_authorities(new: BoundedVec<AuthorityId, MaxAuthorities>) -> DispatchResult;
 }
 
 impl<A, M> AuraInterface<A, M> for () {
-    fn change_authorities(_: BoundedVec<A, M>) {}
+    fn change_authorities(_: BoundedVec<A, M>) -> DispatchResult {
+        Ok(())
+    }
 }
 
-pub trait GrandpaInterface<Runtime>
+pub trait GrandpaInterface<Runtime, AuthorityId = sp_consensus_grandpa::AuthorityId>
 where
     Runtime: frame_system::Config,
 {
     fn schedule_change(
-        next_authorities: AuthorityList,
+        next_authorities: AuthorityList<AuthorityId>,
         in_blocks: BlockNumberFor<Runtime>,
         forced: Option<BlockNumberFor<Runtime>>,
     ) -> DispatchResult;
 }
 
-impl<R> GrandpaInterface<R> for ()
+impl<R, A> GrandpaInterface<R, A> for ()
 where
     R: frame_system::Config,
 {
     fn schedule_change(
-        _next_authorities: AuthorityList,
+        _next_authorities: AuthorityList<A>,
         _in_blocks: BlockNumberFor<R>,
         _forced: Option<BlockNumberFor<R>>,
     ) -> DispatchResult {

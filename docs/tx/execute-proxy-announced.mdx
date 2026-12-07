@@ -15,7 +15,7 @@ need not be the multisig that announced.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.proxy_announced`](/code/pallets/proxy/src/lib.rs#L591-L631) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.proxy_announced`](/code/pallets/proxy/src/lib.rs#L595-L635) |
 
 ## Parameters
 
@@ -78,7 +78,7 @@ result = sub.execute_tool("execute_proxy_announced", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.proxy_announced` — [`pallets/proxy/src/lib.rs#L601`](/code/pallets/proxy/src/lib.rs#L591-L631):
+`Proxy.proxy_announced` — [`pallets/proxy/src/lib.rs#L605`](/code/pallets/proxy/src/lib.rs#L595-L635):
 
 ```rust
         #[pallet::call_index(9)]
@@ -124,6 +124,6 @@ result = sub.execute_tool("execute_proxy_announced", {...}, wallet)
         }
 ```
 
-Delegates to [`find_proxy`](/code/pallets/proxy/src/lib.rs#L1346).
+Delegates to [`find_proxy`](/code/pallets/proxy/src/lib.rs#L1350).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

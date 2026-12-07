@@ -15,7 +15,7 @@ the pure proxy and anything it holds.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.create_pure`](/code/pallets/proxy/src/lib.rs#L401-L415), [`Proxy.create_protected_pure`](/code/pallets/proxy/src/lib.rs#L776-L791), [`Proxy.create_safe_pure`](/code/pallets/proxy/src/lib.rs#L797-L808) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.create_pure`](/code/pallets/proxy/src/lib.rs#L405-L419), [`Proxy.create_protected_pure`](/code/pallets/proxy/src/lib.rs#L780-L795), [`Proxy.create_safe_pure`](/code/pallets/proxy/src/lib.rs#L801-L812) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("create_pure_proxy", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.create_pure` — [`pallets/proxy/src/lib.rs#L403`](/code/pallets/proxy/src/lib.rs#L401-L415):
+`Proxy.create_pure` — [`pallets/proxy/src/lib.rs#L407`](/code/pallets/proxy/src/lib.rs#L405-L419):
 
 ```rust
 #[pallet::call_index(4)]
@@ -85,7 +85,7 @@ pub fn create_pure(
 }
 ```
 
-`Proxy.create_protected_pure` — [`pallets/proxy/src/lib.rs#L779`](/code/pallets/proxy/src/lib.rs#L776-L791):
+`Proxy.create_protected_pure` — [`pallets/proxy/src/lib.rs#L783`](/code/pallets/proxy/src/lib.rs#L780-L795):
 
 ```rust
 #[pallet::call_index(12)]
@@ -99,14 +99,14 @@ pub fn create_protected_pure(
 ) -> DispatchResult {
     let who = ensure_signed(origin)?;
     ensure!(
-        T::AccountPolicy::requires_protection(&who),
+        T::AccountPolicy::can_create_protected(&who),
         Error::<T>::AccountPolicyViolation
     );
     Self::do_create_pure(who, proxy_type, delay, index, true, false)
 }
 ```
 
-`Proxy.create_safe_pure` — [`pallets/proxy/src/lib.rs#L800`](/code/pallets/proxy/src/lib.rs#L797-L808):
+`Proxy.create_safe_pure` — [`pallets/proxy/src/lib.rs#L804`](/code/pallets/proxy/src/lib.rs#L801-L812):
 
 ```rust
 #[pallet::call_index(13)]

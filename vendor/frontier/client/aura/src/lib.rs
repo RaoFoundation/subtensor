@@ -9,24 +9,25 @@ use sp_consensus_aura::{
 	AuraApi, Slot, SlotDuration,
 };
 use sp_inherents::InherentData;
-use sp_runtime::{traits::Block as BlockT, Digest, DigestItem};
+use sp_runtime::{codec::Codec, traits::Block as BlockT, Digest, DigestItem};
 use sp_timestamp::TimestampInherentData;
 // Frontier
 use fc_rpc::pending::ConsensusDataProvider;
 
 /// Consensus data provider for Aura.
-pub struct AuraConsensusDataProvider<B, C> {
+pub struct AuraConsensusDataProvider<B, C, A = AuthorityId> {
 	// slot duration
 	slot_duration: SlotDuration,
 	// phantom data for required generics
-	_phantom: PhantomData<(B, C)>,
+	_phantom: PhantomData<(B, C, A)>,
 }
 
-impl<B, C> AuraConsensusDataProvider<B, C>
+impl<B, C, A> AuraConsensusDataProvider<B, C, A>
 where
 	B: BlockT,
+	A: Codec,
 	C: AuxStore + ProvideRuntimeApi<B> + UsageProvider<B>,
-	C::Api: AuraApi<B, AuthorityId>,
+	C::Api: AuraApi<B, A>,
 {
 	/// Creates a new instance of the [`AuraConsensusDataProvider`], requires that `client`
 	/// implements [`sp_consensus_aura::AuraApi`]
@@ -40,7 +41,9 @@ where
 	}
 }
 
-impl<B: BlockT, C: Send + Sync> ConsensusDataProvider<B> for AuraConsensusDataProvider<B, C> {
+impl<B: BlockT, C: Send + Sync, A: Send + Sync> ConsensusDataProvider<B>
+	for AuraConsensusDataProvider<B, C, A>
+{
 	fn create_digest(
 		&self,
 		_parent: &B::Header,

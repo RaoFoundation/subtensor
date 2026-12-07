@@ -288,6 +288,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
                 ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
+                let is_pq_outer = authorization.is_pq_account();
+                let sudo_mode = crate::hashed_auth::classify_sudo_call_with_pq_signer(
+                    &account,
+                    &xt.0.function,
+                    is_pq_outer,
+                );
+                let full_sudo = sudo_mode.is_full();
                 let mut validated_stateless = None;
                 match &authorization {
                     AccountAuthorization::V1(address) => {
@@ -299,23 +306,64 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         if !matches {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if crate::hashed_auth::v1_authorization_weight(address.scheme, len)
-                            .any_gt(max_block)
-                        {
+                        let auth_weight = crate::hashed_auth::v1_authorization_weight(
+                            address.scheme,
+                            address.generation,
+                            len,
+                        );
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_authorization(
+                        let is_unregistered = !crate::HashedAccounts::is_registered(&account);
+                        if is_unregistered {
+                            if !full_sudo
+                                && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            if address.generation != 0 {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            // Bind the claimed generation-0 public key to `account` first
+                            // (pure Blake2b, zero DB reads) so mutated accounts/keys fail with
+                            // `BadProof` before reading balances or running `can_auto_register`.
+                            let candidate_descriptor = subtensor_hashed::Descriptor {
+                                version: subtensor_hashed::VERSION,
+                                scheme: address.scheme,
+                                initial_commitment: subtensor_hashed::key_commitment(
+                                    address.scheme,
+                                    &address.public_key,
+                                ),
+                            };
+                            if subtensor_hashed::account_id(&candidate_descriptor)
+                                != *AsRef::<[u8; 32]>::as_ref(&account)
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            // Verify the cheap classical signature BEFORE `can_auto_register`
+                            // runs the all-subnet alias availability check.
+                            if !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            ) {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                        }
+                        crate::HashedAccounts::check_authorization_with_mode(
                             &account,
                             address.scheme,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
+                            sudo_mode,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
-                        if !signature.verify(
-                            signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
-                            &AccountId::new(address.public_key),
-                        ) {
+                        if !is_unregistered
+                            && !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            )
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                     }
@@ -325,24 +373,37 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if !<Runtime as pallet_hashed_accounts::Config>::Enabled::get() {
+                        let is_fixed = subtensor_hashed::falcon::is_fixed_profile(header.algorithm);
+                        let is_unregistered_rotating =
+                            !is_fixed && !crate::HashedAccounts::is_registered_mldsa(&account);
+                        let enabled_allowed = if is_unregistered_rotating {
+                            full_sudo
+                        } else {
+                            sudo_mode.allows_disabled_pause()
+                        };
+                        if !enabled_allowed
+                            && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let auth_weight =
-                            crate::hashed_auth::falcon_authorization_weight(header.algorithm, len);
+                        let auth_weight = crate::hashed_auth::falcon_authorization_weight(
+                            header.algorithm,
+                            header.generation,
+                            len,
+                        );
                         if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        let is_fixed = subtensor_hashed::falcon::is_fixed_profile(header.algorithm);
-                        if is_fixed && header.generation != 0 {
+                        if (is_fixed || is_unregistered_rotating) && header.generation != 0 {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let ticket = crate::HashedAccounts::check_mldsa_authorization(
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization_with_mode(
                             &account,
                             header.algorithm,
                             &header.public_key,
                             header.generation,
                             header.next_commitment,
+                            sudo_mode,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
@@ -361,26 +422,39 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        if !<Runtime as pallet_hashed_accounts::Config>::Enabled::get() {
+                        let is_fixed = header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM;
+                        let is_unregistered_rotating =
+                            !is_fixed && !crate::HashedAccounts::is_registered_mldsa(&account);
+                        let enabled_allowed = if is_unregistered_rotating {
+                            full_sudo
+                        } else {
+                            sudo_mode.allows_disabled_pause()
+                        };
+                        if !enabled_allowed
+                            && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                         // Fail before matrix expansion when the protocol is disabled,
                         // state is stale, or calibrated verification cannot fit a block.
-                        let auth_weight =
-                            crate::hashed_auth::mldsa_authorization_weight(header.algorithm, len);
+                        let auth_weight = crate::hashed_auth::mldsa_authorization_weight(
+                            header.algorithm,
+                            header.generation,
+                            len,
+                        );
                         if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        let is_fixed = header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM;
-                        if is_fixed && header.generation != 0 {
+                        if (is_fixed || is_unregistered_rotating) && header.generation != 0 {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let ticket = crate::HashedAccounts::check_mldsa_authorization(
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization_with_mode(
                             &account,
                             header.algorithm,
                             &header.public_key,
                             header.generation,
                             header.next_commitment,
+                            sudo_mode,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
@@ -434,6 +508,30 @@ impl GetDispatchInfo for CheckedExtrinsic {
         info
     }
 }
+impl CheckedExtrinsic {
+    fn signer_contexts(&self) -> (Option<AccountId>, Option<AccountId>) {
+        match &self.0.signed {
+            fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(
+                account,
+                extension,
+            )) => {
+                let stateless = extension
+                    .1
+                    .as_ref()
+                    .is_some_and(AccountAuthorization::is_stateless_fixed)
+                    .then(|| account.clone());
+                let pq_outer = extension
+                    .1
+                    .as_ref()
+                    .is_some_and(AccountAuthorization::is_pq_account)
+                    .then(|| account.clone());
+                (stateless, pq_outer)
+            }
+            _ => (None, None),
+        }
+    }
+}
+
 impl Applyable for CheckedExtrinsic {
     type Call = RuntimeCall;
     fn validate<U: ValidateUnsigned<Call = RuntimeCall>>(
@@ -442,28 +540,38 @@ impl Applyable for CheckedExtrinsic {
         info: &DispatchInfoOf<RuntimeCall>,
         len: usize,
     ) -> TransactionValidity {
-        self.0.validate::<U>(source, info, len)
+        let (stateless_signer, pq_outer_signer) = self.signer_contexts();
+        crate::hashed_auth::with_stateless_pq_signer(stateless_signer, || {
+            crate::hashed_auth::with_pq_outer_signer(pq_outer_signer, || {
+                self.0.validate::<U>(source, info, len)
+            })
+        })
     }
     fn apply<U: ValidateUnsigned<Call = RuntimeCall>>(
         self,
         info: &DispatchInfoOf<RuntimeCall>,
         len: usize,
     ) -> sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>> {
-        crate::hashed_auth::with_registration_extrinsic_length(len, || {
-            let authorized = matches!(&self.0.signed,
-                fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
-            if !authorized {
-                return self.0.apply::<U>(info, len);
-            }
-            frame_support::storage::transactional::with_transaction_opaque_err(|| {
-                let result = self.0.apply::<U>(info, len);
-                if result.is_ok() {
-                    frame_support::storage::TransactionOutcome::Commit(result)
-                } else {
-                    frame_support::storage::TransactionOutcome::Rollback(result)
-                }
+        let (stateless_signer, pq_outer_signer) = self.signer_contexts();
+        crate::hashed_auth::with_stateless_pq_signer(stateless_signer, || {
+            crate::hashed_auth::with_pq_outer_signer(pq_outer_signer, || {
+                crate::hashed_auth::with_registration_extrinsic_length(len, || {
+                    let authorized = matches!(&self.0.signed,
+                        fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
+                    if !authorized {
+                        return self.0.apply::<U>(info, len);
+                    }
+                    frame_support::storage::transactional::with_transaction_opaque_err(|| {
+                        let result = self.0.apply::<U>(info, len);
+                        if result.is_ok() {
+                            frame_support::storage::TransactionOutcome::Commit(result)
+                        } else {
+                            frame_support::storage::TransactionOutcome::Rollback(result)
+                        }
+                    })
+                    .map_err(|_| InvalidTransaction::ExhaustsResources)?
+                })
             })
-            .map_err(|_| InvalidTransaction::ExhaustsResources)?
         })
     }
     fn call(&self) -> &RuntimeCall {

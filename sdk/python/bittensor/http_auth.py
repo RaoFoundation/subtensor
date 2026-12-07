@@ -59,7 +59,12 @@ from typing import Optional, Protocol
 
 from .result import BittensorError
 from .signing import WalletLike, resolve_signer
-from .sp_core import CLASSICAL_HASHED_CRYPTO_TYPES, PQ_CRYPTO_TYPES
+from .sp_core import (
+    CLASSICAL_HASHED_CRYPTO_TYPES,
+    CRYPTO_ED25519,
+    CRYPTO_SR25519,
+    PQ_CRYPTO_TYPES,
+)
 from .sp_core import verify as _sp_core_verify
 from .wallets import CRYPTO_TYPE_NAMES, parse_crypto_type
 
@@ -81,6 +86,9 @@ DEFAULT_ALLOWED_SKEW = 2.0
 _NO_RECEIVER = "-"
 
 _DEFAULT_SCHEME = "sr25519"
+_SUPPORTED_CRYPTO_TYPES = frozenset(
+    {CRYPTO_SR25519, CRYPTO_ED25519, *CLASSICAL_HASHED_CRYPTO_TYPES}
+)
 
 
 class AuthError(BittensorError):
@@ -165,14 +173,12 @@ _trusted_sender_schemes: dict[str, dict[str, int]] = {}
 
 
 def _validate_trusted_crypto_type(crypto_type: int) -> None:
-    if (
-        not isinstance(crypto_type, int)
-        or isinstance(crypto_type, bool)
-        or crypto_type not in CRYPTO_TYPE_NAMES
-    ):
+    if isinstance(crypto_type, bool) or not isinstance(crypto_type, int):
         raise ValueError("unsupported trusted sender crypto type")
     if crypto_type in PQ_CRYPTO_TYPES:
         raise ValueError("post-quantum HTTP authentication is not supported")
+    if crypto_type not in _SUPPORTED_CRYPTO_TYPES:
+        raise ValueError("unsupported trusted sender crypto type")
 
 
 def configure_verifier(self_hotkey_ss58: str, *, trusted_sender_schemes: Mapping[str, int]) -> None:
@@ -262,6 +268,8 @@ async def prepare_signer(wallet: WalletLike, *, client):
     signer = resolve_signer(wallet, role="hotkey")
     if signer.crypto_type in PQ_CRYPTO_TYPES:
         raise ValueError("post-quantum HTTP signing is not supported")
+    if signer.crypto_type not in _SUPPORTED_CRYPTO_TYPES:
+        raise ValueError(f"cannot sign btauth requests with crypto type {signer.crypto_type}")
     if signer.crypto_type not in CLASSICAL_HASHED_CRYPTO_TYPES:
         return signer
     derive = getattr(signer, "at_generation", None)
@@ -315,6 +323,8 @@ def sign(
     signer = resolve_signer(wallet, role="hotkey")
     if signer.crypto_type in PQ_CRYPTO_TYPES:
         raise ValueError("post-quantum HTTP signing is not supported")
+    if signer.crypto_type not in _SUPPORTED_CRYPTO_TYPES:
+        raise ValueError(f"cannot sign btauth requests with crypto type {signer.crypto_type}")
     scheme = CRYPTO_TYPE_NAMES.get(signer.crypto_type)
     if scheme is None:
         raise ValueError(f"cannot sign btauth requests with crypto type {signer.crypto_type}")
@@ -406,6 +416,8 @@ def verify(
         crypto_type = parse_crypto_type(lowered.get(HEADER_CRYPTO.lower(), _DEFAULT_SCHEME))
     except ValueError:
         raise MalformedAuth(f"unsupported {HEADER_CRYPTO}") from None
+    if crypto_type not in _SUPPORTED_CRYPTO_TYPES:
+        raise MalformedAuth(f"unsupported {HEADER_CRYPTO}")
     # Rebuild the canonical scheme name rather than echoing the header value,
     # so the signed bytes are never client-influenced beyond the scheme choice.
     scheme = CRYPTO_TYPE_NAMES[crypto_type]

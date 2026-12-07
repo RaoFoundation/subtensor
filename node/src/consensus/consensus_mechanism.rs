@@ -1,5 +1,5 @@
 use jsonrpsee::Methods;
-use node_subtensor_runtime::opaque::Block;
+use node_subtensor_runtime::{AuraId as AuraAuthorityId, opaque::Block};
 use sc_client_api::AuxStore;
 use sc_client_api::BlockOf;
 use sc_consensus::BlockImport;
@@ -10,13 +10,12 @@ use sc_consensus_slots::SlotProportion;
 use sc_network_sync::SyncingService;
 use sc_service::{TaskManager, error::Error as ServiceError};
 use sc_telemetry::TelemetryHandle;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{CallApiAt, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_blockchain::HeaderMetadata;
 use sp_consensus::Proposer;
 use sp_consensus::SyncOracle;
 use sp_consensus::{Environment, SelectChain};
-use sp_consensus_aura::sr25519::AuthorityId as AuraAuthorityId;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_slots::SlotDuration;
 use sp_inherents::CreateInherentDataProviders;
@@ -108,6 +107,7 @@ pub trait ConsensusMechanism {
     ) -> Result<(), sp_consensus::Error>
     where
         C: ProvideRuntimeApi<Block>
+            + CallApiAt<Block>
             + BlockOf
             + AuxStore
             + HeaderBackend<Block>

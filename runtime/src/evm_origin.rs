@@ -103,7 +103,9 @@ fn legacy_backing_account(address: H160) -> AccountId32 {
 /// Pure TAO and gamma balance donations are swept, so they cannot prevent
 /// registration.
 /// Previously used addresses must instead use a fresh Hashed key.
-pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
+/// Read-only check verifying that `account`'s derived 20-byte EVM alias has no
+/// conflicting EVM, staking, hotkey, or gamma state before claiming it.
+pub fn check_hashed_alias_available(account: &AccountId32) -> DispatchResult {
     let address = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(account)[..20]);
     ensure!(
         !address.is_zero(),
@@ -149,8 +151,6 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
             .is_none(),
         DispatchError::Other("HashedEvmAliasAlreadyUsed")
     );
-    // Gamma deposits are indexed per subnet. Gamma balances are funds like TAO and
-    // move with it.
     for netuid in pallet_subtensor::Pallet::<crate::Runtime>::get_all_subnet_netuids() {
         ensure!(
             !pallet_subtensor::ColdkeyGammaHotkeys::<crate::Runtime>::contains_key(
@@ -158,6 +158,18 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
             ),
             DispatchError::Other("HashedEvmAliasAlreadyUsed")
         );
+    }
+    Ok(())
+}
+
+pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
+    check_hashed_alias_available(account)?;
+    let address = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(account)[..20]);
+    let backing = legacy_backing_account(address);
+    let state = frame_system::Account::<crate::Runtime>::get(&backing);
+    // Gamma deposits are indexed per subnet. Gamma balances are funds like TAO and
+    // move with it.
+    for netuid in pallet_subtensor::Pallet::<crate::Runtime>::get_all_subnet_netuids() {
         pallet_subtensor::Pallet::<crate::Runtime>::move_gamma_balance(netuid, &backing, account)?;
     }
     if !state.data.free.is_zero() {

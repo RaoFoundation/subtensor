@@ -6,13 +6,11 @@ pub mod finney;
 pub mod localnet;
 pub mod testnet;
 
-use node_subtensor_runtime::{Block, WASM_BINARY};
+use node_subtensor_runtime::{AuraId, Block, GrandpaId, WASM_BINARY};
 use sc_chain_spec_derive::ChainSpecExtension;
 use sc_service::ChainType;
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
-use sp_consensus_grandpa::AuthorityId as GrandpaId;
 use sp_core::crypto::Ss58Codec;
-use sp_core::{H256, Pair, Public, sr25519};
+use sp_core::{H256, Pair, Public, ed25519, sr25519};
 use sp_runtime::AccountId32;
 use sp_runtime::traits::{IdentifyAccount, Verify};
 use std::collections::HashSet;
@@ -65,9 +63,12 @@ where
     AccountPublic::from(get_from_seed::<TPublic>(seed)).into_account()
 }
 
-/// Generate an Aura authority key.
+/// Generate an Aura and GRANDPA authority key pair from a dev seed.
 pub fn authority_keys_from_seed(s: &str) -> (AuraId, GrandpaId) {
-    (get_from_seed::<AuraId>(s), get_from_seed::<GrandpaId>(s))
+    (
+        AuraId::from(get_from_seed::<sp_consensus_aura::sr25519::AuthorityId>(s)),
+        GrandpaId::from(get_from_seed::<sp_consensus_grandpa::AuthorityId>(s)),
+    )
 }
 
 pub fn authority_keys_from_ss58(s_aura: &str, s_grandpa: &str) -> (AuraId, GrandpaId) {
@@ -78,11 +79,11 @@ pub fn authority_keys_from_ss58(s_aura: &str, s_grandpa: &str) -> (AuraId, Grand
 }
 
 pub fn get_aura_from_ss58_addr(s: &str) -> AuraId {
-    Ss58Codec::from_ss58check(s).unwrap()
+    AuraId::from(sr25519::Public::from_ss58check(s).unwrap())
 }
 
 pub fn get_grandpa_from_ss58_addr(s: &str) -> GrandpaId {
-    Ss58Codec::from_ss58check(s).unwrap()
+    GrandpaId::from(ed25519::Public::from_ss58check(s).unwrap())
 }
 
 // Includes for nakamoto genesis

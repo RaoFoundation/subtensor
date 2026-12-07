@@ -33,7 +33,7 @@ from bittensor.sp_core import (
 )
 from bittensor.wallet import Wallet
 from tests.harness.fake_substrate import FakeSubstrate
-from tests.harness.receiving import descriptor_receiving_address
+from tests.harness.receiving import descriptor_receiving_address, on_curve_seed
 
 MNEMONIC = "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
 HOTKEY_MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow"
@@ -73,7 +73,7 @@ def _context(path):
 
 
 def _public(seed=1):
-    return Keypair.create_from_seed(bytes([seed]) * 32, CRYPTO_HASHED).public_only()
+    return Keypair.create_from_seed(on_curve_seed(seed, CRYPTO_HASHED), CRYPTO_HASHED).public_only()
 
 
 def _restore_wallet(path, crypto_type=CRYPTO_HASHED):
@@ -172,7 +172,7 @@ def test_picker_validates_public_keys_and_keeps_external_sender_registration_gua
 
     wallet = Wallet("recipient", path=str(wallet_path))
     wallet.regenerate_coldkey(
-        seed=bytes([41]) * 32, crypto_type=code, use_password=False, suppress=True
+        seed=on_curve_seed(41, code), crypto_type=code, use_password=False, suppress=True
     )
     public = wallet.coldkeypub
     public_path = wallet_path / "recipient" / "coldkeypub.txt"

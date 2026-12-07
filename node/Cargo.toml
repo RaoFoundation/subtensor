@@ -79,6 +79,9 @@ sp-crypto-ec-utils = { workspace = true, default-features = true, features = [
 	"bls12-381",
 ] }
 sp-keystore.workspace = true
+sp-application-crypto = { workspace = true, features = ["std"] }
+sp-externalities = { workspace = true, features = ["std"] }
+sp-version = { workspace = true, features = ["std"] }
 polkadot-sdk = { workspace = true, features = [
 	"cumulus-primitives-proof-size-hostfunction",
 ] }
@@ -126,8 +129,11 @@ stp-shield.workspace = true
 stc-shield.workspace = true
 
 # Local Dependencies
+bip39 = { version = "2.0", default-features = false, features = ["std"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 node-subtensor-runtime = { workspace = true, features = ["std"] }
 subtensor-runtime-common = { workspace = true, features = ["std"] }
+subtensor-pq-consensus = { workspace = true, features = ["std"] }
 subtensor-custom-rpc = { workspace = true, features = ["std"] }
 subtensor-custom-rpc-runtime-api = { workspace = true, features = ["std"] }
 pallet-subtensor-swap-rpc = { workspace = true, features = ["std"] }

@@ -22,6 +22,7 @@ from .sp_core import (
     PQ_CRYPTO_TYPES,
     REGISTERED_CRYPTO_TYPES,
     account_crypto_type,
+    generate_mnemonic_for_crypto_type,
 )
 
 DEFAULT_WALLET_PATH = str(Path.home() / ".bittensor" / "wallets")
@@ -432,13 +433,18 @@ class Wallet:
         crypto_type: int = CRYPTO_SR25519,
         on_mnemonic: Callable[[str], None] | None = None,
         account_type: str | None = None,
+        off_curve: bool = True,
     ) -> Wallet:
         crypto_type = account_crypto_type(crypto_type, account_type)
         words = (24 if crypto_type in PQ_CRYPTO_TYPES else 12) if n_words is None else n_words
         if crypto_type in PQ_CRYPTO_TYPES and words != 24:
             raise ValueError("post-quantum wallets require a fresh 24-word mnemonic")
-        mnemonic = Keypair.generate_mnemonic(words)
-        keypair = Keypair.create_from_mnemonic(mnemonic, crypto_type)
+        mnemonic = generate_mnemonic_for_crypto_type(words, crypto_type, off_curve=off_curve)
+        keypair = (
+            Keypair.create_from_mnemonic(mnemonic, crypto_type, off_curve=off_curve)
+            if crypto_type in FIXED_PQ_CRYPTO_TYPES
+            else Keypair.create_from_mnemonic(mnemonic, crypto_type)
+        )
         # on_mnemonic lets a caller (the CLI) render the mnemonic itself
         # instead of this library printing it raw to stdout.
         if on_mnemonic is not None:
@@ -467,13 +473,18 @@ class Wallet:
         crypto_type: int = CRYPTO_SR25519,
         on_mnemonic: Callable[[str], None] | None = None,
         account_type: str | None = None,
+        off_curve: bool = True,
     ) -> Wallet:
         crypto_type = account_crypto_type(crypto_type, account_type)
         words = (24 if crypto_type in PQ_CRYPTO_TYPES else 12) if n_words is None else n_words
         if crypto_type in PQ_CRYPTO_TYPES and words != 24:
             raise ValueError("post-quantum wallets require a fresh 24-word mnemonic")
-        mnemonic = Keypair.generate_mnemonic(words)
-        keypair = Keypair.create_from_mnemonic(mnemonic, crypto_type)
+        mnemonic = generate_mnemonic_for_crypto_type(words, crypto_type, off_curve=off_curve)
+        keypair = (
+            Keypair.create_from_mnemonic(mnemonic, crypto_type, off_curve=off_curve)
+            if crypto_type in FIXED_PQ_CRYPTO_TYPES
+            else Keypair.create_from_mnemonic(mnemonic, crypto_type)
+        )
         if on_mnemonic is not None:
             on_mnemonic(mnemonic)
         elif not suppress:
@@ -502,19 +513,32 @@ class Wallet:
         coldkey_password: str | None = None,
         crypto_type: int = CRYPTO_SR25519,
         account_type: str | None = None,
+        off_curve: bool = True,
         **_: Any,
     ) -> Wallet:
         crypto_type = account_crypto_type(crypto_type, account_type)
         if mnemonic is not None:
             if not suppress:
                 print(f"Regenerating coldkey from mnemonic\nMnemonic: {mnemonic}")
-            keypair = Keypair.create_from_mnemonic(mnemonic, crypto_type)
+            keypair = (
+                Keypair.create_from_mnemonic(mnemonic, crypto_type, off_curve=off_curve)
+                if crypto_type in FIXED_PQ_CRYPTO_TYPES
+                else Keypair.create_from_mnemonic(mnemonic, crypto_type)
+            )
         elif private_key is not None:
             if not suppress:
                 print("Regenerating coldkey from private key")
-            keypair = Keypair.create_from_private_key(private_key, crypto_type)
+            keypair = (
+                Keypair.create_from_private_key(private_key, crypto_type, off_curve=off_curve)
+                if crypto_type in FIXED_PQ_CRYPTO_TYPES
+                else Keypair.create_from_private_key(private_key, crypto_type)
+            )
         elif seed is not None:
-            keypair = Keypair.create_from_seed(_seed_bytes(seed), crypto_type)
+            keypair = (
+                Keypair.create_from_seed(_seed_bytes(seed), crypto_type, off_curve=off_curve)
+                if crypto_type in FIXED_PQ_CRYPTO_TYPES
+                else Keypair.create_from_seed(_seed_bytes(seed), crypto_type)
+            )
         elif json is not None:
             json_data, passphrase = json
             if not json_data:
@@ -550,19 +574,32 @@ class Wallet:
         hotkey_password: str | None = None,
         crypto_type: int = CRYPTO_SR25519,
         account_type: str | None = None,
+        off_curve: bool = True,
         **_: Any,
     ) -> Wallet:
         crypto_type = account_crypto_type(crypto_type, account_type)
         if mnemonic is not None:
             if not suppress:
                 print(f"Regenerating hotkey from mnemonic\nMnemonic: {mnemonic}")
-            keypair = Keypair.create_from_mnemonic(mnemonic, crypto_type)
+            keypair = (
+                Keypair.create_from_mnemonic(mnemonic, crypto_type, off_curve=off_curve)
+                if crypto_type in FIXED_PQ_CRYPTO_TYPES
+                else Keypair.create_from_mnemonic(mnemonic, crypto_type)
+            )
         elif private_key is not None:
             if not suppress:
                 print("Regenerating hotkey from private key")
-            keypair = Keypair.create_from_private_key(private_key, crypto_type)
+            keypair = (
+                Keypair.create_from_private_key(private_key, crypto_type, off_curve=off_curve)
+                if crypto_type in FIXED_PQ_CRYPTO_TYPES
+                else Keypair.create_from_private_key(private_key, crypto_type)
+            )
         elif seed is not None:
-            keypair = Keypair.create_from_seed(_seed_bytes(seed), crypto_type)
+            keypair = (
+                Keypair.create_from_seed(_seed_bytes(seed), crypto_type, off_curve=off_curve)
+                if crypto_type in FIXED_PQ_CRYPTO_TYPES
+                else Keypair.create_from_seed(_seed_bytes(seed), crypto_type)
+            )
         else:
             raise ValueError("either mnemonic, seed, or private_key must be provided")
 

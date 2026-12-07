@@ -71,6 +71,7 @@ async def registered_fee_recipient(substrate, address: str) -> str:
     signed payload, inserting setup calls, or requiring activation to stay on.
     """
     from .hashed import descriptor_bytes, descriptor_storage
+    from .sp_core import descriptor_requires_upfront_registration
 
     recipient = parse_recipient(address)
     if recipient.descriptor is not None:
@@ -84,6 +85,8 @@ async def registered_fee_recipient(substrate, address: str) -> str:
             block_hash=block_hash,
         )
         if record is None:
+            if not descriptor_requires_upfront_registration(recipient.descriptor):
+                return recipient.account
             raise ValueError(
                 "order fee recipient registration is not finalized; register the "
                 "recipient and wait for finalization before preparing or executing orders"

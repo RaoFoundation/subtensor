@@ -410,6 +410,7 @@ impl system::Config for Test {
 
 impl pallet_grandpa::Config for Test {
     type RuntimeEvent = RuntimeEvent;
+    type AuthorityId = sp_consensus_grandpa::AuthorityId;
 
     type KeyOwnerProof = sp_core::Void;
 

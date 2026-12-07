@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::tests::{
-    Balances, HashedAccounts, RejectRegistration, RuntimeOrigin, System, Test, new_test_ext,
-    sponsor,
+    Balances, Enabled, HashedAccounts, RejectRegistration, RuntimeOrigin, System, Test,
+    new_test_ext, sponsor,
 };
 use frame_support::{assert_noop, assert_ok, traits::Currency};
 use sp_runtime::DispatchError;
@@ -545,5 +545,60 @@ fn fixed_profile_authenticates_without_registration_or_authority_state() {
         assert_ok!(HashedAccounts::advance_mldsa(&proof));
         assert_eq!(System::account(&account).sufficients, 1);
         assert!(!MlDsaAccounts::<Test>::contains_key(&account));
+    });
+}
+
+#[test]
+fn on_curve_fixed_mldsa65_requires_registration_and_allows_unregistered_sudo() {
+    new_test_ext().execute_with(|| {
+        let (descriptor, account, public) = (0u8..=u8::MAX)
+            .find_map(|seed| {
+                let public = subtensor_hashed::mldsa::public_key_from_seed(&[seed; 32]).unwrap();
+                let descriptor = subtensor_hashed::mldsa::Descriptor {
+                    version: 2,
+                    algorithm: subtensor_hashed::mldsa::FIXED_ALGORITHM,
+                    initial_commitment: subtensor_hashed::mldsa::key_commitment(&public),
+                };
+                let account = subtensor_hashed::mldsa::account_id(&descriptor);
+                (!subtensor_hashed::mldsa::rejects_legacy_public_keys(&account)).then_some((
+                    descriptor,
+                    AccountId32::new(account),
+                    public,
+                ))
+            })
+            .unwrap();
+        let initial = descriptor.initial_commitment;
+
+        // Unregistered on-curve fixed ML-DSA-65 fails normal authorization, yet passes active Sudo.
+        assert_noop!(
+            HashedAccounts::check_mldsa_authorization(&account, 5, &public, 0, initial),
+            Error::<Test>::NotRegistered
+        );
+        Enabled::set(false);
+        let sudo_ticket = HashedAccounts::check_mldsa_authorization_with_override(
+            &account, 5, &public, 0, initial, true,
+        )
+        .unwrap();
+        assert_ok!(HashedAccounts::advance_mldsa_with_override(
+            &sudo_ticket,
+            true
+        ));
+        assert!(!MlDsaAccounts::<Test>::contains_key(&account));
+        Enabled::set(true);
+
+        // Explicit registration succeeds for on-curve fixed ML-DSA-65 and protects derived accounts.
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(sponsor()),
+            descriptor.into()
+        ));
+        assert!(MlDsaAccounts::<Test>::contains_key(&account));
+        assert!(HashedAccounts::authority_meets(
+            &account,
+            SecurityFloor::PqRequired
+        ));
+        let ticket =
+            HashedAccounts::check_mldsa_authorization(&account, 5, &public, 0, initial).unwrap();
+        assert_ok!(HashedAccounts::advance_mldsa(&ticket));
+        assert_eq!(MlDsaAccounts::<Test>::get(&account).unwrap().generation, 0);
     });
 }

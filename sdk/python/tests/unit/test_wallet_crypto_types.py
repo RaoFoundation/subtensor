@@ -525,3 +525,68 @@ def test_mixed_wallet_creation_keeps_each_keys_valid_word_count(wallet_path, n_w
         assert (
             Keypair.create_from_mnemonic(phrase, key.crypto_type).ss58_address == key.ss58_address
         )
+
+
+def test_ecdsa_wallet_cli_create_recover_sign_verify_and_extrinsic(wallet_path):
+    from bittensor import sp_core
+    from bittensor._transport import extrinsics as ex
+    from tests.conftest import golden, golden_codec
+
+    result = invoke("create", "--crypto-type", "ecdsa", "--no-password")
+    assert result.exit_code == 0, result.output
+    details = json.loads(result.output)
+    assert details["coldkey_signing_scheme"] == "ecdsa"
+    assert details["hotkey_signing_scheme"] == "ecdsa"
+    wallet = Wallet("schemes", path=str(wallet_path))
+    assert wallet.coldkey.crypto_type == sp_core.CRYPTO_ECDSA
+    assert wallet.hotkey.crypto_type == sp_core.CRYPTO_ECDSA
+
+    for role in ("coldkey", "hotkey"):
+        key = getattr(wallet, role)
+        private_hex = json.loads(serialized_keypair_to_keyfile_data(key))["privateKey"]
+        args = [f"regen-{role}", "--crypto-type", "ec", "--private-key", private_hex, "--overwrite"]
+        if role == "coldkey":
+            args.append("--no-password")
+        regen = invoke(*args)
+        assert regen.exit_code == 0, regen.output
+        reloaded = getattr(Wallet("schemes", path=str(wallet_path)), role)
+        assert reloaded.ss58_address == key.ss58_address
+        assert reloaded.crypto_type == sp_core.CRYPTO_ECDSA
+
+    msg = "ecdsa wallet cli sign test"
+    sig_hex = bytes(wallet.coldkey.sign(msg.encode())).hex()
+    assert len(sig_hex) == 130
+    verified = invoke(
+        "verify",
+        "--crypto-type",
+        "ecdsa",
+        "--ss58",
+        wallet.coldkey.ss58_address,
+        "--message",
+        msg,
+        "--signature",
+        sig_hex,
+    )
+    assert verified.exit_code == 0, verified.output
+    assert json.loads(verified.output)["valid"] is True
+
+    codec = golden_codec()
+    network = golden()["network"]
+    recipient = golden()["ss58"][1]["address"]
+    call = codec.compose_call("Balances", "transfer_keep_alive", {"dest": recipient, "value": 1})
+    unsigned = ex.prepare_extrinsic(
+        codec,
+        call,
+        address=wallet.coldkey.ss58_address,
+        public_key=bytes(wallet.coldkey.public_key),
+        crypto_type=sp_core.CRYPTO_ECDSA,
+        era="00",
+        nonce=0,
+        tip=0,
+        genesis_hash=network["genesis_hash"],
+        era_block_hash=network["genesis_hash"],
+    )
+    signed = ex.attach_signature(codec, unsigned, bytes(wallet.coldkey.sign(unsigned.payload)))
+    decoded = codec.decode_extrinsic(signed.data)
+    assert decoded["address"] == wallet.coldkey.ss58_address
+    assert "Ecdsa" in decoded["signature"]

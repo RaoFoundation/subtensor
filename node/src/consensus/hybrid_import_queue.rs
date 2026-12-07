@@ -2,7 +2,7 @@ use crate::client::FullClient;
 use crate::conditional_evm_block_import::ConditionalEVMBlockImport;
 use crate::service::GrandpaBlockImport;
 use fc_consensus::FrontierBlockImport;
-use node_subtensor_runtime::opaque::Block;
+use node_subtensor_runtime::{AuraId as AuraAuthorityId, RuntimeApi, opaque::Block};
 use sc_client_api::AuxStore;
 use sc_client_api::BlockOf;
 use sc_client_api::UsageProvider;
@@ -24,26 +24,163 @@ use sc_consensus_epochs::SharedEpochChanges;
 use sc_consensus_slots::InherentDataProviderExt;
 use sc_telemetry::TelemetryHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sp_api::ApiExt;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{
+    ApiError, ApiExt, ApiRef, CallApiAt, CallApiAtParams, ConstructRuntimeApi, ProvideRuntimeApi,
+};
 use sp_block_builder::BlockBuilder as BlockBuilderApi;
-use sp_blockchain::HeaderBackend;
-use sp_blockchain::HeaderMetadata;
+use sp_blockchain::{CachedHeaderMetadata, HeaderBackend, HeaderMetadata};
 use sp_consensus::SelectChain;
 use sp_consensus::error::Error as ConsensusError;
 use sp_consensus_aura::AuraApi;
-use sp_consensus_aura::sr25519::AuthorityId as AuraAuthorityId;
-use sp_consensus_aura::sr25519::AuthorityPair as AuraAuthorityPair;
 use sp_consensus_babe::BABE_ENGINE_ID;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_babe::BabeConfiguration;
+use sp_core::H256;
 use sp_inherents::CreateInherentDataProviders;
-use sp_runtime::Digest;
-use sp_runtime::DigestItem;
-use sp_runtime::traits::NumberFor;
-use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
+use sp_runtime::codec::{DecodeAll, Encode};
+use sp_runtime::traits::{Block as BlockT, Header as HeaderT, NumberFor};
+use sp_runtime::{Digest, DigestItem};
+use sp_version::RuntimeVersion;
 use std::sync::Arc;
 use substrate_prometheus_endpoint::Registry;
+use subtensor_pq_consensus::AuraAuthorityPair;
+
+/// Translate pre-500 `Vec<sp_consensus_aura::sr25519::AuthorityId>` return payloads from
+/// `AuraApi_authorities` into hybrid `Vec<AuraAuthorityId>` so unmodified `sc-consensus-aura`
+/// authoring and verification seamlessly span pre-500 and post-500 runtimes.
+pub(crate) fn upgrade_legacy_aura_authorities(raw: &[u8]) -> Option<Vec<u8>> {
+    if Vec::<AuraAuthorityId>::decode_all(&mut &raw[..]).is_ok() {
+        return None;
+    }
+    let legacy = Vec::<sp_consensus_aura::sr25519::AuthorityId>::decode_all(&mut &raw[..]).ok()?;
+    let upgraded: Vec<AuraAuthorityId> = legacy.into_iter().map(AuraAuthorityId::from).collect();
+    Some(upgraded.encode())
+}
+
+/// Thin client adapter that transparently upgrades pre-500 `AuraApi_authorities` return values
+/// (32-byte Sr25519 lists) into hybrid [`AuraAuthorityId`] lists, allowing standard
+/// `sc_consensus_aura::{start_aura, build_verifier}` to sync historical blocks and author across
+/// the spec-500 runtime upgrade boundary without SDK forks.
+pub(crate) struct HybridAuraClient<C> {
+    inner: Arc<C>,
+}
+
+impl<C> HybridAuraClient<C> {
+    pub(crate) fn new(inner: Arc<C>) -> Self {
+        Self { inner }
+    }
+}
+
+impl<C> Clone for HybridAuraClient<C> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<C> BlockOf for HybridAuraClient<C> {
+    type Type = Block;
+}
+
+impl<C: AuxStore> AuxStore for HybridAuraClient<C> {
+    fn insert_aux<
+        'a,
+        'b: 'a,
+        'c: 'a,
+        I: IntoIterator<Item = &'a (&'c [u8], &'c [u8])>,
+        D: IntoIterator<Item = &'a &'b [u8]>,
+    >(
+        &self,
+        insert: I,
+        delete: D,
+    ) -> sp_blockchain::Result<()> {
+        self.inner.insert_aux(insert, delete)
+    }
+
+    fn get_aux(&self, key: &[u8]) -> sp_blockchain::Result<Option<Vec<u8>>> {
+        self.inner.get_aux(key)
+    }
+}
+
+impl<C: HeaderBackend<Block>> HeaderBackend<Block> for HybridAuraClient<C> {
+    fn header(&self, hash: H256) -> sp_blockchain::Result<Option<<Block as BlockT>::Header>> {
+        self.inner.header(hash)
+    }
+
+    fn info(&self) -> sp_blockchain::Info<Block> {
+        self.inner.info()
+    }
+
+    fn status(&self, hash: H256) -> sp_blockchain::Result<sp_blockchain::BlockStatus> {
+        self.inner.status(hash)
+    }
+
+    fn number(&self, hash: H256) -> sp_blockchain::Result<Option<NumberFor<Block>>> {
+        self.inner.number(hash)
+    }
+
+    fn hash(&self, number: NumberFor<Block>) -> sp_blockchain::Result<Option<H256>> {
+        self.inner.hash(number)
+    }
+}
+
+impl<C: HeaderMetadata<Block, Error = sp_blockchain::Error>> HeaderMetadata<Block>
+    for HybridAuraClient<C>
+{
+    type Error = sp_blockchain::Error;
+
+    fn header_metadata(&self, hash: H256) -> Result<CachedHeaderMetadata<Block>, Self::Error> {
+        self.inner.header_metadata(hash)
+    }
+
+    fn insert_header_metadata(&self, hash: H256, header_metadata: CachedHeaderMetadata<Block>) {
+        self.inner.insert_header_metadata(hash, header_metadata)
+    }
+
+    fn remove_header_metadata(&self, hash: H256) {
+        self.inner.remove_header_metadata(hash)
+    }
+}
+
+impl<C: CallApiAt<Block>> CallApiAt<Block> for HybridAuraClient<C> {
+    type StateBackend = C::StateBackend;
+
+    fn call_api_at(&self, params: CallApiAtParams<Block>) -> Result<Vec<u8>, ApiError> {
+        let function = params.function;
+        let raw = self.inner.call_api_at(params)?;
+        if function == "AuraApi_authorities"
+            && let Some(upgraded) = upgrade_legacy_aura_authorities(&raw)
+        {
+            return Ok(upgraded);
+        }
+        Ok(raw)
+    }
+
+    fn runtime_version_at(&self, at_hash: H256) -> Result<RuntimeVersion, ApiError> {
+        self.inner.runtime_version_at(at_hash)
+    }
+
+    fn state_at(&self, at: H256) -> Result<Self::StateBackend, ApiError> {
+        self.inner.state_at(at)
+    }
+
+    fn initialize_extensions(
+        &self,
+        at: H256,
+        extensions: &mut sp_externalities::Extensions,
+    ) -> Result<(), ApiError> {
+        self.inner.initialize_extensions(at, extensions)
+    }
+}
+
+impl<C: CallApiAt<Block> + Send + Sync + 'static> ProvideRuntimeApi<Block> for HybridAuraClient<C> {
+    type Api = <RuntimeApi as ConstructRuntimeApi<Block, Self>>::RuntimeApi;
+
+    fn runtime_api(&self) -> ApiRef<'_, Self::Api> {
+        <RuntimeApi as ConstructRuntimeApi<Block, Self>>::construct_runtime_api(self)
+    }
+}
 
 /// `BlockImport` implementations that supports importing both Aura and Babe blocks.
 #[derive(Clone)]
@@ -138,20 +275,27 @@ impl BlockImport<Block> for HybridBlockImport {
     }
 }
 
-/// `Verifier` implementation that supports verifying both Aura and Babe blocks.
-struct HybridVerifier<B: BlockT, C, CIDP, N, SC> {
-    inner_aura: AuraVerifier<C, AuraAuthorityPair, CIDP, N>,
-    inner_babe: BabeVerifier<B, C, SC, CIDP>,
+/// `Verifier` implementation that supports verifying both Aura (pre-500 Sr25519 and post-500
+/// hybrid Sr25519/ML-DSA-65) and Babe blocks.
+struct HybridVerifier<C, CIDP, SC> {
+    inner_aura: AuraVerifier<HybridAuraClient<C>, AuraAuthorityPair, CIDP, NumberFor<Block>>,
+    inner_babe: BabeVerifier<Block, C, SC, CIDP>,
 }
 
-impl<B: BlockT, C, CIDP, N, SC> HybridVerifier<B, C, CIDP, N, SC>
+impl<C, CIDP, SC> HybridVerifier<C, CIDP, SC>
 where
-    CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
+    CIDP: CreateInherentDataProviders<Block, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
-    C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
-    SC: SelectChain<B> + 'static,
+    C: ProvideRuntimeApi<Block>
+        + CallApiAt<Block>
+        + Send
+        + Sync
+        + sc_client_api::backend::AuxStore
+        + 'static,
+    C::Api:
+        BlockBuilderApi<Block> + BabeApi<Block> + AuraApi<Block, AuraAuthorityId> + ApiExt<Block>,
+    C: HeaderBackend<Block> + HeaderMetadata<Block, Error = sp_blockchain::Error>,
+    SC: SelectChain<Block> + 'static,
 {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -159,24 +303,30 @@ where
         create_inherent_data_providers: CIDP,
         telemetry: Option<TelemetryHandle>,
         check_for_equivocation: CheckForEquivocation,
-        compatibility_mode: sc_consensus_aura::CompatibilityMode<N>,
+        compatibility_mode: sc_consensus_aura::CompatibilityMode<NumberFor<Block>>,
         select_chain: SC,
         babe_config: BabeConfiguration,
-        epoch_changes: SharedEpochChanges<B, Epoch>,
-        offchain_tx_pool_factory: OffchainTransactionPoolFactory<B>,
+        epoch_changes: SharedEpochChanges<Block, Epoch>,
+        offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
     ) -> Self {
-        let aura_params = sc_consensus_aura::BuildVerifierParams::<C, CIDP, _> {
-            client: client.clone(),
-            create_inherent_data_providers: create_inherent_data_providers.clone(),
-            telemetry: telemetry.clone(),
-            check_for_equivocation,
-            compatibility_mode,
-        };
-        let inner_aura =
-            sc_consensus_aura::build_verifier::<AuraAuthorityPair, C, CIDP, N>(aura_params);
+        let aura_client = Arc::new(HybridAuraClient::new(client.clone()));
+        let aura_params =
+            sc_consensus_aura::BuildVerifierParams::<HybridAuraClient<C>, CIDP, NumberFor<Block>> {
+                client: aura_client,
+                create_inherent_data_providers: create_inherent_data_providers.clone(),
+                telemetry: telemetry.clone(),
+                check_for_equivocation,
+                compatibility_mode,
+            };
+        let inner_aura = sc_consensus_aura::build_verifier::<
+            AuraAuthorityPair,
+            HybridAuraClient<C>,
+            CIDP,
+            NumberFor<Block>,
+        >(aura_params);
 
         let inner_babe = BabeVerifier::new(
-            client.clone(),
+            client,
             select_chain,
             create_inherent_data_providers,
             babe_config,
@@ -193,17 +343,26 @@ where
 }
 
 #[async_trait::async_trait]
-impl<B: BlockT, C, CIDP, SC> Verifier<B> for HybridVerifier<B, C, CIDP, NumberFor<B>, SC>
+impl<C, CIDP, SC> Verifier<Block> for HybridVerifier<C, CIDP, SC>
 where
-    C: ProvideRuntimeApi<B> + Send + Sync + sc_client_api::backend::AuxStore,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
-    C: HeaderBackend<B> + HeaderMetadata<B, Error = sp_blockchain::Error>,
-    CIDP: CreateInherentDataProviders<B, ()> + Send + Sync + Clone,
+    C: ProvideRuntimeApi<Block>
+        + CallApiAt<Block>
+        + Send
+        + Sync
+        + sc_client_api::backend::AuxStore
+        + 'static,
+    C::Api:
+        BlockBuilderApi<Block> + BabeApi<Block> + AuraApi<Block, AuraAuthorityId> + ApiExt<Block>,
+    C: HeaderBackend<Block> + HeaderMetadata<Block, Error = sp_blockchain::Error>,
+    CIDP: CreateInherentDataProviders<Block, ()> + Send + Sync + Clone,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
-    SC: SelectChain<B> + 'static,
+    SC: SelectChain<Block> + 'static,
 {
-    async fn verify(&self, block: BlockImportParams<B>) -> Result<BlockImportParams<B>, String> {
-        let number: NumberFor<B> = *block.post_header().number();
+    async fn verify(
+        &self,
+        block: BlockImportParams<Block>,
+    ) -> Result<BlockImportParams<Block>, String> {
+        let number: NumberFor<Block> = *block.post_header().number();
         log::debug!("Verifying block: {number:?}");
         if is_babe_digest(block.header.digest()) {
             self.inner_babe.verify(block).await
@@ -214,7 +373,7 @@ where
 }
 
 /// Parameters for our [`import_queue`].
-pub struct HybridImportQueueParams<'a, Block: BlockT, I, C, S, CIDP, SC> {
+pub struct HybridImportQueueParams<'a, I, C, S, CIDP, SC> {
     /// The block import to use.
     pub block_import: I,
     /// The justification import.
@@ -246,28 +405,29 @@ pub struct HybridImportQueueParams<'a, Block: BlockT, I, C, S, CIDP, SC> {
 }
 
 /// Start a hybrid import queue that supports importing both Aura and Babe blocks.
-pub fn import_queue<B, I, C, S, CIDP, SC>(
-    params: HybridImportQueueParams<B, I, C, S, CIDP, SC>,
-) -> Result<DefaultImportQueue<B>, sp_consensus::Error>
+pub fn import_queue<I, C, S, CIDP, SC>(
+    params: HybridImportQueueParams<I, C, S, CIDP, SC>,
+) -> Result<DefaultImportQueue<Block>, sp_consensus::Error>
 where
-    B: BlockT,
-    C::Api: BlockBuilderApi<B> + BabeApi<B> + AuraApi<B, AuraAuthorityId> + ApiExt<B>,
+    C::Api:
+        BlockBuilderApi<Block> + BabeApi<Block> + AuraApi<Block, AuraAuthorityId> + ApiExt<Block>,
     C: 'static
-        + ProvideRuntimeApi<B>
+        + ProvideRuntimeApi<Block>
+        + CallApiAt<Block>
         + BlockOf
         + Send
         + Sync
         + AuxStore
-        + UsageProvider<B>
-        + HeaderBackend<B>
-        + HeaderMetadata<B, Error = sp_blockchain::Error>,
-    I: BlockImport<B, Error = ConsensusError> + Send + Sync + 'static,
+        + UsageProvider<Block>
+        + HeaderBackend<Block>
+        + HeaderMetadata<Block, Error = sp_blockchain::Error>,
+    I: BlockImport<Block, Error = ConsensusError> + Send + Sync + 'static,
     S: sp_core::traits::SpawnEssentialNamed,
-    CIDP: CreateInherentDataProviders<B, ()> + Sync + Send + Clone + 'static,
+    CIDP: CreateInherentDataProviders<Block, ()> + Sync + Send + Clone + 'static,
     CIDP::InherentDataProviders: InherentDataProviderExt + Send + Sync,
-    SC: SelectChain<B> + 'static,
+    SC: SelectChain<Block> + 'static,
 {
-    let verifier = HybridVerifier::<B, C, CIDP, NumberFor<B>, SC>::new(
+    let verifier = HybridVerifier::<C, CIDP, SC>::new(
         params.client,
         params.create_inherent_data_providers,
         params.telemetry,
@@ -293,4 +453,40 @@ fn is_babe_digest(digest: &Digest) -> bool {
         .logs()
         .iter()
         .any(|d| matches!(d, DigestItem::PreRuntime(engine_id, _) if engine_id == &BABE_ENGINE_ID))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use sp_core::sr25519;
+    use subtensor_pq_consensus::mldsa65;
+
+    #[test]
+    fn upgrades_legacy_32byte_aura_authorities_and_passes_through_hybrid() {
+        let sr1 = sr25519::Public::from_raw([1u8; 32]);
+        let sr2 = sr25519::Public::from_raw([2u8; 32]);
+        let legacy: Vec<sp_consensus_aura::sr25519::AuthorityId> = vec![sr1.into(), sr2.into()];
+        let legacy_encoded = legacy.encode();
+
+        let upgraded = upgrade_legacy_aura_authorities(&legacy_encoded)
+            .expect("legacy 32-byte authorities must be upgraded");
+        let decoded = Vec::<AuraAuthorityId>::decode_all(&mut upgraded.as_slice())
+            .expect("upgraded payload must decode as Vec<AuraAuthorityId>");
+        assert_eq!(
+            decoded,
+            vec![
+                AuraAuthorityId::from_sr25519(sr1),
+                AuraAuthorityId::from_sr25519(sr2),
+            ]
+        );
+
+        // Already-hybrid lists (both Sr25519 and ML-DSA-65) pass through untouched.
+        let pq = mldsa65::Pair::from_seed([9u8; 32]).public();
+        let hybrid = vec![
+            AuraAuthorityId::from_sr25519(sr1),
+            AuraAuthorityId::from_mldsa65(pq),
+        ];
+        assert!(upgrade_legacy_aura_authorities(&hybrid.encode()).is_none());
+    }
 }

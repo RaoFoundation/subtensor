@@ -8,7 +8,7 @@ use crate::{
 };
 use fc_consensus::FrontierBlockImport;
 use jsonrpsee::Methods;
-use node_subtensor_runtime::opaque::Block;
+use node_subtensor_runtime::{AuraId as AuthorityId, opaque::Block};
 use num_traits::Zero as _;
 use sc_client_api::{AuxStore, BlockOf};
 use sc_consensus::{BlockImport, BoxBlockImport};
@@ -21,11 +21,10 @@ use sc_service::{Configuration, TaskManager};
 use sc_telemetry::TelemetryHandle;
 use sc_transaction_pool::TransactionPoolHandle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{CallApiAt, ProvideRuntimeApi};
 use sp_blockchain::{HeaderBackend, HeaderMetadata};
 use sp_consensus::{Environment, Proposer, SelectChain, SyncOracle};
 use sp_consensus_aura::AuraApi;
-use sp_consensus_aura::sr25519::AuthorityId;
 use sp_consensus_babe::BabeApi;
 use sp_consensus_slots::SlotDuration;
 use sp_inherents::CreateInherentDataProviders;
@@ -55,6 +54,7 @@ impl ConsensusMechanism for BabeConsensus {
     ) -> Result<(), sp_consensus::Error>
     where
         C: ProvideRuntimeApi<Block>
+            + CallApiAt<Block>
             + BlockOf
             + AuxStore
             + HeaderBackend<Block>

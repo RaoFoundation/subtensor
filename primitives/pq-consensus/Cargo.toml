@@ -1,0 +1,53 @@
+[package]
+name = "subtensor-pq-consensus"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+codec = { workspace = true, features = ["derive", "max-encoded-len"] }
+hex = { workspace = true, features = ["alloc"] }
+hkdf = { version = "0.12.4", default-features = false, optional = true }
+scale-info = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+sha2 = { workspace = true, optional = true }
+sp-application-crypto.workspace = true
+sp-consensus-aura.workspace = true
+sp-consensus-grandpa.workspace = true
+sp-core = { workspace = true, features = ["serde"] }
+sp-crypto-hashing.workspace = true
+sp-io.workspace = true
+sp-runtime.workspace = true
+subtensor-hashed.workspace = true
+zeroize = { version = "1", default-features = false, features = ["alloc"], optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = [
+	"codec/std",
+	"dep:hkdf",
+	"dep:sha2",
+	"dep:zeroize",
+	"hex/std",
+	"hkdf?/std",
+	"scale-info/std",
+	"serde/std",
+	"serde_json/std",
+	"sha2?/std",
+	"sp-application-crypto/std",
+	"sp-consensus-aura/std",
+	"sp-consensus-grandpa/std",
+	"sp-core/std",
+	"sp-crypto-hashing/std",
+	"sp-io/std",
+	"sp-runtime/std",
+	"subtensor-hashed/signing",
+	"subtensor-hashed/std",
+	"zeroize?/std",
+]

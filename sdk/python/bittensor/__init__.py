@@ -99,6 +99,7 @@ from .timelock import Timelocked, TimelockError, TimelockNotReady
 from .vault import VaultError, VaultSigner
 from .wallet import Wallet
 from .wallets import (
+    CRYPTO_ECDSA,
     CRYPTO_ED25519,
     CRYPTO_SR25519,
     DEFAULT_CRYPTO_TYPE,
@@ -220,6 +221,7 @@ __all__ = [
     # Polkadot Vault air-gapped signing (UOS QR round-trip)
     "VaultSigner",
     "VaultError",
+    "CRYPTO_ECDSA",
     "CRYPTO_ED25519",
     "CRYPTO_SR25519",
     "DEFAULT_CRYPTO_TYPE",

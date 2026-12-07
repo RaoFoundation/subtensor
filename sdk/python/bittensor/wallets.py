@@ -19,6 +19,7 @@ from .keyfiles import Keypair, WrongPasswordError, resolve_key_password
 from .settings import SS58_FORMAT
 from .sp_core import (
     CLASSICAL_HASHED_CRYPTO_TYPES,
+    CRYPTO_ECDSA,
     CRYPTO_ED25519,
     CRYPTO_FALCON512,
     CRYPTO_FALCON512_HASHED,
@@ -38,7 +39,13 @@ from .sp_core import (
 from .sp_core import FIXED_PQ_CRYPTO_TYPES as FIXED_PQ_CRYPTO_TYPES
 from .sp_core import HASHED_CRYPTO_TYPES as HASHED_CRYPTO_TYPES
 from .sp_core import REGISTERED_CRYPTO_TYPES as REGISTERED_CRYPTO_TYPES
+from .sp_core import (
+    descriptor_requires_upfront_registration as descriptor_requires_upfront_registration,
+)
+from .sp_core import is_off_curve as is_off_curve
+from .sp_core import is_rotating_crypto as is_rotating_crypto
 from .sp_core import requires_registration as requires_registration
+from .sp_core import requires_upfront_registration as requires_upfront_registration
 from .wallet import (
     DEFAULT_WALLET_PATH,
     Wallet,
@@ -50,6 +57,7 @@ from .wallet import (
 CRYPTO_TYPE_NAMES: dict[int, str] = {
     CRYPTO_ED25519: "ed25519",
     CRYPTO_SR25519: "sr25519",
+    CRYPTO_ECDSA: "ecdsa",
     CRYPTO_HASHED: "hashed",
     CRYPTO_HASHED_ED25519: "hashed-ed25519",
     CRYPTO_MLDSA65: "mldsa65",
@@ -64,6 +72,8 @@ _NAME_TO_CRYPTO_TYPE.update(
     {
         "ed": CRYPTO_ED25519,
         "sr": CRYPTO_SR25519,
+        "ec": CRYPTO_ECDSA,
+        "secp256k1": CRYPTO_ECDSA,
         "ml-dsa-65": CRYPTO_MLDSA65,
         "mldsa": CRYPTO_MLDSA65,
         "ml-dsa": CRYPTO_MLDSA65_FIXED,
@@ -108,6 +118,8 @@ def signing_scheme_name(crypto_type: int | None) -> str:
         return "sr25519"
     if crypto_type in (CRYPTO_HASHED_ED25519, CRYPTO_ED25519):
         return "ed25519"
+    if crypto_type == CRYPTO_ECDSA:
+        return "ecdsa"
     if crypto_type in MLDSA_CRYPTO_TYPES:
         return "mldsa65"
     if crypto_type in FALCON512_CRYPTO_TYPES:
@@ -348,6 +360,7 @@ def create(
     hotkey_account_type: str | None = None,
     hotkey_crypto_type: int | None = None,
     on_mnemonic: Callable[[str, str], None] | None = None,
+    off_curve: bool = True,
 ) -> Wallet:
     """Create a new coldkey and hotkey locally for ``name``/``hotkey``.
 
@@ -412,6 +425,7 @@ def create(
                 overwrite=overwrite,
                 crypto_type=coldkey_crypto_type,
                 on_mnemonic=(lambda m: on_mnemonic("coldkey", m)) if on_mnemonic else None,
+                off_curve=off_curve,
             )
             wallet.create_new_hotkey(
                 n_words=n_words,
@@ -419,6 +433,7 @@ def create(
                 overwrite=overwrite,
                 crypto_type=hotkey_crypto_type,
                 on_mnemonic=(lambda m: on_mnemonic("hotkey", m)) if on_mnemonic else None,
+                off_curve=off_curve,
             )
         except BaseException:
             for key_path, inode in reversed(wallet._last_cold_published):
@@ -465,6 +480,7 @@ def regen_coldkey(
     overwrite: bool = False,
     crypto_type: int = DEFAULT_CRYPTO_TYPE,
     account_type: str | None = None,
+    off_curve: bool = True,
 ) -> Wallet:
     """Regenerate a coldkey from a mnemonic, seed, private key, or encrypted JSON."""
     wallet = Wallet(name=name, path=path)
@@ -479,6 +495,7 @@ def regen_coldkey(
         overwrite=overwrite,
         suppress=True,
         crypto_type=account_crypto_type(crypto_type, account_type),
+        off_curve=off_curve,
     )
     return wallet
 
@@ -494,6 +511,7 @@ def regen_hotkey(
     overwrite: bool = False,
     crypto_type: int = DEFAULT_CRYPTO_TYPE,
     account_type: str | None = None,
+    off_curve: bool = True,
 ) -> Wallet:
     """Regenerate a hotkey from a mnemonic, 32-byte hex seed, or 64-byte private key."""
     wallet = Wallet(name=name, hotkey=hotkey, path=path)
@@ -505,6 +523,7 @@ def regen_hotkey(
         overwrite=overwrite,
         suppress=True,
         crypto_type=account_crypto_type(crypto_type, account_type),
+        off_curve=off_curve,
     )
     return wallet
 
@@ -519,6 +538,7 @@ def new_coldkey(
     crypto_type: int = DEFAULT_CRYPTO_TYPE,
     account_type: str | None = None,
     on_mnemonic: Callable[[str], None] | None = None,
+    off_curve: bool = True,
 ) -> Wallet:
     """Create a new coldkey locally (does not create a hotkey).
 
@@ -532,6 +552,7 @@ def new_coldkey(
         overwrite=overwrite,
         crypto_type=account_crypto_type(crypto_type, account_type),
         on_mnemonic=on_mnemonic,
+        off_curve=off_curve,
     )
     return wallet
 
@@ -546,6 +567,7 @@ def new_hotkey(
     crypto_type: int = DEFAULT_CRYPTO_TYPE,
     account_type: str | None = None,
     on_mnemonic: Callable[[str], None] | None = None,
+    off_curve: bool = True,
 ) -> Wallet:
     """Create a new hotkey locally in an existing wallet.
 
@@ -559,6 +581,7 @@ def new_hotkey(
         overwrite=overwrite,
         crypto_type=account_crypto_type(crypto_type, account_type),
         on_mnemonic=on_mnemonic,
+        off_curve=off_curve,
     )
     return wallet
 

@@ -28,7 +28,11 @@ pub struct MldsaKeypair {
 }
 
 impl MldsaKeypair {
-    pub(super) fn from_seed(seed: &[u8], crypto_type: u8) -> Result<Self, CoreError> {
+    pub(super) fn from_seed_with_mode(
+        seed: &[u8],
+        crypto_type: u8,
+        off_curve: bool,
+    ) -> Result<Self, CoreError> {
         let profile = super::pq_profile(crypto_type)
             .ok_or_else(|| crypto_err("unsupported post-quantum account profile"))?;
         let master = Zeroizing::new(
@@ -36,10 +40,11 @@ impl MldsaKeypair {
                 .map_err(|_| crypto_err("post-quantum master seed must be exactly 32 bytes"))?,
         );
         let (transaction_index, initial_commitment) = if super::is_fixed_pq_crypto(crypto_type) {
-            Self::stateless_transaction_key_for_profile(
+            Self::stateless_transaction_key_with_mode(
                 &master,
                 profile,
                 STATELESS_KEY_SEARCH_LIMIT,
+                off_curve,
             )?
         } else {
             let initial = Self::derive_seed_for_profile(&master, profile, ROLE_TRANSACTION, 0)?;
@@ -63,13 +68,14 @@ impl MldsaKeypair {
         master: &[u8; 32],
         limit: u64,
     ) -> Result<(u64, mldsa::Commitment), CoreError> {
-        Self::stateless_transaction_key_for_profile(master, mldsa::FIXED_ALGORITHM, limit)
+        Self::stateless_transaction_key_with_mode(master, mldsa::FIXED_ALGORITHM, limit, true)
     }
 
-    fn stateless_transaction_key_for_profile(
+    fn stateless_transaction_key_with_mode(
         master: &[u8; 32],
         profile: u8,
         limit: u64,
+        off_curve: bool,
     ) -> Result<(u64, mldsa::Commitment), CoreError> {
         for index in 0..limit {
             let seed = Self::derive_seed_for_profile(master, profile, ROLE_TRANSACTION, index)?;
@@ -81,7 +87,7 @@ impl MldsaKeypair {
                 initial_commitment,
             };
             if initial_commitment != [0; mldsa::COMMITMENT_LEN]
-                && mldsa::rejects_legacy_public_keys(&mldsa::account_id(&descriptor))
+                && mldsa::rejects_legacy_public_keys(&mldsa::account_id(&descriptor)) == off_curve
             {
                 return Ok((index, initial_commitment));
             }
@@ -176,7 +182,7 @@ pub fn verify_mldsa_authorization(
             && proof.generation == generation
             && falcon::commitment(proof.algorithm, &proof.public_key)? == *expected_commitment
             && descriptor.accepts_next_commitment(expected_commitment, &proof.next_commitment)
-            && proof.verify(payload));
+            && proof.verify_fixed_binding(payload));
     }
     let Ok(proof) = mldsa::SignerAddress::from_bytes(encoded) else {
         return Ok(false);
@@ -188,7 +194,7 @@ pub fn verify_mldsa_authorization(
         && proof.generation == generation
         && mldsa::commitment(&proof.public_key) == *expected_commitment
         && descriptor.accepts_next_commitment(expected_commitment, &proof.next_commitment)
-        && proof.verify(payload))
+        && proof.verify_fixed_binding(payload))
 }
 
 impl Keypair {
@@ -892,22 +898,31 @@ mod tests {
             }
             let current = Keypair::from_seed(&master, CRYPTO_MLDSA65_FIXED).unwrap();
             assert_ne!(current.public_key_bytes(), unsafe_account);
-            assert!(Keypair::from_mldsa_descriptor(&descriptor.encode(), 42).is_err());
-            for key in [current.public_only().unwrap(), current] {
-                let encoded = serialized_keypair_to_keyfile_data(&key).unwrap();
-                let mut json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-                json["mldsaDescriptor"] =
-                    serde_json::json!(format!("0x{}", hex::encode(descriptor.encode())));
-                json["ss58Address"] =
-                    serde_json::json!(super::super::ss58_from_public(unsafe_account, 42));
-                for field in ["accountId", "publicKey"] {
-                    json[field] = serde_json::json!(format!("0x{}", hex::encode(unsafe_account)));
-                }
-                assert!(
-                    deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&json).unwrap())
-                        .is_err()
-                );
+            let recovered_pub = Keypair::from_mldsa_descriptor(&descriptor.encode(), 42).unwrap();
+            assert!(!recovered_pub.is_off_curve());
+            assert!(recovered_pub.requires_upfront_registration());
+            // Without explicit `"offCurve": false`, a private keyfile CANNOT be silently
+            // reinterpreted as an on-curve fixed PQ account.
+            let encoded = serialized_keypair_to_keyfile_data(&current).unwrap();
+            let mut json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            json["mldsaDescriptor"] =
+                serde_json::json!(format!("0x{}", hex::encode(descriptor.encode())));
+            json["ss58Address"] =
+                serde_json::json!(super::super::ss58_from_public(unsafe_account, 42));
+            for field in ["accountId", "publicKey"] {
+                json[field] = serde_json::json!(format!("0x{}", hex::encode(unsafe_account)));
             }
+            assert!(
+                deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&json).unwrap()).is_err()
+            );
+            // Intentional on-curve fixed PQ keypairs persist `"offCurve": false` and roundtrip.
+            let on_curve =
+                Keypair::from_seed_with_mode(&master, CRYPTO_MLDSA65_FIXED, false).unwrap();
+            assert!(!on_curve.is_off_curve());
+            let on_curve_data = serialized_keypair_to_keyfile_data(&on_curve).unwrap();
+            let restored = deserialize_keypair_from_keyfile_data(&on_curve_data).unwrap();
+            assert_eq!(restored.public_key_bytes(), on_curve.public_key_bytes());
+            assert!(!restored.is_off_curve());
             return;
         }
         panic!("test seeds did not contain a legacy-curve account");

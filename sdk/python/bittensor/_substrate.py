@@ -254,7 +254,7 @@ class Substrate(Protocol):
         ...
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call: Any = None
     ) -> HashedSigningSnapshot:
         """A finalized authority snapshot for a paired Shield authorization."""
         ...
@@ -699,10 +699,12 @@ class RpcSubstrate:
         return bytes(value)
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call: Any = None
     ) -> HashedSigningSnapshot:
         return await self._read(
-            lambda raw: raw.prepare_hashed_snapshot(keypair, reserve_nonces=reserve_nonces)
+            lambda raw: raw.prepare_hashed_snapshot(
+                keypair, reserve_nonces=reserve_nonces, call=call
+            )
         )
 
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:

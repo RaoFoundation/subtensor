@@ -23,6 +23,9 @@ mod hashed_owner;
 mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
+mod pq_consensus_migration;
+#[cfg(test)]
+mod pq_consensus_tests;
 mod proxy_filters;
 pub mod small_order;
 pub mod staking_fee;
@@ -43,7 +46,7 @@ use frame_support::{
 };
 use frame_system::{EnsureRoot, EnsureRootWithSuccess, EnsureSigned};
 use pallet_commitments::{CanCommit, OnMetadataCommitment};
-use pallet_grandpa::{AuthorityId as GrandpaId, fg_primitives};
+use pallet_grandpa::fg_primitives;
 pub use pallet_shield;
 use pallet_subtensor::rpc_info::{
     delegate_info::DelegateInfo,
@@ -64,13 +67,9 @@ use pallet_subtensor_utility as pallet_utility;
 use runtime_common::prod_or_fast;
 use safe_math::FixedExt;
 use sp_api::impl_runtime_apis;
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_babe::BabeEpochConfiguration;
-use sp_core::{
-    H160, H256, OpaqueMetadata, U256,
-    crypto::{ByteArray, KeyTypeId},
-};
+use sp_core::{H160, H256, OpaqueMetadata, U256, crypto::KeyTypeId};
 use sp_runtime::{
     AccountId32, ApplyExtrinsicResult, ConsensusEngineId, Cow, Percent, generic, impl_opaque_keys,
     traits::{
@@ -88,6 +87,7 @@ use sp_version::NativeVersion;
 use sp_version::RuntimeVersion;
 use stp_shield::ShieldedTransaction;
 use substrate_fixed::types::U64F64;
+pub use subtensor_pq_consensus::{AuraAuthorityId as AuraId, GrandpaAuthorityId as GrandpaId};
 use subtensor_precompiles::Precompiles;
 use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, TaoBalance, time::*, *};
 use subtensor_swap_interface::{Order, SwapHandler};
@@ -146,25 +146,35 @@ impl frame_system::offchain::SigningTypes for Runtime {
 
 pub struct FindAuraAuthors;
 impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
-    fn find_current_author() -> Option<AuraId> {
+    fn find_current_author() -> Option<sp_consensus_aura::sr25519::AuthorityId> {
         let slot = Aura::current_slot_from_digests()?;
         let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        if authorities.is_empty() {
+            return None;
+        }
         let author_index = *slot % authorities.len() as u64;
 
-        authorities.get(author_index as usize).cloned()
+        authorities
+            .get(author_index as usize)
+            .map(|id| sp_core::sr25519::Public::from_raw(id.to_id32()).into())
     }
 
-    fn find_next_next_author() -> Option<AuraId> {
+    fn find_next_next_author() -> Option<sp_consensus_aura::sr25519::AuthorityId> {
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
         let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        if authorities.is_empty() {
+            return None;
+        }
         let author_index = slot % authorities.len() as u64;
 
-        authorities.get(author_index as usize).cloned()
+        authorities
+            .get(author_index as usize)
+            .map(|id| sp_core::sr25519::Public::from_raw(id.to_id32()).into())
     }
 }
 
 impl pallet_shield::Config for Runtime {
-    type AuthorityId = AuraId;
+    type AuthorityId = sp_consensus_aura::sr25519::AuthorityId;
     type FindAuthors = FindAuraAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
@@ -230,6 +240,7 @@ impl frame_system::offchain::CreateBare<pallet_drand::Call<Runtime>> for Runtime
 }
 
 // Subtensor module
+pub use pallet_hashed_accounts;
 pub use pallet_scheduler;
 pub use pallet_subtensor;
 
@@ -415,6 +426,7 @@ impl pallet_aura::Config for Runtime {
 
 impl pallet_grandpa::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
+    type AuthorityId = GrandpaId;
 
     type KeyOwnerProof = sp_core::Void;
 
@@ -560,7 +572,7 @@ impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
         let authority_id = pallet_aura::Authorities::<Runtime>::get()
             .get(author_index as usize)?
             .clone();
-        Some(AccountId32::new(authority_id.to_raw_vec().try_into().ok()?))
+        Some(AccountId32::new(authority_id.to_id32()))
     }
 }
 
@@ -597,6 +609,12 @@ impl pallet_sudo::Config for Runtime {
     type RuntimeCall = RuntimeCall;
 
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Runtime>;
+}
+
+impl check_nonce::SudoFeeBypass<AccountId, RuntimeCall> for Runtime {
+    fn is_sudo_fee_exempt(account: &AccountId, call: &RuntimeCall) -> bool {
+        hashed_auth::is_active_sudo_call(account, call)
+    }
 }
 
 parameter_types! {
@@ -1206,28 +1224,198 @@ use crate::sudo_wrapper::SudoTransactionExtension;
 use crate::transaction_payment_wrapper::ChargeTransactionPaymentWrapper;
 use sp_runtime::BoundedVec;
 
+fn validate_and_prepare_rotating_authority(
+    rot: &subtensor_pq_consensus::RotatingAuthorityId,
+) -> sp_runtime::DispatchResult {
+    use subtensor_pq_consensus::ConsensusKeyProfile;
+
+    let profile = rot
+        .consensus_profile()
+        .ok_or(sp_runtime::DispatchError::Other("InvalidRotatingAuthority"))?;
+    let account = AccountId::from(rot.account);
+    if profile.is_hashed_v1() {
+        let expected_scheme = match profile {
+            ConsensusKeyProfile::RotatingSr25519 => subtensor_hashed::Scheme::Sr25519,
+            ConsensusKeyProfile::RotatingEd25519 => subtensor_hashed::Scheme::Ed25519,
+            _ => {
+                return Err(sp_runtime::DispatchError::Other("InvalidRotatingAuthority"));
+            }
+        };
+        let v1_comm = rot
+            .v1_commitment()
+            .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingCommitment"))?;
+        if let Some(rec) = pallet_hashed_accounts::Accounts::<Runtime>::get(&account) {
+            frame_support::ensure!(
+                rec.descriptor.scheme == expected_scheme
+                    && rec.generation == rot.generation
+                    && rec.commitment == v1_comm,
+                sp_runtime::DispatchError::Other("RotatingAuthorityMismatch")
+            );
+            return Ok(());
+        }
+        frame_support::ensure!(
+            !HashedAccounts::is_protected(&account),
+            sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
+        );
+        frame_support::ensure!(
+            rot.is_off_curve(),
+            sp_runtime::DispatchError::Other("UnregisteredOnCurveAuthority")
+        );
+        frame_support::ensure!(
+            rot.is_valid_gen0_binding(),
+            sp_runtime::DispatchError::Other("InvalidRotatingGen0Binding")
+        );
+        let desc = rot
+            .gen0_descriptor()
+            .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingGen0Binding"))?;
+        HashedAccounts::auto_register_off_curve_consensus_authority(&desc)?;
+        return Ok(());
+    }
+
+    let comm = rot
+        .commitment()
+        .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingCommitment"))?;
+    if let Some(rec) = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&account) {
+        frame_support::ensure!(
+            rec.descriptor.algorithm == profile.as_u8()
+                && rec.generation == rot.generation
+                && rec.commitment == comm,
+            sp_runtime::DispatchError::Other("RotatingAuthorityMismatch")
+        );
+        return Ok(());
+    }
+    frame_support::ensure!(
+        !HashedAccounts::is_protected(&account),
+        sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
+    );
+    frame_support::ensure!(
+        rot.is_off_curve(),
+        sp_runtime::DispatchError::Other("UnregisteredOnCurveAuthority")
+    );
+    frame_support::ensure!(
+        rot.is_valid_gen0_binding(),
+        sp_runtime::DispatchError::Other("InvalidRotatingGen0Binding")
+    );
+    let desc = rot
+        .gen0_descriptor()
+        .map_err(|_| sp_runtime::DispatchError::Other("InvalidRotatingGen0Binding"))?;
+    HashedAccounts::auto_register_off_curve_consensus_authority(&desc)?;
+    Ok(())
+}
+
+fn validate_fixed_pq_authority(
+    account_bytes: [u8; 32],
+    expected_desc: subtensor_hashed::mldsa::Descriptor,
+) -> sp_runtime::DispatchResult {
+    let account = AccountId::from(account_bytes);
+    if let Some(rec) = pallet_hashed_accounts::MlDsaAccounts::<Runtime>::get(&account) {
+        frame_support::ensure!(
+            rec.descriptor == expected_desc,
+            sp_runtime::DispatchError::Other("FixedPqAuthorityMismatch")
+        );
+        return Ok(());
+    }
+    frame_support::ensure!(
+        !HashedAccounts::is_protected(&account),
+        sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
+    );
+    frame_support::ensure!(
+        subtensor_hashed::mldsa::rejects_legacy_public_keys(&account_bytes),
+        sp_runtime::DispatchError::Other("UnregisteredOnCurveAuthority")
+    );
+    Ok(())
+}
+
+fn validate_classical_authority(account_bytes: [u8; 32]) -> sp_runtime::DispatchResult {
+    let account = AccountId::from(account_bytes);
+    frame_support::ensure!(
+        !HashedAccounts::is_protected(&account),
+        sp_runtime::DispatchError::Other("AuthorityConflictsWithHashedAccount")
+    );
+    Ok(())
+}
+
+fn validate_and_prepare_aura_authority(id: &AuraId) -> sp_runtime::DispatchResult {
+    if let Some(sr) = id.as_sr25519() {
+        validate_classical_authority(sr.0)
+    } else if let Some(ed) = id.as_ed25519() {
+        validate_classical_authority(ed.0)
+    } else if id.as_ecdsa().is_some() {
+        validate_classical_authority(id.to_id32())
+    } else if let Some(pq) = id.as_mldsa65() {
+        validate_fixed_pq_authority(pq.to_id32(), pq.fixed_descriptor())
+    } else if let Some(f512) = id.as_falcon512() {
+        validate_fixed_pq_authority(f512.to_id32(), f512.fixed_descriptor())
+    } else if let Some(f1024) = id.as_falcon1024() {
+        validate_fixed_pq_authority(f1024.to_id32(), f1024.fixed_descriptor())
+    } else if let Some(rot) = id.as_rotating() {
+        validate_and_prepare_rotating_authority(&rot)
+    } else {
+        Err(sp_runtime::DispatchError::Other("InvalidAuraAuthority"))
+    }
+}
+
+fn validate_and_prepare_grandpa_authority(id: &GrandpaId) -> sp_runtime::DispatchResult {
+    match id {
+        GrandpaId::Ed25519(pk) => validate_classical_authority(pk.0),
+        GrandpaId::Sr25519(pk) => validate_classical_authority(pk.0),
+        GrandpaId::Ecdsa(_) => validate_classical_authority(id.to_id32()),
+        GrandpaId::MlDsa65(pk) => validate_fixed_pq_authority(pk.to_id32(), pk.fixed_descriptor()),
+        GrandpaId::Falcon512(pk) => {
+            validate_fixed_pq_authority(pk.to_id32(), pk.fixed_descriptor())
+        }
+        GrandpaId::Falcon1024(pk) => {
+            validate_fixed_pq_authority(pk.to_id32(), pk.fixed_descriptor())
+        }
+        GrandpaId::Rotating(rot) => validate_and_prepare_rotating_authority(rot),
+    }
+}
+
 pub struct AuraPalletIntrf;
 impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf {
-    fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
-        Aura::change_authorities(new);
+    fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) -> sp_runtime::DispatchResult {
+        frame_support::storage::with_transaction(|| {
+            let result = (|| -> sp_runtime::DispatchResult {
+                for authority in &new {
+                    validate_and_prepare_aura_authority(authority)?;
+                }
+                Aura::change_authorities(new);
+                Ok(())
+            })();
+            match result {
+                Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+            }
+        })
     }
 }
 
 pub struct GrandpaInterfaceImpl;
-impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
+impl pallet_admin_utils::GrandpaInterface<Runtime, GrandpaId> for GrandpaInterfaceImpl {
     fn schedule_change(
-        next_authorities: Vec<(pallet_grandpa::AuthorityId, u64)>,
+        next_authorities: Vec<(GrandpaId, u64)>,
         in_blocks: BlockNumber,
         forced: Option<BlockNumber>,
     ) -> sp_runtime::DispatchResult {
-        let next_set_id = Grandpa::current_set_id()
-            .checked_add(1)
-            .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-        Grandpa::schedule_change(next_authorities, in_blocks, forced)?;
-        // This runtime does not use pallet-session, so mirror the bookkeeping performed by
-        // pallet-grandpa's session handler after it successfully schedules an authority change.
-        pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
-        Ok(())
+        frame_support::storage::with_transaction(|| {
+            let result = (|| -> sp_runtime::DispatchResult {
+                for (authority, _) in &next_authorities {
+                    validate_and_prepare_grandpa_authority(authority)?;
+                }
+                let next_set_id = Grandpa::current_set_id()
+                    .checked_add(1)
+                    .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+                Grandpa::schedule_change(next_authorities, in_blocks, forced)?;
+                // This runtime does not use pallet-session, so mirror the bookkeeping performed by
+                // pallet-grandpa's session handler after it successfully schedules an authority change.
+                pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
+                Ok(())
+            })();
+            match result {
+                Ok(()) => frame_support::storage::TransactionOutcome::Commit(Ok(())),
+                Err(err) => frame_support::storage::TransactionOutcome::Rollback(Err(err)),
+            }
+        })
     }
 }
 
@@ -1239,6 +1427,7 @@ impl pallet_admin_utils::RegistrationDepositInterface for WalletRegistrationDepo
 
 impl pallet_admin_utils::Config for Runtime {
     type AuthorityId = AuraId;
+    type GrandpaAuthorityId = GrandpaId;
     type MaxAuthorities = ConstU32<32>;
     type Aura = AuraPalletIntrf;
     type Grandpa = GrandpaInterfaceImpl;
@@ -1271,8 +1460,8 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
             pallet_aura::Authorities::<Runtime>::get()
                 .get(author_index as usize)
                 .and_then(|authority_id| {
-                    let raw_vec = authority_id.to_raw_vec();
-                    raw_vec.get(4..24).map(H160::from_slice)
+                    let id32 = authority_id.to_id32();
+                    id32.get(4..24).map(H160::from_slice)
                 })
         } else {
             None
@@ -1791,6 +1980,9 @@ pub type TxExtension<const AUTHORIZED: bool = false> = (
 );
 
 type Migrations = (
+    // Spec 500: convert legacy 32-byte Aura/GRANDPA authority storage into hybrid
+    // (classical + ML-DSA-65) authority IDs before any pallet hook reads them.
+    pq_consensus_migration::MigrateLegacyConsensusAuthorities,
     // Schedule bounded conversion; transitional staking getters read both formats.
     pallet_subtensor::migrations::migrate_alpha_v2::Migration<Runtime>,
     // Rebuild historically missing associations in bounded idle batches, after
@@ -2080,7 +2272,7 @@ impl_runtime_apis! {
         }
     }
 
-    impl fg_primitives::GrandpaApi<Block> for Runtime {
+    impl fg_primitives::GrandpaApi<Block, GrandpaId> for Runtime {
         fn grandpa_authorities() -> Vec<(GrandpaId, u64)> {
             Grandpa::grandpa_authorities()
         }
@@ -2093,6 +2285,8 @@ impl_runtime_apis! {
             equivocation_proof: fg_primitives::EquivocationProof<
                 <Block as BlockT>::Hash,
                 sp_runtime::traits::NumberFor<Block>,
+                <GrandpaId as fg_primitives::GrandpaAuthorityId>::GrandpaSignature,
+                GrandpaId,
             >,
             key_owner_proof: fg_primitives::OpaqueKeyOwnershipProof,
         ) -> Option<()> {
@@ -2106,7 +2300,7 @@ impl_runtime_apis! {
 
         fn generate_key_ownership_proof(
             _set_id: fg_primitives::SetId,
-            _authority_id: fg_primitives::AuthorityId,
+            _authority_id: GrandpaId,
         ) -> Option<fg_primitives::OpaqueKeyOwnershipProof> {
             // NOTE: this is the only implementation possible since we've
             // defined our key owner proof type as a bottom type (i.e. a type

@@ -804,3 +804,96 @@ fn fixed_pq_enforces_mandatory_block_length_and_admits_zero_tao_proxy_and_hotkey
         assert!(hotkey.sign(serve).check(&ChainContext::default()).is_ok());
     });
 }
+
+#[test]
+fn on_curve_fixed_pq_requires_registration_and_allows_unfunded_sudo_and_derivatives() {
+    with_profiles(|| {
+        setup();
+        // Sample one on-curve FixedMlDsa65 keypair (identical seed search to bittensor-core `off_curve=False`).
+        let (seed, descriptor, account) = (0u32..256)
+            .find_map(|attempt| {
+                let mut seed = [77u8; 32];
+                seed[..4].copy_from_slice(&attempt.to_le_bytes());
+                let public_key = mldsa::public_key_from_seed(&seed).unwrap();
+                let descriptor = mldsa::Descriptor {
+                    version: mldsa::VERSION,
+                    algorithm: mldsa::FIXED_ALGORITHM,
+                    initial_commitment: mldsa::commitment(&public_key),
+                };
+                let raw = mldsa::account_id(&descriptor);
+                (!mldsa::rejects_legacy_public_keys(&raw))
+                    .then(|| (seed, descriptor, AccountId::new(raw)))
+            })
+            .unwrap();
+
+        let sign_on_curve = |call: RuntimeCall, nonce: u32| {
+            let ex = extra(nonce);
+            let header = mldsa::Header {
+                account: *account.as_ref(),
+                version: mldsa::VERSION,
+                algorithm: mldsa::FIXED_ALGORITHM,
+                generation: 0,
+                public_key: mldsa::public_key_from_seed(&seed).unwrap(),
+                next_commitment: descriptor.initial_commitment,
+            };
+            let payload = (&call, &ex, ex.implicit().unwrap()).encode();
+            let address = header.sign(&seed, &payload, &[0; 32]).unwrap();
+            UncheckedExtrinsic::new_signed(
+                call,
+                Address::Raw(address.encode()),
+                Signature::Ed25519(sp_core::ed25519::Signature::from_raw(
+                    mldsa::CARRIER_SIGNATURE,
+                )),
+                ex,
+            )
+        };
+
+        // 1. Funded unregistered on-curve FixedMlDsa65 fails non-Sudo with BadProof (NotRegistered).
+        let payer = AccountId::new([1u8; 32]);
+        fund(&payer);
+        fund(&account);
+        assert_eq!(
+            sign_on_curve(transfer(&payer, 1), 0)
+                .check(&ChainContext::default())
+                .err(),
+            Some(InvalidTransaction::BadProof.into())
+        );
+
+        // 2. Unfunded unregistered on-curve FixedMlDsa65 Sudo works even when HashedAccountsEnabled=false!
+        let _ = Balances::make_free_balance_be(&account, TaoBalance::new(0));
+        pallet_sudo::Key::<Runtime>::put(&account);
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+        let sudo_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                remark: b"on-curve-fixed-sudo".to_vec(),
+            })),
+        });
+        assert_ok!(Executive::apply_extrinsic(sign_on_curve(sudo_call, 0)).unwrap());
+        assert_eq!(System::account_nonce(&account), 1);
+
+        // 3. After HashedAccounts::register, transfers and protected derivatives work cleanly.
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        fund(&account);
+        assert_ok!(HashedAccounts::register(
+            RuntimeOrigin::signed(payer),
+            descriptor.into()
+        ));
+        assert!(MlDsaAccounts::<Runtime>::contains_key(&account));
+        let dest = AccountId::new([99u8; 32]);
+        assert_ok!(
+            Executive::apply_extrinsic(sign_on_curve(transfer(&dest, 5_000_000_000), 1)).unwrap()
+        );
+        assert_eq!(
+            Balances::free_balance(&dest),
+            TaoBalance::new(5_000_000_000)
+        );
+
+        let deriv_call = RuntimeCall::Utility(pallet_utility::Call::as_protected_derivative {
+            index: 0,
+            call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                remark: b"protected".to_vec(),
+            })),
+        });
+        assert_ok!(Executive::apply_extrinsic(sign_on_curve(deriv_call, 2)).unwrap());
+    });
+}

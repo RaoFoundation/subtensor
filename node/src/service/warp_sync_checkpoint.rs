@@ -2,12 +2,15 @@ use crate::chain_spec::{GrandpaWarpSyncCheckpoint, GrandpaWarpSyncCheckpointExte
 use crate::client::FullClient;
 use jsonrpsee::RpcModule;
 use jsonrpsee::types::ErrorObjectOwned;
-use node_subtensor_runtime::opaque::{Block, Header};
+use node_subtensor_runtime::{
+    GrandpaId,
+    opaque::{Block, Header},
+};
 use sc_client_api::{BlockBackend, HeaderBackend};
 use sc_consensus_grandpa::{AuthoritySetChanges, AuthoritySetHardFork, SharedAuthoritySet};
 use sc_service::error::Error as ServiceError;
 use serde::Serialize;
-use sp_api::ProvideRuntimeApi;
+use sp_api::{CallApiAt, CallApiAtParams, ProvideRuntimeApi};
 use sp_consensus_grandpa::{AuthorityList, GRANDPA_ENGINE_ID, GrandpaApi, SetId};
 use sp_runtime::codec::{DecodeAll, Encode};
 use sp_runtime::traits::Header as _;
@@ -19,7 +22,7 @@ const GRANDPA_AUTHORITY_SET: &str = "grandpaAuthoritySet";
 /// Read and validate a historical GRANDPA signing checkpoint from the chain-spec extension.
 pub(super) fn trusted_checkpoint(
     chain_spec: &dyn sc_chain_spec::ChainSpec,
-) -> Result<Option<AuthoritySetHardFork<Block>>, ServiceError> {
+) -> Result<Option<AuthoritySetHardFork<Block, GrandpaId>>, ServiceError> {
     let Some(checkpoint) =
         sc_chain_spec::get_extension::<GrandpaWarpSyncCheckpointExtension>(chain_spec.extensions())
     else {
@@ -45,7 +48,7 @@ pub(super) fn trusted_checkpoint(
 struct WarpSyncCheckpointRpcContext {
     chain_spec: Box<dyn sc_chain_spec::ChainSpec>,
     client: Arc<FullClient>,
-    authority_set: SharedAuthoritySet<sp_core::H256, u32>,
+    authority_set: SharedAuthoritySet<sp_core::H256, u32, GrandpaId>,
 }
 
 #[derive(Clone, Serialize)]
@@ -60,7 +63,7 @@ struct GeneratedGrandpaWarpSyncCheckpoint {
 pub(super) fn rpc_methods(
     chain_spec: Box<dyn sc_chain_spec::ChainSpec>,
     client: Arc<FullClient>,
-    authority_set: SharedAuthoritySet<sp_core::H256, u32>,
+    authority_set: SharedAuthoritySet<sp_core::H256, u32, GrandpaId>,
 ) -> Result<jsonrpsee::Methods, ServiceError> {
     let mut module = RpcModule::new(WarpSyncCheckpointRpcContext {
         chain_spec,
@@ -101,7 +104,7 @@ fn generate_warp_sync_checkpoint(
                 "authority transition header {transition_hash:?} is missing from the local database"
             ))
         })?;
-    if sc_consensus_grandpa::find_scheduled_change::<Block>(&header).is_none() {
+    if sc_consensus_grandpa::find_scheduled_change_generic::<Block, GrandpaId>(&header).is_none() {
         return Err(ServiceError::Other(format!(
             "authority transition at #{block_number} is not a scheduled GRANDPA change"
         )));
@@ -118,11 +121,8 @@ fn generate_warp_sync_checkpoint(
         )));
     }
 
-    let authorities = context
-        .client
-        .runtime_api()
-        .grandpa_authorities(*header.parent_hash())
-        .map_err(|error| ServiceError::Other(error.to_string()))?;
+    let authorities =
+        fetch_grandpa_authorities_maybe_legacy(&context.client, *header.parent_hash())?;
     validate_authorities(&authorities)?;
 
     let current_set_id = context.authority_set.set_id();
@@ -154,9 +154,36 @@ fn authority_change_records(
         .map_err(|error| ServiceError::Other(error.to_string()))
 }
 
+fn fetch_grandpa_authorities_maybe_legacy(
+    client: &FullClient,
+    at: sp_core::H256,
+) -> Result<AuthorityList<GrandpaId>, ServiceError> {
+    if let Ok(authorities) = client.runtime_api().grandpa_authorities(at) {
+        return Ok(authorities);
+    }
+    let raw = client
+        .call_api_at(CallApiAtParams {
+            at,
+            function: "GrandpaApi_grandpa_authorities",
+            arguments: Vec::new(),
+            overlayed_changes: &std::cell::RefCell::new(Default::default()),
+            call_context: sp_core::traits::CallContext::Offchain,
+            recorder: &None,
+            extensions: &std::cell::RefCell::new(Default::default()),
+        })
+        .map_err(|error| ServiceError::Other(error.to_string()))?;
+    let legacy =
+        AuthorityList::<sp_consensus_grandpa::AuthorityId>::decode_all(&mut raw.as_slice())
+            .map_err(|error| ServiceError::Other(error.to_string()))?;
+    Ok(legacy
+        .into_iter()
+        .map(|(id, weight)| (GrandpaId::from(id), weight))
+        .collect())
+}
+
 fn decode_authority_set(
     checkpoint: &GrandpaWarpSyncCheckpoint,
-) -> Result<(SetId, AuthorityList), ServiceError> {
+) -> Result<(SetId, AuthorityList<GrandpaId>), ServiceError> {
     let encoded = &checkpoint.grandpa_authority_set;
     let encoded = encoded.strip_prefix("0x").ok_or_else(|| {
         ServiceError::Other(format!(
@@ -169,14 +196,28 @@ fn decode_authority_set(
         ))
     })?;
 
-    <(SetId, AuthorityList)>::decode_all(&mut bytes.as_slice()).map_err(|error| {
+    if let Ok(decoded) = <(SetId, AuthorityList<GrandpaId>)>::decode_all(&mut bytes.as_slice()) {
+        return Ok(decoded);
+    }
+
+    let (set_id, legacy) = <(SetId, AuthorityList<sp_consensus_grandpa::AuthorityId>)>::decode_all(
+        &mut bytes.as_slice(),
+    )
+    .map_err(|error| {
         ServiceError::Other(format!(
             "invalid grandpaWarpSyncCheckpoint.{GRANDPA_AUTHORITY_SET}: {error}"
         ))
-    })
+    })?;
+    Ok((
+        set_id,
+        legacy
+            .into_iter()
+            .map(|(id, weight)| (GrandpaId::from(id), weight))
+            .collect(),
+    ))
 }
 
-fn validate_authorities(authorities: &AuthorityList) -> Result<(), ServiceError> {
+fn validate_authorities(authorities: &AuthorityList<GrandpaId>) -> Result<(), ServiceError> {
     if authorities.is_empty() || authorities.iter().any(|(_, weight)| *weight == 0) {
         return Err(ServiceError::Other(
             "trusted GRANDPA authority set must be non-empty with non-zero weights".into(),
@@ -186,7 +227,7 @@ fn validate_authorities(authorities: &AuthorityList) -> Result<(), ServiceError>
 }
 
 fn validate_transition_header(header: &Header) -> Result<(), ServiceError> {
-    if sc_consensus_grandpa::find_scheduled_change::<Block>(header).is_none() {
+    if sc_consensus_grandpa::find_scheduled_change_generic::<Block, GrandpaId>(header).is_none() {
         return Err(ServiceError::Other(
             "trusted GRANDPA checkpoint header must contain a scheduled authority change".into(),
         ));
@@ -289,22 +330,22 @@ mod tests {
 
     #[test]
     fn decodes_trusted_checkpoint_authorities() {
-        let authorities = vec![(
-            sp_consensus_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw([7; 32])),
-            1,
-        )];
+        let ed_pk = sp_core::ed25519::Public::from_raw([7; 32]);
+        let legacy_authorities: AuthorityList<sp_consensus_grandpa::AuthorityId> =
+            vec![(sp_consensus_grandpa::AuthorityId::from(ed_pk), 1_u64)];
+        let expected_authorities = vec![(GrandpaId::from_ed25519(ed_pk), 1)];
         let state = GrandpaWarpSyncCheckpoint {
             finalized_block_header: "0x".into(),
             grandpa_authority_set: format!(
                 "0x{}",
-                hex::encode((6_u64, authorities.clone()).encode()),
+                hex::encode((6_u64, legacy_authorities).encode()),
             ),
         };
 
         let Ok(decoded_authorities) = decode_authority_set(&state) else {
             panic!("valid checkpoint authority set should decode");
         };
-        assert_eq!(decoded_authorities, (6, authorities));
+        assert_eq!(decoded_authorities, (6, expected_authorities));
     }
 
     #[test]
@@ -388,7 +429,7 @@ mod tests {
 
         assert!(decode_finalized_header(&state).is_err());
 
-        let mut encoded_authorities = (6_u64, AuthorityList::new()).encode();
+        let mut encoded_authorities = (6_u64, AuthorityList::<GrandpaId>::new()).encode();
         encoded_authorities.push(0);
         let state = GrandpaWarpSyncCheckpoint {
             finalized_block_header: "0x".into(),
@@ -399,10 +440,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_authority_lists() {
-        assert!(validate_authorities(&AuthorityList::new()).is_err());
+        assert!(validate_authorities(&AuthorityList::<GrandpaId>::new()).is_err());
 
         let authorities = vec![(
-            sp_consensus_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw([7; 32])),
+            GrandpaId::from_ed25519(sp_core::ed25519::Public::from_raw([7; 32])),
             0,
         )];
         assert!(validate_authorities(&authorities).is_err());

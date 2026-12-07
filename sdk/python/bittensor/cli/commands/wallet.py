@@ -87,8 +87,9 @@ keychain_app = typer.Typer(
 )
 
 _CRYPTO_TYPE_HELP = (
-    "Signing scheme: sr/sr25519 (default), ed/ed25519, ms (ML-DSA-65), falcon512, or falcon1024. "
-    "Select --type hashed to add rotation to any scheme. Legacy crypto-type names remain supported."
+    "Signing scheme: sr/sr25519 (default), ed/ed25519, ecdsa, ms (ML-DSA-65), falcon512, or "
+    "falcon1024. Select --type hashed to add rotation to any supported scheme. Legacy "
+    "crypto-type names remain supported."
 )
 _ACCOUNT_TYPE_HELP = (
     "Account mode: standard (fixed signing key) or hashed (rotating keys). "
@@ -101,7 +102,7 @@ _SEED_HELP = (
 )
 
 _PRIVATE_KEY_HELP = (
-    "Hex privateKey from a decrypted keyfile: 32 bytes for ed/hashed, "
+    "Hex privateKey from a decrypted keyfile: 32 bytes for ed/ecdsa/hashed, "
     "64 bytes for sr (legacy 64-byte ed keys also accepted), optional 0x prefix. "
     "Select the original --crypto-type. This is not generally the same as --seed: "
     "the first 32 bytes of an sr25519 private key are not a usable seed. Avoid "
@@ -190,7 +191,7 @@ def _resolve_key_secret(
     if private_key is not None:
         lengths = (
             (32,)
-            if crypto_type in wallets.REGISTERED_CRYPTO_TYPES
+            if crypto_type in wallets.REGISTERED_CRYPTO_TYPES or crypto_type == wallets.CRYPTO_ECDSA
             else (32, 64)
             if crypto_type == wallets.CRYPTO_ED25519
             else (64,)
@@ -356,7 +357,7 @@ def _prepare_hashed_creation(
 ) -> _PreparedRegistration | None:
     """Approve the live reserve before generating or replacing any key material."""
     roles = tuple(
-        role for role, kind in crypto_types.items() if kind in wallets.HASHED_CRYPTO_TYPES
+        role for role, kind in crypto_types.items() if kind in wallets.REGISTERED_CRYPTO_TYPES
     )
     if not roles:
         return None
@@ -533,6 +534,14 @@ def create(
         "--registration-payer",
         help="Existing funded wallet paying hashed registration deposits and fees.",
     ),
+    off_curve: bool = typer.Option(
+        True,
+        "--off-curve/--on-curve",
+        help=(
+            "Generate off-curve addresses for PQ/rotating accounts so they auto-register without"
+            " upfront deposit (default: --off-curve)."
+        ),
+    ),
 ):
     """Create a new coldkey and hotkey.
 
@@ -567,9 +576,6 @@ def create(
             creating=True,
         )
     )
-    prepared = _prepare_hashed_creation(
-        app_ctx, {"coldkey": coldkey_crypto, "hotkey": hotkey_crypto}, registration_payer
-    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(role: str, mnemonic: str) -> None:
@@ -587,10 +593,21 @@ def create(
             coldkey_crypto_type=coldkey_crypto,
             hotkey_crypto_type=hotkey_crypto,
             on_mnemonic=_on_mnemonic,
+            off_curve=off_curve,
         )
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
+    on_curve_roles = {
+        role: pub.crypto_type
+        for role, pub in (("coldkey", wallet.coldkeypub), ("hotkey", wallet.hotkeypub))
+        if wallets.requires_upfront_registration(pub)
+    }
+    prepared = (
+        _prepare_hashed_creation(app_ctx, on_curve_roles, registration_payer)
+        if on_curve_roles
+        else None
+    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "coldkey": app_ctx.wallet_name,
@@ -629,6 +646,14 @@ def new_coldkey(
         "--registration-payer",
         help="Existing funded wallet paying hashed registration deposits and fees.",
     ),
+    off_curve: bool = typer.Option(
+        True,
+        "--off-curve/--on-curve",
+        help=(
+            "Generate off-curve addresses for PQ/rotating accounts so they auto-register without"
+            " upfront deposit (default: --off-curve)."
+        ),
+    ),
 ):
     """Create a new coldkey in the configured wallet.
 
@@ -641,7 +666,6 @@ def new_coldkey(
     app_ctx: AppContext = ctx_of(ctx)
     confirm_wallet(app_ctx, help_text="Wallet to create the coldkey in.", must_exist=False)
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
-    prepared = _prepare_hashed_creation(app_ctx, {"coldkey": crypto}, registration_payer)
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(mnemonic: str) -> None:
@@ -657,10 +681,16 @@ def new_coldkey(
             overwrite=overwrite,
             crypto_type=crypto,
             on_mnemonic=_on_mnemonic,
+            off_curve=off_curve,
         )
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
+    prepared = (
+        _prepare_hashed_creation(app_ctx, {"coldkey": crypto}, registration_payer)
+        if wallets.requires_upfront_registration(wallet.coldkeypub)
+        else None
+    )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
         "wallet": app_ctx.wallet_name,
@@ -687,6 +717,14 @@ def new_hotkey(
         "--registration-payer",
         help="Wallet paying hashed registration; defaults to this wallet's coldkey.",
     ),
+    off_curve: bool = typer.Option(
+        True,
+        "--off-curve/--on-curve",
+        help=(
+            "Generate off-curve addresses for PQ/rotating accounts so they auto-register without"
+            " upfront deposit (default: --off-curve)."
+        ),
+    ),
 ):
     """Create a new hotkey in the configured wallet.
 
@@ -705,23 +743,32 @@ def new_hotkey(
         hotkey_must_exist=False,
     )
     crypto = _resolve_crypto_type(app_ctx, crypto_type, account_type, creating=True)
-    prepared = _prepare_hashed_creation(
-        app_ctx, {"hotkey": crypto}, registration_payer, use_existing_coldkey=True
-    )
     mnemonics: dict[str, str] = {}
 
     def _on_mnemonic(mnemonic: str) -> None:
         mnemonics["mnemonic"] = mnemonic
         app_ctx.output.mnemonic("hotkey", mnemonic)
 
-    wallet = wallets.new_hotkey(
-        name=app_ctx.wallet_name,
-        hotkey=app_ctx.hotkey_name,
-        path=app_ctx.wallet_path,
-        n_words=n_words,
-        overwrite=overwrite,
-        crypto_type=crypto,
-        on_mnemonic=_on_mnemonic,
+    try:
+        wallet = wallets.new_hotkey(
+            name=app_ctx.wallet_name,
+            hotkey=app_ctx.hotkey_name,
+            path=app_ctx.wallet_path,
+            n_words=n_words,
+            overwrite=overwrite,
+            crypto_type=crypto,
+            on_mnemonic=_on_mnemonic,
+            off_curve=off_curve,
+        )
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(1)
+    prepared = (
+        _prepare_hashed_creation(
+            app_ctx, {"hotkey": crypto}, registration_payer, use_existing_coldkey=True
+        )
+        if wallets.requires_upfront_registration(wallet.hotkeypub)
+        else None
     )
     registration = _finish_hashed_creation(app_ctx, wallet, prepared)
     fields = {
@@ -759,7 +806,11 @@ def register_wallet(
     wallet = app_ctx.wallet()
     roles = ("coldkey", "hotkey") if key == "both" else (key,)
     try:
-        crypto_types = {role: getattr(wallet, role + "pub").crypto_type for role in roles}
+        crypto_types = {
+            role: pub.crypto_type
+            for role in roles
+            if wallets.requires_upfront_registration(pub := getattr(wallet, role + "pub"))
+        }
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
     prepared = _prepare_hashed_creation(
@@ -767,7 +818,10 @@ def register_wallet(
     )
     result = _finish_hashed_creation(app_ctx, wallet, prepared)
     if result is None:
-        app_ctx.output.message("These standard keys do not require hashed-account registration.")
+        app_ctx.output.message(
+            "These keys do not require hashed-account registration "
+            "(standard and off-curve rotating keys do not require upfront registration)."
+        )
         return
     fields: dict[str, Any] = {"wallet": app_ctx.wallet_name}
     for role in result.roles:
@@ -804,6 +858,11 @@ def regen_coldkey(
     overwrite: bool = typer.Option(False, "--overwrite", help=_OVERWRITE_HELP),
     crypto_type: str = typer.Option("sr25519", "--crypto-type", help=_CRYPTO_TYPE_HELP),
     account_type: Optional[str] = typer.Option(None, "--type", help=_ACCOUNT_TYPE_HELP),
+    off_curve: bool = typer.Option(
+        True,
+        "--off-curve/--on-curve",
+        help="Derive off-curve fixed post-quantum address (default: --off-curve).",
+    ),
 ):
     """Regenerate a coldkey from a mnemonic, seed, private key, or JSON keystore.
 
@@ -847,6 +906,7 @@ def regen_coldkey(
             use_password=not no_password,
             overwrite=overwrite,
             crypto_type=crypto,
+            off_curve=off_curve,
         )
     except ValueError as error:
         app_ctx.output.error(str(error))
@@ -879,6 +939,11 @@ def regen_hotkey(
     overwrite: bool = typer.Option(False, "--overwrite", help=_OVERWRITE_HELP),
     crypto_type: str = typer.Option("sr25519", "--crypto-type", help=_CRYPTO_TYPE_HELP),
     account_type: Optional[str] = typer.Option(None, "--type", help=_ACCOUNT_TYPE_HELP),
+    off_curve: bool = typer.Option(
+        True,
+        "--off-curve/--on-curve",
+        help="Derive off-curve fixed post-quantum address (default: --off-curve).",
+    ),
 ):
     """Regenerate a hotkey from a mnemonic, hex seed, or private key.
 
@@ -913,6 +978,7 @@ def regen_hotkey(
         path=app_ctx.wallet_path,
         overwrite=overwrite,
         crypto_type=crypto,
+        off_curve=off_curve,
     )
     app_ctx.output.wallet_detail(
         "regenerated hotkey",
@@ -1117,7 +1183,10 @@ def verify(
                 "ed",
                 "ed25519",
                 "ms",
+                "mldsa",
                 "ml-dsa",
+                "mldsa65",
+                "ml-dsa-65",
                 "falcon512",
                 "falcon1024",
                 "falcon-512",

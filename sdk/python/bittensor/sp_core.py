@@ -81,9 +81,59 @@ def is_stateless_mldsa(keypair) -> bool:
     return getattr(keypair, "crypto_type", None) == CRYPTO_MLDSA65_FIXED
 
 
+def is_rotating_crypto(keypair_or_type) -> bool:
+    """Return True for rotating hashed wallet crypto types (both on-curve and off-curve)."""
+    crypto_type = (
+        keypair_or_type
+        if isinstance(keypair_or_type, int)
+        else getattr(keypair_or_type, "crypto_type", None)
+    )
+    return crypto_type in HASHED_CRYPTO_TYPES
+
+
+def is_off_curve(keypair_or_account) -> bool:
+    """Return True iff the keypair or 32-byte/SS58 account is off Ed25519 and Ristretto255."""
+    if isinstance(keypair_or_account, (bytes, bytearray, memoryview)):
+        raw = bytes(keypair_or_account)
+    elif isinstance(keypair_or_account, str):
+        raw = bytes(ss58_decode(keypair_or_account))
+    else:
+        pk = getattr(keypair_or_account, "public_key", None)
+        if pk is not None:
+            raw = bytes(pk)
+        else:
+            ss58 = getattr(keypair_or_account, "ss58_address", None)
+            if not isinstance(ss58, str):
+                return False
+            raw = bytes(ss58_decode(ss58))
+    return len(raw) == 32 and rejects_legacy_public_keys(raw)
+
+
 def requires_registration(keypair) -> bool:
-    """Only rotating hashed accounts require authority registration."""
-    return getattr(keypair, "crypto_type", None) in HASHED_CRYPTO_TYPES
+    """Return True iff the keypair uses or can register in HashedAccounts."""
+    crypto_type = getattr(keypair, "crypto_type", None)
+    if crypto_type in HASHED_CRYPTO_TYPES:
+        return True
+    return crypto_type in FIXED_PQ_CRYPTO_TYPES and not is_off_curve(keypair)
+
+
+def requires_upfront_registration(keypair) -> bool:
+    """Only on-curve rotating and on-curve fixed PQ accounts require upfront registration.
+
+    Off-curve rotating wallets and off-curve fixed post-quantum wallets cannot be
+    impersonated by legacy Ed25519/Sr25519 signatures; off-curve rotating accounts
+    auto-register on first spend without submitting ``HashedAccounts.register``.
+    """
+    return getattr(keypair, "crypto_type", None) in REGISTERED_CRYPTO_TYPES and not is_off_curve(
+        keypair
+    )
+
+
+def descriptor_requires_upfront_registration(descriptor: bytes) -> bool:
+    """Return True iff ``descriptor`` belongs to an on-curve hashed or fixed PQ account."""
+    raw = bytes(descriptor)
+    public = Keypair.from_hashed_descriptor(raw)
+    return not rejects_legacy_public_keys(bytes(public.public_key))
 
 
 def account_crypto_type(crypto_type: int, account_type: str | None = None) -> int:
@@ -102,10 +152,12 @@ def account_crypto_type(crypto_type: int, account_type: str | None = None) -> in
         if account_type == "standard":
             return fixed
         raise ValueError("account type must be standard or hashed")
-    if account_type is None and crypto_type in (0, 1, 4, 6):
+    if account_type is None and crypto_type in (0, 1, 2, 4, 6):
         return crypto_type
+    if crypto_type == CRYPTO_ECDSA and account_type == "hashed":
+        raise ValueError("ecdsa supports standard accounts only")
     modes = {
-        "standard": {0: 0, 1: 1, 4: 1, 6: 0},
+        "standard": {0: 0, 1: 1, 2: 2, 4: 1, 6: 0},
         "hashed": {0: 6, 1: 4, 4: 4, 6: 6},
     }
     try:
@@ -206,3 +258,88 @@ def verify_mldsa_authorization(
             proof, payload, descriptor, generation, expected_commitment
         )
     )
+
+
+_CURVE25519_P = (1 << 255) - 19
+_CURVE25519_SQRT_M1 = pow(2, (_CURVE25519_P - 1) // 4, _CURVE25519_P)
+_CURVE25519_D = (-121665 * pow(121666, _CURVE25519_P - 2, _CURVE25519_P)) % _CURVE25519_P
+
+
+def _curve25519_sqrt_ratio_i(u: int, v: int) -> tuple[bool, int]:
+    p = _CURVE25519_P
+    u %= p
+    v %= p
+    v3 = (v * v * v) % p
+    v7 = (v3 * v3 * v) % p
+    r = (u * v3 * pow((u * v7) % p, (p - 5) // 8, p)) % p
+    check = (v * r * r) % p
+    correct = check == u
+    flipped = check == (-u) % p
+    flipped_i = check == ((-u) * _CURVE25519_SQRT_M1) % p
+    if flipped or flipped_i:
+        r = (r * _CURVE25519_SQRT_M1) % p
+    if r & 1:
+        r = (-r) % p
+    return (correct or flipped), r
+
+
+def _decompresses_edwards_y(account: bytes) -> bool:
+    p = _CURVE25519_P
+    y = (int.from_bytes(account, "little") & ((1 << 255) - 1)) % p
+    yy = (y * y) % p
+    ok, r = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
+    if not ok:
+        return False
+    return not (r == 0 and (account[31] & 0x80) != 0)
+
+
+def _decompresses_ristretto(account: bytes) -> bool:
+    p = _CURVE25519_P
+    s = int.from_bytes(account, "little")
+    if s >= p or (s & 1) != 0:
+        return False
+    ss = (s * s) % p
+    u1 = (1 - ss) % p
+    u2 = (1 + ss) % p
+    u2_sqr = (u2 * u2) % p
+    v = ((-_CURVE25519_D) * u1 * u1 - u2_sqr) % p
+    ok, invsqrt = _curve25519_sqrt_ratio_i(1, (v * u2_sqr) % p)
+    if not ok:
+        return False
+    dx = (invsqrt * u2) % p
+    dy = (invsqrt * dx * v) % p
+    x = (2 * s * dx) % p
+    if x & 1:
+        x = (-x) % p
+    y = (u1 * dy) % p
+    t = (x * y) % p
+    return (t & 1) == 0 and y != 0
+
+
+def rejects_legacy_public_keys(account: bytes) -> bool:
+    """Return True iff 32-byte ``account`` is off both Ed25519 (ZIP-215) and Ristretto255."""
+    raw = bytes(account)
+    if len(raw) != 32:
+        raise ValueError("account ID must be exactly 32 bytes")
+    native = getattr(_backend, "rejects_legacy_public_keys", None)
+    if native is not None:
+        return bool(native(raw))
+    return (not _decompresses_edwards_y(raw)) and (not _decompresses_ristretto(raw))
+
+
+def generate_mnemonic_for_crypto_type(
+    n_words: int, crypto_type: int, *, off_curve: bool = True
+) -> str:
+    """Generate a mnemonic defaulting to off-curve for newly created PQ and rotating wallets."""
+    if crypto_type not in HASHED_CRYPTO_TYPES and crypto_type not in FIXED_PQ_CRYPTO_TYPES:
+        return Keypair.generate_mnemonic(n_words)
+    native = getattr(Keypair, "generate_off_curve_mnemonic", None)
+    if native is not None:
+        return str(native(n_words, crypto_type, None, off_curve))
+    for _ in range(256):
+        mnemonic = Keypair.generate_mnemonic(n_words)
+        kp = Keypair.create_from_mnemonic(mnemonic, crypto_type, off_curve=off_curve)
+        if rejects_legacy_public_keys(bytes(kp.public_key)) == off_curve:
+            return mnemonic
+    mode = "off-curve" if off_curve else "on-curve"
+    raise RuntimeError(f"failed to sample an {mode} wallet mnemonic within 256 attempts")

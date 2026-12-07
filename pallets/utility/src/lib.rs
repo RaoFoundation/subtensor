@@ -83,6 +83,9 @@ pub trait DerivedAccountPolicy<AccountId> {
     fn requires_protection(_account: &AccountId) -> bool {
         false
     }
+    fn can_create_protected(account: &AccountId) -> bool {
+        Self::requires_protection(account)
+    }
     fn weight() -> Weight {
         Weight::zero()
     }
@@ -655,7 +658,7 @@ pub mod pallet {
             let mut origin = origin;
             let who = ensure_signed(origin.clone())?;
             ensure!(
-                T::DerivedAccountPolicy::requires_protection(&who),
+                T::DerivedAccountPolicy::can_create_protected(&who),
                 DispatchError::Other("PqParentRequired")
             );
             let child = Self::derivative_account_id(who.clone(), index)?;

@@ -3,12 +3,12 @@
 use std::error::Error;
 
 use bittensor_core::keys::verify_strict;
-use bittensor_core::keys::{self, Keypair, CRYPTO_ED25519, CRYPTO_SR25519};
+use bittensor_core::keys::{self, Keypair, CRYPTO_ECDSA, CRYPTO_ED25519, CRYPTO_SR25519};
 
 #[test]
 fn raw_signatures_verify_and_wrapped_signatures_are_rejected() -> Result<(), Box<dyn Error>> {
     let payload = b"btauth/1\nPOST\n/submit?task=1\nbody\n123\nsender\n-";
-    for scheme in [CRYPTO_SR25519, CRYPTO_ED25519] {
+    for scheme in [CRYPTO_SR25519, CRYPTO_ED25519, CRYPTO_ECDSA] {
         let key = Keypair::from_seed(&[7; 32], scheme)?;
         let address = key.ss58_address();
         let signature = key.sign(payload)?;

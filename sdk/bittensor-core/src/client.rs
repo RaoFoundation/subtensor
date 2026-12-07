@@ -19,10 +19,13 @@ use codec::{Decode, Encode, MaxEncodedLen};
 use reqwest::blocking::Client as HttpClient;
 use serde_json::{json, Value as JsonValue};
 
-use crate::codec::extrinsic::{era_birth, TxParams};
+use crate::codec::extrinsic::{era_birth, multisig_account_id, safe_multisig_account_id, TxParams};
 use crate::codec::value::Value;
 use crate::error::CoreError;
-use crate::keys::{is_hashed_crypto, is_pq_crypto, is_rotating_crypto, Keypair};
+use crate::keys::{
+    is_hashed_crypto, is_pq_crypto, is_rotating_crypto, public_key_from_ss58, ss58_from_public,
+    Keypair,
+};
 use crate::mlkem;
 use crate::runtime::type_string::TypeSpec;
 use crate::runtime::{Runtime, RuntimeApiMethodInfo, StorageInfo};
@@ -545,8 +548,301 @@ impl Client {
         nonce: u64,
         period: Option<u64>,
     ) -> Result<(Vec<u8>, String), CoreError> {
-        let context = self.prepare_signing(signer, Some(nonce), period, false)?;
+        let context = self.prepare_signing(signer, Some(nonce), period, false, Some(call_data))?;
         self.sign_prepared(call_data, signer, &context, 0)
+    }
+
+    fn is_sudo_authorized_at(
+        &self,
+        runtime: &Runtime,
+        state_hash: &str,
+        signer: &Keypair,
+        call_data: Option<&[u8]>,
+    ) -> bool {
+        let sudo_val = match self.query_with_runtime(runtime, "Sudo", "Key", &[], Some(state_hash))
+        {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let Some(sudo_key) = value_account_id(&sudo_val) else {
+            return false;
+        };
+        let signer_id = signer.public_key_bytes();
+        if signer_id == sudo_key {
+            return true;
+        }
+        let Some(bytes) = call_data else {
+            return false;
+        };
+        let Ok(decoded) = runtime.decode_spec(&TypeSpec::Call, bytes, true) else {
+            return false;
+        };
+        let walk = SudoCallWalk {
+            runtime,
+            state_hash,
+            sudo_key: &sudo_key,
+        };
+        self.decoded_call_targets_sudo(&walk, signer_id, &decoded, &[], 0)
+    }
+
+    fn is_direct_any_sudo_delegate(&self, walk: &SudoCallWalk<'_>, origin: [u8; 32]) -> bool {
+        let sudo_ss58 = ss58_from_public(*walk.sudo_key, walk.runtime.ss58_format);
+        let Ok(proxies_val) = self.query_with_runtime(
+            walk.runtime,
+            "Proxy",
+            "Proxies",
+            &[Value::str(sudo_ss58)],
+            Some(walk.state_hash),
+        ) else {
+            return false;
+        };
+        let Some(Value::List(grants)) = tuple_item(&proxies_val, 0) else {
+            return false;
+        };
+        grants.iter().any(|g| {
+            field(g, "delegate").and_then(value_account_id) == Some(origin)
+                && field(g, "proxy_type").and_then(variant_name).as_deref() == Some("Any")
+                && field(g, "delay").and_then(as_u128) == Some(0)
+        })
+    }
+
+    fn decoded_call_targets_sudo(
+        &self,
+        walk: &SudoCallWalk<'_>,
+        origin: [u8; 32],
+        call: &Value,
+        proxy_filters: &[String],
+        depth: usize,
+    ) -> bool {
+        if depth >= 16 {
+            return false;
+        }
+        let Some(module) = field(call, "call_module").and_then(as_str) else {
+            return false;
+        };
+        let Some(func) = field(call, "call_function").and_then(as_str) else {
+            return false;
+        };
+        if !proxy_filters_allow(proxy_filters, module, func, call) {
+            return false;
+        }
+        match (module, func) {
+            ("Sudo", _) => origin == *walk.sudo_key,
+            ("MevShield", "submit_encrypted") => {
+                origin == *walk.sudo_key || self.is_direct_any_sudo_delegate(walk, origin)
+            }
+            ("Utility", "batch" | "batch_all" | "force_batch") => {
+                let Some(Value::List(calls)) = call_arg_value(call, "calls") else {
+                    return false;
+                };
+                !calls.is_empty()
+                    && calls.iter().all(|inner| {
+                        self.decoded_call_targets_sudo(
+                            walk,
+                            origin,
+                            inner,
+                            proxy_filters,
+                            depth + 1,
+                        )
+                    })
+            }
+            ("Utility", "with_weight") => call_arg_value(call, "call").is_some_and(|inner| {
+                self.decoded_call_targets_sudo(walk, origin, inner, proxy_filters, depth + 1)
+            }),
+            ("Utility", "if_else") => {
+                call_arg_value(call, "main").is_some_and(|m| {
+                    self.decoded_call_targets_sudo(walk, origin, m, proxy_filters, depth + 1)
+                }) && call_arg_value(call, "fallback").is_some_and(|f| {
+                    self.decoded_call_targets_sudo(walk, origin, f, proxy_filters, depth + 1)
+                })
+            }
+            ("Utility", "as_derivative" | "as_protected_derivative" | "as_safe_derivative") => {
+                let Some(index) = call_arg_value(call, "index")
+                    .and_then(as_u128)
+                    .and_then(|v| u16::try_from(v).ok())
+                else {
+                    return false;
+                };
+                let child = if func == "as_safe_derivative" {
+                    subtensor_hashed::safe::safe_derived_account(
+                        subtensor_hashed::safe::DERIVATIVE_DOMAIN,
+                        &(origin, index),
+                    )
+                } else {
+                    Some(sp_core::hashing::blake2_256(
+                        &(b"modlpy/utilisuba", origin, index).encode(),
+                    ))
+                };
+                let (Some(child_id), Some(inner)) = (child, call_arg_value(call, "call")) else {
+                    return false;
+                };
+                self.decoded_call_targets_sudo(walk, child_id, inner, proxy_filters, depth + 1)
+            }
+            (
+                "Multisig",
+                "as_multi" | "as_multi_safe" | "as_multi_threshold_1" | "as_multi_threshold_1_safe",
+            ) => {
+                let Some(Value::List(raw_others)) = call_arg_value(call, "other_signatories")
+                else {
+                    return false;
+                };
+                let Some(others) = raw_others
+                    .iter()
+                    .map(value_account_id)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return false;
+                };
+                if others.is_empty()
+                    || others.contains(&origin)
+                    || others.windows(2).any(|w| w[0] >= w[1])
+                {
+                    return false;
+                }
+                let threshold_1 = func.contains("threshold_1");
+                let threshold = if threshold_1 {
+                    1u16
+                } else {
+                    let Some(t) = call_arg_value(call, "threshold")
+                        .and_then(as_u128)
+                        .and_then(|v| u16::try_from(v).ok())
+                    else {
+                        return false;
+                    };
+                    if t < 2 {
+                        return false;
+                    }
+                    t
+                };
+                let mut members = Vec::with_capacity(others.len() + 1);
+                members.push(origin);
+                members.extend(others);
+                let safe = func.ends_with("_safe");
+                let Ok((ms_id, _)) = (if safe {
+                    safe_multisig_account_id(&members, threshold)
+                } else {
+                    multisig_account_id(&members, threshold)
+                }) else {
+                    return false;
+                };
+                call_arg_value(call, "call").is_some_and(|inner| {
+                    self.decoded_call_targets_sudo(walk, ms_id, inner, &[], depth + 1)
+                })
+            }
+            ("Proxy", "proxy" | "proxy_announced") => {
+                let Some(real_id) = call_arg_value(call, "real").and_then(value_account_id) else {
+                    return false;
+                };
+                if func == "proxy_announced"
+                    && call_arg_value(call, "delegate").and_then(value_account_id) != Some(origin)
+                {
+                    return false;
+                }
+                let force_type = call_arg_value(call, "force_proxy_type").and_then(|v| {
+                    if matches!(v, Value::Null) {
+                        None
+                    } else {
+                        variant_name(v)
+                    }
+                });
+                let real_ss58 = ss58_from_public(real_id, walk.runtime.ss58_format);
+                let Ok(proxies_val) = self.query_with_runtime(
+                    walk.runtime,
+                    "Proxy",
+                    "Proxies",
+                    &[Value::str(real_ss58)],
+                    Some(walk.state_hash),
+                ) else {
+                    return false;
+                };
+                let Some(Value::List(grants)) = tuple_item(&proxies_val, 0) else {
+                    return false;
+                };
+                let matched = grants.iter().find_map(|g| {
+                    let del = field(g, "delegate").and_then(value_account_id)?;
+                    let pt = field(g, "proxy_type").and_then(variant_name)?;
+                    let delay = field(g, "delay").and_then(as_u128)?;
+                    if del == origin && force_type.as_deref().is_none_or(|f| f == pt) {
+                        Some((pt, delay))
+                    } else {
+                        None
+                    }
+                });
+                let Some((proxy_type, delay)) = matched else {
+                    return false;
+                };
+                let Some(inner) = call_arg_value(call, "call") else {
+                    return false;
+                };
+                if func == "proxy" {
+                    if delay != 0 {
+                        return false;
+                    }
+                } else {
+                    let Some(inner_hash) = field(inner, "call_hash").and_then(value_bytes) else {
+                        return false;
+                    };
+                    let origin_ss58 = ss58_from_public(origin, walk.runtime.ss58_format);
+                    let Ok(anns_val) = self.query_with_runtime(
+                        walk.runtime,
+                        "Proxy",
+                        "Announcements",
+                        &[Value::str(origin_ss58)],
+                        Some(walk.state_hash),
+                    ) else {
+                        return false;
+                    };
+                    let Some(Value::List(anns)) = tuple_item(&anns_val, 0) else {
+                        return false;
+                    };
+                    let Ok(now_val) = self.query_with_runtime(
+                        walk.runtime,
+                        "System",
+                        "Number",
+                        &[],
+                        Some(walk.state_hash),
+                    ) else {
+                        return false;
+                    };
+                    let Some(now) = as_u128(&now_val) else {
+                        return false;
+                    };
+                    let valid_from = self
+                        .query_with_runtime(
+                            walk.runtime,
+                            "Proxy",
+                            "AnnouncementValidFrom",
+                            &[],
+                            Some(walk.state_hash),
+                        )
+                        .ok()
+                        .as_ref()
+                        .and_then(as_u128);
+                    let mature = anns.iter().any(|ann| {
+                        let Some(ann_real) = field(ann, "real").and_then(value_account_id) else {
+                            return false;
+                        };
+                        let Some(ann_hash) = field(ann, "call_hash").and_then(value_bytes) else {
+                            return false;
+                        };
+                        let Some(ann_height) = field(ann, "height").and_then(as_u128) else {
+                            return false;
+                        };
+                        ann_real == real_id
+                            && ann_hash == inner_hash
+                            && valid_from.is_none_or(|b| ann_height >= b)
+                            && now.saturating_sub(ann_height) >= delay
+                    });
+                    if !mature {
+                        return false;
+                    }
+                }
+                let mut next_filters = proxy_filters.to_vec();
+                next_filters.push(proxy_type);
+                self.decoded_call_targets_sudo(walk, real_id, inner, &next_filters, depth + 1)
+            }
+            _ => false,
+        }
     }
 
     fn prepare_signing(
@@ -555,8 +851,11 @@ impl Client {
         requested_nonce: Option<u64>,
         period: Option<u64>,
         shielded: bool,
+        call_data: Option<&[u8]>,
     ) -> Result<SigningContext, CoreError> {
         let runtime = self.runtime()?;
+        let is_sudo_key_at =
+            |state_hash: &str| self.is_sudo_authorized_at(&runtime, state_hash, signer, call_data);
         let mut registered = None;
         let mut authority_block = None;
         let stateless = crate::keys::is_fixed_pq_crypto(signer.crypto_type());
@@ -567,6 +866,9 @@ impl Client {
                 ));
             }
             let state_hash = self.finalized_head()?;
+            let mut cached_is_sudo: Option<bool> = None;
+            let mut check_is_sudo =
+                || -> bool { *cached_is_sudo.get_or_insert_with(|| is_sudo_key_at(&state_hash)) };
             if self.query_with_runtime(
                 &runtime,
                 "AdminUtils",
@@ -574,10 +876,47 @@ impl Client {
                 &[],
                 Some(&state_hash),
             )? != Value::Bool(true)
+                && !check_is_sudo()
             {
                 return Err(CoreError::Policy(
                     "post-quantum authorization is not active".into(),
                 ));
+            }
+            let off_curve = crate::keys::rejects_legacy_public_keys(&signer.public_key_bytes());
+            if !off_curve {
+                let address = [Value::str(signer.ss58_address())];
+                let record = self.query_with_runtime(
+                    &runtime,
+                    "HashedAccounts",
+                    "MlDsaAccounts",
+                    &address,
+                    Some(&state_hash),
+                )?;
+                if matches!(record, Value::Null) {
+                    if !check_is_sudo() {
+                        return Err(CoreError::Policy(
+                            "hashed account must be registered before use".into(),
+                        ));
+                    }
+                } else {
+                    let descriptor = field(&record, "descriptor").ok_or_else(|| {
+                        CoreError::Codec("post-quantum descriptor missing".into())
+                    })?;
+                    let expected = signer.mldsa_descriptor()?;
+                    if field(descriptor, "version").and_then(as_u128)
+                        != Some(u128::from(expected[0]))
+                        || field(descriptor, "algorithm").and_then(as_u128)
+                            != Some(u128::from(expected[1]))
+                        || field(descriptor, "initial_commitment")
+                            .and_then(value_bytes)
+                            .as_deref()
+                            != Some(&expected[2..])
+                    {
+                        return Err(CoreError::Policy(
+                            "post-quantum descriptor does not match this wallet".into(),
+                        ));
+                    }
+                }
             }
             authority_block = Some(state_hash);
             match requested_nonce {
@@ -599,7 +938,12 @@ impl Client {
             let query = |pallet, storage, params: &[Value]| {
                 self.query_with_runtime(&runtime, pallet, storage, params, Some(&state_hash))
             };
-            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true) {
+            let mut cached_is_sudo: Option<bool> = None;
+            let mut check_is_sudo =
+                || -> bool { *cached_is_sudo.get_or_insert_with(|| is_sudo_key_at(&state_hash)) };
+            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true)
+                && !check_is_sudo()
+            {
                 return Err(CoreError::Policy(
                     "hashed account authorization is not active".into(),
                 ));
@@ -610,41 +954,55 @@ impl Client {
                 if mldsa { "MlDsaAccounts" } else { "Accounts" },
                 &address,
             )?;
-            if mldsa {
-                let descriptor = field(&record, "descriptor")
-                    .ok_or_else(|| CoreError::Codec("post-quantum descriptor missing".into()))?;
-                let expected = signer.mldsa_descriptor()?;
-                if field(descriptor, "version").and_then(as_u128) != Some(u128::from(expected[0]))
-                    || field(descriptor, "algorithm").and_then(as_u128)
-                        != Some(u128::from(expected[1]))
-                    || field(descriptor, "initial_commitment")
-                        .and_then(value_bytes)
-                        .as_deref()
-                        != Some(&expected[2..])
-                {
+            let account = query("System", "Account", &address)?;
+            let free_balance = field(&account, "data")
+                .and_then(|d| field(d, "free"))
+                .and_then(as_u128)
+                .unwrap_or(0);
+            let off_curve = crate::keys::rejects_legacy_public_keys(&signer.public_key_bytes());
+            let auto_registering = matches!(record, Value::Null)
+                && ((off_curve && free_balance > 0) || check_is_sudo());
+            let (generation, active) = if auto_registering {
+                (0u64, signer.at_generation(0)?)
+            } else {
+                if mldsa {
+                    let descriptor = field(&record, "descriptor").ok_or_else(|| {
+                        CoreError::Codec("post-quantum descriptor missing".into())
+                    })?;
+                    let expected = signer.mldsa_descriptor()?;
+                    if field(descriptor, "version").and_then(as_u128)
+                        != Some(u128::from(expected[0]))
+                        || field(descriptor, "algorithm").and_then(as_u128)
+                            != Some(u128::from(expected[1]))
+                        || field(descriptor, "initial_commitment")
+                            .and_then(value_bytes)
+                            .as_deref()
+                            != Some(&expected[2..])
+                    {
+                        return Err(CoreError::Policy(
+                            "post-quantum descriptor does not match this wallet".into(),
+                        ));
+                    }
+                }
+                let generation = field(&record, "generation")
+                    .and_then(as_u128)
+                    .and_then(|value| u64::try_from(value).ok())
+                    .ok_or_else(|| {
+                        CoreError::Policy("hashed account must be registered before use".into())
+                    })?;
+                let active = signer.at_generation(generation)?;
+                let commitment = field(&record, "commitment")
+                    .and_then(value_bytes)
+                    .ok_or_else(|| CoreError::Codec("hashed account commitment missing".into()))?;
+                if commitment != active.authorization_current_commitment()? {
                     return Err(CoreError::Policy(
-                        "post-quantum descriptor does not match this wallet".into(),
+                        "hashed account commitment does not match this mnemonic".into(),
                     ));
                 }
-            }
-            let generation = field(&record, "generation")
-                .and_then(as_u128)
-                .and_then(|value| u64::try_from(value).ok())
-                .ok_or_else(|| {
-                    CoreError::Policy("hashed account must be registered before use".into())
-                })?;
-            let active = signer.at_generation(generation)?;
-            let commitment = field(&record, "commitment")
-                .and_then(value_bytes)
-                .ok_or_else(|| CoreError::Codec("hashed account commitment missing".into()))?;
-            if commitment != active.authorization_current_commitment()? {
-                return Err(CoreError::Policy(
-                    "hashed account commitment does not match this mnemonic".into(),
-                ));
-            }
+                (generation, active)
+            };
             // Nonce and authority must come from the same state. A pool nonce
             // cannot be combined with an older finalized signing generation.
-            let account = query("System", "Account", &address)?;
             let confirmed_nonce = field(&account, "nonce")
                 .and_then(as_u128)
                 .and_then(|value| u64::try_from(value).ok())
@@ -809,6 +1167,8 @@ impl Client {
         let params = self.transaction_params(nonce, Some(DEFAULT_ERA_PERIOD))?;
         let proof_len = if is_hashed_crypto(signer.crypto_type()) {
             subtensor_hashed::Proof::max_encoded_len()
+        } else if signer.crypto_type() == crate::keys::CRYPTO_ECDSA {
+            crate::keys::ECDSA_SIGNATURE_LEN
         } else {
             64
         };
@@ -892,7 +1252,7 @@ impl Client {
         period: Option<u64>,
         wait_for_finalization: bool,
     ) -> Result<TxOutcome, CoreError> {
-        let context = self.prepare_signing(signer, nonce, period, false)?;
+        let context = self.prepare_signing(signer, nonce, period, false, Some(call_data))?;
         let (extrinsic, hash) = self.sign_prepared(call_data, signer, &context, 0)?;
         self.submit_encoded(&extrinsic, hash, wait_for_finalization)
     }
@@ -936,7 +1296,8 @@ impl Client {
         let next_key = self.query("MevShield", "NextKey", &[], None)?;
         let public_key = value_bytes(&next_key)
             .ok_or_else(|| CoreError::Rpc("MevShield.NextKey is unavailable".into()))?;
-        let context = self.prepare_signing(signer, None, Some(SHIELD_ERA_PERIOD), true)?;
+        let context =
+            self.prepare_signing(signer, None, Some(SHIELD_ERA_PERIOD), true, Some(call_data))?;
         let (inner, inner_hash) = self.sign_prepared(call_data, signer, &context, 1)?;
         let ciphertext = mlkem::seal(&public_key, &inner, true)?;
         let outer = context.runtime.compose_call(
@@ -1946,6 +2307,54 @@ fn tuple_item(value: &Value, index: usize) -> Option<&Value> {
     }
 }
 
+fn value_account_id(value: &Value) -> Option<[u8; 32]> {
+    match value {
+        Value::Str(s) => public_key_from_ss58(s).ok().or_else(|| parse_h256(s).ok()),
+        Value::Dict(_) => field(value, "Id")
+            .and_then(value_account_id)
+            .or_else(|| value_bytes(value).and_then(|b| <[u8; 32]>::try_from(b).ok())),
+        _ => value_bytes(value).and_then(|b| <[u8; 32]>::try_from(b).ok()),
+    }
+}
+
+fn call_arg_value<'a>(call: &'a Value, name: &str) -> Option<&'a Value> {
+    let Value::List(args) = field(call, "call_args")? else {
+        return None;
+    };
+    args.iter().find_map(|item| {
+        if as_str(field(item, "name")?) == Some(name) {
+            field(item, "value")
+        } else {
+            None
+        }
+    })
+}
+
+struct SudoCallWalk<'a> {
+    runtime: &'a Runtime,
+    state_hash: &'a str,
+    sudo_key: &'a [u8; 32],
+}
+
+fn proxy_filters_allow(filters: &[String], module: &str, func: &str, call: &Value) -> bool {
+    for pt in filters {
+        if pt == "Any" {
+            continue;
+        }
+        if pt == "SudoUncheckedSetCode" && module == "Sudo" && func == "sudo_unchecked_weight" {
+            if let Some(nested) = call_arg_value(call, "call") {
+                if field(nested, "call_module").and_then(as_str) == Some("System")
+                    && field(nested, "call_function").and_then(as_str) == Some("set_code")
+                {
+                    continue;
+                }
+            }
+        }
+        return false;
+    }
+    true
+}
+
 fn first_byte(value: &Value) -> Option<u8> {
     value_bytes(value).and_then(|bytes| bytes.first().copied())
 }
@@ -2133,6 +2542,7 @@ mod fee_quote_tests {
         for crypto in [
             0,
             1,
+            crate::keys::CRYPTO_ECDSA,
             4,
             6,
             crate::keys::CRYPTO_MLDSA65,
@@ -2305,6 +2715,9 @@ mod fee_quote_tests {
                 assert_eq!(&raw[1..65], &[0; 64]);
                 let active = full.hashed_public_key().unwrap();
                 assert!(!quotes[0].windows(active.len()).any(|w| w == active));
+            } else if crypto == crate::keys::CRYPTO_ECDSA {
+                assert_eq!(&body[35..100], &[0; 65]);
+                assert_eq!(&body[..35], &control_body[..35]);
             } else {
                 assert_eq!(&body[35..99], &[0; 64]);
                 assert_eq!(&body[..35], &control_body[..35]);
@@ -2421,6 +2834,8 @@ mod registered_signing_tests {
         account.value_type = account_ty;
         let mut authority = account.clone();
         authority.prefix = "HashedAccounts".into();
+        authority.modifier = "Optional".into();
+        authority.default_bytes.clear();
         authority.name = if is_pq_crypto(crypto) {
             "MlDsaAccounts"
         } else {
@@ -2434,6 +2849,13 @@ mod registered_signing_tests {
             .find(|p| p.name == "HashedAccounts")
             .unwrap()
             .storage = vec![authority];
+        let account_id_ty = add_type(
+            &mut runtime,
+            TypeDef::Array(TypeDefArray {
+                len: 32,
+                type_param: u8_ty.into(),
+            }),
+        );
         runtime
             .pallets
             .iter_mut()
@@ -2449,6 +2871,35 @@ mod registered_signing_tests {
                 value_type: bool_ty,
                 default_bytes: vec![0],
             });
+        if let Some(sudo_pallet) = runtime.pallets.iter_mut().find(|p| p.name == "Sudo") {
+            sudo_pallet.storage.push(StorageInfo {
+                name: "Key".into(),
+                prefix: "Sudo".into(),
+                modifier: "Optional".into(),
+                hashers: vec![],
+                key_types: vec![],
+                value_type: account_id_ty,
+                default_bytes: vec![],
+            });
+        } else {
+            runtime.pallets.push(crate::runtime::PalletInfo {
+                name: "Sudo".into(),
+                index: 250,
+                calls_type: None,
+                events_type: None,
+                errors_type: None,
+                storage: vec![StorageInfo {
+                    name: "Key".into(),
+                    prefix: "Sudo".into(),
+                    modifier: "Optional".into(),
+                    hashers: vec![],
+                    key_types: vec![],
+                    value_type: account_id_ty,
+                    default_bytes: vec![],
+                }],
+                constants: vec![],
+            });
+        }
         runtime
     }
 
@@ -2459,6 +2910,10 @@ mod registered_signing_tests {
         pending: bool,
         advance_after_inner: bool,
         consume_nonce_on_advance: bool,
+        unregistered_authority: bool,
+        hashed_accounts_disabled: bool,
+        sudo_key: Option<[u8; 32]>,
+        extra_storage: BTreeMap<String, Vec<u8>>,
         nonce_reads: usize,
         finalized_reads: usize,
         authority_reads: Vec<String>,
@@ -2499,6 +2954,7 @@ mod registered_signing_tests {
                 )
             };
             let enabled_key = storage_key("AdminUtils", "HashedAccountsEnabled", &[]);
+            let sudo_key = storage_key("Sudo", "Key", &[]);
             let authority_key = storage_key(
                 "HashedAccounts",
                 if is_pq_crypto(crypto) {
@@ -2628,20 +3084,39 @@ mod registered_signing_tests {
                                 let new = block == hex_prefixed(&ADVANCED_HASH);
                                 assert!(new || block == hex_prefixed(&PINNED_HASH));
                                 if key == enabled_key {
-                                    json!("0x01")
+                                    json!(if state.hashed_accounts_disabled {
+                                        "0x00"
+                                    } else {
+                                        "0x01"
+                                    })
+                                } else if key == sudo_key {
+                                    match state.sudo_key {
+                                        Some(pk) => json!(hex_prefixed(&pk)),
+                                        None => JsonValue::Null,
+                                    }
                                 } else if key == authority_key {
                                     state.authority_reads.push(block.into());
-                                    json!(hex_prefixed(if new && state.consume_nonce_on_advance {
-                                        &new_authority
+                                    if state.unregistered_authority {
+                                        JsonValue::Null
                                     } else {
-                                        &old_authority
-                                    }))
+                                        json!(hex_prefixed(
+                                            if new && state.consume_nonce_on_advance {
+                                                &new_authority
+                                            } else {
+                                                &old_authority
+                                            }
+                                        ))
+                                    }
+                                } else if let Some(raw) = state.extra_storage.get(key) {
+                                    json!(hex_prefixed(raw))
                                 } else if key == account_key {
                                     state.account_reads.push(block.into());
-                                    json!(hex_prefixed(
-                                        &(NONCE + u64::from(new && state.consume_nonce_on_advance))
-                                            .encode()
-                                    ))
+                                    let nonce = if state.unregistered_authority {
+                                        0u64
+                                    } else {
+                                        NONCE + u64::from(new && state.consume_nonce_on_advance)
+                                    };
+                                    json!(hex_prefixed(&nonce.encode()))
                                 } else {
                                     panic!("unexpected storage key {key}")
                                 }
@@ -3062,7 +3537,11 @@ mod registered_signing_tests {
 
     #[test]
     fn standard_keys_keep_explicit_nonce_signing_without_registered_authority() {
-        for crypto in [crate::keys::CRYPTO_ED25519, crate::keys::CRYPTO_SR25519] {
+        for crypto in [
+            crate::keys::CRYPTO_ED25519,
+            crate::keys::CRYPTO_SR25519,
+            crate::keys::CRYPTO_ECDSA,
+        ] {
             let signer = Keypair::from_seed(&[26; 32], crypto).unwrap();
             let fixture = Keypair::from_seed(&[26; 32], crate::keys::CRYPTO_HASHED).unwrap();
             let node = MockNode::new(&fixture);
@@ -3192,6 +3671,210 @@ mod registered_signing_tests {
                 .unwrap();
             assert_proof(&node, &signer, &next, &call, GENERATION + 1, NONCE + 1);
             assert!(node.state.lock().unwrap().submitted.is_empty());
+        }
+    }
+
+    #[test]
+    fn unfunded_off_curve_rotating_sudo_signs_generation_zero() {
+        let rotating_modes = [
+            crate::keys::CRYPTO_HASHED,
+            crate::keys::CRYPTO_HASHED_ED25519,
+            crate::keys::CRYPTO_MLDSA65,
+            crate::keys::CRYPTO_FALCON512_HASHED,
+            crate::keys::CRYPTO_FALCON1024_HASHED,
+        ];
+        for crypto in rotating_modes {
+            let signer = (1u8..=255)
+                .map(|b| Keypair::from_seed(&[b; 32], crypto).unwrap())
+                .find(Keypair::is_off_curve)
+                .expect("off-curve rotating keypair");
+            for disabled in [false, true] {
+                let node = MockNode::new(&signer);
+                {
+                    let mut state = node.state.lock().unwrap();
+                    state.unregistered_authority = true;
+                    state.hashed_accounts_disabled = disabled;
+                    state.sudo_key = Some(signer.public_key_bytes());
+                    state.nonce_override = Some(0);
+                }
+                let call = node.call();
+                let (signed, _) = node.client.sign_extrinsic(&call, &signer, 0, None).unwrap();
+                assert_proof(&node, &signer, &signed, &call, 0, 0);
+            }
+
+            // Unfunded non-Sudo off-curve rotating account must still be rejected.
+            let node = MockNode::new(&signer);
+            {
+                let mut state = node.state.lock().unwrap();
+                state.unregistered_authority = true;
+                state.hashed_accounts_disabled = false;
+                state.sudo_key = Some([0xFFu8; 32]);
+                state.nonce_override = Some(0);
+            }
+            let call = node.call();
+            let err = node
+                .client
+                .sign_extrinsic(&call, &signer, 0, None)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("registered") || err.to_string().contains("descriptor"),
+                "unexpected error for unfunded non-Sudo rotating wallet: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn unfunded_on_curve_rotating_sudo_signs_generation_zero() {
+        let rotating_modes = [
+            crate::keys::CRYPTO_HASHED,
+            crate::keys::CRYPTO_HASHED_ED25519,
+            crate::keys::CRYPTO_MLDSA65,
+            crate::keys::CRYPTO_FALCON512_HASHED,
+            crate::keys::CRYPTO_FALCON1024_HASHED,
+        ];
+        for crypto in rotating_modes {
+            let signer = (1u8..=255)
+                .map(|b| Keypair::from_seed(&[b; 32], crypto).unwrap())
+                .find(|kp| !kp.is_off_curve())
+                .expect("on-curve rotating keypair");
+            for disabled in [false, true] {
+                let node = MockNode::new(&signer);
+                {
+                    let mut state = node.state.lock().unwrap();
+                    state.unregistered_authority = true;
+                    state.hashed_accounts_disabled = disabled;
+                    state.sudo_key = Some(signer.public_key_bytes());
+                    state.nonce_override = Some(0);
+                }
+                let call = node.call();
+                let (signed, _) = node.client.sign_extrinsic(&call, &signer, 0, None).unwrap();
+                assert_proof(&node, &signer, &signed, &call, 0, 0);
+            }
+
+            // Unregistered on-curve non-Sudo rotating account must STILL be rejected!
+            let node = MockNode::new(&signer);
+            {
+                let mut state = node.state.lock().unwrap();
+                state.unregistered_authority = true;
+                state.hashed_accounts_disabled = false;
+                state.sudo_key = Some([0xFFu8; 32]);
+                state.nonce_override = Some(0);
+            }
+            let call = node.call();
+            let err = node
+                .client
+                .sign_extrinsic(&call, &signer, 0, None)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("registered") || err.to_string().contains("descriptor"),
+                "unexpected error for unregistered non-Sudo on-curve rotating wallet: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn shielded_sudo_carrier_recognized_for_sudo_and_any_proxy_rejects_restricted() {
+        let sudo_id = [0x42u8; 32];
+        let any_del = (1u8..=255)
+            .map(|b| Keypair::from_seed(&[b; 32], crate::keys::CRYPTO_MLDSA65).unwrap())
+            .find(|kp| !kp.is_off_curve())
+            .expect("on-curve rotating ML-DSA keypair");
+        let restricted_del = Keypair::from_seed(&[91; 32], crate::keys::CRYPTO_MLDSA65_FIXED)
+            .expect("fixed ML-DSA keypair");
+        let delayed_del = Keypair::from_seed(&[92; 32], crate::keys::CRYPTO_MLDSA65_FIXED)
+            .expect("fixed ML-DSA keypair");
+        let outsider = Keypair::from_seed(&[93; 32], crate::keys::CRYPTO_MLDSA65_FIXED)
+            .expect("fixed ML-DSA keypair");
+
+        let seed_proxies = |node: &MockNode, delegate: [u8; 32], proxy_type: &str, delay: u32| {
+            let rt = node.client.runtime().unwrap();
+            let info = storage_info(&rt, "Proxy", "Proxies").unwrap();
+            let sudo_ss58 = ss58_from_public(sudo_id, rt.ss58_format);
+            let key = hex_prefixed(&rt.storage_key(&info, &[Value::str(sudo_ss58)]).unwrap());
+            let grant = Value::record(vec![
+                (
+                    "delegate".into(),
+                    Value::str(ss58_from_public(delegate, rt.ss58_format)),
+                ),
+                ("proxy_type".into(), Value::str(proxy_type)),
+                ("delay".into(), Value::Uint(u128::from(delay))),
+            ]);
+            let val = Value::Tuple(vec![Value::List(vec![grant]), Value::Uint(0)]);
+            let mut encoded = Vec::new();
+            rt.encode_id(info.value_type, &val, &mut encoded).unwrap();
+            node.state
+                .lock()
+                .unwrap()
+                .extra_storage
+                .insert(key, encoded);
+        };
+
+        let make_carrier = |node: &MockNode| {
+            node.client
+                .compose_call(
+                    "MevShield",
+                    "submit_encrypted",
+                    &Value::record(vec![("ciphertext".into(), Value::Bytes(vec![0xAB; 64]))]),
+                )
+                .unwrap()
+        };
+
+        // 1. Direct zero-delay Any proxy delegate (unregistered on-curve rotating, disabled chain)
+        //    passes MevShield::submit_encrypted signing at generation 0!
+        let node = MockNode::new(&any_del);
+        seed_proxies(&node, any_del.public_key_bytes(), "Any", 0);
+        {
+            let mut state = node.state.lock().unwrap();
+            state.unregistered_authority = true;
+            state.hashed_accounts_disabled = true;
+            state.sudo_key = Some(sudo_id);
+            state.nonce_override = Some(0);
+        }
+        let carrier = make_carrier(&node);
+        let (signed, _) = node
+            .client
+            .sign_extrinsic(&carrier, &any_del, 0, None)
+            .unwrap();
+        assert_proof(&node, &any_del, &signed, &carrier, 0, 0);
+
+        // 2. Restricted SudoUncheckedSetCode proxy, delayed Any proxy, and outsider MUST be rejected
+        //    on disabled chain for MevShield::submit_encrypted!
+        for (signer, grant) in [
+            (&restricted_del, Some(("SudoUncheckedSetCode", 0u32))),
+            (&delayed_del, Some(("Any", 5u32))),
+            (&outsider, None),
+        ] {
+            let node = MockNode::new(signer);
+            if let Some((pt, delay)) = grant {
+                seed_proxies(&node, signer.public_key_bytes(), pt, delay);
+            } else {
+                let rt = node.client.runtime().unwrap();
+                let info = storage_info(&rt, "Proxy", "Proxies").unwrap();
+                let sudo_ss58 = ss58_from_public(sudo_id, rt.ss58_format);
+                let key = hex_prefixed(&rt.storage_key(&info, &[Value::str(sudo_ss58)]).unwrap());
+                let val = Value::Tuple(vec![Value::List(vec![]), Value::Uint(0)]);
+                let mut encoded = Vec::new();
+                rt.encode_id(info.value_type, &val, &mut encoded).unwrap();
+                node.state
+                    .lock()
+                    .unwrap()
+                    .extra_storage
+                    .insert(key, encoded);
+            }
+            {
+                let mut state = node.state.lock().unwrap();
+                state.unregistered_authority = true;
+                state.hashed_accounts_disabled = true;
+                state.sudo_key = Some(sudo_id);
+                state.nonce_override = Some(0);
+            }
+            let carrier = make_carrier(&node);
+            assert!(
+                node.client
+                    .sign_extrinsic(&carrier, signer, 0, None)
+                    .is_err(),
+                "non-Any/delayed/outsider must not get shielded Sudo exemption"
+            );
         }
     }
 }

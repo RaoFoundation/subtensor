@@ -1,3 +1,4 @@
+use crate::check_nonce::SudoFeeBypass;
 use crate::{NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY, Weight};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_election_provider_support::private::sp_arithmetic::traits::SaturatedConversion;
@@ -16,6 +17,7 @@ use sp_runtime::traits::{
 };
 use sp_runtime::transaction_validity::{
     TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
+    ValidTransaction,
 };
 use sp_std::vec::Vec;
 use subtensor_macros::freeze_struct;
@@ -244,7 +246,8 @@ where
         + IsSubType<pallet_utility::Call<T>>,
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>
         + FeeWeightDiscount<RuntimeCallOf<T>>
-        + GasPaidExecution<RuntimeCallOf<T>>,
+        + GasPaidExecution<RuntimeCallOf<T>>
+        + SudoFeeBypass<AccountIdOf<T>, RuntimeCallOf<T>>,
     BalanceOf<T>: Zero + Send + Sync,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>>
         + Clone
@@ -307,6 +310,21 @@ where
         } else {
             (origin.clone(), self.inner.tip())
         };
+
+        if tip.is_zero()
+            && origin
+                .as_system_origin_signer()
+                .is_some_and(|who| T::is_sudo_fee_exempt(who, call))
+        {
+            return Ok((
+                ValidTransaction {
+                    priority: overridden_priority,
+                    ..Default::default()
+                },
+                Val::NoCharge,
+                origin,
+            ));
+        }
 
         let fee_info = fee_dispatch_info(info, T::fee_weight_discount(call, info));
         let (mut valid_transaction, val, _fee_origin) = ChargeTransactionPayment::<T>::from(tip)

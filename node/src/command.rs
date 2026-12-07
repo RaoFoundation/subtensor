@@ -165,7 +165,11 @@ pub fn run() -> sc_cli::Result<()> {
                     skip_history_backfill,
                 )?;
                 let aux_revert = Box::new(move |client, _, blocks| {
-                    sc_consensus_grandpa::revert(client, blocks)?;
+                    sc_consensus_grandpa::revert_generic::<
+                        node_subtensor_runtime::opaque::Block,
+                        _,
+                        node_subtensor_runtime::GrandpaId,
+                    >(client, blocks)?;
                     Ok(())
                 });
                 Ok((cmd.run(client, backend, Some(aux_revert)), task_manager))

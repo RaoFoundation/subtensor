@@ -16,7 +16,7 @@ use sodiumoxide::crypto::sealedbox;
 #[cfg(feature = "host")]
 use sodiumoxide::crypto::sign::ed25519 as sign_ed25519;
 use sp_core::crypto::{AccountId32, Pair as PairT, Ss58Codec};
-use sp_core::{ed25519, sr25519, ByteArray};
+use sp_core::{ecdsa, ed25519, sr25519, ByteArray};
 use zeroize::Zeroizing;
 
 use crate::error::CoreError;
@@ -97,6 +97,13 @@ pub fn is_hashed_crypto(crypto_type: u8) -> bool {
     matches!(crypto_type, CRYPTO_HASHED | CRYPTO_HASHED_ED25519)
 }
 
+/// True when `account` is strictly off BOTH Ed25519 (ZIP-215) and Ristretto255 (Sr25519),
+/// so neither classical raw-key signature scheme can ever authorize it and it qualifies for
+/// registration-free auto-registration on first use.
+pub fn rejects_legacy_public_keys(account: &[u8; 32]) -> bool {
+    subtensor_hashed::mldsa::rejects_legacy_public_keys(account)
+}
+
 pub fn is_rotating_crypto(crypto_type: u8) -> bool {
     is_hashed_crypto(crypto_type)
         || matches!(
@@ -130,22 +137,27 @@ pub fn account_crypto_type(crypto_type: u8, mode: Option<&str>) -> Result<u8, Co
     }
     let Some(mode) = mode else {
         return match crypto_type {
-            CRYPTO_SR25519 | CRYPTO_ED25519 | CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
-                Ok(crypto_type)
-            }
+            CRYPTO_SR25519
+            | CRYPTO_ED25519
+            | CRYPTO_ECDSA
+            | CRYPTO_HASHED
+            | CRYPTO_HASHED_ED25519 => Ok(crypto_type),
             _ => Err(crypto_err("unsupported signing scheme")),
         };
     };
     let scheme = match crypto_type {
         CRYPTO_SR25519 | CRYPTO_HASHED => CRYPTO_SR25519,
         CRYPTO_ED25519 | CRYPTO_HASHED_ED25519 => CRYPTO_ED25519,
+        CRYPTO_ECDSA => CRYPTO_ECDSA,
         _ => return Err(crypto_err("unsupported signing scheme")),
     };
     match (mode, scheme) {
         ("standard", CRYPTO_SR25519) => Ok(CRYPTO_SR25519),
         ("standard", CRYPTO_ED25519) => Ok(CRYPTO_ED25519),
+        ("standard", CRYPTO_ECDSA) => Ok(CRYPTO_ECDSA),
         ("hashed", CRYPTO_SR25519) => Ok(CRYPTO_HASHED),
         ("hashed", CRYPTO_ED25519) => Ok(CRYPTO_HASHED_ED25519),
+        ("hashed", CRYPTO_ECDSA) => Err(crypto_err("ecdsa supports standard accounts only")),
         _ => Err(crypto_err("account type must be standard or hashed")),
     }
 }
@@ -248,6 +260,13 @@ fn verify_with_crypto(
                 .map_err(|_| crypto_err("invalid ed25519 signature length"))?;
             Ok(ed25519::Pair::verify(&sig, message, &public))
         }
+        CRYPTO_ECDSA => {
+            let sig = ecdsa::Signature::from_slice(signature)
+                .map_err(|_| crypto_err("invalid ecdsa signature length"))?;
+            Ok(sig.recover(message).is_some_and(|recovered| {
+                sp_core::hashing::blake2_256(recovered.as_ref()) == *public_key
+            }))
+        }
         CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => Ok(hashed::verify_message(
             crypto_type,
             public_key,
@@ -291,6 +310,7 @@ pub enum KeypairInner {
     /// Zebra key without a wiping destructor, so it never holds this secret.
     Ed25519(Zeroizing<SigningKey>),
     Sr25519(sr25519::Pair),
+    Ecdsa(ecdsa::Pair),
     Hashed(HashedKeypair),
     Mldsa(MldsaKeypair),
     PublicOnly {
@@ -304,6 +324,7 @@ impl KeypairInner {
         match self {
             KeypairInner::Ed25519(secret) => Some(secret.as_ref().to_vec()),
             KeypairInner::Sr25519(pair) => Some(pair.to_raw_vec()),
+            KeypairInner::Ecdsa(pair) => Some(pair.to_raw_vec()),
             KeypairInner::Hashed(pair) => pair.master_seed().map(|seed| seed.to_vec()),
             KeypairInner::Mldsa(pair) => pair.master_seed().map(|seed| seed.to_vec()),
             KeypairInner::PublicOnly { .. } => None,
@@ -338,6 +359,7 @@ impl Keypair {
         match self.crypto_type() {
             CRYPTO_HASHED | CRYPTO_SR25519 => "sr25519",
             CRYPTO_HASHED_ED25519 | CRYPTO_ED25519 => "ed25519",
+            CRYPTO_ECDSA => "ecdsa",
             CRYPTO_MLDSA65 | CRYPTO_MLDSA65_FIXED => "mldsa65",
             CRYPTO_FALCON512 | CRYPTO_FALCON512_HASHED => "falcon512",
             CRYPTO_FALCON1024 | CRYPTO_FALCON1024_HASHED => "falcon1024",
@@ -354,6 +376,7 @@ impl Keypair {
         match crypto_type {
             CRYPTO_SR25519
             | CRYPTO_ED25519
+            | CRYPTO_ECDSA
             | CRYPTO_HASHED
             | CRYPTO_HASHED_ED25519
             | CRYPTO_MLDSA65
@@ -365,14 +388,19 @@ impl Keypair {
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         }
 
+        let decode_public = |pk: &[u8]| -> Result<[u8; 32], CoreError> {
+            if crypto_type == CRYPTO_ECDSA && pk.len() == ECDSA_PUBLIC_KEY_LEN {
+                return account_id_from_ecdsa_public(pk);
+            }
+            <[u8; 32]>::try_from(pk).map_err(|_| crypto_err("public key must be exactly 32 bytes"))
+        };
+
         let public_key = match (ss58_address, public_key) {
             (Some(addr), None) => public_key_from_ss58(addr)?,
-            (None, Some(pk)) => <[u8; 32]>::try_from(pk)
-                .map_err(|_| crypto_err("public key must be exactly 32 bytes"))?,
+            (None, Some(pk)) => decode_public(pk)?,
             (Some(addr), Some(pk)) => {
                 let from_addr = public_key_from_ss58(addr)?;
-                let from_pk = <[u8; 32]>::try_from(pk)
-                    .map_err(|_| crypto_err("public key must be exactly 32 bytes"))?;
+                let from_pk = decode_public(pk)?;
                 if from_addr != from_pk {
                     return Err(crypto_err(
                         "ss58 address and public key refer to different accounts",
@@ -404,6 +432,17 @@ impl Keypair {
         crypto_type: u8,
         password: Option<&str>,
     ) -> Result<Self, CoreError> {
+        Self::from_mnemonic_with_mode(mnemonic, crypto_type, password, true)
+    }
+
+    /// Derive a keypair from a BIP39 mnemonic, choosing off-curve (`off_curve = true`) or
+    /// on-curve (`off_curve = false`) fixed post-quantum index search when applicable.
+    pub fn from_mnemonic_with_mode(
+        mnemonic: &str,
+        crypto_type: u8,
+        password: Option<&str>,
+        off_curve: bool,
+    ) -> Result<Self, CoreError> {
         let (inner, seed) = match crypto_type {
             crypto if is_pq_crypto(crypto) => {
                 let phrase = bip39::Mnemonic::parse_in(bip39::Language::English, mnemonic)
@@ -416,7 +455,11 @@ impl Keypair {
                 let expanded = Zeroizing::new(phrase.to_seed(password.unwrap_or("")));
                 let seed = expanded[..32].to_vec();
                 (
-                    KeypairInner::Mldsa(MldsaKeypair::from_seed(&seed, crypto_type)?),
+                    KeypairInner::Mldsa(MldsaKeypair::from_seed_with_mode(
+                        &seed,
+                        crypto_type,
+                        off_curve,
+                    )?),
                     seed,
                 )
             }
@@ -432,6 +475,11 @@ impl Keypair {
                     KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(*seed))),
                     seed.to_vec(),
                 )
+            }
+            CRYPTO_ECDSA => {
+                let (pair, seed) = ecdsa::Pair::from_phrase(mnemonic, password)
+                    .map_err(|_| crypto_err("invalid mnemonic"))?;
+                (KeypairInner::Ecdsa(pair), seed.to_vec())
             }
             CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
                 let (_, seed) = sr25519::Pair::from_phrase(mnemonic, password)
@@ -458,16 +506,29 @@ impl Keypair {
 
     /// Derive a keypair from a 32-byte seed.
     pub fn from_seed(seed: &[u8], crypto_type: u8) -> Result<Self, CoreError> {
+        Self::from_seed_with_mode(seed, crypto_type, true)
+    }
+
+    /// Derive a keypair from a 32-byte seed, choosing off-curve (`off_curve = true`) or
+    /// on-curve (`off_curve = false`) fixed post-quantum index search when applicable.
+    pub fn from_seed_with_mode(
+        seed: &[u8],
+        crypto_type: u8,
+        off_curve: bool,
+    ) -> Result<Self, CoreError> {
         let inner = match crypto_type {
-            crypto if is_pq_crypto(crypto) => {
-                KeypairInner::Mldsa(MldsaKeypair::from_seed(seed, crypto_type)?)
-            }
+            crypto if is_pq_crypto(crypto) => KeypairInner::Mldsa(
+                MldsaKeypair::from_seed_with_mode(seed, crypto_type, off_curve)?,
+            ),
             CRYPTO_SR25519 => KeypairInner::Sr25519(
                 sr25519::Pair::from_seed_slice(seed).map_err(|_| crypto_err("invalid seed"))?,
             ),
             CRYPTO_ED25519 => KeypairInner::Ed25519(Zeroizing::new(
                 SigningKey::try_from(seed).map_err(|_| crypto_err("invalid seed"))?,
             )),
+            CRYPTO_ECDSA => KeypairInner::Ecdsa(
+                ecdsa::Pair::from_seed_slice(seed).map_err(|_| crypto_err("invalid seed"))?,
+            ),
             CRYPTO_HASHED | CRYPTO_HASHED_ED25519 => {
                 KeypairInner::Hashed(HashedKeypair::from_seed(seed, crypto_type)?)
             }
@@ -497,6 +558,10 @@ impl Keypair {
             CRYPTO_ED25519 => KeypairInner::Ed25519(Zeroizing::new(SigningKey::from(
                 *ed25519_seed::from_uri(uri).map_err(|_| crypto_err("invalid secret uri"))?,
             ))),
+            CRYPTO_ECDSA => KeypairInner::Ecdsa(
+                ecdsa::Pair::from_string(uri, None)
+                    .map_err(|_| crypto_err("invalid secret uri"))?,
+            ),
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
         // A URI may carry derivation junctions, so neither the phrase nor a
@@ -511,6 +576,15 @@ impl Keypair {
 
     /// Derive a keypair from a hex-encoded private key or seed bytes.
     pub fn from_private_key(private_key: &str, crypto_type: u8) -> Result<Self, CoreError> {
+        Self::from_private_key_with_mode(private_key, crypto_type, true)
+    }
+
+    /// Derive a keypair from a hex-encoded private key or seed bytes with explicit fixed-PQ curve mode.
+    pub fn from_private_key_with_mode(
+        private_key: &str,
+        crypto_type: u8,
+        off_curve: bool,
+    ) -> Result<Self, CoreError> {
         // Don't interpolate the hex error: it echoes offending secret characters.
         let private_key_vec = Zeroizing::new(
             hex::decode(private_key.trim_start_matches("0x"))
@@ -518,7 +592,7 @@ impl Keypair {
         );
 
         if is_hashed_crypto(crypto_type) || is_pq_crypto(crypto_type) {
-            return Self::from_seed(&private_key_vec, crypto_type);
+            return Self::from_seed_with_mode(&private_key_vec, crypto_type, off_curve);
         }
 
         let inner = match crypto_type {
@@ -537,6 +611,10 @@ impl Keypair {
                         .map_err(|_| crypto_err("invalid ed25519 private key"))?,
                 ))
             }
+            CRYPTO_ECDSA => KeypairInner::Ecdsa(
+                ecdsa::Pair::from_seed_slice(&private_key_vec)
+                    .map_err(|_| crypto_err("invalid ecdsa private key"))?,
+            ),
             other => return Err(crypto_err(format!("unknown crypto type {other}"))),
         };
 
@@ -563,6 +641,43 @@ impl Keypair {
             .map_err(|error| crypto_err(format!("failed to generate mnemonic: {error}")))
     }
 
+    /// Generate a fresh mnemonic for `crypto_type`, sampling until `is_off_curve == off_curve`
+    /// for rotating and fixed post-quantum wallet types.
+    ///
+    /// Existing `from_mnemonic` and `from_seed` remain 100% unchanged for existing mnemonics.
+    pub fn generate_mnemonic_for_crypto(
+        n_words: usize,
+        crypto_type: u8,
+        off_curve: bool,
+    ) -> Result<String, CoreError> {
+        if !is_rotating_crypto(crypto_type) && !is_fixed_pq_crypto(crypto_type) {
+            return Self::generate_mnemonic(n_words);
+        }
+        const MAX_ATTEMPTS: usize = 256;
+        for _ in 0..MAX_ATTEMPTS {
+            let mnemonic = Self::generate_mnemonic(n_words)?;
+            let kp = Self::from_mnemonic_with_mode(&mnemonic, crypto_type, None, off_curve)?;
+            if rejects_legacy_public_keys(&kp.public_key_bytes()) == off_curve {
+                return Ok(mnemonic);
+            }
+        }
+        Err(crypto_err(format!(
+            "failed to sample an {} wallet mnemonic within 256 attempts",
+            if off_curve { "off-curve" } else { "on-curve" }
+        )))
+    }
+
+    /// Generate a fresh mnemonic whose derived account for `crypto_type` is guaranteed off-curve
+    /// (`rejects_legacy_public_keys == true`) for PQ and rotating wallet types, enabling
+    /// registration-free auto-registration on first transaction / consensus use while leaving
+    /// `from_mnemonic` and `from_seed` 100% unchanged for existing mnemonics.
+    pub fn generate_off_curve_mnemonic(
+        n_words: usize,
+        crypto_type: u8,
+    ) -> Result<String, CoreError> {
+        Self::generate_mnemonic_for_crypto(n_words, crypto_type, true)
+    }
+
     /// Import a keypair from a PolkadotJS encrypted JSON keystore (v3).
     #[cfg(feature = "host")]
     pub fn from_encrypted_json(json_data: &str, passphrase: &str) -> Result<Self, CoreError> {
@@ -573,6 +688,7 @@ impl Keypair {
         match &self.inner {
             KeypairInner::Ed25519(_) => CRYPTO_ED25519,
             KeypairInner::Sr25519(_) => CRYPTO_SR25519,
+            KeypairInner::Ecdsa(_) => CRYPTO_ECDSA,
             KeypairInner::Hashed(key) => key.crypto_type(),
             KeypairInner::Mldsa(key) => match key.descriptor.algorithm {
                 4 => CRYPTO_MLDSA65,
@@ -587,15 +703,42 @@ impl Keypair {
         }
     }
 
+    /// Return `true` iff this keypair's 32-byte AccountId is off both Ed25519 (ZIP-215)
+    /// and Ristretto255, meaning no legacy classical signature can authenticate it.
+    pub fn is_off_curve(&self) -> bool {
+        rejects_legacy_public_keys(&self.public_key_bytes())
+    }
+
+    /// Return `true` iff this keypair requires upfront `HashedAccounts::register` before use.
+    ///
+    /// Only on-curve rotating and on-curve fixed post-quantum accounts require upfront registration;
+    /// off-curve rotating accounts auto-register atomically on their first spend, and classical
+    /// and off-curve fixed PQ accounts do not require registration in `HashedAccounts`.
+    pub fn requires_upfront_registration(&self) -> bool {
+        (is_rotating_crypto(self.crypto_type()) || is_fixed_pq_crypto(self.crypto_type()))
+            && !self.is_off_curve()
+    }
+
     /// Stable account identity. For hashed wallets, obtain the active signer
     /// separately with `hashed_public_key`, only when constructing its proof.
     pub fn public_key_bytes(&self) -> [u8; 32] {
         match &self.inner {
             KeypairInner::Ed25519(secret) => ed25519_public(secret),
             KeypairInner::Sr25519(pair) => pair.public().0,
+            KeypairInner::Ecdsa(pair) => sp_core::hashing::blake2_256(pair.public().as_ref()),
             KeypairInner::Hashed(pair) => pair.account_id(),
             KeypairInner::Mldsa(pair) => pair.account_id(),
             KeypairInner::PublicOnly { public_key, .. } => *public_key,
+        }
+    }
+
+    /// Compressed 33-byte secp256k1 public key when holding an ECDSA private keypair.
+    pub fn ecdsa_public_key(&self) -> Result<[u8; ECDSA_PUBLIC_KEY_LEN], CoreError> {
+        match &self.inner {
+            KeypairInner::Ecdsa(pair) => Ok(pair.public().0),
+            _ => Err(crypto_err(
+                "compressed secp256k1 public key requires an in-memory ecdsa keypair",
+            )),
         }
     }
 
@@ -636,6 +779,7 @@ impl Keypair {
         match &self.inner {
             KeypairInner::Ed25519(secret) => Ok(secret.sign(message).to_bytes().to_vec()),
             KeypairInner::Sr25519(pair) => Ok(as_bytes(&pair.sign(message))),
+            KeypairInner::Ecdsa(pair) => Ok(as_bytes(&pair.sign(message))),
             KeypairInner::Hashed(_) => self.sign_hashed_message(message),
             KeypairInner::Mldsa(_) => Err(crypto_err(
                 "post-quantum arbitrary message signing is not supported",
@@ -926,5 +1070,112 @@ mod tests {
             );
         }
         assert!(Keypair::from_seed(&[7; 31], CRYPTO_ED25519).is_err());
+    }
+
+    #[test]
+    fn generate_off_curve_mnemonic_always_yields_off_curve_rotating_accounts() {
+        for (crypto_type, n_words) in [
+            (CRYPTO_HASHED, 12usize),
+            (CRYPTO_HASHED_ED25519, 12usize),
+            (CRYPTO_MLDSA65, 24usize),
+            (CRYPTO_MLDSA65_FIXED, 24usize),
+            (CRYPTO_FALCON512, 24usize),
+            (CRYPTO_FALCON512_HASHED, 24usize),
+            (CRYPTO_FALCON1024, 24usize),
+            (CRYPTO_FALCON1024_HASHED, 24usize),
+        ] {
+            for _ in 0..3 {
+                let mnemonic = Keypair::generate_off_curve_mnemonic(n_words, crypto_type).unwrap();
+                let kp = Keypair::from_mnemonic(&mnemonic, crypto_type, None).unwrap();
+                assert!(
+                    rejects_legacy_public_keys(&kp.public_key_bytes()),
+                    "newly generated PQ/rotating wallet for crypto_type={crypto_type} must be off-curve"
+                );
+            }
+        }
+        // Explicit on-curve opt-in succeeds for rotating wallets and rejects fixed stateless PQ.
+        let on_curve_mnemonic =
+            Keypair::generate_mnemonic_for_crypto(12, CRYPTO_HASHED, false).unwrap();
+        let on_curve_kp = Keypair::from_mnemonic(&on_curve_mnemonic, CRYPTO_HASHED, None).unwrap();
+        assert!(!rejects_legacy_public_keys(&on_curve_kp.public_key_bytes()));
+        for fixed_ct in [CRYPTO_MLDSA65_FIXED, CRYPTO_FALCON512, CRYPTO_FALCON1024] {
+            let fixed_on_curve_mnemonic =
+                Keypair::generate_mnemonic_for_crypto(24, fixed_ct, false).unwrap();
+            let fixed_on_curve_kp =
+                Keypair::from_mnemonic_with_mode(&fixed_on_curve_mnemonic, fixed_ct, None, false)
+                    .unwrap();
+            assert!(!rejects_legacy_public_keys(
+                &fixed_on_curve_kp.public_key_bytes()
+            ));
+            assert!(fixed_on_curve_kp.requires_upfront_registration());
+        }
+        // Existing `from_mnemonic` determinism is completely unaffected.
+        let fixed_v1 = Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_HASHED, None).unwrap();
+        let fixed_v1_again = Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_HASHED, None).unwrap();
+        assert_eq!(
+            fixed_v1.public_key_bytes(),
+            fixed_v1_again.public_key_bytes()
+        );
+    }
+
+    #[test]
+    fn ecdsa_derivation_signing_and_verification_match_sp_core() {
+        let seed = [11u8; 32];
+        let message = b"hello ecdsa";
+        let uri_kp = Keypair::from_uri("//Alice", CRYPTO_ECDSA).unwrap();
+        let expected_uri = ecdsa::Pair::from_string("//Alice", None).unwrap();
+        assert_eq!(
+            uri_kp.public_key_bytes(),
+            sp_core::hashing::blake2_256(expected_uri.public().as_ref())
+        );
+        assert_eq!(uri_kp.ecdsa_public_key().unwrap(), expected_uri.public().0);
+        assert_eq!(uri_kp.signing_scheme(), "ecdsa");
+        assert_eq!(uri_kp.account_type(), "standard");
+
+        let mnemonic_kp = Keypair::from_mnemonic(DEV_PHRASE, CRYPTO_ECDSA, None).unwrap();
+        let seed_kp = Keypair::from_seed(&seed, CRYPTO_ECDSA).unwrap();
+        let priv_kp = Keypair::from_private_key(&hex::encode(seed), CRYPTO_ECDSA).unwrap();
+        assert_eq!(seed_kp.ss58_address(), priv_kp.ss58_address());
+        assert_eq!(seed_kp.private_key_bytes().unwrap(), seed.to_vec());
+
+        for kp in [&uri_kp, &mnemonic_kp, &seed_kp, &priv_kp] {
+            let sig = kp.sign(message).unwrap();
+            assert_eq!(sig.len(), ECDSA_SIGNATURE_LEN);
+            assert!(kp.verify(message, &sig).unwrap());
+            assert!(!kp.verify(b"tampered", &sig).unwrap());
+            let pub_only = Keypair::new(
+                None,
+                Some(&kp.ecdsa_public_key().unwrap()),
+                CRYPTO_ECDSA,
+                42,
+            )
+            .unwrap();
+            assert_eq!(pub_only.ss58_address(), kp.ss58_address());
+            assert!(pub_only.verify(message, &sig).unwrap());
+            assert!(pub_only.ecdsa_public_key().is_err());
+        }
+
+        // Wrapped <Bytes> fallback works like sr25519/ed25519 while verify_strict rejects it.
+        let wrapped_sig = seed_kp.sign(b"<Bytes>hello</Bytes>").unwrap();
+        assert!(seed_kp.verify(b"hello", &wrapped_sig).unwrap());
+        assert!(!verify_strict(
+            b"hello",
+            &wrapped_sig,
+            &seed_kp.ss58_address(),
+            CRYPTO_ECDSA
+        )
+        .unwrap());
+
+        assert!(Keypair::from_seed(&[0u8; 32], CRYPTO_ECDSA).is_err());
+        assert!(Keypair::from_seed(&[11u8; 31], CRYPTO_ECDSA).is_err());
+        assert_eq!(
+            account_crypto_type(CRYPTO_ECDSA, None).unwrap(),
+            CRYPTO_ECDSA
+        );
+        assert_eq!(
+            account_crypto_type(CRYPTO_ECDSA, Some("standard")).unwrap(),
+            CRYPTO_ECDSA
+        );
+        assert!(account_crypto_type(CRYPTO_ECDSA, Some("hashed")).is_err());
     }
 }

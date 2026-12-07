@@ -116,9 +116,9 @@
         "pallet": "Proxy",
         "call": "add_proxy",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 338,
-        "end_line": 347,
-        "url": "/code/pallets/proxy/src/lib.rs#L336-L347",
+        "line": 342,
+        "end_line": 351,
+        "url": "/code/pallets/proxy/src/lib.rs#L340-L351",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -373,9 +373,9 @@
         "pallet": "Proxy",
         "call": "announce",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 480,
-        "end_line": 522,
-        "url": "/code/pallets/proxy/src/lib.rs#L478-L522",
+        "line": 484,
+        "end_line": 526,
+        "url": "/code/pallets/proxy/src/lib.rs#L482-L526",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -563,9 +563,9 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 354,
+        "end_line": 402,
+        "url": "/code/pallets/utility/src/lib.rs#L348-L402",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -1198,27 +1198,27 @@
         "pallet": "Proxy",
         "call": "create_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 403,
-        "end_line": 415,
-        "url": "/code/pallets/proxy/src/lib.rs#L401-L415",
+        "line": 407,
+        "end_line": 419,
+        "url": "/code/pallets/proxy/src/lib.rs#L405-L419",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       },
       {
         "pallet": "Proxy",
         "call": "create_protected_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 779,
-        "end_line": 791,
-        "url": "/code/pallets/proxy/src/lib.rs#L776-L791",
+        "line": 783,
+        "end_line": 795,
+        "url": "/code/pallets/proxy/src/lib.rs#L780-L795",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       },
       {
         "pallet": "Proxy",
         "call": "create_safe_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 800,
-        "end_line": 808,
-        "url": "/code/pallets/proxy/src/lib.rs#L797-L808",
+        "line": 804,
+        "end_line": 812,
+        "url": "/code/pallets/proxy/src/lib.rs#L801-L812",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -1682,9 +1682,9 @@
         "pallet": "Proxy",
         "call": "proxy_announced",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 601,
-        "end_line": 631,
-        "url": "/code/pallets/proxy/src/lib.rs#L591-L631",
+        "line": 605,
+        "end_line": 635,
+        "url": "/code/pallets/proxy/src/lib.rs#L595-L635",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -1895,18 +1895,18 @@
         "pallet": "Proxy",
         "call": "kill_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 435,
-        "end_line": 461,
-        "url": "/code/pallets/proxy/src/lib.rs#L433-L461",
+        "line": 439,
+        "end_line": 465,
+        "url": "/code/pallets/proxy/src/lib.rs#L437-L465",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       },
       {
         "pallet": "Proxy",
         "call": "kill_safe_pure",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 817,
-        "end_line": 839,
-        "url": "/code/pallets/proxy/src/lib.rs#L814-L839",
+        "line": 821,
+        "end_line": 843,
+        "url": "/code/pallets/proxy/src/lib.rs#L818-L843",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -2384,9 +2384,9 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 354,
+        "end_line": 402,
+        "url": "/code/pallets/utility/src/lib.rs#L348-L402",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -2508,9 +2508,9 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 354,
+        "end_line": 402,
+        "url": "/code/pallets/utility/src/lib.rs#L348-L402",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -2975,9 +2975,9 @@
         "pallet": "Proxy",
         "call": "reject_announcement",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 566,
-        "end_line": 578,
-        "url": "/code/pallets/proxy/src/lib.rs#L561-L578",
+        "line": 570,
+        "end_line": 582,
+        "url": "/code/pallets/proxy/src/lib.rs#L565-L582",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3050,9 +3050,9 @@
         "pallet": "Proxy",
         "call": "remove_proxies",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 377,
-        "end_line": 381,
-        "url": "/code/pallets/proxy/src/lib.rs#L375-L381",
+        "line": 381,
+        "end_line": 385,
+        "url": "/code/pallets/proxy/src/lib.rs#L379-L385",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3100,9 +3100,9 @@
         "pallet": "Proxy",
         "call": "remove_proxy",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 358,
-        "end_line": 367,
-        "url": "/code/pallets/proxy/src/lib.rs#L356-L367",
+        "line": 362,
+        "end_line": 371,
+        "url": "/code/pallets/proxy/src/lib.rs#L360-L371",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3147,9 +3147,9 @@
         "pallet": "Proxy",
         "call": "remove_announcement",
         "path": "pallets/proxy/src/lib.rs",
-        "line": 539,
-        "end_line": 549,
-        "url": "/code/pallets/proxy/src/lib.rs#L534-L549",
+        "line": 543,
+        "end_line": 553,
+        "url": "/code/pallets/proxy/src/lib.rs#L538-L553",
         "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
       }
     ]
@@ -3265,9 +3265,9 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 354,
+        "end_line": 402,
+        "url": "/code/pallets/utility/src/lib.rs#L348-L402",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -3384,9 +3384,9 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 354,
+        "end_line": 402,
+        "url": "/code/pallets/utility/src/lib.rs#L348-L402",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]
@@ -4063,45 +4063,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3181,
-        "end_line": 3192,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3179-L3192",
+        "line": 3180,
+        "end_line": 3191,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3178-L3191",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_min",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3197,
-        "end_line": 3210,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3195-L3210",
+        "line": 3196,
+        "end_line": 3209,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3194-L3209",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_max",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3215,
-        "end_line": 3228,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3213-L3228",
+        "line": 3214,
+        "end_line": 3227,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3212-L3227",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3233,
-        "end_line": 3248,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3231-L3248",
+        "line": 3232,
+        "end_line": 3247,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3230-L3247",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_commit_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3253,
-        "end_line": 3265,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3251-L3265",
+        "line": 3252,
+        "end_line": 3264,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3250-L3264",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4519,36 +4519,36 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_increase_mult",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2549,
-        "end_line": 2587,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2547-L2587",
+        "line": 2548,
+        "end_line": 2586,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2546-L2586",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_burn_half_life",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2507,
-        "end_line": 2543,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2505-L2543",
+        "line": 2506,
+        "end_line": 2542,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2504-L2542",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_lock_share",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2663,
-        "end_line": 2696,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2661-L2696",
+        "line": 2662,
+        "end_line": 2695,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2660-L2695",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_collateral_drain_ratio",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2706,
-        "end_line": 2745,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2704-L2745",
+        "line": 2705,
+        "end_line": 2744,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2703-L2744",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
@@ -4582,9 +4582,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_alpha_sigmoid_steepness",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1929,
-        "end_line": 1961,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1927-L1961",
+        "line": 1928,
+        "end_line": 1960,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1926-L1960",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
@@ -4600,9 +4600,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_immune_neuron_limit",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2115,
-        "end_line": 2133,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2113-L2133",
+        "line": 2114,
+        "end_line": 2132,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2112-L2132",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
@@ -4654,45 +4654,45 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2979,
-        "end_line": 3005,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2977-L3005",
+        "line": 2978,
+        "end_line": 3004,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2976-L3004",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_yuma3_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1974,
-        "end_line": 1995,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1972-L1995",
+        "line": 1973,
+        "end_line": 1994,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1971-L1994",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_bonds_reset_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2008,
-        "end_line": 2029,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2006-L2029",
+        "line": 2007,
+        "end_line": 2028,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2005-L2028",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_toggle_transfer",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 1767,
-        "end_line": 1787,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L1765-L1787",
+        "line": 1766,
+        "end_line": 1786,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L1764-L1786",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       },
       {
         "pallet": "AdminUtils",
         "call": "sudo_set_owner_cut_auto_lock_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2607,
-        "end_line": 2625,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2605-L2625",
+        "line": 2606,
+        "end_line": 2624,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2604-L2624",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -4853,9 +4853,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_mechanism_count",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2176,
-        "end_line": 2196,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2173-L2196",
+        "line": 2175,
+        "end_line": 2195,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2172-L2195",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5204,9 +5204,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_enabled",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2635,
-        "end_line": 2653,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2633-L2653",
+        "line": 2634,
+        "end_line": 2652,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2632-L2652",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5277,9 +5277,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_emission_weights_v2",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3050,
-        "end_line": 3070,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3044-L3070",
+        "line": 3049,
+        "end_line": 3069,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3043-L3069",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -5328,9 +5328,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_set_subnet_gamma_emission_whitelisted",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 3085,
-        "end_line": 3106,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L3074-L3106",
+        "line": 3084,
+        "end_line": 3105,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L3073-L3105",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6492,9 +6492,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_null_uids_batch",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2261,
-        "end_line": 2285,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2259-L2285",
+        "line": 2260,
+        "end_line": 2284,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2258-L2284",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6539,9 +6539,9 @@
         "pallet": "AdminUtils",
         "call": "sudo_trim_to_max_allowed_uids",
         "path": "pallets/admin-utils/src/lib.rs",
-        "line": 2234,
-        "end_line": 2254,
-        "url": "/code/pallets/admin-utils/src/lib.rs#L2228-L2254",
+        "line": 2233,
+        "end_line": 2253,
+        "url": "/code/pallets/admin-utils/src/lib.rs#L2227-L2253",
         "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
       }
     ]
@@ -6611,9 +6611,9 @@
         "pallet": "Utility",
         "call": "batch_all",
         "path": "pallets/utility/src/lib.rs",
-        "line": 351,
-        "end_line": 399,
-        "url": "/code/pallets/utility/src/lib.rs#L345-L399",
+        "line": 354,
+        "end_line": 402,
+        "url": "/code/pallets/utility/src/lib.rs#L348-L402",
         "raw_url": "/code/raw/pallets/utility/src/lib.rs"
       }
     ]

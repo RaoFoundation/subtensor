@@ -18,7 +18,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CoreError;
 use crate::keys::{
-    ensure_sodium, is_hashed_crypto, is_pq_crypto, Keypair, CRYPTO_ED25519, CRYPTO_SR25519,
+    ensure_sodium, is_hashed_crypto, is_pq_crypto, Keypair, CRYPTO_ECDSA, CRYPTO_ED25519,
+    CRYPTO_SR25519,
 };
 
 pub use crate::keyfile_env::{decode_password_from_environment, encode_password_for_environment};
@@ -207,6 +208,9 @@ pub fn serialized_keypair_to_keyfile_data(keypair: &Keypair) -> Result<Vec<u8>, 
         if let Ok(descriptor) = keypair.authorization_descriptor() {
             data.insert(field, json!(format!("0x{}", hex::encode(descriptor))));
         }
+        if !keypair.is_off_curve() {
+            data.insert("offCurve", json!(false));
+        }
         // A persisted rotating generation would be stale after use on another
         // machine. Restore the identity; select rotating authority from chain.
     }
@@ -245,14 +249,20 @@ where
     if keypair.ss58_address() == stored {
         return Ok(keypair);
     }
-    let alternate = if crypto_type == CRYPTO_SR25519 {
-        CRYPTO_ED25519
+    let alternates: &[u8] = if keyfile_dict.get("cryptoType").is_none() {
+        &[CRYPTO_ED25519, CRYPTO_ECDSA]
+    } else if crypto_type == CRYPTO_SR25519 {
+        &[CRYPTO_ED25519]
+    } else if crypto_type == CRYPTO_ED25519 {
+        &[CRYPTO_SR25519]
     } else {
-        CRYPTO_SR25519
+        &[]
     };
-    if let Ok(alternate_keypair) = derive(alternate) {
-        if alternate_keypair.ss58_address() == stored {
-            return Ok(alternate_keypair);
+    for &alternate in alternates {
+        if let Ok(alternate_keypair) = derive(alternate) {
+            if alternate_keypair.ss58_address() == stored {
+                return Ok(alternate_keypair);
+            }
         }
     }
     Err(key_err(format!(
@@ -320,11 +330,20 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
         Some(_) => return Err(key_err("hashedDescriptor must be a hex string")),
         None => None,
     };
+    let off_curve = keyfile
+        .get("offCurve")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
     let private = if let Some(phrase) = keyfile.get("secretPhrase") {
         let phrase = phrase
             .as_str()
             .ok_or_else(|| key_err("invalid hashed secretPhrase"))?;
-        Some(Keypair::from_mnemonic(phrase, crypto_type, None)?)
+        Some(Keypair::from_mnemonic_with_mode(
+            phrase,
+            crypto_type,
+            None,
+            off_curve,
+        )?)
     } else if let Some(seed) = keyfile
         .get("secretSeed")
         .or_else(|| keyfile.get("privateKey"))
@@ -336,7 +355,7 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
             hex::decode(seed.trim_start_matches("0x"))
                 .map_err(|_| key_err("invalid hashed master seed encoding"))?,
         );
-        Some(Keypair::from_seed(&seed, crypto_type)?)
+        Some(Keypair::from_seed_with_mode(&seed, crypto_type, off_curve)?)
     } else {
         None
     };
@@ -905,6 +924,34 @@ mod tests {
             .err()
             .expect("polkadotjs export must fail");
         assert!(error.to_string().contains("regen-coldkey --json-path"));
+    }
+
+    #[test]
+    fn ecdsa_keyfile_roundtrip_and_strict_mismatch_rejection() {
+        let original = Keypair::from_mnemonic(&test_mnemonic(), CRYPTO_ECDSA, None).unwrap();
+        let data = serialized_keypair_to_keyfile_data(&original).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(parsed["signingScheme"], json!("ecdsa"));
+        assert_eq!(parsed["accountType"], json!("standard"));
+        assert_eq!(parsed["cryptoType"], json!(CRYPTO_ECDSA));
+        let restored = deserialize_keypair_from_keyfile_data(&data).unwrap();
+        assert_eq!(restored.crypto_type(), CRYPTO_ECDSA);
+        assert_eq!(restored.ss58_address(), original.ss58_address());
+        let sig = restored.sign(b"ecdsa keyfile msg").unwrap();
+        assert!(original.verify(b"ecdsa keyfile msg", &sig).unwrap());
+
+        let mut wrong_addr = parsed.clone();
+        wrong_addr["ss58Address"] =
+            json!(
+                Keypair::from_mnemonic(&test_mnemonic(), CRYPTO_SR25519, None)
+                    .unwrap()
+                    .ss58_address()
+            );
+        assert!(
+            deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&wrong_addr).unwrap())
+                .is_err(),
+            "explicit cryptoType=2 must never silently fall back to sr25519"
+        );
     }
 
     #[test]

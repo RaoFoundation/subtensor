@@ -15,6 +15,7 @@ from bittensor.intents.children import SetChildren
 from bittensor.receiving import receiving_address
 from bittensor.sp_core import Keypair
 from bittensor.wallet import Wallet
+from tests.harness.receiving import on_curve_seed
 from tests.harness.samples import ALICE, BOB, dev_wallet
 from tests.unit import test_multisig_pinned_staking as pinned_staking
 from tests.unit.test_hashed_receiving import registered
@@ -27,7 +28,7 @@ pinned_setup = pinned_staking.setup
 @pytest.mark.parametrize("state", ["registered", "unregistered", "disabled", "mismatched"])
 async def test_children_receiving_addresses_keep_registration_guards(setup, scheme, state):
     chain, wallet, _, _ = setup
-    child = Keypair.create_from_seed(bytes([91]) * 32, scheme)
+    child = Keypair.create_from_seed(on_curve_seed(91, scheme), scheme)
     if state != "unregistered":
         registered(chain, child)
     if state == "disabled":
@@ -75,7 +76,7 @@ async def test_children_receiving_addresses_keep_registration_guards(setup, sche
 @pytest.mark.parametrize("proxy", [False, True])
 async def test_local_child_ss58_keeps_descriptor_context(setup, tmp_path, scheme, state, proxy):
     chain, _, _, _ = setup
-    key = Keypair.create_from_seed(bytes([91]) * 32, scheme)
+    key = Keypair.create_from_seed(on_curve_seed(91, scheme), scheme)
     wallet = Wallet("sender", path=str(tmp_path))
     wallet.coldkeypub_file.set_keypair(Keypair(ss58_address=ALICE), encrypt=False)
     Wallet("child", path=str(tmp_path)).hotkeypub_file.set_keypair(key.public_only(), encrypt=False)

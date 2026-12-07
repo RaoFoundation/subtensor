@@ -1529,7 +1529,9 @@ class Executor:
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
-                keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
+                keypair,
+                call=call,
+                **({"reserve_nonces": True} if is_stateless_pq(keypair) else {}),
             )
             if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
             else None

@@ -132,3 +132,59 @@ fn rotating_falcon_registers_once_and_advances_only_matching_profile_and_generat
         });
     }
 }
+
+#[test]
+fn on_curve_fixed_falcon_requires_registration_and_allows_unregistered_sudo() {
+    for profile in [falcon::FIXED_ALGORITHM_512, falcon::FIXED_ALGORITHM_1024] {
+        new_test_ext().execute_with(|| {
+            let (descriptor, account, public) = (0u32..256)
+                .find_map(|attempt| {
+                    let mut seed = [profile; 32];
+                    seed[..4].copy_from_slice(&attempt.to_le_bytes());
+                    let public = falcon::public_key_from_seed(profile, &seed).unwrap();
+                    let descriptor = mldsa::Descriptor {
+                        version: falcon::VERSION,
+                        algorithm: profile,
+                        initial_commitment: falcon::commitment(profile, &public).unwrap(),
+                    };
+                    let id = mldsa::account_id(&descriptor);
+                    (!mldsa::rejects_legacy_public_keys(&id)).then_some((
+                        descriptor,
+                        AccountId32::new(id),
+                        public,
+                    ))
+                })
+                .unwrap();
+            let initial = descriptor.initial_commitment;
+
+            assert_noop!(
+                HashedAccounts::check_mldsa_authorization(&account, profile, &public, 0, initial),
+                Error::<Test>::NotRegistered
+            );
+            Enabled::set(false);
+            let sudo_ticket = HashedAccounts::check_mldsa_authorization_with_override(
+                &account, profile, &public, 0, initial, true,
+            )
+            .unwrap();
+            assert_ok!(HashedAccounts::advance_mldsa_with_override(
+                &sudo_ticket,
+                true
+            ));
+            Enabled::set(true);
+
+            assert_ok!(HashedAccounts::register(
+                RuntimeOrigin::signed(sponsor()),
+                descriptor.into()
+            ));
+            assert!(MlDsaAccounts::<Test>::contains_key(&account));
+            assert!(HashedAccounts::authority_meets(
+                &account,
+                SecurityFloor::PqRequired
+            ));
+            let ticket =
+                HashedAccounts::check_mldsa_authorization(&account, profile, &public, 0, initial)
+                    .unwrap();
+            assert_ok!(HashedAccounts::advance_mldsa(&ticket));
+        });
+    }
+}

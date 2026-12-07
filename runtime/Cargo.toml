@@ -62,6 +62,7 @@ sp-transaction-pool.workspace = true
 sp-version.workspace = true
 sp-authority-discovery.workspace = true
 subtensor-runtime-common.workspace = true
+subtensor-pq-consensus.workspace = true
 subtensor-precompiles.workspace = true
 sp-weights.workspace = true
 sp-io.workspace = true
@@ -239,6 +240,7 @@ std = [
 	"sp-genesis-builder/std",
 	"subtensor-precompiles/std",
 	"subtensor-runtime-common/std",
+	"subtensor-pq-consensus/std",
 	"pallet-limit-orders/std",
 	"pallet-crowdloan/std",
 	"pallet-babe/std",

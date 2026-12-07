@@ -5,7 +5,7 @@ mod warp_sync_checkpoint;
 
 use crate::consensus::ConsensusMechanism;
 use futures::{FutureExt, StreamExt as _, channel::mpsc};
-use node_subtensor_runtime::{RuntimeApi, TransactionConverter, opaque::Block};
+use node_subtensor_runtime::{GrandpaId, RuntimeApi, TransactionConverter, opaque::Block};
 use sc_chain_spec::ChainType;
 use sc_client_api::{Backend as BackendT, BlockBackend};
 use sc_consensus::{BasicQueue, BoxBlockImport};
@@ -48,25 +48,32 @@ const LOG_TARGET: &str = "node-service";
 const GRANDPA_JUSTIFICATION_PERIOD: u32 = 512;
 
 pub type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
-pub type GrandpaBlockImport =
-    sc_consensus_grandpa::GrandpaBlockImport<FullBackend, Block, FullClient, FullSelectChain>;
-type GrandpaLinkHalf = sc_consensus_grandpa::LinkHalf<Block, FullClient, FullSelectChain>;
+pub type GrandpaBlockImport = sc_consensus_grandpa::GrandpaBlockImport<
+    FullBackend,
+    Block,
+    FullClient,
+    FullSelectChain,
+    GrandpaId,
+>;
+type GrandpaLinkHalf =
+    sc_consensus_grandpa::LinkHalf<Block, FullClient, FullSelectChain, GrandpaId>;
 
 fn warp_sync_provider(
     genesis_hash: H256,
     chain_type: sc_chain_spec::ChainType,
     backend: Arc<FullBackend>,
-    authority_set: sc_consensus_grandpa::SharedAuthoritySet<H256, NumberFor<Block>>,
-    trusted_checkpoint: Option<sc_consensus_grandpa::AuthoritySetHardFork<Block>>,
+    authority_set: sc_consensus_grandpa::SharedAuthoritySet<H256, NumberFor<Block>, GrandpaId>,
+    trusted_checkpoint: Option<sc_consensus_grandpa::AuthoritySetHardFork<Block, GrandpaId>>,
 ) -> WarpSyncConfig<Block> {
     let warp_sync_config = grandpa_warp_sync::config(genesis_hash, chain_type);
     log::warn!("{}", warp_sync_config.log_message());
     let initial_set_id = warp_sync_config.one_time_initial_set_id(trusted_checkpoint.is_some());
-    let inner = sc_consensus_grandpa::warp_proof::NetworkProvider::new(
-        backend,
-        authority_set,
-        warp_sync_config.into_hard_forks(trusted_checkpoint),
-    );
+    let inner =
+        sc_consensus_grandpa::warp_proof::NetworkProvider::<Block, FullBackend, GrandpaId>::new(
+            backend,
+            authority_set,
+            warp_sync_config.into_hard_forks(trusted_checkpoint),
+        );
     let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
         Some(initial_set_id) => Arc::new(grandpa_warp_sync::InitialSetIdProvider::new(
             inner,
@@ -175,14 +182,15 @@ pub fn new_partial(
         config.chain_spec.chain_type()
     );
 
-    let (grandpa_block_import, grandpa_link) = sc_consensus_grandpa::block_import(
-        client.clone(),
-        GRANDPA_JUSTIFICATION_PERIOD,
-        &client,
-        select_chain.clone(),
-        telemetry.as_ref().map(|x| x.handle()),
-        skip_block_justifications,
-    )?;
+    let (grandpa_block_import, grandpa_link) =
+        sc_consensus_grandpa::block_import_generic::<_, _, _, _, GrandpaId>(
+            client.clone(),
+            GRANDPA_JUSTIFICATION_PERIOD,
+            &client,
+            select_chain.clone(),
+            telemetry.as_ref().map(|x| x.handle()),
+            skip_block_justifications,
+        )?;
 
     let storage_override = Arc::new(StorageOverrideHandler::<_, _, _>::new(client.clone()));
     let frontier_backend = match eth_config.frontier_backend_type {
@@ -321,6 +329,19 @@ where
         other: (mut telemetry, block_import, grandpa_link, frontier_backend, storage_override),
     } = new_partial(&config, &eth_config, build_import_queue)?;
 
+    let keystore_path = match &config.keystore {
+        sc_service::config::KeystoreConfig::Path { path, .. } => Some(path.as_path()),
+        sc_service::config::KeystoreConfig::InMemory => None,
+    };
+    let safety_checker = build_authority_safety_checker(client.clone());
+    let pq_keystore: sp_keystore::KeystorePtr =
+        crate::pq_keystore::PqKeystore::new_with_safety_check(
+            keystore_container.keystore(),
+            keystore_path,
+            Some(safety_checker),
+        )
+        .map_err(ServiceError::Other)?;
+
     let FrontierPartialComponents {
         filter_pool,
         fee_history_cache,
@@ -392,13 +413,11 @@ where
     )?;
 
     if config.offchain_worker.enabled && config.role.is_authority() {
-        let public_keys = keystore_container
-            .keystore()
-            .sr25519_public_keys(pallet_drand::KEY_TYPE);
+        let public_keys = pq_keystore.sr25519_public_keys(pallet_drand::KEY_TYPE);
 
         if public_keys.is_empty() {
             match sp_keystore::Keystore::sr25519_generate_new(
-                &*keystore_container.keystore(),
+                &*pq_keystore,
                 pallet_drand::KEY_TYPE,
                 None,
             ) {
@@ -419,7 +438,7 @@ where
             sc_offchain::OffchainWorkers::new(sc_offchain::OffchainWorkerOptions {
                 runtime_api_provider: client.clone(),
                 is_validator: config.role.is_authority(),
-                keystore: Some(keystore_container.keystore()),
+                keystore: Some(pq_keystore.clone()),
                 offchain_db: backend.offchain_storage(),
                 transaction_pool: Some(OffchainTransactionPoolFactory::new(
                     transaction_pool.clone(),
@@ -492,7 +511,7 @@ where
 
         let mut rpc_methods = consensus_mechanism.rpc_methods(
             client.clone(),
-            keystore_container.keystore(),
+            pq_keystore.clone(),
             select_chain.clone(),
         )?;
         if enable_warp_sync_checkpoint_rpc {
@@ -553,7 +572,7 @@ where
         client: client.clone(),
         backend: backend.clone(),
         task_manager: &mut task_manager,
-        keystore: keystore_container.keystore(),
+        keystore: pq_keystore.clone(),
         transaction_pool: transaction_pool.clone(),
         rpc_builder,
         network: network.clone(),
@@ -639,7 +658,7 @@ where
                 create_inherent_data_providers,
                 force_authoring,
                 backoff_authoring_blocks,
-                keystore: keystore_container.keystore(),
+                keystore: pq_keystore.clone(),
                 block_proposal_slot_portion: SlotProportion::new(2f32 / 3f32),
                 max_block_proposal_slot_portion: None,
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
@@ -651,7 +670,7 @@ where
         // if the node isn't actively participating in consensus then it doesn't
         // need a keystore, regardless of which protocol we use below.
         let keystore = if role.is_authority() {
-            Some(keystore_container.keystore())
+            Some(pq_keystore)
         } else {
             None
         };
@@ -683,7 +702,7 @@ where
                 notification_service: grandpa_notification_service,
                 voting_rule: sc_consensus_grandpa::VotingRulesBuilder::default().build(),
                 prometheus_registry,
-                shared_voter_state: sc_consensus_grandpa::SharedVoterState::empty(),
+                shared_voter_state: sc_consensus_grandpa::SharedVoterState::<GrandpaId>::empty(),
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
                 offchain_tx_pool_factory: OffchainTransactionPoolFactory::new(transaction_pool),
             })?;
@@ -848,8 +867,50 @@ fn run_manual_seal_authorship(
         }
     };
 
-    let aura_data_provider =
-        sc_consensus_manual_seal::consensus::aura::AuraConsensusDataProvider::new(client.clone());
+    struct ManualSealAuraConsensusDataProvider {
+        slot_duration: sp_consensus_slots::SlotDuration,
+    }
+
+    impl sc_consensus_manual_seal::ConsensusDataProvider<Block>
+        for ManualSealAuraConsensusDataProvider
+    {
+        type Proof = ();
+
+        fn create_digest(
+            &self,
+            _parent: &<Block as BlockT>::Header,
+            inherents: &sp_inherents::InherentData,
+        ) -> Result<sp_runtime::Digest, sc_consensus_manual_seal::Error> {
+            use sp_timestamp::TimestampInherentData as _;
+            let timestamp = inherents.timestamp_inherent_data()?.ok_or_else(|| {
+                sc_consensus_manual_seal::Error::StringError("Timestamp inherent missing".into())
+            })?;
+            let slot = sp_consensus_slots::Slot::from_timestamp(timestamp, self.slot_duration);
+            let digest_item =
+                <sp_runtime::DigestItem as sp_consensus_aura::digests::CompatibleDigestItem<
+                    subtensor_pq_consensus::AuraAuthoritySignature,
+                >>::aura_pre_digest(slot);
+            Ok(sp_runtime::Digest {
+                logs: vec![digest_item],
+            })
+        }
+
+        fn append_block_import(
+            &self,
+            _parent: &<Block as BlockT>::Header,
+            _params: &mut sc_consensus::BlockImportParams<Block>,
+            _inherents: &sp_inherents::InherentData,
+            _proof: Self::Proof,
+        ) -> Result<(), sc_consensus_manual_seal::Error> {
+            Ok(())
+        }
+    }
+
+    let aura_slot_duration = sc_consensus_aura::slot_duration(&*client)
+        .map_err(|e| ServiceError::Other(e.to_string()))?;
+    let aura_data_provider = ManualSealAuraConsensusDataProvider {
+        slot_duration: aura_slot_duration,
+    };
 
     let seal_stream: SealStream = match sealing {
         Sealing::Manual => Box::pin(commands_stream),
@@ -943,4 +1004,354 @@ fn copy_keys(
     }
 
     Ok(())
+}
+
+fn storage_value_key(pallet: &[u8], item: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(32);
+    key.extend_from_slice(&sp_core::hashing::twox_128(pallet));
+    key.extend_from_slice(&sp_core::hashing::twox_128(item));
+    key
+}
+
+fn storage_map_blake2_128_concat_key(pallet: &[u8], item: &[u8], account: &[u8; 32]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(80);
+    key.extend_from_slice(&sp_core::hashing::twox_128(pallet));
+    key.extend_from_slice(&sp_core::hashing::twox_128(item));
+    key.extend_from_slice(&sp_core::hashing::blake2_128(account));
+    key.extend_from_slice(account);
+    key
+}
+
+fn check_authority_safety_with_storage<F>(
+    target: &crate::pq_keystore::AuthoritySafetyTarget,
+    read_storage: F,
+) -> Result<(), String>
+where
+    F: Fn(&[u8]) -> Result<Option<Vec<u8>>, String>,
+{
+    use node_subtensor_runtime::pallet_hashed_accounts::{AccountRecord, MlDsaAccountRecord};
+    use sp_runtime::codec::{self, Decode as _};
+    use subtensor_pq_consensus::{ConsensusKeyProfile, rotating};
+
+    // 1. Block the active Sudo::Key for EVERY key type (including all 3 classical types).
+    let sudo_key_storage = storage_value_key(b"Sudo", b"Key");
+    if let Some(raw_sudo) = read_storage(&sudo_key_storage)? {
+        let sudo_account: [u8; 32] = raw_sudo
+            .as_slice()
+            .try_into()
+            .map_err(|_| "corrupt Sudo::Key storage entry".to_string())?;
+        if sudo_account == target.account_id {
+            return Err("cannot insert active Sudo::Key into validator keystore".into());
+        }
+    }
+
+    let accounts_raw = read_storage(&storage_map_blake2_128_concat_key(
+        b"HashedAccounts",
+        b"Accounts",
+        &target.account_id,
+    ))?;
+    let mldsa_raw = read_storage(&storage_map_blake2_128_concat_key(
+        b"HashedAccounts",
+        b"MlDsaAccounts",
+        &target.account_id,
+    ))?;
+    let derived_raw = read_storage(&storage_map_blake2_128_concat_key(
+        b"HashedAccounts",
+        b"DerivedAuthorities",
+        &target.account_id,
+    ))?;
+
+    // 2. Classical keys may never collide with registered HashedAccounts entries.
+    if target.is_classical {
+        if accounts_raw.is_some() || mldsa_raw.is_some() || derived_raw.is_some() {
+            return Err(
+                "classical authority conflicts with registered HashedAccounts entry".into(),
+            );
+        }
+        return Ok(());
+    }
+
+    // 3. PQ / rotating keys: allow registered (both on-curve and off-curve) when profile,
+    // generation, and commitment match; otherwise require off-curve.
+    if derived_raw.is_some() {
+        return Err("cannot use derived protected account as validator authority".into());
+    }
+
+    if let Some(raw) = accounts_raw {
+        let rec = AccountRecord::decode(&mut &raw[..])
+            .map_err(|e| format!("corrupt HashedAccounts::Accounts entry: {e}"))?;
+        let scheme_byte = codec::Encode::encode(&rec.descriptor.scheme)
+            .first()
+            .copied();
+        let expected_profile = match scheme_byte {
+            Some(1) => ConsensusKeyProfile::RotatingSr25519,
+            Some(3) => ConsensusKeyProfile::RotatingEd25519,
+            _ => {
+                return Err("unknown v1 scheme in HashedAccounts::Accounts".into());
+            }
+        };
+        if target.profile != Some(expected_profile) {
+            return Err(
+                "rotating v1 authority profile does not match HashedAccounts::Accounts".into(),
+            );
+        }
+        if let Some(gen_num) = target.generation
+            && gen_num != rec.generation
+        {
+            return Err(
+                "rotating v1 authority generation does not match HashedAccounts::Accounts".into(),
+            );
+        }
+        if let Some(comm) = target.commitment
+            && rotating::v1_commitment_from_key_commitment(&comm) != Some(rec.commitment)
+        {
+            return Err(
+                "rotating v1 authority commitment does not match HashedAccounts::Accounts".into(),
+            );
+        }
+        return Ok(());
+    }
+
+    if let Some(raw) = mldsa_raw {
+        let rec = MlDsaAccountRecord::decode(&mut &raw[..])
+            .map_err(|e| format!("corrupt HashedAccounts::MlDsaAccounts entry: {e}"))?;
+        if target.profile.map(ConsensusKeyProfile::as_u8) != Some(rec.descriptor.algorithm) {
+            return Err(
+                "PQ/rotating authority profile does not match HashedAccounts::MlDsaAccounts".into(),
+            );
+        }
+        if let Some(gen_num) = target.generation
+            && gen_num != rec.generation
+        {
+            return Err(
+                "PQ/rotating authority generation does not match HashedAccounts::MlDsaAccounts"
+                    .into(),
+            );
+        }
+        if let Some(comm) = target.commitment
+            && comm != rec.commitment
+        {
+            return Err(
+                "PQ/rotating authority commitment does not match HashedAccounts::MlDsaAccounts"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+
+    if subtensor_pq_consensus::rejects_legacy_public_keys(&target.account_id) {
+        return Ok(());
+    }
+
+    Err(
+        "unregistered on-curve PQ/rotating key must be registered in HashedAccounts before validator use"
+            .into(),
+    )
+}
+
+fn build_authority_safety_checker(
+    client: Arc<FullClient>,
+) -> crate::pq_keystore::AuthoritySafetyChecker {
+    use sc_client_api::{HeaderBackend as _, StorageProvider as _};
+    use sp_core::storage::StorageKey;
+
+    Arc::new(move |target| {
+        let best_hash = client.info().best_hash;
+        check_authority_safety_with_storage(target, |key| {
+            client
+                .storage(best_hash, &StorageKey(key.to_vec()))
+                .map(|opt| opt.map(|data| data.0))
+                .map_err(|e| format!("failed reading best-block state for safety check: {e}"))
+        })
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod safety_check_tests {
+    use super::*;
+    use crate::pq_keystore::AuthoritySafetyTarget;
+    use node_subtensor_runtime::pallet_hashed_accounts::{AccountRecord, MlDsaAccountRecord};
+    use sp_runtime::codec::{self, Encode as _};
+    use std::collections::HashMap;
+    use subtensor_pq_consensus::{ConsensusKeyProfile, rotating};
+
+    fn find_account_with_curve(off_curve: bool) -> [u8; 32] {
+        for seed in 0u64..10_000 {
+            let candidate = sp_core::hashing::blake2_256(&seed.to_le_bytes());
+            if subtensor_pq_consensus::rejects_legacy_public_keys(&candidate) == off_curve {
+                return candidate;
+            }
+        }
+        panic!("could not find test account");
+    }
+
+    #[test]
+    fn blocks_sudo_key_for_all_classes_and_enforces_on_curve_registration() {
+        let sudo_classical = [0x11u8; 32];
+        let on_curve_unregistered = find_account_with_curve(false);
+        let on_curve_registered = {
+            let mut found = None;
+            for seed in 100u64..10_000 {
+                let candidate = sp_core::hashing::blake2_256(&seed.to_le_bytes());
+                if candidate != on_curve_unregistered
+                    && !subtensor_pq_consensus::rejects_legacy_public_keys(&candidate)
+                {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            found.expect("on-curve registered account")
+        };
+        let off_curve_unregistered = find_account_with_curve(true);
+        let registered_comm = [0x77u8; 64];
+
+        let mut storage: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        storage.insert(storage_value_key(b"Sudo", b"Key"), sudo_classical.to_vec());
+        let rec = MlDsaAccountRecord {
+            descriptor: codec::Decode::decode(
+                &mut &[
+                    2u8, // version
+                    4u8, // RotatingMlDsa65
+                ]
+                .into_iter()
+                .chain(registered_comm)
+                .collect::<Vec<_>>()[..],
+            )
+            .expect("decode mldsa descriptor"),
+            generation: 2,
+            commitment: registered_comm,
+        };
+        storage.insert(
+            storage_map_blake2_128_concat_key(
+                b"HashedAccounts",
+                b"MlDsaAccounts",
+                &on_curve_registered,
+            ),
+            rec.encode(),
+        );
+
+        let reader = |k: &[u8]| Ok(storage.get(k).cloned());
+
+        // 1. Classical Sudo::Key MUST be blocked!
+        assert!(
+            check_authority_safety_with_storage(
+                &AuthoritySafetyTarget {
+                    account_id: sudo_classical,
+                    profile: Some(ConsensusKeyProfile::ClassicalSr25519),
+                    is_classical: true,
+                    generation: None,
+                    commitment: None,
+                },
+                reader,
+            )
+            .is_err()
+        );
+
+        // 2. Unregistered on-curve PQ/rotating key MUST be rejected!
+        assert!(
+            check_authority_safety_with_storage(
+                &AuthoritySafetyTarget {
+                    account_id: on_curve_unregistered,
+                    profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                    is_classical: false,
+                    generation: Some(0),
+                    commitment: Some([0x22u8; 64]),
+                },
+                reader,
+            )
+            .is_err()
+        );
+
+        // 3. Registered on-curve PQ/rotating key MUST be allowed when generation/commitment match!
+        check_authority_safety_with_storage(
+            &AuthoritySafetyTarget {
+                account_id: on_curve_registered,
+                profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                is_classical: false,
+                generation: Some(2),
+                commitment: Some(registered_comm),
+            },
+            reader,
+        )
+        .expect("registered on-curve allowed");
+
+        // 4. Registered on-curve with wrong generation MUST be rejected!
+        assert!(
+            check_authority_safety_with_storage(
+                &AuthoritySafetyTarget {
+                    account_id: on_curve_registered,
+                    profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                    is_classical: false,
+                    generation: Some(0),
+                    commitment: Some(registered_comm),
+                },
+                reader,
+            )
+            .is_err()
+        );
+
+        // 5. Off-curve unregistered PQ/rotating key MUST be allowed!
+        check_authority_safety_with_storage(
+            &AuthoritySafetyTarget {
+                account_id: off_curve_unregistered,
+                profile: Some(ConsensusKeyProfile::RotatingMlDsa65),
+                is_classical: false,
+                generation: Some(0),
+                commitment: Some([0x33u8; 64]),
+            },
+            reader,
+        )
+        .expect("off-curve unregistered allowed");
+
+        // 6. Classical key colliding with registered HashedAccounts entry MUST be rejected!
+        assert!(
+            check_authority_safety_with_storage(
+                &AuthoritySafetyTarget {
+                    account_id: on_curve_registered,
+                    profile: Some(ConsensusKeyProfile::ClassicalEd25519),
+                    is_classical: true,
+                    generation: None,
+                    commitment: None,
+                },
+                reader,
+            )
+            .is_err()
+        );
+
+        // 7. V1 registered on-curve rotating Sr25519 check.
+        let v1_comm = [0x44u8; 32];
+        let v1_rec: AccountRecord = codec::Decode::decode(
+            &mut &[
+                1u8, // version
+                1u8, // Scheme::Sr25519 (codec index 1)
+            ]
+            .into_iter()
+            .chain(v1_comm)
+            .chain(1u64.to_le_bytes())
+            .chain(v1_comm)
+            .collect::<Vec<_>>()[..],
+        )
+        .expect("decode v1 record");
+        storage.insert(
+            storage_map_blake2_128_concat_key(
+                b"HashedAccounts",
+                b"Accounts",
+                &on_curve_unregistered,
+            ),
+            v1_rec.encode(),
+        );
+        let reader2 = |k: &[u8]| Ok(storage.get(k).cloned());
+        check_authority_safety_with_storage(
+            &AuthoritySafetyTarget {
+                account_id: on_curve_unregistered,
+                profile: Some(ConsensusKeyProfile::RotatingSr25519),
+                is_classical: false,
+                generation: Some(1),
+                commitment: Some(rotating::v1_commitment_to_key_commitment(v1_comm)),
+            },
+            reader2,
+        )
+        .expect("registered on-curve v1 rotating allowed");
+    }
 }

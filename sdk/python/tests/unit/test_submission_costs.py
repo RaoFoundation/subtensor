@@ -16,6 +16,7 @@ from bittensor.receiving import receiving_address
 from bittensor.result import PolicyError
 from bittensor.sp_core import Keypair, ss58_decode, ss58_encode
 from tests.harness.fake_substrate import FakeSubstrate, success_result
+from tests.harness.receiving import on_curve_seed
 from tests.harness.samples import ALICE, BOB, dev_wallet
 from tests.unit import test_cli
 
@@ -183,7 +184,7 @@ async def test_pure_insufficient_funds_includes_both_deposits_and_selected_fees(
 @pytest.mark.parametrize("headroom", [-1, 0, 1])
 async def test_shield_fee_cap_uses_total_before_unlock(automatic, headroom, monkeypatch):
     substrate = chain()
-    key = Keypair.create_from_seed(bytes([83]) * 32, 7)
+    key = Keypair.create_from_seed(on_curve_seed(83, 7), 7)
     intent = Transfer(receiving_address(key), 1) if automatic else Transfer(BOB, 1)
     kwargs = {} if automatic else {"shielded": True}
     executor = Executor(substrate)
@@ -232,7 +233,7 @@ async def test_unavailable_total_never_passes_fee_cap(failed_component, monkeypa
 
 async def test_opt_out_prices_only_inner_and_public_client_previews_total():
     substrate = chain()
-    key = Keypair.create_from_seed(bytes([84]) * 32, 7)
+    key = Keypair.create_from_seed(on_curve_seed(84, 7), 7)
     intent = Transfer(receiving_address(key), 1)
     client = Client(substrate=substrate)
     plan = await client.plan(
@@ -693,7 +694,7 @@ def test_cli_review_quotes_selected_route_total(fake, monkeypatch, dry_run, auto
         AppContext, "_transaction_card", lambda *args, **kwargs: cards.append(kwargs)
     )
     recipient = (
-        receiving_address(Keypair.create_from_seed(bytes([85]) * 32, 7)) if automatic else BOB
+        receiving_address(Keypair.create_from_seed(on_curve_seed(85, 7), 7)) if automatic else BOB
     )
     args = [
         "--yes",

@@ -325,6 +325,7 @@ impl system::Config for Test {
 
 impl pallet_grandpa::Config for Test {
     type RuntimeEvent = RuntimeEvent;
+    type AuthorityId = sp_consensus_grandpa::AuthorityId;
 
     type KeyOwnerProof = sp_core::Void;
 
@@ -472,6 +473,7 @@ impl crate::RegistrationDepositInterface for MockRegistrationDeposit {
 
 impl crate::Config for Test {
     type AuthorityId = AuraId;
+    type GrandpaAuthorityId = sp_consensus_grandpa::AuthorityId;
     type MaxAuthorities = ConstU32<32>;
     type Aura = ();
     type Grandpa = GrandpaInterfaceImpl;
