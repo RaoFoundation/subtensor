@@ -454,6 +454,9 @@ impl pallet_subtensor::CommitmentsInterface<AccountId> for CommitmentsI {
 
 parameter_types! {
     pub const LendingPalletId: PalletId = PalletId(*b"bt/lends");
+    /// The steps of a page of a dissolution settlement. A test sets it low to settle over
+    /// many blocks.
+    pub static MaxDissolveSettlementsPerBlock: u32 = 64;
 }
 
 /// The most shorts one coldkey holds in the mock.
@@ -463,6 +466,7 @@ impl pallet_lending::Config for Test {
     type WeightInfo = ();
     type PalletId = LendingPalletId;
     type MaxPositionsPerHolder = ConstU32<MAX_POSITIONS_PER_HOLDER>;
+    type MaxDissolveSettlementsPerBlock = MaxDissolveSettlementsPerBlock;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = ();
 }

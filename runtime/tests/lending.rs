@@ -1,7 +1,7 @@
 //! `pallet_lending` in the real runtime: its place in the runtime, the initialisation at
 //! genesis and at the upgrade, a short and a long end to end, the coldkey swap, the runtime
-//! API, the weight of the block hook for the work it runs and the weight of the settlement
-//! of a dissolved subnet.
+//! API, the weight of the block hook for the work it runs and the weight of a page of the
+//! settlement of a dissolved subnet.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -12,7 +12,9 @@
 
 use codec::Encode;
 use frame_support::{
-    assert_err_ignore_postinfo, assert_noop, assert_ok, traits::Hooks, weights::Weight,
+    assert_err_ignore_postinfo, assert_noop, assert_ok,
+    traits::{Get, Hooks},
+    weights::Weight,
 };
 use node_subtensor_runtime::{
     BuildStorage, Lending, MAXIMUM_BLOCK_WEIGHT, Runtime, RuntimeCall, RuntimeGenesisConfig,
@@ -779,66 +781,74 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     }
 }
 
-/// The weight the settlement of a dissolved subnet is charged for `shorts` shorts and
-/// `longs` longs.
-fn settlement_weight(shorts: u32, longs: u32) -> Weight {
+/// The weight of one page of the settlement of a dissolved subnet that settled `shorts`
+/// shorts and paid `longs` longs, each long summed for its claim on the same page.
+fn page_weight(shorts: u32, longs: u32) -> Weight {
     Lending::dissolution_weight(&Dissolved {
         shorts,
+        claimed: longs,
         longs,
         ..Dissolved::default()
     })
 }
 
-// The settlement of a dissolved subnet is one step, and the cleanup charges its measured
-// weight in full. The weight is a line in the shorts and in the longs of the subnet. It
-// does not grow with the stakers: the settlement walks none, and the cleanup's own walk
-// pays them. At launch settings it is a small part of a block on the largest pool of
-// mainnet.
+// The settlement of a dissolved subnet runs in pages, one a block, of at most
+// `MaxDissolveSettlementsPerBlock` steps, and the cleanup charges each page's measured
+// weight. The weight of a page is a line in its positions, never more than the bound the
+// cleanup checks before it runs a page, and does not grow with the stakers: the settlement
+// walks none. At the runtime's batch size the bound is a small part of a block, so no cap on
+// the positions of a subnet is needed: more positions take more blocks.
 #[test]
-fn the_settlement_of_a_dissolved_subnet_is_a_line_in_its_positions_and_fits_a_block() {
+fn a_page_of_the_settlement_of_a_dissolved_subnet_is_bounded_and_fits_a_block() {
     let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
-    // A subnet with no position: a few reads and writes.
-    let nothing = settlement_weight(0, 0);
+    // A page with no position: a few reads and writes.
+    let nothing = page_weight(0, 0);
     assert!(nothing.ref_time() < block / 1_000, "{nothing:?}");
     // A line in each side.
     let line = |weigh: fn(u32) -> Weight| {
-        let (one, two, three) = (weigh(1_000), weigh(2_000), weigh(3_000));
+        let (one, two, three) = (weigh(10), weigh(20), weigh(30));
         assert_eq!(
             two.ref_time() - one.ref_time(),
             three.ref_time() - two.ref_time()
         );
         assert!(two.ref_time() > one.ref_time());
     };
-    line(|n| settlement_weight(n, 1));
-    line(|n| settlement_weight(1, n));
+    line(|n| page_weight(n, 1));
+    line(|n| page_weight(1, n));
 
-    // The caps bound the positions of a subnet. At launch settings each side holds at most
-    // 1% of the pool TAO, in positions of at least 10 TAO. Mainnet subnet 64 has the
-    // largest pool: 188,917 TAO at block 9,631,118 (2026-12-02 UTC). That is at most 188
-    // shorts and 188 longs.
-    let fifty = settlement_weight(25, 25);
-    let launch = settlement_weight(188, 188);
-    // If root raises both caps to 20% and every position is of the least size, the same
-    // pool holds about 3,150 positions on each side.
-    let raised = settlement_weight(3_150, 3_150);
-    for (label, weight) in [
-        ("50 positions", fifty),
-        (
-            "mainnet subnet 64 full at the launch caps (188 shorts, 188 longs)",
-            launch,
-        ),
-        (
-            "mainnet subnet 64 full at caps of 20% (3,150 shorts, 3,150 longs)",
-            raised,
-        ),
+    // Every page of at most the batch size, of any mix of steps, is under the bound.
+    let steps = <Runtime as pallet_lending::Config>::MaxDissolveSettlementsPerBlock::get();
+    assert!(steps > 0);
+    let bound = Lending::dissolution_page_weight();
+    for (shorts, claimed, longs) in [
+        (steps, 0, 0),
+        (0, steps, 0),
+        (0, 0, steps),
+        (steps / 2, steps / 4, steps / 4),
+        (steps / 3, steps / 3, steps / 3),
     ] {
+        let page = Lending::dissolution_weight(&Dissolved {
+            shorts,
+            claimed,
+            longs,
+            ..Dissolved::default()
+        });
+        assert!(page.all_lte(bound), "{shorts} {claimed} {longs}");
+    }
+    println!(
+        "a page of the settlement of a dissolved subnet, at most {steps} steps: at most {} ms \
+         of ref time, {:.1}% of the block ({bound:?})",
+        bound.ref_time() / 1_000_000_000,
+        bound.ref_time() as f64 * 100.0 / block as f64,
+    );
+    assert!(bound.ref_time() < block / 20, "{bound:?}");
+
+    // A subnet with `n` shorts and `n` longs takes `3n` steps: each short once, each long
+    // for its claim and again for its payment.
+    for n in [25u64, 188, 3_150] {
         println!(
-            "settlement of a dissolved subnet, {label}: {} ms of ref time, {:.1}% of the \
-             block ({weight:?})",
-            weight.ref_time() / 1_000_000_000,
-            weight.ref_time() as f64 * 100.0 / block as f64,
+            "{n} shorts and {n} longs settle in {} blocks",
+            (3 * n).div_ceil(u64::from(steps))
         );
     }
-    assert!(fifty.ref_time() < block / 50, "{fifty:?}");
-    assert!(launch.ref_time() < block / 10, "{launch:?}");
 }

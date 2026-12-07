@@ -277,8 +277,8 @@ fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() 
         }),
         Ok(())
     );
-    // The settlement is whole: after it the subnet has no position, no book and no debt
-    // index, and nothing that records a settlement.
+    // After the last page of the settlement the subnet has no position, no book and no
+    // debt index, and nothing that records a settlement.
     assert_eq!(
         broken(|netuid| {
             assert_ok!(SubtensorModule::do_dissolve_network(netuid));

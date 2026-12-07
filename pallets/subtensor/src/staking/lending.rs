@@ -506,22 +506,32 @@ pub trait LendingInterface<AccountId> {
     /// Upper bound of the weight of [`Self::coldkey_swap_destination_ok`] and
     /// [`Self::on_coldkey_swap`] together.
     fn coldkey_swap_weight() -> Weight;
-    /// Settles every lending position of a dissolved subnet. The cleanup calls it once,
-    /// when it has counted the subnet's alpha and before it pays any of the subnet's pot.
-    /// `counted_alpha` is that count: the alpha value of the subnet's stakers and of the
-    /// protocol, which the cleanup splits the pot over.
+    /// Starts the settlement of the lending positions of a dissolved subnet. The cleanup
+    /// calls it once, when it has counted the subnet's alpha and before it pays any of the
+    /// subnet's pot. `counted_alpha` is that count: the alpha value of the subnet's stakers
+    /// and of the protocol, which the cleanup splits the pot over.
     ///
-    /// The hook does all of it in this one call and leaves no state for a later block. It
+    /// The hook freezes what every position settles on and settles nothing yet: the
+    /// cleanup then runs [`Self::settle_dissolution_page`] once a block until
+    /// [`Self::dissolution_pending`] is false, and pays no staker before. The settlement
     /// charges no interest. What the shorts owe goes into the pot (`SubnetTAO`), and the
     /// cleanup's own staker walk pays it with the rest of the pot, by its own rules. The
     /// collateral of a long gets the share the same alpha would get as stake, of the pot
     /// with the lifted TAO of the longs counted in it, less the long's debt. The hook pays
     /// that to the holder and lowers `SubnetTAO` by what it paid out.
     ///
-    /// Returns the weight it used: a line in the positions of the subnet. The caller
-    /// charges it in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
-    /// few reads and writes.
+    /// Returns the weight it used, a few reads and writes. A subnet with no position is
+    /// done here: its records are dropped and nothing is pending.
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight;
+    /// Whether the settlement of the lending positions of the dissolved subnet `netuid` has
+    /// started and not ended. The cleanup does not pay the subnet's stakers while it is.
+    fn dissolution_pending(netuid: NetUid) -> bool;
+    /// Runs the next page of the settlement of `netuid`: a bounded number of positions.
+    /// Returns the weight used, at most [`Self::dissolution_page_weight`].
+    fn settle_dissolution_page(netuid: NetUid) -> Weight;
+    /// The most one page of [`Self::settle_dissolution_page`] can weigh. The cleanup runs a
+    /// page only when its meter has room for it.
+    fn dissolution_page_weight() -> Weight;
     /// Whether an open long of `coldkey`, of either kind, took its collateral from the
     /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
     /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
@@ -550,6 +560,18 @@ impl<AccountId> LendingInterface<AccountId> for () {
     }
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> Weight {
+        Weight::zero()
+    }
+
+    fn dissolution_pending(_netuid: NetUid) -> bool {
+        false
+    }
+
+    fn settle_dissolution_page(_netuid: NetUid) -> Weight {
+        Weight::zero()
+    }
+
+    fn dissolution_page_weight() -> Weight {
         Weight::zero()
     }
 

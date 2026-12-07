@@ -889,9 +889,9 @@ pub fn flag(netuid: NetUid) {
     assert_ok!(SubtensorModule::do_dissolve_network(netuid));
 }
 
-/// The settlement of the positions of a flagged subnet, as the cleanup calls it: all of it,
-/// in this one call, with the alpha the cleanup has counted for the subnet. Returns what it
-/// did.
+/// The settlement of the positions of a flagged subnet, with the alpha the cleanup has
+/// counted for the subnet: its start and every page, in this one call. Returns what the
+/// pages did together.
 pub fn settle_now(netuid: NetUid) -> Dissolved {
     Lending::dissolve_positions(netuid, counted_alpha(netuid))
 }

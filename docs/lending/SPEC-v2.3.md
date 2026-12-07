@@ -219,32 +219,42 @@ A short never ends by time (update 36). There is no maximum duration, no end win
 
 ## 10. Deregistration settlement
 
-When a subnet is dissolved, every open position on it is settled **in one call, in one block** (updates 9 and 11 of section 17). The call settles every short and every long (`SPEC-longs.md` section 10) and drops the subnet's lending records. There is no batch, no cursor, no record of progress and no share that waits for a later block.
+When a subnet is dissolved, every open position on it is settled **in pages, one page a block** (update 39 of section 17). No cap on the positions of a subnet is needed: a subnet with more positions takes more blocks. Every position settles at what was frozen when the settlement started, so the number of pages and the order of the positions change nothing that a holder or the pot gets. The settlement settles every short and every long (`SPEC-longs.md` section 10) and, after its last page, drops the subnet's lending records.
 
-The call walks no staker and pays no staker. **What the positions owe goes into the subnet's pot** (`SubnetTAO`). The cleanup's own staker walk is mainnet's and is not changed. It then pays the pot as it does today.
+The settlement walks no staker and pays no staker. **What the positions owe goes into the subnet's pot** (`SubnetTAO`). The cleanup's own staker walk is mainnet's and is not changed, except that it waits for the settlement: it pays no staker while a page is still to run. It then pays the pot as it does today.
 
-The cleanup calls lending once, when it has counted the subnet's alpha and before it pays any of the pot.
+The cleanup starts the settlement once, when it has counted the subnet's alpha and before it pays any of the pot (`on_dissolve`). The start freezes `S_dereg` and the counted alpha in `DissolveProgress[netuid]`. A subnet with no position is done at the start. Then, at the start of its staker walk, the cleanup runs one page a block (`settle_dissolution_page`) while the settlement is pending (`dissolution_pending`), and only when the block has room for the most a page can weigh (`dissolution_page_weight`).
+
+A page does at most `MaxDissolveSettlementsPerBlock` steps (a runtime constant; 64 in the runtime, a FILL-IN). A step settles one short, sums the claim of one long, or pays one long. The stages run in order, and a page that ends one stage goes on with the next within its steps:
+
+1. **Shorts.** Each page settles the first shorts left, as below. A settled short is removed, so no short is settled twice. What a page's shorts paid goes into `SubnetTAO` with that page.
+2. **The split.** When no short is left, the split the longs settle on is frozen: the pot with every short's payment in it, the lifted TAO of the longs, and the counted alpha plus the collateral of the longs (`SPEC-longs.md` section 10).
+3. **Claims.** Each page sums what the next longs are owed, walking the walk-away longs and then the buying longs from a cursor (the last holder summed). Nothing moves. A coldkey swap in this stage moves a long to a new key and so to a new place in the walk; the swap corrects the sum so that each long is counted exactly once.
+4. **Payments.** When every claim is summed, what the pot can pay is fixed, and with it the one factor every payment is scaled by when the pot cannot pay every holder. Each page pays and removes the first longs left. A paid long is removed, so no long is paid twice. The payments of all pages together never pass what the pot can pay. `SubnetTAO` is lowered by what each page paid.
+5. **The end.** The last page drops the subnet's lending records and its progress entry, and the cleanup's staker walk starts in the next block.
+
+From the dissolution flag until the last page, no position of the subnet opens or closes (`DissolutionInProgress`) and its scheduled charges do not run (FILL-IN, awaiting Jacob: confirm that these stay refused until the last page).
 
 For the shorts:
 
-* `S_dereg` is the subnet's `SubnetMovingPrice`, the price that `get_network_to_prune` ranks on. It is read **once**, in the settlement call, and every short of the subnet is settled at it. It is not the spot price.
+* `S_dereg` is the subnet's `SubnetMovingPrice`, the price that `get_network_to_prune` ranks on. It is read **once**, when the settlement starts, and every short of the subnet is settled at it, on whatever page. It is not the spot price.
 * Each short owes `q × S_dereg`.
   * `min(q × S_dereg, custody)` is paid onto the subnet account and into the pot.
   * The rest of custody (`C + P`, minus what was paid) goes to the holder.
 * There is no floor and no burned excess.
 * The short's `q` leaves `SyntheticOutstanding` and `ShortProceedsTotal` falls by `P`.
-* **The settlement charges no interest** (update 22). The interest that accrued since a short's last charge is simply not paid. From the dissolution flag to the settlement, the scheduled charges of the subnet do not run, and `close_short` is refused with `DissolutionInProgress`.
+* **The settlement charges no interest** (update 22; FILL-IN, awaiting Jacob: confirm). The interest that accrued since a short's last charge is simply not paid. From the dissolution flag to the last page of the settlement, the scheduled charges of the subnet do not run, and `close_short` is refused with `DissolutionInProgress`.
 * **Settlement is infallible.** Every transfer uses balance operations that cannot fail: saturating math, existence not required, no keep-alive or existential-deposit failure path, and the amount moved is the amount read.
   * There is no retry queue and no forced-settlement call.
   * Tests cover edge balances: custody 0, custody below the existential deposit, custody exactly equal to what is owed, owed above custody, a holder account that does not exist, and a fresh pot account.
 
-**The pot after the call.** The cleanup splits the pot, with the shorts' payments in it, by its existing rules:
+**The pot after the settlement.** The cleanup splits the pot, with the shorts' payments in it, by its existing rules:
 
 * Every staker gets its share by its alpha over all the alpha the cleanup counts.
 * The alpha that is no stake takes its usual share: the protocol's alpha, and on a newer subnet the pool's own alpha. Mainnet's cleanup recycles that share. So the stakers get a part of what the shorts paid, by their part of the counted alpha, and not all of it.
 * For a legacy subnet, mainnet's cleanup refunds the owner's lock by a rule that reads the pot: the owner can get what the stakers did not get of the pot, up to what the subnet account holds beyond the pot. A larger pot can raise a refund that was below that, and never above it.
 
-**Weight.** The call is one step. Its weight is measured: a line in the shorts and a line in the longs of the subnet. It does not grow with the stakers. By the measured weights it is about 41 ms for 50 positions. Nothing bounds the number of shorts of a subnet but the minimum size, their cover and the per-holder limit (section 5; update 37). The cleanup charges all of it to the block that runs the call. A subnet with no position costs a few reads and writes.
+**Weight.** The weight of a page is measured: a line in the shorts it settled, the claims it summed and the longs it paid (a claim is charged as a full long settlement until it has a benchmark of its own: a FILL-IN). It does not grow with the stakers. A page weighs at most its base, the fixed part of each measured weight, and `MaxDissolveSettlementsPerBlock` steps of the costliest kind; the cleanup runs a page only when the block has room for that bound. By the measured weights a step is about 0.9 ms, so a page of 64 is about 60 ms, 1.5% of a block. A subnet with `s` shorts and `l` longs takes `s + 2l` steps: about `(s + 2l) / 64` blocks. Nothing bounds the number of positions of a subnet but the minimum size, their cover and the per-holder limit (section 5; update 37), and nothing needs to. The start costs a few reads and writes, as does a subnet with no position.
 
 Event: `ShortSettledOnDissolution { who, netuid, price, paid, refund }`.
 
@@ -277,7 +287,7 @@ All parameters are sudo-settable. Every change applies in the block of the call 
 | `yield_margin_bps` (m) | 500 (5 pts) | 0 – 10,000 | `set_lending_params` |
 | `rate_cap_bps` | 20,000 (200%) | `apr_bps` – 10,000,000 (100,000% a year; `SPEC-longs.md`, FILL-IN 20) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800 | 1 – 7,200 | `set_lending_params` |
-There is no per-block work budget (update 35). `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and the call `set_work_budgets` are removed. The block hook runs every charge the draw picks and counts the measured weight of each one it ran (`SPEC-longs.md`, FILL-INs 37 and 40). The per-block step of the debt indexes (section 7) does one fixed step for each subnet that has open positions, so the subnet limit bounds it. The deregistration settlement is one call (section 10).
+There is no per-block work budget (update 35). `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and the call `set_work_budgets` are removed. The block hook runs every charge the draw picks and counts the measured weight of each one it ran (`SPEC-longs.md`, FILL-INs 37 and 40). The per-block step of the debt indexes (section 7) does one fixed step for each subnet that has open positions, so the subnet limit bounds it. The deregistration settlement runs one page a block, of at most `MaxDissolveSettlementsPerBlock` steps (section 10).
 
 Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (mainnet's first upgrade) writes these defaults.
 
@@ -314,11 +324,12 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 * `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`;
 * `DebtIndexes[netuid]`, the debt index that interest accrues on (section 7);
 * `BlockStartPools[netuid]`, the pool TAO, the pool alpha and the spot price at the start of a block, with that block's number (section 2). It is written every block while a switch is on, and removed at the subnet's dissolution settlement;
-* `Schedule`: the charge of every open position, in the window of its next charge, at the place of its ticket (section 7, "The schedule"). It holds nothing else: there is no end to schedule.
+* `Schedule`: the charge of every open position, in the window of its next charge, at the place of its ticket (section 7, "The schedule"). It holds nothing else: there is no end to schedule;
+* `DissolveProgress[netuid]`: the settlement of a dissolved subnet in progress (section 10): `S_dereg` and the counted alpha frozen at its start, and its stage. In the claim stage it holds the frozen split, the cursor and the sum of the claims so far; in the payment stage the split, the sum of the claims, what the pot can pay and what it has paid. Written at the start of a subnet with positions and removed by its last page.
 
-No storage records a deregistration settlement: it is whole in one call.
+Runtime constant: `MaxDissolveSettlementsPerBlock`, the most steps of a page (section 10).
 
-pallet-subtensor: no price storage and no settlement storage. The dissolution cleanup calls one lending hook, once, with the alpha it has counted for the subnet (section 10). A coldkey swap calls lending at its two points (section 11); its error is `ColdkeySwapDestinationHasLendingPositions`.
+pallet-subtensor: no price storage and no settlement storage. The dissolution cleanup starts the settlement once, with the alpha it has counted for the subnet (`on_dissolve`), and then runs one page a block before its staker walk (`dissolution_pending`, `settle_dissolution_page`, `dissolution_page_weight`; section 10). The cleanup phases are not changed. A coldkey swap calls lending at its two points (section 11); its error is `ColdkeySwapDestinationHasLendingPositions`.
 
 ## 14. Invariants
 
@@ -334,7 +345,7 @@ Each of these is checked in try-state and in tests.
 8. No position is stored with `C = 0` and interest due; a charge that leaves a position so defaults it.
 9. `apr ≤ base ≤ rate ≤ cap` at every accrual.
 10. No position is ended by time. A short ends only by its holder's close, a default at a scheduled charge, or the deregistration settlement of its subnet. Every open short of a live subnet has exactly one scheduled charge, in the window of its next charge.
-11. A dissolution settles each of its shorts exactly once, in the one settlement call of the subnet, at `S_dereg`, with `paid + refund = custody`, and never fails. After the call the subnet has no position, no lending book and no record of the settlement.
+11. A dissolution settles each of its shorts exactly once, on one of the pages of the subnet's settlement, at the `S_dereg` frozen at its start, with `paid + refund = custody`, and never fails. A page does at most `MaxDissolveSettlementsPerBlock` steps, and the cleanup runs at most one page a block. A settlement is in progress only for a subnet being dissolved; no short is left once the longs are summed; the payments of the longs never pass what the pot can pay. After the last page the subnet has no position, no lending book and no record of the settlement.
 12. What the shorts pay goes into the subnet's pot, and the cleanup splits the pot by its own rules, which lending does not change. Every staker gets what it gets with no lending, plus its share of the shorts' payments by its alpha over all the alpha the cleanup counts.
 13. Parameters are within bounds. A change applies in the block of its call; there is no pending change.
 14. Deregistration ranking is identical to mainnet's.
@@ -362,9 +373,9 @@ These updates are applied in the sections above.
 6. **Deregistration ranking and emission.** The ranking code and the emission code are unchanged from `main`, with a diff of zero. The emission of a subnet can still change through its alpha supply: see update 33.
 7. **No top-ups (2026-12-02 14:14 UTC).** `add_collateral` and its event `CollateralAdded` are removed. Collateral is fixed at open. Interest is still charged from `C` (sections 4, 6 and 7); update 16 changes what the interest does.
 8. **Longs (2026-12-02 12:58 UTC).** Longs are added to the same pallet and the same runtime upgrade, behind their own sudo switch `IsLongingEnabled`, which starts off. `SPEC-longs.md` specifies them. Nothing in the rules of a short changes. Shorts and longs share the per-holder position limit, the work budgets (removed by update 35), the interest and expiry indexes, the debt index of a subnet (it also carries the rate sums of the longs) and the deregistration settlement call. Invariant 12 is stated for a subnet with no open longs. The collateral of a long is ordinary alpha in the split of the pot: it gets the share staked alpha gets, and the long's debt is deducted from that share (`SPEC-longs.md` section 10; updates 11 and 13).
-9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged. Mainnet's own cleanup loop is not rewritten (section 10).
+9. **One settlement, in one block (2026-12-02).** Lending's part of a dissolution is atomic. One call settles every short and every long, in the block the cleanup reaches it. There is no batch (`settlement_batch_size` and its hard maximum are removed), no share that waits and no progress record. The full measured weight is charged. Mainnet's own cleanup loop is not rewritten (section 10). Replaced by update 39: the settlement runs in pages, one a block.
 10. **Dust interest of a long (2026-12-02).** The fee alpha of an interest sale that cannot be settled for the block author goes into the pool, and the sale stands. Shorts are not affected. Replaced by update 19: an interest sale pays no swap fee, so the rule has no use.
-11. **What the positions owe goes into the pot (2026-12-02).** The settlement call walks no staker and pays no staker. What the shorts pay goes into the subnet's pot, and mainnet's existing staker walk pays the pot as it does today; the alpha that is no stake takes its usual share. This replaces the rule that the shorts' payments go to the stakers alone, and the rule that the owner refund equals that of the same subnet with no lending (section 10, invariant 12). The reason is weight: to find the stakers of one subnet the chain reads about 300,000 stake rows on mainnet, which is more than a block.
+11. **What the positions owe goes into the pot (2026-12-02).** The settlement walks no staker and pays no staker. What the shorts pay goes into the subnet's pot, and mainnet's existing staker walk pays the pot as it does today; the alpha that is no stake takes its usual share. This replaces the rule that the shorts' payments go to the stakers alone, and the rule that the owner refund equals that of the same subnet with no lending (section 10, invariant 12). The reason is weight: to find the stakers of one subnet the chain reads about 300,000 stake rows on mainnet, which is more than a block.
 12. **Expiry is all or nothing (2026-12-03).** The 7-day maximum duration stays. At expiry the chain does a normal full close, exactly like a close by the holder: it buys back all of the shorted alpha, or nothing. It writes off no residual alpha at an expiry; the partial buy-back with a write-off is removed. If the full close cannot be paid, the short stays open, its rate goes to the rate cap, and the chain retries the full close until it goes through or the short defaults by the normal default of section 8 (section 9). Jacob did not state these parts; each is the simplest choice and is written into section 9:
     * The retries run at the short's scheduled interest charges: every `charge_interval_blocks` on its own grid, within `max_charges_per_block` (the grid is replaced by update 34 and the budget is removed by update 35). There is no new schedule and no new parameter. The charge runs first; a charge that defaults the short has no retry.
     * The interest up to the expiry block is charged at the short's own rate, at the failed expiry. The rate cap applies from the next block.
@@ -410,7 +421,7 @@ These updates are applied in the sections above.
         * the stored field `overdue`, the event `ShortOverdue` and `ShortExpired` without `residual_alpha`, with no migration;
         * the work budgets are not changed: a failed expiry counts as one expiry, and a retry is part of its scheduled charge (the budgets are removed by update 35);
     * **The expiry queue** (update 21; section 9). Of a short and a long opened in the same block, the short is taken first.
-    * **The deregistration settlement** (updates 9 and 11; section 10). It has no hard weight limit. It stays one call, and its measured weight is charged in full.
+    * **The deregistration settlement** (updates 9 and 11; section 10). It has no hard weight limit. It stays one call, and its measured weight is charged in full. Replaced by update 39: each page is bounded, and the cleanup runs one a block.
     * The decisions of the same day on longs are in `SPEC-longs.md`, decision 35.
 28. **A default refunds nothing (2026-12-04).** Decided by Jacob on 2026-12-04 UTC. On a default of a short, when `P` buys back all of `q` with TAO to spare, the leftover TAO goes into the pool: it is credited to the subnet's pool TAO (`SubnetTAO`). It is not refunded to the holder. This replaces section 16, point 1 and the first choice listed under update 17 (section 8).
     * It applies to the default path only: a scheduled charge that leaves `C = 0` with interest still due.
@@ -456,4 +467,10 @@ These updates are applied in the sections above.
     * **Removed.** The interest buy of alpha, its path into the pool when the buy fails, and the field `alpha_burned` of `InterestCharged`.
     * **Not built.** No adaptive rate, no second rate lane, no labels on stake and no new rate rule.
     * This update supersedes update 16 and its first choice under update 27, the interest parts of update 19, and invariants 6 and 7 as they stood.
+    * `spec_version` is not changed by this update.
+39. **The deregistration settlement runs in pages (2026-12-07).** Decided by the owner: no cap on the positions of a subnet; the settlement is paged across blocks with a bounded number of steps a block. Every position settles at the price frozen when the settlement started, and nothing is lost or paid twice (section 10).
+    * **The rule.** The cleanup starts the settlement when it has counted the subnet's alpha, and then runs one page a block before its staker walk, which pays no staker until the last page. A page does at most `MaxDissolveSettlementsPerBlock` steps. Shorts are settled first, each once, at the frozen `S_dereg`. The longs are settled in two passes on one split frozen when the last short is settled: the claims are summed, then every long is paid by the same factor, and each long is removed only when it is paid.
+    * **Added.** The storage `DissolveProgress`, the runtime constant `MaxDissolveSettlementsPerBlock`, and the lending hooks `dissolution_pending`, `settle_dissolution_page` and `dissolution_page_weight`. A coldkey swap during the claim pass corrects the sum of the claims, so each long is counted once.
+    * **FILL-INs, awaiting Jacob.** The batch size: 64 steps in the runtime, about 60 ms of a 4 s block by the measured weights. That every open, close and charge of a dissolving subnet stays refused until the last page (today each checks `is_dissolving`). That no interest is charged at the settlement. The weight of a claim, charged as a full long settlement until it has a benchmark of its own.
+    * This update supersedes update 9 and the settlement part of update 27, the one-call parts of section 10 and invariant 11 as they stood.
     * `spec_version` is not changed by this update.

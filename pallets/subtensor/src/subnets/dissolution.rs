@@ -763,6 +763,26 @@ impl<T: Config> Pallet<T> {
         weight_meter.consumed()
     }
 
+    /// Whether the staker walk of the dissolved subnet `netuid` must wait for the settlement
+    /// of its lending positions. While the settlement is pending, this runs at most one page
+    /// of it, and only if the meter has room for the most a page can weigh; the walk goes on
+    /// in a later block. So the settlement does at most one page a block, and no staker is
+    /// paid before every position is settled.
+    fn lending_settlement_waits(netuid: NetUid, weight_meter: &mut WeightMeter) -> bool {
+        let read = T::DbWeight::get().reads(1);
+        if !weight_meter.can_consume(read) {
+            return true;
+        }
+        weight_meter.consume(read);
+        if !T::Lending::dissolution_pending(netuid) {
+            return false;
+        }
+        if weight_meter.can_consume(T::Lending::dissolution_page_weight()) {
+            Self::charge_in_full(weight_meter, T::Lending::settle_dissolution_page(netuid));
+        }
+        true
+    }
+
     // try use all weight available to clean up data for one dissolved network based on the status
     pub fn clean_up_data_for_one_dissolved_network(
         weight_meter: &mut WeightMeter,
@@ -843,12 +863,11 @@ impl<T: Config> Pallet<T> {
                         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesSettleStakes);
                         status.last_key = None;
                         weight_meter.consume(T::DbWeight::get().writes(2));
-                        // The lending positions of the subnet are settled here: the alpha
-                        // of the subnet is counted and none of its pot is paid yet. The
-                        // hook settles every position in this one call and leaves no state
-                        // for a later block. What the positions owe is in the pot after it,
-                        // and the walk below pays it with the rest of the pot. The weight
-                        // of the call is charged in full.
+                        // The settlement of the lending positions of the subnet starts
+                        // here: the alpha of the subnet is counted and none of its pot is
+                        // paid yet. The hook freezes what the positions settle on; the
+                        // pages run at the start of the staker walk below, which waits for
+                        // them. Its weight is a few reads and writes.
                         Self::charge_in_full(
                             weight_meter,
                             T::Lending::on_dissolve(
@@ -863,19 +882,23 @@ impl<T: Config> Pallet<T> {
                 }
 
                 DissolveCleanupPhase::AlphaInOutStakesSettleStakes => {
-                    let (done, new_key) = Self::destroy_alpha_in_out_stakes_settle_stakes(
-                        netuid,
-                        weight_meter,
-                        status.last_key.clone(),
-                        status,
-                    );
-                    if done {
-                        status.set_phase(DissolveCleanupPhase::AlphaInOutStakesAlpha);
-                        status.last_key = None;
+                    if Self::lending_settlement_waits(netuid, weight_meter) {
+                        false
                     } else {
-                        status.last_key = new_key;
+                        let (done, new_key) = Self::destroy_alpha_in_out_stakes_settle_stakes(
+                            netuid,
+                            weight_meter,
+                            status.last_key.clone(),
+                            status,
+                        );
+                        if done {
+                            status.set_phase(DissolveCleanupPhase::AlphaInOutStakesAlpha);
+                            status.last_key = None;
+                        } else {
+                            status.last_key = new_key;
+                        }
+                        done
                     }
-                    done
                 }
 
                 DissolveCleanupPhase::AlphaInOutStakesAlpha => {

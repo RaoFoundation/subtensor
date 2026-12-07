@@ -651,7 +651,9 @@ mod benchmarks {
 
     /// The settlement of a dissolved subnet with `n` shorts and no long: each short pays
     /// what it owes into the pot and refunds the rest to its holder. The settlement
-    /// charges no interest.
+    /// charges no interest. It runs its start and every page in the block, so `n` above
+    /// `MaxDissolveSettlementsPerBlock` measures more than one page; the weight of a page
+    /// is read as a line from it.
     #[benchmark]
     fn settle_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);
@@ -677,8 +679,8 @@ mod benchmarks {
     }
 
     /// The settlement of a dissolved subnet with `n` longs and no short: each long has its
-    /// debt deducted from its share and the rest is paid to its holder. The settlement
-    /// charges no interest.
+    /// claim summed, then its debt deducted from its share and the rest paid to its holder.
+    /// The settlement charges no interest. As above, it runs every page in the block.
     #[benchmark]
     fn settle_longs_on_dissolution(n: Linear<1, MAX_BENCHED_POSITIONS>) {
         let netuid = NetUid::from(1);

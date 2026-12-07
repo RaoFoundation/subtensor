@@ -9,6 +9,7 @@ mod buy_long;
 mod close;
 mod coldkey_swap;
 mod dissolution;
+mod dissolution_pages;
 mod fuzz;
 mod interest;
 mod long_attacks;

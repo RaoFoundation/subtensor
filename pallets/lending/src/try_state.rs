@@ -22,9 +22,11 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
+    BlockStartPools, BuyLongPositions, Config, DebtIndexes, DissolveProgress, HolderPositions,
+    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
+    Positions, Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    TotalPositions,
+    dissolution::DissolveStage,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::ticket,
@@ -38,7 +40,40 @@ impl<T: Config> Pallet<T> {
         Self::check_books()?;
         Self::check_custody()?;
         Self::check_interest()?;
-        Self::check_indexes()
+        Self::check_indexes()?;
+        Self::check_dissolutions()
+    }
+
+    /// Invariant 11, the part storage can show of a settlement in pages: a settlement is in
+    /// progress only for a subnet being dissolved, no short is left once the longs are
+    /// summed or paid, and the payments of the longs never pass what the pot can pay.
+    fn check_dissolutions() -> Result<(), TryRuntimeError> {
+        for (netuid, state) in DissolveProgress::<T>::iter() {
+            ensure!(
+                Self::is_dissolving(netuid),
+                "11: a settlement in progress for a subnet that is not being dissolved"
+            );
+            match state.stage {
+                DissolveStage::Shorts => {}
+                DissolveStage::LongClaims { .. } => ensure!(
+                    Positions::<T>::iter_key_prefix(netuid).next().is_none(),
+                    "11: a short is left while the longs are summed"
+                ),
+                DissolveStage::LongPay {
+                    payable, pot_taken, ..
+                } => {
+                    ensure!(
+                        Positions::<T>::iter_key_prefix(netuid).next().is_none(),
+                        "11: a short is left while the longs are paid"
+                    );
+                    ensure!(
+                        pot_taken <= payable,
+                        "11: the longs took more than the pot can pay"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Invariant 13: every parameter is within its bounds.

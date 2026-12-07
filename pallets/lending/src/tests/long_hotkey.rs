@@ -400,11 +400,12 @@ fn lending_settles_every_long_before_the_cleanup_removes_the_owner_hotkey() {
         flag(netuid);
         assert!(has_longs() && stores_owner_hotkey());
 
-        // Small idle steps, so that the cleanup stops between its phases.
-        const STEP: u64 = 2_000_000_000;
+        // Small idle steps, so that the cleanup stops between its phases: room for one page
+        // of the settlement and a little more.
+        let step = Lending::dissolution_page_weight().ref_time() + 2_000_000_000;
         let mut steps = 0;
         while has_longs() {
-            SubtensorModule::on_idle(System::block_number(), Weight::from_parts(STEP, u64::MAX));
+            SubtensorModule::on_idle(System::block_number(), Weight::from_parts(step, u64::MAX));
             System::set_block_number(System::block_number() + 1);
             steps += 1;
             assert!(steps < 64, "the settlement of the longs stalled");
@@ -412,8 +413,9 @@ fn lending_settles_every_long_before_the_cleanup_removes_the_owner_hotkey() {
             assert!(stores_owner_hotkey());
         }
 
-        // The longs are settled in the phase that counts the subnet's alpha. The cleanup
-        // is now at the staker walk, and the subnet still stores its owner hotkey.
+        // The longs are settled in pages at the start of the staker walk, which waits for
+        // them. The cleanup is still at the staker walk, and the subnet still stores its
+        // owner hotkey.
         assert_eq!(
             CurrentDissolveCleanupStatus::<Test>::get().map(|status| status.phase),
             Some(DissolveCleanupPhase::AlphaInOutStakesSettleStakes)

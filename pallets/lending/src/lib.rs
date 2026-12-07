@@ -50,7 +50,8 @@
 //!   default of a short;
 //! - [`schedule`]: the windows of the charges, the coin that decides the block a position
 //!   fires at, and the walk that finds the positions that fire;
-//! - [`dissolution`]: the settlement of a dissolved subnet's positions;
+//! - [`dissolution`]: the settlement of a dissolved subnet's positions, in pages of a bounded
+//!   number of positions, one page a block;
 //! - [`hooks`]: what `pallet_subtensor` calls (`LendingInterface`);
 //! - [`pool`]: the pool of a subnet at the start of a block, which the checks of an open
 //!   read;
@@ -112,6 +113,7 @@ pub mod pallet {
 
     use crate::{
         WeightInfo,
+        dissolution::DissolveState,
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams},
@@ -142,6 +144,13 @@ pub mod pallet {
         /// swap.
         #[pallet::constant]
         type MaxPositionsPerHolder: Get<u32>;
+
+        /// The most steps one page of a dissolution settlement does: shorts settled, claims
+        /// of longs summed and longs paid, all together. The cleanup runs at most one page a
+        /// block, so it bounds the settlement work of a block; a subnet with more positions
+        /// is settled over more blocks. At least one.
+        #[pallet::constant]
+        type MaxDissolveSettlementsPerBlock: Get<u32>;
 
         /// Builds the state the benchmarks need and that only the runtime can reach.
         #[cfg(feature = "runtime-benchmarks")]
@@ -263,8 +272,7 @@ pub mod pallet {
     /// The debt index of every subnet with open positions: the running sums interest accrues
     /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`
     /// adds one block to each every block. A subnet gets its entry with its first position
-    /// and loses it with its last, or at its dissolution settlement, which settles every
-    /// position of the subnet at once.
+    /// and loses it with its last, or at the end of its dissolution settlement.
     #[pallet::storage]
     pub type DebtIndexes<T: Config> =
         StorageMap<_, Identity, NetUid, DebtIndex<BlockNumberFor<T>>, OptionQuery>;
@@ -272,10 +280,24 @@ pub mod pallet {
     /// The pool of each live subnet at the start of the block of its `at`: the reserves and
     /// the spot price the checks of an open read (`pool`). `on_initialize` writes it every
     /// block while any switch is on. A record of an earlier block is not read. The entry of
-    /// a subnet is removed at its dissolution settlement.
+    /// a subnet is removed at the end of its dissolution settlement.
     #[pallet::storage]
     pub type BlockStartPools<T: Config> =
         StorageMap<_, Identity, NetUid, BlockStartPool<BlockNumberFor<T>>, OptionQuery>;
+
+    /// The settlement of each dissolved subnet whose positions are being settled: the price
+    /// and the alpha count frozen at its start, its stage and its cursor (`dissolution`).
+    /// Written when the cleanup starts the settlement of a subnet with positions, and
+    /// removed by the page that settles its last position. While a subnet has an entry, the
+    /// cleanup does not pay its stakers.
+    #[pallet::storage]
+    pub type DissolveProgress<T: Config> = StorageMap<
+        _,
+        Identity,
+        NetUid,
+        DissolveState<<T as frame_system::Config>::AccountId>,
+        OptionQuery,
+    >;
 
     /// When the chain acts on a position by itself (`schedule`): the window of its next
     /// interest charge. Every open position of a live subnet has one entry of the charge

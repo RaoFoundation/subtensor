@@ -1,4 +1,4 @@
-//! Shorts at subnet dissolution: the one settlement at the frozen moving price, the edge
+//! Shorts at subnet dissolution: the settlement at the frozen moving price, the edge
 //! balances it must never fail on, and the pot that the cleanup then splits by its own
 //! rules (spec section 10; invariants 11 and 12).
 
@@ -9,10 +9,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{
-    assert_ok,
-    weights::{Weight, WeightMeter},
-};
+use frame_support::{assert_ok, weights::WeightMeter};
 use pallet_subtensor::{
     NetworkRegisteredAt, NetworkRegistrationStartBlock, SubnetMovingPrice, SubnetOwner,
     SubnetOwnerCutAccrued, SubnetProtocolAlpha, TaoInRefundDeploymentBlock,
@@ -288,11 +285,11 @@ fn every_short_is_settled_at_the_moving_price_the_settlement_reads() {
     });
 }
 
-// The settlement is whole: one call settles every short of the subnet, however many, puts
-// what they pay into the pot, and leaves no record. It has no batch and no second step. It
-// walks no staker and pays no staker: the cleanup's own walk does, afterwards.
+// The settlement settles every short of the subnet, however many, over as many pages as it
+// needs, puts what they pay into the pot, and leaves no record. It walks no staker and pays
+// no staker: the cleanup's own walk does, afterwards.
 #[test]
-fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
+fn the_settlement_settles_150_shorts_into_the_pot_and_leaves_nothing() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let stakers: Vec<U256> = (0..40)
@@ -377,12 +374,12 @@ fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
     });
 }
 
-// The weight of the settlement is the measured weight of what it did: a line in the
-// shorts and in the longs, with no part for the stakers. The cleanup charges all of it to
-// the block that runs it, whatever room that block has left.
+// The weight of a page is the measured weight of what it did: a line in the shorts and in
+// the longs, with no part for the stakers, and never more than the bound the cleanup checks
+// before it runs a page.
 #[test]
-fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
-    let market = || {
+fn the_weight_of_a_page_follows_its_positions_and_stays_under_its_bound() {
+    new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         for index in 0..5 {
             stake_external(netuid, index, 100 * RAO);
@@ -391,19 +388,12 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
             open_small(trader(index), netuid);
         }
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        netuid
-    };
-    // What the settlement does, and its weight.
-    let mut expected = Weight::zero();
-    new_test_ext().execute_with(|| {
-        let netuid = market();
         let done = settle_now(netuid);
         assert_eq!((done.shorts, done.longs), (20, 0));
-        expected = Lending::dissolution_weight(&done);
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
-            expected,
-            db.reads_writes(2, 6)
+            Lending::dissolution_weight(&done),
+            db.reads_writes(8, 12)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(20))
         );
         // More positions weigh more, in a line, and the stakers of the subnet weigh
@@ -411,6 +401,7 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
         let weigh = |shorts: u32, longs: u32| {
             Lending::dissolution_weight(&Dissolved {
                 shorts,
+                claimed: longs,
                 longs,
                 ..Dissolved::default()
             })
@@ -419,36 +410,102 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
         assert_eq!(weigh(40, 5) - weigh(20, 5), weigh(60, 5) - weigh(40, 5));
         assert_eq!(weigh(5, 40) - weigh(5, 20), weigh(5, 60) - weigh(5, 40));
         assert!(weigh(50, 50) > 10 * weigh(1, 1));
+        // Any page of at most `MaxDissolveSettlementsPerBlock` steps, of any mix, weighs at
+        // most the bound.
+        let steps = MaxDissolveSettlementsPerBlock::get();
+        let bound = Lending::dissolution_page_weight();
+        for (shorts, claimed, longs) in [
+            (steps, 0, 0),
+            (0, steps, 0),
+            (0, 0, steps),
+            (steps / 2, steps / 4, steps / 4),
+            (1, 1, 1),
+        ] {
+            let page = Dissolved {
+                shorts,
+                claimed,
+                longs,
+                ..Dissolved::default()
+            };
+            assert!(Lending::dissolution_weight(&page).all_lte(bound));
+        }
     });
-    // The cleanup reaches the settlement when it has counted the subnet's alpha, on a
-    // meter with room for that count and far less than the settlement needs.
-    new_test_ext().execute_with(|| {
-        let netuid = market();
-        let db = <Test as frame_system::Config>::DbWeight::get();
-        let room = db.reads_writes(80, 4);
-        assert!(room.all_lt(expected));
+}
+
+// The cleanup starts the settlement when it has counted the subnet's alpha, then runs one
+// page a block, of at most `MaxDissolveSettlementsPerBlock` positions, and only when its
+// meter has room for the most a page can weigh. Its staker walk waits for the last page.
+#[test]
+fn the_cleanup_settles_one_bounded_page_a_block_before_its_staker_walk() {
+    let market = || {
+        MaxDissolveSettlementsPerBlock::set(8);
+        let netuid = lending_subnet();
+        for index in 0..5 {
+            stake_external(netuid, index, 100 * RAO);
+        }
+        for index in 0..20 {
+            open_small(trader(index), netuid);
+        }
+        assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         let mut status = DissolveCleanupStatus::new(netuid);
         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesGetTotalAlphaValue);
+        (netuid, status)
+    };
+    new_test_ext().execute_with(|| {
+        let (netuid, mut status) = market();
+        let counted = counted_alpha(netuid);
+        let bound = Lending::dissolution_page_weight();
+        for (block, expected) in [8, 8, 4].into_iter().enumerate() {
+            let mut meter = WeightMeter::new();
+            System::reset_events();
+            let (completed, _) =
+                SubtensorModule::clean_up_data_for_one_dissolved_network(&mut meter, &mut status);
+            assert!(!completed);
+            assert_eq!(settled(&lending_events()).len(), expected, "block {block}");
+            assert_eq!(
+                status.phase,
+                DissolveCleanupPhase::AlphaInOutStakesSettleStakes
+            );
+            assert_eq!(status.subnet_total_alpha_value, Some(counted));
+            // The staker walk has not started.
+            assert_eq!(status.last_key, None);
+            if block > 0 {
+                // One page and the read of the progress. The first block also counted the
+                // alpha and started the settlement.
+                let read = <Test as frame_system::Config>::DbWeight::get().reads(2);
+                assert!(meter.consumed().all_lte(bound.saturating_add(read)));
+            }
+        }
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert!(!Lending::dissolution_pending(netuid));
+        assert!(!has_lending_records(netuid));
+        // The next block starts the staker walk.
+        let mut meter = WeightMeter::new();
+        SubtensorModule::clean_up_data_for_one_dissolved_network(&mut meter, &mut status);
+        assert_ne!(
+            status.phase,
+            DissolveCleanupPhase::AlphaInOutStakesSettleStakes
+        );
+    });
+    // A meter without room for a page runs none: the settlement and the walk wait.
+    new_test_ext().execute_with(|| {
+        let (netuid, mut status) = market();
+        let db = <Test as frame_system::Config>::DbWeight::get();
+        let room = db.reads_writes(80, 8);
+        assert!(room.all_lt(Lending::dissolution_page_weight()));
         let mut meter = WeightMeter::with_limit(room);
         System::reset_events();
         let (completed, _) =
             SubtensorModule::clean_up_data_for_one_dissolved_network(&mut meter, &mut status);
-        // Every short is settled in this one step, and the staker walk after it waits for
-        // the next block: the meter is full.
         assert!(!completed);
-        assert_eq!(settled(&lending_events()).len(), 20);
-        assert_eq!(TotalPositions::<Test>::get(), 0);
-        assert!(!has_lending_records(netuid));
+        assert!(settled(&lending_events()).is_empty());
+        assert!(Lending::dissolution_pending(netuid));
+        assert_eq!(TotalPositions::<Test>::get(), 20);
         assert_eq!(
             status.phase,
             DissolveCleanupPhase::AlphaInOutStakesSettleStakes
         );
-        assert_eq!(status.subnet_total_alpha_value, Some(counted_alpha(netuid)));
-        // All of the settlement is on the meter, on top of what the count took.
-        assert!(meter.consumed().all_gte(expected));
-        assert!(meter.consumed().all_lte(expected.saturating_add(room)));
-        assert!(meter.consumed().any_gt(room));
-        assert_eq!(meter.remaining(), Weight::zero());
+        assert_eq!(status.last_key, None);
     });
 }
 
@@ -464,9 +521,10 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
         assert!(lending_events().is_empty());
         // No staker is walked for a subnet with nothing to settle.
         assert_eq!(
-            Lending::settle_at_dissolution(netuid, counted_alpha(netuid)),
-            <Test as frame_system::Config>::DbWeight::get().reads_writes(2, 6)
+            Lending::start_dissolution(netuid, counted_alpha(netuid)),
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 7)
         );
+        assert!(!Lending::dissolution_pending(netuid));
         // The whole cleanup ends and leaves nothing of lending behind.
         dissolve_rest(netuid);
         assert!(!has_lending_records(netuid));
@@ -956,7 +1014,7 @@ fn the_netuid_can_be_used_again_after_the_cleanup() {
 
 /// A property test of the settlement: random books, random custody balances (more, less or
 /// equal to the books, zero, at the existential deposit) and random prices. It never fails,
-/// settles each short once, in the one call, and `paid + refund` is what custody held.
+/// settles each short once, and `paid + refund` is what custody held.
 #[test]
 fn property_settlement_never_fails_and_conserves_custody() {
     for seed in 1..=20u64 {
