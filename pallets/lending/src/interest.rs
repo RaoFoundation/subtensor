@@ -35,8 +35,8 @@
 //! charge its next one is in the next window. A change of the interval applies from each
 //! position's next charge.
 //!
-//! Positions never end by time: a position ends only by its holder's close, a default or
-//! the dissolution of its subnet.
+//! A short has no end date: it ends only by its holder's close, a default or the
+//! dissolution of its subnet. A long also ends at its maximum duration (`expiry`).
 //!
 //! The default. A scheduled charge is the only place a short defaults: when it leaves the
 //! collateral at zero with interest still due. No price defaults a short. The proceeds buy
@@ -60,7 +60,7 @@ use subtensor_runtime_common::NetUid;
 use crate::{
     Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, Pallet, Positions,
     SyntheticOutstanding, WeightInfo,
-    longs::MAX_PROBES_PER_SEARCH,
+    longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{DebtSums, RateSums},
     params::LendingParams,
     schedule::Lane,
@@ -206,9 +206,17 @@ impl<T: Config> Pallet<T> {
             .saturating_add(Self::search_margin(MAX_PROBES_PER_SEARCH).saturating_mul(count.into()))
     }
 
+    /// The weight of `count` expiries of longs: the measurement, plus the two searches of
+    /// each at their limits ([`Self::search_margin`]).
+    #[must_use]
+    pub fn long_expiries_weight(count: u32) -> Weight {
+        <T as Config>::WeightInfo::expire_longs(count)
+            .saturating_add(Self::search_margin(MAX_EXPIRY_PROBES).saturating_mul(count.into()))
+    }
+
     /// The measured execution time of `probes` swap simulations on a pool that has been
     /// read: `sale_probes` for that many, less its fixed part. The measurements of a
-    /// charge and a close of a long ran their searches as the pool's own answer
+    /// charge, an expiry and a close of a long ran their searches as the pool's own answer
     /// led them, in a few simulations. A search can run more, up to its limits; this is the
     /// time of that many, added whole to the measurement.
     #[must_use]

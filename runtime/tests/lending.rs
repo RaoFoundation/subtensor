@@ -1,7 +1,7 @@
 //! `pallet_lending` in the real runtime: its place in the runtime, the initialisation at
 //! genesis and at the upgrade, a short and a long end to end, the coldkey swap, the runtime
-//! API, the weight of the block hook for the work it runs and the weight of a page of the
-//! settlement of a dissolved subnet.
+//! API, the weight of the block hook for the work it runs and the weight of the settlement
+//! of a dissolved subnet.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -244,7 +244,13 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
         assert_eq!(params.short, ShortParams::default());
         assert_eq!(params.lending, LendingParams::default());
         // The launch values of the spec.
-        assert_eq!(params.short, ShortParams { cover_bps: 40_000 });
+        assert_eq!(
+            params.short,
+            ShortParams {
+                cover_bps: 40_000,
+                max_short_share_bps: 100,
+            }
+        );
         assert_eq!(
             params.lending,
             LendingParams {
@@ -288,7 +294,10 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
         );
 
         // A later upgrade keeps what root has set since.
-        let short = ShortParams { cover_bps: 25_000 };
+        let short = ShortParams {
+            max_short_share_bps: 250,
+            ..ShortParams::default()
+        };
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             short.clone()
@@ -497,8 +506,9 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(market.short_proceeds_total, view.position.proceeds);
         assert_eq!(Api::positions_of(alice()).len(), 1);
 
-        // The first charge takes interest from the collateral and burns it as TAO: the
-        // pool does not move, no alpha is burned and the short still owes all of `q`. The charge is at a random block of the charge
+        // The first charge takes interest from the collateral and burns it as TAO: it
+        // leaves total issuance, the pool is not touched, and the short still owes all of
+        // `q`. The charge is at a random block of the charge
         // window after the one of the open, and at the last block of that window whatever
         // the block hashes.
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
@@ -519,12 +529,12 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
         assert_eq!(after.q, Q);
         assert_eq!(
-            balance(&view.custody),
-            COLLATERAL + view.position.proceeds - charged
-        );
-        assert_eq!(
             pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),
             tao_issued - charged
+        );
+        assert_eq!(
+            balance(&view.custody),
+            COLLATERAL + view.position.proceeds - charged
         );
         assert_eq!(SubnetTAO::<Runtime>::get(netuid).to_u64(), pool_tao);
         assert_eq!(SubnetAlphaIn::<Runtime>::get(netuid).to_u64(), pool_alpha);
@@ -542,6 +552,67 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(alpha_issuance(netuid), issued);
         assert!(Api::position(alice(), netuid).is_none());
         assert_eq!(Api::market(netuid).unwrap().synthetic_outstanding, 0);
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
+// The runtime's block numbers are 32 bits. Under the longest duration root can set, the
+// end window of a long starts after the last block number: the views report that last
+// number and no smaller one, nothing wraps, and the chain charges the long and does not
+// end it. A duration that puts the end past the last block number does the same.
+#[test]
+fn the_longest_duration_does_not_wrap_the_block_numbers_of_the_runtime() {
+    new_test_ext().execute_with(|| {
+        let netuid = pool_subnet(7);
+        fund(&alice(), START);
+        give_stake(&alice(), netuid, LONG_COLLATERAL);
+        assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
+        begin_block();
+        assert_ok!(Lending::open_long(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            LIFT,
+            LONG_COLLATERAL,
+            hotkey()
+        ));
+        let never = pallet_lending::params::MAX_DURATION_BLOCKS;
+        assert_eq!(never, u32::MAX);
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            LongParams {
+                max_long_duration_blocks: never,
+                ..LongParamsStore::<Runtime>::get()
+            }
+        ));
+        let view = Api::long_position(alice(), netuid).expect("the long is open");
+        assert_eq!((view.ends_from, view.ends_by), (u32::MAX, u32::MAX));
+        // The sums are in 64 bits and are cut to the last block number: no opening
+        // block gives a window that wraps to a small block number.
+        for opened in [1u32, u32::MAX - 50_400, u32::MAX - 1, u32::MAX] {
+            let from = Lending::ends_from(opened);
+            assert!(from >= opened, "{opened}: {from}");
+            assert_eq!(from, u32::MAX);
+        }
+        // The first charge runs, and the long is not ended: here, and at a block a
+        // thousand years on, where a wrapped end would be far in the past.
+        let charge_by = view.position.charge_by;
+        System::set_block_number(charge_by);
+        <Lending as Hooks<u32>>::on_initialize(charge_by);
+        let after = Api::long_position(alice(), netuid).expect("the long is open");
+        assert!(after.position.collateral < LONG_COLLATERAL);
+        let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
+        for now in [u64::from(charge_by), 4_000_000_000, u64::from(u32::MAX) - 1] {
+            assert_eq!(
+                Lending::stage(
+                    pallet_lending::schedule::Lane::LongEnd,
+                    Lending::end_set(1),
+                    now,
+                    interval
+                ),
+                pallet_lending::schedule::Stage::NotYet
+            );
+        }
+        assert!(Api::long_position(alice(), netuid).is_some());
         assert_ok!(Lending::do_try_state());
     });
 }
@@ -744,7 +815,7 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     let fixed = Weights::on_initialize_idle()
         + Lending::block_start_weight(u32::from(subnets))
         + Weights::step_debt_indexes(u32::from(subnets))
-        + Lending::schedule_reads_weight(1);
+        + Lending::schedule_reads_weight(2);
     let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
     println!("on_initialize with no item: {fixed:?}");
     assert!(fixed.ref_time() <= block / 10, "{fixed:?}");
@@ -758,6 +829,7 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
             Lending::short_charges_weight as fn(u32) -> Weight,
         ),
         ("charge of a long", Lending::long_charges_weight),
+        ("end of a long", Lending::long_expiries_weight),
     ] {
         let one = item(weigh);
         assert!(one > 0, "{label}");
@@ -773,80 +845,75 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
             (block - fixed.ref_time()) / one
         );
     }
-    // The hook charges no less for that many shorts than their measured charges.
+    // The charges of shorts are weighed by their measurement.
     for n in [1u32, 16, 64, 1_000] {
-        assert!(Lending::short_charges_weight(n).ref_time() >= Weights::charge_due(n).ref_time());
+        assert_eq!(
+            Lending::short_charges_weight(n).ref_time(),
+            Weights::charge_due(n).ref_time()
+        );
     }
 }
 
-/// The weight of one page of the settlement of a dissolved subnet that settled `shorts`
-/// shorts and paid `longs` longs, each long summed for its claim on the same page.
-fn page_weight(shorts: u32, longs: u32) -> Weight {
+/// The weight the settlement of a dissolved subnet is charged for `shorts` shorts and
+/// `longs` longs.
+fn settlement_weight(shorts: u32, longs: u32) -> Weight {
     Lending::dissolution_weight(&Dissolved {
         shorts,
-        claimed: longs,
         longs,
         ..Dissolved::default()
     })
 }
 
-// The settlement of a dissolved subnet runs in pages, one a block, of at most
-// `MaxDissolveSettlementsPerBlock` steps, and the cleanup charges each page's measured
-// weight. The weight of a page is a line in its positions, never more than the bound the
-// cleanup checks before it runs a page, and does not grow with the stakers: the settlement
-// walks none. At the runtime's batch size the bound is a small part of a block, so no cap on
-// the positions of a subnet is needed: more positions take more blocks.
+// The settlement of a dissolved subnet is one step, and the cleanup charges its measured
+// weight in full. The weight is a line in the shorts and in the longs of the subnet. It
+// does not grow with the stakers: the settlement walks none, and the cleanup's own walk
+// pays them. At launch settings it is a small part of a block on the largest pool of
+// mainnet.
 #[test]
-fn a_page_of_the_settlement_of_a_dissolved_subnet_is_bounded_and_fits_a_block() {
+fn the_settlement_of_a_dissolved_subnet_is_a_line_in_its_positions_and_fits_a_block() {
     let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
-    // A page with no position: a few reads and writes.
-    let nothing = page_weight(0, 0);
+    // A subnet with no position: a few reads and writes.
+    let nothing = settlement_weight(0, 0);
     assert!(nothing.ref_time() < block / 1_000, "{nothing:?}");
     // A line in each side.
     let line = |weigh: fn(u32) -> Weight| {
-        let (one, two, three) = (weigh(10), weigh(20), weigh(30));
+        let (one, two, three) = (weigh(1_000), weigh(2_000), weigh(3_000));
         assert_eq!(
             two.ref_time() - one.ref_time(),
             three.ref_time() - two.ref_time()
         );
         assert!(two.ref_time() > one.ref_time());
     };
-    line(|n| page_weight(n, 1));
-    line(|n| page_weight(1, n));
+    line(|n| settlement_weight(n, 1));
+    line(|n| settlement_weight(1, n));
 
-    // Every page of at most the batch size, of any mix of steps, is under the bound.
-    let steps = <Runtime as pallet_lending::Config>::MaxDissolveSettlementsPerBlock::get();
-    assert!(steps > 0);
-    let bound = Lending::dissolution_page_weight();
-    for (shorts, claimed, longs) in [
-        (steps, 0, 0),
-        (0, steps, 0),
-        (0, 0, steps),
-        (steps / 2, steps / 4, steps / 4),
-        (steps / 3, steps / 3, steps / 3),
+    // The caps bound the positions of a subnet. At launch settings each side holds at most
+    // 1% of the pool TAO, in positions of at least 10 TAO. Mainnet subnet 64 has the
+    // largest pool: 188,917 TAO at block 9,631,118 (2026-12-02 UTC). That is at most 188
+    // shorts and 188 longs.
+    let fifty = settlement_weight(25, 25);
+    let launch = settlement_weight(188, 188);
+    // If root raises both caps to 20% and every position is of the least size, the same
+    // pool holds about 3,150 positions on each side.
+    let raised = settlement_weight(3_150, 3_150);
+    for (label, weight) in [
+        ("50 positions", fifty),
+        (
+            "mainnet subnet 64 full at the launch caps (188 shorts, 188 longs)",
+            launch,
+        ),
+        (
+            "mainnet subnet 64 full at caps of 20% (3,150 shorts, 3,150 longs)",
+            raised,
+        ),
     ] {
-        let page = Lending::dissolution_weight(&Dissolved {
-            shorts,
-            claimed,
-            longs,
-            ..Dissolved::default()
-        });
-        assert!(page.all_lte(bound), "{shorts} {claimed} {longs}");
-    }
-    println!(
-        "a page of the settlement of a dissolved subnet, at most {steps} steps: at most {} ms \
-         of ref time, {:.1}% of the block ({bound:?})",
-        bound.ref_time() / 1_000_000_000,
-        bound.ref_time() as f64 * 100.0 / block as f64,
-    );
-    assert!(bound.ref_time() < block / 20, "{bound:?}");
-
-    // A subnet with `n` shorts and `n` longs takes `3n` steps: each short once, each long
-    // for its claim and again for its payment.
-    for n in [25u64, 188, 3_150] {
         println!(
-            "{n} shorts and {n} longs settle in {} blocks",
-            (3 * n).div_ceil(u64::from(steps))
+            "settlement of a dissolved subnet, {label}: {} ms of ref time, {:.1}% of the \
+             block ({weight:?})",
+            weight.ref_time() / 1_000_000_000,
+            weight.ref_time() as f64 * 100.0 / block as f64,
         );
     }
+    assert!(fifty.ref_time() < block / 50, "{fifty:?}");
+    assert!(launch.ref_time() < block / 10, "{launch:?}");
 }

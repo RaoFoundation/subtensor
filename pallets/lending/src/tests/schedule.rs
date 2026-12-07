@@ -1,8 +1,8 @@
 //! When the chain acts on a position by itself (`schedule`; decision of 2026-12-05): once
 //! in a window, at a random block, decided at that block. The coin of the rule, the
-//! charges on a chain with ordinary block hashes, the block that takes every position the
-//! draw picks (decision of 2026-12-05: no per-block budget) and the work of a block. The
-//! chain never ends a position by time: a charge is all it schedules.
+//! charges and the ends of longs on a chain with ordinary block hashes, the block that
+//! takes every position the draw picks (decision of 2026-12-05: no per-block budget) and
+//! the work of a block. A short has no end.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -18,8 +18,9 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event,
-    schedule::{arc, draw, fires, on_arc, ticket, window_end},
+    Event, LongParamsStore,
+    params::LongParams,
+    schedule::{END_WINDOW_BLOCKS, arc, draw, fires, on_arc, ticket, window_end},
 };
 
 /// A place on the circle from a hash of `seed`: what a ticket or a draw looks like.
@@ -148,8 +149,8 @@ fn the_charge_windows_are_the_blocks_cut_into_runs_of_the_interval() {
     });
 }
 
-// The ticket of a position is its own: another window, side, subnet or holder is another
-// place.
+// The ticket of a position is its own: another window, lane, side, subnet or holder is
+// another place.
 #[test]
 fn a_ticket_is_of_one_position_in_one_window() {
     let who = alice().encode();
@@ -160,6 +161,7 @@ fn a_ticket_is_of_one_position_in_one_window() {
     );
     let others = [
         ticket(Lane::Charge, 5_399, Side::Short, NetUid::from(1), &who),
+        ticket(Lane::LongEnd, 3_599, Side::Short, NetUid::from(1), &who),
         ticket(Lane::Charge, 3_599, Side::Long, NetUid::from(1), &who),
         ticket(Lane::Charge, 3_599, Side::Short, NetUid::from(2), &who),
         ticket(
@@ -201,6 +203,27 @@ fn short_charges() -> Vec<U256> {
         .collect()
 }
 
+/// The holders of the longs the chain ended since the last reset. The chain ends no short.
+fn ends() -> Vec<U256> {
+    lending_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::LongExpired { who, .. } => Some(who),
+            _ => None,
+        })
+        .collect()
+}
+
+fn set_long_duration(blocks: u32) {
+    assert_ok!(Lending::set_long_params(
+        RuntimeOrigin::root(),
+        LongParams {
+            max_long_duration_blocks: blocks,
+            ..LongParamsStore::<Test>::get()
+        }
+    ));
+}
+
 // On a chain with ordinary block hashes every position is charged exactly once in every
 // charge window after the one of its open, shorts and longs alike, and the charges of a
 // window are spread over its blocks.
@@ -209,6 +232,7 @@ fn on_an_ordinary_chain_every_position_is_charged_once_in_every_window() {
     new_test_ext().execute_with(|| {
         OrdinaryHashes::set(true);
         let netuid = long_subnet();
+        uncap(netuid);
         uncap_longs();
         // Twelve shorts and four longs, opened in the first window.
         let shorts: Vec<U256> = (0..12).map(trader).collect();
@@ -291,6 +315,129 @@ fn the_block_of_a_charge_follows_the_hashes_of_the_chain() {
     assert!(blocks.iter().any(|at| *at > 3_000));
 }
 
+// The end of a long: nothing before its maximum duration, and then the chain ends it at a
+// block of its end window, which differs from chain to chain. A short beside it never ends.
+#[test]
+fn on_an_ordinary_chain_a_long_ends_once_in_its_end_window() {
+    let mut blocks = Vec::new();
+    for salt in 0..12u64 {
+        new_test_ext().execute_with(|| {
+            OrdinaryHashes::set(true);
+            HashSalt::set(salt);
+            let netuid = long_subnet();
+            set_long_duration(7_200);
+            // A long and a short at block 1, and a long late in the same set.
+            open_standard_long(alice(), netuid);
+            open_standard(bob(), netuid);
+            run_lending_to(500);
+            open_standard_long(carol(), netuid);
+            // The window of each long: from its own day 7 to the last block of the day of
+            // the first block of its set.
+            assert_eq!(Lending::ends_from(1), 7_201);
+            assert_eq!(Lending::ends_from(500), 7_700);
+            assert_eq!(Lending::ends_by(1), 14_399);
+            assert_eq!(Lending::ends_by(500), 14_399);
+            assert_eq!(scheduled_ends(), 2);
+            // The look ahead of the tests finds the same block as the run below.
+            let predicted = end_block(Side::Long, alice(), netuid);
+            System::reset_events();
+            let mut ended = Vec::new();
+            for block in 501..=14_399u64 {
+                run_lending_to(block);
+                for who in ends() {
+                    ended.push((block, who));
+                }
+                System::reset_events();
+            }
+            ended.sort();
+            assert_eq!(ended.len(), 2, "salt {salt}: {ended:?}");
+            assert!(ended.contains(&(predicted, alice())));
+            for (block, who) in &ended {
+                let opened = if *who == carol() { 500 } else { 1 };
+                assert!(*block >= Lending::ends_from(opened), "salt {salt}");
+                assert!(*block <= Lending::ends_by(opened), "salt {salt}");
+                blocks.push(*block);
+            }
+            assert!(position(bob(), netuid).is_some());
+            assert_eq!(crate::TotalPositions::<Test>::get(), 1);
+            assert_eq!(scheduled_ends(), 0);
+            assert_invariants();
+        });
+    }
+    // 24 ends on twelve chains: all over the day.
+    let mut distinct = blocks.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert!(distinct.len() >= 22, "{blocks:?}");
+    assert!(blocks.iter().any(|at| *at < 9_600));
+    assert!(blocks.iter().any(|at| *at > 12_000));
+}
+
+// The end window of a long is its day 8, cut short at its end by its opening block's place
+// in its set: it never starts before the maximum duration, never ends after day 8, and is
+// shorter than a day by less than one set.
+#[test]
+fn the_end_window_is_day_8_cut_short_by_less_than_one_set() {
+    new_test_ext().execute_with(|| {
+        let duration = u64::from(LongParamsStore::<Test>::get().max_long_duration_blocks);
+        assert_eq!(duration, 50_400);
+        for opened in [0u64, 1, 599, 600, 601, 1_199, 123_456, 9_999_999] {
+            let from = Lending::ends_from(opened);
+            let by = Lending::ends_by(opened);
+            assert_eq!(from, opened + duration);
+            let length = by - from + 1;
+            assert!(length <= END_WINDOW_BLOCKS);
+            assert!(length > END_WINDOW_BLOCKS - END_SET_BLOCKS);
+            assert_eq!(length, END_WINDOW_BLOCKS - opened % END_SET_BLOCKS);
+            // Never after day 8.
+            assert!(by < opened + duration + END_WINDOW_BLOCKS);
+        }
+        // Longs of one set share the last block of their windows.
+        assert_eq!(Lending::ends_by(600), Lending::ends_by(1_199));
+        assert_ne!(Lending::ends_by(599), Lending::ends_by(600));
+    });
+}
+
+// A long opened late in its set is not ended before its own maximum duration, also when
+// the hash of a block points at its ticket while the window of its set is in play.
+#[test]
+fn a_long_does_not_end_before_its_own_maximum_duration() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        set_long_duration(7_200);
+        // Alice at the first block of a set and Bob at its last.
+        System::set_block_number(600);
+        open_standard_long(alice(), netuid);
+        System::set_block_number(1_199);
+        open_standard_long(bob(), netuid);
+        assert_eq!(Lending::ends_from(600), 7_800);
+        assert_eq!(Lending::ends_from(1_199), 8_399);
+        // Block 8,000: the window of Alice has started and the window of Bob has not. The
+        // hash of the parent block points at Bob's ticket.
+        let bobs = ticket(Lane::LongEnd, 1, Side::Long, netuid, &bob().encode());
+        let mut hash = H256::zero();
+        hash.as_mut()[..8].copy_from_slice(&bobs.to_be_bytes());
+        System::set_block_number(8_000);
+        System::set_parent_hash(hash);
+        Lending::step_debt_indexes(8_000);
+        System::reset_events();
+        let expired = Lending::expire_due(8_000);
+        // The walk read Bob's entry and left it: his long is open and its end is still
+        // scheduled.
+        assert!(!ends().contains(&bob()));
+        assert!(long(bob(), netuid).is_some());
+        assert!(Lending::end_is_scheduled(Side::Long, netuid, &bob(), 1_199));
+        assert!(expired.reads > 0);
+        // The same hash at a block of his own window ends it.
+        System::set_block_number(8_399);
+        System::reset_events();
+        Lending::step_debt_indexes(8_399);
+        Lending::expire_due(8_399);
+        assert!(ends().contains(&bob()));
+        assert!(long(bob(), netuid).is_none());
+    });
+}
+
 // Every position on the arc of a block fires in that block, however many there are: there
 // is no per-block budget. A position off the arc does not fire and stays in its window
 // under the coin, so no one learns its block one block ahead. At the last block of the
@@ -299,6 +446,7 @@ fn the_block_of_a_charge_follows_the_hashes_of_the_chain() {
 fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         let holders: Vec<U256> = (0..30).map(trader).collect();
         for who in &holders {
             open_small(*who, netuid);
@@ -354,28 +502,30 @@ fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
     });
 }
 
-// Decision of 2026-12-05 (no per-block budget). Mallory picks accounts whose charge
-// tickets sit just before Sam's on the circle and opens many small shorts with them in
-// Sam's window. With a per-block budget those positions filled every block that reached
-// Sam and pushed Sam's charge to a later block. A block takes every position on its arc:
-// Sam is charged at the very block he is charged at without them.
+// Decision of 2026-12-05 (no per-block budget). Mallory picks accounts whose end tickets
+// sit just before Sam's on the circle and opens many small longs with them in Sam's set.
+// With a per-block budget those positions filled every block that reached Sam and pushed
+// Sam past his window, to a block anyone could compute. Now a block takes every position
+// on its arc: Sam ends at the very block he ends at without them.
 #[test]
 fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
     for salt in 0..3u64 {
         new_test_ext().execute_with(|| {
             OrdinaryHashes::set(true);
             HashSalt::set(salt);
-            let netuid = lending_subnet();
+            let netuid = long_subnet();
+            set_long_duration(7_200);
+            uncap_longs();
+            uncover_longs();
             let others: Vec<NetUid> = (0..4).map(another_subnet).collect();
             let sam = alice();
-            open_standard(sam, netuid);
-            let window = position(sam, netuid).unwrap().charge_by;
+            open_standard_long(sam, netuid);
             // Sam's block without the cluster.
-            let alone = short_charge_block(sam, netuid);
-            // Forty positions, more than the old budget of sixteen a block, with tickets in
-            // the part of the circle just before Sam's.
-            let sams = ticket(Lane::Charge, window, Side::Short, netuid, &sam.encode());
-            let near = u64::MAX / 1_800;
+            let alone = end_block(Side::Long, sam, netuid);
+            // Forty positions, more than the old budget of sixteen ends a block, with
+            // tickets in the part of the circle just before Sam's.
+            let sams = ticket(Lane::LongEnd, 0, Side::Long, netuid, &sam.encode());
+            let near = u64::MAX / 7_200;
             let mut cluster = Vec::new();
             let mut index = 1_000u64;
             while cluster.len() < 40 {
@@ -383,35 +533,39 @@ fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
                 index += 1;
                 for other in &others {
                     let gap = sams.wrapping_sub(ticket(
-                        Lane::Charge,
-                        window,
-                        Side::Short,
+                        Lane::LongEnd,
+                        0,
+                        Side::Long,
                         *other,
                         &who.encode(),
                     ));
                     if (1..=near).contains(&gap) {
-                        open_small(trader(index - 1), *other);
+                        let who = trader(index - 1);
+                        give_stake(who, long_hotkey(), *other, LONG_COLLATERAL);
+                        ensure_block_began(*other);
+                        assert_ok!(open_long(who, *other, LIFT, LONG_COLLATERAL));
                         cluster.push(who);
                         break;
                     }
                 }
             }
+            let last = Lending::ends_by(1);
             System::reset_events();
-            let mut sam_charged = None;
-            let mut charged = 0;
-            for block in 2..=window {
+            let mut sam_ended = None;
+            let mut ended = 0;
+            for block in 2..=last {
                 run_lending_to(block);
-                for who in short_charges() {
-                    charged += 1;
+                for who in ends() {
+                    ended += 1;
                     if who == sam {
-                        sam_charged = Some(block);
+                        sam_ended = Some(block);
                     }
                 }
                 System::reset_events();
             }
-            assert_eq!(sam_charged, Some(alone), "salt {salt}");
-            assert_eq!(charged, 41, "salt {salt}");
-            assert_eq!(scheduled_in(Lane::Charge, window), 0);
+            assert_eq!(sam_ended, Some(alone), "salt {salt}");
+            assert_eq!(ended, 41, "salt {salt}");
+            assert_eq!(scheduled_ends(), 0);
             assert_invariants();
         });
     }
@@ -424,16 +578,21 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
     new_test_ext().execute_with(|| {
         OrdinaryHashes::set(true);
         let netuid = lending_subnet();
+        uncap(netuid);
         for index in 0..150 {
             open_small(trader(index), netuid);
         }
         assert_eq!(scheduled_charges(), 150);
-        // No window is in play in the first charge window: the walk finds the first window
-        // and stops.
+        // A short has no end entry.
+        assert_eq!(scheduled_ends(), 0);
+        // No window is in play in the first charge window: the charge walk finds the first
+        // window and stops, and the end walk finds its lane empty.
         begin_block(900);
         Lending::step_debt_indexes(900);
         let collected = Lending::collect_due(900);
         assert_eq!((collected.taken(), collected.reads), (0, 1));
+        let expired = Lending::expire_due(900);
+        assert_eq!((expired.longs, expired.reads), (0, 1));
         // In the second window the charges are in play. Over a hundred blocks, the reads
         // of a block are a few keys and the positions it charged.
         let mut charged = 0;

@@ -96,6 +96,12 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
             &alice(),
             3_599
         ));
+        assert!(Lending::end_is_scheduled(
+            Side::Long,
+            netuid,
+            &alice(),
+            7u64
+        ));
         assert_eq!(
             HolderPositions::<Test>::get(alice()).to_vec(),
             vec![(Side::Long, netuid)]
@@ -518,11 +524,22 @@ fn the_cover_counts_the_alpha_supply_at_the_open_and_nothing_that_comes_later() 
         assert_eq!(required(), more_stake);
         // Nor does the longest life of a long, which the emission was counted over.
         set_long_params(|params| params.max_long_duration_blocks = 50_400);
+        // The alpha the shorts can mint under their cap does not count: a cap of 20%
+        // changes nothing.
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            crate::params::ShortParams {
+                max_short_share_bps: 2_000,
+                ..crate::ShortParamsStore::<Test>::get()
+            }
+        ));
+        assert_eq!(required(), more_stake);
         assert_eq!(
             Lending::dumpable_alpha(netuid),
             u128::from(alpha_issuance(netuid))
         );
         // Alpha a short has minted is in the supply: it counts from then on.
+        uncap(netuid);
         open_standard(carol(), netuid);
         assert_eq!(
             Lending::dumpable_alpha(netuid),

@@ -7,18 +7,19 @@ description: "Whether shorts and longs may open, and every lending parameter in 
 
 `shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`
 (buying longs) are the three root switches. A switch stops new opens only:
-open positions still close and pay interest. No position ends by time.
+open positions still close, pay interest, and longs still expire.
 
 The parameter groups, with rates and shares in basis points (bps; 10,000 bps
-are 100%) and block counts in blocks:
+are 100%) and durations in blocks:
 
 - `short`: `cover_bps` (the collateral and the proceeds of a short must reach
-  this multiple of its size). Shorts have no open-interest cap.
+  this multiple of its size) and `max_short_share_bps` (the proceeds of a
+  subnet's shorts may be at most this share of its pool TAO). A short has no
+  end date.
 - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
   check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
-  most this share of its pool TAO) and `max_long_duration_blocks` (the
-  blocks of interest at the highest rate the cover of an open holds as
-  headroom; it ends no long). Borrows and buying longs share this group.
+  most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
+  and buying longs share this group.
 - `lending`, for both sides: `min_notional_tao` (the smallest position),
   `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
   least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
@@ -58,7 +59,7 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L2956-L2958)
-- Runtime API [`LendingRuntimeApi.long_params`](/code/runtime/src/lib.rs#L2991-L2993)
+- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L2949-L2951)
+- Runtime API [`LendingRuntimeApi.long_params`](/code/runtime/src/lib.rs#L2984-L2986)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

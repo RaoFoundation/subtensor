@@ -109,12 +109,11 @@ fn opening_and_holding_longs_does_not_move_the_ranking() {
         assert_eq!([n1, n2].map(spot), [before.2[0], before.2[1]]);
         assert_eq!(SubtensorModule::get_network_to_prune(), before.0);
         assert_eq!([n1, n2, n3].map(moving), before.1);
-        // A default deposits alpha with no TAO: the spot price falls further, and the
-        // ranking still does not move. A long with one rao of collateral left defaults at
-        // its next charge.
+        // A default at the expiry deposits alpha with no TAO: the spot price falls
+        // further, and the ranking still does not move.
         let after_charge = spot(n3);
-        set_long_collateral(n3, alice(), 1);
-        run_lending_to(charge_block(Side::Long, alice(), n3));
+        let expires_at = Lending::long_position_view(&alice(), n3).unwrap().ends_from;
+        jump_lending_to(expires_at);
         assert!(long(alice(), n3).is_none());
         assert!(spot(n3) < after_charge);
         assert_eq!(SubtensorModule::get_network_to_prune(), before.0);
@@ -129,6 +128,7 @@ fn property_the_ranking_is_the_mainnet_rule_whatever_lending_holds() {
         let subnets = three_subnets();
         let immunity = SubtensorModule::get_network_immunity_period();
         let mut rng = Rng(0x00C0_FFEE_1234_5678);
+        uncap(subnets[0]);
         for round in 0..120u64 {
             for netuid in subnets {
                 // A few price levels, so ties happen; some subnets are still immune.
@@ -140,7 +140,7 @@ fn property_the_ranking_is_the_mainnet_rule_whatever_lending_holds() {
             assert_eq!(SubtensorModule::get_network_to_prune(), expected);
 
             // Lending works on the subnets: opens that move the pools, closes, and blocks
-            // of the lending hook with their charges and defaults.
+            // of the lending hook with their charges, defaults and expiries.
             let netuid = subnets[rng.range(0, 2) as usize];
             let who = trader(round % 6);
             if position(who, netuid).is_none() {

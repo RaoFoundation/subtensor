@@ -23,7 +23,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
-    longs::MAX_PROBES_PER_SEARCH,
+    longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{RATE_DEN, RateSums, accrue_long, rate_bps},
     params::LendingParams,
 };
@@ -816,17 +816,25 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             .max(<() as WeightInfo>::default_due_longs(4))
             .saturating_add(probes(16).saturating_mul(4));
         assert_eq!(Lending::long_charges_weight(4), long_charges);
-        // On top, the reads of the walk of the schedule: at least the one that finds no
-        // entry. The walk reads at most one key for each window it visits and one past
+        // An expiry runs two searches.
+        assert_eq!(MAX_EXPIRY_PROBES, 32);
+        assert_eq!(
+            Lending::long_expiries_weight(3),
+            <() as WeightInfo>::expire_longs(3).saturating_add(probes(32).saturating_mul(3))
+        );
+        // On top, the reads of the walks of the schedule: at least the three that find
+        // no entry. A lane reads at most one key for each window it visits and one past
         // them, two to start each arc, and one for each entry: here one window of at most
-        // five entries.
+        // five entries in each lane.
         let weight = Lending::on_initialize(3_599);
         let work = idle
             .saturating_add(<() as WeightInfo>::step_debt_indexes(1))
             .saturating_add(Lending::short_charges_weight(1))
             .saturating_add(long_charges);
-        assert!(weight.all_gte(work.saturating_add(Lending::schedule_reads_weight(1))));
-        assert!(weight.all_lte(work.saturating_add(Lending::schedule_reads_weight(2 + 2 + 5))));
+        assert!(weight.all_gte(work.saturating_add(Lending::schedule_reads_weight(3))));
+        assert!(
+            weight.all_lte(work.saturating_add(Lending::schedule_reads_weight(3 * (2 + 2 + 5))))
+        );
         assert_eq!(TotalPositions::<Test>::get(), 5);
         assert_invariants();
     });

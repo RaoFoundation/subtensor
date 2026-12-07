@@ -22,14 +22,12 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Config, DebtIndexes, DissolveProgress, HolderPositions,
-    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
-    Positions, Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions,
-    dissolution::DissolveStage,
+    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
+    Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
-    schedule::ticket,
+    schedule::{Lane, ticket},
     types::Side,
 };
 
@@ -40,40 +38,7 @@ impl<T: Config> Pallet<T> {
         Self::check_books()?;
         Self::check_custody()?;
         Self::check_interest()?;
-        Self::check_indexes()?;
-        Self::check_dissolutions()
-    }
-
-    /// Invariant 11, the part storage can show of a settlement in pages: a settlement is in
-    /// progress only for a subnet being dissolved, no short is left once the longs are
-    /// summed or paid, and the payments of the longs never pass what the pot can pay.
-    fn check_dissolutions() -> Result<(), TryRuntimeError> {
-        for (netuid, state) in DissolveProgress::<T>::iter() {
-            ensure!(
-                Self::is_dissolving(netuid),
-                "11: a settlement in progress for a subnet that is not being dissolved"
-            );
-            match state.stage {
-                DissolveStage::Shorts => {}
-                DissolveStage::LongClaims { .. } => ensure!(
-                    Positions::<T>::iter_key_prefix(netuid).next().is_none(),
-                    "11: a short is left while the longs are summed"
-                ),
-                DissolveStage::LongPay {
-                    payable, pot_taken, ..
-                } => {
-                    ensure!(
-                        Positions::<T>::iter_key_prefix(netuid).next().is_none(),
-                        "11: a short is left while the longs are paid"
-                    );
-                    ensure!(
-                        pot_taken <= payable,
-                        "11: the longs took more than the pot can pay"
-                    );
-                }
-            }
-        }
-        Ok(())
+        Self::check_indexes()
     }
 
     /// Invariant 13: every parameter is within its bounds.
@@ -274,23 +239,38 @@ impl<T: Config> Pallet<T> {
 
     /// Invariant 10 of the shorts and 9 of the longs, the part storage can show, and the
     /// schedule: every open position of a live subnet has exactly one charge scheduled, in
-    /// the window that ends at its `charge_by`. Positions never end by time, so nothing
-    /// else is scheduled. A position of a subnet being dissolved may have lost its entry:
-    /// the dissolution settles it. No entry of the schedule is stale, each is at the place
-    /// of its position's ticket, and `HolderPositions` and `TotalPositions` list exactly
-    /// the open positions.
+    /// the window that ends at its `charge_by`. Every open long of a live subnet also has
+    /// its end scheduled in the set of its opening block, so the hook ends every long that
+    /// has reached its maximum duration; a long whose end was refused is the exception,
+    /// and its charges try again. A short has no end entry: it has no end date. A position
+    /// of a subnet being dissolved may have lost either entry: the dissolution settles it.
+    /// No entry of the schedule is stale, each is at the place of its position's ticket,
+    /// and `HolderPositions` and `TotalPositions` list exactly the open positions.
     fn check_indexes() -> Result<(), TryRuntimeError> {
-        // The last block of the charge window of an open position.
-        let charge_window = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
-            Side::Short => Positions::<T>::get(netuid, who).map(|pos| pos.charge_by),
-            Side::Long => LongPositions::<T>::get(netuid, who).map(|pos| pos.charge_by),
-            Side::BuyLong => BuyLongPositions::<T>::get(netuid, who).map(|pos| pos.charge_by),
+        // The last block of the charge window and the opening block of an open position.
+        let blocks = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
+            Side::Short => {
+                Positions::<T>::get(netuid, who).map(|pos| (pos.charge_by, pos.opened_at))
+            }
+            Side::Long => {
+                LongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_by, pos.opened_at))
+            }
+            Side::BuyLong => {
+                BuyLongPositions::<T>::get(netuid, who).map(|pos| (pos.charge_by, pos.opened_at))
+            }
         };
         for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
-            let charge_by =
-                charge_window(side, netuid, &who).ok_or("10: schedule entry without a position")?;
+            let (charge_by, opened_at) =
+                blocks(side, netuid, &who).ok_or("10: schedule entry without a position")?;
             let window = u64::from_be_bytes(window);
-            let expected: u64 = charge_by.saturated_into();
+            let expected: u64 = match lane {
+                Lane::Charge => charge_by.saturated_into(),
+                Lane::LongEnd => Self::end_set(opened_at),
+            };
+            ensure!(
+                lane == Lane::Charge || Some(lane) == Lane::end_of(side),
+                "10: schedule entry in the lane of another side"
+            );
             ensure!(
                 window == expected,
                 "10: schedule entry is not in the window of its position"
@@ -302,14 +282,14 @@ impl<T: Config> Pallet<T> {
             );
         }
         let shorts = Positions::<T>::iter()
-            .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_by));
+            .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_by, pos.opened_at));
         let longs = LongPositions::<T>::iter()
-            .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_by));
+            .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_by, pos.opened_at));
         let buy_longs = BuyLongPositions::<T>::iter()
-            .map(|(netuid, who, pos)| (Side::BuyLong, netuid, who, pos.charge_by));
+            .map(|(netuid, who, pos)| (Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at));
         let now = frame_system::Pallet::<T>::block_number();
         let mut open = 0u32;
-        for (side, netuid, who, charge_by) in shorts.chain(longs).chain(buy_longs) {
+        for (side, netuid, who, charge_by, opened_at) in shorts.chain(longs).chain(buy_longs) {
             open = open.saturating_add(1);
             ensure!(
                 HolderPositions::<T>::get(&who).contains(&(side, netuid)),
@@ -322,13 +302,21 @@ impl<T: Config> Pallet<T> {
                 Self::charge_is_scheduled(side, netuid, &who, charge_by),
                 "position without a scheduled charge"
             );
+            if side == Side::Short {
+                continue;
+            }
+            let indexed = Self::end_is_scheduled(side, netuid, &who, opened_at);
+            // A long whose end was refused has left the schedule and is past its maximum
+            // duration: its charges try its default again.
+            let refused = Self::long_is_due(opened_at, now);
+            ensure!(indexed || refused, "10: position with no scheduled end");
         }
         let mut listed = 0u32;
         for (who, held) in HolderPositions::<T>::iter() {
             ensure!(!held.is_empty(), "HolderPositions stores an empty list");
             for (index, (side, netuid)) in held.iter().enumerate() {
                 ensure!(
-                    charge_window(*side, *netuid, &who).is_some(),
+                    blocks(*side, *netuid, &who).is_some(),
                     "HolderPositions lists a position that is not open"
                 );
                 ensure!(

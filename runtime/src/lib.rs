@@ -1542,19 +1542,12 @@ parameter_types! {
     /// The most positions one coldkey holds, shorts and longs together, at most one of each
     /// side per subnet. It bounds the re-key of a coldkey swap.
     pub const LendingMaxPositionsPerHolder: u32 = 32;
-    /// The most positions one page of a dissolution settlement settles; the cleanup runs at
-    /// most one page a block. FILL-IN (awaiting Jacob): the batch size. By the measured
-    /// weights a position settles in about 0.9 ms, so a page of 64 is about 60 ms of a
-    /// 4 s block, and a subnet with `n` positions settles in about `2n / 64` blocks (a long
-    /// is read once for its claim and once for its payment).
-    pub const LendingMaxDissolveSettlementsPerBlock: u32 = 64;
 }
 
 impl pallet_lending::Config for Runtime {
     type WeightInfo = pallet_lending::weights::SubstrateWeight<Runtime>;
     type PalletId = LendingPalletId;
     type MaxPositionsPerHolder = LendingMaxPositionsPerHolder;
-    type MaxDissolveSettlementsPerBlock = LendingMaxDissolveSettlementsPerBlock;
     #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = LendingBenchmarkHelper;
 }

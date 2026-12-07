@@ -123,26 +123,30 @@ def _approx_time(blocks: int, seconds_per_block: float) -> str:
 
 async def _term_facts(substrate, side: str) -> list[tuple[str, str]]:
     """How long a new position may stay open and how its interest is charged, as
-    review facts. ``side`` is ``short`` or ``long``; both sides share the
-    interest parameters, and no position ends by time. Empty when the
-    parameters cannot be read: these facts inform the review and never stop
-    it."""
+    review facts. ``side`` is ``short`` or ``long`` (borrows and longs share the
+    long parameters). Empty when the parameters cannot be read: these facts
+    inform the review and never stop it."""
     try:
-        params, seconds = await asyncio.gather(
+        params, long_params, seconds = await asyncio.gather(
             lending_runtime_call(substrate, LendingRuntimeApi.params, []),
+            lending_runtime_call(substrate, LendingRuntimeApi.long_params, []),
             substrate.block_time(),
         )
+        longest = int(long_params["long"]["max_long_duration_blocks"])
         lending = params["lending"]
         interval = int(lending["charge_interval_blocks"])
         cap = int(lending["rate_cap_bps"])
     except Exception:
         return []
-    ending = "its collateral runs out" if side == "short" else "a charge uses up its collateral"
+    if side == "short":
+        duration = "none: a short stays open until you close it or it defaults"
+    else:
+        duration = (
+            f"{longest:,} blocks ({_approx_time(longest, seconds)}); after that the "
+            "chain ends it at a random block within the next day"
+        )
     return [
-        (
-            "end date",
-            f"none: it stays open until you close it, {ending}, or its subnet is dissolved",
-        ),
+        ("longest duration", duration),
         (
             "interest charged",
             f"every {interval:,} blocks ({_approx_time(interval, seconds)}); "
@@ -331,13 +335,20 @@ class OpenShort(Intent):
     lock your own amount; the command then adds no cushion.
 
     Interest accrues in every block and is charged on a fixed interval. It is
-    taken from the collateral and burned as TAO; no alpha is traded. This does
-    not lower the alpha the short owes. A short whose collateral cannot pay a
-    charge defaults: the chain buys the alpha back with the proceeds, as far as
-    they reach, and the position ends. A default refunds nothing: TAO the
-    buy-back does not spend goes into the pool. Close a short that is in profit
-    before its collateral runs out. A short has no end date: the chain never
-    closes it by time.
+    taken from the collateral and burned as TAO: it leaves the total supply of
+    TAO, and the pool is not touched. This does not lower the alpha the short
+    owes. A short
+    whose collateral cannot pay a charge defaults: the chain buys the alpha
+    back with the proceeds, as far as they reach, and the position ends. A
+    default refunds nothing: TAO the buy-back does not spend goes into the
+    pool. Close a short that is in profit before its collateral runs out. A
+    short that is still open after the longest duration (7 days at launch) is
+    closed by the chain, in full and with no price bound, at a random block of
+    the next day: no one knows the block ahead of time. If the locked TAO cannot
+    pay for the whole buy-back, the short stays open and pays the highest rate,
+    and the chain tries the close again at each interest charge until the close
+    goes through or the short defaults. Close it yourself before the 7 days end
+    if you want your own price limit.
 
     A coldkey holds at most one short on a subnet. The open fails rather than
     selling for less than the quote less ``rate_tolerance``. A plan's
@@ -611,10 +622,11 @@ class OpenLong(Intent):
     Interest accrues in every block and is charged on a fixed interval. The
     chain pays it by selling a part of the collateral, with no swap fee, and
     burns the TAO. Interest is never taken from the free balance. A long
-    whose collateral a charge uses up defaults: the pool keeps the collateral
-    that pays what the long owes, you keep the borrowed TAO, and the rest of
-    the collateral goes back to your stake. A long has no end date: the chain
-    never ends it by time.
+    whose collateral a charge uses up defaults, and a long that is still
+    open after the longest duration (7 days at launch) defaults too: the pool
+    keeps the collateral that pays what the long owes, you keep the borrowed
+    TAO, and the rest of the collateral goes back to your stake. Close it
+    yourself before that if you want the collateral back.
 
     A coldkey holds at most one long on a subnet. A plan's ``preview`` holds
     ``borrowed_tao`` and ``collateral_alpha`` as exact decimal strings.
@@ -941,9 +953,9 @@ class OpenBuyLong(OpenLong):
     to put the borrowed TAO back into the pool and returns the rest of the
     alpha to your stake. A buying long gains alpha when the price rises and
     loses alpha when it falls. A buying long whose locked alpha a charge uses
-    up defaults: the pool keeps the alpha that pays the borrowed TAO and the
-    rest goes back to your stake. A buying long has no end date: the chain
-    never ends it by time.
+    up defaults, and a buying long that is still open after the longest
+    duration (7 days at launch) defaults too: the pool keeps the alpha that pays
+    the borrowed TAO and the rest goes back to your stake.
 
     A coldkey holds at most one buying long on a subnet, next to at most one
     borrow and one short. A plan's ``preview`` holds ``borrowed_tao``,

@@ -381,6 +381,7 @@
     "ServiceDoesNotExist",
     "ServingRateLimitExceeded",
     "SettingWeightsTooFast",
+    "ShortInterestCapExceeded",
     "ShortingDisabled",
     "SignatoriesOutOfOrder",
     "SlippageExceeded",

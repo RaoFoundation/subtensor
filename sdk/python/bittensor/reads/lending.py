@@ -87,6 +87,8 @@ def _long_record(view, coldkey: str, info: dict) -> dict:
         "rate_bps": int(info["rate_bps"]),
         "opened_at": int(position["opened_at"]),
         "charge_by": int(position["charge_by"]),
+        "ends_from": int(info["ends_from"]),
+        "ends_by": int(info["ends_by"]),
     }
 
 
@@ -96,18 +98,19 @@ async def lending_params(view) -> dict:
 
     `shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`
     (buying longs) are the three root switches. A switch stops new opens only:
-    open positions still close and pay interest. No position ends by time.
+    open positions still close, pay interest, and longs still expire.
 
     The parameter groups, with rates and shares in basis points (bps; 10,000 bps
-    are 100%) and block counts in blocks:
+    are 100%) and durations in blocks:
 
     - `short`: `cover_bps` (the collateral and the proceeds of a short must reach
-      this multiple of its size). Shorts have no open-interest cap.
+      this multiple of its size) and `max_short_share_bps` (the proceeds of a
+      subnet's shorts may be at most this share of its pool TAO). A short has no
+      end date.
     - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
       check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
-      most this share of its pool TAO) and `max_long_duration_blocks` (the
-      blocks of interest at the highest rate the cover of an open holds as
-      headroom; it ends no long). Borrows and buying longs share this group.
+      most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
+      and buying longs share this group.
     - `lending`, for both sides: `min_notional_tao` (the smallest position),
       `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
       least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
@@ -147,9 +150,9 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
       reads it, in bps: twice the subnet's root proportion.
     - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
       utilisation), `short_alpha_owed` (the alpha the open shorts owe),
-      `short_proceeds_tao` (the TAO their sales paid) and `residual_alpha`
-      (minted alpha that defaulted shorts did not buy back). Shorts have no
-      open-interest cap, so there is no room figure for them.
+      `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
+      proceeds one more short can add under the cap) and `residual_alpha`
+      (minted alpha that defaulted shorts did not buy back).
     - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
       borrowed) and `long_room_tao` (the most TAO one more long can borrow under
       the cap).
@@ -168,6 +171,7 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
         "short_base_rate_bps": int(market["base_rate_bps"]),
         "short_alpha_owed": view.balance(int(market["synthetic_outstanding"]), netuid),
         "short_proceeds_tao": view.balance(int(market["short_proceeds_total"]), 0),
+        "short_room_tao": view.balance(int(market["cap_room"]), 0),
         "residual_alpha": view.balance(int(market["residual_alpha"]), netuid),
         "long_base_rate_bps": int(market["long_base_rate_bps"]),
         "long_borrowed_tao": view.balance(int(market["long_lift_total"]), 0),
@@ -187,12 +191,13 @@ async def short_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]
     A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
     short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
     locked in the `custody` account; interest is taken from the collateral, so it
-    falls. The interest is burned as TAO; it does not lower `amount_alpha`.
-    `debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is its
-    yearly rate now, in bps. `opened_at` and `charge_by` are block numbers. The
-    next interest charge is at a random block, at the latest `charge_by`; no one
-    knows the block ahead of time. A short has no end date: it stays open until
-    its holder closes it, it defaults, or its subnet is dissolved.
+    falls. The interest is burned as TAO; it does not touch the pool and does not
+    lower `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
+    `rate_bps` is its yearly rate now, in bps. `opened_at` and `charge_by` are
+    block numbers. The next interest charge is at a random block, at the latest
+    `charge_by`; no one knows the block ahead of time. A short has no end date:
+    it stays open until the holder closes it or a charge finds it under its
+    cover and defaults it.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.position, [coldkey_ss58, netuid])
     return _short_record(view, coldkey_ss58, info) if info else None
@@ -225,10 +230,10 @@ async def long_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]:
     returns the rest to that stake. `collateral_value_tao` is what the pool would
     pay for the collateral now. `lifted_alpha` is the alpha taken out of the pool
     with the TAO, which the close puts back. `rate_bps` is its yearly rate now, in
-    bps. `opened_at` and `charge_by` are block numbers. The next interest charge
-    is at a random block, at the latest `charge_by`. A long has no end date: it
-    stays open until its holder closes it, a charge uses up its collateral, or
-    its subnet is dissolved.
+    bps. `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers.
+    The next interest charge is at a random block, at the latest `charge_by`. A
+    long that is not closed before `ends_from` defaults at a random block from
+    there to `ends_by`.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.long_position, [coldkey_ss58, netuid])
     return _long_record(view, coldkey_ss58, info) if info else None
@@ -264,11 +269,11 @@ async def buy_long_position(view, netuid: int, coldkey_ss58: str) -> Optional[di
     from the stake on `hotkey` and the alpha the open bought, less the alpha
     sold for interest. `collateral_value_tao` is what the pool would pay for it
     now. `lifted_alpha` is the alpha taken out of the pool with the TAO, which
-    the close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`
-    and `charge_by` are block numbers. The next interest charge is at a random
-    block, at the latest `charge_by`. A buying long has no end date: it stays
-    open until its holder closes it, a charge uses up its locked alpha, or its
-    subnet is dissolved.
+    the close puts back. `rate_bps` is its yearly rate now, in bps. `opened_at`,
+    `charge_by`, `ends_from` and `ends_by` are block numbers. The next interest
+    charge is at a random block, at the latest `charge_by`. A buying long that
+    is not closed before `ends_from` defaults at a random block from there to
+    `ends_by`.
     """
     info = await lending_runtime(
         view, api.LendingRuntimeApi.buy_long_position, [coldkey_ss58, netuid]
@@ -304,7 +309,7 @@ async def quote_open_short(view, netuid: int, amount_alpha: float) -> dict:
     lock more than the minimum.
 
     Raises the chain error that stops the open, such as `ShortingDisabled`,
-    `SubnetNotInEmission`, `BelowMinNotional` or `AlphaSupplyCap`.
+    `SubnetNotInEmission`, `BelowMinNotional` or `ShortInterestCapExceeded`.
     """
     rao = Balance.from_amount(amount_alpha, netuid).rao
     quote = quote_or_raise(
@@ -330,7 +335,7 @@ async def quote_close_short(view, netuid: int, coldkey_ss58: str) -> dict:
     """What closing a coldkey's short would do now.
 
     `interest_tao` is the interest the close settles first, from the collateral;
-    it is burned as TAO.
+    it is burned.
     `buyback_cost_tao` is what buying the owed alpha back would cost.
     `refund_tao` is what the holder would get back: the collateral and the
     proceeds, less the interest and the cost.

@@ -1,4 +1,5 @@
-//! When the chain acts on a position by itself: its interest charges.
+//! When the chain acts on a position by itself: its interest charges and the end of a long.
+//! A short has no end date: the chain only charges it.
 //!
 //! The rule. "Once per window, at a random block, decided at that block." A window is a
 //! run of blocks. At each block inside it, a position that has not fired in the window
@@ -32,6 +33,14 @@
 //!   `n * interval` to `(n + 1) * interval - 1`. A position is charged once in each window
 //!   after the one it was opened in, and after a charge its next one is in the next
 //!   window. An entry is keyed by the last block of its window.
+//! * Ends of longs ([`Lane::LongEnd`]). Nothing ends a long before its maximum duration.
+//!   Its end window starts at `opened_at + duration` and runs for at most
+//!   [`END_WINDOW_BLOCKS`], one day. Longs opened in the same [`END_SET_BLOCKS`] blocks are
+//!   one set and share the last block of their window: the last block of the day of the
+//!   first block of the set. So the window of a long is its day 8, cut short at its end by
+//!   less than [`END_SET_BLOCKS`] blocks. An entry is keyed by its set, and the duration is
+//!   read when the hook runs: a change of the duration moves the windows of open longs,
+//!   as it moved their expiry before. A short has no end entry.
 //!
 //! No budget. Every position on the arc of a block fires in that block, however many there
 //! are: nothing waits for a later block because a block is full. So a position's block
@@ -39,8 +48,6 @@
 //! circle cannot delay it. A window that has ended with positions left in it, because root
 //! changed a parameter or the hook did not run, is taken whole in the next block, oldest
 //! window first.
-//!
-//! Positions never end by time. There is no end lane.
 
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -52,6 +59,17 @@ use sp_runtime::SaturatedConversion;
 use subtensor_runtime_common::NetUid;
 
 use crate::{Config, LendingParamsStore, Pallet, Schedule, types::Side};
+
+/// The length of the window in which the chain ends a long that has reached its maximum
+/// duration, in blocks: one day.
+pub const END_WINDOW_BLOCKS: u64 = 7_200;
+
+/// Longs opened within this many blocks of each other, counted from block zero, are one
+/// set: they share the last block of their end window. The window of a long is shorter
+/// than [`END_WINDOW_BLOCKS`] by its opening block's place in its set, so by less than
+/// this. A smaller value makes the windows more even and gives the hook more sets to visit
+/// in a block: at most `END_WINDOW_BLOCKS / END_SET_BLOCKS + 1`.
+pub const END_SET_BLOCKS: u64 = 600;
 
 /// The proof size of one read of `Schedule`, in bytes: its largest key, 68 bytes, and the
 /// trie path to it.
@@ -83,6 +101,22 @@ pub type TicketKey = [u8; 8];
 pub enum Lane {
     /// The interest charges of every position.
     Charge,
+    /// The ends of the longs of both kinds, which share one maximum duration: the default.
+    /// Index 1 was the end lane of the shorts; this one keeps the encoding of its keys and
+    /// of its tickets.
+    #[codec(index = 2)]
+    LongEnd,
+}
+
+impl Lane {
+    /// The lane of the end of a position of `side`. A short has none: it has no end date.
+    #[must_use]
+    pub fn end_of(side: Side) -> Option<Self> {
+        match side {
+            Side::Short => None,
+            Side::Long | Side::BuyLong => Some(Self::LongEnd),
+        }
+    }
 }
 
 /// Where a window stands at a block.
@@ -161,7 +195,7 @@ pub fn window_end(now: u64, interval: u32) -> u64 {
 /// One position that fires at a block.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FiredEntry<AccountId> {
-    /// Its window: the last block of a charge window.
+    /// Its window: the last block of a charge window, or the set of an end window.
     pub window: u64,
     /// Its ticket.
     pub ticket: u64,
@@ -251,14 +285,103 @@ impl<T: Config> Pallet<T> {
         Schedule::<T>::contains_key(Self::schedule_key(Lane::Charge, window, side, netuid, who))
     }
 
+    /// The set of a long opened at `opened_at`: longs of one set share the last block of
+    /// their end window.
+    #[must_use]
+    pub fn end_set(opened_at: BlockNumberFor<T>) -> u64 {
+        let opened: u64 = opened_at.saturated_into();
+        opened.checked_div(END_SET_BLOCKS).unwrap_or(0)
+    }
+
+    /// The first block of the end window of a long of either kind opened at `opened_at`,
+    /// under the duration in force now: `opened_at + duration`. Nothing ends the long
+    /// before it.
+    #[must_use]
+    pub fn ends_from(opened_at: BlockNumberFor<T>) -> BlockNumberFor<T> {
+        let opened: u64 = opened_at.saturated_into();
+        opened
+            .saturating_add(u64::from(Self::max_long_duration_blocks()))
+            .saturated_into()
+    }
+
+    /// The last block of the end window of a long of either kind opened at `opened_at`,
+    /// under the duration in force now: the chain has ended the long by this block.
+    #[must_use]
+    pub fn ends_by(opened_at: BlockNumberFor<T>) -> BlockNumberFor<T> {
+        Self::end_set_last_block(Self::end_set(opened_at)).saturated_into()
+    }
+
+    /// The first block at which a long of the set can end: the start of the window of a
+    /// long opened in the first block of the set.
+    fn end_set_first_block(set: u64) -> u64 {
+        set.saturating_mul(END_SET_BLOCKS)
+            .saturating_add(u64::from(Self::max_long_duration_blocks()))
+    }
+
+    /// The last block of the end windows of a set: one day from its first block.
+    fn end_set_last_block(set: u64) -> u64 {
+        Self::end_set_first_block(set)
+            .saturating_add(END_WINDOW_BLOCKS)
+            .saturating_sub(1)
+    }
+
+    /// Adds the end of a long opened at `opened_at` to its set. A short has no end: nothing
+    /// is added for it.
+    pub(crate) fn schedule_end(
+        side: Side,
+        netuid: NetUid,
+        who: &T::AccountId,
+        opened_at: BlockNumberFor<T>,
+    ) {
+        if let Some(lane) = Lane::end_of(side) {
+            let set = Self::end_set(opened_at);
+            Schedule::<T>::insert(Self::schedule_key(lane, set, side, netuid, who), ());
+        }
+    }
+
+    /// Removes the end of a long opened at `opened_at` from its set. A short has none.
+    pub(crate) fn unschedule_end(
+        side: Side,
+        netuid: NetUid,
+        who: &T::AccountId,
+        opened_at: BlockNumberFor<T>,
+    ) {
+        if let Some(lane) = Lane::end_of(side) {
+            let set = Self::end_set(opened_at);
+            Schedule::<T>::remove(Self::schedule_key(lane, set, side, netuid, who));
+        }
+    }
+
+    /// Whether the end of a long opened at `opened_at` is still to come: the chain has not
+    /// tried to end the long. Always false for a short: it has no end.
+    #[must_use]
+    pub fn end_is_scheduled(
+        side: Side,
+        netuid: NetUid,
+        who: &T::AccountId,
+        opened_at: BlockNumberFor<T>,
+    ) -> bool {
+        Lane::end_of(side).is_some_and(|lane| {
+            let set = Self::end_set(opened_at);
+            Schedule::<T>::contains_key(Self::schedule_key(lane, set, side, netuid, who))
+        })
+    }
+
     /// Where the window `window` of `lane` stands at `now`.
     ///
     /// A charge window is keyed by its last block. It is in play from the first block of
-    /// the charge window, under the interval in force now, that holds that last block.
+    /// the charge window, under the interval in force now, that holds that last block. A
+    /// set of ends of longs is in play from the first block at which one of its longs can
+    /// end.
     #[must_use]
     pub fn stage(lane: Lane, window: u64, now: u64, interval: u32) -> Stage {
-        let _ = lane;
-        let (first, last) = ((window <= window_end(now, interval)).then_some(now), window);
+        let (first, last) = match lane {
+            Lane::Charge => ((window <= window_end(now, interval)).then_some(now), window),
+            Lane::LongEnd => (
+                Some(Self::end_set_first_block(window)),
+                Self::end_set_last_block(window),
+            ),
+        };
         if last < now {
             Stage::Ended
         } else if first.is_some_and(|first| first <= now) {

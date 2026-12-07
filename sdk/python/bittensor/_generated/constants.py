@@ -199,4 +199,3 @@ class HashedAccounts:
 class Lending:
     PalletId = Item('Lending', 'PalletId')
     MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')
-    MaxDissolveSettlementsPerBlock = Item('Lending', 'MaxDissolveSettlementsPerBlock')

@@ -45,16 +45,17 @@ PINNED_CODES = {
     "AlphaSupplyCap": "LEND-E007",
     "SlippageExceeded": "LEND-E008",
     "BelowMinNotional": "LEND-E009",
-    "CoverageNotMet": "LEND-E010",
-    "InsufficientBalance": "LEND-E011",
-    "CloseInsolvent": "LEND-E012",
-    "InvalidParams": "LEND-E013",
-    "Overflow": "LEND-E014",
-    "LongingDisabled": "LEND-E015",
-    "LongInterestCapExceeded": "LEND-E016",
-    "InsufficientStake": "LEND-E017",
-    "BuyLongingDisabled": "LEND-E018",
-    "BuyBackUnderfilled": "LEND-E019",
+    "ShortInterestCapExceeded": "LEND-E010",
+    "CoverageNotMet": "LEND-E011",
+    "InsufficientBalance": "LEND-E012",
+    "CloseInsolvent": "LEND-E013",
+    "InvalidParams": "LEND-E014",
+    "Overflow": "LEND-E015",
+    "LongingDisabled": "LEND-E016",
+    "LongInterestCapExceeded": "LEND-E017",
+    "InsufficientStake": "LEND-E018",
+    "BuyLongingDisabled": "LEND-E019",
+    "BuyBackUnderfilled": "LEND-E020",
 }
 
 # Words that belong in the technical details, not in what a user reads first.
@@ -130,8 +131,8 @@ def test_shared_names_resolve_to_lending_only_when_they_come_from_lending():
     # `InsufficientBalance` and `Overflow` are declared by other pallets too.
     assert lending_guide("InsufficientBalance") is None
     assert lending_guide("InsufficientBalance", pallet="Balances") is None
-    assert lending_guide("InsufficientBalance", pallet="Lending").code == "LEND-E011"
-    assert lending_guide("InsufficientBalance", lending_call=True).code == "LEND-E011"
+    assert lending_guide("InsufficientBalance", pallet="Lending").code == "LEND-E012"
+    assert lending_guide("InsufficientBalance", lending_call=True).code == "LEND-E012"
     assert lending_guide("Overflow", pallet="SubtensorModule") is None
     # A name only Lending declares needs no context.
     assert lending_guide("PositionExists").code == "LEND-E003"
@@ -140,14 +141,14 @@ def test_shared_names_resolve_to_lending_only_when_they_come_from_lending():
 
 
 def test_dispatch_errors_carry_their_pallet_and_guide():
-    error = chain_error_from_dispatch({"Module": {"index": LENDING_PALLET_INDEX, "error": "0x0b"}})
+    error = chain_error_from_dispatch({"Module": {"index": LENDING_PALLET_INDEX, "error": "0x0c"}})
     assert (error.name, error.pallet) == ("InsufficientBalance", "Lending")
-    assert error.lending_guide().code == "LEND-E011"
+    assert error.lending_guide().code == "LEND-E012"
     payload = error.to_dict()
     # The existing keys keep their meaning; the guide is additive.
     assert payload["name"] == "InsufficientBalance"
     assert payload["code"] == "insufficient_balance"
-    assert payload["guide"]["code"] == "LEND-E011"
+    assert payload["guide"]["code"] == "LEND-E012"
     assert "guide" not in ChainError("x", "InsufficientBalance").to_dict()
 
 
@@ -233,12 +234,12 @@ def test_verbose_adds_the_technical_details(substrate):
 
 
 def test_a_refused_borrow_open_names_the_borrow_commands(substrate):
-    _refuse(substrate, "quote_open_long", 17)
+    _refuse(substrate, "quote_open_long", 18)
     result = _invoke(
         "lending", "borrow", "open", "--netuid", "3", "--tao", "1", "--hotkey", BOB_HOT
     )
     assert result.exit_code == 1, result.output
-    assert "error[LEND-E017]" in result.output
+    assert "error[LEND-E018]" in result.output
     assert "InsufficientStake" in result.output
     assert "`btcli stake list`" in result.output
     assert "Open long" not in result.output
@@ -265,10 +266,10 @@ def test_a_refused_close_stops_before_the_review(substrate):
 
 
 def test_a_shared_error_name_from_a_lending_command_is_the_lending_error(substrate):
-    _refuse(substrate, "quote_open_short", 11)
+    _refuse(substrate, "quote_open_short", 12)
     result = _invoke(*SHORT_OPEN)
     assert result.exit_code == 1, result.output
-    assert "error[LEND-E011]: Your wallet does not have enough free TAO for this." in result.output
+    assert "error[LEND-E012]: Your wallet does not have enough free TAO for this." in result.output
     assert "`btcli wallet balance`" in result.output
 
 
@@ -353,14 +354,16 @@ def test_show_explains_a_close_that_is_not_possible(substrate):
         },
         "sale_value": 5 * 10**8,
         "rate_bps": 2_000,
+        "ends_from": now + 50_000,
+        "ends_by": now + 57_200,
     }
     substrate.seed_runtime("LendingRuntimeApi", "position", None)
     substrate.seed_runtime("LendingRuntimeApi", "long_position", borrow)
     substrate.seed_runtime("LendingRuntimeApi", "buy_long_position", None)
-    _refuse(substrate, "quote_close_long", 12)
+    _refuse(substrate, "quote_close_long", 13)
     result = _invoke("lending", "show", "--netuid", "1")
     assert result.exit_code == 0, result.output
-    assert "not possible (LEND-E012 CloseInsolvent): This position cannot be closed now" in (
+    assert "not possible (LEND-E013 CloseInsolvent): This position cannot be closed now" in (
         result.output
     )
     # The JSON keeps the chain's name.
@@ -380,8 +383,7 @@ def test_the_short_review_says_what_happens_and_how_long(substrate):
     assert "the chain mints 1.000000000α₇ and sells it into the pool" in out
     assert "you lock" in out and "τ3.250000000 of collateral" in out
     assert "least accepted" in out
-    assert "end date" in out and "stays open until you close it" in out
-    assert "longest duration" not in out
+    assert "longest duration" in out and "none: a short stays open" in out
     assert "interest charged" in out and "1,800 blocks (about 6h)" in out
     assert "at most 200.00% a year" in out
     assert "estimated fee" in out
@@ -394,7 +396,7 @@ def test_the_long_review_says_what_happens_and_the_question_has_no_none(substrat
     assert "refusing to submit without confirmation" in out
     assert "what happens" in out
     assert "the pool lends τ1.000000000, which buys about 0.900000000α₁" in out
-    assert "end date" in out
+    assert "longest duration" in out
     assert "None" not in out
     assert "against the stake the cover needs on" in out
 

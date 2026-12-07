@@ -25,8 +25,8 @@ app = typer.Typer(
         "falls. A borrow locks alpha from your stake and pays you TAO from the subnet "
         "pool. A long locks alpha too, and the chain spends the borrowed TAO on more "
         "alpha and locks it: it gains alpha when the price rises. All three pay "
-        "interest and take no top-up. None has an end date: a position stays open "
-        "until you close it, its collateral runs out, or its subnet is dissolved.\n\n"
+        "interest and take no top-up. A short stays open until you close it or it "
+        "defaults; a borrow or a long ends after a fixed number of blocks.\n\n"
         "You name the size. The command reads the chain's quote and fills in the "
         "collateral. It locks a cushion on top of what the cover needs now, so that "
         "a move of the pool within --rate-tolerance (5% unless you set it) between "
@@ -107,6 +107,20 @@ def _by_block(block: int, now: int, seconds_per_block: float) -> str:
     )
 
 
+def _end_window(position: dict, now: int, seconds_per_block: float) -> str:
+    """The window in which the chain ends a position: a random block of it."""
+    start, last = position["ends_from"], position["ends_by"]
+    if now < start:
+        return (
+            f"a random block from {start:,} to {last:,} "
+            f"(the window starts in {_duration(start - now, seconds_per_block)})"
+        )
+    return _by_block(last, now, seconds_per_block)
+
+
+_SHORT_END = "never: a short has no end date"
+
+
 def _switch(enabled: bool) -> str:
     return "on" if enabled else "off"
 
@@ -140,9 +154,9 @@ def show_market(
 
     Shows the pool, the alpha price in TAO, whether new shorts, borrows and longs
     can open, their yearly interest rates, and how much room is left for new
-    borrows and longs: what one more of them can borrow under the cap they
-    share. Shorts have no such cap. With --json it prints the `lending_market`
-    read and the three switches.
+    positions. The room is what one more position can add under the cap of its
+    side; borrows and longs share one cap. With --json it prints the
+    `lending_market` read and the three switches.
 
     Examples:
 
@@ -161,6 +175,7 @@ def show_market(
     if market is None:
         app_ctx.output.error(f"netuid {netuid} does not exist")
         raise typer.Exit(1)
+    short_cap = _percent(params["short"]["max_short_share_bps"])
     long_cap = _percent(params["long"]["max_long_share_bps"])
     app_ctx.output.detail(
         f"lending market on netuid {netuid}",
@@ -174,6 +189,9 @@ def show_market(
                 "base interest rate": _yearly(market["short_base_rate_bps"]),
                 "alpha owed by all shorts": str(market["short_alpha_owed"]),
                 "TAO locked from their sales": str(market["short_proceeds_tao"]),
+                "room for new shorts": (
+                    f"{market['short_room_tao']} of sales (cap: {short_cap} of the pool TAO)"
+                ),
             },
             "borrows and longs": {
                 "new borrows": _open_status(params["longing_enabled"], market, "borrows"),
@@ -212,10 +230,9 @@ def show_params(ctx: typer.Context):
     """Show the three switches and every lending parameter in force.
 
     Shows whether new shorts, borrows and longs can open anywhere, how much
-    collateral each needs, the cap on loans, the interest headroom of a loan's
-    cover (in blocks, with the approximate time), and the interest settings.
-    No position has an end date. With --json it prints the `lending_params`
-    read: rates and shares in basis points, block counts in blocks.
+    collateral each needs, the caps, the longest durations (in blocks, with the
+    approximate time), and the interest settings. With --json it prints the
+    `lending_params` read: rates and shares in basis points, durations in blocks.
 
     Examples:
 
@@ -236,13 +253,12 @@ def show_params(ctx: typer.Context):
         "new longs": _switch(params["buy_longing_enabled"]),
         "shorts": {
             "collateral and sale TAO needed": f"{_times(short['cover_bps'])} the short's value",
+            "cap on all shorts": f"{_percent(short['max_short_share_bps'])} of the pool TAO",
         },
         "borrows and longs": {
             "cover scale": _times(long["dump_cover_bps"]) if long["dump_cover_bps"] else "off",
             "cap on all loans": f"{_percent(long['max_long_share_bps'])} of the pool TAO",
-            "interest the cover holds": (
-                f"{_blocks(long['max_long_duration_blocks'], seconds)} at the highest rate"
-            ),
+            "longest duration": _blocks(long["max_long_duration_blocks"], seconds),
         },
         "interest and size": _interest_fields(params["lending"], seconds),
     }
@@ -285,7 +301,7 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
             str(short["amount_alpha"]),
             str(short["collateral_tao"]),
             _yearly(short["rate_bps"]),
-            _by_block(short["charge_by"], now, seconds),
+            _SHORT_END,
         ]
         for short in shorts
     ] + [
@@ -295,14 +311,14 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
             str(long["amount_tao"]),
             str(long["collateral_alpha"]),
             _yearly(long["rate_bps"]),
-            _by_block(long["charge_by"], now, seconds),
+            _end_window(long, now, seconds),
         ]
         for side, positions in (("borrow", borrows), ("long", longs))
         for long in positions
     ]
     app_ctx.output.columns(
         "lending positions",
-        ["side", "netuid", "owes", "locked collateral", "interest", "next charge"],
+        ["side", "netuid", "owes", "locked collateral", "interest", "ended by the chain"],
         rows,
         [{"side": "short", **short} for short in shorts]
         + [{"side": "borrow", **borrow} for borrow in borrows]
@@ -351,6 +367,7 @@ def _short_fields(short: dict, close: Any, now: int, seconds: float) -> dict[str
         ),
         "interest rate": _yearly(short["rate_bps"]),
         "next charge": _by_block(short["charge_by"], now, seconds),
+        "ended by the chain": _SHORT_END,
         "a close now": closing,
     }
 
@@ -372,6 +389,7 @@ def _buy_long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[s
         "stake hotkey": long["hotkey"],
         "interest rate": _yearly(long["rate_bps"]),
         "next charge": _by_block(long["charge_by"], now, seconds),
+        "ended by the chain": _end_window(long, now, seconds),
         "a close now": closing,
     }
 
@@ -392,6 +410,7 @@ def _long_fields(long: dict, close: Any, now: int, seconds: float) -> dict[str, 
         "stake hotkey": long["hotkey"],
         "interest rate": _yearly(long["rate_bps"]),
         "next charge": _by_block(long["charge_by"], now, seconds),
+        "ended by the chain": _end_window(long, now, seconds),
         "a close now": closing,
     }
 
@@ -406,9 +425,11 @@ def show_position(
     """Show a coldkey's short, borrow and long on a subnet, and what a close would do now.
 
     Interest is charged once in every charge window, at a random block that no
-    one knows ahead of time. No position has an end date: it stays open until
-    you close it, a charge uses up its collateral (it then defaults), or its
-    subnet is dissolved.
+    one knows ahead of time. A short has no end date: it stays open until you
+    close it or a charge finds it under its cover and defaults it. A borrow or
+    a long that is still open after the longest duration (7 days at launch) is
+    ended by the chain at a random block of the next day, and defaults. Close it
+    yourself before that if you want your own price limit.
 
     Examples:
 
@@ -546,8 +567,8 @@ _HELP = {
         "the sale together with TAO collateral taken from your free balance. You owe "
         "the alpha back. The command works out the collateral, with a 5% safety "
         "cushion unless you set --rate-tolerance or --collateral. Interest is taken "
-        "from the collateral and burned. The short has no end date: it stays open "
-        f"until you close it or its collateral runs out. {_REVIEW}",
+        "from the collateral. The short has no end date: it stays open until you "
+        f"close it or it defaults. {_REVIEW}",
         [
             "btcli lending short open --netuid 1 --alpha 10",
             "btcli lending short open --netuid 1 --alpha 10 --rate-tolerance 0.1",
@@ -575,8 +596,8 @@ _HELP = {
         "name). The command works out the other amount with a 5% safety cushion "
         "unless you set --rate-tolerance or --collateral. Interest is paid by selling "
         "some of the locked alpha. Close it by repaying the TAO to unlock the alpha; "
-        "it has no end date. The chain calls this a long (open_long). "
-        f"{_REVIEW}",
+        "the chain ends it by itself after its longest duration. The chain calls "
+        f"this a long (open_long). {_REVIEW}",
         [
             "btcli lending borrow open --netuid 1 --tao 10 --hotkey HOTKEY",
             "btcli lending borrow open --netuid 1 --alpha 500 --hotkey HOTKEY",
@@ -600,8 +621,8 @@ _HELP = {
         "long closes. Name the alpha to lock (--alpha) or the TAO to borrow (--tao), "
         "and the hotkey your stake is on (--hotkey). The buy fails rather than return "
         "more than --rate-tolerance (5% unless you set it) less alpha than quoted. "
-        "Interest is paid by selling some of the locked alpha. The long has no end "
-        f"date: it stays open until you close it or its locked alpha runs out. {_REVIEW}",
+        "Interest is paid by selling some of the locked alpha, and the chain ends the "
+        f"long by itself after its longest duration. {_REVIEW}",
         [
             "btcli lending long open --netuid 1 --tao 10 --hotkey HOTKEY",
             "btcli lending long open --netuid 1 --alpha 500 --hotkey HOTKEY",
@@ -669,17 +690,17 @@ _ROOT_HELP = {
     ),
     "set_short_params": (
         "Change the settings of shorts: how much collateral a short must lock (cover, "
-        "in basis points; 10,000 = 1 times). See the value in force with "
-        "`btcli lending params`.",
+        "in basis points; 10,000 = 1 times), the share of a pool all shorts may take, "
+        "and the longest duration in blocks. Settings you leave out keep their value; "
+        "see the values in force with `btcli lending params`.",
         [
             "btcli lending params",
-            "btcli lending set-short-params --cover-bps 40000",
+            "btcli lending set-short-params --max-short-duration-blocks 50400",
         ],
     ),
     "set_long_params": (
         "Change the settings of borrows and longs: the cover scale (in basis points), "
-        "the share of a pool they may borrow, and the blocks of interest at the "
-        "highest rate that the cover of an open holds; no loan ends by time. "
+        "the share of a pool they may borrow, and the longest duration in blocks. "
         "Settings you leave out keep their value; see the values in force with "
         "`btcli lending params`.",
         [

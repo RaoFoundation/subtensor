@@ -18,6 +18,42 @@ use crate::{
     math::{RAO, base_rate_bps},
 };
 
+/// The highest `max_short_share_bps` root can set: no limit but the type.
+///
+/// FILL-IN 43. The cap of the shorts is `proceeds total <= share * pool TAO`. The proceeds
+/// come out of the pool, so a share of `s` lets the shorts take at most `s / (1 + s)` of
+/// the TAO the pool would hold with no short: half of it at 10,000 bps, and at this value
+/// all of it but one part in 429,497. That is no cap. A short gets its TAO by a sale, so
+/// the price falls as it takes it, the TAO stays locked in custody, and the cover asks
+/// for collateral on top: the sale limits itself, and the mint stops at the alpha supply
+/// cap. So no hard bound is kept for shorts.
+pub const MAX_SHORT_SHARE_BPS: u32 = u32::MAX;
+
+/// The highest `max_long_share_bps` root can set: 900% of the pool TAO that is left.
+///
+/// FILL-IN 44. A hard safety bound. The cap of the longs is
+/// `lift total <= share * pool TAO after the lift`. A lift takes TAO and alpha out of the
+/// pool and does not move the price, and the holder keeps the TAO: nothing but the dump
+/// cover makes a lift dear, and root can turn the dump cover off. A share of `s` lets the
+/// longs lift `s / (1 + s)` of the pool: half of it at 10,000 bps, and with no bound all
+/// of it but one rao. A pool with less than the swap's minimum reserve trades for no one:
+/// no stake is sold, no short is closed. With this bound the pool keeps at least one
+/// tenth of the TAO, and of the alpha, it would hold with no long.
+pub const MAX_LONG_SHARE_BPS: u32 = 90_000;
+
+/// The highest maximum duration of a long root can set: no limit but the type. At 12
+/// seconds a block it is about 1,630 years: the chain never ends a long. A short has no
+/// maximum duration.
+///
+/// FILL-IN 45. Every sum with a duration is in `u64` and saturates (`schedule`), so no
+/// block number wraps: an end window that would start after the last block number never
+/// starts. The dump cover of a long holds the interest of the whole duration at the rate
+/// cap (`Pallet::dump_cover`): the longer the duration, the more alpha an open needs. At
+/// this value that interest is thousands of times the lifted TAO, so in practice no long
+/// opens while the dump cover is on. An interest the pool could not pay is a refusal,
+/// never a wrong amount.
+pub const MAX_DURATION_BLOCKS: u32 = u32::MAX;
+
 /// Why a parameter group was refused (surfaced as `InvalidParams`): the field out of bounds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OutOfRange(pub &'static str);
@@ -35,7 +71,7 @@ fn ensure_range<V: PartialOrd>(
 }
 
 /// Short parameters (`set_short_params`).
-#[freeze_struct("9f7efcaabb670f8b")]
+#[freeze_struct("e55a1becd41fd1a5")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -43,23 +79,36 @@ pub struct ShortParams {
     /// Cover multiple `M` in bps: a short opens only with `C + P >= M * max(P, q * spot)`,
     /// with the spot price of the start of the block.
     pub cover_bps: u32,
+    /// The open-interest cap in bps: the proceeds of a subnet's open shorts may be at most
+    /// this share of its pool TAO at the start of the block of an open, less the proceeds
+    /// of that open.
+    pub max_short_share_bps: u32,
 }
 
 impl Default for ShortParams {
     fn default() -> Self {
-        Self { cover_bps: 40_000 }
+        Self {
+            cover_bps: 40_000,
+            max_short_share_bps: 100,
+        }
     }
 }
 
 impl ShortParams {
     /// Checks every bound of this group.
     pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)
+        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
+        ensure_range(
+            "max_short_share_bps",
+            self.max_short_share_bps,
+            1,
+            MAX_SHORT_SHARE_BPS,
+        )
     }
 }
 
 /// Long parameters (`set_long_params`).
-#[freeze_struct("325a4e23605d32bd")]
+#[freeze_struct("685192208ca77a0e")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -74,10 +123,7 @@ pub struct LongParams {
     /// be at most this share of its pool TAO after the lift of an open, on the pool of the
     /// start of the block and on the live pool.
     pub max_long_share_bps: u32,
-    /// Blocks of interest at the rate cap that the dump cover of an open holds as headroom
-    /// (`Pallet::dump_cover`). It ends no long: positions never end by time.
-    // FILL-IN, awaiting the owner: this field is kept as the horizon of the cover's
-    // interest headroom, rather than deleted or replaced by a constant.
+    /// Blocks after which a long expires and the chain defaults it.
     pub max_long_duration_blocks: u32,
 }
 
@@ -95,12 +141,17 @@ impl LongParams {
     /// Checks every bound of this group.
     pub fn validate(&self) -> Result<(), OutOfRange> {
         ensure_range("dump_cover_bps", self.dump_cover_bps, 0, 100_000)?;
-        ensure_range("max_long_share_bps", self.max_long_share_bps, 1, 10_000)?;
+        ensure_range(
+            "max_long_share_bps",
+            self.max_long_share_bps,
+            1,
+            MAX_LONG_SHARE_BPS,
+        )?;
         ensure_range(
             "max_long_duration_blocks",
             self.max_long_duration_blocks,
             7_200,
-            2_628_000,
+            MAX_DURATION_BLOCKS,
         )
     }
 }

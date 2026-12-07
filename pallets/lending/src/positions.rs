@@ -10,8 +10,8 @@
 //! formula ([`Pallet::buy_cost`]).
 //!
 //! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
-//! fee. The trade the chain makes pays none: the buy-back of a default. Interest makes no
-//! trade: it is burned as TAO from the collateral.
+//! fee. The trades the chain makes pay none: the buy-back of a default. The interest of a
+//! short is no trade: it is burned. A short has no end date: the chain never closes it.
 //!
 //! A close takes TAO from the short's custody only, its proceeds and its collateral, and
 //! never from the holder's free balance. If they do not pay for all of `q`, the close is
@@ -37,7 +37,10 @@ use crate::{
     Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, Pallet,
     Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
-    math::{ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor},
+    math::{
+        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor,
+        within_share,
+    },
     params::{LendingParams, ShortParams},
     pool::Pool,
     types::{Position, Side},
@@ -64,7 +67,7 @@ pub struct Sale {
 pub enum Fee {
     /// The fee of any swap: a trade a holder asks for.
     Normal,
-    /// No fee: a trade the chain makes for lending (interest, a default).
+    /// No fee: a trade the chain makes for lending (the buy-back of a default).
     None,
 }
 
@@ -90,7 +93,7 @@ pub struct BoughtBack {
 /// What a close did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Closed {
-    /// Interest settled from the collateral and burned as TAO.
+    /// Interest settled from the collateral and burned.
     pub interest: u64,
     /// TAO the buy-back cost.
     pub cost: u64,
@@ -144,15 +147,13 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
-    /// collateral pays: the TAO leaves custody and total issuance, and no pool or account is
-    /// credited. The amount comes out of the collateral only ([`Position::accrue_to`]):
-    /// the proceeds are never charged. Then writes the books down to what custody holds,
-    /// if the burn left dust the chain removed. Returns the interest burned, in rao TAO.
+    /// collateral pays ([`Self::burn_short_interest`]). Then writes the books down to what
+    /// custody holds, if the payment left dust the chain removed. Returns the interest
+    /// paid, in rao TAO.
     ///
     /// This is the accrual of a close and of a scheduled charge. It never defaults the
     /// position: interest the collateral cannot pay stays due until a scheduled charge
-    /// defaults the short, and is forgiven at a close. It makes no trade, so it moves
-    /// neither the pool's TAO nor its alpha.
+    /// defaults the short, and is forgiven at a close.
     pub(crate) fn settle_interest(
         netuid: NetUid,
         who: &T::AccountId,
@@ -171,7 +172,7 @@ impl<T: Config> Pallet<T> {
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
         );
-        let tao = Self::burn(custody, amount);
+        let tao = Self::burn_short_interest(custody, amount);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
@@ -181,6 +182,14 @@ impl<T: Config> Pallet<T> {
         let written_off = Self::follow_custody(pos, custody);
         Self::lower_proceeds_total(netuid, written_off);
         tao
+    }
+
+    /// Pays `amount` rao of interest out of `custody`: the TAO is burned. It leaves the
+    /// collateral and total issuance, and no account and no pool is credited: the pool of
+    /// the subnet is not touched, and no trade is made. The debt of the short is not
+    /// lowered by it. Returns the TAO burned. It cannot fail.
+    fn burn_short_interest(custody: &T::AccountId, amount: u64) -> u64 {
+        Self::burn(custody, amount)
     }
 
     /// Moves up to `amount` rao of `from` into the pool of `netuid`, with no alpha out: TAO
@@ -211,7 +220,7 @@ impl<T: Config> Pallet<T> {
         residual: u64,
     ) {
         Positions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::Short, netuid, who, pos.charge_by);
+        Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
         Self::drop_idle_debt_index(netuid);
@@ -222,14 +231,16 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Removes the records a position of either side shares with the other: its scheduled
-    /// charge, the holder's entry and the count.
+    /// charge, the end entry of a long, the holder's entry and the count.
     pub(crate) fn drop_position_records(
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
         charge_by: BlockNumberFor<T>,
+        opened_at: BlockNumberFor<T>,
     ) {
         Self::unschedule_charge(side, netuid, who, charge_by);
+        Self::unschedule_end(side, netuid, who, opened_at);
         HolderPositions::<T>::mutate_exists(who, |held| {
             if let Some(list) = held {
                 list.retain(|entry| *entry != (side, netuid));
@@ -242,15 +253,17 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Adds the records a new position of either side shares with the other: its first
-    /// scheduled charge, the holder's entry and the count. Refuses a holder who already
-    /// holds the most positions.
+    /// scheduled charge, the end entry of a long, the holder's entry and the count. A short
+    /// gets no end entry. Refuses a holder who already holds the most positions.
     pub(crate) fn add_position_records(
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
         charge_by: BlockNumberFor<T>,
+        opened_at: BlockNumberFor<T>,
     ) -> DispatchResult {
         Self::schedule_charge(side, netuid, who, charge_by);
+        Self::schedule_end(side, netuid, who, opened_at);
         HolderPositions::<T>::try_append(who, (side, netuid))
             .map_err(|()| Error::<T>::TooManyPositions)?;
         TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
@@ -382,15 +395,15 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Checks 5 to 7 of an open, and the mint and sale they read: the size, the supply cap,
-    /// the sale and its slippage bound and the minimum size, in that order. The sale is
-    /// executed here; the caller's storage layer rolls it back if this or a later check
-    /// fails. The proceeds stay on the subnet account.
+    /// Checks 5 to 8 of an open, and the mint and sale they read: the size, the supply cap,
+    /// the sale and its slippage bound, the minimum size and the open-interest cap, in that
+    /// order. The sale is executed here; the caller's storage layer rolls it back if this or
+    /// a later check fails. The proceeds stay on the subnet account.
     ///
-    /// The minimum size and the cover read `pool` and not the live pool: an open passes the
-    /// pool of the start of the block, so neither the short's own sale nor a trade earlier
-    /// in the same block moves what the short is held to. There is no cap on the size of a
-    /// short, or on the shorts of a subnet, beyond the cover.
+    /// The minimum size, the open-interest cap and the cover read `pool` and not the live
+    /// pool: an open passes the pool of the start of the block, so neither the short's own
+    /// sale nor a trade earlier in the same block moves what the short is held to. The cap
+    /// is on that pool's TAO less the proceeds of this sale.
     pub(crate) fn mint_and_check(
         netuid: NetUid,
         q: u64,
@@ -416,6 +429,13 @@ impl<T: Config> Pallet<T> {
             notional >= lending.min_notional,
             Error::<T>::BelowMinNotional
         );
+        let pool_tao_after = pool.tao.saturating_sub(proceeds);
+        let proceeds_total =
+            u128::from(ShortProceedsTotal::<T>::get(netuid)).saturating_add(u128::from(proceeds));
+        ensure!(
+            within_share(proceeds_total, pool_tao_after, short.max_short_share_bps),
+            Error::<T>::ShortInterestCapExceeded
+        );
         Ok(Sale {
             proceeds,
             notional,
@@ -423,7 +443,7 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// `open_short`: the nine checks of the spec in their order, then the position. The sale
+    /// `open_short`: the ten checks of the spec in their order, then the position. The sale
     /// runs before the checks that read its result, so the whole call is one storage layer: a
     /// refused open leaves nothing behind, however it was called.
     pub(crate) fn do_open_short(
@@ -511,7 +531,7 @@ impl<T: Config> Pallet<T> {
         let seen = Self::open_debt_index(netuid, now, &lending).sums;
         let pos = Position::open(q, sale.proceeds, collateral, now, charge_by, seen);
         Positions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::Short, netuid, who, charge_by)?;
+        Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
         SyntheticOutstanding::<T>::insert(
             netuid,
             SyntheticOutstanding::<T>::get(netuid)

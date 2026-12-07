@@ -8,12 +8,13 @@ description: "The short a coldkey holds on a subnet, or None."
 A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
 short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
 locked in the `custody` account; interest is taken from the collateral, so it
-falls. The interest is burned as TAO; it does not lower `amount_alpha`.
-`debt_value_tao` is the alpha owed at the spot price now. `rate_bps` is its
-yearly rate now, in bps. `opened_at` and `charge_by` are block numbers. The
-next interest charge is at a random block, at the latest `charge_by`; no one
-knows the block ahead of time. A short has no end date: it stays open until
-its holder closes it, it defaults, or its subnet is dissolved.
+falls. The interest is burned as TAO; it does not touch the pool and does not
+lower `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
+`rate_bps` is its yearly rate now, in bps. `opened_at` and `charge_by` are
+block numbers. The next interest charge is at a random block, at the latest
+`charge_by`; no one knows the block ahead of time. A short has no end date:
+it stays open until the holder closes it or a charge finds it under its
+cover and defaults it.
 
 **Category:** Lending
 
@@ -51,6 +52,6 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.position`](/code/runtime/src/lib.rs#L2964-L2969)
+- Runtime API [`LendingRuntimeApi.position`](/code/runtime/src/lib.rs#L2957-L2962)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

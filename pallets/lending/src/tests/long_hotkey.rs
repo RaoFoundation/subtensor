@@ -188,6 +188,16 @@ fn returned_to_owner_hotkey() -> Vec<(U256, U256, U256, u64)> {
         .collect()
 }
 
+fn refused_returns() -> Vec<(U256, U256)> {
+    lending_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::CollateralReturnRefused { who, hotkey, .. } => Some((who, hotkey)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn set_long_params(change: impl FnOnce(&mut LongParams)) {
     let mut params = LongParamsStore::<Test>::get();
     change(&mut params);
@@ -242,6 +252,45 @@ fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked(
     }
 }
 
+// Audit finding L1, at the end the chain makes: the expiry of the long refunds the
+// collateral its default does not keep. With the hotkey retired and reserved, the refund
+// goes to the owner hotkey of the subnet, and the holder can unstake it.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn collateral_of_an_expired_long_on_a_retired_and_reserved_hotkey_can_be_unstaked() {
+    for kind in KINDS {
+        new_test_ext().execute_with(|| {
+            let netuid = subnet_with_hank();
+            let owner = owner_hotkey(netuid);
+            set_long_params(|params| params.max_long_duration_blocks = 7_200);
+            kind.open(hank(), netuid, validator());
+            let opened = kind.position(hank(), netuid).unwrap();
+            let expiry = Lending::long_expires_at(opened.opened_at);
+
+            retire_validator_hotkey();
+            reserve_as_coldkey_swap_destination(validator());
+            run_lending_to(expiry - 1);
+            assert!(kind.position(hank(), netuid).is_some());
+            System::reset_events();
+            run_lending_to(expiry);
+
+            assert!(kind.position(hank(), netuid).is_none());
+            assert!(refused_returns().is_empty());
+            assert_eq!(stake_on(hank(), validator(), netuid), 0);
+            let returned = stake_on(hank(), owner, netuid);
+            assert!(returned > 0);
+            assert_eq!(
+                returned_to_owner_hotkey(),
+                vec![(hank(), validator(), owner, returned)]
+            );
+            assert!(!listed(hank(), validator()));
+
+            assert_can_unstake(netuid, owner, returned);
+            assert_invariants();
+        });
+    }
+}
+
 /// A retired hotkey that nothing reserves becomes the holder's hotkey again, and takes the
 /// collateral: the owner hotkey is for a hotkey that cannot.
 #[test]
@@ -270,8 +319,8 @@ fn a_retired_hotkey_that_can_be_the_holders_again_takes_the_collateral() {
 
 /// The owner hotkey of the subnet cannot take the collateral either: the subnet stores no
 /// owner hotkey, or the one it stores is no hotkey account. The long is not ended. A close
-/// is refused and changes nothing, and the long stays open however long it runs: it never
-/// ends by time. Once a hotkey can take the collateral, the holder's close goes through.
+/// is refused and changes nothing. An expiry is refused: the long stays open, and the
+/// chain ends it at a later scheduled charge, once a hotkey can take the collateral.
 #[test]
 fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
     for kind in KINDS {
@@ -290,6 +339,7 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 set_long_params(|params| params.max_long_duration_blocks = 7_200);
                 kind.open(hank(), netuid, validator());
                 let opened = kind.position(hank(), netuid).unwrap();
+                let expiry = Lending::long_expires_at(opened.opened_at);
                 retire_validator_hotkey();
                 reserve_as_coldkey_swap_destination(validator());
                 if owner_row_missing {
@@ -305,13 +355,20 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 );
                 assert_eq!(kind.position(hank(), netuid), Some(opened.clone()));
 
-                // Far past the former maximum duration the long is still open: nothing
-                // ends it by time.
+                // The expiry is refused: the long stays open, out of the expiry index.
+                run_lending_to(expiry - 1);
                 System::reset_events();
-                run_lending_to(opened.opened_at + 3 * 7_200);
+                run_lending_to(expiry);
+                assert_eq!(refused_returns(), vec![(hank(), validator())]);
                 assert!(returned_to_owner_hotkey().is_empty());
                 let open = kind.position(hank(), netuid).expect("the long stays open");
                 assert!(open.collateral > 0);
+                assert!(!Lending::end_is_scheduled(
+                    kind.side(),
+                    netuid,
+                    &hank(),
+                    open.opened_at
+                ));
                 // No alpha is on an address the holder cannot unstake from.
                 for address in [validator(), owner, placeholder] {
                     assert_eq!(stake_on(hank(), address, netuid), 0);
@@ -319,15 +376,15 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 assert!(listed(hank(), validator()));
                 assert_invariants();
 
-                // The owner hotkey is usable again. The holder's close goes through, and
-                // the collateral goes there.
+                // The owner hotkey is usable again. The next scheduled charge of the long
+                // ends it, and the refund goes there.
                 if owner_row_missing {
                     Owner::<Test>::insert(owner, owner_coldkey);
                 } else {
                     SubnetOwnerHotkey::<Test>::insert(netuid, owner);
                 }
                 System::reset_events();
-                assert_ok!(kind.close(hank(), netuid));
+                run_lending_to(charge_block(kind.side(), hank(), netuid));
 
                 assert!(kind.position(hank(), netuid).is_none());
                 let returned = stake_on(hank(), owner, netuid);
@@ -400,12 +457,11 @@ fn lending_settles_every_long_before_the_cleanup_removes_the_owner_hotkey() {
         flag(netuid);
         assert!(has_longs() && stores_owner_hotkey());
 
-        // Small idle steps, so that the cleanup stops between its phases: room for one page
-        // of the settlement and a little more.
-        let step = Lending::dissolution_page_weight().ref_time() + 2_000_000_000;
+        // Small idle steps, so that the cleanup stops between its phases.
+        const STEP: u64 = 2_000_000_000;
         let mut steps = 0;
         while has_longs() {
-            SubtensorModule::on_idle(System::block_number(), Weight::from_parts(step, u64::MAX));
+            SubtensorModule::on_idle(System::block_number(), Weight::from_parts(STEP, u64::MAX));
             System::set_block_number(System::block_number() + 1);
             steps += 1;
             assert!(steps < 64, "the settlement of the longs stalled");
@@ -413,9 +469,8 @@ fn lending_settles_every_long_before_the_cleanup_removes_the_owner_hotkey() {
             assert!(stores_owner_hotkey());
         }
 
-        // The longs are settled in pages at the start of the staker walk, which waits for
-        // them. The cleanup is still at the staker walk, and the subnet still stores its
-        // owner hotkey.
+        // The longs are settled in the phase that counts the subnet's alpha. The cleanup
+        // is now at the staker walk, and the subnet still stores its owner hotkey.
         assert_eq!(
             CurrentDissolveCleanupStatus::<Test>::get().map(|status| status.phase),
             Some(DissolveCleanupPhase::AlphaInOutStakesSettleStakes)
@@ -522,6 +577,7 @@ fn the_hotkey_of_a_long_leaves_the_list_when_the_long_ends_with_no_stake() {
             let netuid = subnet_with_hank();
             set_long_params(|params| params.max_long_duration_blocks = 7_200);
             kind.open(hank(), netuid, validator());
+            let opened = kind.position(hank(), netuid).unwrap();
             assert_eq!(stake_on(hank(), validator(), netuid), 0);
             assert_eq!(StakingHotkeys::<Test>::get(hank()), vec![validator()]);
 
@@ -530,11 +586,10 @@ fn the_hotkey_of_a_long_leaves_the_list_when_the_long_ends_with_no_stake() {
             assert_eq!(StakingHotkeys::<Test>::get(hank()), vec![validator()]);
             assert_eq!(kind.position(hank(), netuid).unwrap().hotkey, validator());
 
-            // The price falls so far that the alpha of the long sells for less than what
-            // the long owes: its next scheduled charge sells all of it and defaults it,
-            // and nothing is returned.
+            // The price falls so far that the alpha of the long sells for less than its
+            // lifted TAO: the default at the expiry keeps all of it and returns nothing.
             set_spot(netuid, 0.000_01);
-            run_lending_to(charge_block(kind.side(), hank(), netuid));
+            run_lending_to(Lending::long_expires_at(opened.opened_at));
 
             assert!(kind.position(hank(), netuid).is_none());
             assert_eq!(stake_on(hank(), validator(), netuid), 0);

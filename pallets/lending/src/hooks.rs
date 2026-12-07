@@ -12,13 +12,11 @@ use crate::{
 
 impl<T: Config> Pallet<T> {
     /// The re-key of [`LendingInterface::on_coldkey_swap`]: every position of `old`, short or
-    /// long, moves to `new`, with its scheduled charge. The TAO of a
-    /// short moves from the custody account derived from `old` to the one derived from
-    /// `new`, so a short's custody is always the account its own key derives. A long locks
+    /// long, moves to `new`, with its scheduled charge and, for a long, its end entry. The
+    /// TAO of a short moves from the custody account derived from `old` to the one derived
+    /// from `new`, so a short's custody is always the account its own key derives. A long locks
     /// no TAO: its alpha is its books and moves with them; collateral that goes back to
-    /// stake later goes to the stake of `new` on the long's hotkey. A long of a subnet whose
-    /// dissolution settlement is summing claims keeps the sum exact under its new key
-    /// ([`Self::follow_rekey_in_claims`]).
+    /// stake later goes to the stake of `new` on the long's hotkey.
     ///
     /// If `new` holds any open position, nothing moves and the result is `Err`: the swap
     /// that called this stops and reverts. Otherwise there is no failure path: every step
@@ -45,7 +43,7 @@ impl<T: Config> Pallet<T> {
         }
         let moved = u32::try_from(held.len()).unwrap_or(u32::MAX);
         for (side, netuid) in held.iter().copied() {
-            let charge_by = match side {
+            let (charge_by, opened_at) = match side {
                 Side::Short => {
                     let Some(mut pos) = Positions::<T>::take(netuid, old) else {
                         continue;
@@ -56,32 +54,34 @@ impl<T: Config> Pallet<T> {
                     let written_off = Self::follow_custody(&mut pos, &to);
                     Self::lower_proceeds_total(netuid, written_off);
                     Positions::<T>::insert(netuid, new, pos);
-                    pos.charge_by
+                    (pos.charge_by, pos.opened_at)
                 }
                 Side::Long => {
                     let Some(pos) = LongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    Self::follow_rekey_in_claims(side, netuid, old, new, &pos);
-                    let charge_by = pos.charge_by;
+                    let moved = (pos.charge_by, pos.opened_at);
                     LongPositions::<T>::insert(netuid, new, pos);
-                    charge_by
+                    moved
                 }
                 Side::BuyLong => {
                     let Some(pos) = BuyLongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    Self::follow_rekey_in_claims(side, netuid, old, new, &pos);
-                    let charge_by = pos.charge_by;
+                    let moved = (pos.charge_by, pos.opened_at);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
-                    charge_by
+                    moved
                 }
             };
-            // The ticket of a position is a hash of its holder: the entry moves to the
+            // The ticket of a position is a hash of its holder: each entry moves to the
             // place of the new holder in the same window.
             if Self::charge_is_scheduled(side, netuid, old, charge_by) {
                 Self::unschedule_charge(side, netuid, old, charge_by);
                 Self::schedule_charge(side, netuid, new, charge_by);
+            }
+            if Self::end_is_scheduled(side, netuid, old, opened_at) {
+                Self::unschedule_end(side, netuid, old, opened_at);
+                Self::schedule_end(side, netuid, new, opened_at);
             }
             Self::deposit_event(Event::PositionRekeyed {
                 old: old.clone(),
@@ -95,13 +95,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The weight of the re-key of `moved` positions: the measured weight of that many
-    /// shorts or that many longs, whichever is larger, so it covers any mix of the two, and
-    /// for each the read and write of a settlement in progress
-    /// ([`Self::follow_rekey_in_claims`]).
+    /// shorts or that many longs, whichever is larger, so it covers any mix of the two.
     fn rekey_weight(moved: u32) -> Weight {
         <T as Config>::WeightInfo::rekey_positions(moved)
             .max(<T as Config>::WeightInfo::rekey_long_positions(moved))
-            .saturating_add(T::DbWeight::get().reads_writes(u64::from(moved), u64::from(moved)))
     }
 }
 
@@ -132,19 +129,7 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
     }
 
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> Weight {
-        Self::start_dissolution(netuid, counted_alpha)
-    }
-
-    fn dissolution_pending(netuid: NetUid) -> bool {
-        Self::dissolution_pending(netuid)
-    }
-
-    fn settle_dissolution_page(netuid: NetUid) -> Weight {
-        Self::settle_dissolution_page(netuid)
-    }
-
-    fn dissolution_page_weight() -> Weight {
-        Self::dissolution_page_weight()
+        Self::settle_at_dissolution(netuid, counted_alpha)
     }
 
     /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`

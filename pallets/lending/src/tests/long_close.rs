@@ -98,6 +98,7 @@ fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
         // Every record of the position is gone.
         assert!(long(alice(), netuid).is_none());
         assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(lift_total(netuid), 0);
@@ -338,19 +339,24 @@ fn switching_longing_off_stops_new_opens_and_nothing_else() {
         assert_eq!(long_charges().len(), 3);
         // A close works.
         assert_ok!(close(alice(), netuid));
-        // A default works: a long with one rao of collateral left defaults at its next
-        // charge.
-        set_long_collateral(netuid, bob(), 1);
+        // An expiry works.
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            crate::params::LongParams {
+                max_long_duration_blocks: 7_200,
+                ..crate::LongParamsStore::<Test>::get()
+            }
+        ));
         System::reset_events();
-        run_lending_to(charge_block(Side::Long, bob(), netuid));
-        assert!(
+        // The two longs that are left end in the first two blocks of their end window.
+        run_lending_to(7_202);
+        assert_eq!(
             lending_events()
                 .iter()
-                .any(|event| matches!(event, Event::LongDefaulted { who, .. } if *who == bob()))
+                .filter(|event| matches!(event, Event::LongExpired { .. }))
+                .count(),
+            2
         );
-        assert!(long(bob(), netuid).is_none());
-        // The last long closes.
-        assert_ok!(close(carol(), netuid));
         assert_eq!(TotalPositions::<Test>::get(), 0);
         // Shorting has its own switch: it is still on.
         open_standard(dave(), netuid);

@@ -26,13 +26,20 @@ with `CoverageNotMet` when the price rose too far. Pass `collateral` to
 lock your own amount; the command then adds no cushion.
 
 Interest accrues in every block and is charged on a fixed interval. It is
-taken from the collateral and burned as TAO; no alpha is traded. This does
-not lower the alpha the short owes. A short whose collateral cannot pay a
-charge defaults: the chain buys the alpha back with the proceeds, as far as
-they reach, and the position ends. A default refunds nothing: TAO the
-buy-back does not spend goes into the pool. Close a short that is in profit
-before its collateral runs out. A short has no end date: the chain never
-closes it by time.
+taken from the collateral and burned as TAO: it leaves the total supply of
+TAO, and the pool is not touched. This does not lower the alpha the short
+owes. A short
+whose collateral cannot pay a charge defaults: the chain buys the alpha
+back with the proceeds, as far as they reach, and the position ends. A
+default refunds nothing: TAO the buy-back does not spend goes into the
+pool. Close a short that is in profit before its collateral runs out. A
+short that is still open after the longest duration (7 days at launch) is
+closed by the chain, in full and with no price bound, at a random block of
+the next day: no one knows the block ahead of time. If the locked TAO cannot
+pay for the whole buy-back, the short stays open and pays the highest rate,
+and the chain tries the close again at each interest charge until the close
+goes through or the short defaults. Close it yourself before the 7 days end
+if you want your own price limit.
 
 A coldkey holds at most one short on a subnet. The open fails rather than
 selling for less than the quote less `rate_tolerance`. A plan's
@@ -42,7 +49,7 @@ selling for less than the quote less `rate_tolerance`. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L654-L665) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L679-L690) |
 
 ## Parameters
 
@@ -96,7 +103,7 @@ result = sub.execute_tool("open_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short` — [`pallets/lending/src/lib.rs#L656`](/code/pallets/lending/src/lib.rs#L654-L665):
+`Lending.open_short` — [`pallets/lending/src/lib.rs#L681`](/code/pallets/lending/src/lib.rs#L679-L690):
 
 ```rust
 #[pallet::call_index(0)]
@@ -113,6 +120,6 @@ pub fn open_short(
 }
 ```
 
-Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L429).
+Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L449).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

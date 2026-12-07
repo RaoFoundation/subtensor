@@ -485,17 +485,6 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
         <() as LendingInterface<U256>>::on_dissolve(NetUid::from(1), 1_000),
         Weight::zero()
     );
-    assert!(!<() as LendingInterface<U256>>::dissolution_pending(
-        NetUid::from(1)
-    ));
-    assert_eq!(
-        <() as LendingInterface<U256>>::settle_dissolution_page(NetUid::from(1)),
-        Weight::zero()
-    );
-    assert_eq!(
-        <() as LendingInterface<U256>>::dissolution_page_weight(),
-        Weight::zero()
-    );
 }
 
 /// Gives the trader `alpha` of stake on a hotkey it owns, counted outside the pool.

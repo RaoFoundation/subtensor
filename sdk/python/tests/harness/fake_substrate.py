@@ -86,7 +86,10 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
     # Lending at its launch parameters, on a pool of 1,000 TAO and 1,000 alpha.
     ("LendingRuntimeApi", "params"): {
         "is_shorting_enabled": True,
-        "short": {"cover_bps": 40_000},
+        "short": {
+            "cover_bps": 40_000,
+            "max_short_share_bps": 100,
+        },
         "lending": {
             "min_notional": 10**9,
             "apr_bps": 2_000,
@@ -111,6 +114,7 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
         "synthetic_outstanding": 0,
         "residual_alpha": 0,
         "short_proceeds_total": 0,
+        "cap_room": 9 * 10**9,
         "staker_yield_bps": 0,
         "base_rate_bps": 2_000,
         "long_lift_total": 0,

@@ -13,8 +13,8 @@
 //! report the amount that moved, so a caller's books follow the amount read. An amount that
 //! cannot be credited (below the existential deposit, into an account that does not exist)
 //! is burned, as the chain burns any such dust. The paths that must not fail (the scheduled
-//! charge, a default, a dissolution settlement and the coldkey-swap re-key) use
-//! only these.
+//! charge, a default, the expiry of a long, a dissolution settlement and the coldkey-swap
+//! re-key) use only these.
 
 use frame_support::traits::{
     Get, Imbalance,

@@ -1,8 +1,8 @@
 //! Longs at subnet dissolution (`SPEC-longs.md` section 10; invariant 10): the collateral of
 //! a long is ordinary alpha in the split of the pot. It gets the share staked alpha gets, of
 //! the pot with the lifted TAO of the longs counted in it, and the long's debt is deducted
-//! from that share. The settlement charges no interest. Its pages do all of it, for every
-//! position of the subnet. The cleanup's own staker walk then pays the pot.
+//! from that share. The settlement charges no interest. The one settlement call does all of
+//! it, for every position of the subnet. The cleanup's own staker walk then pays the pot.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -188,7 +188,6 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
             done,
             Dissolved {
                 shorts: 0,
-                claimed: 1,
                 longs: 1,
                 paid_into_pot: 0,
                 debts_deducted: LIFT,
@@ -202,6 +201,7 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(who).is_empty());
         assert_invariants();
 
@@ -366,11 +366,11 @@ fn the_settlement_charges_a_long_no_interest_whatever_its_rate() {
     });
 }
 
-// Shorts and longs of one subnet: the settlement settles the shorts first, at the moving
+// Shorts and longs of one subnet: the one call settles the shorts first, at the moving
 // price, and puts what they pay into the pot. It then settles every long on one split of
 // that pot. The stakers are not paid here: the cleanup's walk pays the pot.
 #[test]
-fn the_settlement_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it() {
+fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -456,7 +456,6 @@ fn the_settlement_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_
             done,
             Dissolved {
                 shorts: 3,
-                claimed: 4,
                 longs: 4,
                 paid_into_pot: from_shorts,
                 debts_deducted: debts,
@@ -467,14 +466,12 @@ fn the_settlement_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_
         assert_eq!(pot(netuid), pot_before + from_shorts - refunds);
         // No staker is paid by the settlement.
         assert_eq!(staker_balances(), before);
-        // The weight is that of three shorts and four longs, each long read for its claim
-        // and again for its payment.
+        // The weight is that of three shorts and four longs.
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::dissolution_weight(&done),
-            db.reads_writes(8, 12)
+            db.reads_writes(2, 6)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(3))
-                .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
                 .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
         );
 
@@ -615,13 +612,12 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
     });
 }
 
-// A large subnet: 304 stakers on two hotkeys, 20 longs and 30 shorts. The cleanup settles
-// every position in pages, one a block: 30 shorts, 20 claims and 20 payments are more
-// steps than one page does. No staker is paid before the last page. The cleanup's walk
-// then pays the stakers, and every rao of the pot and of the shorts' payments is accounted
-// for.
+// A large subnet: 304 stakers on two hotkeys, 20 longs and 30 shorts. One step of the
+// cleanup settles every position. Nothing of lending is left for a later block. The
+// cleanup's walk then pays the stakers, and every rao of the pot and of the shorts'
+// payments is accounted for.
 #[test]
-fn a_dissolution_settles_every_position_in_pages_and_the_totals_are_the_pot() {
+fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
@@ -673,31 +669,18 @@ fn a_dissolution_settles_every_position_in_pages_and_the_totals_are_the_pot() {
         let counted = begin(netuid).alpha - locked;
         assert!(counted > staked);
 
-        // The idle steps of the cleanup until the last page.
-        let steps = MaxDissolveSettlementsPerBlock::get();
-        assert!(30 + 2 * 20 > steps);
-        let mut events = Vec::new();
-        let mut blocks = 0;
-        loop {
-            System::reset_events();
-            run_block_idle();
-            System::set_block_number(System::block_number() + 1);
-            events.extend(lending_events());
-            blocks += 1;
-            if !Lending::dissolution_pending(netuid) && TotalPositions::<Test>::get() == 0 {
-                break;
-            }
-            // No staker is paid while the settlement is pending.
-            let now: Vec<u64> = stakers.iter().map(|staker| balance(&staker.0)).collect();
-            assert_eq!(now, before);
-        }
-        assert_eq!(blocks, 2);
+        // One idle step of the cleanup.
+        System::reset_events();
+        run_block_idle();
+        System::set_block_number(System::block_number() + 1);
+        let events = lending_events();
         let shorts = settled_shorts(&events);
         let seen = settled_longs(&events);
         assert_eq!((shorts.len(), seen.len()), (30, 20));
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_eq!(scheduled_charges(), 0);
+        assert_eq!(scheduled_ends(), 0);
         for who in longs.iter().map(|long| &long.0).chain(&shorters) {
             assert!(HolderPositions::<Test>::get(who).is_empty());
         }
@@ -798,7 +781,6 @@ fn each_share_is_on_the_pot_plus_the_lift_total_and_each_debt_is_deducted_from_i
             done,
             Dissolved {
                 shorts: 0,
-                claimed: 2,
                 longs: 2,
                 paid_into_pot: 0,
                 debts_deducted: lift_one + lift_two,

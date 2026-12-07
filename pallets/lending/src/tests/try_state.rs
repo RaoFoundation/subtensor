@@ -7,7 +7,6 @@
     clippy::indexing_slicing
 )]
 
-use codec::Encode;
 use frame_support::{BoundedVec, assert_ok};
 use pallet_subtensor::SubnetAlphaOut;
 use sp_core::U256;
@@ -188,13 +187,21 @@ fn the_debt_index_belongs_to_a_subnet_with_open_shorts_and_is_never_behind_a_pos
 }
 
 #[test]
-fn invariant_10_the_schedule() {
+fn invariant_10_the_schedule_and_the_expiry_index() {
     fails_with(
         |netuid| {
             let pos = position(alice(), netuid).unwrap();
             Lending::unschedule_charge(Side::Short, netuid, &alice(), pos.charge_by);
         },
         "position without a scheduled charge",
+    );
+    // A short has no end entry, and needs none.
+    assert_eq!(
+        broken(|netuid| {
+            let pos = position(alice(), netuid).unwrap();
+            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
+        }),
+        Ok(())
     );
     // An entry of the schedule is of an open position, in the window of that position
     // and at the place of its ticket for that window.
@@ -219,16 +226,18 @@ fn invariant_10_the_schedule() {
         entry(Lane::Charge, 9_999, 0, alice()),
         "10: schedule entry is not in the window of its position",
     );
-    // An entry in the window of Alice's short at another place than her ticket is not
-    // hers.
     fails_with(
-        |netuid| {
-            let window = position(alice(), netuid).unwrap().charge_by;
-            let place = alice().using_encoded(|who| {
-                crate::schedule::ticket(Lane::Charge, window, Side::Short, netuid, who)
-            });
-            entry(Lane::Charge, window, place.wrapping_add(1), alice())(netuid);
-        },
+        entry(Lane::LongEnd, 7, 0, carol()),
+        "10: schedule entry without a position",
+    );
+    // A short has no end: an end entry of a short is in the lane of another side.
+    fails_with(
+        entry(Lane::LongEnd, 0, 0, alice()),
+        "10: schedule entry in the lane of another side",
+    );
+    // An entry of the charge window of Alice at another place than her ticket is not hers.
+    fails_with(
+        entry(Lane::Charge, 3_599, 0, alice()),
         "10: schedule entry is not at the place of its ticket",
     );
 }
@@ -277,8 +286,8 @@ fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() 
         }),
         Ok(())
     );
-    // After the last page of the settlement the subnet has no position, no book and no
-    // debt index, and nothing that records a settlement.
+    // The settlement is whole: after it the subnet has no position, no book and no debt
+    // index, and nothing that records a settlement.
     assert_eq!(
         broken(|netuid| {
             assert_ok!(SubtensorModule::do_dissolve_network(netuid));
@@ -308,7 +317,10 @@ fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() 
 fn invariant_13_the_parameters() {
     fails_with(
         |_| {
-            ShortParamsStore::<Test>::put(ShortParams { cover_bps: 9_999 });
+            ShortParamsStore::<Test>::put(ShortParams {
+                cover_bps: 9_999,
+                ..ShortParams::default()
+            });
         },
         "13: ShortParams out of bounds",
     );
@@ -463,13 +475,20 @@ fn the_debt_index_of_a_subnet_with_longs_only() {
 }
 
 #[test]
-fn long_invariant_9_the_schedule_by_side() {
+fn long_invariant_9_the_schedule_and_the_expiry_index_by_side() {
     long_fails_with(
         |netuid| {
             let pos = long(alice(), netuid).unwrap();
             Lending::unschedule_charge(Side::Long, netuid, &alice(), pos.charge_by);
         },
         "position without a scheduled charge",
+    );
+    long_fails_with(
+        |netuid| {
+            let pos = long(alice(), netuid).unwrap();
+            Lending::unschedule_end(Side::Long, netuid, &alice(), pos.opened_at);
+        },
+        "10: position with no scheduled end",
     );
     // An entry of the other side does not stand in for it: Carol holds a short, not a
     // long, and Alice a long, not a short.

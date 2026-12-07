@@ -62,7 +62,7 @@ pub struct Accrual {
 
 /// A short position. Its custody account is derived from its holder, its subnet and
 /// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds`.
-#[freeze_struct("3e389a38a730be73")]
+#[freeze_struct("3cc67aba1253e129")]
 #[derive(
     Clone,
     Copy,
@@ -82,7 +82,8 @@ pub struct Position<BlockNumber> {
     pub proceeds: u64,
     /// `C`: the collateral locked in custody, in rao TAO.
     pub collateral: u64,
-    /// Block the position was opened. It seeds the custody account and the charge schedule.
+    /// Block the position was opened. It seeds the custody account. A short has no end
+    /// date.
     pub opened_at: BlockNumber,
     /// Interest accrual.
     pub accrual: Accrual,
@@ -147,7 +148,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     /// `min(due, C)` from the collateral. Interest the collateral cannot pay stays in
     /// `accrual.due`.
     ///
-    /// Returns what the collateral pays: the caller burns that TAO from custody.
+    /// Returns what the collateral pays: the caller burns that TAO.
     /// Accruing never defaults a position: only the scheduled charge acts on a collateral
     /// of zero with interest still due.
     pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {
@@ -166,7 +167,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
 }
 
 /// Interest accrual of one long. Every scheduled charge, and every end of the long (a
-/// close or a settlement), accrues it to the current block. The interest of an
+/// close, an expiry, a settlement), accrues it to the current block. The interest of an
 /// accrual is taken from the collateral at once, so a stored long owes none.
 #[freeze_struct("7c6ebc4774fb795c")]
 #[derive(

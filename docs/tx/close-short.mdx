@@ -24,7 +24,7 @@ The quote and the close are the same numbers. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L670-L679) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L695-L704) |
 
 ## Parameters
 
@@ -74,7 +74,7 @@ result = sub.execute_tool("close_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_short` — [`pallets/lending/src/lib.rs#L672`](/code/pallets/lending/src/lib.rs#L670-L679):
+`Lending.close_short` — [`pallets/lending/src/lib.rs#L697`](/code/pallets/lending/src/lib.rs#L695-L704):
 
 ```rust
 #[pallet::call_index(1)]
@@ -89,6 +89,6 @@ pub fn close_short(
 }
 ```
 
-Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L543).
+Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L563).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

@@ -2,11 +2,6 @@
 //! 14): what it stops (an exit through a long that is never repaid, at every size the lift
 //! cap can allow and whenever the alpha is dumped; a split of the long; a pump before the
 //! open), the interest headroom, and the running total of locked collateral.
-//!
-//! A long never ends by time. The cover's interest headroom is sized for
-//! `max_long_duration_blocks` of interest at the rate cap, so the exits below hold a long
-//! that is never repaid for that horizon and then settle it the way a default does
-//! ([`default_at_horizon`]).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -22,11 +17,11 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, LongCollateralTotal,
+    Error, Event, LendingParamsStore, LongCollateralTotal, LongParamsStore,
     params::{LendingParams, LongParams},
 };
 
-/// The horizon of the cover's interest headroom in the exits below.
+/// The shortest life a long can have: the exits below run a long to its expiry.
 const LIFE: u32 = 7_200;
 
 /// When the holder of a long that is never repaid sells its other alpha.
@@ -36,8 +31,8 @@ enum Dump {
     AfterOpen,
     /// Halfway through the life of the long.
     Midway,
-    /// In the block before the horizon: the interest was paid at the price before the dump.
-    BeforeHorizon,
+    /// In the block before the expiry: the interest was paid at the price before the dump.
+    BeforeExpiry,
     /// After the default: the default keeps the collateral that sells for the lift, and
     /// the rest is sold with the other alpha.
     AfterDefault,
@@ -95,18 +90,6 @@ struct Outcome {
 
 fn holder(index: u64) -> U256 {
     U256::from(60_000 + index)
-}
-
-/// Settles the interest of the open long of `who` to now and defaults it: the pool keeps
-/// the collateral whose sale pays the lift and the rest goes back to the holder. The chain
-/// does this only at a charge that leaves a long no collateral; the exits use it to end a
-/// long that is never repaid at the horizon the cover is sized for.
-fn default_at_horizon(who: U256, netuid: NetUid) {
-    let mut pos = long(who, netuid).unwrap();
-    let lending = LendingParamsStore::<Test>::get();
-    let rates = Lending::rate_sums(netuid, System::block_number(), &lending);
-    let interest = Lending::settle_long_interest(netuid, &who, &mut pos, &rates, &lending);
-    assert_ok!(Lending::default_long(netuid, &who, &pos, &interest));
 }
 
 /// Sells all the alpha `who` has on `hotkey` into the pool with the normal unstake. Dust
@@ -212,7 +195,7 @@ fn run(exit: Exit) -> Outcome {
                 lifted += lift;
             }
             let opened = System::block_number();
-            let horizon = opened + u64::from(LIFE);
+            let expiry = opened + u64::from(LIFE);
             match dump {
                 Dump::AfterOpen => {
                     step_lending(1);
@@ -222,19 +205,20 @@ fn run(exit: Exit) -> Outcome {
                     run_lending_to(opened + u64::from(LIFE) / 2);
                     dump_all();
                 }
-                Dump::BeforeHorizon => {
-                    run_lending_to(horizon - 1);
+                Dump::BeforeExpiry => {
+                    run_lending_to(expiry - 1);
                     dump_all();
                 }
                 Dump::AfterDefault => (),
             }
-            // The longs are never repaid. They are still open at the horizon, and are
-            // settled there as a default.
-            run_lending_to(horizon);
+            // The longs are never repaid: the chain ends each of them, in the first blocks
+            // of their end window.
+            run_lending_to(expiry);
+            while holders.iter().any(|who| long(*who, netuid).is_some()) {
+                assert!(System::block_number() < expiry + 100);
+                step_lending(1);
+            }
             for who in &holders {
-                if long(*who, netuid).is_some() {
-                    default_at_horizon(*who, netuid);
-                }
                 assert!(long(*who, netuid).is_none());
             }
             assert_eq!(collateral_total(netuid), 0);
@@ -303,7 +287,7 @@ fn an_exit_through_a_long_that_is_never_repaid_gains_nothing_at_any_lift_cap() {
             for dump in [
                 Dump::AfterOpen,
                 Dump::Midway,
-                Dump::BeforeHorizon,
+                Dump::BeforeExpiry,
                 Dump::AfterDefault,
             ] {
                 let exit = Exit {
@@ -332,7 +316,7 @@ fn an_exit_through_a_long_gains_nothing_when_most_alpha_is_outside_the_pool() {
     let stake = 1_500_000 * RAO;
     let plain = run(Exit::plain(50, stake));
     for cap_bps in [100, 2_000] {
-        for dump in [Dump::AfterOpen, Dump::BeforeHorizon, Dump::AfterDefault] {
+        for dump in [Dump::AfterOpen, Dump::BeforeExpiry, Dump::AfterDefault] {
             let exit = Exit {
                 cap_bps,
                 dump: Some(dump),
@@ -374,7 +358,7 @@ fn an_exit_split_over_ten_longs_gains_nothing() {
     for weight in [50, 60, 40] {
         let plain = run(Exit::plain(weight, stake));
         for cap_bps in [500, 2_000] {
-            for dump in [Dump::AfterOpen, Dump::BeforeHorizon] {
+            for dump in [Dump::AfterOpen, Dump::BeforeExpiry] {
                 let single = Exit {
                     cap_bps,
                     dump: Some(dump),
@@ -408,7 +392,7 @@ fn a_pump_before_the_open_gains_nothing() {
                 ..Exit::plain(weight, stake)
             });
             for pump in [1_000 * RAO, 10_000 * RAO, 50_000 * RAO] {
-                for dump in [Dump::AfterOpen, Dump::BeforeHorizon, Dump::AfterDefault] {
+                for dump in [Dump::AfterOpen, Dump::BeforeExpiry, Dump::AfterDefault] {
                     let exit = Exit {
                         cap_bps,
                         pump,
@@ -509,8 +493,7 @@ fn the_cover_reads_no_price_average() {
 // The headroom. A long opens with exactly the least collateral, and the holder of all the
 // other alpha dumps it in the next block. Every block of the long's life is then charged
 // at the rate cap: the most interest a long can owe. The collateral pays every charge and
-// the last interest at the horizon of the headroom, and what is left of it, kept by a
-// default there, still makes the pool whole.
+// the last interest at the expiry, and what is left of it still makes the pool whole.
 #[test]
 fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
     for weight in [50, 60, 40] {
@@ -540,34 +523,33 @@ fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
 
             System::reset_events();
             run_lending_to(opened + 50_400);
-            // The long is still open, and no charge defaulted it.
-            assert!(long(alice(), netuid).is_some());
-            assert!(
-                !lending_events()
-                    .iter()
-                    .any(|event| matches!(event, Event::LongDefaulted { .. }))
-            );
-            default_at_horizon(alice(), netuid);
             let events = lending_events();
-            // Twenty-seven scheduled charges and the interest of the horizon, each paid in
-            // full at the cap.
+            // Twenty-seven scheduled charges and the interest of the expiry, each paid in
+            // full at the cap, and no default at a charge.
             let charges = long_charges();
             assert_eq!(charges.len(), 28, "weight {weight}");
             assert!(charges.iter().all(|charge| charge.3 == 10_000));
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Event::LongDefaulted { .. }))
+            );
             let burned: u64 = charges.iter().map(|charge| charge.1).sum();
             let most = interest_at(LIFT, 10_000, 50_400);
             assert!(
                 burned >= most && burned <= most + 2 * 28,
                 "weight {weight}: {burned} against {most}"
             );
-            let Some(Event::LongDefaulted {
+            let Some(Event::LongExpired {
                 alpha_kept,
                 alpha_refunded,
+                tao_burned,
                 ..
             }) = events.last().cloned()
             else {
-                panic!("the long defaulted");
+                panic!("the long expired");
             };
+            assert!(tao_burned > 0);
             // The collateral does not sell for the lifted TAO on the dumped pool: the pool
             // keeps all that the interest left.
             let sold: u64 = charges.iter().map(|charge| charge.2).sum();
@@ -585,14 +567,21 @@ fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
 }
 
 // Invariant 14: the collateral total is the sum of the collateral of the subnet's open
-// longs, through an open, interest sales, a close, a default that keeps and refunds
-// collateral, and a default at a charge.
+// longs, through an open, interest sales, a close, a default at a charge and a default at
+// the expiry.
 #[test]
 fn the_collateral_total_follows_every_long_from_its_open_to_its_end() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let other = another_subnet(1);
         give_stake(alice(), long_hotkey(), other, START_STAKE);
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            LongParams {
+                max_long_duration_blocks: 7_200,
+                ..LongParamsStore::<Test>::get()
+            }
+        ));
         let total = || collateral_total(netuid);
         assert_eq!(total(), 0);
         assert!(!LongCollateralTotal::<Test>::contains_key(netuid));
@@ -652,13 +641,14 @@ fn the_collateral_total_follows_every_long_from_its_open_to_its_end() {
         assert_eq!(total(), bobs);
         assert_invariants();
 
-        // A default: the collateral the pool keeps and the collateral it refunds both
-        // leave the total, and the entry of an empty book is removed.
-        default_at_horizon(bob(), netuid);
+        // A default at the end of a long: the collateral the pool keeps and the collateral
+        // it refunds both leave the total, and the entry of an empty book is removed. The
+        // two longs that are left end in the first two blocks of their end window.
+        run_lending_to(7_202);
         assert!(long(bob(), netuid).is_none());
         assert_eq!(total(), 0);
         assert!(!LongCollateralTotal::<Test>::contains_key(netuid));
-        default_at_horizon(alice(), other);
+        // The other subnet's long expired too.
         assert_eq!(collateral_total(other), 0);
         assert_invariants();
 

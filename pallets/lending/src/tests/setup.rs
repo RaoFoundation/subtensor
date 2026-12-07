@@ -5,7 +5,7 @@
 //! the parent block decides (`schedule`). A test must know that block to read the state
 //! before it. So unless a test sets `OrdinaryHashes`, [`begin_block`] gives each block the
 //! parent hash that makes every position fire at a block the test can name: a charge at
-//! `opened_at + n * interval`, an end at `opened_at + duration`. That is one of the
+//! `opened_at + n * interval`, the end of a long at `opened_at + duration`. That is one of the
 //! histories the rule allows. The tests of the rule itself, in `schedule`, and half of the
 //! random sequences of `fuzz`, run on ordinary hashes.
 
@@ -38,7 +38,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
-pub use crate::schedule::Lane;
+pub use crate::schedule::{END_SET_BLOCKS, Lane};
 pub use crate::types::Side;
 use crate::{
     BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
@@ -166,6 +166,14 @@ pub fn set_root_proportion(netuid: NetUid, r: f64) {
     let issuance = alpha_issuance(netuid) as f64;
     let root_tao = issuance * r / (1.0 - r) / weight;
     SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(root_tao as u64));
+}
+
+/// The alpha a buy of `tao` from the pool of `netuid` returns now with no swap fee: what
+/// a buy-back of the chain gets.
+pub fn fee_free_buy(netuid: NetUid, tao: u64) -> u64 {
+    SubtensorModule::lending_sim_buy(netuid, tao.into(), true)
+        .expect("the pool takes the buy")
+        .to_u64()
 }
 
 /// The debt sums of `netuid` as its index holds them.
@@ -672,6 +680,18 @@ pub fn open_min(who: U256, netuid: NetUid, q: u64) {
     ));
 }
 
+/// Lifts the open-interest cap to the whole pool, for tests that are not about it.
+pub fn uncap(netuid: NetUid) {
+    let _ = netuid;
+    assert_ok!(Lending::set_short_params(
+        RuntimeOrigin::root(),
+        crate::params::ShortParams {
+            max_short_share_bps: 10_000,
+            ..crate::ShortParamsStore::<Test>::get()
+        }
+    ));
+}
+
 /// The hash of an ordinary chain for the parent of block `block`: a fixed pseudo-random
 /// hash of its number, so every block points at its own place on the circle of the
 /// schedule and a test run is the same every time.
@@ -685,6 +705,7 @@ pub fn parent_hash_of(block: u64) -> H256 {
 /// at the block the tests name, with the schedule as it is before the hook of the block:
 ///
 /// * a charge fires at the block `opened_at + n * interval` of its window;
+/// * the end of a long fires at `opened_at + duration`, the first block of its window;
 /// * nothing fires at any other block before the last block of its window.
 ///
 /// The rule lets a position fire at any block of its window, so this is one of the
@@ -709,15 +730,19 @@ fn scripted_draw(block: u64) -> Option<u64> {
         let Some((_, opened_at)) = schedule_of(side, who, netuid) else {
             continue;
         };
-        // The first block of the charge window of this block that is on the grid of the
-        // position.
-        let start = window_end(block, interval) + 1 - step;
-        let grid = start + (opened_at % step + step - start % step) % step;
-        let due = block >= grid;
+        let due = match lane {
+            Lane::Charge => {
+                // The first block of the charge window of this block that is on the
+                // grid of the position.
+                let start = window_end(block, interval) + 1 - step;
+                let grid = start + (opened_at % step + step - start % step) % step;
+                block >= grid
+            }
+            Lane::LongEnd => block >= Lending::ends_from(opened_at),
+        };
         pending.push((u64::from_be_bytes(place), places, due));
     }
-    // The last entries first: the order the scripted histories of the tests were written
-    // against.
+    // The ends first: the hook runs them first.
     pending.reverse();
     let fired = |draw: u64, wanted: bool| {
         pending
@@ -812,6 +837,19 @@ pub fn short_charge_block(who: U256, netuid: NetUid) -> u64 {
     charge_block(Side::Short, who, netuid)
 }
 
+/// The block at which the hook ends an open position, or tries to, if the test runs the
+/// hook of every block from here on and does nothing else: found by running those blocks
+/// and undoing them.
+pub fn end_block(side: Side, who: U256, netuid: NetUid) -> u64 {
+    let (_, opened_at) = schedule_of(side, who, netuid).expect("the position is open");
+    peek(|| {
+        while Lending::end_is_scheduled(side, netuid, &who, opened_at) {
+            run_lending_to(System::block_number() + 1);
+        }
+        System::block_number()
+    })
+}
+
 /// The last block of the charge window that holds `block`, under the interval in force.
 pub fn charge_window_end(block: u64) -> u64 {
     window_end(
@@ -833,6 +871,11 @@ pub fn scheduled(lane: Lane) -> usize {
 /// The charges that are scheduled: one for each open position of a live subnet.
 pub fn scheduled_charges() -> usize {
     scheduled(Lane::Charge)
+}
+
+/// The ends that are scheduled: of longs only, since a short has no end.
+pub fn scheduled_ends() -> usize {
+    scheduled(Lane::LongEnd)
 }
 
 /// [`run_lending_to`] for `n` more blocks.
@@ -889,9 +932,9 @@ pub fn flag(netuid: NetUid) {
     assert_ok!(SubtensorModule::do_dissolve_network(netuid));
 }
 
-/// The settlement of the positions of a flagged subnet, with the alpha the cleanup has
-/// counted for the subnet: its start and every page, in this one call. Returns what the
-/// pages did together.
+/// The settlement of the positions of a flagged subnet, as the cleanup calls it: all of it,
+/// in this one call, with the alpha the cleanup has counted for the subnet. Returns what it
+/// did.
 pub fn settle_now(netuid: NetUid) -> Dissolved {
     Lending::dissolve_positions(netuid, counted_alpha(netuid))
 }
@@ -1054,7 +1097,10 @@ pub fn trader(index: u64) -> U256 {
 pub fn thin_cover() {
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
-        crate::params::ShortParams { cover_bps: 10_000 }
+        crate::params::ShortParams {
+            cover_bps: 10_000,
+            ..crate::ShortParamsStore::<Test>::get()
+        }
     ));
 }
 

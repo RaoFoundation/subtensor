@@ -95,9 +95,9 @@ export default function Page() {
               </li>
             </ul>
             <p>
-              Both kinds pay interest and have a fixed collateral with no top-up. At launch a position
-              ends after at most 7 days. That longest life is a root setting, and root can change
-              it. The upgrade adds no price average. It does not change emission, and it does not
+              Both kinds pay interest and have a fixed collateral with no top-up. A short has no end
+              date. At launch a long ends after at most 7 days. That longest life is a root setting,
+              and root can change it. The upgrade adds no price average. It does not change emission, and it does not
               change which subnet is deregistered first.
             </p>
           </div>
@@ -105,8 +105,8 @@ export default function Page() {
             <p>
               Shorting and longing each have their own root switch, and <strong>both are off</strong>{' '}
               when the upgrade activates. No position can open until a root call turns its side on.
-              A switch stops new opens only: positions that are open still close, pay interest,
-              expire and settle. This page announces no activation date.
+              A switch stops new opens only: positions that are open still close, pay interest and
+              settle, and longs still expire. This page announces no activation date.
             </p>
           </Note>
           <Table>
@@ -135,7 +135,7 @@ export default function Page() {
               </tr>
               <tr>
                 <td>Interest is paid from</td>
-                <td>The TAO collateral. It buys alpha, and that alpha is burned</td>
+                <td>The TAO collateral. The interest is burned as TAO</td>
                 <td>The alpha collateral. The chain sells a little of it and burns the TAO</td>
               </tr>
               <tr>
@@ -150,7 +150,7 @@ export default function Page() {
               </tr>
               <tr>
                 <td>Longest life</td>
-                <td>7 days at launch. The chain closes it at a random block of day 8</td>
+                <td>No end date. It stays open until it is closed or defaults</td>
                 <td>7 days at launch. It defaults at a random block of day 8</td>
               </tr>
               <tr>
@@ -214,7 +214,7 @@ export default function Page() {
           </div>
           <Figure
             src='position-lifecycle.png'
-            alt='Two rows. Short: open_short mints alpha, sells it and locks the proceeds with the collateral; while the short is open a check-up every 6 hours takes interest from the collateral; the short ends by a close by the holder, by an expiry after 7 days, by a default, or when the subnet is dissolved. Long: open_long locks alpha and pays borrowed TAO to the holder; while the long is open a check-up every 6 hours sells a little collateral; the long ends by a close by the holder, by a default or expiry after 7 days, or when the subnet is dissolved.'
+            alt='Two rows. Short: open_short mints alpha, sells it and locks the proceeds with the collateral; while the short is open a check-up every 6 hours takes interest from the collateral; the short ends by a close by the holder, by a default, or when the subnet is dissolved. Long: open_long locks alpha and pays borrowed TAO to the holder; while the long is open a check-up every 6 hours sells a little collateral; the long ends by a close by the holder, by a default or expiry after 7 days, or when the subnet is dissolved.'
             width={1819}
             height={1531}
           >
@@ -318,8 +318,9 @@ export default function Page() {
               <li>
                 <strong>While it is open.</strong> Once in every 6 hours, at a random block, a
                 check-up takes interest from <code>C</code>: all that is owed since the check-up
-                before. The interest buys alpha from the pool, and that alpha is burned.
-                This does not lower <code>q</code>: the short still owes all of it.{' '}
+                before. The interest is burned as TAO: it leaves the total supply of TAO, and
+                the pool is not touched. This does not lower <code>q</code>: the short still
+                owes all of it.{' '}
                 <code>C</code> only falls.
               </li>
               <li>
@@ -331,13 +332,9 @@ export default function Page() {
                 changes nothing.
               </li>
               <li>
-                <strong>The end by the chain.</strong> Nothing ends a short in its first 50,400
-                blocks (7 days). In the day after, at a random block that no one knows ahead of
-                time, the chain makes the same full close, with no price limit. The short is
-                always closed, or overdue, by the end of day 8. If <code>P + C</code> cannot pay
-                for all of <code>q</code>, the short stays open and is <strong>overdue</strong>:
-                it pays the highest rate, and the chain tries the full close again at every
-                check-up.
+                <strong>No end date.</strong> The chain never closes a short because of its age. A
+                short stays open until its holder closes it, a check-up defaults it, or its subnet
+                is dissolved.
               </li>
               <li>
                 <strong>Default.</strong> A short defaults only when a check-up leaves{' '}
@@ -658,7 +655,7 @@ so:             base = min(200%, max(20%, 2 × root proportion + 5 points))`}
             <p>
               While <code>u</code> is at or below 1 the position pays the base rate. Above 1 the
               rate grows in a straight line with <code>u</code>, up to the cap. A long whose
-              collateral would sell for nothing pays the cap. An overdue short pays the cap.
+              collateral would sell for nothing pays the cap.
             </p>
           </div>
           <Figure
@@ -682,9 +679,9 @@ so:             base = min(200%, max(20%, 2 × root proportion + 5 points))`}
                 block, and when a position is closed or ended by the chain.
               </li>
               <li>
-                <strong>Short interest</strong> is taken from <code>C</code>. It buys alpha from
-                the pool, and that alpha is burned. If the pool cannot take that buy, the TAO goes
-                into the pool and the interest still counts as paid.
+                <strong>Short interest</strong> is taken from <code>C</code> and burned as TAO.
+                It leaves the total supply of TAO. The pool is not touched: no TAO goes into it
+                and no alpha leaves it.
               </li>
               <li>
                 <strong>Long interest</strong> is paid by a sale of collateral. The TAO from the
@@ -909,17 +906,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   cap on the shorts of a subnet
                 </td>
                 <td>100 (1% of the pool TAO)</td>
-                <td>1 to 10,000</td>
                 <td>
-                  <code>set_short_params</code>
+                  1 to 4,294,967,295. Above 10,000 is above 100%; the largest value is no cap
                 </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>max_short_duration_blocks</code>
-                </td>
-                <td>50,400 (7 days)</td>
-                <td>7,200 to 2,628,000</td>
                 <td>
                   <code>set_short_params</code>
                 </td>
@@ -943,7 +932,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   cap on the longs of a subnet
                 </td>
                 <td>100 (1% of the pool TAO)</td>
-                <td>1 to 10,000</td>
+                <td>
+                  1 to 90,000 (900%). At the largest value the pool keeps a tenth of its TAO
+                </td>
                 <td>
                   <code>set_long_params</code>
                 </td>
@@ -953,7 +944,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>max_long_duration_blocks</code>
                 </td>
                 <td>50,400 (7 days)</td>
-                <td>7,200 to 2,628,000</td>
+                <td>
+                  7,200 to 4,294,967,295. A longer duration needs more collateral at the open
+                </td>
                 <td>
                   <code>set_long_params</code>
                 </td>
@@ -1160,17 +1153,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                   <code>InterestCharged</code>
                 </td>
                 <td>
-                  A short paid interest: <code>tao</code> left its collateral and bought{' '}
-                  <code>alpha_burned</code>.
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>ShortExpired</code>, <code>ShortOverdue</code>
-                </td>
-                <td>
-                  The chain closed a short in its end window or at a later retry, or could not
-                  close it in its end window.
+                  A short paid interest: <code>tao</code> left its collateral and was burned.
                 </td>
               </tr>
               <tr>
@@ -1631,11 +1614,9 @@ btcli lending show --netuid 64`}
                 out.
               </li>
               <li>
-                <strong>The close by the chain has no price limit.</strong> After 7 days the chain
-                buys the alpha back at a random block of the next day, at the price of that block.
-                No one can know that block, so no one can move the price for it. Close the short
-                yourself, with your own limit, before the 7 days end. A short that the chain
-                cannot close pays the highest rate from then on.
+                <strong>A short has no end date.</strong> The chain never closes it because of its
+                age. It pays interest from its collateral until you close it or the collateral runs
+                out.
               </li>
               <li>
                 <strong>The rate can rise.</strong> It follows the root proportion of the subnet and

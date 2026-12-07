@@ -423,20 +423,14 @@ def figure_lifecycle():
         ),
         (
             "2  While the short is open",
-            "A check-up every 6 hours takes\ninterest from C. The interest buys\n"
-            "alpha from the pool, and that alpha\nis burned. q does not change.",
+            "A check-up every 6 hours takes\ninterest from C. The interest is\n"
+            "burned as TAO: the pool is not\ntouched. q does not change.",
         ),
         (
             (
                 "Close by the holder (close_short)",
                 "Buys q back with P + C, burns it, refunds the rest.\n"
                 "All or nothing: refused if P + C cannot pay.",
-                9.6,
-            ),
-            (
-                "Expiry after 7 days",
-                "The chain makes the same full close. If it cannot,\n"
-                "the short is overdue: top rate, retry at each check-up.",
                 9.6,
             ),
             (
@@ -496,8 +490,8 @@ def figure_lifecycle():
     axis.text(
         0,
         bottom - 3.2,
-        "Launch values: a check-up every 1,800 blocks (6 hours), expiry after 50,400 blocks "
-        "(7 days). Collateral is fixed at the open: there is no top-up.",
+        "Launch values: a check-up every 1,800 blocks (6 hours), a long ends after 50,400 "
+        "blocks (7 days). Collateral is fixed at the open: no top-up.",
         fontsize=9,
         color=GRAY,
         va="top",

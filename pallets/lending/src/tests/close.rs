@@ -83,6 +83,12 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
             &alice(),
             opened.charge_by
         ));
+        assert!(!Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            opened.opened_at
+        ));
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
@@ -92,11 +98,11 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
             START_BALANCE - interest - (quote.cost - opened.proceeds)
         );
 
-        // Invariant 6: the alpha bought is burned, all of `q`. The interest burned no
-        // alpha.
+        // Invariant 6: the alpha bought is burned, all of `q`, and no other alpha.
         assert_eq!(alpha_issuance(netuid), issued);
-        // Invariant 7: the interest left issuance as TAO, and nothing else did. The cost of
-        // the holder's buy-back went to the pool, less the author's fee.
+        // Invariant 7: the interest left issuance, and no other TAO. None of it went to
+        // the pool. The cost of the holder's buy-back went to the pool, less the
+        // author's fee.
         assert_eq!(tao_issuance(), tao_issued - interest);
         let author_fee = balance(&U256::from(BLOCK_AUTHOR)) - author_before;
         assert!(author_fee > 0);
@@ -179,6 +185,7 @@ fn closes_trade_on_weighted_pools_as_the_swap_does() {
     for weight in [10, 30, 50, 70, 90] {
         new_test_ext().execute_with(|| {
             let netuid = lending_subnet_weighted(weight);
+            uncap(netuid);
             let issued = alpha_issuance(netuid);
             let pool = pool_alpha(netuid);
             open_min(alice(), netuid, Q);
@@ -487,6 +494,7 @@ fn a_buy_back_cheaper_than_the_existential_deposit_closes() {
 fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         // 50,000 TAO against 1 alpha: 50,000 TAO per alpha, above 32,767.
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(RAO));
         begin_block_on(netuid);
@@ -521,6 +529,7 @@ fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
 
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         // Collateral enough that the buy-back is still payable after the price
         // is driven up. The buy-back is large; the formula, not a search, prices it.
         assert_ok!(Lending::open_short(
