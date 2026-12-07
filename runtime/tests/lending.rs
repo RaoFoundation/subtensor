@@ -244,12 +244,7 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
         assert_eq!(params.short, ShortParams::default());
         assert_eq!(params.lending, LendingParams::default());
         // The launch values of the spec.
-        assert_eq!(
-            params.short,
-            ShortParams {
-                cover_bps: 40_000,
-            }
-        );
+        assert_eq!(params.short, ShortParams { cover_bps: 40_000 });
         assert_eq!(
             params.lending,
             LendingParams {
@@ -523,7 +518,10 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
             (u128::from(Q) / 10 * 2_000 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
         assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
         assert_eq!(after.q, Q);
-        assert_eq!(balance(&view.custody), COLLATERAL + view.position.proceeds - charged);
+        assert_eq!(
+            balance(&view.custody),
+            COLLATERAL + view.position.proceeds - charged
+        );
         assert_eq!(
             pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),
             tao_issued - charged
