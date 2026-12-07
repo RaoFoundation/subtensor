@@ -394,46 +394,30 @@ fn a_close_returns_more_alpha_after_a_rise_and_is_refused_under_water() {
 }
 
 #[test]
-fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
+fn a_buying_long_never_ends_by_time_and_nothing_is_taken_from_the_holder() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
+        // The former maximum duration was 7,200 blocks.
         set_long_duration(7_200);
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         let staked = stake(alice(), netuid);
         let held = balance(&alice());
-        let pool_a = pool_alpha(netuid);
         System::reset_events();
-        run_lending_to(7_201);
-        assert!(buy_long(alice(), netuid).is_none());
-        let expired = lending_events()
-            .into_iter()
-            .find_map(|event| match event {
-                Event::BuyLongExpired {
-                    who,
-                    lifted_tao,
-                    lifted_alpha,
-                    alpha_kept,
-                    alpha_refunded,
-                    ..
-                } => Some((who, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded)),
-                _ => None,
-            })
-            .expect("the buying long expired");
-        let (who, lifted_tao, lifted_alpha, alpha_kept, alpha_refunded) = expired;
-        assert_eq!((who, lifted_tao), (alice(), LIFT));
-        // The pool keeps the alpha whose sale would pay the lifted TAO, about what the TAO
-        // bought, and the rest goes back to the stake.
-        assert!(alpha_kept > 900 * RAO && alpha_kept < 1_100 * RAO);
-        assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
-        assert!(alpha_refunded > LONG_COLLATERAL - 200 * RAO);
-        let sold_for_interest: u64 = long_charges().iter().map(|charge| charge.2).sum();
-        assert_eq!(
-            pool_alpha(netuid),
-            pool_a + sold_for_interest + lifted_alpha + alpha_kept
+        run_lending_to(3 * 7_200);
+        let open = buy_long(alice(), netuid).expect("the buying long stays open");
+        assert!(open.collateral > 0);
+        // Only interest charges ran: nothing ended the position.
+        let events = lending_events();
+        assert!(!events.is_empty());
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, Event::LongInterestCharged { .. }))
         );
         // The holder never received the lifted TAO, and none is asked of it.
         assert_eq!(balance(&alice()), held);
-        assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
+        assert_eq!(stake(alice(), netuid), staked);
+        assert_eq!(lift_total(netuid), LIFT);
         assert_invariants();
     });
 }

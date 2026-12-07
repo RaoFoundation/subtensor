@@ -29,7 +29,7 @@
 //! Interest. A long owes interest on `L`, in TAO, and pays it from its collateral. The base
 //! rate and the cap of every block count in full, from the subnet's rate sums (`interest`,
 //! `math::RateSums`). The utilisation `u = L / sale(A)` is read once at each accrual (a
-//! scheduled charge, a close, an expiry) and applies to the blocks since the one before:
+//! scheduled charge or a close) and applies to the blocks since the one before:
 //! `sale(A)` is a swap simulation of one long's collateral, which the chain does not run
 //! for every long in every block. A long whose collateral sells for more than its lifted
 //! TAO, the usual case, pays the base rate of each block, to the rao. A collateral that
@@ -43,11 +43,9 @@
 //! carries no unpaid interest, and nothing is ever taken from the holder's free balance
 //! for interest.
 //!
-//! The default. A long defaults at a scheduled charge that leaves it no collateral, and at
-//! its expiry. The pool keeps the least collateral whose sale would pay `L`, or all of it
-//! if no part would (also when the pool cannot make that trade); the lifted alpha and the
-//! kept collateral go into the pool, and the rest of the collateral goes back to the
-//! holder's stake. The lifted TAO stays with the holder. Nothing here can fail.
+//! The default. A long defaults only at a scheduled charge that leaves it no collateral:
+//! positions never end by time. The lifted alpha goes back into the pool and the lifted
+//! TAO stays with the holder. Nothing here can fail.
 
 use frame_support::{
     dispatch::DispatchResult,
@@ -87,12 +85,6 @@ pub const MAX_BISECT_PROBES: u32 = 10;
 
 /// The most swap simulations one search runs: both of its limits.
 pub const MAX_PROBES_PER_SEARCH: u32 = MAX_ESTIMATE_PROBES + MAX_BISECT_PROBES;
-
-/// The most swap simulations the two searches of an expiry of a long can run: the collateral
-/// its interest sells and the collateral its default keeps. A scheduled charge and a close
-/// run the first search only: a charge that defaults has no collateral left to size, or
-/// keeps all of it.
-pub const MAX_EXPIRY_PROBES: u32 = 2 * MAX_PROBES_PER_SEARCH;
 
 /// What an open of a long would do on one reading of the pool: the amounts its checks
 /// read.
@@ -152,15 +144,6 @@ pub struct LongClosed {
     pub interest: LongInterest,
     /// The collateral returned to the holder's stake: what the interest left of it.
     pub collateral_returned: u64,
-}
-
-/// Why a long is being defaulted: the event it deposits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DefaultCause {
-    /// A scheduled charge that left the long no collateral.
-    Charge,
-    /// The maximum duration.
-    Expiry,
 }
 
 impl<T: Config> Pallet<T> {
@@ -437,7 +420,7 @@ impl<T: Config> Pallet<T> {
     /// into the pool, and the TAO the sale paid is burned ([`Self::sell_and_burn`]). The
     /// interest of those blocks is paid by it, whatever the sale paid.
     ///
-    /// This is the accrual of a scheduled charge, of a close and of an expiry. It never
+    /// This is the accrual of a scheduled charge and of a close. It never
     /// defaults the long: a scheduled charge defaults a long it left with no collateral.
     pub(crate) fn settle_long_interest(
         netuid: NetUid,
@@ -508,20 +491,14 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Whether a long of either kind opened at `opened_at` has reached its maximum
-    /// duration at `now`: its end window has started.
-    pub(crate) fn long_is_due(opened_at: BlockNumberFor<T>, now: BlockNumberFor<T>) -> bool {
-        Self::ends_from(Side::Long, opened_at) <= now
-    }
-
-    /// Removes every record of a long that ended (a close, a default, an expiry or a
-    /// dissolution settlement): the position, its scheduled charge, its expiry entry, the
-    /// holder's entry and the count, and takes its lifted TAO off the subnet's lift total
+    /// Removes every record of a long that ended (a close, a default or a dissolution
+    /// settlement): the position, its scheduled charge, the holder's entry and the count,
+    /// and takes its lifted TAO off the subnet's lift total
     /// and the collateral it still held off the collateral total. Moves no funds and no
     /// alpha.
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         LongPositions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::Long, netuid, who, pos.charge_by, pos.opened_at);
+        Self::drop_position_records(Side::Long, netuid, who, pos.charge_by);
         // The long no longer uses its hotkey: the hotkey leaves the holder's list of
         // staking hotkeys if no stake and no other open long keep it there.
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
@@ -547,7 +524,6 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &LongOf<T>,
         interest: &LongInterest,
-        cause: DefaultCause,
     ) -> DispatchResult {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
@@ -558,28 +534,14 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
         );
         Self::retire_long(netuid, who, pos);
-        let who = who.clone();
-        let (lifted_tao, lifted_alpha) = (pos.lifted_tao, pos.lifted_alpha);
-        let tao_burned = interest.burned;
-        Self::deposit_event(match cause {
-            DefaultCause::Charge => Event::LongDefaulted {
-                who,
-                netuid,
-                lifted_tao,
-                lifted_alpha,
-                alpha_kept,
-                alpha_refunded,
-                tao_burned,
-            },
-            DefaultCause::Expiry => Event::LongExpired {
-                who,
-                netuid,
-                lifted_tao,
-                lifted_alpha,
-                alpha_kept,
-                alpha_refunded,
-                tao_burned,
-            },
+        Self::deposit_event(Event::LongDefaulted {
+            who: who.clone(),
+            netuid,
+            lifted_tao: pos.lifted_tao,
+            lifted_alpha: pos.lifted_alpha,
+            alpha_kept,
+            alpha_refunded,
+            tao_burned: interest.burned,
         });
         Ok(())
     }
@@ -603,18 +565,9 @@ impl<T: Config> Pallet<T> {
         let rates = Self::rate_sums(netuid, now, lending);
         let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
         // A long with no collateral left defaults: nothing goes back to the holder, so
-        // this default cannot fail. A long whose expiry was refused (`Self::expire_long`)
-        // is tried again here.
-        if (pos.collateral == 0 || Self::expiry_was_refused(Side::Long, netuid, who, &pos, now))
-            && with_storage_layer(|| {
-                let cause = if pos.collateral == 0 {
-                    DefaultCause::Charge
-                } else {
-                    DefaultCause::Expiry
-                };
-                Self::default_long(netuid, who, &pos, &interest, cause)
-            })
-            .is_ok()
+        // this default cannot fail.
+        if pos.collateral == 0
+            && with_storage_layer(|| Self::default_long(netuid, who, &pos, &interest)).is_ok()
         {
             return true;
         }
@@ -622,51 +575,6 @@ impl<T: Config> Pallet<T> {
         Self::schedule_charge(Side::Long, netuid, who, pos.charge_by);
         LongPositions::<T>::insert(netuid, who, pos);
         false
-    }
-
-    /// Whether the end of a long of `side` was refused: the long has reached its maximum
-    /// duration and its end is no longer scheduled. The hook takes the end of a long out
-    /// of the schedule when it tries to end it.
-    pub(crate) fn expiry_was_refused(
-        side: Side,
-        netuid: NetUid,
-        who: &T::AccountId,
-        pos: &LongOf<T>,
-        now: BlockNumberFor<T>,
-    ) -> bool {
-        Self::long_is_due(pos.opened_at, now)
-            && !Self::end_is_scheduled(side, netuid, who, pos.opened_at)
-    }
-
-    /// Ends one long whose end has fired: settles its accrued interest from its collateral,
-    /// then defaults it. What the long owes at its end is its lifted TAO and no interest.
-    /// The chain does not take the lifted TAO from the holder.
-    ///
-    /// If the collateral that goes back cannot be returned to a stake the holder can use,
-    /// the end is refused: nothing of it is kept, and the long stays open, with no end
-    /// scheduled. It keeps paying interest, the chain tries the default again at each of
-    /// its charges ([`Self::charge_long_due`]), and the holder can close it.
-    pub(crate) fn expire_long(
-        netuid: NetUid,
-        who: &T::AccountId,
-        pos: LongOf<T>,
-        now: BlockNumberFor<T>,
-        lending: &LendingParams,
-    ) {
-        let hotkey = pos.hotkey.clone();
-        let ended = with_storage_layer(|| {
-            let mut pos = pos;
-            let rates = Self::rate_sums(netuid, now, lending);
-            let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-            Self::default_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
-        });
-        if ended.is_err() {
-            Self::deposit_event(Event::CollateralReturnRefused {
-                who: who.clone(),
-                netuid,
-                hotkey,
-            });
-        }
     }
 
     /// `open_long`: the nine checks of the spec in their order, then the position. The whole
@@ -740,7 +648,7 @@ impl<T: Config> Pallet<T> {
             charge_by,
         };
         LongPositions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::Long, netuid, who, charge_by, now)?;
+        Self::add_position_records(Side::Long, netuid, who, charge_by)?;
         LongLiftTotal::<T>::insert(
             netuid,
             LongLiftTotal::<T>::get(netuid)

@@ -6,7 +6,7 @@
 //! when the position ends.
 //!
 //! The product has its own switch, off until root turns it on. It shares the borrow's lift
-//! cap, cover, interest, duration and dissolution. The lift cap and the cover are checked
+//! cap, cover, interest and dissolution. The lift cap and the cover are checked
 //! on the pool of the start of the block and on the live pool, as for a borrow
 //! ([`Pallet::checked_lift`]). The cover counts the alpha the holder puts up: the alpha the
 //! buy adds does not count towards it. Fill-ins are marked in `SPEC-longs.md`.
@@ -27,7 +27,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use crate::{
     BuyLongPositions, Config, Error, Event, HolderPositions, IsBuyLongingEnabled,
     LendingParamsStore, LongCollateralTotal, LongLiftTotal, Pallet,
-    longs::{DefaultCause, LongInterest, LongOf},
+    longs::{LongInterest, LongOf},
     params::LendingParams,
     types::{LongAccrual, Side},
 };
@@ -171,7 +171,7 @@ impl<T: Config> Pallet<T> {
             charge_by,
         };
         BuyLongPositions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::BuyLong, netuid, who, charge_by, now)?;
+        Self::add_position_records(Side::BuyLong, netuid, who, charge_by)?;
         LongLiftTotal::<T>::insert(
             netuid,
             LongLiftTotal::<T>::get(netuid)
@@ -278,18 +278,9 @@ impl<T: Config> Pallet<T> {
         }
         let rates = Self::rate_sums(netuid, now, lending);
         let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-        // As for a borrow: a buying long with no locked alpha left defaults, and one whose
-        // expiry was refused is tried again.
-        if (pos.collateral == 0 || Self::expiry_was_refused(Side::BuyLong, netuid, who, &pos, now))
-            && with_storage_layer(|| {
-                let cause = if pos.collateral == 0 {
-                    DefaultCause::Charge
-                } else {
-                    DefaultCause::Expiry
-                };
-                Self::default_buy_long(netuid, who, &pos, &interest, cause)
-            })
-            .is_ok()
+        // As for a borrow: a buying long with no locked alpha left defaults.
+        if pos.collateral == 0
+            && with_storage_layer(|| Self::default_buy_long(netuid, who, &pos, &interest)).is_ok()
         {
             return true;
         }
@@ -297,34 +288,6 @@ impl<T: Config> Pallet<T> {
         Self::schedule_charge(Side::BuyLong, netuid, who, pos.charge_by);
         BuyLongPositions::<T>::insert(netuid, who, pos);
         false
-    }
-
-    /// Ends one expired buying long: settles its accrued interest from its locked alpha,
-    /// then defaults it. If the alpha that goes back cannot be returned to a stake the
-    /// holder can use, the expiry is refused, as for a borrow
-    /// ([`Self::expire_long`]): the buying long stays open and is tried again at each of
-    /// its scheduled charges.
-    pub(crate) fn expire_buy_long(
-        netuid: NetUid,
-        who: &T::AccountId,
-        pos: LongOf<T>,
-        now: BlockNumberFor<T>,
-        lending: &LendingParams,
-    ) {
-        let hotkey = pos.hotkey.clone();
-        let ended = with_storage_layer(|| {
-            let mut pos = pos;
-            let rates = Self::rate_sums(netuid, now, lending);
-            let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
-            Self::default_buy_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
-        });
-        if ended.is_err() {
-            Self::deposit_event(Event::CollateralReturnRefused {
-                who: who.clone(),
-                netuid,
-                hotkey,
-            });
-        }
     }
 
     /// Defaults a buying long whose accrued interest has just been settled: the pool keeps
@@ -339,7 +302,6 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &LongOf<T>,
         interest: &LongInterest,
-        cause: DefaultCause,
     ) -> DispatchResult {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
@@ -350,27 +312,14 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
         );
         Self::retire_buy_long(netuid, who, pos);
-        let (lifted_tao, lifted_alpha) = (pos.lifted_tao, pos.lifted_alpha);
-        let tao_burned = interest.burned;
-        Self::deposit_event(match cause {
-            DefaultCause::Charge => Event::BuyLongDefaulted {
-                who: who.clone(),
-                netuid,
-                lifted_tao,
-                lifted_alpha,
-                alpha_kept,
-                alpha_refunded,
-                tao_burned,
-            },
-            DefaultCause::Expiry => Event::BuyLongExpired {
-                who: who.clone(),
-                netuid,
-                lifted_tao,
-                lifted_alpha,
-                alpha_kept,
-                alpha_refunded,
-                tao_burned,
-            },
+        Self::deposit_event(Event::BuyLongDefaulted {
+            who: who.clone(),
+            netuid,
+            lifted_tao: pos.lifted_tao,
+            lifted_alpha: pos.lifted_alpha,
+            alpha_kept,
+            alpha_refunded,
+            tao_burned: interest.burned,
         });
         Ok(())
     }
@@ -380,7 +329,7 @@ impl<T: Config> Pallet<T> {
     /// funds and no alpha.
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at);
+        Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_by);
         // As for a borrow: the hotkey leaves the holder's list of staking hotkeys if no
         // stake and no other open long keep it there.
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);

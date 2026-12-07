@@ -775,11 +775,10 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
         // The proceeds the buy-back did not spend went into the pool, to the rao.
         assert!(tao_to_pool > 0);
         assert_eq!(tao_to_pool, opened.proceeds - tao_spent);
-        // The position is gone with its schedule and its expiry entry.
+        // The position is gone with its schedule.
         assert!(position(alice(), netuid).is_none());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(scheduled_charges(), 0);
-        assert_eq!(scheduled_ends(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
         // The holder got nothing, although all of `q` was bought with TAO to spare. The
         // unpaid interest is forgiven.
@@ -1022,21 +1021,21 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         // The idle hook, and the record of the one subnet's pool at the start of the block.
         let idle =
             <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
-        // The walks of the schedule read a few keys in every block: at least the
-        // first window of each of the three lanes. A lane reads at most one key for
-        // each window it visits and one past them, two to start each arc, and one for
-        // each entry: here one window of at most five entries in each lane.
+        // The walk of the schedule reads a few keys in every block: at least the first
+        // window of the charge lane. It reads at most one key for each window it visits
+        // and one past them, two to start each arc, and one for each entry: here one
+        // window of at most five entries.
         let walks = |weight: frame_support::weights::Weight,
                      work: frame_support::weights::Weight| {
-            let least = work.saturating_add(Lending::schedule_reads_weight(3));
-            let most = work.saturating_add(Lending::schedule_reads_weight(3 * (2 + 2 + 5)));
+            let least = work.saturating_add(Lending::schedule_reads_weight(1));
+            let most = work.saturating_add(Lending::schedule_reads_weight(2 + 2 + 5));
             assert!(weight.all_gte(least), "{weight:?} below {least:?}");
             assert!(weight.all_lte(most), "{weight:?} above {most:?}");
         };
-        // No position: the idle hook, and the reads that find the schedule empty.
+        // No position: the idle hook, and the read that finds the schedule empty.
         assert_eq!(
             Lending::on_initialize(2),
-            idle.saturating_add(Lending::schedule_reads_weight(3))
+            idle.saturating_add(Lending::schedule_reads_weight(1))
         );
         // The test stays in block 1, where the shorts below open.
         begin_block_on(netuid);
@@ -1049,17 +1048,10 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
                 0
             ));
         }
-        // A charge of a short is weighed as the heavier of a charge that defaults and a
-        // charge of an overdue short that is then closed. An end of a short is weighed
-        // as the heavier of a full close and a close that fails.
+        // A charge of a short is weighed as a charge that defaults: its heaviest way.
         assert_eq!(
             Lending::short_charges_weight(5),
-            <() as WeightInfo>::charge_due(5).max(<() as WeightInfo>::charge_due_overdue(5))
-        );
-        assert_eq!(
-            Lending::short_expiries_weight(5),
-            <() as WeightInfo>::expire_shorts(5)
-                .max(<() as WeightInfo>::expire_shorts_underwater(5))
+            <() as WeightInfo>::charge_due(5)
         );
         // The last block of the window of the five charges: the one debt index of the
         // subnet, and the five charges.
@@ -1069,29 +1061,24 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
                 .saturating_add(Lending::short_charges_weight(5)),
         );
-        // The last block of the end window of the five shorts: the index and five ends.
-        // The last end drops the subnet's index.
-        assert_ok!(Lending::set_short_params(
-            RuntimeOrigin::root(),
-            crate::params::ShortParams {
-                max_short_duration_blocks: 7_200,
-                ..crate::ShortParamsStore::<Test>::get()
-            }
-        ));
-        let last = Lending::ends_by(Side::Short, 1);
-        assert_eq!(last, 14_399);
+        // The five shorts have one rao of collateral left: their next charges, in the
+        // next window, default them. The last default drops the subnet's index.
+        for index in 0..5 {
+            leave_collateral(trader(index), netuid, 1);
+        }
+        let last = 3_599 + 1_800;
         begin_block(last);
         let weight = Lending::on_initialize(last);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
         assert_eq!(
             Lending::on_initialize(last + 1),
-            idle.saturating_add(Lending::schedule_reads_weight(3))
+            idle.saturating_add(Lending::schedule_reads_weight(1))
         );
         walks(
             weight,
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(Lending::short_expiries_weight(5)),
+                .saturating_add(Lending::short_charges_weight(5)),
         );
     });
 }

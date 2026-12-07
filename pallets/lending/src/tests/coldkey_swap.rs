@@ -45,7 +45,7 @@ fn rekey_weight(moved: u32) -> frame_support::weights::Weight {
 }
 
 #[test]
-fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
+fn a_swap_moves_every_short_with_its_custody_and_schedule() {
     new_test_ext().execute_with(|| {
         let first = lending_subnet();
         let second = another_subnet(1);
@@ -91,7 +91,7 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
             assert_ne!(new_custody, old_custody[index]);
             assert_eq!(balance(&new_custody), held[index]);
             assert_eq!(balance(&old_custody[index]), 0);
-            // So did its scheduled charge and its expiry entry.
+            // So did its scheduled charge.
             let pos = before[index];
             assert!(Lending::charge_is_scheduled(
                 Side::Short,
@@ -104,19 +104,6 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
                 netuid,
                 &alice(),
                 pos.charge_by
-            ));
-            let opened = pos.opened_at;
-            assert!(Lending::end_is_scheduled(
-                Side::Short,
-                netuid,
-                &fresh(),
-                opened
-            ));
-            assert!(!Lending::end_is_scheduled(
-                Side::Short,
-                netuid,
-                &alice(),
-                opened
             ));
         }
         assert_eq!(
@@ -172,20 +159,23 @@ fn the_new_key_is_charged_and_closes_the_moved_short() {
 }
 
 #[test]
-fn a_moved_short_expires_under_the_new_key_on_its_own_clock() {
+fn a_moved_short_stays_open_under_the_new_key_past_the_former_duration() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         run_lending_to(30_000);
         swap(&alice(), &fresh());
         System::reset_events();
-        run_lending_to(50_400);
+        run_lending_to(60_000);
+        assert!(position(alice(), netuid).is_none());
         assert!(position(fresh(), netuid).is_some());
-        run_lending_to(50_401);
-        assert!(matches!(
-            last_event(),
-            Event::ShortExpired { who, .. } if who == fresh()
-        ));
+        // The charges after the swap are the new key's, and nothing ended the short.
+        let events = lending_events();
+        assert!(!events.is_empty());
+        assert!(events.iter().all(|event| matches!(
+            event,
+            Event::InterestCharged { who, .. } if *who == fresh()
+        )));
         assert_invariants();
     });
 }
@@ -507,7 +497,7 @@ fn a_short_moved_before_the_settlement_is_settled_once_under_the_new_key() {
 }
 
 #[test]
-fn a_swap_moves_every_long_with_its_schedule_and_expiry() {
+fn a_swap_moves_every_long_with_its_schedule() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         // Alice holds a short and a long on the subnet; Bob a long of his own.
@@ -543,7 +533,7 @@ fn a_swap_moves_every_long_with_its_schedule_and_expiry() {
         // there is no custody to move.
         assert!(long(alice(), netuid).is_none());
         assert_eq!(long(fresh(), netuid), Some(before.clone()));
-        // Its scheduled charge and its expiry entry moved with it.
+        // Its scheduled charge moved with it.
         assert!(Lending::charge_is_scheduled(
             Side::Long,
             netuid,
@@ -555,19 +545,6 @@ fn a_swap_moves_every_long_with_its_schedule_and_expiry() {
             netuid,
             &alice(),
             before.charge_by
-        ));
-        let opened = before.opened_at;
-        assert!(Lending::end_is_scheduled(
-            Side::Long,
-            netuid,
-            &fresh(),
-            opened
-        ));
-        assert!(!Lending::end_is_scheduled(
-            Side::Long,
-            netuid,
-            &alice(),
-            opened
         ));
         assert_eq!(
             HolderPositions::<Test>::get(fresh()).to_vec(),
@@ -611,37 +588,6 @@ fn the_new_key_is_charged_and_closes_the_moved_long() {
         assert_eq!(stake(fresh(), netuid), collateral);
         assert_eq!(stake(alice(), netuid), staked_old);
         assert_eq!(TotalPositions::<Test>::get(), 0);
-        assert_invariants();
-    });
-}
-
-#[test]
-fn a_moved_long_that_expires_refunds_the_stake_of_the_new_key() {
-    new_test_ext().execute_with(|| {
-        let netuid = long_subnet();
-        assert_ok!(Lending::set_long_params(
-            RuntimeOrigin::root(),
-            crate::params::LongParams {
-                max_long_duration_blocks: 7_200,
-                ..crate::LongParamsStore::<Test>::get()
-            }
-        ));
-        open_standard_long(alice(), netuid);
-        let staked_old = stake(alice(), netuid);
-        swap(&alice(), &fresh());
-        run_lending_to(7_201);
-        let Event::LongExpired {
-            who,
-            alpha_refunded,
-            ..
-        } = last_event()
-        else {
-            panic!("the long expired");
-        };
-        assert_eq!(who, fresh());
-        assert!(alpha_refunded > 0);
-        assert_eq!(stake(fresh(), netuid), alpha_refunded);
-        assert_eq!(stake(alice(), netuid), staked_old);
         assert_invariants();
     });
 }

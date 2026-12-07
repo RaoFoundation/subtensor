@@ -173,7 +173,6 @@ fn a_dissolution_settles_each_short_at_the_frozen_moving_price() {
         assert_eq!(books(netuid), (0, 0, 0));
         assert!(!has_lending_records(netuid));
         assert_eq!(scheduled_charges(), 0);
-        assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
 
         // What the shorts paid went into the pot. The cleanup split the pot, with that in
@@ -353,7 +352,6 @@ fn one_call_settles_150_shorts_into_the_pot_and_leaves_nothing() {
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert!(!has_lending_records(netuid));
         assert_eq!(scheduled_charges(), 0);
-        assert_eq!(scheduled_ends(), 0);
         assert_invariants();
         // A second call finds nothing, pays nothing and costs the empty settlement.
         System::reset_events();

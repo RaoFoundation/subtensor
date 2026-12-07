@@ -80,12 +80,6 @@ fn an_open_mints_sells_locks_and_records() {
             &alice(),
             pos.charge_by
         ));
-        assert!(Lending::end_is_scheduled(
-            Side::Short,
-            netuid,
-            &alice(),
-            7u64
-        ));
         assert_eq!(
             HolderPositions::<Test>::get(alice()).to_vec(),
             vec![(Side::Short, netuid)]

@@ -35,7 +35,7 @@ fn ensure_range<V: PartialOrd>(
 }
 
 /// Short parameters (`set_short_params`).
-#[freeze_struct("32519b45a21f3e0b")]
+#[freeze_struct("e55a1becd41fd1a5")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -47,9 +47,6 @@ pub struct ShortParams {
     /// this share of its pool TAO at the start of the block of an open, less the proceeds
     /// of that open.
     pub max_short_share_bps: u32,
-    /// Blocks after which a short expires: the chain closes it in full, or it becomes
-    /// overdue.
-    pub max_short_duration_blocks: u32,
 }
 
 impl Default for ShortParams {
@@ -57,7 +54,6 @@ impl Default for ShortParams {
         Self {
             cover_bps: 40_000,
             max_short_share_bps: 100,
-            max_short_duration_blocks: 50_400,
         }
     }
 }
@@ -66,18 +62,12 @@ impl ShortParams {
     /// Checks every bound of this group.
     pub fn validate(&self) -> Result<(), OutOfRange> {
         ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
-        ensure_range("max_short_share_bps", self.max_short_share_bps, 1, 10_000)?;
-        ensure_range(
-            "max_short_duration_blocks",
-            self.max_short_duration_blocks,
-            7_200,
-            2_628_000,
-        )
+        ensure_range("max_short_share_bps", self.max_short_share_bps, 1, 10_000)
     }
 }
 
 /// Long parameters (`set_long_params`).
-#[freeze_struct("685192208ca77a0e")]
+#[freeze_struct("325a4e23605d32bd")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -92,7 +82,10 @@ pub struct LongParams {
     /// be at most this share of its pool TAO after the lift of an open, on the pool of the
     /// start of the block and on the live pool.
     pub max_long_share_bps: u32,
-    /// Blocks after which a long expires and the chain defaults it.
+    /// Blocks of interest at the rate cap that the dump cover of an open holds as headroom
+    /// (`Pallet::dump_cover`). It ends no long: positions never end by time.
+    // FILL-IN, awaiting the owner: this field is kept as the horizon of the cover's
+    // interest headroom, rather than deleted or replaced by a constant.
     pub max_long_duration_blocks: u32,
 }
 

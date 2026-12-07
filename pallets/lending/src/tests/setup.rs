@@ -38,14 +38,13 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
-pub use crate::schedule::{END_SET_BLOCKS, Lane};
+pub use crate::schedule::Lane;
 pub use crate::types::Side;
 use crate::{
     BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
     LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
-    positions::{CloseBy, Closed},
     schedule::{Stage, arc, on_arc, window_end},
     types::{LongPosition, Position},
 };
@@ -167,38 +166,6 @@ pub fn set_root_proportion(netuid: NetUid, r: f64) {
     let issuance = alpha_issuance(netuid) as f64;
     let root_tao = issuance * r / (1.0 - r) / weight;
     SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(root_tao as u64));
-}
-
-/// What the chain's full close of the short of `who` on `netuid` would do now, with no swap
-/// fee, without doing it.
-pub fn chain_close_quote(who: U256, netuid: NetUid) -> Result<Closed, DispatchError> {
-    with_transaction(|| {
-        TransactionOutcome::Rollback(Lending::do_close_short(
-            &who,
-            netuid,
-            u64::MAX,
-            CloseBy::Chain,
-        ))
-    })
-}
-
-/// What the chain's full close of the short of `who` on `netuid` would do in the hook of
-/// the next block: the interest of the blocks up to it, the cost of the buy-back with no
-/// swap fee, and the refund.
-pub fn chain_close_next_block(who: U256, netuid: NetUid) -> Result<Closed, DispatchError> {
-    let now = System::block_number();
-    System::set_block_number(now + 1);
-    let closed = chain_close_quote(who, netuid);
-    System::set_block_number(now);
-    closed
-}
-
-/// The alpha a buy of `tao` from the pool of `netuid` returns now with no swap fee: what
-/// an interest charge of a short buys and burns.
-pub fn interest_buys(netuid: NetUid, tao: u64) -> u64 {
-    SubtensorModule::lending_sim_buy(netuid, tao.into(), true)
-        .expect("the pool takes the buy")
-        .to_u64()
 }
 
 /// The debt sums of `netuid` as its index holds them.
@@ -730,7 +697,6 @@ pub fn parent_hash_of(block: u64) -> H256 {
 /// at the block the tests name, with the schedule as it is before the hook of the block:
 ///
 /// * a charge fires at the block `opened_at + n * interval` of its window;
-/// * an end fires at `opened_at + duration`, the first block of its window;
 /// * nothing fires at any other block before the last block of its window.
 ///
 /// The rule lets a position fire at any block of its window, so this is one of the
@@ -755,19 +721,15 @@ fn scripted_draw(block: u64) -> Option<u64> {
         let Some((_, opened_at)) = schedule_of(side, who, netuid) else {
             continue;
         };
-        let due = match lane {
-            Lane::Charge => {
-                // The first block of the charge window of this block that is on the
-                // grid of the position.
-                let start = window_end(block, interval) + 1 - step;
-                let grid = start + (opened_at % step + step - start % step) % step;
-                block >= grid
-            }
-            Lane::ShortEnd | Lane::LongEnd => block >= Lending::ends_from(side, opened_at),
-        };
+        // The first block of the charge window of this block that is on the grid of the
+        // position.
+        let start = window_end(block, interval) + 1 - step;
+        let grid = start + (opened_at % step + step - start % step) % step;
+        let due = block >= grid;
         pending.push((u64::from_be_bytes(place), places, due));
     }
-    // The ends first: the hook runs them first.
+    // The last entries first: the order the scripted histories of the tests were written
+    // against.
     pending.reverse();
     let fired = |draw: u64, wanted: bool| {
         pending
@@ -862,19 +824,6 @@ pub fn short_charge_block(who: U256, netuid: NetUid) -> u64 {
     charge_block(Side::Short, who, netuid)
 }
 
-/// The block at which the hook ends an open position, or tries to, if the test runs the
-/// hook of every block from here on and does nothing else: found by running those blocks
-/// and undoing them.
-pub fn end_block(side: Side, who: U256, netuid: NetUid) -> u64 {
-    let (_, opened_at) = schedule_of(side, who, netuid).expect("the position is open");
-    peek(|| {
-        while Lending::end_is_scheduled(side, netuid, &who, opened_at) {
-            run_lending_to(System::block_number() + 1);
-        }
-        System::block_number()
-    })
-}
-
 /// The last block of the charge window that holds `block`, under the interval in force.
 pub fn charge_window_end(block: u64) -> u64 {
     window_end(
@@ -896,11 +845,6 @@ pub fn scheduled(lane: Lane) -> usize {
 /// The charges that are scheduled: one for each open position of a live subnet.
 pub fn scheduled_charges() -> usize {
     scheduled(Lane::Charge)
-}
-
-/// The ends that are scheduled, of both sides.
-pub fn scheduled_ends() -> usize {
-    scheduled(Lane::ShortEnd) + scheduled(Lane::LongEnd)
 }
 
 /// [`run_lending_to`] for `n` more blocks.
@@ -1135,4 +1079,14 @@ pub fn open_thin(who: U256, netuid: NetUid, collateral: u64) {
     thin_cover();
     open_min(who, netuid, Q);
     leave_collateral(who, netuid, collateral);
+}
+
+impl crate::Pallet<Test> {
+    /// The block at which a long opened at `opened_at` reached its maximum duration when
+    /// positions still ended by time: `opened_at + max_long_duration_blocks`. Positions no
+    /// longer end by time; only the protected expiry regression test in `long_hotkey`
+    /// reads this, and changing that test requires explicit human approval.
+    pub fn long_expires_at(opened_at: u64) -> u64 {
+        opened_at + u64::from(crate::LongParamsStore::<Test>::get().max_long_duration_blocks)
+    }
 }

@@ -25,7 +25,6 @@ use crate::{
     Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
     params::{LendingParams, LongParams, ShortParams},
-    positions::CloseBy,
     types::{LongPosition, Position, Side},
 };
 
@@ -92,7 +91,7 @@ pub struct MarketView {
 }
 
 /// One open short with what its holder needs to read it.
-#[freeze_struct("54d2e0486466380b")]
+#[freeze_struct("5ab656836d0c895f")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct PositionView<AccountId, BlockNumber> {
     /// The subnet.
@@ -105,15 +104,10 @@ pub struct PositionView<AccountId, BlockNumber> {
     pub notional: u64,
     /// Its yearly rate at the spot price now, in bps.
     pub rate_bps: u32,
-    /// The first block of its end window under the duration in force now: the chain
-    /// closes it at a random block from this one on.
-    pub ends_from: BlockNumber,
-    /// The last block of its end window: the chain has closed it by this block.
-    pub ends_by: BlockNumber,
 }
 
 /// One open long with what its holder needs to read it.
-#[freeze_struct("4937ac85f7645590")]
+#[freeze_struct("9767b7b97650fb69")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct LongPositionView<AccountId, BlockNumber> {
     /// The subnet.
@@ -124,11 +118,6 @@ pub struct LongPositionView<AccountId, BlockNumber> {
     pub sale_value: u64,
     /// Its yearly rate now, in bps.
     pub rate_bps: u32,
-    /// The first block of its end window under the duration in force now: the chain
-    /// defaults it at a random block from this one on.
-    pub ends_from: BlockNumber,
-    /// The last block of its end window: the chain has defaulted it by this block.
-    pub ends_by: BlockNumber,
 }
 
 /// What `open_long(netuid, lifted_tao, collateral_alpha, ..)` would do now.
@@ -308,8 +297,6 @@ impl<T: Config> Pallet<T> {
                 Self::base_rate_bps(netuid, &lending),
                 lending.rate_cap_bps,
             ),
-            ends_from: Self::ends_from(Side::Short, position.opened_at),
-            ends_by: Self::ends_by(Side::Short, position.opened_at),
         })
     }
 
@@ -375,8 +362,6 @@ impl<T: Config> Pallet<T> {
                 Self::base_rate_bps(netuid, &lending),
                 lending.rate_cap_bps,
             ),
-            ends_from: Self::ends_from(Side::Long, position.opened_at),
-            ends_by: Self::ends_by(Side::Long, position.opened_at),
             position,
         }
     }
@@ -533,14 +518,11 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
     ) -> Result<CloseQuote, DispatchError> {
         with_transaction(|| {
-            let quote =
-                Self::do_close_short(who, netuid, u64::MAX, CloseBy::Holder).map(|closed| {
-                    CloseQuote {
-                        interest: closed.interest,
-                        cost: closed.cost,
-                        refund: closed.refund,
-                    }
-                });
+            let quote = Self::do_close_short(who, netuid, u64::MAX).map(|closed| CloseQuote {
+                interest: closed.interest,
+                cost: closed.cost,
+                refund: closed.refund,
+            });
             TransactionOutcome::Rollback(quote)
         })
     }

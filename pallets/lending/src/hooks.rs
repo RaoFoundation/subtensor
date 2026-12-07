@@ -12,7 +12,7 @@ use crate::{
 
 impl<T: Config> Pallet<T> {
     /// The re-key of [`LendingInterface::on_coldkey_swap`]: every position of `old`, short or
-    /// long, moves to `new`, with its scheduled charge and its expiry entry. The TAO of a
+    /// long, moves to `new`, with its scheduled charge. The TAO of a
     /// short moves from the custody account derived from `old` to the one derived from
     /// `new`, so a short's custody is always the account its own key derives. A long locks
     /// no TAO: its alpha is its books and moves with them; collateral that goes back to
@@ -43,7 +43,7 @@ impl<T: Config> Pallet<T> {
         }
         let moved = u32::try_from(held.len()).unwrap_or(u32::MAX);
         for (side, netuid) in held.iter().copied() {
-            let (charge_by, opened_at) = match side {
+            let charge_by = match side {
                 Side::Short => {
                     let Some(mut pos) = Positions::<T>::take(netuid, old) else {
                         continue;
@@ -54,34 +54,30 @@ impl<T: Config> Pallet<T> {
                     let written_off = Self::follow_custody(&mut pos, &to);
                     Self::lower_proceeds_total(netuid, written_off);
                     Positions::<T>::insert(netuid, new, pos);
-                    (pos.charge_by, pos.opened_at)
+                    pos.charge_by
                 }
                 Side::Long => {
                     let Some(pos) = LongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    let moved = (pos.charge_by, pos.opened_at);
+                    let charge_by = pos.charge_by;
                     LongPositions::<T>::insert(netuid, new, pos);
-                    moved
+                    charge_by
                 }
                 Side::BuyLong => {
                     let Some(pos) = BuyLongPositions::<T>::take(netuid, old) else {
                         continue;
                     };
-                    let moved = (pos.charge_by, pos.opened_at);
+                    let charge_by = pos.charge_by;
                     BuyLongPositions::<T>::insert(netuid, new, pos);
-                    moved
+                    charge_by
                 }
             };
-            // The ticket of a position is a hash of its holder: each entry moves to the
+            // The ticket of a position is a hash of its holder: the entry moves to the
             // place of the new holder in the same window.
             if Self::charge_is_scheduled(side, netuid, old, charge_by) {
                 Self::unschedule_charge(side, netuid, old, charge_by);
                 Self::schedule_charge(side, netuid, new, charge_by);
-            }
-            if Self::end_is_scheduled(side, netuid, old, opened_at) {
-                Self::unschedule_end(side, netuid, old, opened_at);
-                Self::schedule_end(side, netuid, new, opened_at);
             }
             Self::deposit_event(Event::PositionRekeyed {
                 old: old.clone(),

@@ -49,7 +49,6 @@ struct Seen {
     long_opens: u32,
     long_closes: u32,
     long_defaults: u32,
-    long_expiries: u32,
     long_charges: u32,
 }
 
@@ -57,7 +56,7 @@ fn run(seed: u64, steps: u32) -> Seen {
     let mut seen = Seen::default();
     new_test_ext().execute_with(|| {
         // Every other sequence runs on a chain with ordinary block hashes: its charges
-        // and its ends fire at blocks the sequence does not choose.
+        // fire at blocks the sequence does not choose.
         OrdinaryHashes::set(seed % 2 == 1);
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let subnets = [lending_subnet(), another_subnet(1), another_subnet(2)];
@@ -289,7 +288,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                         ShortParams {
                             cover_bps: rng.range(10_000, 60_000) as u32,
                             max_short_share_bps: rng.range(50, 3_000) as u32,
-                            max_short_duration_blocks: rng.range(7_200, 40_000) as u32,
                         }
                     ));
                     let mut lending = LendingParamsStore::<Test>::get();
@@ -327,15 +325,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                         expected[at(netuid)].residual += residual_alpha;
                         seen.short_ends += 1;
                     }
-                    // An expiry buys all of `q` back and writes nothing off.
-                    Event::ShortExpired {
-                        netuid,
-                        alpha_bought,
-                        ..
-                    } => {
-                        expected[at(netuid)].alpha_issuance -= alpha_bought;
-                        seen.short_ends += 1;
-                    }
                     // The interest of a short burns the alpha it buys, and no TAO.
                     Event::InterestCharged {
                         netuid,
@@ -364,14 +353,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                     } => {
                         assert!(alpha_kept.checked_add(alpha_refunded).is_some());
                         seen.long_defaults += 1;
-                    }
-                    Event::LongExpired {
-                        alpha_kept,
-                        alpha_refunded,
-                        ..
-                    } => {
-                        assert!(alpha_kept.checked_add(alpha_refunded).is_some());
-                        seen.long_expiries += 1;
                     }
                     _ => {}
                 }
@@ -407,11 +388,8 @@ fn property_a_long_sequence_keeps_every_invariant() {
     let seen = run(0xC0FFEE, 2_500);
     // The run reached every way a position of either side ends.
     assert!(seen.short_opens > 20 && seen.short_ends > 20, "{seen:?}");
-    assert!(seen.long_opens > 100 && seen.long_charges > 50, "{seen:?}");
-    assert!(
-        seen.long_closes > 5 && seen.long_defaults > 2 && seen.long_expiries > 20,
-        "{seen:?}"
-    );
+    assert!(seen.long_opens > 50 && seen.long_charges > 50, "{seen:?}");
+    assert!(seen.long_closes > 5 && seen.long_defaults > 2, "{seen:?}");
 }
 
 /// The seed of one scenario of a property test.
@@ -429,7 +407,6 @@ fn random_market(rng: &mut Rng, cover_bps: u32, share_bps: u32) -> NetUid {
         ShortParams {
             cover_bps,
             max_short_share_bps: share_bps,
-            ..ShortParams::default()
         }
     ));
     assert_ok!(Lending::set_lending_params(

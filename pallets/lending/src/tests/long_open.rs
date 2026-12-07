@@ -96,12 +96,6 @@ fn an_open_lifts_the_pool_pays_the_holder_and_records_the_long() {
             &alice(),
             3_599
         ));
-        assert!(Lending::end_is_scheduled(
-            Side::Long,
-            netuid,
-            &alice(),
-            7u64
-        ));
         assert_eq!(
             HolderPositions::<Test>::get(alice()).to_vec(),
             vec![(Side::Long, netuid)]

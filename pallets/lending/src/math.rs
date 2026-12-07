@@ -415,8 +415,7 @@ pub fn accrue(q: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Acc
 }
 
 /// The interest a short of `q` alpha owes over `window` at the rate cap in every block:
-/// `q * window.capped`, the cap branch of [`accrue`]. This is the accrual of a short that
-/// is past its maximum duration and could not be closed in full.
+/// `q * window.capped`, the cap branch of [`accrue`].
 ///
 /// `remainder` is the value the previous accrual returned (below `ACCRUAL_DEN`).
 #[must_use]

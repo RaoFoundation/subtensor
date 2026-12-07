@@ -37,7 +37,6 @@ fn the_launch_parameters_are_the_spec_defaults() {
             ShortParams {
                 cover_bps: 40_000,
                 max_short_share_bps: 100,
-                max_short_duration_blocks: 50_400,
             }
         );
         assert_eq!(
@@ -136,7 +135,6 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
         let short = ShortParams {
             cover_bps: 25_000,
             max_short_share_bps: 5_000,
-            max_short_duration_blocks: 7_200,
         };
         let params = LendingParams {
             min_notional: RAO,
@@ -228,7 +226,6 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
             ShortParams {
                 cover_bps: 30_000,
                 max_short_share_bps: 150,
-                max_short_duration_blocks: 9_000,
             }
         ));
         assert_ok!(Lending::set_long_params(
@@ -506,7 +503,6 @@ fn set_short_params_applies_at_once_and_emits_its_event() {
         let new = ShortParams {
             cover_bps: 20_000,
             max_short_share_bps: 5_000,
-            max_short_duration_blocks: 100_000,
         };
         System::reset_events();
         assert_ok!(Lending::set_short_params(
@@ -529,10 +525,9 @@ fn set_short_params_applies_at_once_and_emits_its_event() {
 fn set_short_params_refuses_every_field_outside_its_bounds() {
     new_test_ext().execute_with(|| {
         let base = ShortParams::default();
-        let bounds: [(fn(&mut ShortParams, u32), u32, u32); 3] = [
+        let bounds: [(fn(&mut ShortParams, u32), u32, u32); 2] = [
             (|p, v| p.cover_bps = v, 10_000, 100_000),
             (|p, v| p.max_short_share_bps = v, 1, 10_000),
-            (|p, v| p.max_short_duration_blocks = v, 7_200, 2_628_000),
         ];
         for (set, min, max) in bounds {
             for (value, ok) in [

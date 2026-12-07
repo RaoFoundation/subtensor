@@ -1,7 +1,7 @@
 //! Positions at subnet dissolution.
 //!
 //! From the dissolution flag of a subnet until its cleanup ends, no position of the subnet
-//! opens or closes, and its scheduled charges and expiries do not run: the dissolution alone
+//! opens or closes, and its scheduled charges do not run: the dissolution alone
 //! settles its positions.
 //!
 //! The settlement is atomic. The cleanup calls [`Pallet::settle_at_dissolution`] once, when

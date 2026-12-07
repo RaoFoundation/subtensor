@@ -16,8 +16,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Error, Event, HolderPositions, Positions, TotalPositions,
-    math::buy_back_with_margin, positions::Fee,
+    Error, Event, HolderPositions, TotalPositions, math::buy_back_with_margin, positions::Fee,
 };
 
 fn close(who: U256, netuid: NetUid, max_tao_in: u64) -> frame_support::dispatch::DispatchResult {
@@ -87,12 +86,6 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
             netuid,
             &alice(),
             opened.charge_by
-        ));
-        assert!(!Lending::end_is_scheduled(
-            Side::Short,
-            netuid,
-            &alice(),
-            opened.opened_at
         ));
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
@@ -281,7 +274,6 @@ fn a_price_rise_neither_takes_from_the_holder_nor_defaults_the_short() {
         assert_eq!(after.q, Q);
         assert_eq!(after.proceeds, pos.proceeds);
         assert!(after.collateral > 0 && after.collateral < pos.collateral);
-        assert!(!after.overdue);
         let events = lending_events();
         assert_eq!(events.len(), 3);
         assert!(
@@ -467,7 +459,7 @@ fn buyback_below_deposit(netuid: NetUid, q: u64, fee: Fee) -> u64 {
 }
 
 #[test]
-fn a_buy_back_cheaper_than_the_existential_deposit_closes_and_expires() {
+fn a_buy_back_cheaper_than_the_existential_deposit_closes() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
@@ -498,63 +490,6 @@ fn a_buy_back_cheaper_than_the_existential_deposit_closes_and_expires() {
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
-
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        assert_ok!(Lending::set_short_params(
-            RuntimeOrigin::root(),
-            crate::params::ShortParams {
-                max_short_duration_blocks: 7_200,
-                ..crate::ShortParamsStore::<Test>::get()
-            }
-        ));
-        // The block before the expiry. Interest up to here is charged at the
-        // open's price; the buy-back then sees a pool where it costs less than
-        // the existential deposit, and no further interest is due.
-        run_lending_to(7_200);
-        let mut pos = position(alice(), netuid).unwrap();
-        pos.accrual.seen = DebtIndexes::<Test>::get(netuid).unwrap().sums;
-        Positions::<Test>::insert(netuid, alice(), pos);
-        let formula = buyback_below_deposit(netuid, Q, Fee::None);
-        assert!((1..EXISTENTIAL_DEPOSIT).contains(&formula));
-        let cost = buy_back_with_margin(formula).unwrap();
-        let before = balance(&alice());
-        System::reset_events();
-
-        run_lending_to(7_201);
-
-        let expired: Vec<_> = lending_events()
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::ShortExpired {
-                    alpha_bought,
-                    tao_spent,
-                    refund,
-                    ..
-                } => Some((alpha_bought, tao_spent, refund)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(expired.len(), 1);
-        assert_eq!((expired[0].0, expired[0].1), (Q, cost));
-        assert!(expired[0].2 > 0);
-        assert_eq!(balance(&alice()), before + expired[0].2);
-        assert!(position(alice(), netuid).is_none());
-        assert!(overdue_shorts().is_empty());
-        assert_eq!(TotalPositions::<Test>::get(), 0);
-        assert_invariants();
-    });
-}
-
-fn overdue_shorts() -> Vec<U256> {
-    lending_events()
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::ShortOverdue { who, .. } => Some(who),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]

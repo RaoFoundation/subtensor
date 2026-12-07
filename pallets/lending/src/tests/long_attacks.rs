@@ -58,9 +58,10 @@ fn team_sells() -> u64 {
 }
 
 /// The TAO the team ends with over what it started with, when it opens the largest long its
-/// collateral covers, dumps its other alpha, never repays, lets the long run to its expiry
-/// and sells the collateral it gets back.
-fn team_longs_dumps_and_defaults() -> u64 {
+/// collateral covers, dumps its other alpha and never repays. The long never ends by time:
+/// its collateral stays locked and pays interest, so the team keeps the lifted TAO and
+/// nothing more.
+fn team_longs_dumps_and_walks_away() -> u64 {
     let mut gain = 0;
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
@@ -73,21 +74,10 @@ fn team_longs_dumps_and_defaults() -> u64 {
         assert_eq!(balance(&alice()), start + lift);
         // It dumps its other alpha and crashes the price.
         sell(alice(), netuid, TEAM_OTHER_ALPHA);
-        // It never repays. The long pays its interest from its collateral for seven days
-        // and then defaults at its expiry.
-        System::reset_events();
+        // It never repays. The long pays its interest from its collateral and stays open.
         run_lending_to(60_000);
-        assert!(long(alice(), netuid).is_none());
-        assert!(
-            lending_events()
-                .iter()
-                .any(|event| matches!(event, Event::LongExpired { .. }))
-        );
-        // It sells the collateral the default gave back.
-        let refunded = stake(alice(), netuid);
-        if refunded > 0 {
-            sell(alice(), netuid, refunded);
-        }
+        assert!(long(alice(), netuid).is_some());
+        assert_eq!(stake(alice(), netuid), 0);
         gain = balance(&alice()) - start;
         assert_invariants();
     });
@@ -119,10 +109,9 @@ fn largest_open(netuid: NetUid, collateral: u64) -> u64 {
 }
 
 /// The TAO the team ends with over what it started with, when it dumps its other alpha
-/// first and opens the largest long it can in the same block, never repays, and sells the
-/// collateral the default gives back. The dump comes before the open: the pool of the
-/// start of the block is the pool before the dump.
-fn team_dumps_longs_in_the_same_block_and_defaults() -> u64 {
+/// first and opens the largest long it can in the same block and never repays. The dump
+/// comes before the open: the pool of the start of the block is the pool before the dump.
+fn team_dumps_longs_in_the_same_block_and_walks_away() -> u64 {
     let mut gain = 0;
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
@@ -142,13 +131,9 @@ fn team_dumps_longs_in_the_same_block_and_defaults() -> u64 {
         assert!(lift < on_the_start_pool && lift > on_the_start_pool / 2);
         assert_ok!(open_long(alice(), netuid, lift, TEAM_COLLATERAL));
         assert_eq!(balance(&alice()), dumped + lift);
-        System::reset_events();
         run_lending_to(60_000);
-        assert!(long(alice(), netuid).is_none());
-        let refunded = stake(alice(), netuid);
-        if refunded > 0 {
-            sell(alice(), netuid, refunded);
-        }
+        assert!(long(alice(), netuid).is_some());
+        assert_eq!(stake(alice(), netuid), 0);
         gain = balance(&alice()) - start;
         assert_invariants();
     });
@@ -162,7 +147,7 @@ fn team_dumps_longs_in_the_same_block_and_defaults() -> u64 {
 #[test]
 fn a_team_that_dumps_and_then_opens_in_the_same_block_does_not_beat_selling_the_collateral() {
     let sold = team_sells();
-    let dumped_first = team_dumps_longs_in_the_same_block_and_defaults();
+    let dumped_first = team_dumps_longs_in_the_same_block_and_walks_away();
     assert!(
         dumped_first < sold,
         "the long after a dump paid {dumped_first}, the plain sale {sold}"
@@ -172,7 +157,7 @@ fn a_team_that_dumps_and_then_opens_in_the_same_block_does_not_beat_selling_the_
 #[test]
 fn a_team_that_opens_a_long_and_dumps_its_alpha_does_not_beat_selling_the_collateral() {
     let sold = team_sells();
-    let defaulted = team_longs_dumps_and_defaults();
+    let defaulted = team_longs_dumps_and_walks_away();
     assert!(
         defaulted < sold,
         "the long paid {defaulted}, the plain sale {sold}"
@@ -180,10 +165,11 @@ fn a_team_that_opens_a_long_and_dumps_its_alpha_does_not_beat_selling_the_collat
 }
 
 #[test]
-fn a_default_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open() {
+fn walking_away_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open() {
     // The team walks away with the lifted TAO and never trades again. Whatever the price
-    // does meanwhile, what it holds after the default is worth less than a sale of the
-    // collateral at the open would have paid.
+    // does meanwhile, what it holds is worth less than a sale of the collateral at the
+    // open would have paid: the collateral stays locked in the long, which never ends by
+    // time, and a default only comes once interest has sold all of it.
     for price_after in [0.1, 0.03, 0.002] {
         new_test_ext().execute_with(|| {
             let netuid = long_subnet();
@@ -202,22 +188,15 @@ fn a_default_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open(
             let staked = stake(alice(), netuid);
             set_spot(netuid, price_after);
             System::reset_events();
-            run_lending_to(7_201);
-            let Event::LongExpired {
-                alpha_kept,
-                alpha_refunded,
-                ..
-            } = last_event()
-            else {
-                panic!("the long expired");
-            };
-            // The collateral paid interest, and the default kept or refunded the rest.
+            run_lending_to(3 * 7_200);
+            // Past the former maximum duration the long is still open. The collateral
+            // paid interest, and the rest is still locked.
+            let open = long(alice(), netuid).expect("the long stays open");
             let sold: u64 = long_charges().iter().map(|charge| charge.2).sum();
-            assert_eq!(alpha_kept + alpha_refunded + sold, TEAM_COLLATERAL);
-            assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
-            // The lifted TAO, and the refunded collateral at what it sells for now.
-            let holds = lift + sale(netuid, alpha_refunded);
-            assert!(holds < sale_at_open, "price {price_after}: {holds}");
+            assert_eq!(open.collateral + sold, TEAM_COLLATERAL);
+            assert_eq!(stake(alice(), netuid), staked);
+            // The team holds the lifted TAO and nothing else.
+            assert!(lift < sale_at_open, "price {price_after}: {lift}");
             assert_invariants();
         });
     }

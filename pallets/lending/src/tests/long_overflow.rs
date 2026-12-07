@@ -21,7 +21,6 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 use super::{mock::*, setup::*};
 use crate::{
     Error, Event, LendingParamsStore, LongParamsStore,
-    longs::DefaultCause,
     math::interest_at_cap,
     params::{LendingParams, LongParams},
 };
@@ -145,9 +144,8 @@ fn a_default_whose_sale_power_overflows_keeps_all_the_collateral() {
             &alice(),
             &pos,
             &crate::longs::LongInterest::default(),
-            DefaultCause::Expiry,
         ));
-        let Event::LongExpired {
+        let Event::LongDefaulted {
             alpha_kept,
             alpha_refunded,
             ..

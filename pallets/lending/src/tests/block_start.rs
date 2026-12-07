@@ -130,7 +130,7 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
         BlockStartPools::<Test>::remove(netuid);
         // The idle hook, and the reads that find the schedule empty.
         let idle = <() as WeightInfo>::on_initialize_idle()
-            .saturating_add(Lending::schedule_reads_weight(3));
+            .saturating_add(Lending::schedule_reads_weight(1));
 
         // Every switch is off: the hook reads the three switches and records nothing.
         System::set_block_number(2);

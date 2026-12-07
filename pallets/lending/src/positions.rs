@@ -10,8 +10,8 @@
 //! formula ([`Pallet::buy_cost`]).
 //!
 //! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
-//! fee. The trades the chain makes pay none: the interest buy, the buy-back of a default
-//! and the buy-back of the chain's close at an expiry.
+//! fee. The trades the chain makes pay none: the interest buy and the buy-back of a
+//! default.
 //!
 //! A close takes TAO from the short's custody only, its proceeds and its collateral, and
 //! never from the holder's free balance. If they do not pay for all of `q`, the close is
@@ -62,33 +62,12 @@ pub struct Sale {
     pub cover: Option<u64>,
 }
 
-/// Who closes a short in full.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CloseBy {
-    /// Its holder, with `close_short`. The buy-back pays the swap fee.
-    Holder,
-    /// The chain, at the short's maximum duration or at a later retry. The buy-back pays
-    /// no swap fee.
-    Chain,
-}
-
-impl CloseBy {
-    /// The fee the buy-back of this close pays.
-    #[must_use]
-    pub fn fee(self) -> Fee {
-        match self {
-            CloseBy::Holder => Fee::Normal,
-            CloseBy::Chain => Fee::None,
-        }
-    }
-}
-
 /// The swap fee of a lending trade.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fee {
     /// The fee of any swap: a trade a holder asks for.
     Normal,
-    /// No fee: a trade the chain makes for lending (interest, a default, an expiry).
+    /// No fee: a trade the chain makes for lending (interest, a default).
     None,
 }
 
@@ -172,8 +151,7 @@ impl<T: Config> Pallet<T> {
     /// custody holds, if the payment left dust the chain removed. Returns the interest
     /// paid, in rao TAO.
     ///
-    /// This is the accrual of a close, of a scheduled charge and of an expiry (the chain's
-    /// close, and the accrual of a short it could not close). It never defaults the
+    /// This is the accrual of a close and of a scheduled charge. It never defaults the
     /// position: interest the collateral cannot pay stays due until a scheduled charge
     /// defaults the short, and is forgiven at a close.
     pub(crate) fn settle_interest(
@@ -246,11 +224,10 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Removes every record of a short that ended (a close by its holder or by the chain,
-    /// a default or a dissolution settlement): the position, its scheduled charge, its
-    /// expiry entry, the holder's entry and the count, and takes it off the subnet's books.
-    /// `residual` is the part of `q` that was not bought back; it moves to `ResidualAlpha`.
-    /// Moves no funds.
+    /// Removes every record of a short that ended (a close by its holder, a default or a
+    /// dissolution settlement): the position, its scheduled charge, the holder's entry and
+    /// the count, and takes it off the subnet's books. `residual` is the part of `q` that
+    /// was not bought back; it moves to `ResidualAlpha`. Moves no funds.
     pub(crate) fn retire(
         netuid: NetUid,
         who: &T::AccountId,
@@ -258,7 +235,7 @@ impl<T: Config> Pallet<T> {
         residual: u64,
     ) {
         Positions::<T>::remove(netuid, who);
-        Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
+        Self::drop_position_records(Side::Short, netuid, who, pos.charge_by);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
         Self::drop_idle_debt_index(netuid);
@@ -269,16 +246,14 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Removes the records a position of either side shares with the other: its scheduled
-    /// charge, its expiry entry, the holder's entry and the count.
+    /// charge, the holder's entry and the count.
     pub(crate) fn drop_position_records(
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
         charge_by: BlockNumberFor<T>,
-        opened_at: BlockNumberFor<T>,
     ) {
         Self::unschedule_charge(side, netuid, who, charge_by);
-        Self::unschedule_end(side, netuid, who, opened_at);
         HolderPositions::<T>::mutate_exists(who, |held| {
             if let Some(list) = held {
                 list.retain(|entry| *entry != (side, netuid));
@@ -291,17 +266,15 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Adds the records a new position of either side shares with the other: its first
-    /// scheduled charge, its expiry entry, the holder's entry and the count. Refuses a
-    /// holder who already holds the most positions.
+    /// scheduled charge, the holder's entry and the count. Refuses a holder who already
+    /// holds the most positions.
     pub(crate) fn add_position_records(
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
         charge_by: BlockNumberFor<T>,
-        opened_at: BlockNumberFor<T>,
     ) -> DispatchResult {
         Self::schedule_charge(side, netuid, who, charge_by);
-        Self::schedule_end(side, netuid, who, opened_at);
         HolderPositions::<T>::try_append(who, (side, netuid))
             .map_err(|()| Error::<T>::TooManyPositions)?;
         TotalPositions::<T>::mutate(|count| *count = count.saturating_add(1));
@@ -569,7 +542,7 @@ impl<T: Config> Pallet<T> {
         let seen = Self::open_debt_index(netuid, now, &lending).sums;
         let pos = Position::open(q, sale.proceeds, collateral, now, charge_by, seen);
         Positions::<T>::insert(netuid, who, pos);
-        Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
+        Self::add_position_records(Side::Short, netuid, who, charge_by)?;
         SyntheticOutstanding::<T>::insert(
             netuid,
             SyntheticOutstanding::<T>::get(netuid)
@@ -592,27 +565,24 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// The full close of a short, by its holder (`close_short`) or by the chain (an expiry,
-    /// and the retries of an overdue short): settles the accrued interest, buys exactly `q`
-    /// back for at most `max_tao_in`, burns it, refunds the rest of custody and removes the
-    /// position. It is all or nothing, and it is paid from custody only: the proceeds and
-    /// the collateral. Interest the collateral could not pay is forgiven. The interest is
-    /// paid before the checks on the buy-back, so the whole close is one storage layer: a
-    /// refused close leaves nothing behind.
+    /// The holder's full close of a short (`close_short`): settles the accrued interest,
+    /// buys exactly `q` back for at most `max_tao_in` with the swap fee, burns it, refunds
+    /// the rest of custody and removes the position. It is all or nothing, and it is paid
+    /// from custody only: the proceeds and the collateral. Interest the collateral could
+    /// not pay is forgiven. The interest is paid before the checks on the buy-back, so the
+    /// whole close is one storage layer: a refused close leaves nothing behind.
     pub(crate) fn do_close_short(
         who: &T::AccountId,
         netuid: NetUid,
         max_tao_in: u64,
-        by: CloseBy,
     ) -> Result<Closed, DispatchError> {
-        with_storage_layer(|| Self::close_short_in_layer(who, netuid, max_tao_in, by))
+        with_storage_layer(|| Self::close_short_in_layer(who, netuid, max_tao_in))
     }
 
     fn close_short_in_layer(
         who: &T::AccountId,
         netuid: NetUid,
         max_tao_in: u64,
-        by: CloseBy,
     ) -> Result<Closed, DispatchError> {
         ensure!(
             !Self::is_dissolving(netuid),
@@ -625,7 +595,7 @@ impl<T: Config> Pallet<T> {
         let sums = Self::debt_sums(netuid, now, &lending);
         let interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
         let formula =
-            Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
+            Self::buy_cost(netuid, pos.q, Fee::Normal).ok_or(Error::<T>::SlippageExceeded)?;
         // The rounded-up cost plus the safety margin. Custody that cannot pay the margin
         // is the existing insolvent close: nothing is bought and the position stays.
         let cost = buy_back_with_margin(formula).ok_or(Error::<T>::Overflow)?;
@@ -647,27 +617,18 @@ impl<T: Config> Pallet<T> {
             netuid,
             TaoBalance::from(paid),
             AlphaBalance::from(pos.q),
-            by.fee().is_free(),
+            false,
         )?;
         // One swap. It must return at least `q`. Alpha above `q` stays in the pool.
         Self::ensure_buy_back_filled(pos.q, burned.to_u64())?;
         Self::retire(netuid, who, &pos, 0);
         let refund = refund.saturating_add(Self::sweep(&custody, who));
-        Self::deposit_event(match by {
-            CloseBy::Holder => Event::PositionClosed {
-                who: who.clone(),
-                netuid,
-                alpha: pos.q,
-                cost,
-                refund,
-            },
-            CloseBy::Chain => Event::ShortExpired {
-                who: who.clone(),
-                netuid,
-                alpha_bought: pos.q,
-                tao_spent: cost,
-                refund,
-            },
+        Self::deposit_event(Event::PositionClosed {
+            who: who.clone(),
+            netuid,
+            alpha: pos.q,
+            cost,
+            refund,
         });
         Ok(Closed {
             interest,

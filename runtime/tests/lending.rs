@@ -249,7 +249,6 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
             ShortParams {
                 cover_bps: 40_000,
                 max_short_share_bps: 100,
-                max_short_duration_blocks: 50_400,
             }
         );
         assert_eq!(
@@ -755,7 +754,7 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     let fixed = Weights::on_initialize_idle()
         + Lending::block_start_weight(u32::from(subnets))
         + Weights::step_debt_indexes(u32::from(subnets))
-        + Lending::schedule_reads_weight(3);
+        + Lending::schedule_reads_weight(1);
     let block = MAXIMUM_BLOCK_WEIGHT.ref_time();
     println!("on_initialize with no item: {fixed:?}");
     assert!(fixed.ref_time() <= block / 10, "{fixed:?}");
@@ -769,8 +768,6 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
             Lending::short_charges_weight as fn(u32) -> Weight,
         ),
         ("charge of a long", Lending::long_charges_weight),
-        ("end of a short", Lending::short_expiries_weight),
-        ("end of a long", Lending::long_expiries_weight),
     ] {
         let one = item(weigh);
         assert!(one > 0, "{label}");
@@ -786,21 +783,9 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
             (block - fixed.ref_time()) / one
         );
     }
-    // A side is weighed at the heaviest way its items can end: no single measurement of a
-    // short is above the weight the hook charges for that many shorts.
+    // The hook charges no less for that many shorts than their measured charges.
     for n in [1u32, 16, 64, 1_000] {
-        assert!(
-            Lending::short_charges_weight(n).ref_time()
-                >= Weights::charge_due(n)
-                    .ref_time()
-                    .max(Weights::charge_due_overdue(n).ref_time())
-        );
-        assert!(
-            Lending::short_expiries_weight(n).ref_time()
-                >= Weights::expire_shorts(n)
-                    .ref_time()
-                    .max(Weights::expire_shorts_underwater(n).ref_time())
-        );
+        assert!(Lending::short_charges_weight(n).ref_time() >= Weights::charge_due(n).ref_time());
     }
 }
 
