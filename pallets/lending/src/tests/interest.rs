@@ -1065,7 +1065,6 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
         new_test_ext().execute_with(|| {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let netuid = lending_subnet();
-            uncap(netuid);
             thin_cover();
             let lending = LendingParamsStore::<Test>::get();
             // The model: one term per block, as the chain reads the block.

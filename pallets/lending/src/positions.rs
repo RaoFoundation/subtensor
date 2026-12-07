@@ -37,10 +37,7 @@ use crate::{
     Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, Pallet,
     Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
-    math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor,
-        within_share,
-    },
+    math::{ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor},
     params::{LendingParams, ShortParams},
     pool::Pool,
     types::{Position, Side},
@@ -395,15 +392,15 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Checks 5 to 8 of an open, and the mint and sale they read: the size, the supply cap,
-    /// the sale and its slippage bound, the minimum size and the open-interest cap, in that
-    /// order. The sale is executed here; the caller's storage layer rolls it back if this or
-    /// a later check fails. The proceeds stay on the subnet account.
+    /// Checks 5 to 7 of an open, and the mint and sale they read: the size, the supply cap,
+    /// the sale and its slippage bound and the minimum size, in that order. The sale is
+    /// executed here; the caller's storage layer rolls it back if this or a later check
+    /// fails. The proceeds stay on the subnet account.
     ///
-    /// The minimum size, the open-interest cap and the cover read `pool` and not the live
-    /// pool: an open passes the pool of the start of the block, so neither the short's own
-    /// sale nor a trade earlier in the same block moves what the short is held to. The cap
-    /// is on that pool's TAO less the proceeds of this sale.
+    /// The minimum size and the cover read `pool` and not the live pool: an open passes the
+    /// pool of the start of the block, so neither the short's own sale nor a trade earlier
+    /// in the same block moves what the short is held to. There is no cap on the size of a
+    /// short, or on the shorts of a subnet, beyond the cover.
     pub(crate) fn mint_and_check(
         netuid: NetUid,
         q: u64,
@@ -429,13 +426,6 @@ impl<T: Config> Pallet<T> {
             notional >= lending.min_notional,
             Error::<T>::BelowMinNotional
         );
-        let pool_tao_after = pool.tao.saturating_sub(proceeds);
-        let proceeds_total =
-            u128::from(ShortProceedsTotal::<T>::get(netuid)).saturating_add(u128::from(proceeds));
-        ensure!(
-            within_share(proceeds_total, pool_tao_after, short.max_short_share_bps),
-            Error::<T>::ShortInterestCapExceeded
-        );
         Ok(Sale {
             proceeds,
             notional,
@@ -443,7 +433,7 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// `open_short`: the ten checks of the spec in their order, then the position. The sale
+    /// `open_short`: the nine checks of the spec in their order, then the position. The sale
     /// runs before the checks that read its result, so the whole call is one storage layer: a
     /// refused open leaves nothing behind, however it was called.
     pub(crate) fn do_open_short(

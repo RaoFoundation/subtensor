@@ -95,7 +95,6 @@ fn the_margin_is_one_part_rounded_up() {
 fn a_buy_back_margin_covers_the_worst_rounding_and_a_miss_is_refused() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         // Real buys draw on this balance. The rollback returns it.
         fund(&alice(), 2_000_000 * RAO);
         let spendable = balance(&alice());

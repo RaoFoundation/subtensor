@@ -826,16 +826,16 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
             <p className={layout.subhead}>Size limits</p>
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
-                <strong>Shorts:</strong> the sale proceeds of all open shorts of a subnet may be at
-                most 1% of its pool TAO at the start of the block, less the new sale.
+                <strong>Shorts:</strong> no cap on the shorts of a subnet. A short is bounded only by
+                its own cover and the 21,000,000 alpha limit.
               </li>
               <li>
                 <strong>Longs:</strong> the borrowed TAO of all open longs of a subnet may be at
                 most 1% of its pool TAO after the new lift, at the start of the block and now.
               </li>
               <li>
-                Each cap is shared by all positions of that side on the subnet. One position can
-                fill it.
+                The cap of the longs is shared by all longs on the subnet. One position can fill
+                it.
               </li>
               <li>
                 A coldkey may hold one short and one long on a subnet, and 32 positions in all.
@@ -895,20 +895,6 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>40,000 (4 times)</td>
                 <td>10,000 to 100,000</td>
-                <td>
-                  <code>set_short_params</code>
-                </td>
-              </tr>
-              <tr>
-                <td>
-                  <code>max_short_share_bps</code>
-                  <br />
-                  cap on the shorts of a subnet
-                </td>
-                <td>100 (1% of the pool TAO)</td>
-                <td>
-                  1 to 4,294,967,295. Above 10,000 is above 100%; the largest value is no cap
-                </td>
                 <td>
                   <code>set_short_params</code>
                 </td>
@@ -1103,7 +1089,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>11</td>
                 <td>root</td>
-                <td>Sets the cover multiple, the cap and the longest life of shorts.</td>
+                <td>Sets the cover multiple of shorts.</td>
               </tr>
               <tr>
                 <td>
@@ -1281,9 +1267,9 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
               </tr>
               <tr>
                 <td>
-                  <code>ShortInterestCapExceeded</code>, <code>LongInterestCapExceeded</code>
+                  <code>LongInterestCapExceeded</code>
                 </td>
-                <td>The open would pass the cap of that side on the subnet.</td>
+                <td>The open would pass the cap of the longs on the subnet.</td>
               </tr>
               <tr>
                 <td>
@@ -1352,7 +1338,7 @@ h   headroom: the alpha whose sale pays the most interest the long can owe
                 </td>
                 <td>
                   The pool, the spot price, what shorts and longs have open, the room left under
-                  each cap, the yield estimate and the base rate.
+                  the cap of the longs, the yield estimate and the base rate.
                 </td>
               </tr>
               <tr>
@@ -1650,8 +1636,8 @@ btcli lending show --netuid 64`}
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
                 <strong>Shorts add alpha.</strong> A short mints alpha and sells it, which lowers
-                the price. The cap holds the proceeds of all shorts of a subnet to 1% of its pool
-                TAO at launch, which is a price move of about 2%. Alpha that a defaulted short did
+                the price. No cap holds the shorts of a subnet: each short needs only its own
+                cover, so a large short can move the price a lot. Alpha that a defaulted short did
                 not buy back stays in the supply.
               </li>
               <li>
@@ -1680,9 +1666,10 @@ btcli lending show --netuid 64`}
             <ul className={`${styles.list} ${layout.bullets}`}>
               <li>
                 <strong>The settlement of a dissolved subnet is one step.</strong> Its weight grows
-                with the number of positions on that subnet and has no hard limit. At the launch
-                caps it is at most about 7% of a block on the largest pool of mainnet. Root should
-                weigh this before it raises a cap or lowers the smallest position.
+                with the number of positions on that subnet and has no hard limit. The shorts of a
+                subnet have no cap, so only the smallest position and the cover bound their number.
+                Root should weigh this before it raises the cap of the longs or lowers the smallest
+                position.
               </li>
               <li>
                 <strong>The weights were measured on development hardware</strong>, not on the

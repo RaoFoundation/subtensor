@@ -53,7 +53,7 @@ pub struct LongParamsView {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("d84881a7175c42e6")]
+#[freeze_struct("5101454d051098e1")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -68,10 +68,6 @@ pub struct MarketView {
     pub residual_alpha: u64,
     /// The proceeds of the open shorts, in rao TAO.
     pub short_proceeds_total: u64,
-    /// The largest proceeds one more short can add under the open-interest cap, in rao TAO:
-    /// `p` with `total + p <= share * (pool_tao - p)`. The swap fee of the sale lowers it a
-    /// little further.
-    pub cap_room: u64,
     /// The stakers' yearly yield `y`, in bps.
     pub staker_yield_bps: u32,
     /// The base rate `min(max(apr, y + m), cap)`, in bps.
@@ -237,8 +233,8 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// The largest amount one more position can add to `total` under a cap of `share_bps`
-    /// of the pool TAO that is left after it: `x` with `total + x <= share * (pool_tao - x)`.
+    /// The largest amount one more long can add to `total` under a cap of `share_bps` of
+    /// the pool TAO that is left after it: `x` with `total + x <= share * (pool_tao - x)`.
     fn cap_room(pool_tao: u64, total: u64, share_bps: u32) -> u64 {
         let share = u128::from(share_bps);
         share
@@ -256,7 +252,6 @@ impl<T: Config> Pallet<T> {
         if !NetworksAdded::<T>::get(netuid) && !is_dissolving {
             return None;
         }
-        let short = ShortParamsStore::<T>::get();
         let long = LongParamsStore::<T>::get();
         let lending = LendingParamsStore::<T>::get();
         let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
@@ -271,7 +266,6 @@ impl<T: Config> Pallet<T> {
             synthetic_outstanding: SyntheticOutstanding::<T>::get(netuid),
             residual_alpha: ResidualAlpha::<T>::get(netuid),
             short_proceeds_total,
-            cap_room: Self::cap_room(pool_tao, short_proceeds_total, short.max_short_share_bps),
             staker_yield_bps,
             base_rate_bps,
             long_lift_total,
@@ -491,8 +485,7 @@ impl<T: Config> Pallet<T> {
 
     /// What `open_short(netuid, q, ..)` would do on the pool as it is now, or the error it
     /// would fail with before it reads the caller: the checks on the switch, the subnet,
-    /// the size, the supply cap, the minimum size and the open-interest cap. The sale is
-    /// run and rolled back.
+    /// the size, the supply cap and the minimum size. The sale is run and rolled back.
     pub fn quote_open_short(netuid: NetUid, q: u64) -> Result<OpenQuote, DispatchError> {
         with_transaction(|| {
             let quote = (|| {

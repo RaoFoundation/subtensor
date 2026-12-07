@@ -1,4 +1,4 @@
-//! `open_short`: the ten checks in their order, what a successful open writes, and the
+//! `open_short`: the nine checks in their order, what a successful open writes, and the
 //! invariants every open ends with (spec sections 3 to 5; invariants 1 to 6).
 
 #![allow(
@@ -22,9 +22,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, ShortParamsStore,
-    TotalPositions,
-    math::{ALPHA_SUPPLY_CAP, DebtSums, short_cover, value_floor, within_share},
+    DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, TotalPositions,
+    math::{ALPHA_SUPPLY_CAP, DebtSums, short_cover, value_floor},
     params::{LendingParams, ShortParams},
     types::DebtIndex,
 };
@@ -407,118 +406,108 @@ fn check_7_the_minimum_size_is_read_at_the_spot_price_before_the_sale() {
     });
 }
 
+/// There is no open-interest cap: no check reads the proceeds of the subnet's other shorts,
+/// and nothing bounds a short's size but its cover. A short that takes far more than 1% of
+/// the pool TAO opens, the subnet's shorts together take more still, and the books stay
+/// whole.
 #[test]
-fn check_8_the_open_interest_cap_on_the_live_pool() {
+fn no_cap_bounds_a_short_beyond_its_cover() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // 1% of about 50,000 TAO is about 500 TAO: 6,000 alpha sells for more.
-        assert_noop!(
-            open(alice(), netuid, 6_000 * RAO, 10_000 * RAO, 0),
-            Error::<Test>::ShortInterestCapExceeded
-        );
-        // It wins over the cover and the balance.
+        // About 600 TAO of debt, more than 1% of the 50,000 TAO pool. Without the
+        // collateral its cover asks for, the cover is what refuses it.
         assert_noop!(
             open(alice(), netuid, 6_000 * RAO, 0, 0),
-            Error::<Test>::ShortInterestCapExceeded
+            Error::<Test>::CoverageNotMet
         );
-        // The cap is on the sum over the subnet's shorts: four shorts of 1,200 alpha (about
-        // 119 TAO each) fit under it, the fifth does not.
+        assert_ok!(open(alice(), netuid, 6_000 * RAO, 10_000 * RAO, 0));
+        assert!(u128::from(books(netuid).2) * 100 > u128::from(POOL_TAO));
+        // Every holder can open next to it, whatever the subnet's shorts already took.
         let q = 1_200 * RAO;
-        for who in [alice(), bob(), carol(), dave()] {
+        for who in [bob(), carol(), dave()] {
             assert_ok!(open(who, netuid, q, COLLATERAL, 0));
-            // Invariant 5, measured right after the open.
-            assert!(within_share(
-                u128::from(books(netuid).2),
-                pool_tao(netuid),
-                100
-            ));
         }
         let eve = U256::from(2_000);
         fund(&eve, START_BALANCE);
+        assert_ok!(open(eve, netuid, q, COLLATERAL, 0));
+        let proceeds: u64 = [alice(), bob(), carol(), dave(), eve]
+            .into_iter()
+            .map(|who| position(who, netuid).unwrap().proceeds)
+            .sum();
+        assert_eq!(books(netuid).2, proceeds);
+        assert_eq!(books(netuid).0, 6_000 * RAO + 4 * q);
+        assert_invariants();
+    });
+}
+
+/// A short of half the pool's alpha opens once its cover is met: the cover is the only
+/// bound on its size.
+#[test]
+fn a_short_of_any_size_opens_when_its_cover_is_met() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let q = 250_000 * RAO;
+        let quote = Lending::quote_open_short(netuid, q).unwrap();
+        assert!(quote.proceeds * 10 > POOL_TAO);
         assert_noop!(
-            open(eve, netuid, q, COLLATERAL, 0),
-            Error::<Test>::ShortInterestCapExceeded
+            open(alice(), netuid, q, quote.min_collateral - 1, 0),
+            Error::<Test>::CoverageNotMet
         );
-        // A close frees its proceeds.
+        fund(&alice(), quote.min_collateral);
+        assert_ok!(open(alice(), netuid, q, quote.min_collateral, 0));
+        assert_eq!(books(netuid).2, position(alice(), netuid).unwrap().proceeds);
+        assert_invariants();
+    });
+}
+
+/// Invariants 1 and 2 with no cap: the books of the shorts are exact after an open beyond
+/// the old cap, a holder's close and a default, and empty once every short has ended.
+#[test]
+fn the_books_stay_exact_through_an_open_a_close_and_a_default_with_no_cap() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let books_of = |holders: &[U256]| {
+            holders.iter().fold((0u64, 0u64), |(q, p), who| {
+                let pos = position(*who, netuid).unwrap();
+                (q + pos.q, p + pos.proceeds)
+            })
+        };
+        let assert_books = |holders: &[U256]| {
+            let (q, p) = books_of(holders);
+            assert_eq!((books(netuid).0, books(netuid).2), (q, p));
+            assert_invariants();
+        };
+        assert_ok!(open(alice(), netuid, 6_000 * RAO, 10_000 * RAO, 0));
+        open_standard(bob(), netuid);
+        open_thin(carol(), netuid, 1);
+        assert_books(&[alice(), bob(), carol()]);
+
         assert_ok!(Lending::close_short(
-            RuntimeOrigin::signed(dave()),
+            RuntimeOrigin::signed(bob()),
             netuid,
             u64::MAX
         ));
-        assert_ok!(open(eve, netuid, q, COLLATERAL, 0));
-        assert_invariants();
-    });
-}
+        assert_books(&[alice(), carol()]);
 
-#[test]
-fn check_8_the_cap_is_exact_at_its_boundary() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        // Find the largest `q` the cap admits by bisection on the quote.
-        let (mut low, mut high) = (Q, 6_000 * RAO);
-        while high - low > 1 {
-            let mid = low + (high - low) / 2;
-            match Lending::quote_open_short(netuid, mid) {
-                Ok(_) => low = mid,
-                Err(error) => {
-                    assert_eq!(error, Error::<Test>::ShortInterestCapExceeded.into());
-                    high = mid;
-                }
-            }
-        }
-        assert_noop!(
-            open(alice(), netuid, high, 10_000 * RAO, 0),
-            Error::<Test>::ShortInterestCapExceeded
-        );
-        assert_ok!(open(alice(), netuid, low, 10_000 * RAO, 0));
-        let total = u128::from(books(netuid).2);
-        // The cap reads the pool TAO of the start of the block, less the proceeds of the
-        // sale.
-        let pool = POOL_TAO - position(alice(), netuid).unwrap().proceeds;
-        // Invariant 5 holds, and with almost no room left: the sum is within a few rao of 1%
-        // of that pool.
-        assert!(within_share(total, pool, 100));
-        assert!(!within_share(total + 2_000, pool, 100));
-        // The spec's arithmetic: the sum is at most `T0 / 101`.
-        assert!(total <= u128::from(POOL_TAO) / 101);
-        assert_invariants();
-    });
-}
+        // Carol's collateral cannot pay her first charge: she defaults.
+        run_lending_to(position(carol(), netuid).unwrap().charge_by);
+        assert!(position(carol(), netuid).is_none());
+        assert_books(&[alice()]);
 
-#[test]
-fn the_cap_follows_its_parameter() {
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        assert_ok!(Lending::set_short_params(
-            RuntimeOrigin::root(),
-            ShortParams {
-                max_short_share_bps: 1,
-                ..ShortParamsStore::<Test>::get()
-            }
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
         ));
-        // 0.01% of 50,000 TAO is 5 TAO.
-        assert_noop!(
-            open(alice(), netuid, Q, COLLATERAL, 0),
-            Error::<Test>::ShortInterestCapExceeded
-        );
-        assert_ok!(Lending::set_short_params(
-            RuntimeOrigin::root(),
-            ShortParams {
-                max_short_share_bps: 5_000,
-                ..ShortParamsStore::<Test>::get()
-            }
-        ));
-        // 50%: the spec's table, at most `T0 / 3`.
-        assert_ok!(open(alice(), netuid, 150_000 * RAO, 60_000 * RAO, 0));
-        let total = u128::from(books(netuid).2);
-        assert!(within_share(total, pool_tao(netuid), 5_000));
-        assert!(total <= u128::from(POOL_TAO) / 3);
+        assert_eq!((books(netuid).0, books(netuid).2), (0, 0));
+        assert!(!crate::SyntheticOutstanding::<Test>::contains_key(netuid));
+        assert!(!crate::ShortProceedsTotal::<Test>::contains_key(netuid));
         assert_invariants();
     });
 }
 
 #[test]
-fn check_9_the_cover_is_exact_at_its_boundary() {
+fn check_8_the_cover_is_exact_at_its_boundary() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let before = spot(netuid);
@@ -548,7 +537,6 @@ fn check_9_the_cover_is_exact_at_its_boundary() {
 fn the_cover_reads_the_spot_price_before_the_short_s_own_sale() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         // A short of a tenth of the pool's alpha: its sale takes the price down by a sixth.
         let q = 50_000 * RAO;
         let before = spot(netuid);
@@ -629,10 +617,7 @@ fn the_cover_follows_its_parameter() {
         // the fee against the price before it: a quarter of a percent here.
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
-            ShortParams {
-                cover_bps: 10_000,
-                ..ShortParamsStore::<Test>::get()
-            }
+            ShortParams { cover_bps: 10_000 }
         ));
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
         assert_eq!(quote.min_collateral, quote.notional - quote.proceeds);
@@ -651,10 +636,7 @@ fn the_cover_follows_its_parameter() {
         begin_block_on(netuid);
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
-            ShortParams {
-                cover_bps: 100_000,
-                ..ShortParamsStore::<Test>::get()
-            }
+            ShortParams { cover_bps: 100_000 }
         ));
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
         assert_eq!(quote.min_collateral, 10 * quote.notional - quote.proceeds);
@@ -669,7 +651,7 @@ fn the_cover_follows_its_parameter() {
 }
 
 #[test]
-fn check_10_the_caller_must_be_able_to_pay_the_collateral() {
+fn check_9_the_caller_must_be_able_to_pay_the_collateral() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         let poor = U256::from(3_000);
@@ -753,7 +735,6 @@ fn opens_trade_on_weighted_pools_as_the_swap_does() {
     for weight in [10, 30, 50, 70, 90] {
         new_test_ext().execute_with(|| {
             let netuid = lending_subnet_weighted(weight);
-            uncap(netuid);
             let issued = alpha_issuance(netuid);
             let quote = Lending::quote_open_short(netuid, Q).unwrap();
             // The quote is the open: the same proceeds, to the rao.

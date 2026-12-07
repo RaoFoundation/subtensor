@@ -422,9 +422,8 @@ class Lending(_ReadNamespace):
           reads it, in bps: twice the subnet's root proportion.
         - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
           utilisation), `short_alpha_owed` (the alpha the open shorts owe),
-          `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
-          proceeds one more short can add under the cap) and `residual_alpha`
-          (minted alpha that defaulted shorts did not buy back).
+          `short_proceeds_tao` (the TAO their sales paid; shorts have no cap) and
+          `residual_alpha` (minted alpha that defaulted shorts did not buy back).
         - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
           borrowed) and `long_room_tao` (the most TAO one more long can borrow under
           the cap).
@@ -441,9 +440,8 @@ class Lending(_ReadNamespace):
         are 100%) and durations in blocks:
 
         - `short`: `cover_bps` (the collateral and the proceeds of a short must reach
-          this multiple of its size) and `max_short_share_bps` (the proceeds of a
-          subnet's shorts may be at most this share of its pool TAO). A short has no
-          end date.
+          this multiple of its size). Shorts have no open-interest cap and no end
+          date.
         - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
           check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
           most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
@@ -555,7 +553,7 @@ class Lending(_ReadNamespace):
         lock more than the minimum.
 
         Raises the chain error that stops the open, such as `ShortingDisabled`,
-        `SubnetNotInEmission`, `BelowMinNotional` or `ShortInterestCapExceeded`.
+        `SubnetNotInEmission`, `BelowMinNotional` or `AlphaSupplyCap`.
         """
 
     async def short_position(self, netuid: int, coldkey_ss58: str, *, block: Optional[int] = None) -> Optional[dict]:

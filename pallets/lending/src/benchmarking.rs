@@ -114,17 +114,14 @@ fn long_holder<T: Config>(index: u32, netuid: NetUid) -> T::AccountId {
 }
 
 /// The chain the benchmarks run on: the parameters stored, a known block author, shorting
-/// and longing on, and room under the open-interest caps for every position a benchmark
+/// and longing on, and room under the lift cap of the longs for every long a benchmark
 /// opens.
 fn setup_chain<T: Config>() {
     migrations::initialize::<T>();
     <T as Config>::BenchmarkHelper::setup_block_author();
     IsShortingEnabled::<T>::put(true);
     IsLongingEnabled::<T>::put(true);
-    ShortParamsStore::<T>::put(ShortParams {
-        max_short_share_bps: 10_000,
-        ..ShortParams::default()
-    });
+    ShortParamsStore::<T>::put(ShortParams::default());
     LongParamsStore::<T>::put(LongParams {
         max_long_share_bps: 10_000,
         ..LongParams::default()
@@ -523,10 +520,7 @@ mod benchmarks {
     #[benchmark]
     fn set_short_params() {
         migrations::initialize::<T>();
-        let params = ShortParams {
-            cover_bps: 50_000,
-            max_short_share_bps: 200,
-        };
+        let params = ShortParams { cover_bps: 50_000 };
 
         #[extrinsic_call]
         _(RawOrigin::Root, params.clone());

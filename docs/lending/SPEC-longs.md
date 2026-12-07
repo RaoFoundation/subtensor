@@ -343,7 +343,7 @@ From the dissolution flag of the subnet to the settlement, no position of the su
 
 A long and a short may both be open on the same subnet, including by the same coldkey (one of each).
 
-A matched long and short can thin a pool: the long lifts TAO and alpha, and the short sells minted alpha into the thinner pool. Both sides pay interest, so the pair is not free. That is accepted. The lift cap and the short open-interest cap each still apply on their own side.
+A matched long and short can thin a pool: the long lifts TAO and alpha, and the short sells minted alpha into the thinner pool. Both sides pay interest, so the pair is not free. That is accepted. The lift cap still applies to the longs. The shorts have no cap beyond their cover (`SPEC-v2.3.md`, update 39).
 
 There are no work budgets (decision 41). Charges and expiries of longs and shorts that the draw picks in a block all run in that block. The expiries of both sides are one queue, oldest `opened_at` first (section 9). The dissolution settlement has no budget: it is one call for both sides (section 10).
 
@@ -531,7 +531,7 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
     * It supersedes the budget parts of FILL-INs 26, 29, 30, 31, 32 and 36. Every rule that Jacob did not state is a fill-in: FILL-INs 37 to 42, in section 20. The same decision for shorts is update 35 of `SPEC-v2.3.md`.
 
 42. **Wider bounds of the caps and of the durations (2026-12-07).** Decided by Jacob: the release starts with shorts at a 1% cap and 7 days and longs at a 1% cap, and root raises the caps and the durations step by step after it. The bounds of `set_short_params` and `set_long_params` widen. The launch values do not change. The three upper bounds are fill-ins (FILL-INs 43 to 45).
-    * `max_short_share_bps`: 1 to 4,294,967,295 (was 10,000). `max_long_share_bps`: 1 to 90,000 (was 10,000). Both durations: 7,200 to 4,294,967,295 (was 2,628,000).
+    * `max_short_share_bps`: 1 to 4,294,967,295 (was 10,000; removed with the cap of the shorts by `SPEC-v2.3.md`, update 39). `max_long_share_bps`: 1 to 90,000 (was 10,000). Both durations: 7,200 to 4,294,967,295 (was 2,628,000).
     * **What was checked for large values.**
       * *Block numbers.* The runtime's block numbers are 32 bits. Every sum of an opening block and a duration, and every sum of the end windows, is made in 64 bits and saturates. Nothing wraps. An end window that would start after the last block number never starts; the views report the last block number for it.
       * *The end windows.* A set of ends that has not started costs the hook one read of the end lane of longs, however long the duration (a short has no end lane since `SPEC-v2.3.md` update 38).
@@ -618,7 +618,7 @@ Fill-ins of both sides of the pallet:
     * In the block in which the first switch is turned on there is no record. No position opens in that block. The open is refused with the "disabled" error of its side. Positions open from the next block. Why: a record made by the switch call itself could be a pumped pool.
     * A subnet being dissolved gets no record, and its record is removed with its other lending books.
     * The weight of the record is the database weight of its reads and writes. It is not a measurement.
-11. **The cap of the shorts on the start-of-block pool (FILL-IN 11).** The cap was `ShortProceedsTotal + P_new ≤ share × T_after`, with `T_after` the live pool TAO after the short's own sale. It is now the pool TAO of the start of the block less `P_new`. Why: it keeps "after its own sale" and reads nothing live. Two shorts of one block are both counted in `ShortProceedsTotal`, and each is held to the same start-of-block pool.
+11. **The cap of the shorts on the start-of-block pool (FILL-IN 11; moot since `SPEC-v2.3.md` update 39 removed the cap).** The cap was `ShortProceedsTotal + P_new ≤ share × T_after`, with `T_after` the live pool TAO after the short's own sale. It is now the pool TAO of the start of the block less `P_new`. Why: it keeps "after its own sale" and reads nothing live. Two shorts of one block are both counted in `ShortProceedsTotal`, and each is held to the same start-of-block pool.
 12. **A quote reads the pool as it is (FILL-IN 12).** `quote_open_short`, `quote_open_long` and `quote_open_buy_long` read the pool as it is when the quote runs. Why: a quote runs on the state at the end of a block. The open runs in the next block, whose start is that state plus one emission step. The record of the block the quote runs in is one block older.
 
 13. **Longs: the live pool is checked as well (FILL-IN 13).** Decision 37 is the rule: the lift cap and the dump cover of an open, of a borrow and of a buying long, read the pool of the start of the block. That part is decided and is not a fill-in. The fill-in is one more check: the open must also pass the same cap and the same cover on the live pool.
@@ -665,7 +665,7 @@ Fill-ins of both sides of the pallet:
         * with `--alpha` the alpha is given: the command borrows the largest amount that `alpha / (1 + tol)` covers, and locks all of the alpha.
     * A borrow had no tolerance option. It gets `--rate-tolerance` (5% unless set), the name the other commands use. For a buying long the same option is also the price bound of its buy.
     * **`--collateral`** sets the amount to lock, on `short open`, `borrow open` and `long open`. The command then adds no cushion. On the two long commands it goes with `--tao` only: `--alpha` already names the alpha to lock. An amount below what the cover needs now is stopped before the signature.
-    * The cushion is for the cover only. The lift cap and the cap of the shorts have none: an open sized at the room of the cap can still fail on a move against it.
+    * The cushion is for the cover only. The lift cap has none: an open sized at the room of the cap can still fail on a move against it. The shorts have no cap.
     * Tests model the chain's checks of an open: a move of the pool inside the tolerance passes with the cushion and fails with the bare minimum, and a move outside the tolerance still fails.
 
 23. **No hotkey can take the collateral: the long is not ended (FILL-IN 23).** Decision 38 says to refuse rather than strand the alpha when the owner hotkey of the subnet cannot be used either. How the chain refuses:
@@ -743,7 +743,7 @@ Fill-ins of the random schedule (decision 40; `SPEC-v2.3.md` update 34). Words: 
 
 Fill-ins of the wide bounds and of the burned interest (decisions 42 and 43).
 
-43. **The upper bound of `max_short_share_bps` (FILL-IN 43), awaiting Jacob.** 4,294,967,295 bps: the largest value of the field's type, and no hard bound.
+43. **The upper bound of `max_short_share_bps` (FILL-IN 43; moot since `SPEC-v2.3.md` update 39 removed the cap of the shorts).** 4,294,967,295 bps: the largest value of the field's type, and no hard bound.
     * The cap is `ShortProceedsTotal ≤ share × T`, with `T` the TAO the pool has left. A share of `s` lets the shorts take `s / (1 + s)` of the TAO the pool would hold with no short. So 100% is not "no cap": it stops the shorts at half. At the largest value the cap would bind only when the shorts hold 429,497 times what the pool has left.
     * Why no hard bound: a short takes TAO by a sale. The price falls as it goes, the cover asks for collateral and proceeds of four times the size, the TAO stays locked in custody, and the mint stops at the alpha supply cap. Taking nine tenths of a pool's TAO takes a sale that lowers the price a hundred times.
     * A test opens shorts that hold more than ten times the TAO the pool has left.
@@ -764,6 +764,11 @@ Fill-ins of the wide bounds and of the burned interest (decisions 42 and 43).
     * No migration rewrites `ShortParamsStore` or `Positions`. Their layout loses `max_short_duration_blocks` and `overdue`, and the branch is not released. A chain that ran a build with the short duration needs a migration before this build.
     * `close_short` is the holder's close only. The chain's close of a short, its event and the overdue retries are removed, with their weights and benchmarks (`charge_due_overdue`, `expire_shorts`, `expire_shorts_underwater`). The weight of a short's charge is the measured `charge_due` alone.
     * The view of a short has no `ends_from` or `ends_by`. The view of a long keeps both.
+48. **What follows from shorts with no open-interest cap (FILL-IN 48), awaiting Jacob.** `SPEC-v2.3.md`, update 39.
+    * Removing `ShortInterestCapExceeded` moves the index of every later error of the pallet down by one (`CoverageNotMet` is 10, `BuyBackUnderfilled` is 19). The SDK's `LEND-E` codes follow the index. A client that decodes errors by index must use the new metadata.
+    * No migration rewrites `ShortParamsStore`. Its layout loses `max_short_share_bps`, and the branch is not released. A chain that ran a build with the cap needs a migration before this build.
+    * `ShortProceedsTotal` stays, with every path that keeps it; it is in the `market` view and in try-state (invariant 2). The `market` view loses the short `cap_room` and keeps `long_cap_room`.
+    * Nothing bounds the number of shorts of a subnet but the minimum size, the cover and the per-holder limit, so the measured weight of a dissolution settlement grows with the shorts of the subnet and is charged in full to the block that runs it. The settlement stays atomic.
 
 The points below continue section 19. They are not buying-long fill-ins.
 

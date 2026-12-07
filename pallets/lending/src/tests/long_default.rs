@@ -362,7 +362,6 @@ fn ends_of_longs_run_oldest_set_first_and_end_no_short() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
-        uncap(netuid);
         // Longs and shorts opened in turn, each in a set of its own: a long first. The
         // last two are in one set, the long opened before the short.
         let opens = [

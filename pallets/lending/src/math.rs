@@ -169,8 +169,8 @@ pub fn lifted_alpha(lifted_tao: u64, pool_tao: u64, pool_alpha: u64) -> Option<u
     .ok()
 }
 
-/// Whether `total` is within `bps` of `of`: `total * 10,000 <= bps * of`. The open-interest
-/// cap of the shorts and the lift cap of the longs, exact in integers.
+/// Whether `total` is within `bps` of `of`: `total * 10,000 <= bps * of`. The lift cap of the
+/// longs, exact in integers.
 #[must_use]
 pub fn within_share(total: u128, of: u64, bps: u32) -> bool {
     total.saturating_mul(BPS) <= u128::from(bps).saturating_mul(u128::from(of))

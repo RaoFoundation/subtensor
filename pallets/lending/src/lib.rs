@@ -247,7 +247,7 @@ pub mod pallet {
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The proceeds of the open shorts of a subnet, in rao TAO: the sum of their stored `P`.
-    /// The open-interest cap reads it.
+    /// A book only: no check of an open reads it.
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -543,10 +543,6 @@ pub mod pallet {
         /// The position is below `min_notional`: a short's size at the spot price of the
         /// start of the block, a long's lifted TAO.
         BelowMinNotional,
-        /// The open would take the proceeds of the subnet's shorts past
-        /// `max_short_share_bps` of its pool TAO at the start of the block, less the
-        /// proceeds of this short.
-        ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
         /// `M * max(P, q * spot)`, with the spot price of the start of the block. A long: the
         /// collateral and the lifted alpha together are below the dump cover of the lift,

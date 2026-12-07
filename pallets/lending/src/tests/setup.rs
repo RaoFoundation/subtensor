@@ -680,18 +680,6 @@ pub fn open_min(who: U256, netuid: NetUid, q: u64) {
     ));
 }
 
-/// Lifts the open-interest cap to the whole pool, for tests that are not about it.
-pub fn uncap(netuid: NetUid) {
-    let _ = netuid;
-    assert_ok!(Lending::set_short_params(
-        RuntimeOrigin::root(),
-        crate::params::ShortParams {
-            max_short_share_bps: 10_000,
-            ..crate::ShortParamsStore::<Test>::get()
-        }
-    ));
-}
-
 /// The hash of an ordinary chain for the parent of block `block`: a fixed pseudo-random
 /// hash of its number, so every block points at its own place on the circle of the
 /// schedule and a test run is the same every time.
@@ -1097,10 +1085,7 @@ pub fn trader(index: u64) -> U256 {
 pub fn thin_cover() {
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
-        crate::params::ShortParams {
-            cover_bps: 10_000,
-            ..crate::ShortParamsStore::<Test>::get()
-        }
+        crate::params::ShortParams { cover_bps: 10_000 }
     ));
 }
 

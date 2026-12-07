@@ -154,8 +154,8 @@ def show_market(
 
     Shows the pool, the alpha price in TAO, whether new shorts, borrows and longs
     can open, their yearly interest rates, and how much room is left for new
-    positions. The room is what one more position can add under the cap of its
-    side; borrows and longs share one cap. With --json it prints the
+    borrows and longs. The room is what one more of them can add under the cap
+    they share; shorts have no cap. With --json it prints the
     `lending_market` read and the three switches.
 
     Examples:
@@ -175,7 +175,6 @@ def show_market(
     if market is None:
         app_ctx.output.error(f"netuid {netuid} does not exist")
         raise typer.Exit(1)
-    short_cap = _percent(params["short"]["max_short_share_bps"])
     long_cap = _percent(params["long"]["max_long_share_bps"])
     app_ctx.output.detail(
         f"lending market on netuid {netuid}",
@@ -189,9 +188,6 @@ def show_market(
                 "base interest rate": _yearly(market["short_base_rate_bps"]),
                 "alpha owed by all shorts": str(market["short_alpha_owed"]),
                 "TAO locked from their sales": str(market["short_proceeds_tao"]),
-                "room for new shorts": (
-                    f"{market['short_room_tao']} of sales (cap: {short_cap} of the pool TAO)"
-                ),
             },
             "borrows and longs": {
                 "new borrows": _open_status(params["longing_enabled"], market, "borrows"),
@@ -253,7 +249,6 @@ def show_params(ctx: typer.Context):
         "new longs": _switch(params["buy_longing_enabled"]),
         "shorts": {
             "collateral and sale TAO needed": f"{_times(short['cover_bps'])} the short's value",
-            "cap on all shorts": f"{_percent(short['max_short_share_bps'])} of the pool TAO",
         },
         "borrows and longs": {
             "cover scale": _times(long["dump_cover_bps"]) if long["dump_cover_bps"] else "off",

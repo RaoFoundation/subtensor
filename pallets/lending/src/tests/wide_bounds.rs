@@ -1,8 +1,7 @@
-//! The wide bounds of the caps and of the duration (decision of 2026-12-07): root can set
-//! the open-interest cap of the shorts above all the TAO the pool has left, the lift cap
-//! of the longs up to its hard bound, and the duration of the longs up to "never". These tests set
-//! the largest values and check that nothing wraps, that a refusal is a refusal, and what
-//! each large value does.
+//! The wide bounds of the longs (decision of 2026-12-07): root can set the lift cap of the
+//! longs up to its hard bound and their duration up to "never". A short has neither a cap
+//! nor a duration. These tests set the largest values and check that nothing wraps, that a
+//! refusal is a refusal, and what each large value does.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -17,19 +16,11 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LongParamsStore, ShortParamsStore, TotalPositions,
+    Error, Event, LongParamsStore, TotalPositions,
     math::{interest_at_cap, value_floor, within_share},
-    params::{
-        LongParams, MAX_DURATION_BLOCKS, MAX_LONG_SHARE_BPS, MAX_SHORT_SHARE_BPS, ShortParams,
-    },
+    params::{LongParams, MAX_DURATION_BLOCKS, MAX_LONG_SHARE_BPS},
     schedule::{END_WINDOW_BLOCKS, Stage},
 };
-
-fn set_short(change: impl FnOnce(&mut ShortParams)) {
-    let mut params = ShortParamsStore::<Test>::get();
-    change(&mut params);
-    assert_ok!(Lending::set_short_params(RuntimeOrigin::root(), params));
-}
 
 fn set_long(change: impl FnOnce(&mut LongParams)) {
     let mut params = LongParamsStore::<Test>::get();
@@ -52,23 +43,18 @@ fn open_short(who: U256, netuid: NetUid, q: u64, collateral: u64) -> sp_runtime:
 #[test]
 fn the_setters_take_the_largest_values_and_the_launch_values_are_as_they_were() {
     new_test_ext().execute_with(|| {
-        assert_eq!(MAX_SHORT_SHARE_BPS, u32::MAX);
         assert_eq!(MAX_LONG_SHARE_BPS, 90_000);
         assert_eq!(MAX_DURATION_BLOCKS, u32::MAX);
-        let short = ShortParams::default();
-        assert_eq!(short.max_short_share_bps, 100);
         let long = LongParams::default();
         assert_eq!(
             (long.max_long_share_bps, long.max_long_duration_blocks),
             (100, 50_400)
         );
-        set_short(|p| p.max_short_share_bps = u32::MAX);
         set_long(|p| {
             p.max_long_share_bps = 90_000;
             p.max_long_duration_blocks = u32::MAX;
         });
         // Above 100% of the pool TAO, and above a year, in between.
-        set_short(|p| p.max_short_share_bps = 10_001);
         set_long(|p| {
             p.max_long_share_bps = 10_001;
             p.max_long_duration_blocks = 2_628_001;
@@ -90,12 +76,11 @@ fn the_setters_take_the_largest_values_and_the_launch_values_are_as_they_were() 
     });
 }
 
-// The cap of the shorts is `proceeds total <= share * pool TAO left`. At 100% it still
-// binds: the shorts cannot hold more than the pool has left. At the largest value it is
-// no cap: shorts hold eleven times what the pool has left, and the check does not
-// overflow.
+// There is no cap on the shorts: a short whose proceeds are more than the TAO the pool has
+// left opens when its cover is met, and the shorts can hold ten times what the pool has
+// left. The sale limits itself.
 #[test]
-fn a_short_cap_at_its_largest_value_is_no_cap() {
+fn shorts_can_hold_more_than_the_pool_has_left_with_no_cap() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         thin_cover();
@@ -104,21 +89,7 @@ fn a_short_cap_at_its_largest_value_is_no_cap() {
         let big = rich_trader(0, 0);
         let q = 600_000 * RAO;
         let collateral = 40_000 * RAO;
-        set_short(|p| p.max_short_share_bps = 10_000);
         begin_block_on(netuid);
-        assert_noop!(
-            open_short(big, netuid, q, collateral),
-            Error::<Test>::ShortInterestCapExceeded
-        );
-        // 100% is a cap. 1,000% is a cap too: the room is ten elevenths of the pool.
-        set_short(|p| p.max_short_share_bps = 100_000);
-        let room = Lending::market_view(netuid).unwrap().cap_room;
-        assert!(room.abs_diff(POOL_TAO / 11 * 10) < RAO, "{room}");
-
-        set_short(|p| p.max_short_share_bps = u32::MAX);
-        // The room under the largest cap is all of the pool but a few parts in a million.
-        let room = Lending::market_view(netuid).unwrap().cap_room;
-        assert!(room < POOL_TAO && room > POOL_TAO - POOL_TAO / 400_000);
         assert_ok!(open_short(big, netuid, q, collateral));
         let first = position(big, netuid).unwrap();
         assert!(first.proceeds > pool_tao(netuid));
@@ -131,11 +102,6 @@ fn a_short_cap_at_its_largest_value_is_no_cap() {
         assert_ok!(open_short(bigger, netuid, 5_000_000 * RAO, 150_000 * RAO));
         let (_, _, proceeds_total) = books(netuid);
         assert!(proceeds_total > 10 * pool_tao(netuid));
-        assert!(within_share(
-            u128::from(proceeds_total),
-            pool_tao(netuid),
-            u32::MAX
-        ));
         // The sale limited itself: the price fell more than a hundred times, and the
         // TAO it took is locked in custody.
         assert!(spot(netuid) < Lending::block_start_pool(netuid).unwrap().spot);
@@ -148,7 +114,7 @@ fn a_short_cap_at_its_largest_value_is_no_cap() {
     });
 }
 
-// The arithmetic of the caps at the largest share: no product wraps.
+// The arithmetic of the share check at the largest share: no product wraps.
 #[test]
 fn the_share_check_does_not_overflow_at_the_largest_share() {
     assert!(within_share(u128::from(u64::MAX), u64::MAX, u32::MAX));
