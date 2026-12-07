@@ -194,8 +194,8 @@ pub fn chain_close_next_block(who: U256, netuid: NetUid) -> Result<Closed, Dispa
 }
 
 /// The alpha a buy of `tao` from the pool of `netuid` returns now with no swap fee: what
-/// an interest charge of a short buys and burns.
-pub fn interest_buys(netuid: NetUid, tao: u64) -> u64 {
+/// a buy-back of the chain gets.
+pub fn fee_free_buy(netuid: NetUid, tao: u64) -> u64 {
     SubtensorModule::lending_sim_buy(netuid, tao.into(), true)
         .expect("the pool takes the buy")
         .to_u64()

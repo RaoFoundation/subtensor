@@ -211,11 +211,10 @@ pub struct OpenQuote {
 }
 
 /// What `close_short(netuid, ..)` would do now.
-#[freeze_struct("17e632e9d6f84715")]
+#[freeze_struct("33b1a22a88d9388")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct CloseQuote {
-    /// Interest the close would settle first, in rao TAO. It buys alpha from the pool, and
-    /// that alpha is burned.
+    /// Interest the close would settle first, in rao TAO. It is burned.
     pub interest: u64,
     /// What buying `q` back would cost, in rao TAO.
     pub cost: u64,

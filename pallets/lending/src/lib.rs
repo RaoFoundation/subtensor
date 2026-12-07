@@ -5,8 +5,9 @@
 //!
 //! A short mints alpha, sells it into the subnet's pool and locks the proceeds and the
 //! holder's collateral in a custody account. It owes the alpha back and pays interest on its
-//! value at the pool's spot price: the interest buys alpha from the pool, and that alpha is
-//! burned. It ends by a close, an expiry, a default or the dissolution of its subnet.
+//! value at the pool's spot price: the interest is taken from the collateral and burned as
+//! TAO, and the pool is not touched. It ends by a close, an expiry, a default or the
+//! dissolution of its subnet.
 //!
 //! A long locks alpha collateral from the holder's stake and lifts TAO and alpha out of the
 //! pool in the pool's own ratio, so the price does not move. The holder gets the TAO and
@@ -333,16 +334,13 @@ pub mod pallet {
             refund: u64,
         },
         /// Interest was charged from a short's collateral: `tao` rao, the interest of the
-        /// blocks since the short's last accrual, left the collateral and went into the
-        /// pool. It bought `alpha_burned` alpha with no swap fee, and that alpha was
-        /// burned. `alpha_burned` is zero if the pool did not take the buy: the TAO went
-        /// into the pool all the same. `rate_bps` is the short's yearly rate at this block,
-        /// before the charge.
+        /// blocks since the short's last accrual, left the collateral and was burned. It
+        /// left total issuance, and the pool was not touched. `rate_bps` is the short's
+        /// yearly rate at this block.
         InterestCharged {
             who: T::AccountId,
             netuid: NetUid,
             tao: u64,
-            alpha_burned: u64,
             rate_bps: u32,
         },
         /// A short defaulted at a scheduled charge that left its collateral at zero with

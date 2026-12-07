@@ -10,8 +10,8 @@
 //! formula ([`Pallet::buy_cost`]).
 //!
 //! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
-//! fee. The trades the chain makes pay none: the interest buy, the buy-back of a default
-//! and the buy-back of the chain's close at an expiry.
+//! fee. The trades the chain makes pay none: the buy-back of a default and the buy-back of
+//! the chain's close at an expiry. The interest of a short is no trade: it is burned.
 //!
 //! A close takes TAO from the short's custody only, its proceeds and its collateral, and
 //! never from the holder's free balance. If they do not pay for all of `q`, the close is
@@ -167,8 +167,8 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Accrues `pos` to the debt sums `sums` of its subnet and pays the interest its
-    /// collateral pays ([`Self::pay_short_interest`]). Then writes the books down to what
+    /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
+    /// collateral pays ([`Self::burn_short_interest`]). Then writes the books down to what
     /// custody holds, if the payment left dust the chain removed. Returns the interest
     /// paid, in rao TAO.
     ///
@@ -189,18 +189,16 @@ impl<T: Config> Pallet<T> {
         if amount == 0 {
             return 0;
         }
-        // The rate of the charge, at the price before the charge's own buy moves it.
         let rate_bps = before.rate_bps(
             Self::spot_price(netuid),
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
         );
-        let (tao, alpha_burned) = Self::pay_short_interest(netuid, custody, amount);
+        let tao = Self::burn_short_interest(custody, amount);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
             tao,
-            alpha_burned,
             rate_bps,
         });
         let written_off = Self::follow_custody(pos, custody);
@@ -208,25 +206,12 @@ impl<T: Config> Pallet<T> {
         tao
     }
 
-    /// Pays `amount` rao of interest out of `custody`: buys alpha from the pool with it,
-    /// with no swap fee, and burns the alpha. The debt of the short is not lowered by it.
-    /// If the pool does not take the buy, the TAO goes into the pool's reserve with no
-    /// alpha out. Either way the interest is paid: nothing is retried. Returns the TAO
-    /// that left custody and the alpha burned.
-    fn pay_short_interest(netuid: NetUid, custody: &T::AccountId, amount: u64) -> (u64, u64) {
-        let bought = with_storage_layer(|| {
-            pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
-                netuid,
-                custody,
-                TaoBalance::from(amount),
-                AlphaBalance::from(u64::MAX),
-                true,
-            )
-        });
-        match bought {
-            Ok(alpha) => (amount, alpha.to_u64()),
-            Err(_) => (Self::into_pool(netuid, custody, amount), 0),
-        }
+    /// Pays `amount` rao of interest out of `custody`: the TAO is burned. It leaves the
+    /// collateral and total issuance, and no account and no pool is credited: the pool of
+    /// the subnet is not touched, and no trade is made. The debt of the short is not
+    /// lowered by it. Returns the TAO burned. It cannot fail.
+    fn burn_short_interest(custody: &T::AccountId, amount: u64) -> u64 {
+        Self::burn(custody, amount)
     }
 
     /// Moves up to `amount` rao of `from` into the pool of `netuid`, with no alpha out: TAO

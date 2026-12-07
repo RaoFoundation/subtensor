@@ -507,9 +507,9 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(market.short_proceeds_total, view.position.proceeds);
         assert_eq!(Api::positions_of(alice()).len(), 1);
 
-        // The first charge takes interest from the collateral. The interest buys alpha
-        // from the pool, with no swap fee, and that alpha is burned: no TAO is burned and
-        // the short still owes all of `q`. The charge is at a random block of the charge
+        // The first charge takes interest from the collateral and burns it as TAO: it
+        // leaves total issuance, the pool is not touched, and the short still owes all of
+        // `q`. The charge is at a random block of the charge
         // window after the one of the open, and at the last block of that window whatever
         // the block hashes.
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
@@ -531,15 +531,15 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(after.q, Q);
         assert_eq!(
             pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),
-            tao_issued
+            tao_issued - charged
         );
         assert_eq!(
-            SubnetTAO::<Runtime>::get(netuid).to_u64(),
-            pool_tao + charged
+            balance(&view.custody),
+            COLLATERAL + view.position.proceeds - charged
         );
-        let burned = pool_alpha - SubnetAlphaIn::<Runtime>::get(netuid).to_u64();
-        assert!(burned > 0);
-        assert_eq!(alpha_issuance(netuid), issued + Q - burned);
+        assert_eq!(SubnetTAO::<Runtime>::get(netuid).to_u64(), pool_tao);
+        assert_eq!(SubnetAlphaIn::<Runtime>::get(netuid).to_u64(), pool_alpha);
+        assert_eq!(alpha_issuance(netuid), issued + Q);
 
         // The quote of a close is what the close does.
         let quote = Api::quote_close_short(alice(), netuid).expect("the close is quotable");
@@ -550,7 +550,7 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
             quote.cost
         ));
         assert_eq!(balance(&alice()), before + quote.refund);
-        assert_eq!(alpha_issuance(netuid), issued - burned);
+        assert_eq!(alpha_issuance(netuid), issued);
         assert!(Api::position(alice(), netuid).is_none());
         assert_eq!(Api::market(netuid).unwrap().synthetic_outstanding, 0);
         assert_ok!(Lending::do_try_state());

@@ -270,34 +270,29 @@ fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
 
         // Both sides pay interest, each from its own source: a short
         // from its TAO collateral, a long by a sale of its alpha collateral. The interest
-        // of a short buys alpha, which is burned; the interest of a long is burned as TAO.
+        // of each is burned as TAO: the short's straight from its collateral, the long's
+        // after the sale.
         let issued = tao_issuance();
         System::reset_events();
         // The hook first runs at the last block of the charge window of the four: all of
         // them are charged there.
         jump_lending_to(3_599);
         let events = lending_events();
-        let (short_interest, short_alpha_burned) = events
+        let short_interest: u64 = events
             .iter()
             .filter_map(|event| match event {
-                Event::InterestCharged {
-                    tao, alpha_burned, ..
-                } => Some((*tao, *alpha_burned)),
+                Event::InterestCharged { tao, .. } => Some(*tao),
                 _ => None,
             })
-            .fold((0u64, 0u64), |sum, charge| {
-                (sum.0 + charge.0, sum.1 + charge.1)
-            });
+            .sum();
         let long_interest: u64 = long_charges().iter().map(|charge| charge.1).sum();
         assert_eq!(events.len(), 4);
         let due = 2 * interest_at(LIFT, 2_000, 3_598);
         assert!(long_interest >= due && long_interest <= due + 4);
-        assert!(short_interest > 0 && short_alpha_burned > 0);
-        assert_eq!(tao_issuance(), issued - long_interest);
-        assert_eq!(
-            alpha_issuance(netuid),
-            alpha_issued + 2 * Q - short_alpha_burned
-        );
+        assert!(short_interest > 0);
+        assert_eq!(tao_issuance(), issued - long_interest - short_interest);
+        // No interest mints or burns alpha.
+        assert_eq!(alpha_issuance(netuid), alpha_issued + 2 * Q);
         assert_eq!(scheduled_charges(), 4);
         assert_invariants();
 

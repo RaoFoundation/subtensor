@@ -157,7 +157,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     /// overdue position) to what it owes and takes `min(due, C)` from the collateral.
     /// Interest the collateral cannot pay stays in `accrual.due`.
     ///
-    /// Returns what the collateral pays: the caller buys alpha with it and burns the alpha.
+    /// Returns what the collateral pays: the caller burns that TAO.
     /// Accruing never defaults a position: only the scheduled charge acts on a collateral
     /// of zero with interest still due.
     pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {

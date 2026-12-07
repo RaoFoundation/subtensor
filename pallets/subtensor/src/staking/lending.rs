@@ -1,15 +1,16 @@
 //! What lending needs from this pallet, and what this pallet asks of lending.
 //!
 //! The first half is the pool adapter of `pallet_lending`: the two swap legs of a short (the
-//! mint-and-sell of an open; the buy-and-burn of a close, of an interest charge, of an
-//! expiry and of a default), the staker yield the base rate reads, and the two subnet states
+//! mint-and-sell of an open; the buy-and-burn of a close, of an expiry and of a default),
+//! the staker yield the base rate reads, and the two subnet states
 //! an open reads. Both legs go through [`Pallet::swap_alpha_for_tao`] and
 //! [`Pallet::swap_tao_for_alpha`], the swaps every stake and unstake runs.
 //!
 //! Fees. A trade a holder asks for (the sale of an open, the buy-back of a close) pays the
 //! swap fee, and the fee is settled as for any stake or unstake. A trade the chain makes for
-//! lending (interest, a default, an expiry) pays no swap fee: it runs the same swap with
-//! its fee dropped.
+//! lending (the interest sale of a long, a default, an expiry) pays no swap fee: it runs
+//! the same swap with its fee dropped. The interest of a short is no trade: lending burns
+//! it as TAO.
 //!
 //! The adapter of a long moves reserves and stake: the simulated sale that values its
 //! collateral ([`Pallet::lending_sim_sell`]), the lift of TAO and alpha out of the pool and
@@ -155,7 +156,7 @@ impl<T: Config> Pallet<T> {
     /// The burn takes the alpha out of the outstanding alpha and out of issuance. Without
     /// `fee_free` (the buy-back of a holder's close) the swap's fee is settled as for any
     /// buy: paid to the block author, or burned when no author is known. With `fee_free`
-    /// (interest, a default, the chain's close at an expiry) the swap takes no fee. A buy
+    /// (a default, the chain's close at an expiry) the swap takes no fee. A buy
     /// the pool fills only in part (its price limit) is refused.
     pub fn lending_buy_and_burn(
         netuid: NetUid,

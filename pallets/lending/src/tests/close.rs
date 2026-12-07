@@ -45,11 +45,8 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
         let pool_before = pool_tao(netuid);
         let stake_before = TotalStake::<Test>::get().to_u64();
         // 100 blocks of interest at the base rate on the debt at the spot price. The
-        // interest buys alpha from the pool with no fee, and that alpha is burned.
+        // interest is burned as TAO.
         let interest = flat_interest(&opened, netuid, 2_000, 100).owed;
-        let interest_alpha = SubtensorModule::lending_sim_buy(netuid, interest.into(), true)
-            .unwrap()
-            .to_u64();
         System::reset_events();
 
         assert_ok!(close(alice(), netuid, quote.cost));
@@ -65,7 +62,6 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
                     who: alice(),
                     netuid,
                     tao: interest,
-                    alpha_burned: interest_alpha,
                     rate_bps: 2_000,
                 },
                 Event::PositionClosed {
@@ -103,22 +99,18 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
             START_BALANCE - interest - (quote.cost - opened.proceeds)
         );
 
-        // Invariant 6: the alpha bought is burned, all of `q`, and the alpha the interest
-        // bought is burned too.
-        assert_eq!(alpha_issuance(netuid), issued - interest_alpha);
-        // Invariant 7: no TAO left issuance. The interest went to the pool in full: the
-        // interest buy pays no fee. The cost of the holder's buy-back went to the pool,
-        // less the author's fee.
-        assert_eq!(tao_issuance(), tao_issued);
+        // Invariant 6: the alpha bought is burned, all of `q`, and no other alpha.
+        assert_eq!(alpha_issuance(netuid), issued);
+        // Invariant 7: the interest left issuance, and no other TAO. None of it went to
+        // the pool. The cost of the holder's buy-back went to the pool, less the
+        // author's fee.
+        assert_eq!(tao_issuance(), tao_issued - interest);
         let author_fee = balance(&U256::from(BLOCK_AUTHOR)) - author_before;
         assert!(author_fee > 0);
-        assert_eq!(
-            pool_tao(netuid),
-            pool_before + interest + quote.cost - author_fee
-        );
+        assert_eq!(pool_tao(netuid), pool_before + quote.cost - author_fee);
         assert_eq!(
             TotalStake::<Test>::get().to_u64(),
-            stake_before + interest + quote.cost - author_fee
+            stake_before + quote.cost - author_fee
         );
         assert_invariants();
     });

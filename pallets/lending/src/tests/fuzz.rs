@@ -336,14 +336,9 @@ fn run(seed: u64, steps: u32) -> Seen {
                         expected[at(netuid)].alpha_issuance -= alpha_bought;
                         seen.short_ends += 1;
                     }
-                    // The interest of a short burns the alpha it buys, and no TAO.
-                    Event::InterestCharged {
-                        netuid,
-                        alpha_burned,
-                        rate_bps,
-                        ..
-                    } => {
-                        expected[at(netuid)].alpha_issuance -= alpha_burned;
+                    // The interest of a short is burned as TAO, and burns no alpha.
+                    Event::InterestCharged { tao, rate_bps, .. } => {
+                        tao_issued -= tao;
                         assert!((100..=10_000_000).contains(&rate_bps));
                     }
                     Event::LongInterestCharged {
@@ -620,13 +615,8 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
 
             let events = lending_events();
             assert_eq!(events.len(), 2, "seed {seed}: {events:?}");
-            // All the collateral is taken as interest: it buys alpha, which is burned.
-            let Event::InterestCharged {
-                tao: interest,
-                alpha_burned,
-                ..
-            } = events[0]
-            else {
+            // All the collateral is taken as interest, and burned.
+            let Event::InterestCharged { tao: interest, .. } = events[0] else {
                 panic!("seed {seed}: {events:?}");
             };
             assert_eq!(interest, collateral, "seed {seed}");
@@ -641,13 +631,11 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
                 panic!("seed {seed}: {events:?}");
             };
             assert_eq!(residual_alpha, q - alpha_bought, "seed {seed}");
-            // The interest buy of the same charge moved the price a hair: the buy-back is
-            // the one priced before it, to a few parts in a million. A short that is at
-            // the edge between the two cases can fall on either side.
-            let close = |a: u64, b: u64| a.abs_diff(b) <= b / 100_000 + 10;
+            // The interest of the same charge did not move the pool: the buy-back is the
+            // one priced before it, to the rao.
             if alpha_bought == q {
                 // The proceeds buy exactly `q`; what they did not spend goes into the pool.
-                assert!(close(tao_spent, cost), "seed {seed}: {tao_spent} {cost}");
+                assert_eq!(tao_spent, cost, "seed {seed}");
                 assert!(tao_spent <= pos.proceeds, "seed {seed}");
                 assert_eq!(tao_to_pool, pos.proceeds - tao_spent, "seed {seed}");
                 in_the_green += 1;
@@ -655,31 +643,21 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
                 // All the proceeds are spent and what they could not buy stays minted.
                 assert_eq!(tao_spent, pos.proceeds, "seed {seed}");
                 assert_eq!(tao_to_pool, 0, "seed {seed}");
-                assert!(
-                    close(alpha_bought, buys),
-                    "seed {seed}: {alpha_bought} {buys}"
-                );
+                assert_eq!(alpha_bought, buys, "seed {seed}");
                 underwater += 1;
             }
-            // A default refunds nothing: the interest and all the proceeds are in the pool.
+            // A default refunds nothing: all the proceeds are in the pool, and the
+            // interest is burned.
             assert_eq!(balance(&who), holder, "seed {seed}");
-            assert_eq!(
-                pool_tao(netuid),
-                pool + interest + pos.proceeds,
-                "seed {seed}"
-            );
+            assert_eq!(pool_tao(netuid), pool + pos.proceeds, "seed {seed}");
             assert!(position(who, netuid).is_none());
             assert_eq!(balance(&custody_account), 0);
             assert_eq!(books(netuid), (0, residual_alpha, 0));
-            // Invariant 6: issuance falls by the alpha bought, by the default and by the
-            // interest, never by the residual.
-            assert_eq!(
-                alpha_issuance(netuid),
-                issued - alpha_bought - alpha_burned,
-                "seed {seed}"
-            );
-            // Invariant 7: no TAO is burned.
-            assert_eq!(tao_issuance(), tao_issued, "seed {seed}");
+            // Invariant 6: issuance falls by the alpha the default bought, never by the
+            // interest or by the residual.
+            assert_eq!(alpha_issuance(netuid), issued - alpha_bought, "seed {seed}");
+            // Invariant 7: the interest is burned, and no other TAO.
+            assert_eq!(tao_issuance(), tao_issued - interest, "seed {seed}");
             assert_invariants();
         });
     }

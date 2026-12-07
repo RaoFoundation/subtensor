@@ -36,17 +36,6 @@ fn charges() -> Vec<(U256, u64, u32)> {
         .collect()
 }
 
-/// The alpha the `InterestCharged` events since the last reset burned.
-fn alpha_burned_by_interest() -> u64 {
-    lending_events()
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::InterestCharged { alpha_burned, .. } => Some(alpha_burned),
-            _ => None,
-        })
-        .sum()
-}
-
 fn set_lending(change: impl FnOnce(&mut LendingParams)) {
     let mut params = LendingParamsStore::<Test>::get();
     change(&mut params);
@@ -103,26 +92,30 @@ fn first_charge_with_pump(pumped: u64) -> u64 {
     burned
 }
 
-// Interest of a short (decision of 2026-12-03): the TAO taken from the collateral buys
-// alpha from the pool, with no swap fee, and that alpha is burned. No TAO is burned. The
-// debt of the short is not lowered by it.
+// Interest of a short (decision of 2026-12-07): the TAO is taken from the collateral in
+// custody, and from nothing else, and is burned. It leaves total issuance. The pool is
+// not touched: no TAO goes into it and no alpha leaves it. The debt of the short is not
+// lowered by it.
 #[test]
-fn interest_is_charged_every_interval_and_buys_alpha_that_is_burned() {
+fn interest_is_charged_every_interval_and_burned_as_tao() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         // The short starts from the subnet's sums at its open: it pays from the next block.
         assert_eq!(opened.accrual.seen, DebtSums::default());
+        let custody_account = custody(alice(), netuid);
+        let held = balance(&custody_account);
+        assert_eq!(held, COLLATERAL + opened.proceeds);
         let tao_issued = tao_issuance();
         let subtensor_issued = subtensor_issuance();
         let alpha_issued = alpha_issuance(netuid);
         let pool = (pool_tao(netuid), pool_alpha(netuid));
+        let price = spot(netuid);
         let holder = balance(&alice());
         let author = balance(&U256::from(BLOCK_AUTHOR));
 
         let mut total = 0;
-        let mut burned = 0;
         let mut last = 1;
         for n in 1..=8u64 {
             // One charge in every charge window after the one of the open: the window
@@ -134,7 +127,7 @@ fn interest_is_charged_every_interval_and_buys_alpha_that_is_burned() {
             run_lending_to(due_at - 1);
             assert!(charges().is_empty(), "charge {n}");
             // Every block since the charge before, on the debt at the spot price, at the
-            // base rate. The price has not moved since the buy of the charge before.
+            // base rate. No charge moves the price.
             let step = flat_interest(
                 &position(alice(), netuid).unwrap(),
                 netuid,
@@ -142,21 +135,15 @@ fn interest_is_charged_every_interval_and_buys_alpha_that_is_burned() {
                 due_at - last,
             );
             last = due_at;
-            // What that TAO buys from the pool now, with no fee.
-            let buys = SubtensorModule::lending_sim_buy(netuid, step.owed.into(), true)
-                .unwrap()
-                .to_u64();
-            assert!(buys > 0);
+            assert!(step.owed > 0);
             run_lending_to(due_at);
             total += step.owed;
-            burned += buys;
             assert_eq!(
                 lending_events(),
                 vec![Event::InterestCharged {
                     who: alice(),
                     netuid,
                     tao: step.owed,
-                    alpha_burned: buys,
                     rate_bps: 2_000,
                 }],
                 "charge {n}"
@@ -181,35 +168,35 @@ fn interest_is_charged_every_interval_and_buys_alpha_that_is_burned() {
             assert_eq!((pos.q, pos.proceeds), (Q, opened.proceeds));
             assert_eq!(books(netuid), (Q, 0, opened.proceeds));
 
-            // Invariant 7. No TAO is burned: the interest is in the pool. The alpha it
-            // bought left the pool and alpha issuance. No fee went to the block author,
-            // and nothing to the holder.
-            assert_eq!(tao_issuance(), tao_issued);
-            assert_eq!(subtensor_issuance(), subtensor_issued);
-            assert_eq!(pool_tao(netuid), pool.0 + total);
-            assert_eq!(pool_alpha(netuid), pool.1 - burned);
-            assert_eq!(alpha_issuance(netuid), alpha_issued - burned);
+            // Custody fell by exactly the interest: it came from the collateral alone.
+            assert_eq!(balance(&custody_account), held - total);
+            // Invariant 7. The interest is burned: it left total issuance, in the
+            // balances and in the chain's own count, to the rao.
+            assert_eq!(tao_issuance(), tao_issued - total);
+            assert_eq!(subtensor_issuance(), subtensor_issued - total);
+            // The pool is not touched: its TAO, its alpha and its price are as they were,
+            // and no alpha was minted or burned.
+            assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
+            assert_eq!(spot(netuid), price);
+            assert_eq!(alpha_issuance(netuid), alpha_issued);
+            // No account was credited: not the holder, and not the block author.
             assert_eq!(balance(&alice()), holder);
             assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
             assert_invariants();
         }
         // The eight charges are every block since the open, once: 20% a year on the debt
-        // of about 100 TAO. Each buy raises the price a little, so the later charges are a
-        // little more.
+        // of about 100 TAO, at a price that did not move.
         let debt = value_floor(Q, Lending::spot_price(netuid));
         let blocks = u128::from(last - 1);
         let all = u128::from(debt) * 2_000 * blocks / (10_000 * 2_628_000);
-        assert!(
-            u128::from(total).abs_diff(all) <= all / 100_000,
-            "{total} {all}"
-        );
+        assert!(u128::from(total).abs_diff(all) <= 8, "{total} {all}");
     });
 }
 
-// If the pool does not take the interest buy, the interest is paid all the same: the TAO
-// leaves the collateral and goes into the pool, no alpha is burned, and nothing is retried.
+// The interest of a short is no trade, so it does not depend on the pool: on a pool that
+// cannot trade at all the interest is burned all the same, and the pool is as it was.
 #[test]
-fn interest_whose_buy_the_pool_refuses_is_paid_into_the_pool() {
+fn interest_on_a_pool_that_cannot_trade_is_burned_all_the_same() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
@@ -225,25 +212,27 @@ fn interest_whose_buy_the_pool_refuses_is_paid_into_the_pool() {
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000));
         assert!(SubtensorModule::lending_sim_buy(netuid, interest.into(), true).is_none());
         let issued = (tao_issuance(), alpha_issuance(netuid));
-        let pool = pool_tao(netuid);
+        let pool = (pool_tao(netuid), pool_alpha(netuid));
+        let held = balance(&custody(alice(), netuid));
         System::reset_events();
         let collected = Lending::collect_due(at);
         assert_eq!((collected.charges, collected.defaults), (1, 0));
         let events = lending_events();
         assert_eq!(events.len(), 1);
-        let Event::InterestCharged {
-            tao, alpha_burned, ..
-        } = events[0]
-        else {
+        let Event::InterestCharged { tao, .. } = events[0] else {
             panic!("{events:?}");
         };
-        assert_eq!((tao, alpha_burned), (interest, 0));
-        // The interest left the collateral and is in the pool. Nothing was burned.
+        assert_eq!(tao, interest);
+        // The interest left the collateral and total issuance. The pool is as it was.
         let after = position(alice(), netuid).unwrap();
         assert_eq!(after.collateral, before.collateral - interest);
         assert_eq!(after.accrual.due, 0);
-        assert_eq!(pool_tao(netuid), pool + interest);
-        assert_eq!((tao_issuance(), alpha_issuance(netuid)), issued);
+        assert_eq!(balance(&custody(alice(), netuid)), held - interest);
+        assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
+        assert_eq!(
+            (tao_issuance(), alpha_issuance(netuid)),
+            (issued.0 - interest, issued.1)
+        );
         // Nothing is carried: the next charge is the blocks after this one alone.
         assert_eq!(after.charge_by, charge_window_end(at) + 1_800);
         assert_eq!(after.accrual.seen, debt_sums(netuid));
@@ -745,15 +734,12 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
         let last = opened.collateral - first.owed;
         let events = lending_events();
         assert_eq!(events.len(), 2, "{events:?}");
-        let Event::InterestCharged {
-            tao, alpha_burned, ..
-        } = events[0]
-        else {
+        let Event::InterestCharged { tao, .. } = events[0] else {
             panic!("{events:?}");
         };
         assert_eq!(tao, last);
         // The proceeds bought all of `q`, to the rao, and nothing is residual. The cost is
-        // the one priced before, moved a hair by the interest buy of the same block.
+        // the one priced before: the interest of the same block did not move the pool.
         let Event::ShortDefaulted {
             alpha_bought,
             tao_spent,
@@ -766,12 +752,7 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
         };
         assert_eq!((alpha_bought, residual_alpha), (Q, 0));
         let priced = crate::math::buy_back_with_margin(cost).unwrap();
-        // The interest buy of this block moves the price a hair. The spend is the
-        // margined cost of the pool after that buy.
-        assert!(
-            tao_spent.abs_diff(priced) <= cost / 1_000_000,
-            "{tao_spent} vs {priced}"
-        );
+        assert_eq!(tao_spent, priced);
         // The proceeds the buy-back did not spend went into the pool, to the rao.
         assert!(tao_to_pool > 0);
         assert_eq!(tao_to_pool, opened.proceeds - tao_spent);
@@ -785,15 +766,15 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
         // unpaid interest is forgiven.
         assert_eq!(balance(&alice()), holder);
         assert_eq!(balance(&custody_account), 0);
-        // Invariant 6: the alpha bought is burned, with the alpha the interest bought.
-        // Invariant 7: no TAO is burned. The pool gained the interest, the buy-back's TAO
-        // and the spare proceeds: all of what custody held. No fee went to the block
-        // author.
-        assert_eq!(alpha_issuance(netuid), issued.0 - Q - alpha_burned);
-        assert_eq!(tao_issuance(), issued.1);
+        // Invariant 6: the alpha bought is burned, and no other alpha.
+        // Invariant 7: the interest is burned, and no other TAO. The pool gained the
+        // buy-back's TAO and the spare proceeds: all the proceeds. No fee went to the
+        // block author.
+        assert_eq!(alpha_issuance(netuid), issued.0 - Q);
+        assert_eq!(tao_issuance(), issued.1 - last);
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
-        assert_eq!(pool_tao(netuid), pool + last + tao_spent + tao_to_pool);
-        assert_eq!(pool_tao(netuid), pool + last + opened.proceeds);
+        assert_eq!(pool_tao(netuid), pool + tao_spent + tao_to_pool);
+        assert_eq!(pool_tao(netuid), pool + opened.proceeds);
         assert_invariants();
     });
 }
@@ -814,13 +795,13 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
         assert!(buys > 0 && buys < Q);
         let holder = balance(&alice());
         let pool = pool_tao(netuid);
+        let tao_issued = tao_issuance();
         let author = balance(&U256::from(BLOCK_AUTHOR));
         System::reset_events();
         // The debt is worth six times the holdings: the first charge takes the collateral
         // and leaves interest due.
         run_lending_to(short_charge_block(alice(), netuid));
 
-        let interest_alpha = alpha_burned_by_interest();
         let Event::ShortDefaulted {
             alpha_bought,
             tao_spent,
@@ -832,28 +813,24 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
             panic!("{:?}", last_event());
         };
         // All the proceeds were spent in the one buy, and the rest of `q` is residual. The
-        // buy is the one priced before, moved a hair by the interest buy of the same block.
+        // buy is the one priced before: the interest of the same block did not move the
+        // pool.
         assert_eq!((tao_spent, tao_to_pool), (opened.proceeds, 0));
-        assert!(
-            alpha_bought.abs_diff(buys) <= buys / 100_000,
-            "{alpha_bought}"
-        );
+        assert_eq!(alpha_bought, buys);
         assert!(alpha_bought < Q);
         assert_eq!(residual_alpha, Q - alpha_bought);
         assert!(position(alice(), netuid).is_none());
         // The residual moved from the outstanding book to the residual book.
         assert_eq!(books(netuid), (0, Q - alpha_bought, 0));
         // Invariant 6: issuance fell by the alpha bought alone; the residual is never burned.
-        assert_eq!(
-            alpha_issuance(netuid),
-            issued - alpha_bought - interest_alpha
-        );
+        assert_eq!(alpha_issuance(netuid), issued - alpha_bought);
         // The holder gets nothing back.
         assert_eq!(balance(&alice()), holder);
-        // The pool gained the collateral, as interest, and all the proceeds. A trade the
-        // chain makes pays no fee: the block author got nothing.
+        // The pool gained all the proceeds, and nothing else: the collateral was burned
+        // as interest. A trade the chain makes pays no fee: the block author got nothing.
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
-        assert_eq!(pool_tao(netuid), pool + opened.collateral + opened.proceeds);
+        assert_eq!(pool_tao(netuid), pool + opened.proceeds);
+        assert_eq!(tao_issuance(), tao_issued - opened.collateral);
         assert_invariants();
         // The residual stays through later opens and closes on the subnet.
         thin_cover();
@@ -982,11 +959,14 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
         assert_eq!(books(netuid), (0, Q, 0));
         assert_eq!(balance(&alice()), holder);
         assert_eq!(balance(&custody_account), 0);
-        // The pool has the proceeds and the collateral: the interest buy of the same
-        // charge was refused too, and its TAO went into the pool as well.
-        assert_eq!(pool_tao(netuid), pool + opened.proceeds + opened.collateral);
-        // Nothing was bought, so no alpha was burned; and no TAO was burned.
-        assert_eq!((alpha_issuance(netuid), tao_issuance()), issued);
+        // The pool has the proceeds. The collateral was burned as the interest of the
+        // same charge, which needs no trade.
+        assert_eq!(pool_tao(netuid), pool + opened.proceeds);
+        // Nothing was bought, so no alpha was burned; the TAO burned is the interest.
+        assert_eq!(
+            (alpha_issuance(netuid), tao_issuance()),
+            (issued.0, issued.1 - opened.collateral)
+        );
         assert_invariants();
     });
 }
@@ -1100,9 +1080,9 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
 /// clock. The test keeps its own sums of every block the chain runs. Every charge takes what
 /// the short owes over the blocks since its last accrual by those sums, and what the
 /// collateral holds; that amount is between the base-rate and the cap amounts of the same
-/// blocks; no TAO leaves issuance; and the interest is in the pool.
+/// blocks; the interest leaves total issuance, to the rao; and the pool gets none of it.
 #[test]
-fn property_every_charge_is_the_sum_of_its_blocks_and_goes_into_the_pool() {
+fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
     for seed in 1..=12u64 {
         new_test_ext().execute_with(|| {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -1152,15 +1132,20 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_goes_into_the_pool() {
                 if let Some(index) = DebtIndexes::<Test>::get(netuid) {
                     assert_eq!(index.sums, model, "seed {seed}");
                 }
-                // Every charge buys alpha with its interest, and a default buys alpha back:
-                // each moves the price for the charges after it in the block. The first
-                // charge of the block reads the price the hook found.
-                let first_event_is_a_charge = matches!(
-                    lending_events().first(),
-                    Some(Event::InterestCharged { .. })
-                );
-                for (index, (who, burned, rate)) in charges().into_iter().enumerate() {
-                    let price_moved = index > 0 || !first_event_is_a_charge;
+                // A charge makes no trade, so it does not move the price. A default buys
+                // alpha back, which moves the price for the charges after it in the block.
+                let mut price_moved = false;
+                for event in lending_events() {
+                    let (who, burned, rate) = match event {
+                        Event::InterestCharged {
+                            who, tao, rate_bps, ..
+                        } => (who, tao, rate_bps),
+                        Event::ShortDefaulted { .. } => {
+                            price_moved = true;
+                            continue;
+                        }
+                        _ => continue,
+                    };
                     let (_, pos) = before.iter().find(|(holder, _)| *holder == who).unwrap();
                     let debt = value_floor(pos.q, spot_now);
                     let expected_rate = rate_bps(
@@ -1190,18 +1175,19 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_goes_into_the_pool() {
                         assert!(position(who, netuid).is_none(), "seed {seed}");
                     }
                 }
-                // Invariant 7: no interest is burned as TAO.
-                assert_eq!(tao_issuance(), tao_issued, "seed {seed}");
+                // Invariant 7: the interest is burned as TAO, and nothing else is.
+                assert_eq!(tao_issuance(), tao_issued - burned_total, "seed {seed}");
                 defaulted |= lending_events()
                     .iter()
                     .any(|event| matches!(event, Event::ShortDefaulted { .. }));
                 assert_invariants();
             }
             assert!(seen_stretched, "seed {seed}: no short was ever stretched");
-            // All the interest is in the pool: apart from it, the pool's TAO only moves by
-            // the defaults' buy-backs.
+            // None of the interest is in the pool: the pool's TAO only moves by the
+            // defaults' buy-backs.
+            assert!(burned_total > 0, "seed {seed}");
             if !defaulted {
-                assert_eq!(pool_tao(netuid), pool + burned_total, "seed {seed}");
+                assert_eq!(pool_tao(netuid), pool, "seed {seed}");
             }
         });
     }
