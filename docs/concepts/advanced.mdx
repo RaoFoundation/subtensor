@@ -151,13 +151,11 @@ Shield wraps the **already composed** call. `proxy_for=` / `--proxy-for`
 and a saved-multisig adapter are applied first; the encrypted inner
 extrinsic is `Proxy.proxy(...)` or `Multisig.as_multi(...)` when those
 are set. Vault, Ledger, and the browser extension each sign that inner
-call and then the carrier — two approvals. The carrier is encrypted to a
-key that the chain accepts two blocks after it is read, so for these
-signers the SDK reads it as a block arrives, and the inner call's 8-block
-era starts at the last finalized block: each approval has about 20
-seconds. A carrier that could no longer land while both the key and the
-inner call are valid is not broadcast.
-The extension bridge labels them "1 of 2" and "2 of 2".
+call and then the carrier — two approvals, each within about 20 seconds.
+The carrier is encrypted to a short-lived key, and the inner call must
+still be valid when the carrier lands. If an approval is too slow, the
+SDK broadcasts nothing, so no fee is charged. The extension bridge labels
+the approvals "1 of 2" and "2 of 2".
 
 Shielding is for coldkey-signed operations. The chain accepts a shielded
 wrapper from any signed origin, but the SDK and CLI refuse to shield

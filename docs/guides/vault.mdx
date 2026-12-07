@@ -140,17 +140,16 @@ signed transaction is encrypted so the mempool can't front-run it — and that
 stays true with the vault signer. The catch is speed: a shielded submission
 means **two scans back to back** (the shielded transaction, then the
 encrypted carrier extrinsic that delivers it), and **each must be scanned
-within about 20 seconds of its QR**. The second QR appears at the next block
-and uses an encryption key the chain accepts only two blocks after it is
-read. The first is signed with an 8-block era counted from the last
-finalized block, and the transaction must land inside it.
+within about 20 seconds of its QR**. The second QR can take up to one block
+(about 12 seconds) to appear; keep the scanner open until it does.
 
 The CLI sets you up to make the window: it opens the signing page and waits
 for your webcam *before* starting the clock, tells you to have Vault's
-scanner ready, and labels each QR ("scan 1 of 2", "scan 2 of 2"). If either scan
-is too slow, nothing is broadcast and the CLI reports it; re-run the command
-and scan faster. With the phone unlocked and in hand, 20 seconds per scan is
-comfortable; fumbling for the phone after confirming is what misses it.
+scanner ready, and labels each QR ("scan 1 of 2", "scan 2 of 2"). If either
+scan is too slow, nothing is broadcast and the CLI reports it; re-run the
+command and scan faster. With the phone unlocked and in hand, 20 seconds per
+scan is comfortable; fumbling for the phone after confirming is what misses
+it.
 
 To skip the shield (and the time pressure) on a stake command, pass
 `--no-mev-shield` — the transaction then submits like any other, visible in
