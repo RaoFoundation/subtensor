@@ -460,7 +460,7 @@ class AppContext:
         return bool(default), False
 
     async def _prepare_two_stage_signer(self, signer) -> None:
-        """Tell the user a shielded submit needs two approvals, the second within ~20 s.
+        """Tell the user a shielded submit needs two approvals, each within ~20 s.
 
         The executor sets ``two_stage`` and calls Vault ``warm_up`` as a
         fallback. Warming Vault here too starts the camera before compose,
@@ -468,8 +468,8 @@ class AppContext:
         """
         if self.uses_vault_signer():
             self.output.message(
-                "MEV-shielded vault signing: two scans, the second within ~20 seconds "
-                "of its QR — have the phone unlocked with Vault's scanner open"
+                "MEV-shielded vault signing: two scans, each within ~20 seconds of "
+                "its QR — have the phone unlocked with Vault's scanner open"
             )
             warm_up = getattr(signer, "warm_up", None)
             if callable(warm_up):
@@ -477,14 +477,14 @@ class AppContext:
             return
         if self.uses_extension_signer():
             self.output.message(
-                "MEV-shielded extension signing: two approvals, the second within "
+                "MEV-shielded extension signing: two approvals, each within "
                 "~20 seconds — have the extension unlocked"
             )
             return
         if self.uses_ledger_signer():
             self.output.message(
-                "MEV-shielded Ledger signing: two approvals on the device, the "
-                "second within ~20 seconds — keep the Polkadot app open"
+                "MEV-shielded Ledger signing: two approvals on the device, each "
+                "within ~20 seconds — keep the Polkadot app open"
             )
 
     def ledger_signer(self):

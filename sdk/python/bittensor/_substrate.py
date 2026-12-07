@@ -815,11 +815,12 @@ class RpcSubstrate:
                 reservation=reservation,
                 reset_nonce_cache=not is_stateless_pq(keypair),
             )
+        except BaseException:
+            # Cancelled during signing: nothing was broadcast.
+            self._abandon_nonce(keypair.ss58_address, reservation, not is_stateless_pq(keypair))
+            raise
         if expired:
-            if reservation is not None:
-                self.release_nonce_reservation(keypair.ss58_address, *reservation)
-            else:
-                self.raw.clear_nonce_cache_for_account(keypair.ss58_address)
+            self._abandon_nonce(keypair.ss58_address, reservation, not is_stateless_pq(keypair))
             message = (
                 "the MEV Shield key expired while the carrier was being signed; "
                 "submit again and approve the second signature within ~20 seconds"
@@ -957,6 +958,13 @@ class RpcSubstrate:
             )
         return self._result_from_report(report, wait_for_inclusion or wait_for_finalization)
 
+    def _abandon_nonce(self, address: str, reservation, reset_nonce_cache: bool) -> None:
+        """Return the nonces of an extrinsic that was never broadcast."""
+        if reservation is not None:
+            self.release_nonce_reservation(address, *reservation)
+        elif reset_nonce_cache:
+            self.raw.clear_nonce_cache_for_account(address)
+
     def _failed_submit(
         self,
         error: Exception,
@@ -976,11 +984,8 @@ class RpcSubstrate:
         RPC failures become a failed result, marked when admission is unknown;
         other failures raise. Only definite rejection releases reservations.
         """
-        if reservation is None:
-            if reset_nonce_cache:
-                self.raw.clear_nonce_cache_for_account(signer_address)
-        elif release_reservation:
-            self.release_nonce_reservation(signer_address, *reservation)
+        if reservation is None or release_reservation:
+            self._abandon_nonce(signer_address, reservation, reset_nonce_cache)
         if isinstance(error, (RpcPolicyRejection, MaxRetriesExceeded)):
             raise _public_rpc_error(error) from error
         if not isinstance(error, SubstrateRequestException):

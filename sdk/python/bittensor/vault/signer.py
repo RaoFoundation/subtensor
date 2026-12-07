@@ -176,16 +176,13 @@ class VaultSigner:
         server = await self._ensure_server()
         self._sign_index += 1
         stage = None
-        deadline = _era_seconds(unsigned.era)
         if self.two_stage:
             stage = (
                 "scan 1 of 2 — the shielded transaction"
                 if self._sign_index == 1
                 else "scan 2 of 2 — the encrypted carrier"
             )
-            if self._sign_index > 1:
-                # The carrier's key is accepted only two blocks after it is read.
-                deadline = 2 * BLOCKTIME
+        deadline = _era_seconds(unsigned.era)
         self._status(
             f"scan the QR at {server.http_url} with Polkadot Vault, approve, "
             "then hold the phone's signature QR up to your webcam"

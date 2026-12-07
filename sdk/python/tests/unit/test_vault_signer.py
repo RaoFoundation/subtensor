@@ -1,7 +1,7 @@
 """Vault scheme boundaries are checked before any browser/device interaction."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,7 +9,6 @@ from bittensor.cli import context as context_mod
 from bittensor.cli.context import AppContext
 from bittensor.cli.output import Output
 from bittensor.receiving import receiving_address
-from bittensor.settings import BLOCKTIME
 from bittensor.sp_core import Keypair
 from bittensor.vault.signer import VaultError, VaultSigner
 
@@ -112,19 +111,3 @@ def test_chained_round_keeps_vault_member_metadata(ctx, monkeypatch, code):
         with pytest.raises(ValueError, match="standard sr25519/ed25519"):
             ctx._submit_signatory_rounds(None, plan)
         assert not selected
-
-
-async def test_shielded_carrier_scan_has_the_key_window_not_the_era(monkeypatch):
-    key = Keypair.create_from_seed(bytes([1]) * 32)
-    signer = VaultSigner(key.ss58_address, crypto_type=1)
-    signer.two_stage = True
-    server = SimpleNamespace(http_url="http://page", request_signature=AsyncMock())
-    monkeypatch.setattr(signer, "_ensure_server", AsyncMock(return_value=server))
-    monkeypatch.setattr(signer, "_validated_signature", lambda *_a: b"signature")
-    monkeypatch.setattr("bittensor.vault.signer.transaction_frames", lambda _u: ([b"qr"], False))
-    unsigned = SimpleNamespace(era={"period": 8}, genesis_hash="0x00", spec_version=1, nonce=0)
-    await signer.sign_unsigned_extrinsic(unsigned)
-    await signer.sign_unsigned_extrinsic(unsigned)
-    inner, carrier = (call.kwargs for call in server.request_signature.await_args_list)
-    assert inner["sign_timeout"] == inner["summary"]["deadlineSeconds"] == 8 * BLOCKTIME
-    assert carrier["sign_timeout"] == carrier["summary"]["deadlineSeconds"] == 2 * BLOCKTIME

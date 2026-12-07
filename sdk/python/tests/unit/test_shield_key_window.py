@@ -1,5 +1,6 @@
 """A shielded carrier is only broadcast while its key can still be accepted."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -10,11 +11,13 @@ from bittensor._substrate import RpcSubstrate
 from bittensor._transport.errors import RpcPolicyRejection
 from bittensor.cli.main import app
 from bittensor.executor import Executor
+from bittensor.ledger import LedgerSigner
 from bittensor.result import ChainError, ExtrinsicResult, RpcPolicyError
 from bittensor.sp_core import Keypair
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import ALICE, dev_wallet
 from tests.unit import test_cli
+from tests.unit.test_ledger_signer import FakeDevice
 from tests.unit.test_stateless_mldsa import connection, mock_key
 
 fake = test_cli.fake
@@ -22,18 +25,8 @@ wallet_dir = test_cli.wallet_dir
 runner = CliRunner()
 
 
-class Approver:
-    """A signer a person approves, like Ledger."""
-
-    def __init__(self, key):
-        self._key, self.two_stage = key, False
-
-    def __getattr__(self, name):
-        return getattr(self._key, name)
-
-
-@pytest.mark.parametrize("person,read_at", [(False, 2), (True, 3)])
-async def test_key_is_read_after_the_inner_approval(monkeypatch, person, read_at):
+@pytest.mark.parametrize("ledger,read_at", [(False, 2), (True, 3)])
+async def test_key_is_read_after_the_inner_approval(monkeypatch, ledger, read_at):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     sign = substrate.sign_extrinsic
@@ -50,11 +43,11 @@ async def test_key_is_read_after_the_inner_approval(monkeypatch, person, read_at
     monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
     monkeypatch.setattr(substrate, "blocks", blocks)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
     start = substrate.block
-    key = dev_wallet().coldkey
     await Executor(substrate)._submit_encrypted_call(
         ("System", "remark", {"remark": b""}),
-        Approver(key) if person else key,
+        LedgerSigner() if ledger else dev_wallet().coldkey,
         {},
         period=8,
         wait_for_inclusion=False,
@@ -64,13 +57,25 @@ async def test_key_is_read_after_the_inner_approval(monkeypatch, person, read_at
     assert substrate.submissions[-1][2]["shield_key_expires_at"] == start + read_at + 3
 
 
-async def test_missing_key_after_the_inner_approval_returns_both_nonces(monkeypatch):
+@pytest.mark.parametrize(
+    "ledger,missing", [(False, "NextKey not available"), (True, "subscription ended")]
+)
+async def test_missing_key_after_the_inner_approval_returns_both_nonces(
+    monkeypatch, ledger, missing
+):
     substrate = FakeSubstrate()
     released = []
+
+    async def no_blocks(*, finalized=False):
+        return
+        yield
+
     monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
+    monkeypatch.setattr(substrate, "blocks", no_blocks)
     monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
-    signer = dev_wallet().coldkey
-    with pytest.raises(ChainError, match="NextKey not available"):
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else dev_wallet().coldkey
+    with pytest.raises(ChainError, match=missing):
         await Executor(substrate)._submit_encrypted_call(
             ("System", "remark", {"remark": b""}),
             signer,
@@ -143,6 +148,7 @@ async def test_expired_carrier_returns_only_its_own_reservation():
     [
         (OSError("connection lost"), ChainError),
         (RpcPolicyRejection("rate limited", status_code=429), RpcPolicyError),
+        (asyncio.CancelledError(), asyncio.CancelledError),
     ],
 )
 async def test_failed_head_read_after_signing_returns_the_nonce(failure, raised):

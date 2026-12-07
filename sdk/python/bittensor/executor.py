@@ -1548,6 +1548,8 @@ class Executor:
                 async for update in self.substrate.blocks():
                     if update["header"]["number"] > head:
                         break
+                else:
+                    raise ChainError("block subscription ended before the next block")
             next_key = await self.substrate.mev_next_key()
             for _ in range(2):
                 if next_key:
