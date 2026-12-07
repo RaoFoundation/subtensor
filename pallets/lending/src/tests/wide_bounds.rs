@@ -321,8 +321,9 @@ fn the_end_window_does_not_wrap_at_the_largest_duration_and_block() {
 }
 
 // The dump cover of a long holds the interest of the whole duration at the rate cap. So a
-// longer duration asks for more alpha at the open, and under the longest duration no
-// long opens while the dump cover is on: the open is refused, with no wrong amount.
+// longer duration asks for more alpha at the open. Under the longest duration that
+// interest is 3,268 times the lifted TAO: more than this pool could pay after a dump, so
+// the open is refused, with no wrong amount.
 #[test]
 fn the_cover_of_a_long_grows_with_the_duration_and_refuses_at_the_longest() {
     new_test_ext().execute_with(|| {
@@ -344,8 +345,8 @@ fn the_cover_of_a_long_grows_with_the_duration_and_refuses_at_the_longest() {
         assert!(collateral > least_for_a_week);
         assert_ok!(open_long(alice(), netuid, LIFT, collateral));
 
-        // The longest duration: the interest of 1,634 years at the cap is more than the
-        // pool could ever pay. No amount of alpha covers it.
+        // The longest duration: the interest of 1,634 years at the cap is more than this
+        // pool could pay after a dump. No amount of alpha covers the lift.
         set_long(|p| p.max_long_duration_blocks = MAX_DURATION_BLOCKS);
         let most_interest = interest_at_cap(LIFT, 20_000, u32::MAX).unwrap();
         assert!(most_interest > 3_268 * LIFT && most_interest < 3_269 * LIFT);

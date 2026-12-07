@@ -47,9 +47,10 @@ pub const MAX_LONG_SHARE_BPS: u32 = 90_000;
 /// FILL-IN 45. Every sum with a duration is in `u64` and saturates (`schedule`), so no
 /// block number wraps: an end window that would start after the last block number never
 /// starts. The dump cover of a long holds the interest of the whole duration at the rate
-/// cap (`Pallet::dump_cover`): the longer the duration, the more alpha an open needs, and
-/// at this value no long opens while the dump cover is on. That is a refusal, never a
-/// wrong amount.
+/// cap (`Pallet::dump_cover`): the longer the duration, the more alpha an open needs. At
+/// this value that interest is thousands of times the lifted TAO, so in practice no long
+/// opens while the dump cover is on. An interest the pool could not pay is a refusal,
+/// never a wrong amount.
 pub const MAX_DURATION_BLOCKS: u32 = u32::MAX;
 
 /// Why a parameter group was refused (surfaced as `InvalidParams`): the field out of bounds.

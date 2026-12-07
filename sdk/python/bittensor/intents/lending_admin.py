@@ -340,8 +340,9 @@ class SetLongParams(_SetGroup):
             "help": _range_help(
                 "Blocks after which a long defaults, at a random block of the next day "
                 "(50,400 = 7 days). A long must lock alpha for the interest of all these "
-                "blocks at the highest rate, so a longer duration needs more collateral, "
-                "and at the largest value no long opens while the cover check is on.",
+                "blocks at the highest rate, so a longer duration needs more collateral. "
+                "At the largest value, in practice, no long opens while the cover check "
+                "is on.",
                 LONG_PARAM_BOUNDS["max_long_duration_blocks"],
             )
         },
