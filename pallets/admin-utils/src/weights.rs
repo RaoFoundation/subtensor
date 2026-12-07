@@ -42,6 +42,18 @@ pub trait WeightInfo {
 	fn register_slh_authority() -> Weight;
 	fn activate_slh_consensus(n: u32, ) -> Weight;
 	fn cancel_slh_consensus_activation() -> Weight;
+	/// Conservative pre-benchmark envelope reusing `activate_slh_consensus` until reference benchmarks run.
+	fn force_activate_slh_consensus(n: u32, ) -> Weight {
+		Self::activate_slh_consensus(n)
+	}
+	/// Conservative pre-benchmark envelope reusing `cancel_slh_consensus_activation` until reference benchmarks run.
+	fn clear_slh_authority_registrations() -> Weight {
+		Self::cancel_slh_consensus_activation()
+	}
+	/// Conservative pre-benchmark envelope reusing `cancel_slh_consensus_activation` until reference benchmarks run.
+	fn remove_slh_authority() -> Weight {
+		Self::cancel_slh_consensus_activation()
+	}
 	fn sudo_set_default_take() -> Weight;
 	fn sudo_set_serving_rate_limit() -> Weight;
 	fn sudo_set_max_difficulty() -> Weight;

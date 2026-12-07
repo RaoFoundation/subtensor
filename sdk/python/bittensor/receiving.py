@@ -112,6 +112,6 @@ async def coerce_payment_address(substrate: Any, value: Any, param: str) -> Any:
     key = value
     if isinstance(value, (Wallet, KeyedWallet)) and not isinstance(value, Signer):
         key = public_view(value, "hotkey" if "hotkey" in param else "coldkey")
-    if getattr(key, "crypto_type", None) in sp_core.REGISTERED_CRYPTO_TYPES:
+    if sp_core.is_hashed_account_key(key):
         return receiving_address(key)
     return as_ss58(value, param)

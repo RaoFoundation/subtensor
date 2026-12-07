@@ -537,7 +537,7 @@ impl PyRuntime {
         Ok((PyBytes::new(py, &data), PyBytes::new(py, &hash)))
     }
 
-    /// Encode a SubtensorSignature commitment variant (3, 4 or 5). This is
+    /// Encode a SubtensorSignature commitment variant (3, 4, 5 or 7). This is
     /// distinct from legacy crypto types, whose hashed selector 4 is not the
     /// rolling wire variant.
     #[pyo3(signature = (call_data, *, public_key, signature, signature_version, era, nonce, tip=0, tip_asset_id=None, metadata_hash_enabled=false))]

@@ -231,6 +231,9 @@ RAW_ONLY: dict[str, set[str]] = {
         "register_slh_authority",
         "activate_slh_consensus",
         "cancel_slh_consensus_activation",
+        "force_activate_slh_consensus",
+        "clear_slh_authority_registrations",
+        "remove_slh_authority",
         # legacy absolute-blocks cutoff — superseded by the owner-settable
         # `sudo_set_activity_cutoff_factor` (per-mille of tempo), which the
         # SetHyperparameter intent wraps as `activity_cutoff_factor`

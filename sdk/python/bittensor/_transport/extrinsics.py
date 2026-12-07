@@ -38,6 +38,7 @@ from ..sp_core import (
     PQ_CRYPTO_TYPES,
     REGISTERED_CRYPTO_TYPES,
     SR25519_SIGNATURE_LEN,
+    is_hashed_account_key,
     pq_lengths,
 )
 from .codec import RuntimeCodec
@@ -437,9 +438,7 @@ async def create_signed_extrinsic(
     ``signature`` short-circuits signing (externally-signed or fee-estimation
     paths); a 65-byte value carries the signature version in its first byte.
     """
-    if keypair.crypto_type in REGISTERED_CRYPTO_TYPES and not getattr(
-        keypair, "is_pq_migration", False
-    ):
+    if is_hashed_account_key(keypair):
         return create_hashed_extrinsic(
             codec,
             call,
@@ -454,30 +453,38 @@ async def create_signed_extrinsic(
         )
     public_key = keypair.public_key
     assert public_key is not None
+    is_pq = getattr(keypair, "is_pq_migration", False)
     if signature is not None:
         # No signing happens, so skip building the payloads entirely — fee
         # estimation runs this path for every quote.
         signature, signature_version = _normalize_signature(signature, keypair.crypto_type)
-        if signature_version not in (3, 4, 5, 6):
-            raise ValueError("PQ migration requires a supported signature variant")
-        if signature_version == 4 and len(signature) != 49 + 96 + 32:
-            raise ValueError(
-                "P-384 rolling signature must contain pubkey, r||s, and next commitment"
-            )
-        if signature_version in (3, 5):
-            expected = 32 + (3309 if signature_version == 3 else 1953 + 3312)
-            if len(signature) != expected or signature[:32] != bytes(public_key):
-                raise ValueError("invalid ML-DSA migration signature placeholder")
-            if signature_version == 3:
+        if not is_pq:
+            if signature_version in (3, 4, 5, 6):
+                raise ValueError(
+                    "hashed accounts require the synchronized local wallet signing path"
+                )
+            encoder = codec.encode_signed_extrinsic
+        else:
+            if signature_version not in (3, 4, 5, 6):
+                raise ValueError("PQ migration requires a supported signature variant")
+            if signature_version == 4 and len(signature) != 49 + 96 + 32:
+                raise ValueError(
+                    "P-384 rolling signature must contain pubkey, r||s, and next commitment"
+                )
+            if signature_version in (3, 5):
+                expected = 32 + (3309 if signature_version == 3 else 1954 + 3311)
+                if len(signature) != expected or signature[:32] != bytes(public_key):
+                    raise ValueError("invalid ML-DSA migration signature placeholder")
+                if signature_version == 3:
+                    signature = signature[32:]
+            encoder = codec.encode_pq_commitment_extrinsic
+            if signature_version == 6:
+                if len(signature) != migration_signature_length("slh-dsa-shake-128s") or signature[
+                    :32
+                ] != bytes(public_key):
+                    raise ValueError("invalid SLH migration signature placeholder")
                 signature = signature[32:]
-        encoder = codec.encode_pq_commitment_extrinsic
-        if signature_version == 6:
-            if len(signature) != migration_signature_length("slh-dsa-shake-128s") or signature[
-                :32
-            ] != bytes(public_key):
-                raise ValueError("invalid SLH migration signature placeholder")
-            signature = signature[32:]
-            encoder = codec.encode_slh_pq_migration_extrinsic
+                encoder = codec.encode_slh_pq_migration_extrinsic
         data, extrinsic_hash = encoder(
             call,
             public_key=bytes(public_key),
@@ -507,7 +514,7 @@ async def create_signed_extrinsic(
         genesis_hash=genesis_hash,
         era_block_hash=era_block_hash,
         metadata_hash=await resolve_metadata_hash(codec, keypair, genesis_hash),
-        _pq_migration=getattr(keypair, "is_pq_migration", False),
+        _pq_migration=is_pq,
     )
     return attach_signature(codec, unsigned, await sign_unsigned(unsigned, keypair))
 

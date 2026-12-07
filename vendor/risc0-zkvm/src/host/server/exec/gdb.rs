@@ -117,12 +117,9 @@ mod tests {
 
         let (elf_path, address) = recv.recv().unwrap();
 
-        let rzup = rzup::Rzup::new().unwrap();
-        let (_, path) = rzup
-            .get_default_version(&rzup::Component::Gdb)
-            .unwrap()
-            .unwrap();
-        let gdb_bin = path.join("riscv32im-gdb");
+        let gdb_bin = PathBuf::from(
+            std::env::var("RISC0_GDB_BIN").unwrap_or_else(|_| "riscv32im-gdb".into()),
+        );
 
         let mut gdb_script = NamedTempFile::with_suffix(".txt").unwrap();
         writeln!(&mut gdb_script, "target remote {address}").unwrap();

@@ -75,3 +75,60 @@ def test_authority_cli_rejects_account_migration_types():
     result = CliRunner().invoke(app, ["wallet", "authority-keys", "--type", "ml-dsa"])
     assert result.exit_code == 2
     assert "--type must be" in result.output
+
+
+def test_authority_error_description_documents_all_four_pq_schemes():
+    from bittensor.error_descriptions.admin_utils import DESCRIPTIONS
+
+    desc = DESCRIPTIONS["InvalidSlhProofOfPossession"]
+    for length in ("2,420", "3,309", "4,627", "7,856"):
+        assert length in desc
+
+
+def test_authority_cli_supports_suri_stdin_pins_endpoints_and_blocks_cleartext_remote(monkeypatch):
+    seen = {}
+
+    async def rpc_request(method, params):
+        seen["params"] = params
+        return _encoded_response(2, 1312, 2420)
+
+    def run(generate):
+        seen["fallback_endpoints"] = context.fallback_endpoints
+        client = SimpleNamespace(
+            _substrate=SimpleNamespace(raw=SimpleNamespace(rpc_request=rpc_request))
+        )
+        return asyncio.run(generate(client))
+
+    context = SimpleNamespace(
+        network="ws://127.0.0.1:9944",
+        fallback_endpoints="wss://fallback.example",
+        archive_endpoints="wss://archive.example",
+        retry_forever=True,
+        run=run,
+        output=SimpleNamespace(
+            json_mode=True,
+            detail=lambda title, fields: print(json.dumps(fields)),
+            error=lambda msg, **kw: print(msg),
+        ),
+    )
+    monkeypatch.setattr(wallet, "ctx_of", lambda ctx: context)
+    result = CliRunner().invoke(
+        app,
+        ["wallet", "authority-keys", "--type", "ml-dsa-44", "--suri-stdin"],
+        input="//ValidatorSecret\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["params"] == ["//ValidatorSecret", "ml-dsa-44"]
+    assert seen["fallback_endpoints"] == "none"
+    # Restored after command completes.
+    assert context.fallback_endpoints == "wss://fallback.example"
+
+    # Non-loopback unencrypted ws:// with a secret SURI must be refused.
+    context.network = "ws://validator.example:9944"
+    remote_result = CliRunner().invoke(
+        app,
+        ["wallet", "authority-keys", "--type", "ml-dsa-44", "--suri-stdin"],
+        input="//ValidatorSecret\n",
+    )
+    assert remote_result.exit_code == 1
+    assert "unencrypted non-loopback" in remote_result.output

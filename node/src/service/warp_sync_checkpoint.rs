@@ -3,15 +3,19 @@ use crate::client::FullClient;
 use jsonrpsee::RpcModule;
 use jsonrpsee::types::ErrorObjectOwned;
 use node_subtensor_runtime::opaque::{Block, Header};
-use sc_client_api::{BlockBackend, HeaderBackend};
+use sc_client_api::{BlockBackend, CallExecutor as _, ExecutorProvider as _, HeaderBackend};
 use sc_consensus_grandpa::{AuthoritySetChanges, AuthoritySetHardFork, SharedAuthoritySet};
 use sc_service::error::Error as ServiceError;
 use serde::Serialize;
-use sp_api::ProvideRuntimeApi;
-use sp_consensus_grandpa::{AuthorityList, GRANDPA_ENGINE_ID, GrandpaApi, SetId};
-use sp_runtime::codec::{DecodeAll, Encode};
+use sp_api::{ApiExt as _, ProvideRuntimeApi};
+use sp_consensus_grandpa::{
+    AuthorityList, ConsensusLog, GRANDPA_ENGINE_ID, GrandpaApi, PqGrandpaConsensusApi,
+    ScheduledChange, SetId,
+};
+use sp_runtime::codec::{Decode, DecodeAll, Encode};
 use sp_runtime::traits::Header as _;
 use std::sync::Arc;
+use subtensor_pq_consensus::PqAuthorityId;
 
 const FINALIZED_BLOCK_HEADER: &str = "finalizedBlockHeader";
 const GRANDPA_AUTHORITY_SET: &str = "grandpaAuthoritySet";
@@ -75,6 +79,24 @@ pub(super) fn rpc_methods(
     Ok(module.into())
 }
 
+fn find_canonical_scheduled_change(header: &Header) -> Option<ScheduledChange<u32>> {
+    header.digest().convert_first(|log| {
+        let (id, item) = log.as_consensus()?;
+        if id != GRANDPA_ENGINE_ID {
+            return None;
+        }
+        match ConsensusLog::<u32>::decode_all(&mut &item[..]).ok()? {
+            ConsensusLog::ScheduledChange(change) => Some(change),
+            _ => None,
+        }
+    })
+}
+
+fn find_transition_scheduled_change(header: &Header) -> Option<ScheduledChange<u32>> {
+    find_canonical_scheduled_change(header)
+        .or_else(|| sc_consensus_grandpa::find_legacy_change::<u32>(header, false).map(|(_, c)| c))
+}
+
 fn generate_warp_sync_checkpoint(
     context: &WarpSyncCheckpointRpcContext,
 ) -> Result<GeneratedGrandpaWarpSyncCheckpoint, ServiceError> {
@@ -101,11 +123,30 @@ fn generate_warp_sync_checkpoint(
                 "authority transition header {transition_hash:?} is missing from the local database"
             ))
         })?;
-    if sc_consensus_grandpa::find_scheduled_change::<Block>(&header).is_none() {
+
+    let parent_hash = *header.parent_hash();
+    let runtime_api = context.client.runtime_api();
+    let has_pq_grandpa_api = runtime_api
+        .has_api::<dyn PqGrandpaConsensusApi<Block>>(parent_hash)
+        .map_err(|error| ServiceError::Other(error.to_string()))?;
+
+    let scheduled_change = if has_pq_grandpa_api {
+        find_canonical_scheduled_change(&header)
+    } else {
+        sc_consensus_grandpa::find_legacy_change::<u32>(&header, false).map(|(_, change)| change)
+    };
+    let Some(change) = scheduled_change else {
         return Err(ServiceError::Other(format!(
             "authority transition at #{block_number} is not a scheduled GRANDPA change"
         )));
+    };
+    if change.delay != 0 {
+        return Err(ServiceError::Other(format!(
+            "authority transition at #{block_number} has non-zero GRANDPA delay {}",
+            change.delay
+        )));
     }
+
     let has_grandpa_justification = context
         .client
         .justifications(transition_hash)
@@ -118,11 +159,27 @@ fn generate_warp_sync_checkpoint(
         )));
     }
 
-    let authorities = context
-        .client
-        .runtime_api()
-        .grandpa_authorities(*header.parent_hash())
-        .map_err(|error| ServiceError::Other(error.to_string()))?;
+    let authorities = if has_pq_grandpa_api {
+        runtime_api
+            .grandpa_authorities(parent_hash)
+            .map_err(|error| ServiceError::Other(error.to_string()))?
+    } else {
+        let raw = context
+            .client
+            .executor()
+            .call(
+                parent_hash,
+                "GrandpaApi_grandpa_authorities",
+                &[],
+                sp_api::CallContext::Offchain,
+            )
+            .map_err(|error| ServiceError::Other(error.to_string()))?;
+        PqAuthorityId::decode_legacy_weighted_authorities(&raw).ok_or_else(|| {
+            ServiceError::Other(format!(
+                "failed to decode legacy GRANDPA authorities at #{block_number}"
+            ))
+        })?
+    };
     validate_authorities(&authorities)?;
 
     let current_set_id = context.authority_set.set_id();
@@ -169,11 +226,24 @@ fn decode_authority_set(
         ))
     })?;
 
-    <(SetId, AuthorityList)>::decode_all(&mut bytes.as_slice()).map_err(|error| {
+    let mut input = bytes.as_slice();
+    let set_id = SetId::decode(&mut input).map_err(|error| {
         ServiceError::Other(format!(
             "invalid grandpaWarpSyncCheckpoint.{GRANDPA_AUTHORITY_SET}: {error}"
         ))
-    })
+    })?;
+    // Pre-501 checkpoints encode raw 32-byte Ed25519 keys (40 bytes per entry).
+    // Every non-empty post-501 canonical `AuthorityList` entry is >= 41 bytes,
+    // so exact-length legacy decoding is mathematically disjoint from canonical SCALE.
+    if let Some(authorities) = PqAuthorityId::decode_legacy_weighted_authorities(input) {
+        return Ok((set_id, authorities));
+    }
+    let authorities = AuthorityList::decode_all(&mut input).map_err(|error| {
+        ServiceError::Other(format!(
+            "invalid grandpaWarpSyncCheckpoint.{GRANDPA_AUTHORITY_SET}: {error}"
+        ))
+    })?;
+    Ok((set_id, authorities))
 }
 
 fn validate_authorities(authorities: &AuthorityList) -> Result<(), ServiceError> {
@@ -186,10 +256,16 @@ fn validate_authorities(authorities: &AuthorityList) -> Result<(), ServiceError>
 }
 
 fn validate_transition_header(header: &Header) -> Result<(), ServiceError> {
-    if sc_consensus_grandpa::find_scheduled_change::<Block>(header).is_none() {
+    let Some(change) = find_transition_scheduled_change(header) else {
         return Err(ServiceError::Other(
             "trusted GRANDPA checkpoint header must contain a scheduled authority change".into(),
         ));
+    };
+    if change.delay != 0 {
+        return Err(ServiceError::Other(format!(
+            "trusted GRANDPA checkpoint header must enact immediately (delay == 0, found {})",
+            change.delay,
+        )));
     }
     Ok(())
 }
@@ -222,7 +298,20 @@ fn decode_finalized_header(checkpoint: &GrandpaWarpSyncCheckpoint) -> Result<Hea
 mod tests {
     use super::*;
     use sp_core::H256;
-    use sp_runtime::codec::Encode;
+    use sp_runtime::codec::{Compact, Encode};
+    use sp_runtime::generic::{Digest, DigestItem};
+    use subtensor_pq_consensus::ConsensusSchemeId;
+
+    fn legacy_scheduled_change_digest(keys: &[([u8; 32], u64)], delay: u32) -> DigestItem {
+        let mut payload = vec![1u8]; // ConsensusLog::ScheduledChange discriminant
+        payload.extend(Compact(keys.len() as u32).encode());
+        for (key, weight) in keys {
+            payload.extend(key);
+            payload.extend(weight.to_le_bytes());
+        }
+        payload.extend(delay.encode());
+        DigestItem::Consensus(GRANDPA_ENGINE_ID, payload)
+    }
 
     #[test]
     fn decodes_trusted_checkpoint_header() {
@@ -255,6 +344,131 @@ mod tests {
         );
 
         assert!(validate_transition_header(&header).is_err());
+    }
+
+    #[test]
+    fn validates_pre_501_legacy_transition_header_with_colliding_keys() {
+        let keys: Vec<([u8; 32], u64)> = [0x00u8, 0x01, 0x80, 0x81, 0x82, 0x83, 0x84]
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| ([b; 32], (i as u64) + 1))
+            .collect();
+        let header = Header::new(
+            42,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Digest {
+                logs: vec![legacy_scheduled_change_digest(&keys, 0)],
+            },
+        );
+        assert!(validate_transition_header(&header).is_ok());
+    }
+
+    #[test]
+    fn rejects_transition_header_with_nonzero_delay() {
+        let canonical_header = Header::new(
+            42,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Digest {
+                logs: vec![DigestItem::Consensus(
+                    GRANDPA_ENGINE_ID,
+                    ConsensusLog::<u32>::ScheduledChange(ScheduledChange {
+                        next_authorities: vec![(PqAuthorityId::Legacy([7; 32]), 1)],
+                        delay: 3,
+                    })
+                    .encode(),
+                )],
+            },
+        );
+        assert!(validate_transition_header(&canonical_header).is_err());
+
+        let legacy_header = Header::new(
+            42,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Digest {
+                logs: vec![legacy_scheduled_change_digest(&[([0x82; 32], 1)], 3)],
+            },
+        );
+        assert!(validate_transition_header(&legacy_header).is_err());
+    }
+
+    #[test]
+    fn decodes_pre_501_legacy_checkpoint_authorities_with_colliding_prefix_bytes() {
+        let raw_entries: Vec<([u8; 32], u64)> = [0x00u8, 0x01, 0x80, 0x81, 0x82, 0x83, 0x84, 0x42]
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| ([b; 32], (i as u64) + 1))
+            .collect();
+        let mut encoded = 5_u64.encode();
+        encoded.extend(Compact(raw_entries.len() as u32).encode());
+        for (key, weight) in &raw_entries {
+            encoded.extend(key);
+            encoded.extend(weight.to_le_bytes());
+        }
+        let state = GrandpaWarpSyncCheckpoint {
+            finalized_block_header: "0x".into(),
+            grandpa_authority_set: format!("0x{}", hex::encode(encoded)),
+        };
+
+        let Ok((set_id, decoded)) = decode_authority_set(&state) else {
+            panic!("pre-501 raw legacy checkpoint authority set should decode");
+        };
+        assert_eq!(set_id, 5);
+        let expected: AuthorityList = raw_entries
+            .into_iter()
+            .map(|(key, weight)| (PqAuthorityId::Legacy(key), weight))
+            .collect();
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn decodes_post_501_pq_checkpoint_authorities_and_validates_zero_delay_header() {
+        let authorities = vec![
+            (
+                PqAuthorityId::new(ConsensusSchemeId::SlhDsaShake128s, vec![1; 32])
+                    .unwrap_or_else(|| panic!("valid SLH key")),
+                1,
+            ),
+            (
+                PqAuthorityId::new(ConsensusSchemeId::MlDsa44, vec![2; 1312])
+                    .unwrap_or_else(|| panic!("valid ML-DSA-44 key")),
+                2,
+            ),
+        ];
+        let state = GrandpaWarpSyncCheckpoint {
+            finalized_block_header: "0x".into(),
+            grandpa_authority_set: format!(
+                "0x{}",
+                hex::encode((9_u64, authorities.clone()).encode()),
+            ),
+        };
+        let Ok(decoded) = decode_authority_set(&state) else {
+            panic!("post-501 PQ checkpoint authority set should decode");
+        };
+        assert_eq!(decoded, (9, authorities.clone()));
+
+        let header = Header::new(
+            100,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Digest {
+                logs: vec![DigestItem::Consensus(
+                    GRANDPA_ENGINE_ID,
+                    ConsensusLog::<u32>::ScheduledChange(ScheduledChange {
+                        next_authorities: authorities,
+                        delay: 0,
+                    })
+                    .encode(),
+                )],
+            },
+        );
+        assert!(validate_transition_header(&header).is_ok());
     }
 
     #[test]

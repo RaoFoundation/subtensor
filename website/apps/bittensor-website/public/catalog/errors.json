@@ -294,8 +294,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L277",
+          "line": 280,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L280",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -393,8 +393,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L267",
+          "line": 272,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L272",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -411,8 +411,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L269",
+          "line": 274,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L274",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -519,8 +519,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L279",
+          "line": 282,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L282",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -834,8 +834,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 251,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L251",
+          "line": 256,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L256",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -852,8 +852,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 249,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L249",
+          "line": 254,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L254",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -870,8 +870,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 489,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L489",
+          "line": 618,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L618",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -969,8 +969,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L279",
+          "line": 284,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L284",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1050,8 +1050,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 247,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L247",
+          "line": 252,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L252",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1095,8 +1095,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L275",
+          "line": 280,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L280",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1113,8 +1113,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L259",
+          "line": 264,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L264",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1131,8 +1131,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 243,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L243",
+          "line": 248,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L248",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1491,8 +1491,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 513,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L513",
+          "line": 642,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L642",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1509,8 +1509,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 511,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L511",
+          "line": 640,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L640",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1653,8 +1653,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L261",
+          "line": 266,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L266",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1671,8 +1671,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L271",
+          "line": 276,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L276",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1689,8 +1689,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L263",
+          "line": 268,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L268",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1824,8 +1824,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L283",
+          "line": 288,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L288",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1842,8 +1842,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 241,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L241",
+          "line": 246,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L246",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1869,8 +1869,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 509,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L509",
+          "line": 638,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L638",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -1894,8 +1894,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L283",
+          "line": 286,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L286",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1912,8 +1912,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L263",
+          "line": 266,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L266",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1930,8 +1930,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L259",
+          "line": 262,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L262",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2056,8 +2056,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 521,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L521",
+          "line": 650,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L650",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2461,8 +2461,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L295",
+          "line": 300,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L300",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2668,8 +2668,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L273",
+          "line": 276,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L276",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2686,8 +2686,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 515,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L515",
+          "line": 644,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L644",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2857,8 +2857,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 519,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L519",
+          "line": 648,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L648",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2985,8 +2985,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 253,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L253",
+          "line": 258,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L258",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         },
         {
@@ -3198,8 +3198,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 257,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L257",
+          "line": 262,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L262",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3252,8 +3252,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L281",
+          "line": 284,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L284",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3306,8 +3306,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L287",
+          "line": 292,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L292",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3441,8 +3441,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L271",
+          "line": 274,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L274",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3468,8 +3468,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L265",
+          "line": 270,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L270",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3658,15 +3658,15 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L275",
+          "line": 278,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L278",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
     },
     "InvalidSlhProofOfPossession": {
       "code": "invalid_argument",
-      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact 7,856-byte proof for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
+      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact proof length for the selected scheme (ML-DSA-44: 2,420 bytes; ML-DSA-65: 3,309 bytes; ML-DSA-87: 4,627 bytes; SLH-DSA-SHAKE-128s: 7,856 bytes) for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
       "docs_url": "/docs/errors/chain/InvalidSlhProofOfPossession",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidSlhProofOfPossession/content.md",
       "pallets": [
@@ -3676,8 +3676,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 517,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L517",
+          "line": 646,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L646",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3729,8 +3729,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 503,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L503",
+          "line": 632,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L632",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4089,8 +4089,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 487,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L487",
+          "line": 616,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L616",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4107,8 +4107,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 501,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L501",
+          "line": 630,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L630",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4125,8 +4125,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 499,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L499",
+          "line": 628,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L628",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4152,8 +4152,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L289",
+          "line": 294,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L294",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4170,8 +4170,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L285",
+          "line": 290,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L290",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4197,8 +4197,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 485,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L485",
+          "line": 614,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L614",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4242,8 +4242,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L291",
+          "line": 296,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L296",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4312,8 +4312,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 495,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L495",
+          "line": 624,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L624",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4330,8 +4330,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 497,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L497",
+          "line": 626,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L626",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4366,8 +4366,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L293",
+          "line": 298,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L298",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4384,8 +4384,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 245,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L245",
+          "line": 250,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L250",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4447,8 +4447,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 491,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L491",
+          "line": 620,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L620",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4591,8 +4591,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L273",
+          "line": 278,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L278",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5043,8 +5043,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 505,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L505",
+          "line": 634,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L634",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5079,8 +5079,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L281",
+          "line": 286,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L286",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5097,8 +5097,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L265",
+          "line": 268,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L268",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5375,8 +5375,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 255,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L255",
+          "line": 260,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L260",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5411,8 +5411,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 507,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L507",
+          "line": 636,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L636",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5645,8 +5645,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L285",
+          "line": 288,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L288",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -6131,8 +6131,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 525,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L525",
+          "line": 654,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L654",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6149,8 +6149,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 523,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L523",
+          "line": 652,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L652",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6167,8 +6167,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 531,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L531",
+          "line": 660,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L660",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6185,8 +6185,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 529,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L529",
+          "line": 658,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L658",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6203,8 +6203,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 533,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L533",
+          "line": 662,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L662",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6221,8 +6221,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 527,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L527",
+          "line": 656,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L656",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6437,8 +6437,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 483,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L483",
+          "line": 612,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L612",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -7248,8 +7248,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L277",
+          "line": 282,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L282",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -7347,8 +7347,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L261",
+          "line": 264,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L264",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7428,8 +7428,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 493,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L493",
+          "line": 622,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L622",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -7563,8 +7563,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L269",
+          "line": 272,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L272",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7581,8 +7581,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L267",
+          "line": 270,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L270",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]

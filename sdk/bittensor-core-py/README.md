@@ -47,7 +47,19 @@ returns a signer whose signature payload is the original `AccountId32` and whose
 wire signature version is 3. Use `Runtime.pq_signature_payload` for the complete
 unhashed `(call, extensions, implicit)` encoding.
 
-Local receipt generation is enabled by the default `pq-prover` feature. It exposes
-`migrate_proof(mini_secret, pq_public, genesis_hash)` and the Ledger/EVM seed-proof
-entry points. Rebuild the pinned guests under `tools/pq-migration-prover` before a
-source build. All proving uses the local CPU only and performs no RPC or submission.
+Local receipt generation is **opt-in** via the `pq-prover` Cargo feature; published
+and default wheels enable only `ledger` (`default = ["ledger"]`). Build with local
+proving support from the repo root:
+
+```bash
+uvx maturin develop -m sdk/bittensor-core-py/Cargo.toml --features pq-prover
+```
+
+When built with `--features pq-prover`, the module exposes
+`migrate_proof(mini_secret, pq_public, key_alg, genesis_hash, classical_scheme=0)`
+(`key_alg`: `0` = P-384 rolling, `1` = ML-DSA-65; `classical_scheme`: `0` = Sr25519,
+`1` = Ed25519) along with the Ledger and EVM seed-proof entry points. The pinned guest
+ELFs under `sdk/bittensor-core/guests/*.elf` are checked-in reproducible artifacts, so
+rebuilding guests under `tools/pq-migration-prover` is only required to reproduce or
+modify them. All proving runs strictly in memory on the local CPU and performs no RPC
+or submission.

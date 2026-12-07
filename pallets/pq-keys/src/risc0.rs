@@ -14,8 +14,8 @@ pub const RISC0_LEGACY_MIGRATION_IMAGE_ID: [u8; 32] = [
     0xa3, 0x30, 0x79, 0x14, 0x79, 0xf1, 0xfd, 0xd3, 0x21, 0xdf, 0x19, 0xb2, 0xe8, 0xc4, 0x1a, 0xcc,
 ];
 pub const RISC0_MIGRATION_IMAGE_ID: [u8; 32] = [
-    0x46, 0xf4, 0x1e, 0xf9, 0xa6, 0xd4, 0xd2, 0x6d, 0x73, 0x51, 0x48, 0x4b, 0x7f, 0xe1, 0x04, 0x68,
-    0xaa, 0xb0, 0x27, 0x49, 0x0c, 0xd3, 0xcd, 0xbe, 0x47, 0xf8, 0xe7, 0x23, 0x7d, 0xb1, 0xa2, 0x00,
+    0x9f, 0x6c, 0x61, 0x2d, 0xbd, 0x09, 0x23, 0xa2, 0x27, 0xc3, 0xde, 0xc5, 0x3a, 0x2b, 0xc5, 0x87,
+    0xf1, 0xe1, 0xee, 0xad, 0xd6, 0x92, 0x73, 0x6c, 0xa0, 0xf3, 0x91, 0x9d, 0x43, 0x77, 0x25, 0x34,
 ];
 /// Legacy Ledger and EVM guests retain compatibility with raw public-key receipts.
 pub const RISC0_LEGACY_LEDGER_SEED_IMAGE_ID: [u8; 32] = [
@@ -39,6 +39,13 @@ pub const RISC0_EVM_SEED_IMAGE_ID: [u8; 32] = [
 /// Bounded calldata must include the 223,371-byte Borsh receipt of the benchmark guest.
 pub const MAX_RISC0_RECEIPT_LEN: usize = 256 * 1024;
 
+/// Baby Bear field modulus used by RISC Zero Poseidon2 digests.
+const BABY_BEAR_PRIME: u32 = 0x7800_0001;
+
+fn is_valid_poseidon2_digest(digest: &risc0_zkp::core::digest::Digest) -> bool {
+    digest.as_words().iter().all(|&word| word < BABY_BEAR_PRIME)
+}
+
 /// Decode and compare every inexpensive receipt field before integrity verification.
 fn decode_envelope(proof: &[u8]) -> Option<(SuccinctReceipt<ReceiptClaim>, Journal)> {
     if proof.len() > MAX_RISC0_RECEIPT_LEN {
@@ -59,6 +66,13 @@ fn decode_envelope(proof: &[u8]) -> Option<(SuccinctReceipt<ReceiptClaim>, Journ
         || metadata.verifier_parameters != inner.verifier_parameters
         || inner.hashfn != "poseidon2"
         || inner.control_inclusion_proof.digests.len() != 8
+        || inner.control_inclusion_proof.index >= (1u32 << 8)
+        || !is_valid_poseidon2_digest(&inner.control_id)
+        || !inner
+            .control_inclusion_proof
+            .digests
+            .iter()
+            .all(is_valid_poseidon2_digest)
     {
         return None;
     }
@@ -96,7 +110,7 @@ pub fn verify_image(journal: &[u8], proof: &[u8], image_id: [u8; 32]) -> bool {
 /// Statement bytes are the protocol journal bytes, not SCALE enum discriminants.
 pub fn verify_statement(statement: u8, journal: &[u8], proof: &[u8]) -> bool {
     let image_id = match statement {
-        0 => RISC0_MIGRATION_IMAGE_ID,
+        0 | 1 => RISC0_MIGRATION_IMAGE_ID,
         2 => RISC0_LEDGER_SEED_IMAGE_ID,
         0x10 => RISC0_EVM_SEED_IMAGE_ID,
         _ => return false,

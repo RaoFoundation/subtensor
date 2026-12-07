@@ -166,6 +166,9 @@ pub mod pallet {
         /// Master registration and authorization switch for all hashed and ML-DSA accounts.
         /// Permanent identity and authority protections survive disabling it.
         type Enabled: Get<bool>;
+        /// External permanent PQ bindings (for example `pallet-pq-keys`) treated
+        /// as meeting `Committed`/`PqRequired` security floors with leaf dependency `(0, 1)`.
+        type ExternalPqAuthority: frame_support::traits::Contains<AccountId32>;
         type OnRegister: OnRegister;
         type WeightInfo: WeightInfo;
     }

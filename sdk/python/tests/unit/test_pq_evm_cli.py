@@ -52,7 +52,7 @@ def test_commitment_binding_uses_tagged_raw_scale_signature():
     )
     address = bytes(bittensor_core.evm_h160_from_private_key(private))
     assert address.hex() == "9858effd232b4033e47d90003d41ec34ecaeda94"
-    rolling = bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 0)
+    rolling = bittensor_core.P384RollingKeypair.from_pq_seed(bytes([8]) * 32, 0)
     signature = bytes(
         bittensor_core.evm_commitment_signature_from_private_key(
             private, bytes([7]) * 32, address, bytes(rolling.public_key), 0
@@ -60,16 +60,27 @@ def test_commitment_binding_uses_tagged_raw_scale_signature():
     )
     assert len(signature) == 65
     assert signature[64] in (0, 1)
+    # Verify evm_commitment_bind_message formats the EIP-191 commitment bind statement (#99).
+    msg = bytes(
+        bittensor_core.evm_commitment_bind_message(
+            bytes([7]) * 32, address, 0, bytes(rolling.commitment)
+        )
+    ).decode("utf-8")
+    assert f"\ngenesis: 0x{(bytes([7]) * 32).hex()}\n" in msg
+    assert f"\naddress: 0x{address.hex()}\n" in msg
+    assert "\nalg: p384-rolling\n" in msg
+    assert msg.endswith(f"\ncommitment: 0x{bytes(rolling.commitment).hex()}")
 
 
 async def test_commitment_binding_verifies_rpc_hex_hashes(monkeypatch):
-    rolling = bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 0)
+    rolling = bittensor_core.P384RollingKeypair.from_pq_seed(bytes([8]) * 32, 0)
     h160 = bytes([3]) * 20
     mapped = bytes(bittensor_core.evm_mapped_account(h160))
     expected = {
         "alg": "P384Rolling",
         "hash": "0x" + bytes(rolling.commitment).hex(),
     }
+    queried_blocks = []
 
     class Raw:
         async def compose_call(self, pallet, call, fields):
@@ -80,8 +91,9 @@ async def test_commitment_binding_verifies_rpc_hex_hashes(monkeypatch):
     class Client:
         _substrate = SimpleNamespace(raw=Raw())
 
-        async def query(self, storage, args=None):
+        async def query(self, storage, args=None, *, block_hash=None):
             assert storage in (("PqKeys", "PqCommitmentOfH160"), ("PqKeys", "PqCommitmentOf"))
+            queried_blocks.append(block_hash)
             return expected
 
     async def submitted(client, call):
@@ -111,6 +123,8 @@ async def test_commitment_binding_verifies_rpc_hex_hashes(monkeypatch):
         pq.submit_unsigned = original
     assert result["verified"]
     assert result["commitment"] == expected["hash"]
+    assert "pq_key" not in result
+    assert queried_blocks == ["0x00", "0x00"]
 
 
 async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypatch):
@@ -136,7 +150,7 @@ async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypat
         "alg": "P384Rolling",
         "hash": "0x"
         + bytes(
-            bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 2).commitment
+            bittensor_core.P384RollingKeypair.from_pq_seed(bytes([8]) * 32, 2).commitment
         ).hex(),
     }
     queried = []
@@ -341,3 +355,299 @@ def test_secret_stdin_is_read_without_argv_or_echo(monkeypatch, capsys):
     )
     assert pq._secret(True, "unused") == "public-test-only"
     assert "public-test-only" not in capsys.readouterr().out
+
+
+def test_secret_and_password_reject_eof_and_empty_input(monkeypatch):
+    import io
+
+    import pytest
+
+    # EOF must be rejected for secrets, passwords, and even allow_empty passphrases (#45).
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    with pytest.raises(ValueError, match="unexpected EOF"):
+        pq._secret(True, "PQ keyfile password")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    with pytest.raises(ValueError, match="unexpected EOF"):
+        pq._secret(True, "BIP39 passphrase", allow_empty=True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    with pytest.raises(ValueError, match="unexpected EOF"):
+        pq._password(SimpleNamespace(), stdin=True, confirm=True)
+
+    # Explicit empty line is rejected for passwords but allowed for BIP39 passphrase.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    with pytest.raises(ValueError, match="cannot be empty"):
+        pq._secret(True, "PQ keyfile password")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    assert pq._secret(True, "BIP39 passphrase", allow_empty=True) == ""
+
+
+def test_u256_and_gas_limit_validation_rejects_negative_bool_and_overflow():
+    import pytest
+
+    for bad in (-1, 1 << 256, True, False):
+        with pytest.raises(ValueError, match="2\\^256"):
+            pq._u256_limbs(bad, "value")
+    for bad_gas in (-1, 1 << 64, True, False):
+        with pytest.raises(ValueError, match="2\\^64"):
+            pq._validate_gas_limit(bad_gas)
+    assert pq._u256_limbs(0, "value") == [0, 0, 0, 0]
+    assert pq._u256_limbs((1 << 256) - 1, "value") == [(1 << 64) - 1] * 4
+
+
+def test_failed_evm_bind_preserves_preexisting_keyfiles(tmp_path, monkeypatch):
+    import pytest
+    import typer
+
+    wallet_dir = tmp_path / "wallets" / "pq_evm"
+    wallet_dir.mkdir(parents=True)
+    secret_path = wallet_dir / "coldkey"
+    public_path = wallet_dir / "coldkeypub.txt"
+    secret_path.write_bytes(b"pre-existing secret")
+    public_path.write_bytes(b'{"ss58Address":"pre-existing"}')
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    async def precheck(*args):
+        return None
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(pq, "_bind_precheck", precheck)
+    monkeypatch.setattr(pq, "save_wallet", boom)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: MNEMONIC if args[1] == "BIP39 mnemonic" else "local-test-password",
+    )
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda function: asyncio.run(function(None)),
+        output=SimpleNamespace(
+            json_mode=False,
+            alert=lambda *a, **kw: None,
+            detail=lambda *a, **kw: None,
+            error=lambda *a, **kw: None,
+            message=lambda *a, **kw: None,
+        ),
+        confirm=lambda *a: True,
+    )
+    with pytest.raises(typer.Exit):
+        pq.bind(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="pq_evm",
+            migration_type="ml-dsa-65",
+            index=None,
+            path=None,
+            private_key_stdin=False,
+            mnemonic_stdin=True,
+            passphrase_stdin=False,
+            password_stdin=True,
+            overwrite=True,
+        )
+    # Pre-existing files must NEVER be unlinked on failure (#26).
+    assert secret_path.read_bytes() == b"pre-existing secret"
+    assert public_path.read_bytes() == b'{"ss58Address":"pre-existing"}'
+
+
+def test_evm_bind_private_key_emits_mnemonic_in_quiet_and_json_modes(tmp_path, monkeypatch):
+    private = bytes(
+        bittensor_core.evm_private_key_from_mnemonic(MNEMONIC, bittensor_core.EVM_DEFAULT_PATH)
+    )
+    seen_mnemonic = []
+    seen_details = []
+    seen_clear = []
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    async def precheck(*args):
+        return None
+
+    async def bind_chain(client, app_ctx, derivation):
+        return {"address": "0x" + derivation["h160"].hex(), "verified": True}
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(pq, "_bind_precheck", precheck)
+    monkeypatch.setattr(pq, "_bind_chain", bind_chain)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: "0x" + private.hex() if "private" in args[1] else "local-test-password",
+    )
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda fn: asyncio.run(fn(None)),
+        output=SimpleNamespace(
+            json_mode=True,
+            alert=lambda *a, **kw: None,
+            detail=lambda title, fields: seen_details.append(fields),
+            error=lambda *a, **kw: (_ for _ in ()).throw(AssertionError(a)),
+            message=lambda *a, **kw: None,
+            mnemonic=lambda role, phrase: seen_mnemonic.append((role, phrase)),
+            mnemonic_clear_hint=lambda: seen_clear.append(True),
+        ),
+        confirm=lambda *a: True,
+    )
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="pq_evm_priv",
+        migration_type="ml-dsa-65",
+        index=None,
+        path=None,
+        private_key_stdin=True,
+        mnemonic_stdin=False,
+        passphrase_stdin=False,
+        password_stdin=True,
+        overwrite=False,
+    )
+    assert len(seen_mnemonic) == 1
+    assert seen_details[-1]["mnemonic"] == seen_mnemonic[0][1]
+    assert seen_clear == [True]
+
+
+def test_pq_evm_call_requires_consent_honors_dry_run_and_separates_errors(tmp_path, monkeypatch):
+    import pytest
+
+    h160 = bytes([3]) * 20
+    mapped = bytes(bittensor_core.evm_mapped_account(h160))
+    wallet_dir = tmp_path / "pq_evm"
+    wallet_dir.mkdir(parents=True)
+    (wallet_dir / "coldkey").write_bytes(b"encrypted")
+    (wallet_dir / "coldkeypub.txt").write_text(
+        json.dumps({"ss58Address": pq._mapped_ss58(mapped), "h160": "0x" + h160.hex()})
+    )
+
+    unlocked = []
+
+    async def fail_unlock(*args, **kwargs):
+        unlocked.append(True)
+        raise AssertionError("unlock must not happen before dry_run/confirm")
+
+    monkeypatch.setattr(pq, "_authorized_wallet", fail_unlock)
+
+    # dry_run returns preview without unlocking or confirming (#25).
+    dry_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        dry_run=True,
+        output=SimpleNamespace(transaction_card=lambda *a: None),
+        confirm=lambda *a: (_ for _ in ()).throw(AssertionError("no confirm on dry_run")),
+    )
+    preview = asyncio.run(
+        pq._pq_evm_call(None, dry_ctx, "pq_evm", bytes(20), b"", 10, 100_000, 1, False)
+    )
+    assert preview["dry_run"] is True
+    assert not unlocked
+
+    # Refused confirmation prevents unlock and submission (#47).
+    refuse_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        dry_run=False,
+        confirm=lambda *a: (_ for _ in ()).throw(RuntimeError("user declined")),
+    )
+    with pytest.raises(RuntimeError, match="user declined"):
+        asyncio.run(
+            pq._pq_evm_call(None, refuse_ctx, "pq_evm", bytes(20), b"", 10, 100_000, 1, False)
+        )
+    assert not unlocked
+
+    # Submission/dispatch failure vs EVM ExecutedFailed revert are surfaced distinctly (#85).
+    async def ok_unlock(*args, **kwargs):
+        return SimpleNamespace(ss58_address="mapped"), mapped, "0x" + h160.hex()
+
+    class Raw:
+        async def compose_call(self, *args):
+            return b"call"
+
+    client = SimpleNamespace(_substrate=SimpleNamespace(raw=Raw()))
+    monkeypatch.setattr(pq, "_authorized_wallet", ok_unlock)
+
+    async def unknown_outcome(*args):
+        return SimpleNamespace(
+            success=False,
+            message="connection lost",
+            error=None,
+            data={"submission_outcome_unknown": True},
+            events=[],
+        )
+
+    monkeypatch.setattr(pq, "submit_pq_call", unknown_outcome)
+    with pytest.raises(ValueError, match="submission outcome unknown"):
+        asyncio.run(
+            pq._pq_evm_call(
+                client,
+                SimpleNamespace(dry_run=False),
+                "pq_evm",
+                bytes(20),
+                b"",
+                0,
+                100_000,
+                1,
+                False,
+                _reviewed=True,
+            )
+        )
+
+    async def dispatch_err(*args):
+        return SimpleNamespace(
+            success=False,
+            message="PqKeys::NotBound",
+            error=None,
+            data={},
+            events=[],
+        )
+
+    monkeypatch.setattr(pq, "submit_pq_call", dispatch_err)
+    with pytest.raises(ValueError, match="PqKeys::NotBound"):
+        asyncio.run(
+            pq._pq_evm_call(
+                client,
+                SimpleNamespace(dry_run=False),
+                "pq_evm",
+                bytes(20),
+                b"",
+                0,
+                100_000,
+                1,
+                False,
+                _reviewed=True,
+            )
+        )
+
+    async def evm_revert(*args):
+        return SimpleNamespace(
+            success=True,
+            message="Success",
+            error=None,
+            data={},
+            events=[
+                {
+                    "event": {
+                        "module_id": "EVM",
+                        "event_id": "ExecutedFailed",
+                        "attributes": {"exit_reason": "Revert"},
+                    }
+                }
+            ],
+        )
+
+    monkeypatch.setattr(pq, "submit_pq_call", evm_revert)
+    with pytest.raises(ValueError, match="EVM execution failed: Revert"):
+        asyncio.run(
+            pq._pq_evm_call(
+                client,
+                SimpleNamespace(dry_run=False),
+                "pq_evm",
+                bytes(20),
+                b"",
+                0,
+                100_000,
+                1,
+                False,
+                _reviewed=True,
+            )
+        )

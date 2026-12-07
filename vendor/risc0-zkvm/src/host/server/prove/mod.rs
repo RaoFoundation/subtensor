@@ -25,6 +25,7 @@ use std::rc::Rc;
 
 use anyhow::{anyhow, bail, ensure, Result};
 use risc0_core::field::baby_bear::{BabyBear, Elem, ExtElem};
+#[cfg(feature = "groth16-prove")]
 use risc0_groth16::prove::shrink_wrap;
 use risc0_zkp::hal::{CircuitHal, Hal};
 
@@ -33,13 +34,14 @@ use crate::{
     claim::{receipt::UnionClaim, Unknown},
     host::prove_info::ProveInfo,
     receipt::{
-        CompositeReceipt, Groth16Receipt, Groth16ReceiptVerifierParameters, InnerAssumptionReceipt,
-        InnerReceipt, SegmentReceipt, SuccinctReceipt,
+        CompositeReceipt, Groth16Receipt, InnerAssumptionReceipt, InnerReceipt, SegmentReceipt,
+        SuccinctReceipt,
     },
-    sha::Digestible,
     ExecutorEnv, PreflightResults, ProverOpts, Receipt, ReceiptClaim, ReceiptKind, Segment,
     Session, VerifierContext, WorkClaim,
 };
+#[cfg(feature = "groth16-prove")]
+use crate::{receipt::Groth16ReceiptVerifierParameters, sha::Digestible};
 
 mod private {
     use super::{dev_mode::DevModeProver, prover_impl::ProverImpl};
@@ -194,14 +196,22 @@ pub trait ProverServer: private::Sealed {
         &self,
         receipt: &SuccinctReceipt<ReceiptClaim>,
     ) -> Result<Groth16Receipt<ReceiptClaim>> {
-        let ident_receipt = self.identity_p254(receipt).unwrap();
-        let seal_bytes = ident_receipt.get_seal_bytes();
-        let seal = shrink_wrap(&seal_bytes)?.to_vec();
-        Ok(Groth16Receipt {
-            seal,
-            claim: receipt.claim.clone(),
-            verifier_parameters: Groth16ReceiptVerifierParameters::default().digest(),
-        })
+        #[cfg(feature = "groth16-prove")]
+        {
+            let ident_receipt = self.identity_p254(receipt).unwrap();
+            let seal_bytes = ident_receipt.get_seal_bytes();
+            let seal = shrink_wrap(&seal_bytes)?.to_vec();
+            Ok(Groth16Receipt {
+                seal,
+                claim: receipt.claim.clone(),
+                verifier_parameters: Groth16ReceiptVerifierParameters::default().digest(),
+            })
+        }
+        #[cfg(not(feature = "groth16-prove"))]
+        {
+            let _ = receipt;
+            bail!("groth16 proving is disabled in this build")
+        }
     }
 
     /// Compress a receipt into one with a smaller representation.

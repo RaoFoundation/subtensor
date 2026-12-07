@@ -200,7 +200,9 @@ impl Runtime {
                     .map(String::as_str)
                     .eq(["subtensor_pq_consensus", "PqAuthorityId"]) =>
             {
-                return encode_pq_authority(value, out);
+                if let Value::Bytes(raw) = value {
+                    return encode_pq_authority_bytes(raw, out);
+                }
             }
             _ => {}
         }
@@ -638,86 +640,68 @@ fn coerce_int(value: &Value) -> Result<i128, CoreError> {
     }
 }
 
-/// Encode the compact consensus representation of `PqAuthorityId`. Metadata
-/// exposes the Rust enum, but that enum's derived encoding is not its wire
-/// format. Accept its normal decoded shape, or exact tagged raw bytes for
-/// callers that have already validated an authority.
-fn encode_pq_authority(value: &Value, out: &mut Vec<u8>) -> Result<(), CoreError> {
-    if let Value::Bytes(raw) = value {
-        if raw.len() == 32 {
-            if (0x80..=0x84).contains(&raw[0]) {
-                out.push(0x80);
-            }
-            out.extend_from_slice(raw);
-            return Ok(());
-        }
-        let Some((&tag, public)) = raw.split_first() else {
-            return Err(CoreError::Codec("empty PQ authority".into()));
-        };
-        let public_len = match tag {
-            0x80 if public.len() == 32 => {
-                out.extend_from_slice(raw);
-                return Ok(());
-            }
-            0x81 => 32,
-            0x82 => 1_312,
-            0x83 => 1_952,
-            0x84 => 2_592,
-            _ => {
-                return Err(CoreError::Codec(format!(
-                    "invalid PQ authority tag {tag:#x}"
-                )))
-            }
-        };
-        if public.len() != public_len {
-            return Err(CoreError::Codec(format!(
-                "PQ authority tag {tag:#x} requires {public_len} public bytes, got {}",
-                public.len()
-            )));
-        }
+/// Convenience encoding for pre-serialized `PqAuthorityId` byte payloads.
+/// Standard enum values (`{"Legacy": ...}` / `{"Pq": {"scheme": ..., "public": ...}}`)
+/// encode directly via metadata `TypeDef::Variant` into standard derived enum SCALE:
+///   - `Legacy([u8; 32])` -> `0x00 || 32B`
+///   - `Pq { scheme, public }` -> `0x01 || scheme(1..=4) || Compact(len) || public`
+///
+/// For callers passing raw `Value::Bytes`, accept:
+///   - 32 raw legacy bytes -> wrapped as `0x00 || 32B`
+///   - canonical SCALE-encoded `Legacy` (`0x00 || 32B`)
+///   - canonical SCALE-encoded `Pq` (`0x01 || scheme(1..=4) || Compact(len) || public`)
+fn encode_pq_authority_bytes(raw: &[u8], out: &mut Vec<u8>) -> Result<(), CoreError> {
+    if raw.len() == 32 {
+        out.push(0x00);
         out.extend_from_slice(raw);
         return Ok(());
     }
-    let (variant, payload) = coerce_variant(value)?;
-    if variant == "Legacy" {
-        let public = coerce_bytes(&payload, Some(32))?;
-        if (0x80..=0x84).contains(&public[0]) {
-            out.push(0x80);
+    let Some((&variant, mut rest)) = raw.split_first() else {
+        return Err(CoreError::Codec("empty PQ authority".into()));
+    };
+    match variant {
+        0x00 => {
+            if rest.len() != 32 {
+                return Err(CoreError::Codec(format!(
+                    "Legacy PQ authority expects 32 public bytes, got {}",
+                    rest.len()
+                )));
+            }
+            out.extend_from_slice(raw);
+            Ok(())
         }
-        out.extend_from_slice(&public);
-        return Ok(());
-    }
-    if variant != "Pq" {
-        return Err(CoreError::Codec(format!(
-            "unknown PQ authority variant {variant:?}"
-        )));
-    }
-    let Value::Dict(fields) = payload else {
-        return Err(CoreError::Codec(
-            "Pq authority expects scheme/public fields".into(),
-        ));
-    };
-    let field = |name: &str| {
-        fields
-            .iter()
-            .find(|(key, _)| matches!(key, Value::Str(key) if key == name))
-            .map(|(_, value)| value)
-            .ok_or_else(|| CoreError::Codec(format!("missing PQ authority field {name:?}")))
-    };
-    let (tag, public_len) = match field("scheme")? {
-        Value::Str(scheme) if scheme == "SlhDsaShake128s" => (0x81, 32),
-        Value::Str(scheme) if scheme == "MlDsa44" => (0x82, 1_312),
-        Value::Str(scheme) if scheme == "MlDsa65" => (0x83, 1_952),
-        Value::Str(scheme) if scheme == "MlDsa87" => (0x84, 2_592),
-        other => {
-            return Err(CoreError::Codec(format!(
-                "invalid PQ authority scheme {other}"
-            )))
+        0x01 => {
+            let Some((&scheme, after_scheme)) = rest.split_first() else {
+                return Err(CoreError::Codec("truncated PQ authority scheme".into()));
+            };
+            let expected_len = match scheme {
+                1 => 32usize,
+                2 => 1_312,
+                3 => 1_952,
+                4 => 2_592,
+                _ => {
+                    return Err(CoreError::Codec(format!(
+                        "invalid PQ authority scheme index {scheme}"
+                    )))
+                }
+            };
+            rest = after_scheme;
+            let decoded_len = <codec::Compact<u32> as codec::Decode>::decode(&mut rest)
+                .map_err(|_| CoreError::Codec("invalid compact PQ authority public length".into()))?
+                .0 as usize;
+            if decoded_len != expected_len || rest.len() != expected_len {
+                return Err(CoreError::Codec(format!(
+                    "PQ authority scheme {scheme} requires {expected_len} public bytes, got length prefix {decoded_len} and {} payload bytes",
+                    rest.len()
+                )));
+            }
+            out.extend_from_slice(raw);
+            Ok(())
         }
-    };
-    out.push(tag);
-    out.extend_from_slice(&coerce_bytes(field("public")?, Some(public_len))?);
-    Ok(())
+        _ => Err(CoreError::Codec(format!(
+            "invalid PQ authority variant byte {variant:#x}"
+        ))),
+    }
 }
 
 fn coerce_bytes(value: &Value, expected_len: Option<usize>) -> Result<Vec<u8>, CoreError> {

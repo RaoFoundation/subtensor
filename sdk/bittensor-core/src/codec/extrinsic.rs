@@ -286,7 +286,7 @@ impl Runtime {
     }
 
     /// Assemble a commitment-signature extrinsic. Unlike the legacy crypto-type
-    /// selector, these values are wire variants 3, 4 and 5 of SubtensorSignature.
+    /// selector, these values are wire variants 3, 4, 5 and 7 of SubtensorSignature.
     pub fn encode_pq_commitment_extrinsic(
         &self,
         call_data: &[u8],
@@ -295,9 +295,9 @@ impl Runtime {
         signature_version: u8,
         params: &TxParams,
     ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
-        if !matches!(signature_version, 3..=5) {
+        if !matches!(signature_version, 3..=5 | 7) {
             return Err(CoreError::Codec(
-                "PQ commitment signature variant must be 3, 4 or 5".into(),
+                "PQ commitment signature variant must be 3, 4, 5 or 7".into(),
             ));
         }
         self.encode_signed_extrinsic_inner(
@@ -323,6 +323,29 @@ impl Runtime {
         encoded.extend_from_slice(&signature.sig);
         encoded.extend_from_slice(&signature.next);
         self.encode_pq_commitment_extrinsic(call_data, public_key, &encoded, 4, params)
+    }
+
+    /// Assemble a rolling P-384 transition signed extrinsic (runtime variant 7).
+    /// Transitions the on-chain commitment to `(next_alg, next_hash)` atomically.
+    pub fn encode_p384_transition_extrinsic(
+        &self,
+        call_data: &[u8],
+        public_key: [u8; 32],
+        signature: &crate::keys::P384TransitionSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        let mut encoded = Vec::with_capacity(49 + 96 + 1 + 32);
+        encoded.extend_from_slice(&signature.pubkey);
+        encoded.extend_from_slice(&signature.sig);
+        encoded.push(signature.next_alg);
+        encoded.extend_from_slice(&signature.next_hash);
+        self.encode_pq_commitment_extrinsic(
+            call_data,
+            public_key,
+            &encoded,
+            crate::keys::P384_TRANSITION_SIGNATURE_VERSION,
+            params,
+        )
     }
 
     /// Assemble an SLH-DSA-SHAKE-128s migration signature (runtime variant 6).
@@ -877,6 +900,15 @@ pub(crate) mod hashed_tests {
                 _ => None,
             })
             .unwrap();
+        let u8_id = runtime
+            .types
+            .types
+            .iter()
+            .find_map(|ty| match &ty.ty.type_def {
+                TypeDef::Primitive(scale_info::TypeDefPrimitive::U8) => Some(ty.id),
+                _ => None,
+            })
+            .unwrap();
         let byte_sequence = runtime
             .types
             .types
@@ -982,6 +1014,35 @@ pub(crate) mod hashed_tests {
                 docs: vec![],
             },
         ];
+        variants.variants.push(variant.clone());
+        variant.name = "P384RollingTransition".into();
+        variant.index = crate::keys::P384_TRANSITION_SIGNATURE_VERSION;
+        variant.fields = vec![
+            scale_info::Field {
+                name: Some("pubkey".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("sig".into()),
+                ty: byte_sequence.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("next_alg".into()),
+                ty: u8_id.into(),
+                type_name: None,
+                docs: vec![],
+            },
+            scale_info::Field {
+                name: Some("next_hash".into()),
+                ty: bytes32.into(),
+                type_name: None,
+                docs: vec![],
+            },
+        ];
         variants.variants.push(variant);
         let id = runtime.types.types.len() as u32;
         runtime
@@ -1083,6 +1144,34 @@ pub(crate) mod hashed_tests {
         let (rolling_encoded, _) = runtime
             .encode_p384_rolling_extrinsic(&call, [9; 32], &rolling, &params)
             .unwrap();
+        assert_eq!(rolling_encoded, encoded);
+        let transition_hash = [0xabu8; 32];
+        let transition = rolling_key
+            .sign_transition(&payload, crate::keys::KEY_ALG_ML_DSA_65, transition_hash)
+            .unwrap();
+        let (transition_encoded, _) = runtime
+            .encode_p384_transition_extrinsic(&call, [9; 32], &transition, &params)
+            .unwrap();
+        let mut tbody = Cursor::new(&transition_encoded);
+        let _ = compact_u128(&mut tbody).unwrap();
+        assert_eq!(tbody.byte().unwrap(), 0x84);
+        assert_eq!(tbody.byte().unwrap(), 0);
+        assert_eq!(tbody.take(32).unwrap(), [9; 32]);
+        assert_eq!(
+            tbody.byte().unwrap(),
+            crate::keys::P384_TRANSITION_SIGNATURE_VERSION
+        );
+        assert_eq!(tbody.take(49).unwrap(), transition.pubkey);
+        assert_eq!(tbody.take(96).unwrap(), transition.sig);
+        assert_eq!(tbody.byte().unwrap(), crate::keys::KEY_ALG_ML_DSA_65);
+        assert_eq!(tbody.take(32).unwrap(), transition_hash);
+        assert!(crate::keys::verify_p384_transition_signature(
+            &transition.pubkey,
+            &transition.sig,
+            &payload,
+            transition.next_alg,
+            &transition.next_hash,
+        ));
         let signed = crate::keys::PqMigrationKeypair::from_mini_secret(&[5; 32])
             .unwrap()
             .sign_for_address([9; 32], &payload)

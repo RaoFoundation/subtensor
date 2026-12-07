@@ -143,6 +143,11 @@ impl MerkleProof {
         hashfn: &dyn HashFn<BabyBear>,
     ) -> Result<()> {
         ensure!(
+            hashfn.is_digest_valid(leaf)
+                && self.digests.iter().all(|d| hashfn.is_digest_valid(d)),
+            "invalid digest in merkle proof"
+        );
+        ensure!(
             self.root(leaf, hashfn) == *root,
             "merkle proof verify failed"
         );

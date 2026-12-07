@@ -136,4 +136,4 @@ The earlier five seed-test failures under workspace feature unification came fro
 
 At final gate-fix tip `c2ac9100d31a5330d2670d68b36301520c8161da`, the final all-feature workspace Clippy rerun passed in 18.14 seconds.
 
-- `cargo test --workspace --all-features`: **passed with exit code 0**. All 107 reported test-result lines were `ok`, totaling **4,650 passed, zero failed, 49 ignored**, including zero-test targets and doc tests. The complete output is retained at `/tmp/pq-workspace-all-features.log`. This run completed the required serial gate sequence; no failures were waived and no snapshot baseline changed.
+- `cargo test --workspace --all-features`: **passed with exit code 0**. All 107 reported test-result lines were `ok`, totaling **4,650 passed, zero failed, 49 ignored**, including zero-test targets and doc tests. This run completed the required serial gate sequence; no failures were waived and no snapshot baseline changed.

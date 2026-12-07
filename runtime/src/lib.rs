@@ -146,7 +146,7 @@ pub struct FindAuraAuthors;
 impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_current_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        let authorities = Aura::authorities_for_slot(slot).into_inner();
         let author_index = *slot % NonZeroU64::new(authorities.len() as u64)?;
 
         authorities.get(author_index as usize).cloned()
@@ -154,7 +154,8 @@ impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
 
     fn find_next_next_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
+        let authorities =
+            Aura::authorities_for_slot(sp_consensus_aura::Slot::from(slot)).into_inner();
         let author_index = slot % NonZeroU64::new(authorities.len() as u64)?;
 
         authorities.get(author_index as usize).cloned()
@@ -200,6 +201,7 @@ impl pallet_hashed_accounts::Config for Runtime {
     #[cfg(test)]
     type WeightInfo = hashed_auth::TestWeights;
     type OnRegister = hashed_auth::OnHashedRegistered;
+    type ExternalPqAuthority = hashed_auth::PqKeysExternalAuthority;
 }
 
 parameter_types! {
@@ -551,29 +553,31 @@ fn aura_authority_account(
     authority_id: &AuraId,
     slot: Option<sp_consensus_aura::Slot>,
 ) -> Option<AccountId32> {
-    if let Some(account) = pallet_admin_utils::AuthorityAccount::<Runtime>::get(authority_id) {
-        return Some(account);
-    }
-    let Some(from_slot) = pallet_admin_utils::PqAuraFromSlot::<Runtime>::get() else {
-        return Some(AccountId32::new((*authority_id.legacy_bytes()?).into()));
-    };
-    if slot.is_none_or(|slot| slot >= from_slot) {
-        return None;
-    }
-    Some(AccountId32::new((*authority_id.legacy_bytes()?).into()))
+    AdminUtils::resolve_authority_account(authority_id, slot)
 }
 
 pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
     pub fn get_block_author() -> Option<AccountId32> {
-        let binding = frame_system::Pallet::<Runtime>::digest();
-        let digest_logs = binding.logs();
-        let author_index = F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?;
-        let authority_id = pallet_aura::Authorities::<Runtime>::get()
-            .get(author_index as usize)?
-            .clone();
-        aura_authority_account(&authority_id, Aura::current_slot_from_digests())
+        let slot = Aura::current_slot_from_digests();
+        let authorities = match slot {
+            Some(slot) => Aura::authorities_for_slot(slot),
+            None => pallet_aura::Authorities::<Runtime>::get(),
+        };
+        let author_index = match slot {
+            Some(slot) => {
+                let len = NonZeroU64::new(authorities.len() as u64)?;
+                (*slot % len) as u32
+            }
+            None => {
+                let binding = frame_system::Pallet::<Runtime>::digest();
+                let digest_logs = binding.logs();
+                F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?
+            }
+        };
+        let authority_id = authorities.get(author_index as usize)?.clone();
+        aura_authority_account(&authority_id, slot)
     }
 }
 
@@ -1249,6 +1253,22 @@ impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf
         Aura::change_authorities(new);
     }
 
+    fn schedule_authorities_change(
+        activate_at: pallet_admin_utils::Slot,
+        new: BoundedVec<AuraId, ConstU32<32>>,
+    ) -> bool {
+        Aura::schedule_authorities_change(activate_at, new)
+    }
+
+    fn cancel_scheduled_authorities_change() {
+        Aura::cancel_scheduled_authorities_change();
+    }
+
+    fn pending_authorities() -> Option<(pallet_admin_utils::Slot, BoundedVec<AuraId, ConstU32<32>>)>
+    {
+        Aura::pending_authorities()
+    }
+
     fn authorities() -> BoundedVec<AuraId, ConstU32<32>> {
         pallet_aura::Authorities::<Runtime>::get()
     }
@@ -1264,33 +1284,19 @@ impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
         Grandpa::current_set_id()
     }
 
+    fn has_pending_change() -> bool {
+        pallet_grandpa::PendingChange::<Runtime>::exists()
+    }
+
     fn schedule_change(
         next_authorities: Vec<(pallet_grandpa::AuthorityId, u64)>,
         in_blocks: BlockNumber,
         forced: Option<BlockNumber>,
     ) -> sp_runtime::DispatchResult {
-        let next_set_id = Grandpa::current_set_id()
+        Grandpa::current_set_id()
             .checked_add(1)
             .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-        Grandpa::schedule_change(next_authorities, in_blocks, forced)?;
-        // This runtime does not use pallet-session, so mirror the bookkeeping performed by
-        // pallet-grandpa's session handler after it successfully schedules an authority change.
-        pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
-        Ok(())
-    }
-
-    fn cancel_change(previous_set_id: u64) -> sp_runtime::DispatchResult {
-        let pending = pallet_grandpa::PendingChange::<Runtime>::get()
-            .ok_or(pallet_grandpa::Error::<Runtime>::ChangePending)?;
-        // Cancellation requires a pending change. Once its digest is emitted, callers must
-        // reject cancellation; removing an already-signaled authority set would fork consensus.
-        frame_support::ensure!(
-            pending.delay != 0,
-            pallet_grandpa::Error::<Runtime>::ChangePending
-        );
-        pallet_grandpa::PendingChange::<Runtime>::kill();
-        pallet_grandpa::CurrentSetId::<Runtime>::put(previous_set_id);
-        Ok(())
+        Grandpa::schedule_change(next_authorities, in_blocks, forced)
     }
 }
 
@@ -1330,19 +1336,34 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
     where
         I: 'a + IntoIterator<Item = (ConsensusEngineId, &'a [u8])>,
     {
-        if let Some(author_index) = F::find_author(digests) {
-            pallet_aura::Authorities::<Runtime>::get()
-                .get(author_index as usize)
-                .and_then(|authority_id| {
-                    let account =
-                        aura_authority_account(authority_id, Aura::current_slot_from_digests())?;
-                    AsRef::<[u8]>::as_ref(&account)
-                        .get(4..24)
-                        .map(H160::from_slice)
-                })
-        } else {
-            None
-        }
+        let digests: Vec<(ConsensusEngineId, &'a [u8])> = digests.into_iter().collect();
+        let slot = digests
+            .iter()
+            .find_map(|(id, data)| {
+                (*id == sp_consensus_aura::AURA_ENGINE_ID)
+                    .then(|| sp_consensus_aura::Slot::decode(&mut &data[..]).ok())
+                    .flatten()
+            })
+            .or_else(Aura::current_slot_from_digests);
+        let authorities = match slot {
+            Some(slot) => Aura::authorities_for_slot(slot),
+            None => pallet_aura::Authorities::<Runtime>::get(),
+        };
+        let author_index = match slot {
+            Some(slot) => {
+                let len = NonZeroU64::new(authorities.len() as u64)?;
+                (*slot % len) as u32
+            }
+            None => F::find_author(digests)?,
+        };
+        authorities
+            .get(author_index as usize)
+            .and_then(|authority_id| {
+                let account = aura_authority_account(authority_id, slot)?;
+                AsRef::<[u8]>::as_ref(&account)
+                    .get(4..24)
+                    .map(H160::from_slice)
+            })
     }
 }
 
@@ -1618,6 +1639,9 @@ impl pallet_crowdloan::Config for Runtime {
     type MinimumDeposit = MinimumDeposit;
     type AbsoluteMinimumContribution = AbsoluteMinimumContribution;
     type MinimumBlockDuration = MinimumBlockDuration;
+    fn is_finalization_call_allowed(call: &RuntimeCall) -> bool {
+        proxy_filters::crowdloan_finalization_call_allowed(call)
+    }
     type MaximumBlockDuration = MaximumBlockDuration;
     type RefundContributorsLimit = RefundContributorsLimit;
     type MaxContributors = MaxContributors;
@@ -2192,6 +2216,15 @@ impl_runtime_apis! {
         fn pq_aura_from_slot() -> Option<sp_consensus_aura::Slot> {
             pallet_admin_utils::PqAuraFromSlot::<Runtime>::get()
         }
+
+        fn pending_aura_authorities() -> Option<(sp_consensus_aura::Slot, Vec<Vec<u8>>)> {
+            Aura::pending_authorities().map(|(slot, authorities)| {
+                (
+                    slot,
+                    authorities.into_iter().map(|id| id.encode()).collect(),
+                )
+            })
+        }
     }
 
     impl fg_primitives::PqGrandpaConsensusApi<Block> for Runtime {
@@ -2205,14 +2238,14 @@ impl_runtime_apis! {
     }
 
     impl sp_session::SessionKeys<Block> for Runtime {
-        fn generate_session_keys(seed: Option<Vec<u8>>) -> Vec<u8> {
-            opaque::SessionKeys::generate(seed)
+        fn generate_session_keys(_seed: Option<Vec<u8>>) -> Vec<u8> {
+            Vec::new()
         }
 
         fn decode_session_keys(
-            encoded: Vec<u8>,
+            _encoded: Vec<u8>,
         ) -> Option<Vec<(Vec<u8>, KeyTypeId)>> {
-            opaque::SessionKeys::decode_into_raw_public_keys(&encoded)
+            None
         }
     }
 

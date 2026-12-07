@@ -28,9 +28,11 @@ mod mldsa;
 pub use mldsa::{verify_mldsa_authorization, MldsaKeypair, ROLE_TRANSACTION};
 mod p384_rolling;
 pub use p384_rolling::{
-    commitment_hash, verify_signature as verify_p384_rolling_signature, P384RollingKeypair,
-    P384RollingSignature, DEFAULT_RECOVERY_SCAN_LIMIT, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
-    P384_DERIVATION_DOMAIN, P384_TRANSACTION_DOMAIN,
+    commitment_hash, verify_signature as verify_p384_rolling_signature,
+    verify_transition_signature as verify_p384_transition_signature, P384RollingKeypair,
+    P384RollingSignature, P384TransitionSignature, DEFAULT_RECOVERY_SCAN_LIMIT, KEY_ALG_ML_DSA_65,
+    KEY_ALG_P384_ROLLING, P384_DERIVATION_DOMAIN, P384_TRANSACTION_DOMAIN, P384_TRANSITION_DOMAIN,
+    P384_TRANSITION_SIGNATURE_VERSION,
 };
 #[cfg(feature = "host")]
 mod pq_consensus;
@@ -39,16 +41,16 @@ mod pq_migration;
 pub use pq_consensus::{PqConsensusKeys, PQ_AUTHORITY_SCHEMES};
 pub use pq_migration::{
     derive_pq_seed, derive_slh_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
-    verify_pq_transaction, verify_slh_ec_binding, verify_slh_pq_transaction, PqMigrationKeypair,
-    PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature, CRYPTO_PQ_MIGRATION,
-    PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN, PQ_SLH_KEY_TYPE,
-    PQ_SLH_MIGRATION_SIGNATURE_VERSION, PQ_SLH_PUBLIC_KEY_LEN, PQ_SLH_SIGNATURE_LEN,
-    PQ_TRANSACTION_CONTEXT,
+    verify_ec_binding, verify_pq_transaction, verify_slh_ec_binding, verify_slh_pq_transaction,
+    PqMigrationKeypair, PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature,
+    CRYPTO_PQ_MIGRATION, PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN,
+    PQ_SLH_KEY_TYPE, PQ_SLH_MIGRATION_SIGNATURE_VERSION, PQ_SLH_PUBLIC_KEY_LEN,
+    PQ_SLH_SIGNATURE_LEN, PQ_TRANSACTION_CONTEXT,
 };
 #[cfg(feature = "host")]
 pub use pq_migration::{
     pq_keyfile_data, pq_keypair_from_keyfile_data, slh_pq_keyfile_data,
-    slh_pq_keypair_from_keyfile_data, verify_ec_binding,
+    slh_pq_keypair_from_keyfile_data,
 };
 mod seed_migration;
 pub use seed_migration::{
@@ -58,11 +60,12 @@ pub use seed_migration::{
 };
 mod pq_evm;
 #[cfg(any(test, feature = "host"))]
-pub use pq_evm::{commitment_bind_message, evm_private_key_from_mnemonic};
+pub use pq_evm::evm_private_key_from_mnemonic;
 pub use pq_evm::{
-    derive_h160_bind, derive_h160_bind_from_private_key, eth_path, h160_bind_message,
-    h160_bind_pq_payload, h160_from_ecdsa_public, h160_from_private_key, mapped_evm_account,
-    path_numbers, EvmPqDerivation, DEFAULT_ETH_PATH, H160_BIND_DOMAIN,
+    commitment_bind_message, derive_h160_bind, derive_h160_bind_from_private_key, eth_path,
+    evm_commitment_bind_message, h160_bind_message, h160_bind_pq_payload, h160_from_ecdsa_public,
+    h160_from_private_key, mapped_evm_account, path_numbers, sign_ethereum_message,
+    EvmPqDerivation, DEFAULT_ETH_PATH, H160_BIND_DOMAIN, H160_COMMITMENT_BIND_DOMAIN,
 };
 mod receiving;
 pub use receiving::{

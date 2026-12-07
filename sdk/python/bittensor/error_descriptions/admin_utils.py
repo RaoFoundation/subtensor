@@ -22,8 +22,10 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "InvalidSlhProofOfPossession": (
         "An authority proof of possession is malformed, uses an unsupported scheme, or does "
-        "not verify against its authority key. Supply the exact 7,856-byte proof for the "
-        "matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme."
+        "not verify against its authority key. Supply the exact proof length for the selected "
+        "scheme (ML-DSA-44: 2,420 bytes; ML-DSA-65: 3,309 bytes; ML-DSA-87: 4,627 bytes; "
+        "SLH-DSA-SHAKE-128s: 7,856 bytes) for the matching Aura and GRANDPA authorities; "
+        "Aura and GRANDPA must use the same scheme."
     ),
     "IncompleteSlhAuthoritySet": (
         "The proposed consensus set does not contain a registered replacement for every current "

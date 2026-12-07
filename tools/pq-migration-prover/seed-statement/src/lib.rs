@@ -142,13 +142,32 @@ pub fn ml_dsa_65_public_from_seed(seed: &[u8; 32]) -> [u8; PQ_PUBLIC_LEN] {
 
 #[cfg(feature = "host-mnemonic")]
 pub fn bip39_seed_from_mnemonic(mnemonic: &str, passphrase: &str) -> [u8; 64] {
+    use zeroize::Zeroize;
+
+    struct ZeroizeBytes(Vec<u8>);
+    impl Drop for ZeroizeBytes {
+        fn drop(&mut self) {
+            self.0.as_mut_slice().zeroize();
+        }
+    }
+
     let parsed =
         parity_bip39::Mnemonic::parse_normalized(mnemonic).expect("invalid BIP39 mnemonic");
-    let mut salt = Vec::from(&b"mnemonic"[..]);
-    salt.extend_from_slice(passphrase.as_bytes());
+    let mut normalized_passphrase = alloc::borrow::Cow::Borrowed(passphrase);
+    parity_bip39::Mnemonic::normalize_utf8_cow(&mut normalized_passphrase);
+    let mut salt = ZeroizeBytes(Vec::from(&b"mnemonic"[..]));
+    salt.0.extend_from_slice(normalized_passphrase.as_bytes());
+    if let alloc::borrow::Cow::Owned(owned) = normalized_passphrase {
+        drop(ZeroizeBytes(owned.into_bytes()));
+    }
+    let normalized = ZeroizeBytes(alloc::format!("{parsed}").into_bytes());
     let mut seed = [0u8; 64];
-    let normalized = alloc::format!("{parsed}");
-    pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(normalized.as_bytes(), &salt, 2048, &mut seed)
-        .expect("valid PBKDF2 parameters");
+    pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(
+        normalized.0.as_slice(),
+        salt.0.as_slice(),
+        2048,
+        &mut seed,
+    )
+    .expect("valid PBKDF2 parameters");
     seed
 }

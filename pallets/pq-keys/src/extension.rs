@@ -16,7 +16,7 @@ use sp_runtime::{
 };
 
 // State checks belong here because `Verify` alone cannot distinguish a raw signature's origin.
-environmental::environmental!(pq_authorization: PqAuthorization);
+environmental::environmental!(pq_authorization: (PqAuthorization, Option<sp_runtime::AccountId32>));
 
 /// The authorization kind used for the freeze policy and its verification weight.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -36,8 +36,40 @@ impl PqAuthorization {
 }
 
 /// Set only by runtime code after it has verified the account authorization.
-pub fn with_pq_authorization<R>(mut authorized: PqAuthorization, f: impl FnOnce() -> R) -> R {
-    pq_authorization::using(&mut authorized, f)
+pub fn with_pq_authorization<R>(authorized: PqAuthorization, f: impl FnOnce() -> R) -> R {
+    with_pq_authorization_for(authorized, None, f)
+}
+
+/// Set by runtime code with the exact authenticated outer signer account so
+/// downstream origin checks cannot be satisfied by proxying an unbound account.
+pub fn with_pq_authorization_for<R>(
+    authorized: PqAuthorization,
+    signer: Option<sp_runtime::AccountId32>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let mut state = (authorized, signer);
+    pq_authorization::using(&mut state, f)
+}
+
+pub fn is_pq_keys_authorization() -> bool {
+    pq_authorization::with(|(authorized, _)| *authorized == PqAuthorization::PqKeys)
+        .unwrap_or(false)
+}
+
+pub fn is_hashed_pq_authorization() -> bool {
+    pq_authorization::with(|(authorized, _)| *authorized == PqAuthorization::HashedPq)
+        .unwrap_or(false)
+}
+
+pub fn is_hashed_pq_authorized_account(account: &sp_runtime::AccountId32) -> bool {
+    pq_authorization::with(|(authorized, signer)| {
+        *authorized == PqAuthorization::HashedPq
+            && match signer {
+                Some(outer) => outer == account,
+                None => true,
+            }
+    })
+    .unwrap_or(false)
 }
 
 /// Checked at extrinsic verification time and committed after dispatch by the runtime.
@@ -45,7 +77,7 @@ pub fn with_pq_authorization<R>(mut authorized: PqAuthorization, f: impl FnOnce(
 pub enum PreparedPqAuthorization {
     Roll {
         account: sp_runtime::AccountId32,
-        next: sp_core::H256,
+        next: crate::KeyCommitment,
     },
     Reveal {
         account: sp_runtime::AccountId32,
@@ -100,18 +132,27 @@ where
             // Inherents, unsigned calls, and root governance are not EC authentication.
             return Ok((Default::default(), (), origin));
         };
-        if !pq_authorization::with(|authorized| *authorized)
-            .unwrap_or_default()
-            .is_pq()
-        {
-            if crate::EcFrozen::<T>::get() {
-                return Err(InvalidTransaction::Call.into());
+        match pq_authorization::with(|(authorized, _)| *authorized).unwrap_or_default() {
+            PqAuthorization::Classical => {
+                if crate::EcFrozen::<T>::get() {
+                    return Err(InvalidTransaction::Call.into());
+                }
+                if crate::PqKeyOf::<T>::contains_key(account)
+                    || crate::PqCommitmentOf::<T>::contains_key(account)
+                {
+                    return Err(InvalidTransaction::BadSigner.into());
+                }
             }
-            if crate::PqKeyOf::<T>::contains_key(account)
-                || crate::PqCommitmentOf::<T>::contains_key(account)
-            {
-                return Err(InvalidTransaction::BadSigner.into());
+            PqAuthorization::HashedPq => {
+                // A direct pallet-pq-keys binding permanently supersedes any
+                // stateless HashedAccounts ML-DSA/Falcon authorization.
+                if crate::PqKeyOf::<T>::contains_key(account)
+                    || crate::PqCommitmentOf::<T>::contains_key(account)
+                {
+                    return Err(InvalidTransaction::BadSigner.into());
+                }
             }
+            PqAuthorization::PqKeys => {}
         }
         Ok((Default::default(), (), origin))
     }

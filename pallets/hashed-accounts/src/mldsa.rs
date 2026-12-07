@@ -157,20 +157,25 @@ impl<T: Config> Pallet<T> {
     }
 
     pub fn authority_meets(account: &AccountId32, floor: SecurityFloor) -> bool {
+        use frame_support::traits::Contains;
         match floor {
             SecurityFloor::Unrestricted => true,
-            SecurityFloor::Committed => Self::is_protected(account),
-            SecurityFloor::PqRequired => matches!(
-                Self::authentication_kind(account),
-                AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq
-            ),
+            SecurityFloor::Committed => {
+                Self::is_protected(account) || T::ExternalPqAuthority::contains(account)
+            }
+            SecurityFloor::PqRequired => {
+                matches!(
+                    Self::authentication_kind(account),
+                    AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq
+                ) || T::ExternalPqAuthority::contains(account)
+            }
         }
     }
 
     /// Worst-case cost of one unified identity query. Callers must also budget
     /// proof sizes of the relevant records in their measured WeightInfo.
     pub fn protected_query_weight() -> Weight {
-        T::DbWeight::get().reads(3)
+        T::DbWeight::get().reads(5)
     }
 
     fn check_new_kind(account: &AccountId32) -> DispatchResult {
@@ -232,10 +237,12 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// A dependency's cached policy cannot change: direct ML-DSA records may only
-    /// rotate their ML-DSA commitment and protected derived records are immutable.
+    /// A dependency's cached policy cannot change: direct ML-DSA records and external
+    /// permanent PQ bindings may never revert to classical, and protected derived records
+    /// are immutable.
     fn dependency(account: &AccountId32) -> Result<Option<(u8, u32)>, DispatchError> {
-        if MlDsaAccounts::<T>::contains_key(account) {
+        use frame_support::traits::Contains;
+        if MlDsaAccounts::<T>::contains_key(account) || T::ExternalPqAuthority::contains(account) {
             return Ok(Some((0, 1)));
         }
         if let Some(record) = DerivedAuthorities::<T>::get(account) {

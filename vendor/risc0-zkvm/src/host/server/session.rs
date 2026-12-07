@@ -391,13 +391,45 @@ impl SegmentRef for FileSegmentRef {
     }
 }
 
+impl Drop for FileSegmentRef {
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::metadata(&self.path) {
+            if let Ok(mut file) = fs::OpenOptions::new().write(true).open(&self.path) {
+                use std::io::Write;
+                let zeros = vec![0u8; (meta.len() as usize).min(64 * 1024)];
+                let mut remaining = meta.len() as usize;
+                while remaining > 0 {
+                    let chunk = remaining.min(zeros.len());
+                    if file.write_all(&zeros[..chunk]).is_err() {
+                        break;
+                    }
+                    remaining -= chunk;
+                }
+                let _ = file.sync_all();
+            }
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 impl FileSegmentRef {
     /// Construct a [FileSegmentRef]
     ///
     /// This builds a FileSegmentRef that stores `segment` in a file at `path`.
     pub fn new(segment: &Segment, dir: &SegmentPath) -> Result<Self> {
+        use std::io::Write;
         let path = dir.path().join(format!("{}.bincode", segment.index));
-        fs::write(&path, bincode::serialize(&segment)?)?;
+        let encoded = bincode::serialize(&segment)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&path)?;
+        file.write_all(&encoded)?;
+        file.sync_all()?;
         Ok(Self {
             path,
             _dir: dir.clone(),

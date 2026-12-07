@@ -259,6 +259,10 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                 )
                 .map(ValidatedAuthorization::V1),
                 AccountAuthorization::Falcon(address) => {
+                    ensure!(
+                        !crate::PqKeys::is_bound(&account),
+                        InvalidTransaction::BadSigner
+                    );
                     crate::HashedAccounts::check_mldsa_authorization(
                         &account,
                         address.algorithm,
@@ -269,6 +273,10 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                     .map(ValidatedAuthorization::MlDsa)
                 }
                 AccountAuthorization::MlDsa(address) => {
+                    ensure!(
+                        !crate::PqKeys::is_bound(&account),
+                        InvalidTransaction::BadSigner
+                    );
                     crate::HashedAccounts::check_mldsa_authorization(
                         &account,
                         address.algorithm,
@@ -389,11 +397,13 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
 
     fn ensure_ec_bind(account: &AccountId) -> DispatchResult {
         Self::ensure_can_bind(account)?;
-        prepare_pq_authority(account)
+        check_pq_authority_preconditions(account)
     }
 
     fn ensure_h160_ec_bind(address: sp_core::H160, account: &AccountId) -> DispatchResult {
         use pallet_evm::AddressMapping;
+        use pallet_pq_keys::MigrationAccountState;
+        use sp_runtime::traits::Zero;
 
         Self::ensure_can_bind(account)?;
         ensure!(
@@ -401,7 +411,23 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
                 && crate::evm_origin::hashed_owner(&address).is_none(),
             pallet_pq_keys::Error::<Runtime>::IncompatibleEvmMapping
         );
+        ensure!(
+            PqMigrationAccountState::has_state(account)
+                || !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
+                || frame_system::Pallet::<Runtime>::sufficients(account) > 0,
+            pallet_pq_keys::Error::<Runtime>::AccountStateRequired
+        );
         Ok(())
+    }
+}
+
+/// Exposes permanent `pallet-pq-keys` bindings to `pallet-hashed-accounts`
+/// so directly PQ-bound accounts satisfy `Committed`/`PqRequired` authority
+/// floors and act as leaf PQ dependencies for derived accounts.
+pub struct PqKeysExternalAuthority;
+impl frame_support::traits::Contains<AccountId> for PqKeysExternalAuthority {
+    fn contains(account: &AccountId) -> bool {
+        crate::PqKeys::is_bound(account)
     }
 }
 
@@ -452,9 +478,9 @@ mod pq_migration_policy_tests {
 
 pub struct OnHashedRegistered;
 
-/// Reject, rather than silently erase, alternate control routes when installing
-/// a new PQ identity. Every existing delegate must already have a permanent floor.
-fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+/// Read-only authority preconditions checked before installing a PQ identity.
+/// Every existing delegate or hotkey owner must already have a permanent floor.
+fn check_pq_authority_preconditions(account: &AccountId) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
     ensure!(
         pallet_subtensor::Owner::<Runtime>::try_get(account)
@@ -515,6 +541,14 @@ fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
         }),
         DispatchError::Other("MlDsaPendingOrderApproval")
     );
+    Ok(())
+}
+
+/// Reject, rather than silently erase, alternate control routes when installing
+/// a new `HashedAccounts` PQ identity, and prepare the permanent EVM alias in
+/// the same transaction where `EvmAliases` is written.
+fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+    check_pq_authority_preconditions(account)?;
     crate::evm_origin::prepare_hashed_alias(account)
 }
 
@@ -1183,14 +1217,14 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
     }
     fn weight() -> Weight {
         pallet_subtensor::staking::fee_preserving_additional_work(
-            <Runtime as frame_system::Config>::DbWeight::get().reads(6),
+            <Runtime as frame_system::Config>::DbWeight::get().reads(10),
         )
     }
     fn grant_weight() -> Weight {
         use crate::pallet_proxy::WeightInfo;
         pallet_subtensor::staking::fee_preserving_additional_work(
             <Runtime as frame_system::Config>::DbWeight::get()
-                .reads(7)
+                .reads(11)
                 .saturating_add(
                     <Runtime as crate::pallet_proxy::Config>::WeightInfo::reject_announcement(
                         crate::MaxPending::get(),
@@ -1200,7 +1234,7 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
         )
     }
     fn on_grant(real: &AccountId, delegate: &AccountId) {
-        if crate::HashedAccounts::is_protected(real) {
+        if crate::HashedAccounts::is_protected(real) || crate::PqKeys::is_bound(real) {
             crate::Proxy::invalidate_announcements(real, delegate);
         }
     }

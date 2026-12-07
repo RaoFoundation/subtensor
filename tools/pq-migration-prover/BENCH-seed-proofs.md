@@ -21,15 +21,24 @@ mini-secret value until CI performs reference measurements.
 ## Results
 
 The canonical seed guests derive the classical address from the private BIP-39
-seed and SCALE-encoded path, and bind the supplied PQ public key by hash. PQ
-seed derivation and ML-DSA key generation happen only on the host. The guests
-do **not** establish that the PQ key is recoverable from the phrase. The
-with-keygen measurements below are retained as a historical benchmark.
+seed and packed little-endian `u32` path bytes (4 bytes per component; host
+PQ-seed derivation separately uses `scale_path`), and bind the supplied PQ
+public key via its algorithm-tagged commitment hash. PQ seed derivation and
+ML-DSA key generation happen only on the host. The guests do **not** establish
+that the PQ key is recoverable from the phrase. The with-keygen measurements
+below are retained as a historical benchmark.
 
-Canonical stripped image IDs are `533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`
-(mini-secret), `697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2`
-(Ledger), and `f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d`
-(EVM).
+Current canonical stripped image IDs in `guests.toml` are
+`9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534`
+(mini-secret, Sr25519 + Ed25519),
+`1046db446d4ab0730c93757a87b9e5adb32a0a22f6efa082f3b74429e0a09127` (Ledger),
+and `0d3644b45079827b55297cdf59d5b297efeecd3260240ca74adea37eb91b3095` (EVM).
+The historical pre-commitment benchmark runs below measured the legacy image
+IDs `533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`
+(legacy mini-secret),
+`697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2` (legacy
+Ledger), and
+`f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d` (legacy EVM).
 
 | Statement | Address-only user cycles | Address-only segments | With-keygen user cycles | With-keygen paging cycles | With-keygen reserved cycles | With-keygen total cycles | With-keygen segments |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -86,8 +95,7 @@ historical fixture for the measurements in the table above.
 ## Local CLI validation
 
 All commands used only the local dev chain at `ws://127.0.0.1:39944`, with no
-fallback or archive endpoints. The sanitized transcript is
-`/tmp/pq-seed-proofs-e2e-output.txt`.
+fallback or archive endpoints.
 
 - Normal `btcli wallet migrate --zk`: unsigned, zero-fee inclusion; stored key
   and encrypted local wallet matched byte-for-byte; status and duplicate

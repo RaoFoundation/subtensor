@@ -14,6 +14,7 @@ fn main() {
     let kind_selector = std::env::args().nth(1).unwrap_or_else(|| "both".into());
     let execute_only = std::env::args().any(|arg| arg == "--execute-only");
     let image_ids_only = std::env::args().any(|arg| arg == "--image-ids-only");
+    let write_fixtures = std::env::args().any(|arg| arg == "--write-fixtures");
     let seed = keys::bip39_seed_from_mnemonic(MNEMONIC, "").unwrap();
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pallets/pq-keys/src/fixtures");
     for kind in ["mini-secret", "ledger", "evm"] {
@@ -73,9 +74,9 @@ fn main() {
             continue;
         }
         let path = if ledger {
-            keys::ledger_path(0, 0).to_vec()
+            keys::ledger_path(0, 0).unwrap().to_vec()
         } else {
-            keys::default_evm_path(0).to_vec()
+            keys::default_evm_path(0).unwrap().to_vec()
         };
         let path_bytes: Vec<u8> = path.iter().flat_map(|i| i.to_le_bytes()).collect();
         let pq = if ledger {
@@ -87,7 +88,7 @@ fn main() {
         let mut env = ExecutorEnv::builder();
         if ledger {
             let input = PublicInputs {
-                address: keys::derive_ledger_address(&seed, &path),
+                address: keys::derive_ledger_address(&seed, &path).unwrap(),
                 scheme: 2,
                 pq_scheme: 1,
                 pq_public_hash: key_commitment_hash(1, pq.public_key()),
@@ -96,7 +97,7 @@ fn main() {
             env.write(&input).unwrap();
         } else {
             let input = EvmPublicInputs {
-                address: keys::derive_evm_address(&seed, &path),
+                address: keys::derive_evm_address(&seed, &path).unwrap(),
                 scheme: 0x10,
                 pq_scheme: 1,
                 pq_public_hash: key_commitment_hash(1, pq.public_key()),
@@ -128,7 +129,8 @@ fn main() {
         let mut wrong_env = ExecutorEnv::builder();
         if ledger {
             let input = PublicInputs {
-                address: keys::derive_ledger_address(&seed, &keys::ledger_path(0, 1)),
+                address: keys::derive_ledger_address(&seed, &keys::ledger_path(0, 1).unwrap())
+                    .unwrap(),
                 scheme: 2,
                 pq_scheme: 1,
                 pq_public_hash: key_commitment_hash(1, pq.public_key()),
@@ -137,7 +139,8 @@ fn main() {
             wrong_env.write(&input).unwrap();
         } else {
             let input = EvmPublicInputs {
-                address: keys::derive_evm_address(&seed, &keys::default_evm_path(1)),
+                address: keys::derive_evm_address(&seed, &keys::default_evm_path(1).unwrap())
+                    .unwrap(),
                 scheme: 0x10,
                 pq_scheme: 1,
                 pq_public_hash: key_commitment_hash(1, pq.public_key()),
@@ -163,9 +166,9 @@ fn main() {
         );
         println!("{kind}_wrong_target_execute_rejected=true");
         let wrong_pq = if ledger {
-            keys::ledger_pq_keypair(&seed, &keys::ledger_path(0, 1)).unwrap()
+            keys::ledger_pq_keypair(&seed, &keys::ledger_path(0, 1).unwrap()).unwrap()
         } else {
-            keys::evm_pq_keypair(&seed, &keys::default_evm_path(1)).unwrap()
+            keys::evm_pq_keypair(&seed, &keys::default_evm_path(1).unwrap()).unwrap()
         };
         let mut wrong_pq_hash = key_commitment_hash(1, wrong_pq.public_key());
         wrong_pq_hash[0] ^= 1;
@@ -173,7 +176,7 @@ fn main() {
         if ledger {
             wrong_pq_env
                 .write(&PublicInputs {
-                    address: keys::derive_ledger_address(&seed, &path),
+                    address: keys::derive_ledger_address(&seed, &path).unwrap(),
                     scheme: 2,
                     pq_scheme: 1,
                     pq_public_hash: wrong_pq_hash,
@@ -183,7 +186,7 @@ fn main() {
         } else {
             wrong_pq_env
                 .write(&EvmPublicInputs {
-                    address: keys::derive_evm_address(&seed, &path),
+                    address: keys::derive_evm_address(&seed, &path).unwrap(),
                     scheme: 0x10,
                     pq_scheme: 1,
                     pq_public_hash: wrong_pq_hash,
@@ -236,12 +239,22 @@ fn main() {
             bytes.len(),
             native_times[5]
         );
-        fs::write(out.join(format!("r0-{kind}-succinct.borsh")), &bytes).unwrap();
-        fs::write(
-            out.join(format!("r0-{kind}-pq-public.bin")),
-            pq.public_key(),
-        )
-        .unwrap();
-        fs::write(out.join(format!("r0-{kind}-journal.bin")), &journal).unwrap();
+        if write_fixtures {
+            fs::write(
+                out.join(format!("r0-{kind}-commitment-succinct.borsh")),
+                &bytes,
+            )
+            .unwrap();
+            fs::write(
+                out.join(format!("r0-{kind}-pq-public.bin")),
+                pq.public_key(),
+            )
+            .unwrap();
+            fs::write(
+                out.join(format!("r0-{kind}-commitment-journal.bin")),
+                &journal,
+            )
+            .unwrap();
+        }
     }
 }

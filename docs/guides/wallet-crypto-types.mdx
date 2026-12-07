@@ -6,7 +6,11 @@ description: Compare ML-DSA-65, Falcon-512, and Falcon-1024 wallets, and create,
 Bittensor supports five signing schemes: Sr25519, Ed25519, ML-DSA-65,
 Falcon-512, and Falcon-1024. Each supports a **standard** account with a fixed
 signing key or a **hashed** account with rotating signing keys. Existing standard
-Sr25519 and Ed25519 wallets keep their addresses and require no migration.
+Sr25519 and Ed25519 wallets keep their permanent SS58 addresses and continue to
+work normally; when upgrading an existing classical account to post-quantum
+authorization via `pallet-pq-keys`, both Sr25519 and ordinary Substrate Ed25519
+wallets support pre-freeze binding as well as post-freeze zero-knowledge
+mini-secret recovery without changing account addresses.
 
 ML-DSA-65 and both Falcon variants provide post-quantum signatures in either
 account mode. Hashing and rotation do not make Sr25519 or Ed25519 signatures

@@ -23,6 +23,17 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v501',
+    date: 'Proposed',
+    title: 'Post-Quantum Key Migration and PQ Consensus Authorities',
+    summary:
+      'Adds pallet-pq-keys for in-place post-quantum migration of Sr25519, Ed25519, Ledger, ' +
+      'and EVM H160 accounts using ML-DSA-65, SLH-DSA-SHAKE-128s, and P-384 rolling commitments ' +
+      'with atomic transitions, in-Wasm RISC Zero succinct recovery verification, reversible ' +
+      'root-controlled EC freeze, and pluggable PQ consensus authority keys.',
+    href: '/releases/v501-upgrade',
+  },
+  {
     tag: 'v498',
     date: 'Proposed',
     title: 'Transferable Gamma, Gamma EVM Precompile, and Subnet Services',

@@ -100,7 +100,7 @@ where
 			));
 			let authority = item.authorizing_address().ok();
 			if let Some(authority) = authority {
-				weight = weight.saturating_add(T::AddressMapping::extra_read_weight());
+				weight = weight.saturating_add(T::AddressMapping::authority_check_weight());
 				if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
 					return Err(RunnerError {
 						error: Error::<T>::Undefined,
@@ -570,7 +570,8 @@ where
 		Self::check_authorization_size(authorization_list.len())?;
 		let mut policy_weight = Weight::zero();
 		for authority in authorization_list.iter().filter_map(|item| item.3) {
-			policy_weight = policy_weight.saturating_add(T::AddressMapping::extra_read_weight());
+			policy_weight =
+				policy_weight.saturating_add(T::AddressMapping::authority_check_weight());
 			if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
 				return Err(RunnerError {
 					error: Error::<T>::Undefined,

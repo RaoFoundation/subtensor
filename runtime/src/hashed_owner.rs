@@ -17,6 +17,16 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
 
     fn weight() -> Weight {
         pallet_subtensor::staking::fee_preserving_additional_work(
+            <Runtime as frame_system::Config>::DbWeight::get().reads(10),
+        )
+    }
+
+    fn allows_ethereum_authority(address: &sp_core::H160) -> bool {
+        crate::evm_origin::ensure_legacy_ethereum_allowed(address).is_ok()
+    }
+
+    fn ethereum_authority_weight() -> Weight {
+        pallet_subtensor::staking::fee_preserving_additional_work(
             <Runtime as frame_system::Config>::DbWeight::get().reads(6),
         )
     }

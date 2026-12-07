@@ -1,13 +1,15 @@
-//! Rewrite legacy authority keys using the unambiguous escaped codec.
+//! Rewrite raw 32-byte legacy authority keys using standard derived enum SCALE.
 
 use crate::Runtime;
 use codec::{Compact, Decode, DecodeAll, Encode};
-use frame_support::{pallet_prelude::*, storage::unhashed, traits::OnRuntimeUpgrade};
+use frame_support::{
+    StoragePrefixedMap, pallet_prelude::*, storage::unhashed, traits::OnRuntimeUpgrade,
+};
 use sp_core::hashing::{twox_64, twox_128};
 use sp_std::{vec, vec::Vec};
 use subtensor_pq_consensus::PqAuthorityId;
 
-const FLAG: &[u8] = b":authority_codec_escape_v1:";
+const FLAG: &[u8] = b":authority_codec_v2:";
 const GRANDPA_WELL_KNOWN: &[u8] = b":grandpa_authorities";
 
 fn storage_key(pallet: &[u8], item: &[u8]) -> Vec<u8> {
@@ -22,30 +24,43 @@ fn grandpa_authorities_key() -> Vec<u8> {
     storage_key(b"Grandpa", b"Authorities")
 }
 
-fn author_keys_prefix() -> Option<Vec<u8>> {
-    let key = pallet_shield::AuthorKeys::<Runtime>::hashed_key_for(PqAuthorityId::Legacy([0; 32]));
-    Some(key.get(..32)?.to_vec())
-}
-
+#[cfg(any(test, feature = "try-runtime"))]
 fn author_key_hash(encoded_authority: &[u8]) -> [u8; 8] {
     twox_64(encoded_authority)
+}
+
+#[cfg(feature = "try-runtime")]
+fn snapshot_shield_entries() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let prefix = pallet_shield::AuthorKeys::<Runtime>::final_prefix();
+    let mut entries = Vec::new();
+    let mut next = sp_io::storage::next_key(&prefix);
+    while let Some(key) = next {
+        if !key.starts_with(&prefix) {
+            break;
+        }
+        if let Some(value) = sp_io::storage::get(&key) {
+            entries.push((key.clone(), value.to_vec()));
+        }
+        next = sp_io::storage::next_key(&key);
+    }
+    entries
 }
 
 /// Aura authorities for runtime APIs, valid before `MigrateAuthorityCodec` has run.
 ///
 /// The first block after `set_code` is authored and imported by calling
 /// `AuraApi_authorities` on the parent state, where `:code` is already the new
-/// runtime but the storage still holds the legacy raw 32-byte keys. Decoding that
-/// with the escaped codec misreads keys led by `0x80..=0x84`, yields an empty set
-/// and halts the chain before the migration block can be built. Until the
-/// migration flag exists, decode by the exact legacy stride instead.
+/// runtime but storage still holds raw 32-byte legacy keys. Decoding that with
+/// the derived enum `PqAuthorityId` codec fails and yields an empty set, halting
+/// the chain before the migration block can be built. Until the migration flag
+/// exists, decode by the exact legacy stride instead.
 pub fn aura_authorities_before_migration() -> Option<Vec<PqAuthorityId>> {
     if unhashed::exists(FLAG) {
         return None;
     }
     let raw = unhashed::get_raw(&aura_authorities_key())?;
-    let escaped = legacy_list(&raw, 32)?;
-    Vec::<PqAuthorityId>::decode_all(&mut escaped.as_slice()).ok()
+    let canonical = legacy_list(&raw, 32)?;
+    Vec::<PqAuthorityId>::decode_all(&mut canonical.as_slice()).ok()
 }
 
 /// GRANDPA authorities for runtime APIs, valid before `MigrateAuthorityCodec` has run.
@@ -54,8 +69,8 @@ pub fn grandpa_authorities_before_migration() -> Option<Vec<(PqAuthorityId, u64)
         return None;
     }
     let raw = unhashed::get_raw(&grandpa_authorities_key())?;
-    let escaped = legacy_list(&raw, 40)?;
-    Vec::<(PqAuthorityId, u64)>::decode_all(&mut escaped.as_slice()).ok()
+    let canonical = legacy_list(&raw, 40)?;
+    Vec::<(PqAuthorityId, u64)>::decode_all(&mut canonical.as_slice()).ok()
 }
 
 pub struct MigrateAuthorityCodec;
@@ -66,13 +81,13 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
         }
         let mut migrated = 0u32;
         let mut unchanged = 0u32;
-        let mut weight = <Runtime as frame_system::Config>::DbWeight::get().reads_writes(3, 1);
+        let mut weight = <Runtime as frame_system::Config>::DbWeight::get().reads_writes(1, 1);
         for (key, element_len) in [
             (aura_authorities_key(), 32),
             (grandpa_authorities_key(), 40),
         ] {
+            weight += <Runtime as frame_system::Config>::DbWeight::get().reads(1);
             if let Some(raw) = unhashed::get_raw(&key) {
-                weight += <Runtime as frame_system::Config>::DbWeight::get().reads(1);
                 if let Some(new) = legacy_list(&raw, element_len) {
                     if new != raw {
                         unhashed::put_raw(&key, &new);
@@ -86,28 +101,25 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
                 }
             }
         }
-        if let Some(raw) = unhashed::get_raw(GRANDPA_WELL_KNOWN) {
-            weight += <Runtime as frame_system::Config>::DbWeight::get().reads(1);
-            if let Some((version, encoded)) = raw.split_first()
-                && let Some(list) = legacy_list(encoded, 40)
-            {
-                if list != encoded {
-                    let mut new = vec![*version];
-                    new.extend(list);
-                    unhashed::put_raw(GRANDPA_WELL_KNOWN, &new);
-                    migrated += 1;
-                    weight += <Runtime as frame_system::Config>::DbWeight::get().writes(1);
-                } else {
-                    unchanged += 1;
-                }
+        weight += <Runtime as frame_system::Config>::DbWeight::get().reads(1);
+        if let Some(raw) = unhashed::get_raw(GRANDPA_WELL_KNOWN)
+            && let Some((version, encoded)) = raw.split_first()
+            && let Some(list) = legacy_list(encoded, 40)
+        {
+            if list != encoded {
+                let mut new = vec![*version];
+                new.extend(list);
+                unhashed::put_raw(GRANDPA_WELL_KNOWN, &new);
+                migrated += 1;
+                weight += <Runtime as frame_system::Config>::DbWeight::get().writes(1);
+            } else {
+                unchanged += 1;
             }
         }
-        // Shield keys use Twox64Concat(AuraId), so the authority bytes occupy
-        // the last 32 or 33 bytes of the key. Rebuild the 8-byte hash too.
-        let Some(prefix) = author_keys_prefix() else {
-            log::error!(target: "runtime", "authority codec migration: invalid shield key prefix; aborting without setting completion flag");
-            return weight;
-        };
+        // Shield keys use Twox64Concat(AuraId). Every pre-501 legacy key has an exact
+        // 32-byte raw suffix with `key[32..40] == twox_64(suffix)`, whereas every
+        // canonical `PqAuthorityId` encodes to at least 33 bytes (`0x00 || 32B` or `0x01 || ...`).
+        let prefix = pallet_shield::AuthorKeys::<Runtime>::final_prefix();
         let mut old_keys = Vec::new();
         let mut next = sp_io::storage::next_key(&prefix);
         while let Some(key) = next {
@@ -119,32 +131,32 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
             next = sp_io::storage::next_key(&key);
         }
         for key in old_keys {
-            let Some(suffix) = prefix
-                .len()
-                .checked_add(8)
-                .and_then(|start| key.get(start..))
-            else {
+            let Some(hash) = key.get(32..40) else {
                 log::warn!(target: "runtime", "authority codec migration: skipping short shield storage key");
                 continue;
             };
-            let Some((lead, remainder)) = suffix.split_first() else {
+            let Some(suffix) = key.get(40..) else {
                 continue;
             };
-            if remainder.len() != 31 || !(0x80..=0x84).contains(lead) {
+            let Ok(raw_authority) = <[u8; 32]>::try_from(suffix) else {
+                unchanged += 1;
+                continue;
+            };
+            if hash != twox_64(suffix).as_slice() {
+                log::warn!(target: "runtime", "authority codec migration: skipping shield storage key with mismatched twox_64 hash");
                 continue;
             }
-            let Ok(authority) = <[u8; 32]>::try_from(suffix) else {
-                continue;
-            };
             if let Some(value) = sp_io::storage::get(&key) {
-                let authority = PqAuthorityId::Legacy(authority);
-                let mut new_key = prefix.to_vec();
-                new_key.extend(author_key_hash(&authority.encode()));
-                new_key.extend(authority.encode());
-                sp_io::storage::set(&new_key, &value);
+                let authority = PqAuthorityId::Legacy(raw_authority);
+                let new_key = pallet_shield::AuthorKeys::<Runtime>::hashed_key_for(authority);
+                weight += <Runtime as frame_system::Config>::DbWeight::get().reads(2);
+                if !sp_io::storage::exists(&new_key) {
+                    sp_io::storage::set(&new_key, &value);
+                    weight += <Runtime as frame_system::Config>::DbWeight::get().writes(1);
+                }
                 sp_io::storage::clear(&key);
                 migrated += 1;
-                weight += <Runtime as frame_system::Config>::DbWeight::get().reads_writes(2, 2);
+                weight += <Runtime as frame_system::Config>::DbWeight::get().writes(1);
             }
         }
         unhashed::put_raw(FLAG, &[1]);
@@ -154,47 +166,100 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
 
     #[cfg(feature = "try-runtime")]
     fn pre_upgrade() -> Result<Vec<u8>, sp_runtime::TryRuntimeError> {
+        let already_migrated = unhashed::get_raw(FLAG).is_some();
         let aura = unhashed::get_raw(&aura_authorities_key());
         let grandpa = unhashed::get_raw(&grandpa_authorities_key());
         let versioned = unhashed::get_raw(GRANDPA_WELL_KNOWN);
-        Ok((aura, grandpa, versioned).encode())
+        let shield_entries = snapshot_shield_entries();
+        Ok((already_migrated, aura, grandpa, versioned, shield_entries).encode())
     }
 
     #[cfg(feature = "try-runtime")]
     fn post_upgrade(state: Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
         use frame_support::ensure;
-        let (aura, grandpa, versioned): (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) =
+        type PreState = (
+            bool,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Vec<(Vec<u8>, Vec<u8>)>,
+        );
+        let (already_migrated, aura, grandpa, versioned, shield_entries): PreState =
             Decode::decode(&mut &state[..]).map_err(|_| "invalid authority pre-upgrade state")?;
+
+        ensure!(
+            unhashed::get_raw(FLAG) == Some(vec![1]),
+            "migration flag not set"
+        );
+
+        if already_migrated {
+            ensure!(
+                unhashed::get_raw(&aura_authorities_key()) == aura,
+                "Aura authorities changed on already-migrated runtime"
+            );
+            ensure!(
+                unhashed::get_raw(&grandpa_authorities_key()) == grandpa,
+                "GRANDPA authorities changed on already-migrated runtime"
+            );
+            ensure!(
+                unhashed::get_raw(GRANDPA_WELL_KNOWN) == versioned,
+                "versioned GRANDPA authorities changed on already-migrated runtime"
+            );
+            ensure!(
+                snapshot_shield_entries() == shield_entries,
+                "Shield AuthorKeys changed on already-migrated runtime"
+            );
+            if let Some(after) = unhashed::get_raw(&aura_authorities_key()) {
+                Vec::<PqAuthorityId>::decode_all(&mut &after[..])
+                    .map_err(|_| "already-migrated Aura authorities fail to decode")?;
+            }
+            if let Some(after) = unhashed::get_raw(&grandpa_authorities_key()) {
+                Vec::<(PqAuthorityId, u64)>::decode_all(&mut &after[..])
+                    .map_err(|_| "already-migrated GRANDPA authorities fail to decode")?;
+            }
+            return Ok(());
+        }
+
         for (before, key, weighted) in [
             (aura, aura_authorities_key(), false),
             (grandpa, grandpa_authorities_key(), true),
         ] {
             let Some(before) = before else { continue };
             let after = unhashed::get_raw(&key).ok_or("authority storage removed")?;
-            let expected = legacy_list(&before, if weighted { 40 } else { 32 });
-            ensure!(
-                Some(&after) == expected.as_ref(),
-                "legacy list not migrated exactly"
-            );
-            let before_keys =
-                raw_legacy_keys(&before, weighted).ok_or("invalid old authorities")?;
-            let after_keys = if weighted {
-                Vec::<(PqAuthorityId, u64)>::decode_all(&mut &after[..])
-                    .map_err(|_| "invalid migrated weighted authorities")?
-                    .into_iter()
-                    .map(|(key, weight)| (key.legacy_bytes().copied(), weight))
-                    .collect::<Vec<_>>()
+            if let Some(expected) = legacy_list(&before, if weighted { 40 } else { 32 }) {
+                ensure!(after == expected, "legacy list not migrated exactly");
+                let before_keys =
+                    raw_legacy_keys(&before, weighted).ok_or("invalid old authorities")?;
+                let after_keys = if weighted {
+                    Vec::<(PqAuthorityId, u64)>::decode_all(&mut &after[..])
+                        .map_err(|_| "invalid migrated weighted authorities")?
+                        .into_iter()
+                        .map(|(key, weight)| (key.legacy_bytes().copied(), weight))
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::<PqAuthorityId>::decode_all(&mut &after[..])
+                        .map_err(|_| "invalid migrated authorities")?
+                        .iter()
+                        .map(|key| (key.legacy_bytes().copied(), 1))
+                        .collect()
+                };
+                ensure!(
+                    before_keys == after_keys,
+                    "authority values or weights changed"
+                );
             } else {
-                Vec::<PqAuthorityId>::decode_all(&mut &after[..])
-                    .map_err(|_| "invalid migrated authorities")?
-                    .iter()
-                    .map(|key| (key.legacy_bytes().copied(), 1))
-                    .collect()
-            };
-            ensure!(
-                before_keys == after_keys,
-                "authority values or weights changed"
-            );
+                ensure!(
+                    after == before,
+                    "non-legacy authority list was unexpectedly mutated"
+                );
+                if weighted {
+                    Vec::<(PqAuthorityId, u64)>::decode_all(&mut &after[..])
+                        .map_err(|_| "invalid canonical weighted authorities")?;
+                } else {
+                    Vec::<PqAuthorityId>::decode_all(&mut &after[..])
+                        .map_err(|_| "invalid canonical authorities")?;
+                }
+            }
         }
         if let Some(before) = versioned {
             let (version, encoded) = before
@@ -203,16 +268,47 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
             ensure!(!encoded.is_empty(), "invalid versioned GRANDPA storage");
             let after =
                 unhashed::get_raw(GRANDPA_WELL_KNOWN).ok_or("versioned GRANDPA storage removed")?;
-            let expected = legacy_list(encoded, 40).map(|list| [vec![*version], list].concat());
-            ensure!(
-                Some(after) == expected,
-                "versioned GRANDPA list not migrated exactly"
-            );
+            if let Some(list) = legacy_list(encoded, 40) {
+                let expected = [vec![*version], list].concat();
+                ensure!(
+                    after == expected,
+                    "versioned GRANDPA list not migrated exactly"
+                );
+            } else {
+                ensure!(
+                    after == before,
+                    "non-legacy versioned GRANDPA list was unexpectedly mutated"
+                );
+            }
         }
-        ensure!(
-            unhashed::get_raw(FLAG) == Some(vec![1]),
-            "migration flag not set"
-        );
+        for (old_key, old_value) in &shield_entries {
+            if let (Some(hash), Some(suffix)) = (old_key.get(32..40), old_key.get(40..))
+                && let Ok(raw_authority) = <[u8; 32]>::try_from(suffix)
+                && hash == author_key_hash(suffix).as_slice()
+            {
+                ensure!(
+                    sp_io::storage::get(old_key).is_none(),
+                    "legacy Shield AuthorKeys entry was not cleared"
+                );
+                let new_key = pallet_shield::AuthorKeys::<Runtime>::hashed_key_for(
+                    PqAuthorityId::Legacy(raw_authority),
+                );
+                let expected_value = shield_entries
+                    .iter()
+                    .find(|(k, _)| k == &new_key)
+                    .map(|(_, v)| v.as_slice())
+                    .unwrap_or(old_value.as_slice());
+                ensure!(
+                    sp_io::storage::get(&new_key).as_deref() == Some(expected_value),
+                    "migrated Shield AuthorKeys value mismatch"
+                );
+            } else {
+                ensure!(
+                    sp_io::storage::get(old_key).as_deref() == Some(old_value.as_slice()),
+                    "non-legacy Shield AuthorKeys entry changed"
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -239,8 +335,9 @@ fn raw_legacy_keys(raw: &[u8], weighted: bool) -> Option<Vec<(Option<[u8; 32]>, 
         .collect()
 }
 
-/// Only exact fixed-size legacy lists are eligible. A PQ-containing list cannot
-/// have this byte length because its smallest tagged element is 33 bytes.
+/// Only exact fixed-size legacy lists are eligible. Any non-empty canonical
+/// `PqAuthorityId` list has element length `>= 33` (or `>= 41` weighted) and
+/// can never match the raw `count * 32` / `count * 40` byte length.
 fn legacy_list(raw: &[u8], element_len: usize) -> Option<Vec<u8>> {
     let mut input = raw;
     let count = Compact::<u32>::decode(&mut input).ok()?.0 as usize;
@@ -261,6 +358,15 @@ fn legacy_list(raw: &[u8], element_len: usize) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use subtensor_pq_consensus::ConsensusSchemeId;
+
+    fn legacy_shield_key(raw: &[u8; 32]) -> Vec<u8> {
+        [
+            pallet_shield::AuthorKeys::<Runtime>::final_prefix().to_vec(),
+            author_key_hash(raw).to_vec(),
+            raw.to_vec(),
+        ]
+        .concat()
+    }
 
     #[test]
     fn runtime_api_fallback_preserves_current_and_malformed_lists() {
@@ -286,16 +392,16 @@ mod tests {
     }
 
     #[test]
-    fn runtime_api_reads_unmigrated_colliding_authorities() {
+    fn runtime_api_reads_unmigrated_legacy_authorities() {
         let mut state = sp_io::TestExternalities::new_empty();
         state.execute_with(|| {
-            // Colliding keys in non-final positions, as on a v498 chain at set_code.
-            let keys = [0x84, 0x42, 0x81, 0x82, 0x10].map(|byte| PqAuthorityId::Legacy([byte; 32]));
-            let aura_raw = keys.iter().fold(Compact(5u32).encode(), |mut raw, key| {
+            let keys =
+                [0x84, 0x42, 0x00, 0x01, 0x81, 0x10].map(|byte| PqAuthorityId::Legacy([byte; 32]));
+            let aura_raw = keys.iter().fold(Compact(6u32).encode(), |mut raw, key| {
                 raw.extend(key.legacy_bytes().expect("legacy"));
                 raw
             });
-            let grandpa_raw = keys.iter().fold(Compact(5u32).encode(), |mut raw, key| {
+            let grandpa_raw = keys.iter().fold(Compact(6u32).encode(), |mut raw, key| {
                 raw.extend(key.legacy_bytes().expect("legacy"));
                 raw.extend(1u64.encode());
                 raw
@@ -323,15 +429,19 @@ mod tests {
     }
 
     #[test]
-    fn exact_legacy_list_reencodes_only_colliding_keys() {
+    fn exact_legacy_list_reencodes_every_legacy_key_with_enum_discriminant() {
         let mut raw = Compact(3u32).encode();
-        for tag in [0x82, 0x80, 0x42] {
+        for tag in [0x82, 0x00, 0x42] {
             raw.extend([tag; 32]);
         }
         let encoded = legacy_list(&raw, 32).expect("exact legacy list");
-        assert!(encoded.starts_with(&[12, 0x80, 0x82]));
-        assert!(encoded.windows(33).any(|key| key == [0x80; 33]));
-        assert!(encoded.ends_with(&[0x42; 32]));
+        let expected = vec![
+            PqAuthorityId::Legacy([0x82; 32]),
+            PqAuthorityId::Legacy([0x00; 32]),
+            PqAuthorityId::Legacy([0x42; 32]),
+        ]
+        .encode();
+        assert_eq!(encoded, expected);
     }
 
     #[test]
@@ -339,20 +449,22 @@ mod tests {
         let mut raw = Compact(2u32).encode();
         raw.extend([0x81; 32]);
         raw.extend(7u64.encode());
-        raw.extend([0x01; 32]);
+        raw.extend([0x42; 32]);
         raw.extend(9u64.encode());
         let encoded = legacy_list(&raw, 40).expect("exact weighted list");
-        assert_eq!(encoded[1], 0x80);
-        assert_eq!(&encoded[34..42], &7u64.encode());
-        assert_eq!(&encoded[encoded.len() - 40..encoded.len() - 8], &[0x01; 32]);
-        assert_eq!(&encoded[encoded.len() - 8..], &9u64.encode());
+        let expected = vec![
+            (PqAuthorityId::Legacy([0x81; 32]), 7u64),
+            (PqAuthorityId::Legacy([0x42; 32]), 9u64),
+        ]
+        .encode();
+        assert_eq!(encoded, expected);
     }
 
     #[test]
-    fn externalities_migrate_colliding_lists_and_are_idempotent() {
+    fn externalities_migrate_all_legacy_lists_and_are_idempotent() {
         let mut state = sp_io::TestExternalities::new_empty();
         state.execute_with(|| {
-            let keys = [0x42, 0x82, 0x84, 0x80].map(|byte| PqAuthorityId::Legacy([byte; 32]));
+            let keys = [0x42, 0x82, 0x00, 0x01].map(|byte| PqAuthorityId::Legacy([byte; 32]));
             let aura_raw = keys.iter().fold(Compact(4u32).encode(), |mut raw, key| {
                 raw.extend(key.legacy_bytes().expect("legacy"));
                 raw
@@ -392,13 +504,16 @@ mod tests {
     }
 
     #[test]
-    fn externalities_leave_noncolliding_raw_bytes_identical() {
+    fn externalities_migrate_noncolliding_legacy_raw_bytes_to_enum_scale() {
         let mut state = sp_io::TestExternalities::new_empty();
         state.execute_with(|| {
             let raw = [vec![4], [0x42; 32].to_vec()].concat();
             unhashed::put_raw(&aura_authorities_key(), &raw);
             MigrateAuthorityCodec::on_runtime_upgrade();
-            assert_eq!(unhashed::get_raw(&aura_authorities_key()), Some(raw));
+            assert_eq!(
+                unhashed::get_raw(&aura_authorities_key()),
+                Some(vec![PqAuthorityId::Legacy([0x42; 32])].encode())
+            );
         });
     }
 
@@ -414,6 +529,47 @@ mod tests {
         assert!(legacy_list(&[4, 1, 2], 32).is_none());
     }
 
+    #[test]
+    fn migrated_shield_map_keys_migrate_all_legacy_entries_without_overwriting_existing() {
+        let mut state = sp_io::TestExternalities::new_empty();
+        state.execute_with(|| {
+            let key_a = PqAuthorityId::Legacy([0x82; 32]);
+            let key_b = PqAuthorityId::Legacy([0x42; 32]);
+            let key_c = PqAuthorityId::Legacy([0x00; 32]);
+            let val_a: BoundedVec<u8, ConstU32<2048>> = vec![7, 8, 9].try_into().unwrap();
+            let val_b: BoundedVec<u8, ConstU32<2048>> = vec![1, 2, 3].try_into().unwrap();
+            let val_c_stale: BoundedVec<u8, ConstU32<2048>> = vec![4, 5, 6].try_into().unwrap();
+            let val_c_fresh: BoundedVec<u8, ConstU32<2048>> = vec![9, 9, 9].try_into().unwrap();
+
+            let old_key_a = legacy_shield_key(&[0x82; 32]);
+            let old_key_b = legacy_shield_key(&[0x42; 32]);
+            let old_key_c = legacy_shield_key(&[0x00; 32]);
+            sp_io::storage::set(&old_key_a, &val_a.encode());
+            sp_io::storage::set(&old_key_b, &val_b.encode());
+            sp_io::storage::set(&old_key_c, &val_c_stale.encode());
+            // Pre-existing canonical entry for key_c must not be overwritten by stale legacy key.
+            pallet_shield::AuthorKeys::<Runtime>::insert(&key_c, &val_c_fresh);
+
+            MigrateAuthorityCodec::on_runtime_upgrade();
+
+            assert_eq!(
+                pallet_shield::AuthorKeys::<Runtime>::get(&key_a),
+                Some(val_a)
+            );
+            assert_eq!(
+                pallet_shield::AuthorKeys::<Runtime>::get(&key_b),
+                Some(val_b)
+            );
+            assert_eq!(
+                pallet_shield::AuthorKeys::<Runtime>::get(&key_c),
+                Some(val_c_fresh)
+            );
+            assert!(sp_io::storage::get(&old_key_a).is_none());
+            assert!(sp_io::storage::get(&old_key_b).is_none());
+            assert!(sp_io::storage::get(&old_key_c).is_none());
+        });
+    }
+
     #[cfg(feature = "try-runtime")]
     #[test]
     fn try_runtime_checks_survive_the_following_grandpa_v5_migration() {
@@ -423,9 +579,12 @@ mod tests {
         state.execute_with(|| {
             let aura_raw = [vec![4], [0x82; 32].to_vec()].concat();
             let grandpa_raw = [vec![4], [0x83; 32].to_vec(), 3u64.encode()].concat();
+            let shield_old_key = legacy_shield_key(&[0x42; 32]);
+            let shield_val: BoundedVec<u8, ConstU32<2048>> = vec![11, 22, 33].try_into().unwrap();
             unhashed::put_raw(&aura_authorities_key(), &aura_raw);
             unhashed::put_raw(&grandpa_authorities_key(), &grandpa_raw);
             unhashed::put_raw(GRANDPA_WELL_KNOWN, &[vec![1], grandpa_raw].concat());
+            sp_io::storage::set(&shield_old_key, &shield_val.encode());
             frame_support::traits::StorageVersion::new(4).put::<pallet_grandpa::Pallet<Runtime>>();
 
             let pre = MigrateAuthorityCodec::pre_upgrade().unwrap();
@@ -439,6 +598,11 @@ mod tests {
                 pallet_grandpa::Authorities::<Runtime>::get().into_inner(),
                 vec![(PqAuthorityId::Legacy([0x83; 32]), 3)]
             );
+            assert_eq!(
+                pallet_shield::AuthorKeys::<Runtime>::get(PqAuthorityId::Legacy([0x42; 32])),
+                Some(shield_val)
+            );
+            assert!(sp_io::storage::get(&shield_old_key).is_none());
 
             let pre = GrandpaMigration::pre_upgrade().unwrap();
             GrandpaMigration::on_runtime_upgrade();
@@ -447,28 +611,56 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "try-runtime")]
     #[test]
-    fn migrated_shield_map_key_retains_value() {
+    fn try_runtime_is_idempotent_on_repeated_upgrades_with_legacy_pq_and_shield_keys() {
         let mut state = sp_io::TestExternalities::new_empty();
         state.execute_with(|| {
-            let old = PqAuthorityId::Legacy([0x82; 32]);
-            let value: BoundedVec<u8, ConstU32<2048>> = vec![7, 8, 9].try_into().unwrap();
-            let new_key = pallet_shield::AuthorKeys::<Runtime>::hashed_key_for(&old);
-            let old_key = [
-                author_keys_prefix().expect("shield key prefix"),
-                author_key_hash(old.legacy_bytes().unwrap()).to_vec(),
-                [0x82; 32].to_vec(),
+            // First upgrade: migrate raw legacy keys + Shield AuthorKeys.
+            let aura_raw = [vec![8], [0x82; 32].to_vec(), [0x42; 32].to_vec()].concat();
+            let grandpa_raw = [
+                vec![8],
+                [0x83; 32].to_vec(),
+                1u64.encode(),
+                [0x00; 32].to_vec(),
+                2u64.encode(),
             ]
             .concat();
-            sp_io::storage::set(&old_key, &value.encode());
-            sp_io::storage::clear(&new_key);
+            let shield_old_a = legacy_shield_key(&[0x82; 32]);
+            let shield_old_b = legacy_shield_key(&[0x42; 32]);
+            let val_a: BoundedVec<u8, ConstU32<2048>> = vec![1, 2].try_into().unwrap();
+            let val_b: BoundedVec<u8, ConstU32<2048>> = vec![3, 4].try_into().unwrap();
+            unhashed::put_raw(&aura_authorities_key(), &aura_raw);
+            unhashed::put_raw(&grandpa_authorities_key(), &grandpa_raw);
+            sp_io::storage::set(&shield_old_a, &val_a.encode());
+            sp_io::storage::set(&shield_old_b, &val_b.encode());
+
+            let pre1 = MigrateAuthorityCodec::pre_upgrade().unwrap();
             MigrateAuthorityCodec::on_runtime_upgrade();
-            assert_eq!(pallet_shield::AuthorKeys::<Runtime>::get(&old), Some(value));
-            assert!(sp_io::storage::get(&old_key).is_none());
-            assert_eq!(
-                pallet_shield::AuthorKeys::<Runtime>::get(PqAuthorityId::Legacy([0x42; 32])),
-                None
+            MigrateAuthorityCodec::post_upgrade(pre1).unwrap();
+
+            // Second upgrade: repeated run over already-migrated legacy keys.
+            let pre2 = MigrateAuthorityCodec::pre_upgrade().unwrap();
+            MigrateAuthorityCodec::on_runtime_upgrade();
+            MigrateAuthorityCodec::post_upgrade(pre2).unwrap();
+
+            // Third upgrade: after PQ keys (SLH + ML-DSA) have been installed into Aura, GRANDPA, and Shield.
+            let pq_slh =
+                PqAuthorityId::new(ConsensusSchemeId::SlhDsaShake128s, vec![5; 32]).unwrap();
+            let pq_ml = PqAuthorityId::new(ConsensusSchemeId::MlDsa44, vec![6; 1312]).unwrap();
+            pallet_aura::Authorities::<Runtime>::put(
+                BoundedVec::try_from(vec![pq_slh.clone(), pq_ml.clone()]).unwrap(),
             );
+            pallet_grandpa::Authorities::<Runtime>::put(frame_support::WeakBoundedVec::force_from(
+                vec![(pq_slh.clone(), 1), (pq_ml.clone(), 1)],
+                None,
+            ));
+            pallet_shield::AuthorKeys::<Runtime>::insert(&pq_slh, &val_a);
+            pallet_shield::AuthorKeys::<Runtime>::insert(&pq_ml, &val_b);
+
+            let pre3 = MigrateAuthorityCodec::pre_upgrade().unwrap();
+            MigrateAuthorityCodec::on_runtime_upgrade();
+            MigrateAuthorityCodec::post_upgrade(pre3).unwrap();
         });
     }
 }

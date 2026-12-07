@@ -211,9 +211,7 @@ push_actor_check() {
 step "push actor gate regression tests" bash scripts/tests/test-push-actor.sh
 step "push actor is ${PREFLIGHT_PUSH_ACTOR:-unarbos}" push_actor_check
 
-if [[ -x tools/pq-migration-prover/check-guest-pins.sh ]]; then
-  step "PQ guest artifact and image-ID pins" tools/pq-migration-prover/check-guest-pins.sh
-fi
+step "PQ guest artifact and image-ID pins" tools/pq-migration-prover/check-guest-pins.sh
 
 step "git diff --check (whitespace)" git diff --check "$BASE"
 

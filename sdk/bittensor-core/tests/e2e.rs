@@ -557,7 +557,7 @@ fn test_pq_migration_binds_and_authorizes_transfer() {
         metadata_hash: None,
     };
     let payload = runtime
-        .pq_signature_payload(&transfer, address, &params)
+        .pq_signature_payload(&transfer, &params)
         .expect("PQ transfer payload");
     let signature = pq
         .sign_for_address(address, &payload)

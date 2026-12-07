@@ -171,15 +171,15 @@ fn create_segments(
             povw_nonce: req.povw_nonce,
         };
 
+        #[cfg(feature = "witgen_debug")]
         if let Some(dump_path) = req.dump_path {
-            tracing::error!("{segment:?}");
-
             let bytes = segment.encode()?;
-            tracing::error!("serialized {} bytes", bytes.len());
-
+            tracing::error!("serialized {} bytes to diagnostic dump", bytes.len());
             std::fs::write(dump_path, bytes)?;
             break;
         }
+        #[cfg(not(feature = "witgen_debug"))]
+        let _ = req.dump_path;
 
         callback(segment)?;
     }
@@ -406,6 +406,7 @@ impl<'a, 'b, S: Syscall> Executor<'a, 'b, S> {
         segment_threshold: u32,
         index: u32,
     ) -> anyhow::Result<()> {
+        #[cfg(feature = "witgen_debug")]
         if let Some(dump_path) = std::env::var_os("RISC0_DUMP_PATH") {
             tracing::error!(
                 "Execution failure, saving segment to {}:",
@@ -432,6 +433,16 @@ impl<'a, 'b, S: Syscall> Executor<'a, 'b, S> {
             };
             let _ = commit_sender.send(req);
             let _ = segment_callback_thread.join().unwrap()?;
+        }
+        #[cfg(not(feature = "witgen_debug"))]
+        {
+            let _ = (
+                commit_sender,
+                segment_callback_thread,
+                po2,
+                segment_threshold,
+                index,
+            );
         }
         Ok(())
     }

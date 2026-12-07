@@ -315,6 +315,16 @@ fn new_journals_have_the_committed_layouts() {
     assert_eq!(evm[21], PQ_SCHEME_ML_DSA_65);
     assert_eq!(&evm[22..54], &sp_core::hashing::blake2_256(&[2; 32]));
     assert_eq!(&evm[54..], &[3; 32]);
+
+    // #96: raw EVM proof journal respects the requested PQ scheme byte.
+    let evm_slh = EvmMigrationProofJournal::new(
+        H160::repeat_byte(1),
+        PqScheme::SlhDsaShake128s,
+        &[2; 32],
+        [3; 32],
+    )
+    .to_bytes();
+    assert_eq!(evm_slh[21], PQ_SCHEME_SLH_DSA_SHAKE_128S);
 }
 
 #[test]

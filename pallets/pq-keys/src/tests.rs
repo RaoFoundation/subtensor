@@ -559,6 +559,38 @@ fn risc0_verifies_real_receipt_and_rejects_tampered_journal() {
 
 #[cfg(feature = "risc0-verifier")]
 #[test]
+fn risc0_verifies_real_ed25519_commitment_receipt_and_rejects_tampering() {
+    let receipt = include_bytes!("fixtures/r0-ed25519-commitment-succinct.borsh");
+    let pq_public = include_bytes!("fixtures/r0-mini-secret-pq-public.bin");
+    let journal = include_bytes!("fixtures/r0-ed25519-commitment-journal.bin");
+    let address: [u8; 32] = journal[..32].try_into().unwrap();
+    let genesis: [u8; 32] = journal[66..].try_into().unwrap();
+    assert_eq!(journal[32], CLASSICAL_ED25519);
+    let expected = MigrationProofJournal::for_ed25519_commitment(
+        address,
+        KeyCommitment {
+            alg: KeyAlg::MlDsa65,
+            hash: key_commitment(KeyAlg::MlDsa65, pq_public).hash,
+        },
+        genesis,
+    );
+    assert_eq!(expected.to_bytes(), *journal);
+    assert!(Risc0Verifier::verify_commitment_statement(
+        MigrationProofStatement::MiniSecret,
+        journal,
+        receipt
+    ));
+    let mut tampered = *journal;
+    tampered[32] = CLASSICAL_SR25519;
+    assert!(!Risc0Verifier::verify_commitment_statement(
+        MigrationProofStatement::MiniSecret,
+        &tampered,
+        receipt
+    ));
+}
+
+#[cfg(feature = "risc0-verifier")]
+#[test]
 fn risc0_preserves_the_legacy_raw_public_key_receipt() {
     let receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
     let pq_public = include_bytes!("fixtures/r0-mini-secret-pq-public.bin");
@@ -567,10 +599,20 @@ fn risc0_preserves_the_legacy_raw_public_key_receipt() {
     let genesis: [u8; 32] = journal[66..].try_into().unwrap();
     let expected = MigrationProofJournal::new(address, PqScheme::MlDsa65, pq_public, genesis);
     assert_eq!(expected.to_bytes(), *journal);
-    assert!(Risc0Verifier::verify(journal, receipt));
+    assert!(Risc0Verifier::verify_legacy_statement(
+        MigrationProofStatement::MiniSecret,
+        journal,
+        receipt
+    ));
+    // Legacy raw-key receipts must NOT pass current commitment verification (#35).
+    assert!(!Risc0Verifier::verify(journal, receipt));
     let mut tampered = *journal;
     tampered[66] ^= 1;
-    assert!(!Risc0Verifier::verify(&tampered, receipt));
+    assert!(!Risc0Verifier::verify_legacy_statement(
+        MigrationProofStatement::MiniSecret,
+        &tampered,
+        receipt
+    ));
 }
 
 #[cfg(all(feature = "risc0-verifier", feature = "std"))]
@@ -608,4 +650,120 @@ fn legacy_signature_indices_stay_unchanged() {
         subtensor_runtime_common::SubtensorSignature::Ecdsa(Default::default()).encode()[0],
         2
     );
+    assert_eq!(
+        subtensor_runtime_common::SubtensorSignature::P384RollingTransition {
+            pubkey: [0; 49],
+            sig: [0; 96],
+            next_alg: 1,
+            next_hash: Default::default(),
+        }
+        .encode()[0],
+        7
+    );
+}
+
+#[test]
+fn initial_binding_increments_sufficients_once_and_blocks_hashed_pq_authorization() {
+    new_test_ext().execute_with(|| {
+        let who = account(60);
+        let (public, seed) = key(60);
+        let payload = (System::block_hash(0), &who, b"bittensor/pq-bind").encode();
+        let signature = sign_ml_dsa_65(&seed, &payload, PQ_TRANSACTION_CONTEXT, &[6; 32]).unwrap();
+        assert_eq!(System::sufficients(&who), 0);
+        assert_ok!(PqKeys::bind_with_ec_signature(
+            RuntimeOrigin::signed(who.clone()),
+            PqScheme::MlDsa65,
+            public.clone().try_into().unwrap(),
+            signature.to_vec().try_into().unwrap(),
+        ));
+        assert_eq!(System::sufficients(&who), 1);
+        // Idempotent retry must not increment sufficients again (#34).
+        assert_ok!(PqKeys::bind_with_ec_signature(
+            RuntimeOrigin::signed(who.clone()),
+            PqScheme::MlDsa65,
+            public.try_into().unwrap(),
+            signature.to_vec().try_into().unwrap(),
+        ));
+        assert_eq!(System::sufficients(&who), 1);
+        // Direct PQ binding must reject HashedPq authorization (#49).
+        assert_noop!(
+            with_pq_authorization(PqAuthorization::HashedPq, || {
+                extension_validate(Some(who.clone()))
+            }),
+            InvalidTransaction::BadSigner
+        );
+        // Unbound account still passes HashedPq authorization.
+        assert_ok!(with_pq_authorization(PqAuthorization::HashedPq, || {
+            extension_validate(Some(account(61)))
+        }));
+        // Direct binding is rejected when invoked from EVM precompile context (#37).
+        let other = account(62);
+        let commitment = key_commitment(KeyAlg::P384Rolling, &[7; 49]);
+        assert_noop!(
+            subtensor_runtime_common::with_evm_context(|| {
+                PqKeys::bind_with_commitment(RuntimeOrigin::signed(other), commitment)
+            }),
+            Error::<Test>::BindingNotAllowed
+        );
+    });
+}
+
+#[test]
+fn proof_migrations_reject_unsupported_slh_scheme_and_support_ed25519_journal() {
+    new_test_ext().execute_with(|| {
+        let seed = derive_slh_dsa_shake_128s_seed(&[9; 32]);
+        let slh_public = subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let proof: frame_support::BoundedVec<u8, MaxProofLen> =
+            b"valid mock migration proof".to_vec().try_into().unwrap();
+        assert_noop!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                account(70),
+                PqScheme::SlhDsaShake128s,
+                slh_public,
+                proof.clone(),
+            ),
+            Error::<Test>::UnsupportedKeyAlgorithm
+        );
+        let slh_public: frame_support::BoundedVec<u8, MaxPublicKeyLen> =
+            subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
+                .unwrap()
+                .try_into()
+                .unwrap();
+        assert_noop!(
+            PqKeys::migrate_with_seed_proof(
+                RuntimeOrigin::none(),
+                account(71),
+                SeedStatement::LedgerEd25519Bip32,
+                PqScheme::SlhDsaShake128s,
+                slh_public.clone(),
+                proof.clone(),
+            ),
+            Error::<Test>::UnsupportedKeyAlgorithm
+        );
+        assert_noop!(
+            PqKeys::migrate_h160_with_proof(
+                RuntimeOrigin::none(),
+                sp_core::H160::repeat_byte(72),
+                PqScheme::SlhDsaShake128s,
+                slh_public,
+                proof,
+            ),
+            Error::<Test>::UnsupportedKeyAlgorithm
+        );
+    });
+    let ed_journal = MigrationProofJournal::for_ed25519_commitment(
+        [1; 32],
+        KeyCommitment {
+            alg: KeyAlg::P384Rolling,
+            hash: sp_core::H256::repeat_byte(2),
+        },
+        [3; 32],
+    )
+    .to_bytes();
+    assert_eq!(ed_journal[32], CLASSICAL_ED25519);
+    assert_eq!(ed_journal[33], KeyAlg::P384Rolling as u8);
 }

@@ -70,25 +70,29 @@ docker() {
   fi
 }
 
+has_builder_image() {
+  docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" 2>/dev/null \
+    | grep -Eq "^(docker\.io/)?${BUILDER_REPOSITORY}@${BUILDER_DIGEST}$"
+}
+
 if [[ $MODE != check ]]; then
   docker info >/dev/null
-  actual_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$BUILDER_REPOSITORY:$BUILDER_TAG" 2>/dev/null | sed -n 's/.*@//p' || true)
-  if [[ $actual_digest != "$BUILDER_DIGEST" ]]; then
+  if ! has_builder_image; then
     docker pull --platform linux/amd64 "$IMAGE" >/dev/null
-    actual_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$BUILDER_REPOSITORY:$BUILDER_TAG" | sed -n 's/.*@//p')
   fi
-  [[ $actual_digest == "$BUILDER_DIGEST" ]] || { echo "builder digest drift: $actual_digest != $BUILDER_DIGEST" >&2; exit 1; }
+  has_builder_image || {
+    echo "builder digest drift: $IMAGE not present in local RepoDigests" >&2
+    exit 1
+  }
   actual_rust=$(docker run --rm --platform linux/amd64 --entrypoint rustc "$IMAGE" +risc0 --version)
   [[ $actual_rust == "rustc $EXPECTED_RUST" ]] || { echo "Rust toolchain drift: $actual_rust" >&2; exit 1; }
   local_cargo_risczero=$(cargo risczero --version 2>/dev/null || true)
-  if [[ -z $local_cargo_risczero && -n ${CI:-} ]]; then
-    cargo install --locked cargo-risczero --version "$(value cargo_risczero "$TOOLS/guest-build.toml")"
-    local_cargo_risczero=$(cargo risczero --version)
+  if [[ -n $local_cargo_risczero ]]; then
+    [[ $local_cargo_risczero == "cargo-risczero $(value cargo_risczero "$TOOLS/guest-build.toml")" ]] || {
+      echo "cargo-risczero version differs from guest-build.toml: $local_cargo_risczero" >&2
+      exit 1
+    }
   fi
-  [[ $local_cargo_risczero == "cargo-risczero $(value cargo_risczero "$TOOLS/guest-build.toml")" ]] || {
-    echo "cargo-risczero version differs from guest-build.toml: ${local_cargo_risczero:-not installed}" >&2
-    exit 1
-  }
 fi
 
 python3 - "$TOOLS" <<'PY'
@@ -192,7 +196,7 @@ EOF
 import re, sys
 path, name, sha, image = sys.argv[1:]
 text = open(path, encoding="utf-8").read()
-row = re.search(r'(\[\[guest\]\]\n(?:(?!\[\[guest\]\]).)*name = "' + re.escape(name) + r'"(?:(?!\[\[guest\]\]).)*)', text, re.S)
+row = re.search(r'(\[\[guest\]\]\n(?:(?!\[\[).)*name = "' + re.escape(name) + r'"(?:(?!\[\[).)*)', text, re.S)
 if not row:
     raise SystemExit(f"guest not found: {name}")
 replacement = row.group(1).replace('sha256 = "PENDING"', f'sha256 = "{sha}"').replace('image_id = "PENDING"', f'image_id = "{image}"')
@@ -222,11 +226,21 @@ image_id() {
   fi
 }
 
+guest_rows=$(rows)
+[[ -n $guest_rows ]] || { echo "guest registry produced no rows" >&2; exit 1; }
+processed=0
 while IFS=$'\t' read -r name crate filename embedded wrapped sha id constant; do
   [[ -n $name ]] || continue
-  build_one "$name" "$crate" "$filename" "$embedded" "$wrapped" "$sha" "$id" "$constant"
-done < <(rows)
-if [[ $TARGET != --all ]] && ! rows | cut -f1 | grep -Fxq "$TARGET"; then
-  echo "unknown guest: $TARGET" >&2
-  exit 2
+  if [[ $TARGET == --all || $TARGET == "$name" ]]; then
+    build_one "$name" "$crate" "$filename" "$embedded" "$wrapped" "$sha" "$id" "$constant"
+    processed=$((processed + 1))
+  fi
+done <<<"$guest_rows"
+if (( processed == 0 )); then
+  if [[ $TARGET != --all ]]; then
+    echo "unknown guest: $TARGET" >&2
+    exit 2
+  fi
+  echo "no guests were processed" >&2
+  exit 1
 fi

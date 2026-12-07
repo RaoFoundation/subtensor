@@ -1058,18 +1058,33 @@ class AdminUtils:
 
     @staticmethod
     def activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32') -> Call:
-        'Install the complete registered ML-DSA set and coordinate Aura/GRANDPA activation.'
+        'Schedule the staged PQ authority set for delayed Aura and GRANDPA enactment.'
         return Call('AdminUtils', 'activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay})
 
     @staticmethod
     def cancel_slh_consensus_activation() -> Call:
-        "Cancel pending activation before Grandpa's on_finalize emits its digest."
+        'Cancel a pending non-forced PQ activation before Aura enacts or GRANDPA signals.'
         return Call('AdminUtils', 'cancel_slh_consensus_activation', {})
 
     @staticmethod
+    def clear_slh_authority_registrations() -> Call:
+        'Clear all staged PQ authority registrations without touching live authorities or accounts.'
+        return Call('AdminUtils', 'clear_slh_authority_registrations', {})
+
+    @staticmethod
+    def force_activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32') -> Call:
+        'Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update.'
+        return Call('AdminUtils', 'force_activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized})
+
+    @staticmethod
     def register_slh_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:
-        'Stage a complete ML-DSA authority pair and its economic account after real PoP checks.'
+        'Stage a PQ authority pair and its economic account after real PoP checks.'
         return Call('AdminUtils', 'register_slh_authority', {'account': account, 'aura': aura, 'aura_pop': aura_pop, 'grandpa': grandpa, 'grandpa_pop': grandpa_pop})
+
+    @staticmethod
+    def remove_slh_authority(aura: 'PqAuthorityId') -> Call:
+        'Remove a single staged PQ authority registration by Aura key without touching live accounts.'
+        return Call('AdminUtils', 'remove_slh_authority', {'aura': aura})
 
     @staticmethod
     def schedule_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
@@ -2041,6 +2056,16 @@ class PqKeys:
     def evm_call(source: 'H160', target: 'H160', input: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
         'Execute as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
         return Call('PqKeys', 'evm_call', {'source': source, 'target': target, 'input': input, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
+
+    @staticmethod
+    def evm_create(source: 'H160', init: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Deploy a contract via CREATE as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_create', {'source': source, 'init': init, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
+
+    @staticmethod
+    def evm_create2(source: 'H160', init: 'Any', salt: 'H256', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Deploy a contract via CREATE2 as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_create2', {'source': source, 'init': init, 'salt': salt, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
 
     @staticmethod
     def migrate_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:

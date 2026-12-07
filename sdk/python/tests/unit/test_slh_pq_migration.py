@@ -1,17 +1,28 @@
 """Offline SLH-DSA-SHAKE-128s migration wallet tests."""
 
 import asyncio
+import json
+import stat
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import bittensor_core
+import pytest
 from typer.testing import CliRunner
 
 from bittensor import pq_migration as pq
 from bittensor._transport import extrinsics as ex
+from bittensor._transport.codec import RuntimeCodec
 from bittensor.cli.main import app
 from bittensor.sp_core import ss58_encode
 from bittensor.wallet import Wallet
+
+
+def _golden_codec() -> RuntimeCodec:
+    fixture = json.loads((Path(__file__).parents[1] / "fixtures" / "golden.json").read_text())
+    metadata = bytes.fromhex(fixture["metadata"]["v15_hex"].removeprefix("0x"))
+    return RuntimeCodec(metadata[metadata.index(b"meta") :], spec_version=1, transaction_version=1)
 
 
 def test_slh_keyfile_and_signer_round_trip(tmp_path):
@@ -37,6 +48,21 @@ def test_slh_keyfile_and_signer_round_trip(tmp_path):
     assert pq.local_binding(destination) == (True, True, pq.fingerprint(bytes(key.public_key)))
 
 
+def test_slh_keyfile_save_refuses_implicit_overwrite_and_sets_0600(tmp_path):
+    key = bittensor_core.SlhPqMigrationKeypair.from_mini_secret(bytes([7]) * 32)
+    path = tmp_path / "coldkey"
+    path.write_bytes(b"existing slh key")
+    path.chmod(0o644)
+    mode_before = stat.S_IMODE(path.stat().st_mode)
+    with pytest.raises(FileExistsError):
+        key.save(str(path), "local-test-password", bytes([7]) * 32)
+    assert path.read_bytes() == b"existing slh key"
+    assert stat.S_IMODE(path.stat().st_mode) == mode_before
+    key.save(str(path), "local-test-password", bytes([7]) * 32, overwrite=True)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_slh_wallet_signer_and_transport(monkeypatch):
     address = bytes([9]) * 32
     wallet = SimpleNamespace(
@@ -47,25 +73,63 @@ def test_slh_wallet_signer_and_transport(monkeypatch):
     monkeypatch.setattr(pq, "wallet_scheme", lambda wallet: "slh-dsa-shake-128s")
     wrapped = pq.PqMigrationSigner(wallet, password="unused")
     assert wrapped.crypto_type == 6
-    unsigned = SimpleNamespace(
-        crypto_type=6,
-        _pq_migration=True,
+    codec = _golden_codec()
+    call = b"\x00\x00" + bytes(4)
+    unsigned = ex.prepare_extrinsic(
+        codec,
+        call,
         address=wallet.coldkeypub.ss58_address,
         public_key=address,
-        call_data=b"call",
+        crypto_type=6,
         era="00",
         nonce=0,
-        tip=0,
-        tip_asset_id=None,
-        metadata_hash=None,
+        genesis_hash="0x" + "08" * 32,
+        era_block_hash="0x" + "08" * 32,
+        _pq_migration=True,
     )
-    codec = SimpleNamespace()
-    encoded = Mock(return_value=(b"signed", b"hash"))
-    codec.encode_slh_pq_migration_extrinsic = encoded
-    result = ex.attach_signature(codec, unsigned, address + bytes([4]) * 7856)
-    assert result.data == b"signed"
-    assert encoded.call_args.kwargs["signature_version"] == 6
-    assert len(encoded.call_args.kwargs["signature"]) == 7856
+    signature = address + bytes([4]) * 7856
+    # On pre-501 golden.json metadata, the real RuntimeCodec must forward into
+    # bittensor_core.Runtime.encode_slh_pq_migration_extrinsic (no AttributeError)
+    # and fail only because golden.json lacks signature variant index 6.
+    with pytest.raises(ValueError, match="no signature variant with index 6"):
+        ex.attach_signature(codec, unsigned, signature)
+
+    # Verify RuntimeCodec.encode_slh_pq_migration_extrinsic forwards all kwargs
+    # cleanly to self._rt.encode_slh_pq_migration_extrinsic and normalizes output.
+    recorded: list[tuple[bytes, dict]] = []
+
+    class _FakeRuntime:
+        def __getattr__(self, name):
+            return getattr(codec._rt, name)
+
+        def encode_slh_pq_migration_extrinsic(self, call_data, **kwargs):
+            recorded.append((bytes(call_data), dict(kwargs)))
+            return (b"\xde\xad\xbe\xef", bytes([0xAA]) * 32)
+
+    monkeypatch.setattr(codec, "_rt", _FakeRuntime())
+    result = ex.attach_signature(codec, unsigned, signature)
+    assert result.data == b"\xde\xad\xbe\xef"
+    assert result.extrinsic_hash == "0x" + "aa" * 32
+    assert len(recorded) == 1
+    assert recorded[0][0] == call
+    assert recorded[0][1]["public_key"] == address
+    assert recorded[0][1]["signature"] == bytes([4]) * 7856
+    assert recorded[0][1]["signature_version"] == 6
+
+    quoted = asyncio.run(
+        ex.create_signed_extrinsic(
+            codec,
+            call,
+            wrapped,
+            era="00",
+            nonce=0,
+            genesis_hash="0x" + "08" * 32,
+            era_block_hash="0x" + "08" * 32,
+            signature=signature,
+        )
+    )
+    assert quoted.data == result.data
+    assert quoted.extrinsic_hash == result.extrinsic_hash
 
 
 def test_slh_pq_status_normalizes_runtime_scheme(monkeypatch):

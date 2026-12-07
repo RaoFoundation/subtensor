@@ -140,7 +140,8 @@ mod benchmarks {
     use subtensor_runtime_common::{MechId, NetUid, TaoBalance, Token};
 
     #[benchmark]
-    fn swap_authorities(a: Linear<0, 32>) {
+    fn swap_authorities(a: Linear<1, 32>) {
+        use codec::{DecodeAll, Encode};
         // disable admin freeze window
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
 
@@ -150,11 +151,12 @@ mod benchmarks {
         > = BoundedVec::new();
 
         for idx in 1..=a {
-            let authority: <T as pallet::Config>::AuthorityId = account("Authority", idx, 0u32);
-            let result = value.try_push(authority.clone());
-            if result.is_err() {
-                // Handle the error, perhaps by breaking the loop or logging an error message
-            }
+            let raw = sp_core::hashing::blake2_256(&("Authority", idx).encode());
+            let legacy = subtensor_pq_consensus::PqAuthorityId::Legacy(raw);
+            let authority =
+                <T as pallet::Config>::AuthorityId::decode_all(&mut legacy.encode().as_slice())
+                    .unwrap();
+            let _ = value.try_push(authority);
         }
 
         #[extrinsic_call]
@@ -162,11 +164,15 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn schedule_grandpa_change(a: Linear<0, 32>) {
+    fn schedule_grandpa_change(a: Linear<1, 32>) {
+        use codec::Encode;
         // disable admin freeze window
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
         let next_authorities = (1..=a)
-            .map(|idx| account("Authority", idx, 0u32))
+            .map(|idx| {
+                let raw = sp_core::hashing::blake2_256(&("GrandpaAuthority", idx).encode());
+                (sp_consensus_grandpa::AuthorityId::Legacy(raw), 1u64)
+            })
             .collect::<Vec<(sp_consensus_grandpa::AuthorityId, u64)>>();
         let in_blocks = BlockNumberFor::<T>::from(0u32);
 
@@ -1483,24 +1489,41 @@ mod benchmarks {
         BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
     ) {
         use codec::DecodeAll;
-        let seed = [seed; 32];
+        let aura_seed = [seed; 32];
+        let grandpa_seed = [seed.wrapping_add(128); 32];
         let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
-        let public = scheme.public_from_seed(&seed).unwrap();
-        let pop = BoundedVec::truncate_from(
+        let aura_public = scheme.public_from_seed(&aura_seed).unwrap();
+        let grandpa_public = scheme.public_from_seed(&grandpa_seed).unwrap();
+        let aura_pop = BoundedVec::truncate_from(
             scheme
-                .sign(&seed, &public, subtensor_pq_consensus::POP_CONTEXT, None)
+                .sign(
+                    &aura_seed,
+                    &aura_public,
+                    subtensor_pq_consensus::POP_CONTEXT,
+                    None,
+                )
                 .unwrap(),
         );
-        let aura = subtensor_pq_consensus::PqAuthorityId::new(scheme, public.clone()).unwrap();
+        let grandpa_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &grandpa_seed,
+                    &grandpa_public,
+                    subtensor_pq_consensus::POP_CONTEXT,
+                    None,
+                )
+                .unwrap(),
+        );
+        let aura = subtensor_pq_consensus::PqAuthorityId::new(scheme, aura_public).unwrap();
         let aura =
             <T as Config>::AuthorityId::decode_all(&mut aura.to_raw_vec().as_slice()).unwrap();
-        let grandpa = sp_consensus_grandpa::AuthorityId::new(scheme, public).unwrap();
+        let grandpa = sp_consensus_grandpa::AuthorityId::new(scheme, grandpa_public).unwrap();
         (
-            account("pq_authority", u32::from(seed[0]), 0),
+            account("pq_authority", u32::from(seed), 0),
             aura,
-            pop.clone(),
+            aura_pop,
             grandpa,
-            pop,
+            grandpa_pop,
         )
     }
 
@@ -1518,60 +1541,104 @@ mod benchmarks {
             grandpa_pop,
         );
         assert_eq!(SlhAuthorityRegistrations::<T>::get().len(), 1);
-        assert!(AuthorityAccount::<T>::contains_key(aura));
+        assert!(!AuthorityAccount::<T>::contains_key(aura));
     }
 
     #[benchmark]
     fn activate_slh_consensus(n: Linear<1, 32>) {
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-        let legacy = BoundedVec::truncate_from(
-            (1..=n)
-                .map(|index| {
-                    let id: <T as Config>::AuthorityId = account("legacy_authority", index, 0);
-                    AuthorityAccount::<T>::insert(
-                        &id,
-                        account::<T::AccountId>("legacy_owner", index, 0),
-                    );
-                    id
-                })
-                .collect::<Vec<_>>(),
-        );
-        T::Aura::change_authorities(legacy);
         let registrations = (1..=n)
             .map(|seed| {
                 let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
                     benchmark_slh_authority::<T>(seed as u8);
-                AuthorityAccount::<T>::insert(aura.clone(), who);
-                SlhAuthorityRegistration { aura, grandpa }
+                SlhAuthorityRegistration {
+                    account: who,
+                    aura,
+                    grandpa,
+                }
             })
             .collect::<Vec<_>>();
         SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
         #[extrinsic_call]
         _(RawOrigin::Root, Slot::from(1u64), 3u32.into());
         assert!(PqAuraFromSlot::<T>::get().is_some());
+        assert!(PendingAuraAccounts::<T>::get().is_some());
+        assert!(PendingGrandpaRotation::<T>::get().is_some());
     }
 
     #[benchmark]
     fn cancel_slh_consensus_activation() {
-        // Runtime benchmarks start at block zero. Cancellation is valid only in the
-        // same non-genesis block as activation, before GRANDPA emits its digest.
         frame_system::Pallet::<T>::set_block_number(1u32.into());
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-        let legacy: <T as Config>::AuthorityId = account("legacy_authority", 1, 0);
-        T::Aura::change_authorities(BoundedVec::truncate_from(vec![legacy]));
         let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_slh_authority::<T>(200);
         SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
             SlhAuthorityRegistration {
-                aura: aura.clone(),
+                account: who,
+                aura,
                 grandpa,
             },
         ]));
-        AuthorityAccount::<T>::insert(aura, who);
         Pallet::<T>::activate_slh_consensus(RawOrigin::Root.into(), Slot::from(1u64), 3u32.into())
             .unwrap();
         #[extrinsic_call]
         _(RawOrigin::Root);
         assert!(PqAuraFromSlot::<T>::get().is_none());
+        assert!(PendingAuraAccounts::<T>::get().is_none());
+        assert!(PendingGrandpaRotation::<T>::get().is_none());
+    }
+
+    #[benchmark]
+    fn force_activate_slh_consensus(n: Linear<1, 32>) {
+        frame_system::Pallet::<T>::set_block_number(10u32.into());
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let registrations = (1..=n)
+            .map(|seed| {
+                let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
+                    benchmark_slh_authority::<T>(seed as u8);
+                SlhAuthorityRegistration {
+                    account: who,
+                    aura,
+                    grandpa,
+                }
+            })
+            .collect::<Vec<_>>();
+        SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
+        #[extrinsic_call]
+        _(RawOrigin::Root, Slot::from(5u64), 2u32.into(), 8u32.into());
+        assert!(PqAuraFromSlot::<T>::get().is_some());
+        assert!(PendingAuraAccounts::<T>::get().is_some());
+    }
+
+    #[benchmark]
+    fn clear_slh_authority_registrations() {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_slh_authority::<T>(202);
+        SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
+            SlhAuthorityRegistration {
+                account: who,
+                aura,
+                grandpa,
+            },
+        ]));
+        #[extrinsic_call]
+        _(RawOrigin::Root);
+        assert!(SlhAuthorityRegistrations::<T>::get().is_empty());
+    }
+
+    #[benchmark]
+    fn remove_slh_authority() {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_slh_authority::<T>(203);
+        SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
+            SlhAuthorityRegistration {
+                account: who,
+                aura: aura.clone(),
+                grandpa,
+            },
+        ]));
+        #[extrinsic_call]
+        _(RawOrigin::Root, aura);
+        assert!(SlhAuthorityRegistrations::<T>::get().is_empty());
     }
 
     impl_benchmark_test_suite!(AdminUtils, mock::new_test_ext(), mock::Test);

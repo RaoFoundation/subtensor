@@ -29,16 +29,41 @@ be initialized using `build <name>`; otherwise `build` also refuses drift rather
 than silently changing security pins. Review a changed guest, then update its
 artifact, manifest, runtime pin, SDK pin, and receipt fixtures together.
 
-## Canonical mini-secret guest
+## Canonical guests
 
-- crate: `guest`, binary/embedded file: `pq-guest-r0.elf`
-- SDK artifact: `sdk/bittensor-core/guests/pq-guest-r0.elf`
+All current guests are built with:
+
 - builder: `risczero/risc0-guest-builder:r0.1.97.0`
 - builder digest: `sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468`
 - RISC Zero: 3.1.0; `risc0-build` 3.0.7; `cargo-risczero` 3.1.0
 - Rust: `1.97.0-dev (e638c6cfe 2026-07-15)`
-- image ID: `533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`
-- ELF SHA-256: `f560bd32121c80850da0c0a36f5f56d67b5787f8827ea26e5a8721391e1de4ed`
+
+Current canonical pins in `guests.toml`:
+
+- **Mini-secret guest (`pq-guest-r0`, Sr25519 + Ed25519, tagged commitment)**
+  - crate: `guest`, SDK artifact: `sdk/bittensor-core/guests/pq-guest-r0.elf`
+  - runtime constant: `RISC0_MIGRATION_IMAGE_ID`
+  - image ID: `9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534`
+  - ELF SHA-256: `51d818a55ed985fe0d0537cf18fdc93e18ef3b6a15d76581b2de630b67b32d61`
+- **Ledger BIP32-Ed25519 seed guest (`pq-ledger-guest-r0`, tagged commitment)**
+  - crate: `guest/ledger`, SDK artifact: `sdk/bittensor-core/guests/pq-ledger-guest-r0.elf`
+  - runtime constant: `RISC0_LEDGER_SEED_IMAGE_ID`
+  - image ID: `1046db446d4ab0730c93757a87b9e5adb32a0a22f6efa082f3b74429e0a09127`
+  - ELF SHA-256: `17e3766bd4bf635fac86aa69c1f5629416522db5df6c8e476d0bfea935df1346`
+- **EVM secp256k1 seed guest (`pq-evm-guest-r0`, tagged commitment)**
+  - crate: `guest/evm`, SDK artifact: `sdk/bittensor-core/guests/pq-evm-guest-r0.elf`
+  - runtime constant: `RISC0_EVM_SEED_IMAGE_ID`
+  - image ID: `0d3644b45079827b55297cdf59d5b297efeecd3260240ca74adea37eb91b3095`
+  - ELF SHA-256: `2a1dcce4368d541d954ca2c6253a03a7daf2da8567edf6468bbaca630b91411f`
+
+Historical pre-commitment legacy image IDs (`RISC0_LEGACY_MIGRATION_IMAGE_ID`
+`533b087dc6ce9343d211623eb9e0bc82a330791479f1fdd321df19b2e8c41acc`,
+`RISC0_LEGACY_LEDGER_SEED_IMAGE_ID`
+`697decca6b933c3fa0b633c45af40bde6a8c20a64624e1c46dc54f5b86929ef2`, and
+`RISC0_LEGACY_EVM_SEED_IMAGE_ID`
+`f897da548b851541f88cbafc635980a4abcb5f1e5e51b5d3e2675940b4559d1d`) are also
+pinned in `guests.toml` under `[[legacy_guest]]` and verified by
+`check-guest-pins.py`.
 
 The Docker output is a **plain user ELF**, not an encoded `ProgramBinary`. The
 builder strips `.symtab` and `.strtab` with its pinned RISC-V binutils because

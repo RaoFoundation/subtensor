@@ -17,13 +17,16 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from ..mldsa import supports_fixed_profile
 from ..sp_core import (
+    CRYPTO_ECDSA,
+    ECDSA_SIGNATURE_LEN,
     FALCON_CRYPTO_TYPES,
     PQ_CRYPTO_TYPES,
     PQ_PROFILES,
-    REGISTERED_CRYPTO_TYPES,
+    is_hashed_account_key,
     is_stateless_pq,
     pq_lengths,
 )
+from ..sp_core import ss58_decode as _ss58_decode_bytes
 from .codec import is_valid_ss58_address as _is_valid_ss58_address
 from .codec import multisig_account as _multisig_account
 from .codec import ss58_decode as _ss58_decode
@@ -110,6 +113,60 @@ def _require_spec_version(codec, expected: Optional[int]) -> None:
             f"Signing runtime specVersion {codec.spec_version} differs from reviewed {expected}; "
             "regenerate and review the proposal"
         )
+
+
+class _PqQuoteKeypair:
+    """Non-mutating public-only proxy for quoting ML-DSA v3 vs v5 reveal sizes."""
+
+    is_pq_migration = True
+    is_p384_rolling = False
+
+    def __init__(self, keypair: Any, *, crypto_type: int, reveal: bool):
+        self.ss58_address = keypair.ss58_address
+        raw_pub = getattr(keypair, "public_key", None)
+        self.public_key = (
+            bytes(raw_pub)
+            if raw_pub is not None
+            else bytes(_ss58_decode_bytes(keypair.ss58_address))
+        )
+        self.crypto_type = crypto_type
+        self.is_pq_commitment_reveal = reveal
+        self.scheme = getattr(keypair, "scheme", "ml-dsa-65")
+
+
+def _fee_placeholder_signature(keypair: Any) -> bytes:
+    """Build a valid-shape dummy signature/proof matching the signer's wire size."""
+    if is_hashed_account_key(keypair):
+        return bytes(64)
+    if getattr(keypair, "is_pq_migration", False):
+        if getattr(keypair, "is_p384_rolling", False) or getattr(keypair, "crypto_type", None) == 4:
+            return bytes(49 + 96 + 32)
+        raw_pub = getattr(keypair, "public_key", None)
+        account = (
+            bytes(raw_pub)
+            if raw_pub is not None
+            else bytes(_ss58_decode_bytes(keypair.ss58_address))
+        )
+        if (
+            getattr(keypair, "is_pq_commitment_reveal", False)
+            or getattr(keypair, "crypto_type", None) == 5
+        ):
+            # Valid SCALE: signer(32) || compact(1952) || pubkey(1952) || compact(3309) || sig(3309)
+            return (
+                account
+                + ((1952 << 2) | 1).to_bytes(2, "little")
+                + bytes(1952)
+                + ((3309 << 2) | 1).to_bytes(2, "little")
+                + bytes(3309)
+            )
+        if getattr(keypair, "crypto_type", None) == 3:
+            return account + bytes(3309)
+        if getattr(keypair, "crypto_type", None) == 6:
+            return account + bytes(7856)
+        raise ValueError("unsupported PQ migration signature variant for fee estimation")
+    if getattr(keypair, "crypto_type", None) == CRYPTO_ECDSA:
+        return bytes(ECDSA_SIGNATURE_LEN)
+    return bytes(64)
 
 
 class QueryMapResult:
@@ -664,9 +721,7 @@ class SubstrateConnection:
                 block_hash=block_hash,
                 expected_spec_version=expected_spec_version,
             )
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES and not getattr(
-            keypair, "is_pq_migration", False
-        ):
+        if is_hashed_account_key(keypair):
             return await self._sign_hashed(
                 call,
                 keypair,
@@ -729,9 +784,7 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES and not getattr(
-            keypair, "is_pq_migration", False
-        ):
+        if is_hashed_account_key(keypair):
             return await self._sign_hashed(
                 call,
                 keypair,
@@ -742,7 +795,11 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
-        if getattr(keypair, "is_pq_migration", False) and signature is None:
+        if (
+            getattr(keypair, "is_pq_migration", False)
+            and signature is None
+            and not getattr(keypair, "_skip_verify_binding", False)
+        ):
             from ..pq_migration import verify_binding
 
             await verify_binding(self, keypair)
@@ -933,7 +990,7 @@ class SubstrateConnection:
         self, keypair, *, reserve_nonces=False
     ) -> HashedSigningSnapshot:
         """Pin both Shield proofs to finalized authority before signing either."""
-        if keypair.crypto_type not in REGISTERED_CRYPTO_TYPES:
+        if not is_hashed_account_key(keypair):
             raise ValueError("a signing snapshot requires a hashed account")
         finalized = await self.get_chain_finalised_head()
         if not finalized:
@@ -1291,6 +1348,27 @@ class SubstrateConnection:
             error_message=outcome["error_message"],
         )
 
+    async def _is_mldsa_commitment_unrevealed(
+        self, keypair: Any, *, block_hash: Optional[str] = None
+    ) -> bool:
+        if not getattr(keypair, "is_pq_migration", False):
+            return False
+        if (
+            getattr(keypair, "is_p384_rolling", False)
+            or getattr(keypair, "scheme", None) == "slh-dsa-shake-128s"
+            or getattr(keypair, "crypto_type", None) not in (3, 5)
+        ):
+            return False
+        stored = await self.query(
+            "PqKeys", "PqCommitmentOf", [keypair.ss58_address], block_hash=block_hash
+        )
+        if not isinstance(stored, dict):
+            return False
+        alg = stored.get("alg")
+        if isinstance(alg, dict):
+            alg = next(iter(alg), None)
+        return alg in ("MlDsa65", "mlDsa65")
+
     async def get_shielded_payment_info(self, call: Any, keypair: Keypair, *, period: int) -> dict:
         """Quote the real carrier tier without signing or disclosing the inner call.
 
@@ -1298,6 +1376,11 @@ class SubstrateConnection:
         Shield uses the next nonce for the inner transaction and a mortal era for
         both envelopes. Only a zero-filled carrier is sent to the fee RPC.
         """
+        if getattr(keypair, "is_p384_rolling", False):
+            raise ValueError(
+                "MEV Shield is not supported for p384-rolling accounts; "
+                "submit without shielding (--no-mev-shield)"
+            )
         nonce = await self._nonces.next_for(keypair.ss58_address, use_cache=False)
         era = {"period": period}
         if is_stateless_pq(keypair):
@@ -1321,13 +1404,29 @@ class SubstrateConnection:
             return await self.get_payment_info(
                 outer, keypair, nonce=nonce, era=era, _block_hash=block_hash
             )
+        inner_keypair: Any = keypair
+        outer_pq_reveal: Optional[bool] = None
+        if (
+            getattr(keypair, "is_pq_migration", False)
+            and getattr(keypair, "scheme", None) != "slh-dsa-shake-128s"
+            and getattr(keypair, "crypto_type", None) in (3, 5)
+        ):
+            # When an ML-DSA commitment is unrevealed, outer (nonce) performs the v5 reveal
+            # and inner (nonce + 1) runs post-reveal as standard v3.
+            outer_pq_reveal = await self._is_mldsa_commitment_unrevealed(keypair)
+            inner_keypair = _PqQuoteKeypair(keypair, crypto_type=3, reveal=False)
+        inner_placeholder = _fee_placeholder_signature(inner_keypair)
         inner = await self.sign_without_nonce_tracking(
-            call, keypair, nonce=nonce + 1, era=era, signature=bytes(64)
+            call, inner_keypair, nonce=nonce + 1, era=era, signature=inner_placeholder
         )
         size = shielded_ciphertext_size(len(inner.data))
         outer = await self.compose_call(
             "MevShield", "submit_encrypted", {"ciphertext": bytes(size)}
         )
+        if outer_pq_reveal is not None:
+            return await self.get_payment_info(
+                outer, keypair, nonce=nonce, era=era, _pq_reveal=outer_pq_reveal
+            )
         return await self.get_payment_info(outer, keypair, nonce=nonce, era=era)
 
     async def get_payment_info(
@@ -1338,6 +1437,7 @@ class SubstrateConnection:
         nonce: Optional[int] = None,
         era: Optional[dict | str] = None,
         _block_hash: Optional[str] = None,
+        _pq_reveal: Optional[bool] = None,
     ) -> dict:
         """Fee/weight estimation for a call (no valid signature required)."""
         if nonce is None:
@@ -1355,27 +1455,25 @@ class SubstrateConnection:
                 block_hash=block_hash,
             )
         else:
-            block_hash = None
-            placeholder = (
-                b"\x00" * (49 + 96 + 32)
-                if getattr(keypair, "is_p384_rolling", False)
-                else (
-                    b"\x00" * (32 + 1953 + 3312)
-                    if getattr(keypair, "is_pq_commitment_reveal", False)
-                    else (
-                        b"\x00" * (32 + 3309)
-                        if getattr(keypair, "is_pq_migration", False) and keypair.crypto_type == 3
-                        else (
-                            b"\x00" * (32 + 7856)
-                            if getattr(keypair, "is_pq_migration", False)
-                            and keypair.crypto_type == 6
-                            else b"\x00" * 64
-                        )
-                    )
+            block_hash = _block_hash
+            effective_keypair: Any = keypair
+            if (
+                getattr(keypair, "is_pq_migration", False)
+                and not getattr(keypair, "is_p384_rolling", False)
+                and getattr(keypair, "scheme", None) != "slh-dsa-shake-128s"
+                and getattr(keypair, "crypto_type", None) in (3, 5)
+            ):
+                reveal = (
+                    _pq_reveal
+                    if _pq_reveal is not None
+                    else await self._is_mldsa_commitment_unrevealed(keypair, block_hash=block_hash)
                 )
-            )
+                effective_keypair = _PqQuoteKeypair(
+                    keypair, crypto_type=5 if reveal else 3, reveal=reveal
+                )
+            placeholder = _fee_placeholder_signature(effective_keypair)
             extrinsic = await self.sign_without_nonce_tracking(
-                call, keypair, nonce=nonce, era=era, signature=placeholder
+                call, effective_keypair, nonce=nonce, era=era, signature=placeholder
             )
         codec = await self._runtimes.codec_at(block_hash)
         length = len(extrinsic.data)

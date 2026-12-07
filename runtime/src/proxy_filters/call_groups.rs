@@ -329,7 +329,6 @@ call_filter_group!(
     ]
 );
 
-#[cfg(test)]
 call_filter_group!(
     ProxyAnnouncementCalls,
     [RuntimeCall::Proxy(ProxyCall::announce),]
@@ -491,6 +490,8 @@ call_filter_group!(
         RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
         RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
         RuntimeCall::PqKeys(PqKeysCall::evm_call),
+        RuntimeCall::PqKeys(PqKeysCall::evm_create),
+        RuntimeCall::PqKeys(PqKeysCall::evm_create2),
         RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
         // Destination-authorized release of an announce reservation — same
         // coldkey-swap surface as the rest of this group.
@@ -766,6 +767,9 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::register_slh_authority),
         RuntimeCall::AdminUtils(AdminUtilsCall::activate_slh_consensus),
         RuntimeCall::AdminUtils(AdminUtilsCall::cancel_slh_consensus_activation),
+        RuntimeCall::AdminUtils(AdminUtilsCall::force_activate_slh_consensus),
+        RuntimeCall::AdminUtils(AdminUtilsCall::clear_slh_authority_registrations),
+        RuntimeCall::AdminUtils(AdminUtilsCall::remove_slh_authority),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_take),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tx_rate_limit),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weights_set_rate_limit),
@@ -878,6 +882,19 @@ call_filter_group!(SudoSetCodeCalls, [
         where nested(call) == RuntimeCall::System(SystemCall::set_code),
 ]);
 
+// Permanent PQ identity binding calls are denied for every proxy type
+// (including `ProxyType::Any`). Shared by both `proxy_type_filter` and
+// `proxy_filter_mode` so runtime API metadata stays in lockstep.
+call_filter_group!(
+    ProxyDeniedPqBindCalls,
+    [
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
+    ]
+);
+
 // Full inventory of every runtime call, used only by the coverage test that
 // checks it against `RuntimeCall` metadata. Nested in three blocks so the
 // flattened tuple stays within the `CallFilterMetadata` tuple-impl arity;
@@ -910,7 +927,6 @@ pub(super) type InfraCommonCalls = (
     LimitOrdersCalls,
 );
 
-#[cfg(test)]
 pub(super) type AllCalls = (
     WholesalePalletCalls,
     SubtensorSplitCalls,
@@ -918,7 +934,6 @@ pub(super) type AllCalls = (
 );
 
 // Pallets every granting proxy grants in full.
-#[cfg(test)]
 type WholesalePalletCalls = (
     InfraCommonCalls,
     ProxyAnnouncementCalls,
@@ -935,7 +950,6 @@ type WholesalePalletCalls = (
 );
 
 // Balances + pallet-subtensor, split by proxy membership.
-#[cfg(test)]
 type SubtensorSplitCalls = (
     BalanceTransferCalls,
     BalanceMaintenanceCalls,
@@ -967,7 +981,6 @@ type SubtensorSplitCalls = (
 );
 
 // AdminUtils calls and deprecated owner-call shims, split for owner proxies.
-#[cfg(test)]
 type AdminUtilsSplitCalls = (SubnetManagementCalls, RootConfigCalls, OwnerKeyCalls);
 
 #[cfg(test)]

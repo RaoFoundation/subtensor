@@ -22,8 +22,50 @@ pytestmark = [
 ]
 
 
+_SECRET_FLAGS = frozenset(
+    {"--seed", "--mnemonic", "--private-key", "--suri", "--passphrase", "--password"}
+)
+
+
 def redact(text):
-    return re.sub(r"(--(?:seed|mnemonic|private-key)) ([^\s]+)", r"\1 <redacted>", text)
+    return re.sub(
+        r"(--(?:seed|mnemonic|private-key|suri|passphrase|password))(?:\s+|=)([^\s]+)",
+        r"\1 <redacted>",
+        text,
+    )
+
+
+def redact_args(args):
+    redacted = []
+    mask_next = False
+    for arg in args:
+        if mask_next:
+            redacted.append("<redacted>")
+            mask_next = False
+            continue
+        if arg in _SECRET_FLAGS:
+            redacted.append(arg)
+            mask_next = True
+            continue
+        replaced = None
+        for flag in _SECRET_FLAGS:
+            if arg.startswith(flag + "="):
+                replaced = f"{flag}=<redacted>"
+                break
+        redacted.append(replaced if replaced is not None else arg)
+    return tuple(redacted)
+
+
+def _decode_json_stream(text: str):
+    decoder, results, remaining = json.JSONDecoder(), [], text.strip()
+    while remaining:
+        try:
+            value, end = decoder.raw_decode(remaining)
+        except json.JSONDecodeError:
+            break
+        results.append(value)
+        remaining = remaining[end:].strip()
+    return results
 
 
 class MigrationCLI:
@@ -83,24 +125,35 @@ class MigrationCLI:
             stderr=asyncio.subprocess.PIPE,
         )
         out, err = await asyncio.wait_for(process.communicate(), 150)
+        stdout_text = out.decode()
+        stderr_text = err.decode()
+        safe_args = redact_args(args)
+        self.last_returncode = process.returncode
+        self.last_stdout = redact(stdout_text)
+        self.last_stderr = redact(stderr_text)
         self.evidence.append(
             {
                 "wallet": wallet,
-                "args": args,
+                "args": safe_args,
                 "code": process.returncode,
-                "stdout": redact(out.decode()),
-                "stderr": redact(err.decode()),
+                "stdout": self.last_stdout,
+                "stderr": self.last_stderr,
             }
         )
         if ok and process.returncode != 0:
             self.save_evidence()
-            assert process.returncode == 0, out.decode() + err.decode()
-        decoder, results, remaining = json.JSONDecoder(), [], out.decode().strip()
+            assert process.returncode == 0, self.last_stdout + self.last_stderr
+        if not ok and process.returncode == 0:
+            self.save_evidence()
+            assert process.returncode != 0, (
+                f"expected non-zero exit for {safe_args!r}, got 0: "
+                + self.last_stdout
+                + self.last_stderr
+            )
+        results = _decode_json_stream(stdout_text)
+        if not results and not ok:
+            results = _decode_json_stream(stderr_text)
         self.save_evidence()
-        while remaining:
-            value, end = decoder.raw_decode(remaining)
-            results.append(value)
-            remaining = remaining[end:].strip()
         return results[-1] if results else None
 
     def write_evidence(self, location, append=False, heading=None):
@@ -228,11 +281,16 @@ async def test_pq_migration_cli_mnemonic_transfer_and_refusals(tmp_path):
                 "stderr": "",
             }
         )
-        await run.cli("source", "wallet", "migrate", "--pq-wallet-name", "derived-pq", ok=False)
+        derived_refusal = await run.cli(
+            "source", "wallet", "migrate", "--pq-wallet-name", "derived-pq", ok=False
+        )
+        assert isinstance(derived_refusal, dict) and "error" in derived_refusal
+        assert "mini secret" in derived_refusal["error"]
         stub = await run.cli(
             "source", "wallet", "migrate", "--pq-wallet-name", "stub", "--zk", ok=False
         )
-        assert stub is None or not stub.get("success", False)
+        assert isinstance(stub, dict) and "error" in stub
+        assert "prover" in stub["error"].lower() or "mini secret" in stub["error"].lower()
         if location := os.getenv("E2E_EVIDENCE_DIR"):
             run.write_evidence(location)
 
@@ -308,9 +366,9 @@ async def test_pq_migration_cli_ec_freeze_and_unfreeze(tmp_path):
             frozen_migration = await run.cli(
                 "unbound", "wallet", "migrate", "--pq-wallet-name", "frozen-pq", ok=False
             )
-            assert frozen_migration is None or "EC binding is frozen" in json.dumps(
-                frozen_migration
-            )
+            assert isinstance(frozen_migration, dict) and "error" in frozen_migration
+            assert "EC binding is frozen" in frozen_migration["error"]
+            assert "EC binding is frozen" in run.last_stderr
         finally:
             await set_frozen(client, False)
         status = await run.cli("unbound", "wallet", "pq-status")

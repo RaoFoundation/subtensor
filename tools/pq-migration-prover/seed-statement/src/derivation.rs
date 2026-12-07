@@ -209,35 +209,98 @@ pub fn pq_seed_from_bip39(seed: &[u8; 64], path: &[u32], domain: &[u8]) -> [u8; 
     hash.finalize().into()
 }
 
+pub fn try_validate_path(path: &[u32]) -> Result<(), &'static str> {
+    if path.is_empty() || path.len() > MAX_DERIVATION_DEPTH {
+        return Err("BIP32 path depth must be between 1 and 8");
+    }
+    Ok(())
+}
+
+pub fn try_validate_ledger_path(path: &[u32]) -> Result<(), &'static str> {
+    try_validate_path(path)?;
+    if path.iter().any(|&index| index & HARDENED == 0) {
+        return Err("Ledger paths must be hardened");
+    }
+    Ok(())
+}
+
+pub fn try_derive_ledger_ed25519_seed(
+    seed: &[u8; 64],
+    path: &[u32],
+) -> Result<[u8; 32], &'static str> {
+    try_validate_ledger_path(path)?;
+    Ok(derive_ledger_ed25519_seed(seed, path))
+}
+
+pub fn try_derive_ledger_ed25519_public(
+    seed: &[u8; 64],
+    path: &[u32],
+) -> Result<[u8; 32], &'static str> {
+    try_validate_ledger_path(path)?;
+    Ok(derive_ledger_ed25519_public(seed, path))
+}
+
+pub fn try_derive_evm_secp256k1_address(
+    seed: &[u8; 64],
+    path: &[u32],
+) -> Result<[u8; 20], &'static str> {
+    try_validate_path(path)?;
+    let master = Zeroizing::new(hmac_sha512(b"Bitcoin seed", seed));
+    let master_il: &[u8; 32] = master[..32].try_into().expect("32 bytes");
+    if secp_scalar(master_il).is_none() {
+        return Err("BIP32 master IL is invalid");
+    }
+    let mut scalar = [0u8; 32];
+    scalar.copy_from_slice(master_il);
+    let mut chain_code = [0u8; 32];
+    chain_code.copy_from_slice(&master[32..]);
+    let mut xprv = Secp256k1Xprv { scalar, chain_code };
+    for &index in path {
+        let mut data = Zeroizing::new([0u8; 37]);
+        if index & HARDENED != 0 {
+            data[1..33].copy_from_slice(&xprv.scalar);
+        } else {
+            let encoded = secp_public(&xprv);
+            data[..33].copy_from_slice(encoded.as_bytes());
+        }
+        data[33..].copy_from_slice(&index.to_be_bytes());
+        let mut child = Zeroizing::new(hmac_sha512(&xprv.chain_code, data.as_ref()));
+        let child_il: &[u8; 32] = child[..32].try_into().expect("32 bytes");
+        let Some(il) = secp_scalar(child_il) else {
+            return Err("BIP32 child IL is invalid");
+        };
+        let Some(parent) = secp_scalar(&xprv.scalar) else {
+            return Err("BIP32 parent key is invalid");
+        };
+        let sum = il + parent;
+        if bool::from(sum.is_zero()) {
+            return Err("BIP32 child key is zero");
+        }
+        xprv.scalar = sum.to_bytes().into();
+        xprv.chain_code.copy_from_slice(&child[32..]);
+        child.zeroize();
+    }
+    let secret =
+        SecretKey::from_bytes((&xprv.scalar).into()).map_err(|_| "invalid secp256k1 key")?;
+    let public = secret.public_key().to_encoded_point(false);
+    let encoded = public.as_bytes();
+    let hash = keccak256(&encoded[1..]);
+    Ok(hash[12..].try_into().expect("20 bytes"))
+}
+
+pub fn try_pq_seed_from_bip39(
+    seed: &[u8; 64],
+    path: &[u32],
+    domain: &[u8],
+) -> Result<[u8; 32], &'static str> {
+    try_validate_path(path)?;
+    Ok(pq_seed_from_bip39(seed, path, domain))
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
-    use alloc::vec::Vec;
-
-    const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    const MNE_1: &str = "open jelly jeans corn ketchup supreme brief element armed lens vault weather original scissors rug priority vicious lesson raven spot gossip powder person volcano";
-
-    fn seed(phrase: &str, passphrase: &str) -> [u8; 64] {
-        crate::bip39_seed_from_mnemonic(phrase, passphrase)
-    }
-
-    fn hex(bytes: &[u8]) -> Vec<u8> {
-        let alphabet = b"0123456789abcdef";
-        bytes
-            .iter()
-            .flat_map(|byte| {
-                [
-                    alphabet[(byte >> 4) as usize],
-                    alphabet[(byte & 15) as usize],
-                ]
-            })
-            .collect()
-    }
-
-    fn assert_hex(actual: &[u8], expected: &str) {
-        assert_eq!(hex(actual), expected.as_bytes());
-    }
 
     fn ledger_path(coin: u32, account: u32, index: u32) -> [u32; 5] {
         [
@@ -250,58 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn ledger_matches_polkadot_js_vectors() {
-        let abandon = seed(ABANDON, "");
-        let mne = seed(MNE_1, "testing");
-        assert_hex(
-            &derive_ledger_ed25519_seed(&abandon, &ledger_path(354, 0, 0)),
-            "e8c68348586d53e4e8d1a864b0e4e17c75e4eb06e0c63c1432bef2ba29e69d41",
-        );
-        assert_hex(
-            &derive_ledger_ed25519_public(&abandon, &ledger_path(354, 0, 0)),
-            "45ba94a6b068f7330138bdb2f94e4c3fb89fc8b972c62cc398bd9e97147f79cb",
-        );
-        assert_hex(
-            &derive_ledger_ed25519_public(&abandon, &ledger_path(354, 0, 1)),
-            "26d2f335f575f7ba324d407ce6c5e7cecbde5fdcece2b3584db0c3149a5c8680",
-        );
-        assert_hex(
-            &derive_ledger_ed25519_seed(&mne, &ledger_path(354, 0, 0)),
-            "3890e8db837eba3f8f25215c753e1091062298ce671a51441e7ef89a7adc4f48",
-        );
-        assert_hex(
-            &derive_ledger_ed25519_seed(&abandon, &ledger_path(434, 0, 0)),
-            "98cb4e14e0e08ea876f88d728545ea7572dc07dbbe69f1731c418fb827e69d41",
-        );
-        // @polkadot/util-crypto derives f05d29... for MNE_1 plus the 25th
-        // word "testing". f06730... is the same path without that passphrase.
-        assert_hex(
-            &derive_ledger_ed25519_seed(&mne, &ledger_path(434, 5, 7)),
-            "f05d29e3fc9090386625bbd71e78fefd45141586f9b1e41c87d473997edc4f48",
-        );
-        let no_passphrase = seed(MNE_1, "");
-        assert_hex(
-            &derive_ledger_ed25519_seed(&no_passphrase, &ledger_path(434, 5, 7)),
-            "f06730efb1e6ea59ac752a7c3620fade3909062fb88597856cc3af72045fa65a",
-        );
-    }
-
-    #[test]
-    fn evm_matches_independently_verified_vectors() {
-        let seed = seed(ABANDON, "");
-        let first = [44 | HARDENED, 60 | HARDENED, HARDENED, 0, 0];
-        let second = [44 | HARDENED, 60 | HARDENED, HARDENED, 0, 1];
-        assert_hex(
-            &derive_evm_secp256k1_address(&seed, &first),
-            "9858effd232b4033e47d90003d41ec34ecaeda94",
-        );
-        assert_hex(
-            &derive_evm_secp256k1_address(&seed, &second),
-            "6fac4d18c912343bf86fa7049364dd4e424ab9c0",
-        );
-    }
-
-    #[test]
     fn ledger_rejects_non_hardened_path() {
         let seed = [7; 64];
         let result = std::panic::catch_unwind(|| derive_ledger_ed25519_public(&seed, &[0]));
@@ -309,43 +320,166 @@ mod tests {
     }
 
     #[test]
-    fn guest_statement_rejects_an_uncommitted_pq_public_hash() {
-        let seed = seed(ABANDON, "");
+    fn fallible_derivation_validates_paths_without_panicking() {
+        let seed = [7; 64];
+        assert!(try_validate_path(&[]).is_err());
+        assert!(try_validate_path(&[HARDENED; MAX_DERIVATION_DEPTH + 1]).is_err());
+        assert!(try_validate_ledger_path(&[44 | HARDENED, 354 | HARDENED, 0]).is_err());
+        assert!(try_derive_ledger_ed25519_seed(&seed, &[0]).is_err());
+        assert!(try_derive_ledger_ed25519_public(&seed, &[0]).is_err());
+        assert!(try_derive_evm_secp256k1_address(&seed, &[]).is_err());
+        assert!(try_pq_seed_from_bip39(&seed, &[], crate::LEDGER_PQ_DOMAIN).is_err());
+
         let path = ledger_path(354, 0, 0);
-        let encoded_path = scale_path(&path)[1..].to_vec();
-        let pq_seed = pq_seed_from_bip39(&seed, &path, crate::LEDGER_PQ_DOMAIN);
-        let unrelated = pq_seed_from_bip39(&seed, &path, b"another-domain");
-        let public = [7; crate::PQ_PUBLIC_LEN];
-        let input = crate::PublicInputs {
-            address: derive_ledger_ed25519_public(&seed, &path),
-            scheme: crate::CLASSICAL_LEDGER_ED25519_BIP32,
-            pq_scheme: crate::KEY_ALG_ML_DSA_65,
-            pq_public_hash: crate::key_commitment_hash(crate::KEY_ALG_ML_DSA_65, &unrelated),
-            genesis_hash: [0x42; 32],
-        };
-        assert!(
-            std::panic::catch_unwind(|| {
-                crate::prove_ledger_statement(seed, encoded_path, input, &public)
-            })
-            .is_err()
+        assert_eq!(
+            try_derive_ledger_ed25519_public(&seed, &path).unwrap(),
+            derive_ledger_ed25519_public(&seed, &path)
         );
-        assert_eq!(public.len(), crate::PQ_PUBLIC_LEN);
-        assert_ne!(pq_seed, unrelated);
+        let evm_path = [44 | HARDENED, 60 | HARDENED, HARDENED, 0, 0];
+        assert_eq!(
+            try_derive_evm_secp256k1_address(&seed, &evm_path).unwrap(),
+            derive_evm_secp256k1_address(&seed, &evm_path)
+        );
+        assert_eq!(
+            try_pq_seed_from_bip39(&seed, &path, crate::LEDGER_PQ_DOMAIN).unwrap(),
+            pq_seed_from_bip39(&seed, &path, crate::LEDGER_PQ_DOMAIN)
+        );
     }
 
-    #[test]
-    fn pq_seed_matches_independent_blake2b_vector() {
-        // Independent host calculation:
-        // BLAKE2b-256(BIP39 seed || domain || SCALE([44', 354', 0', 0', 0'])).
-        let seed = seed(ABANDON, "");
-        let path = ledger_path(354, 0, 0);
-        assert_hex(
-            &scale_path(&path),
-            "142c00008062010080000000800000008000000080",
-        );
-        assert_hex(
-            &pq_seed_from_bip39(&seed, &path, b"bittensor/ml-dsa-65/ledger-ed25519"),
-            "ea9520a5ba040f9dbef83162be632dc14f13c37f952e168238f025acf85d1b0a",
-        );
+    #[cfg(feature = "host-mnemonic")]
+    mod host_mnemonic_tests {
+        use super::*;
+        use alloc::vec::Vec;
+
+        fn hex(bytes: &[u8]) -> Vec<u8> {
+            let alphabet = b"0123456789abcdef";
+            bytes
+                .iter()
+                .flat_map(|byte| {
+                    [
+                        alphabet[(byte >> 4) as usize],
+                        alphabet[(byte & 15) as usize],
+                    ]
+                })
+                .collect()
+        }
+
+        fn assert_hex(actual: &[u8], expected: &str) {
+            assert_eq!(hex(actual), expected.as_bytes());
+        }
+
+        const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        const MNE_1: &str = "open jelly jeans corn ketchup supreme brief element armed lens vault weather original scissors rug priority vicious lesson raven spot gossip powder person volcano";
+
+        fn seed(phrase: &str, passphrase: &str) -> [u8; 64] {
+            crate::bip39_seed_from_mnemonic(phrase, passphrase)
+        }
+
+        #[test]
+        fn bip39_passphrase_nfkd_normalization_matches_standard() {
+            // NFC ("caf\u{00e9}") and NFD ("cafe\u{0301}") must derive the identical BIP-39 seed.
+            let nfc = seed(ABANDON, "caf\u{00e9}");
+            let nfd = seed(ABANDON, "cafe\u{0301}");
+            assert_eq!(nfc, nfd);
+            let parsed = parity_bip39::Mnemonic::parse_normalized(ABANDON).unwrap();
+            assert_eq!(nfc, parsed.to_seed("caf\u{00e9}"));
+            assert_eq!(nfd, parsed.to_seed("cafe\u{0301}"));
+            // Compatibility decomposition (NFKD): fullwidth Latin vs ASCII.
+            assert_eq!(seed(ABANDON, "\u{ff21}\u{ff22}"), seed(ABANDON, "AB"));
+            assert_ne!(nfc, seed(ABANDON, "cafe"));
+        }
+
+        #[test]
+        fn ledger_matches_polkadot_js_vectors() {
+            let abandon = seed(ABANDON, "");
+            let mne = seed(MNE_1, "testing");
+            assert_hex(
+                &derive_ledger_ed25519_seed(&abandon, &ledger_path(354, 0, 0)),
+                "e8c68348586d53e4e8d1a864b0e4e17c75e4eb06e0c63c1432bef2ba29e69d41",
+            );
+            assert_hex(
+                &derive_ledger_ed25519_public(&abandon, &ledger_path(354, 0, 0)),
+                "45ba94a6b068f7330138bdb2f94e4c3fb89fc8b972c62cc398bd9e97147f79cb",
+            );
+            assert_hex(
+                &derive_ledger_ed25519_public(&abandon, &ledger_path(354, 0, 1)),
+                "26d2f335f575f7ba324d407ce6c5e7cecbde5fdcece2b3584db0c3149a5c8680",
+            );
+            assert_hex(
+                &derive_ledger_ed25519_seed(&mne, &ledger_path(354, 0, 0)),
+                "3890e8db837eba3f8f25215c753e1091062298ce671a51441e7ef89a7adc4f48",
+            );
+            assert_hex(
+                &derive_ledger_ed25519_seed(&abandon, &ledger_path(434, 0, 0)),
+                "98cb4e14e0e08ea876f88d728545ea7572dc07dbbe69f1731c418fb827e69d41",
+            );
+            // @polkadot/util-crypto derives f05d29... for MNE_1 plus the 25th
+            // word "testing". f06730... is the same path without that passphrase.
+            assert_hex(
+                &derive_ledger_ed25519_seed(&mne, &ledger_path(434, 5, 7)),
+                "f05d29e3fc9090386625bbd71e78fefd45141586f9b1e41c87d473997edc4f48",
+            );
+            let no_passphrase = seed(MNE_1, "");
+            assert_hex(
+                &derive_ledger_ed25519_seed(&no_passphrase, &ledger_path(434, 5, 7)),
+                "f06730efb1e6ea59ac752a7c3620fade3909062fb88597856cc3af72045fa65a",
+            );
+        }
+
+        #[test]
+        fn evm_matches_independently_verified_vectors() {
+            let seed = seed(ABANDON, "");
+            let first = [44 | HARDENED, 60 | HARDENED, HARDENED, 0, 0];
+            let second = [44 | HARDENED, 60 | HARDENED, HARDENED, 0, 1];
+            assert_hex(
+                &derive_evm_secp256k1_address(&seed, &first),
+                "9858effd232b4033e47d90003d41ec34ecaeda94",
+            );
+            assert_hex(
+                &derive_evm_secp256k1_address(&seed, &second),
+                "6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+            );
+        }
+
+        #[test]
+        fn guest_statement_rejects_an_uncommitted_pq_public_hash() {
+            let seed = seed(ABANDON, "");
+            let path = ledger_path(354, 0, 0);
+            let encoded_path = scale_path(&path)[1..].to_vec();
+            let pq_seed = pq_seed_from_bip39(&seed, &path, crate::LEDGER_PQ_DOMAIN);
+            let unrelated = pq_seed_from_bip39(&seed, &path, b"another-domain");
+            let public = [7; crate::PQ_PUBLIC_LEN];
+            let input = crate::PublicInputs {
+                address: derive_ledger_ed25519_public(&seed, &path),
+                scheme: crate::CLASSICAL_LEDGER_ED25519_BIP32,
+                pq_scheme: crate::KEY_ALG_ML_DSA_65,
+                pq_public_hash: crate::key_commitment_hash(crate::KEY_ALG_ML_DSA_65, &unrelated),
+                genesis_hash: [0x42; 32],
+            };
+            assert!(
+                std::panic::catch_unwind(|| {
+                    crate::prove_ledger_statement(seed, encoded_path, input, &public)
+                })
+                .is_err()
+            );
+            assert_eq!(public.len(), crate::PQ_PUBLIC_LEN);
+            assert_ne!(pq_seed, unrelated);
+        }
+
+        #[test]
+        fn pq_seed_matches_independent_blake2b_vector() {
+            // Independent host calculation:
+            // BLAKE2b-256(BIP39 seed || domain || SCALE([44', 354', 0', 0', 0'])).
+            let seed = seed(ABANDON, "");
+            let path = ledger_path(354, 0, 0);
+            assert_hex(
+                &scale_path(&path),
+                "142c00008062010080000000800000008000000080",
+            );
+            assert_hex(
+                &pq_seed_from_bip39(&seed, &path, b"bittensor/ml-dsa-65/ledger-ed25519"),
+                "ea9520a5ba040f9dbef83162be632dc14f13c37f952e168238f025acf85d1b0a",
+            );
+        }
     }
 }

@@ -1769,7 +1769,11 @@ mod dispatches {
         /// May emit a `EvmKeyAssociated` event on success
         #[pallet::call_index(93)]
         #[pallet::weight((
-            <T as crate::pallet::Config>::WeightInfo::associate_evm_key(),
+            <T as crate::pallet::Config>::WeightInfo::associate_evm_key().saturating_add(
+                <<T as crate::pallet::Config>::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<
+                    T::AccountId,
+                >>::ethereum_authority_weight(),
+            ),
             DispatchClass::Normal,
             Pays::No
         ))]

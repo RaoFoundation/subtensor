@@ -23,16 +23,14 @@ pub(crate) mod opts;
 use core::ops::Deref;
 use std::{path::PathBuf, rc::Rc};
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 
 #[cfg(feature = "bonsai")]
 use self::bonsai::BonsaiProver;
 
 use self::{default::DefaultProver, external::ExternalProver, opts::ProverOpts};
 
-use crate::{
-    get_version, host::prove_info::ProveInfo, ExecutorEnv, Receipt, SessionInfo, VerifierContext,
-};
+use crate::{host::prove_info::ProveInfo, ExecutorEnv, Receipt, SessionInfo, VerifierContext};
 
 /// A Prover can execute a given ELF binary and produce a
 /// [Receipt] that can be used to verify correct computation.
@@ -257,23 +255,6 @@ pub(crate) fn get_r0vm_path() -> Result<PathBuf> {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
-        }
-    }
-
-    let mut version = get_version().map_err(|err| anyhow!(err))?;
-    tracing::debug!("version: {version}");
-
-    if let Ok(rzup) = rzup::Rzup::new() {
-        if let Ok(dir) = rzup.get_version_dir(&rzup::Component::R0Vm, &version) {
-            return Ok(dir.join("r0vm"));
-        }
-
-        // Try again, but with these fields stripped
-        version.patch = 0;
-        version.build = Default::default();
-
-        if let Ok(dir) = rzup.get_version_dir(&rzup::Component::R0Vm, &version) {
-            return Ok(dir.join("r0vm"));
         }
     }
 

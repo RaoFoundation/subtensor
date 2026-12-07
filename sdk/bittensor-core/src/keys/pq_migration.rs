@@ -14,6 +14,8 @@ use sha3::{
     Shake256,
 };
 use subtensor_hashed::mldsa;
+#[cfg(feature = "host")]
+use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
 use crate::error::CoreError;
@@ -39,11 +41,11 @@ fn crypto_err(message: impl Into<String>) -> CoreError {
 }
 
 /// Derive the FIPS 204 ξ input from a Substrate mini secret or raw 32-byte seed.
-pub fn derive_pq_seed(mini_secret: &[u8; 32]) -> [u8; 32] {
+pub fn derive_pq_seed(mini_secret: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let mut hasher = Blake2b::<U32>::new();
     Digest::update(&mut hasher, mini_secret);
     Digest::update(&mut hasher, DERIVATION_DOMAIN);
-    hasher.finalize().into()
+    Zeroizing::new(hasher.finalize().into())
 }
 
 /// Recover a mini secret using the runtime's exact entropy/PBKDF2 convention.
@@ -54,6 +56,7 @@ pub fn mini_secret_from_mnemonic(
     let parsed = Mnemonic::parse_normalized(mnemonic)
         .map_err(|error| crypto_err(format!("invalid mnemonic: {error}")))?;
     let (entropy, len) = parsed.to_entropy_array();
+    let entropy = Zeroizing::new(entropy);
     let secret = substrate_bip39::mini_secret_from_entropy(
         entropy
             .get(..len)
@@ -80,11 +83,19 @@ impl PqMigrationKeypair {
         OsRng
             .try_fill_bytes(seed.as_mut())
             .map_err(|_| crypto_err("PQ key generation randomness unavailable"))?;
-        Self::from_pq_seed(*seed)
+        Self::from_pq_seed_ref(&seed)
     }
 
     pub fn from_mini_secret(mini_secret: &[u8; 32]) -> Result<Self, CoreError> {
-        let seed = Zeroizing::new(derive_pq_seed(mini_secret));
+        let seed = derive_pq_seed(mini_secret);
+        let public = mldsa::public_key_from_seed(&seed).map_err(crypto_err)?;
+        Ok(Self { seed, public })
+    }
+
+    /// Construct from a borrowed 32-byte PQ seed without copying an unzeroized array.
+    #[doc(hidden)]
+    pub fn from_pq_seed_ref(seed: &[u8; 32]) -> Result<Self, CoreError> {
+        let seed = Zeroizing::new(*seed);
         let public = mldsa::public_key_from_seed(&seed).map_err(crypto_err)?;
         Ok(Self { seed, public })
     }
@@ -94,13 +105,30 @@ impl PqMigrationKeypair {
     #[doc(hidden)]
     pub fn from_pq_seed(seed: [u8; 32]) -> Result<Self, CoreError> {
         let seed = Zeroizing::new(seed);
-        let public = mldsa::public_key_from_seed(&seed).map_err(crypto_err)?;
-        Ok(Self { seed, public })
+        Self::from_pq_seed_ref(&seed)
     }
 
     #[doc(hidden)]
-    pub fn pq_seed_bytes(&self) -> [u8; 32] {
-        *self.seed
+    pub fn pq_seed_bytes(&self) -> Zeroizing<[u8; 32]> {
+        self.seed.clone()
+    }
+
+    pub fn p384_rolling_keypair(&self, index: u32) -> super::P384RollingKeypair {
+        super::P384RollingKeypair::from_pq_seed(&self.seed, index)
+    }
+
+    pub fn recover_p384_rolling(
+        &self,
+        expected_commitment: [u8; 32],
+        start_index: u32,
+        max_steps: u32,
+    ) -> Option<super::P384RollingKeypair> {
+        super::P384RollingKeypair::recover_from(
+            self.seed.as_slice(),
+            expected_commitment,
+            start_index,
+            max_steps,
+        )
     }
 
     pub fn from_mnemonic(mnemonic: &str, password: Option<&str>) -> Result<Self, CoreError> {
@@ -149,20 +177,8 @@ impl PqMigrationKeypair {
         let signature = mldsa::sign_message(&self.seed, payload, PQ_TRANSACTION_CONTEXT, &random)
             .map_err(crypto_err)?;
         let mut encoded = address.to_vec();
-        codec::Encode::encode_to(
-            &sp_core::bounded_vec::BoundedVec::<u8, sp_core::ConstU32<1952>>::try_from(
-                self.public.to_vec(),
-            )
-            .map_err(|_| crypto_err("ML-DSA public key length"))?,
-            &mut encoded,
-        );
-        codec::Encode::encode_to(
-            &sp_core::bounded_vec::BoundedVec::<u8, sp_core::ConstU32<3309>>::try_from(
-                signature.to_vec(),
-            )
-            .map_err(|_| crypto_err("ML-DSA signature length"))?,
-            &mut encoded,
-        );
+        codec::Encode::encode_to(&self.public.as_slice(), &mut encoded);
+        codec::Encode::encode_to(&signature.as_slice(), &mut encoded);
         Ok(encoded)
     }
 
@@ -232,22 +248,62 @@ pub fn verify_ec_binding(
 }
 
 #[cfg(feature = "host")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PqKeyfileJson {
+    #[serde(rename = "accountId")]
+    account_id: String,
+    #[serde(rename = "ss58Address", default)]
+    ss58_address: Option<String>,
+    #[serde(rename = "pqPublicKey")]
+    pq_public_key: String,
+    #[serde(rename = "secretSeed")]
+    secret_seed: String,
+    #[serde(rename = "cryptoType")]
+    crypto_type: u8,
+    #[serde(rename = "keyType")]
+    key_type: String,
+    version: u64,
+}
+
+#[cfg(feature = "host")]
+impl Drop for PqKeyfileJson {
+    fn drop(&mut self) {
+        self.secret_seed.zeroize();
+    }
+}
+
+#[cfg(feature = "host")]
+fn decode_hex_field(encoded: &str) -> Result<Vec<u8>, CoreError> {
+    hex::decode(encoded.trim_start_matches("0x"))
+        .map_err(|_| CoreError::Keyfile("invalid PQ migration keyfile".into()))
+}
+
+#[cfg(feature = "host")]
+fn decode_secret_hex_field(encoded: &str) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    hex::decode(encoded.trim_start_matches("0x"))
+        .map(Zeroizing::new)
+        .map_err(|_| CoreError::Keyfile("invalid PQ migration keyfile".into()))
+}
+
+#[cfg(feature = "host")]
 pub fn pq_keyfile_data(
     key: &PqMigrationKeypair,
     address: [u8; 32],
     ss58_format: u16,
-) -> Result<Vec<u8>, CoreError> {
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
     // Store only the derived seed; the source mini secret is never serialized.
-    let value = serde_json::json!({
-        "accountId": format!("0x{}", hex::encode(address)),
-        "ss58Address": super::ss58_from_public(address, ss58_format),
-        "pqPublicKey": format!("0x{}", hex::encode(key.public)),
-        "secretSeed": format!("0x{}", hex::encode(key.seed.as_slice())),
-        "cryptoType": super::CRYPTO_SR25519,
-        "keyType": "pqMigrationMlDsa65",
-        "version": 1,
-    });
-    serde_json::to_vec(&value).map_err(|error| CoreError::Keyfile(error.to_string()))
+    let keyfile = PqKeyfileJson {
+        account_id: format!("0x{}", hex::encode(address)),
+        ss58_address: Some(super::ss58_from_public(address, ss58_format)),
+        pq_public_key: format!("0x{}", hex::encode(key.public)),
+        secret_seed: format!("0x{}", hex::encode(key.seed.as_slice())),
+        crypto_type: super::CRYPTO_SR25519,
+        key_type: "pqMigrationMlDsa65".into(),
+        version: 1,
+    };
+    serde_json::to_vec(&keyfile)
+        .map(Zeroizing::new)
+        .map_err(|error| CoreError::Keyfile(error.to_string()))
 }
 
 #[cfg(feature = "host")]
@@ -255,24 +311,16 @@ pub fn pq_keypair_from_keyfile_data(
     data: &[u8],
     expected_address: Option<[u8; 32]>,
 ) -> Result<(PqMigrationKeypair, [u8; 32]), CoreError> {
-    let value: serde_json::Value = serde_json::from_slice(data)
+    let keyfile: PqKeyfileJson = serde_json::from_slice(data)
         .map_err(|error| CoreError::Keyfile(format!("invalid PQ keyfile: {error}")))?;
     let invalid = || CoreError::Keyfile("invalid PQ migration keyfile".into());
-    if value.get("keyType").and_then(|v| v.as_str()) != Some("pqMigrationMlDsa65")
-        || value.get("version").and_then(|v| v.as_u64()) != Some(1)
-        || value.get("cryptoType").and_then(|v| v.as_u64())
-            != Some(u64::from(super::CRYPTO_SR25519))
+    if keyfile.key_type != "pqMigrationMlDsa65"
+        || keyfile.version != 1
+        || keyfile.crypto_type != super::CRYPTO_SR25519
     {
         return Err(invalid());
     }
-    let decode = |field: &str| -> Result<Vec<u8>, CoreError> {
-        let encoded = value
-            .get(field)
-            .and_then(|v| v.as_str())
-            .ok_or_else(invalid)?;
-        hex::decode(encoded.trim_start_matches("0x")).map_err(|_| invalid())
-    };
-    let address: [u8; 32] = decode("accountId")?
+    let address: [u8; 32] = decode_hex_field(&keyfile.account_id)?
         .as_slice()
         .try_into()
         .map_err(|_| invalid())?;
@@ -281,28 +329,25 @@ pub fn pq_keypair_from_keyfile_data(
             "PQ keyfile does not match the requested bound address".into(),
         ));
     }
-    let public: mldsa::PublicKeyBytes = decode("pqPublicKey")?
+    let public: mldsa::PublicKeyBytes = decode_hex_field(&keyfile.pq_public_key)?
         .as_slice()
         .try_into()
         .map_err(|_| invalid())?;
-    let seed = Zeroizing::new(
-        <[u8; 32]>::try_from(decode("secretSeed")?.as_slice()).map_err(|_| invalid())?,
-    );
+    let raw_seed = decode_secret_hex_field(&keyfile.secret_seed)?;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if raw_seed.len() != 32 {
+        return Err(invalid());
+    }
+    seed.copy_from_slice(&raw_seed);
     if mldsa::public_key_from_seed(&seed).map_err(crypto_err)? != public {
         return Err(CoreError::Keyfile(
             "PQ keyfile public key does not match its secret seed".into(),
         ));
     }
-    if value.get("ss58Address").and_then(|v| v.as_str())
-        != Some(super::ss58_from_public(address, super::DEFAULT_SS58_FORMAT).as_str())
-        && value.get("ss58Address").is_some()
-    {
-        // Address bytes are canonical; SS58 prefixes may differ by network.
-        let stored = value
-            .get("ss58Address")
-            .and_then(|v| v.as_str())
-            .ok_or_else(invalid)?;
-        if super::public_key_from_ss58(stored)? != address {
+    if let Some(stored) = keyfile.ss58_address.as_deref() {
+        if stored != super::ss58_from_public(address, super::DEFAULT_SS58_FORMAT)
+            && super::public_key_from_ss58(stored)? != address
+        {
             return Err(CoreError::Keyfile("PQ keyfile address mismatch".into()));
         }
     }
@@ -310,17 +355,16 @@ pub fn pq_keypair_from_keyfile_data(
 }
 
 /// Derive the three 16-byte FIPS 205 seeds in one domain-separated SHAKE256 pass.
-pub fn derive_slh_pq_seed(mini_secret: &[u8; 32]) -> [u8; 48] {
+pub fn derive_slh_pq_seed(mini_secret: &[u8; 32]) -> Zeroizing<[u8; 48]> {
     let mut hasher = Shake256::default();
     hasher.update(SLH_DERIVATION_DOMAIN);
     hasher.update(mini_secret);
     let mut seed = Zeroizing::new([0u8; 48]);
     hasher.finalize_xof().read(seed.as_mut());
-    *seed
+    seed
 }
 
-fn slh_keypair_from_seed(seed: [u8; 48]) -> (slh::PrivateKey, [u8; 32]) {
-    let seed = Zeroizing::new(seed);
+fn slh_keypair_from_seed(seed: &[u8; 48]) -> (slh::PrivateKey, [u8; 32]) {
     let mut seeds = Zeroizing::new([[0u8; 16]; 3]);
     for (destination, source) in seeds.iter_mut().zip(seed.chunks_exact(16)) {
         destination.copy_from_slice(source);
@@ -336,6 +380,12 @@ pub struct SlhPqMigrationKeypair {
     public: [u8; PQ_SLH_PUBLIC_KEY_LEN],
 }
 
+impl Clone for SlhPqMigrationKeypair {
+    fn clone(&self) -> Self {
+        Self::from_pq_seed_ref(&self.seed)
+    }
+}
+
 impl SlhPqMigrationKeypair {
     /// Generate an independent PQ seed for derived or hardware-backed EC keys.
     pub fn generate() -> Result<Self, CoreError> {
@@ -343,21 +393,29 @@ impl SlhPqMigrationKeypair {
         OsRng
             .try_fill_bytes(seed.as_mut())
             .map_err(|_| crypto_err("PQ key generation randomness unavailable"))?;
-        Ok(Self::from_pq_seed(*seed))
+        Ok(Self::from_pq_seed_ref(&seed))
     }
 
     pub fn from_mini_secret(mini_secret: &[u8; 32]) -> Self {
-        Self::from_pq_seed(derive_slh_pq_seed(mini_secret))
+        let seed = derive_slh_pq_seed(mini_secret);
+        Self::from_pq_seed_ref(&seed)
+    }
+
+    #[doc(hidden)]
+    pub fn from_pq_seed_ref(seed: &[u8; 48]) -> Self {
+        let seed = Zeroizing::new(*seed);
+        let (private, public) = slh_keypair_from_seed(&seed);
+        Self {
+            seed,
+            private,
+            public,
+        }
     }
 
     #[doc(hidden)]
     pub fn from_pq_seed(seed: [u8; 48]) -> Self {
-        let (private, public) = slh_keypair_from_seed(seed);
-        Self {
-            seed: Zeroizing::new(seed),
-            private,
-            public,
-        }
+        let seed = Zeroizing::new(seed);
+        Self::from_pq_seed_ref(&seed)
     }
 
     pub fn from_mnemonic(mnemonic: &str, password: Option<&str>) -> Result<Self, CoreError> {
@@ -371,8 +429,8 @@ impl SlhPqMigrationKeypair {
     }
 
     #[doc(hidden)]
-    pub fn pq_seed_bytes(&self) -> [u8; 48] {
-        *self.seed
+    pub fn pq_seed_bytes(&self) -> Zeroizing<[u8; 48]> {
+        self.seed.clone()
     }
 
     fn sign(
@@ -381,7 +439,7 @@ impl SlhPqMigrationKeypair {
         context: &[u8],
     ) -> Result<[u8; PQ_SLH_SIGNATURE_LEN], CoreError> {
         self.private
-            .try_sign(message, context, true)
+            .try_sign_with_rng(&mut OsRng, message, context, true)
             .map_err(crypto_err)
     }
 
@@ -453,17 +511,19 @@ pub fn slh_pq_keyfile_data(
     key: &SlhPqMigrationKeypair,
     address: [u8; 32],
     ss58_format: u16,
-) -> Result<Vec<u8>, CoreError> {
-    let value = serde_json::json!({
-        "accountId": format!("0x{}", hex::encode(address)),
-        "ss58Address": super::ss58_from_public(address, ss58_format),
-        "pqPublicKey": format!("0x{}", hex::encode(key.public)),
-        "secretSeed": format!("0x{}", hex::encode(key.seed.as_slice())),
-        "cryptoType": super::CRYPTO_SR25519,
-        "keyType": "pqMigrationSlhDsaShake128s",
-        "version": 1,
-    });
-    serde_json::to_vec(&value).map_err(|error| CoreError::Keyfile(error.to_string()))
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    let keyfile = PqKeyfileJson {
+        account_id: format!("0x{}", hex::encode(address)),
+        ss58_address: Some(super::ss58_from_public(address, ss58_format)),
+        pq_public_key: format!("0x{}", hex::encode(key.public)),
+        secret_seed: format!("0x{}", hex::encode(key.seed.as_slice())),
+        crypto_type: super::CRYPTO_SR25519,
+        key_type: "pqMigrationSlhDsaShake128s".into(),
+        version: 1,
+    };
+    serde_json::to_vec(&keyfile)
+        .map(Zeroizing::new)
+        .map_err(|error| CoreError::Keyfile(error.to_string()))
 }
 
 #[cfg(feature = "host")]
@@ -471,24 +531,16 @@ pub fn slh_pq_keypair_from_keyfile_data(
     data: &[u8],
     expected_address: Option<[u8; 32]>,
 ) -> Result<(SlhPqMigrationKeypair, [u8; 32]), CoreError> {
-    let value: serde_json::Value = serde_json::from_slice(data)
+    let keyfile: PqKeyfileJson = serde_json::from_slice(data)
         .map_err(|error| CoreError::Keyfile(format!("invalid PQ keyfile: {error}")))?;
     let invalid = || CoreError::Keyfile("invalid SLH PQ migration keyfile".into());
-    if value.get("keyType").and_then(|v| v.as_str()) != Some("pqMigrationSlhDsaShake128s")
-        || value.get("version").and_then(|v| v.as_u64()) != Some(1)
-        || value.get("cryptoType").and_then(|v| v.as_u64())
-            != Some(u64::from(super::CRYPTO_SR25519))
+    if keyfile.key_type != "pqMigrationSlhDsaShake128s"
+        || keyfile.version != 1
+        || keyfile.crypto_type != super::CRYPTO_SR25519
     {
         return Err(invalid());
     }
-    let decode = |field: &str| -> Result<Vec<u8>, CoreError> {
-        let encoded = value
-            .get(field)
-            .and_then(|v| v.as_str())
-            .ok_or_else(invalid)?;
-        hex::decode(encoded.trim_start_matches("0x")).map_err(|_| invalid())
-    };
-    let address: [u8; 32] = decode("accountId")?
+    let address: [u8; 32] = decode_hex_field(&keyfile.account_id)?
         .as_slice()
         .try_into()
         .map_err(|_| invalid())?;
@@ -497,21 +549,23 @@ pub fn slh_pq_keypair_from_keyfile_data(
             "PQ keyfile does not match the requested bound address".into(),
         ));
     }
-    let public: [u8; PQ_SLH_PUBLIC_KEY_LEN] = decode("pqPublicKey")?
+    let public: [u8; PQ_SLH_PUBLIC_KEY_LEN] = decode_hex_field(&keyfile.pq_public_key)?
         .as_slice()
         .try_into()
         .map_err(|_| invalid())?;
-    let seed: [u8; 48] = decode("secretSeed")?
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid())?;
-    let key = SlhPqMigrationKeypair::from_pq_seed(seed);
+    let raw_seed = decode_secret_hex_field(&keyfile.secret_seed)?;
+    let mut seed = Zeroizing::new([0u8; 48]);
+    if raw_seed.len() != 48 {
+        return Err(invalid());
+    }
+    seed.copy_from_slice(&raw_seed);
+    let key = SlhPqMigrationKeypair::from_pq_seed_ref(&seed);
     if key.public != public {
         return Err(CoreError::Keyfile(
             "PQ keyfile public key does not match its secret seed".into(),
         ));
     }
-    if let Some(stored) = value.get("ss58Address").and_then(|v| v.as_str()) {
+    if let Some(stored) = keyfile.ss58_address.as_deref() {
         if super::public_key_from_ss58(stored)? != address {
             return Err(CoreError::Keyfile("PQ keyfile address mismatch".into()));
         }
@@ -535,7 +589,7 @@ mod tests {
                 .try_into()
                 .unwrap();
         assert_eq!(
-            derive_pq_seed(&mini),
+            derive_pq_seed(&mini).as_slice(),
             hex::decode("4e479e6b37baf3ef10b1aa20a92969d1bbbd7a9f6de022fbbbc1af1a3ae2bdb4")
                 .unwrap()
                 .as_slice()
@@ -544,7 +598,7 @@ mod tests {
         let direct = PqMigrationKeypair::from_mini_secret(&mini).unwrap();
         assert_eq!(mnemonic.public_key(), direct.public_key());
         assert_eq!(
-            derive_pq_seed(&[1; 32]),
+            derive_pq_seed(&[1; 32]).as_slice(),
             hex::decode("72a36dd3269a2d5ffe33788402856b70f747a7ee15ec22f718d460221e2f9c6b")
                 .unwrap()
                 .as_slice()

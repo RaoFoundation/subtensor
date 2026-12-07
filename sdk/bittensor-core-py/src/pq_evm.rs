@@ -83,12 +83,33 @@ fn evm_private_key_from_mnemonic(
     path: Option<&str>,
     passphrase: Option<&str>,
 ) -> PyResult<[u8; 32]> {
-    keys::evm_private_key_from_mnemonic(
+    let secret = keys::evm_private_key_from_mnemonic(
         mnemonic,
         passphrase,
         path.unwrap_or(keys::DEFAULT_ETH_PATH),
     )
-    .map_err(to_py_err)
+    .map_err(to_py_err)?;
+    Ok(*secret)
+}
+
+#[pyfunction]
+fn evm_commitment_bind_message<'py>(
+    py: Python<'py>,
+    genesis_hash: &[u8],
+    address: &[u8],
+    alg: u8,
+    commitment: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let address: &[u8; 20] = address
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("H160 address must be 20 bytes"))?;
+    let commitment: &[u8; 32] = commitment
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("commitment must be 32 bytes"))?;
+    let message =
+        keys::evm_commitment_bind_message(&genesis(genesis_hash)?, address, alg, commitment)
+            .map_err(to_py_err)?;
+    Ok(PyBytes::new(py, message.as_bytes()))
 }
 
 #[pyfunction]
@@ -122,13 +143,10 @@ fn evm_commitment_signature_from_private_key<'py>(
             "private key does not match H160 address",
         ));
     }
-    let message = keys::commitment_bind_message(&genesis(genesis_hash)?, address, key_alg, public);
-    Ok(PyBytes::new(
-        py,
-        &pair
-            .sign_prehashed(&sp_core::hashing::keccak_256(&message))
-            .0,
-    ))
+    let message = keys::commitment_bind_message(&genesis(genesis_hash)?, address, key_alg, public)
+        .map_err(to_py_err)?;
+    let sig = keys::sign_ethereum_message(&pair, &message);
+    Ok(PyBytes::new(py, &sig))
 }
 
 #[pyfunction]
@@ -174,6 +192,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evm_bind_from_private_key, module)?)?;
     module.add_function(wrap_pyfunction!(evm_pq_key_from_mnemonic, module)?)?;
     module.add_function(wrap_pyfunction!(evm_private_key_from_mnemonic, module)?)?;
+    module.add_function(wrap_pyfunction!(evm_commitment_bind_message, module)?)?;
     module.add_function(wrap_pyfunction!(
         evm_commitment_signature_from_private_key,
         module

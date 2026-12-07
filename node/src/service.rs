@@ -57,7 +57,6 @@ fn warp_sync_provider(
     genesis_hash: H256,
     chain_type: sc_chain_spec::ChainType,
     backend: Arc<FullBackend>,
-    client: Arc<FullClient>,
     authority_set: sc_consensus_grandpa::SharedAuthoritySet<H256, NumberFor<Block>>,
     trusted_checkpoint: Option<sc_consensus_grandpa::AuthoritySetHardFork<Block>>,
 ) -> WarpSyncConfig<Block> {
@@ -68,8 +67,7 @@ fn warp_sync_provider(
         backend,
         authority_set,
         warp_sync_config.into_hard_forks(trusted_checkpoint),
-    )
-    .with_legacy_runtime_api(client);
+    );
     let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
         Some(initial_set_id) => Arc::new(grandpa_warp_sync::InitialSetIdProvider::new(
             inner,
@@ -376,7 +374,6 @@ where
             genesis_hash,
             config.chain_spec.chain_type(),
             backend.clone(),
-            client.clone(),
             grandpa_link.shared_authority_set().clone(),
             trusted_checkpoint,
         ))

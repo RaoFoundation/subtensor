@@ -11,11 +11,11 @@ pub use risc0_zkos_v1compat;
 pub const MIGRATION_ELF: &[u8] = include_bytes!("../guests/pq-guest-r0.elf");
 
 pub const RISC0_MIGRATION_IMAGE_ID: [u8; 32] = [
-    0x46, 0xf4, 0x1e, 0xf9, 0xa6, 0xd4, 0xd2, 0x6d, 0x73, 0x51, 0x48, 0x4b, 0x7f, 0xe1, 0x04, 0x68,
-    0xaa, 0xb0, 0x27, 0x49, 0x0c, 0xd3, 0xcd, 0xbe, 0x47, 0xf8, 0xe7, 0x23, 0x7d, 0xb1, 0xa2, 0x00,
+    0x9f, 0x6c, 0x61, 0x2d, 0xbd, 0x09, 0x23, 0xa2, 0x27, 0xc3, 0xde, 0xc5, 0x3a, 0x2b, 0xc5, 0x87,
+    0xf1, 0xe1, 0xee, 0xad, 0xd6, 0x92, 0x73, 0x6c, 0xa0, 0xf3, 0x91, 0x9d, 0x43, 0x77, 0x25, 0x34,
 ];
 pub const RISC0_MIGRATION_IMAGE_ID_HEX: &str =
-    "46f41ef9a6d4d26d7351484b7fe10468aab027490cd3cdbe47f8e7237db1a200";
+    "9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534";
 
 /// Return the wrapped ProgramBinary after checking the embedded guest's pin.
 pub fn migration_program_binary() -> Result<Vec<u8>, String> {
@@ -77,6 +77,7 @@ mod tests {
     fn entry<'a>(manifest: &'a str, name: &str, field: &str) -> &'a str {
         let guest = manifest
             .split("[[guest]]")
+            .filter_map(|section| section.split("\n[[").next())
             .find(|guest| guest.contains(&format!("name = \"{name}\"")))
             .expect("pq-guest-r0 manifest row");
         guest

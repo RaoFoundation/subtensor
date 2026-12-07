@@ -50,6 +50,7 @@ class Timestamp:
 
 class Aura:
     Authorities = Item('Aura', 'Authorities', 'BoundedVec')
+    PendingAuthorities = Item('Aura', 'PendingAuthorities', '(Slot, BoundedVec)')
     CurrentSlot = Item('Aura', 'CurrentSlot', 'Slot')
 
 class Grandpa:
@@ -455,8 +456,8 @@ class AdminUtils:
     AuthorityAccount = Item('AdminUtils', 'AuthorityAccount', 'AccountId32')
     SlhAuthorityRegistrations = Item('AdminUtils', 'SlhAuthorityRegistrations', 'BoundedVec')
     PqPreviousActivation = Item('AdminUtils', 'PqPreviousActivation', '(Option<Slot>, Option<u64>)')
-    PqGrandpaSignalAt = Item('AdminUtils', 'PqGrandpaSignalAt', 'u32')
-    PqPreviousAuraAuthorities = Item('AdminUtils', 'PqPreviousAuraAuthorities', 'BoundedVec')
+    PendingAuraAccounts = Item('AdminUtils', 'PendingAuraAccounts', '(Slot, BoundedVec)')
+    PendingGrandpaRotation = Item('AdminUtils', 'PendingGrandpaRotation', '(u32, Vec<(PqAuthorityId, u64)>, bool)')
     PrecompileEnable = Item('AdminUtils', 'PrecompileEnable', 'bool')
 
 class SafeMode:

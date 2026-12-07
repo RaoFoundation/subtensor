@@ -17,60 +17,119 @@ def require_equal(label, actual, expected):
         errors.append(f"{label}: {actual} != {expected}")
 
 
-def array_pin(source, constant):
-    match = re.search(
-        rf"pub const {re.escape(constant)}: \[u8; 32\] = \[(.*?)\];",
+def parse_array_constants(source):
+    constants = {}
+    for match in re.finditer(
+        r"pub const (RISC0_[A-Z0-9_]+_IMAGE_ID): \[u8; 32\] = \[(.*?)\];",
         source,
         re.S,
-    )
-    if not match:
-        raise ValueError(f"missing runtime constant {constant}")
-    return bytes(int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", match[1])).hex()
+    ):
+        name = match.group(1)
+        raw_bytes = [int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", match.group(2))]
+        if name in constants:
+            errors.append(f"duplicate constant declaration: {name}")
+        elif len(raw_bytes) != 32:
+            errors.append(f"constant {name} does not contain 32 bytes (found {len(raw_bytes)})")
+        else:
+            constants[name] = bytes(raw_bytes).hex()
+    return constants
+
+
+def parse_hex_constants(source):
+    constants = {}
+    for match in re.finditer(
+        r'pub const (RISC0_[A-Z0-9_]+_IMAGE_ID)_HEX: &str =\s*"([0-9a-f]{64})";',
+        source,
+    ):
+        name = match.group(1)
+        if name in constants:
+            errors.append(f"duplicate hex constant declaration: {name}_HEX")
+        else:
+            constants[name] = match.group(2)
+    return constants
 
 
 with (TOOLS / "guests.toml").open("rb") as stream:
-    guests = tomllib.load(stream)["guest"]
-proof_source = (ROOT / "pallets/pq-keys/src/proof.rs").read_text() + (
-    ROOT / "pallets/pq-keys/src/risc0.rs"
-).read_text()
+    manifest = tomllib.load(stream)
+
+guests = manifest.get("guest", [])
+legacy_guests = manifest.get("legacy_guest", [])
+
+if not guests:
+    errors.append("guests.toml defines no [[guest]] entries")
+
+proof_source = (ROOT / "pallets/pq-keys/src/proof.rs").read_text()
+risc0_source = (ROOT / "pallets/pq-keys/src/risc0.rs").read_text()
 sdk_source = (ROOT / "sdk/bittensor-core/src/pq_guest.rs").read_text()
+
+runtime_constants = parse_array_constants(proof_source + "\n" + risc0_source)
+sdk_array_constants = parse_array_constants(sdk_source)
+sdk_hex_constants = parse_hex_constants(sdk_source)
+
+expected_runtime_constants = {}
+expected_sdk_constants = {}
+registered_elfs = set()
 
 for guest in guests:
     name = guest["name"]
-    path = ROOT / guest["embedded_file"]
+    constant = guest["runtime_constant"]
+    image_id = guest["image_id"]
+    if not re.fullmatch(r"[0-9a-f]{64}", image_id):
+        errors.append(f"{name}: invalid image_id {image_id!r}")
+    if constant in expected_runtime_constants:
+        errors.append(f"duplicate runtime_constant in guests.toml: {constant}")
+    expected_runtime_constants[constant] = (name, image_id)
+    expected_sdk_constants[constant] = (name, image_id)
+
+    path = (ROOT / guest["embedded_file"]).resolve()
+    registered_elfs.add(path)
+    if not path.is_file():
+        errors.append(f"{name}: missing embedded ELF {guest['embedded_file']}")
+        continue
+
     elf = path.read_bytes()
     actual_sha = hashlib.sha256(elf).hexdigest()
     require_equal(f"{name} embedded ELF sha256", actual_sha, guest["sha256"])
-    require_equal(
-        f"{name} runtime constant {guest['runtime_constant']}",
-        array_pin(proof_source, guest["runtime_constant"]),
-        guest["image_id"],
-    )
-    sdk_match = re.search(
-        rf'pub const {re.escape(guest["runtime_constant"])}_HEX: &str =\s*"([0-9a-f]{{64}})"',
-        sdk_source,
-    )
-    if not sdk_match:
-        errors.append(f"missing bittensor-core {guest['runtime_constant']}_HEX")
+
+    if constant not in runtime_constants:
+        errors.append(f"missing runtime constant {constant}")
     else:
-        require_equal(f"{name} SDK image ID", sdk_match[1], guest["image_id"])
-    try:
+        require_equal(
+            f"{name} runtime constant {constant}",
+            runtime_constants[constant],
+            image_id,
+        )
+
+    if constant not in sdk_hex_constants:
+        errors.append(f"missing bittensor-core {constant}_HEX")
+    else:
+        require_equal(f"{name} SDK image ID", sdk_hex_constants[constant], image_id)
+
+    if constant not in sdk_array_constants:
+        errors.append(f"missing bittensor-core {constant}")
+    else:
         require_equal(
             f"{name} SDK byte-array image ID",
-            array_pin(sdk_source, guest["runtime_constant"]),
-            guest["image_id"],
+            sdk_array_constants[constant],
+            image_id,
         )
-    except ValueError as error:
-        errors.append(str(error))
+
     try:
-        command = ["cargo", "run", "--quiet", "--locked", "--manifest-path",
-                   str(TOOLS / "image-id/Cargo.toml"), "--"]
+        command = [
+            "cargo",
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            str(TOOLS / "image-id/Cargo.toml"),
+            "--",
+        ]
         if not guest["program_binary"]:
             command.append("--wrap")
         command.append(str(path))
         result = subprocess.run(command, check=True, capture_output=True, text=True)
         actual_id = re.search(r"^image_id=([0-9a-f]{64})$", result.stdout, re.M).group(1)
-        require_equal(f"{name} computed image ID", actual_id, guest["image_id"])
+        require_equal(f"{name} computed image ID", actual_id, image_id)
     except (OSError, subprocess.CalledProcessError, AttributeError) as error:
         errors.append(f"{name} image ID computation failed: {error}")
         if isinstance(error, subprocess.CalledProcessError):
@@ -78,10 +137,57 @@ for guest in guests:
     else:
         print(f"{name}: sha256={actual_sha} image_id={actual_id}")
 
+legacy_required = {"name", "image_id", "runtime_constant", "fixture_receipt"}
+for legacy in legacy_guests:
+    if set(legacy) != legacy_required:
+        errors.append(
+            f"legacy guest entry {legacy.get('name', '<unnamed>')} must have fields {sorted(legacy_required)}"
+        )
+        continue
+    name = legacy["name"]
+    constant = legacy["runtime_constant"]
+    image_id = legacy["image_id"]
+    if not re.fullmatch(r"[0-9a-f]{64}", image_id):
+        errors.append(f"{name}: invalid legacy image_id {image_id!r}")
+    if constant in expected_runtime_constants:
+        errors.append(f"duplicate runtime_constant in guests.toml: {constant}")
+    expected_runtime_constants[constant] = (name, image_id)
+    if constant not in runtime_constants:
+        errors.append(f"missing legacy runtime constant {constant}")
+    else:
+        require_equal(
+            f"{name} legacy runtime constant {constant}",
+            runtime_constants[constant],
+            image_id,
+        )
+    fixture_path = ROOT / legacy["fixture_receipt"]
+    if not fixture_path.is_file():
+        errors.append(f"{name}: missing legacy fixture receipt {legacy['fixture_receipt']}")
+    else:
+        print(f"{name}: legacy image_id={image_id} fixture={legacy['fixture_receipt']}")
+
+guests_dir = ROOT / "sdk/bittensor-core/guests"
+actual_elfs = {path.resolve() for path in guests_dir.glob("*.elf")}
+unregistered_elfs = sorted(actual_elfs - registered_elfs)
+for elf_path in unregistered_elfs:
+    errors.append(f"unregistered guest ELF in sdk/bittensor-core/guests/: {elf_path.name}")
+
+for constant in sorted(set(runtime_constants) - set(expected_runtime_constants)):
+    errors.append(f"unregistered runtime image ID constant in pallets/pq-keys: {constant}")
+
+for constant in sorted(set(sdk_array_constants) - set(expected_sdk_constants)):
+    errors.append(f"unregistered SDK image ID constant in pq_guest.rs: {constant}")
+
+for constant in sorted(set(sdk_hex_constants) - set(expected_sdk_constants)):
+    errors.append(f"unregistered SDK hex image ID constant in pq_guest.rs: {constant}_HEX")
+
 if errors:
     print("PQ guest pin drift detected:", file=sys.stderr)
     for error in errors:
         print(f"  - {error}", file=sys.stderr)
     print("Review tools/pq-migration-prover/REPRODUCING.md before changing pins.", file=sys.stderr)
     sys.exit(1)
-print(f"All {len(guests)} guest pin set(s) agree.")
+
+print(
+    f"All {len(guests)} guest pin set(s) and {len(legacy_guests)} legacy pin(s) agree."
+)

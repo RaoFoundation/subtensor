@@ -63,7 +63,7 @@ from .signing import (
     public_view,
     resolve_signer,
 )
-from .sp_core import REGISTERED_CRYPTO_TYPES, Keypair, is_stateless_pq, ss58_decode
+from .sp_core import Keypair, is_hashed_account_key, is_stateless_pq, ss58_decode
 
 # Transaction-pool rejections that resolve themselves within a block or so (a
 # competing extrinsic at the same nonce, or a race against pool state). Worth
@@ -1527,11 +1527,17 @@ class Executor:
             raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
 
         await _prepare_shielded_signer(keypair)
+        inner_signer, outer_signer = keypair, keypair
+        if getattr(keypair, "is_pq_migration", False):
+            from .pq_migration import prepare_shielded_pq_signers
+
+            inner_signer, outer_signer = await prepare_shielded_pq_signers(self.substrate, keypair)
+        is_hashed = is_hashed_account_key(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
                 keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
             )
-            if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
+            if is_hashed
             else None
         )
         nonce = (
@@ -1540,14 +1546,14 @@ class Executor:
             else await self.substrate.account_next_index(keypair.ss58_address)
         )
         inner_options = {"nonce": nonce + 1, "period": period}
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+        if is_hashed:
             # The inner call consumes n+1 after its carrier. Rotating accounts
             # also advance generation; standard MS always signs at generation zero.
             inner_options["hashed_generation_offset"] = 1
             inner_options["hashed_signing_snapshot"] = snapshot
         try:
             inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
-                call, keypair, **inner_options
+                call, inner_signer, **inner_options
             )
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
@@ -1566,7 +1572,7 @@ class Executor:
             raise
         result = await self.substrate.submit(
             outer,
-            keypair,
+            outer_signer,
             nonce=nonce,
             period=period,
             wait_for_inclusion=wait_for_inclusion,

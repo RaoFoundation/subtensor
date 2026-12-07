@@ -254,3 +254,130 @@ fn evm_call_requires_mapped_bound_origin_and_transfers_value_even_frozen() {
         assert_eq!(System::account_nonce(&mapped), 1);
     });
 }
+
+#[test]
+fn evm_create_and_create2_deploy_contracts_from_bound_h160_even_frozen() {
+    new_test_ext().execute_with(|| {
+        let source = H160::repeat_byte(0x41);
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id(source);
+        let public = ml_dsa_65_public_from_seed(&[41; 32])
+            .to_vec()
+            .try_into()
+            .unwrap();
+        assert_ok!(Balances::force_set_balance(
+            RuntimeOrigin::root(),
+            mapped.clone(),
+            1_000_000_000_000
+        ));
+        pallet_evm::DisableWhitelistCheck::<Test>::put(true);
+        let init = vec![0x60, 0x01, 0x60, 0x00, 0x53, 0x60, 0x01, 0x60, 0x00, 0xf3];
+
+        assert_noop!(
+            PqKeys::evm_create(
+                RuntimeOrigin::signed(mapped.clone()),
+                source,
+                init.clone(),
+                U256::zero(),
+                100_000,
+                1_000_000_000_u64.into(),
+                None,
+                vec![],
+            ),
+            Error::<Test>::UnboundH160
+        );
+
+        assert_ok!(PqKeys::do_bind_h160(source, PqScheme::MlDsa65, public));
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+
+        assert_ok!(PqKeys::evm_create(
+            RuntimeOrigin::signed(mapped.clone()),
+            source,
+            init.clone(),
+            U256::zero(),
+            100_000,
+            1_000_000_000_u64.into(),
+            None,
+            vec![],
+        ));
+        assert_ok!(PqKeys::evm_create2(
+            RuntimeOrigin::signed(mapped),
+            source,
+            init,
+            sp_core::H256::repeat_byte(0x55),
+            U256::zero(),
+            100_000,
+            1_000_000_000_u64.into(),
+            None,
+            vec![],
+        ));
+    });
+}
+
+#[test]
+fn h160_binding_rejects_contracts_clears_eip7702_delegation_and_enforces_eip191_commitment() {
+    new_test_ext().execute_with(|| {
+        // #36: Non-7702 contract bytecode is rejected.
+        let contract = H160::repeat_byte(0x51);
+        pallet_evm::AccountCodes::<Test>::insert(contract, vec![0x60, 0x00, 0x60, 0x00, 0xf3]);
+        let commitment = key_commitment(KeyAlg::P384Rolling, &[7; 49]);
+        assert_noop!(
+            PqKeys::do_bind_h160_commitment(contract, commitment),
+            Error::<Test>::IncompatibleEvmMapping
+        );
+
+        // #36: 23-byte 0xef0100 EIP-7702 delegation is cleared on bind so evm_call succeeds.
+        let delegated = H160::repeat_byte(0x52);
+        let mut delegation = vec![0xef, 0x01, 0x00];
+        delegation.extend_from_slice(&[0xaa; 20]);
+        pallet_evm::AccountCodes::<Test>::insert(delegated, delegation);
+        assert_ok!(PqKeys::do_bind_h160_commitment(delegated, commitment));
+        assert!(pallet_evm::AccountCodes::<Test>::get(delegated).is_empty());
+
+        // #37: Direct native binding on mapped account disables classical ethereum_tx_allowed.
+        let half_bound = H160::repeat_byte(0x53);
+        let half_mapped = <Test as Config>::EvmAddressMapping::into_account_id(half_bound);
+        assert!(PqKeys::ethereum_tx_allowed(&half_bound));
+        PqCommitmentOf::<Test>::insert(&half_mapped, commitment);
+        assert!(!PqKeys::ethereum_tx_allowed(&half_bound));
+
+        // #99: H160 commitment binding uses EIP-191 personal_sign message format.
+        let pair = ecdsa::Pair::from_seed(&[54; 32]);
+        let h160 = address(&pair);
+        let genesis: [u8; 32] = System::block_hash(0).into();
+        let msg = PqKeys::commitment_bind_message(&genesis, &h160, commitment);
+        let expected = format!(
+            "bittensor/pq-bind-h160-commitment\ngenesis: 0x{}\naddress: 0x{}\nalg: p384-rolling\ncommitment: 0x{}",
+            hex::encode(genesis),
+            hex::encode(h160.as_bytes()),
+            hex::encode(commitment.hash.as_bytes()),
+        );
+        assert_eq!(msg, expected.as_bytes());
+        // Raw keccak without EIP-191 prefix is rejected.
+        let raw_sig = pair.sign_prehashed(&sp_io::hashing::keccak_256(&msg)).0;
+        assert_noop!(
+            PqKeys::bind_h160_with_commitment(RuntimeOrigin::none(), h160, commitment, raw_sig),
+            Error::<Test>::InvalidEthereumSignature
+        );
+        // Proper EIP-191 personal_sign signature succeeds and provides unified tags (#93).
+        let eip191_sig = pair.sign_prehashed(&ethereum_message_hash(&msg)).0;
+        let bind_call = Call::bind_h160_with_commitment {
+            address: h160,
+            commitment,
+            eth_signature: eip191_sig,
+        };
+        let validity = PqKeys::validate_unsigned(TransactionSource::External, &bind_call)
+            .expect("valid EIP-191 commitment bind");
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+        let expected_h160_tag = codec::Encode::encode(&("PqKeyMigration", (b"pq-h160", h160).encode()));
+        let expected_mapped_tag =
+            codec::Encode::encode(&("PqKeyMigration", (b"address", &mapped).encode()));
+        assert!(validity.provides.contains(&expected_h160_tag));
+        assert!(validity.provides.contains(&expected_mapped_tag));
+        assert_ok!(PqKeys::bind_h160_with_commitment(
+            RuntimeOrigin::none(),
+            h160,
+            commitment,
+            eip191_sig,
+        ));
+    });
+}

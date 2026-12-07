@@ -5,11 +5,17 @@ use pq_seed_statement::{
     key_commitment_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
     CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
 };
-use risc0_zkvm::{get_prover_server, ExecutorEnv, InnerReceipt, ProverOpts, Receipt};
+use risc0_zkvm::{
+    get_prover_server, ExecutorEnv, ExecutorImpl, InnerReceipt, ProverOpts, Receipt,
+    SimpleSegmentRef, VerifierContext,
+};
 use sp_core::Pair;
 
 use crate::error::CoreError;
 pub use crate::pq_guest::{RISC0_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID_HEX};
+
+/// Ordinary Substrate Ed25519 (RFC 8032 from 32-byte mini-secret) classical scheme ID.
+pub const CLASSICAL_ED25519: u8 = 1;
 
 fn prover_err(error: impl std::fmt::Display) -> CoreError {
     CoreError::Crypto(format!("local PQ proof generation failed: {error}"))
@@ -23,10 +29,16 @@ pub fn migration_guest() -> Result<Vec<u8>, CoreError> {
 
 fn require_production_proving() -> Result<(), CoreError> {
     match std::env::var_os("RISC0_DEV_MODE") {
-        None => Ok(()),
-        Some(value) if value.is_empty() || value == "0" => Ok(()),
-        Some(_) => Err(prover_err("RISC0_DEV_MODE must be unset, empty, or 0")),
+        None => {}
+        Some(value) if value.is_empty() || value == "0" => {}
+        Some(_) => return Err(prover_err("RISC0_DEV_MODE must be unset, empty, or 0")),
     }
+    for var in ["RISC0_DUMP_PATH", "RISC0_PPROF_OUT", "RISC0_WITGEN_DEBUG"] {
+        if std::env::var_os(var).is_some_and(|value| !value.is_empty()) {
+            return Err(prover_err(format!("{var} must be unset or empty")));
+        }
+    }
+    Ok(())
 }
 
 fn succinct_receipt_bytes(receipt: Receipt) -> Result<Vec<u8>, CoreError> {
@@ -38,16 +50,36 @@ fn succinct_receipt_bytes(receipt: Receipt) -> Result<Vec<u8>, CoreError> {
     borsh::to_vec(&receipt).map_err(prover_err)
 }
 
-/// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
-/// The mini-secret statement binds the classical key and the domain-separated,
-/// algorithm-tagged commitment of the caller's public key. The proof does not
-/// establish that this key is seed-recoverable.
-/// All proving and compression execute locally on the host CPU.
-pub fn migrate_proof(
+/// Execute and prove strictly in memory via `SimpleSegmentRef` so no witness data
+/// (mini-secret or BIP-39 seed) is spilled to temporary segment files on disk.
+fn prove_in_memory(elf: &[u8], env: ExecutorEnv<'static>) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
+    require_production_proving()?;
+    let session = ExecutorImpl::from_elf(env, elf)
+        .map_err(prover_err)?
+        .run_with_callback(|segment| Ok(Box::new(SimpleSegmentRef::new(segment))))
+        .map_err(prover_err)?;
+    let prover = get_prover_server(&ProverOpts::composite()).map_err(prover_err)?;
+    let info = prover
+        .prove_session(&VerifierContext::default(), &session)
+        .map_err(prover_err)?;
+    let receipt = prover
+        .compress(&ProverOpts::succinct(), &info.receipt)
+        .map_err(prover_err)?;
+    let image_id = risc0_binfmt::compute_image_id(elf).map_err(prover_err)?;
+    receipt.verify(image_id).map_err(prover_err)?;
+    let journal = receipt.journal.bytes.clone();
+    Ok((succinct_receipt_bytes(receipt)?, journal))
+}
+
+/// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`
+/// for either Sr25519 (`classical_scheme = 0`) or ordinary Substrate Ed25519
+/// (`classical_scheme = 1`) mini-secrets.
+pub fn prove_mini_secret_with_scheme(
     mini_secret: &[u8; 32],
     alg: u8,
     pq_public: &[u8],
     genesis_hash: [u8; 32],
+    classical_scheme: u8,
 ) -> Result<Vec<u8>, CoreError> {
     require_production_proving()?;
     if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
@@ -58,13 +90,25 @@ pub fn migrate_proof(
             "unsupported key algorithm or invalid public key length",
         ));
     }
+    let address = match classical_scheme {
+        CLASSICAL_SR25519 => {
+            sp_core::sr25519::Pair::from_seed_slice(mini_secret)
+                .map_err(prover_err)?
+                .public()
+                .0
+        }
+        CLASSICAL_ED25519 => {
+            sp_core::ed25519::Pair::from_seed_slice(mini_secret)
+                .map_err(prover_err)?
+                .public()
+                .0
+        }
+        _ => return Err(prover_err("unsupported classical key scheme")),
+    };
     let elf = migration_guest()?;
-    let public = sp_core::sr25519::Pair::from_seed_slice(mini_secret)
-        .map_err(prover_err)?
-        .public();
     let input = PublicInputs {
-        address: public.0,
-        scheme: CLASSICAL_SR25519,
+        address,
+        scheme: classical_scheme,
         pq_scheme: alg,
         pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
@@ -78,14 +122,21 @@ pub fn migrate_proof(
         .map_err(prover_err)?
         .build()
         .map_err(prover_err)?;
-    let prover = get_prover_server(&ProverOpts::composite()).map_err(prover_err)?;
-    let info = prover.prove(env, &elf).map_err(prover_err)?;
-    let receipt = prover
-        .compress(&ProverOpts::succinct(), &info.receipt)
-        .map_err(prover_err)?;
-    let image_id = risc0_binfmt::compute_image_id(&elf).map_err(prover_err)?;
-    receipt.verify(image_id).map_err(prover_err)?;
-    succinct_receipt_bytes(receipt)
+    prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
+}
+
+/// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
+/// The mini-secret statement binds the Sr25519 classical key and the domain-separated,
+/// algorithm-tagged commitment of the caller's public key. The proof does not
+/// establish that this key is seed-recoverable.
+/// All proving and compression execute locally on the host CPU.
+pub fn migrate_proof(
+    mini_secret: &[u8; 32],
+    alg: u8,
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+) -> Result<Vec<u8>, CoreError> {
+    prove_mini_secret_with_scheme(mini_secret, alg, pq_public, genesis_hash, CLASSICAL_SR25519)
 }
 
 pub use crate::pq_guest::{RISC0_EVM_SEED_IMAGE_ID_HEX, RISC0_LEDGER_SEED_IMAGE_ID_HEX};
@@ -95,21 +146,8 @@ fn seed_guest(binary: &str, expected_id: &str) -> Result<Vec<u8>, CoreError> {
 }
 
 fn encode_path(path: &[u32]) -> Result<Vec<u8>, CoreError> {
-    pq_seed_statement::derivation::validate_path(path);
+    pq_seed_statement::derivation::try_validate_path(path).map_err(prover_err)?;
     Ok(path.iter().flat_map(|index| index.to_le_bytes()).collect())
-}
-
-fn prove_seed(elf: &[u8], env: ExecutorEnv<'static>) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
-    require_production_proving()?;
-    let prover = get_prover_server(&ProverOpts::composite()).map_err(prover_err)?;
-    let info = prover.prove(env, elf).map_err(prover_err)?;
-    let receipt = prover
-        .compress(&ProverOpts::succinct(), &info.receipt)
-        .map_err(prover_err)?;
-    let image_id = risc0_binfmt::compute_image_id(elf).map_err(prover_err)?;
-    receipt.verify(image_id).map_err(prover_err)?;
-    let journal = receipt.journal.bytes.clone();
-    Ok((succinct_receipt_bytes(receipt)?, journal))
 }
 
 pub fn prove_ledger_migration(
@@ -121,7 +159,7 @@ pub fn prove_ledger_migration(
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
     require_production_proving()?;
-    let derived = crate::keys::derive_ledger_address(seed, path);
+    let derived = crate::keys::derive_ledger_address(seed, path)?;
     if derived != address {
         return Err(prover_err("derived Ledger address does not match target"));
     }
@@ -152,7 +190,7 @@ pub fn prove_ledger_migration(
         .map_err(prover_err)?
         .build()
         .map_err(prover_err)?;
-    prove_seed(&elf, env).map(|(receipt, _)| receipt)
+    prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
 }
 
 pub fn prove_evm_migration(
@@ -164,7 +202,7 @@ pub fn prove_evm_migration(
     genesis_hash: [u8; 32],
 ) -> Result<Vec<u8>, CoreError> {
     require_production_proving()?;
-    let derived = crate::keys::derive_evm_address(seed, path);
+    let derived = crate::keys::derive_evm_address(seed, path)?;
     if derived != address {
         return Err(prover_err("derived EVM address does not match target"));
     }
@@ -195,7 +233,7 @@ pub fn prove_evm_migration(
         .map_err(prover_err)?
         .build()
         .map_err(prover_err)?;
-    prove_seed(&elf, env).map(|(receipt, _)| receipt)
+    prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
 }
 
 #[cfg(test)]
@@ -234,6 +272,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn diagnostic_dump_and_profile_env_vars_are_rejected_before_proving() {
+        let _guard = production_environment();
+        for var in ["RISC0_DUMP_PATH", "RISC0_PPROF_OUT", "RISC0_WITGEN_DEBUG"] {
+            unsafe { std::env::set_var(var, "/tmp/should-not-write") };
+            let error =
+                migrate_proof(&[1; 32], KEY_ALG_ML_DSA_65, &[2; 1952], [3; 32]).unwrap_err();
+            assert!(
+                error.to_string().contains(var),
+                "expected error mentioning {var}, got {error}"
+            );
+            unsafe { std::env::set_var(var, "") };
+            assert!(require_production_proving().is_ok());
+            unsafe { std::env::remove_var(var) };
+        }
+    }
+
+    #[test]
+    fn unsupported_classical_scheme_and_non_hardened_ledger_path_return_error() {
+        let _guard = production_environment();
+        let err =
+            prove_mini_secret_with_scheme(&[1; 32], KEY_ALG_P384_ROLLING, &[2; 49], [3; 32], 99)
+                .unwrap_err();
+        assert!(err.to_string().contains("classical"));
+        let seed = [7u8; 64];
+        assert!(prove_ledger_migration(
+            &seed,
+            &[44 | 0x8000_0000, 354 | 0x8000_0000, 0],
+            [0; 32],
+            KEY_ALG_ML_DSA_65,
+            &[2; 1952],
+            [3; 32]
+        )
+        .is_err());
+    }
+
     // PROTECTED_REGRESSION: only succinct receipts may cross the host-to-runtime interface; changes require explicit human approval.
     #[test]
     fn non_succinct_receipt_is_not_serialized() {
@@ -262,8 +336,12 @@ mod tests {
                 .unwrap();
         let key = PqMigrationKeypair::from_mini_secret(&mini).unwrap();
         let alg = std::env::var("PQ_ALG").unwrap_or_else(|_| "1".into());
+        let classical_scheme: u8 = std::env::var("PQ_CLASSICAL_SCHEME")
+            .unwrap_or_else(|_| "0".into())
+            .parse()
+            .unwrap();
         let public = match alg.as_str() {
-            "0" => crate::keys::P384RollingKeypair::from_mini_secret(&key.pq_seed_bytes(), 0)
+            "0" => crate::keys::P384RollingKeypair::from_pq_seed(&key.pq_seed_bytes(), 0)
                 .public_key()
                 .to_vec(),
             "1" => key.public_key().to_vec(),
@@ -271,7 +349,14 @@ mod tests {
         };
         let genesis = [0x42; 32];
         let started = std::time::Instant::now();
-        let receipt = migrate_proof(&mini, alg.parse().unwrap(), &public, genesis).unwrap();
+        let receipt = prove_mini_secret_with_scheme(
+            &mini,
+            alg.parse().unwrap(),
+            &public,
+            genesis,
+            classical_scheme,
+        )
+        .unwrap();
         println!(
             "migrate_proof_seconds={:.3}",
             started.elapsed().as_secs_f64()
@@ -309,16 +394,18 @@ mod tests {
         ).unwrap();
         let kind = std::env::var("PQ_KIND").unwrap_or_else(|_| "ledger".into());
         let (path, address, ledger) = match kind.as_str() {
-            "ledger" => (
-                crate::keys::ledger_path(0, 0),
-                crate::keys::derive_ledger_address(&seed, &crate::keys::ledger_path(0, 0)).to_vec(),
-                true,
-            ),
-            "evm" => (
-                crate::keys::default_evm_path(0),
-                crate::keys::derive_evm_address(&seed, &crate::keys::default_evm_path(0)).to_vec(),
-                false,
-            ),
+            "ledger" => {
+                let p = crate::keys::ledger_path(0, 0).unwrap();
+                let addr = crate::keys::derive_ledger_address(&seed, &p)
+                    .unwrap()
+                    .to_vec();
+                (p, addr, true)
+            }
+            "evm" => {
+                let p = crate::keys::default_evm_path(0).unwrap();
+                let addr = crate::keys::derive_evm_address(&seed, &p).unwrap().to_vec();
+                (p, addr, false)
+            }
             _ => panic!("PQ_KIND must be ledger or evm"),
         };
         let public = if ledger {
@@ -365,7 +452,7 @@ mod tests {
         assert_eq!(receipt.journal.bytes.len(), expected_len);
         let journal = receipt.journal.bytes.clone();
         assert_eq!(journal.get(expected_len - 32..).unwrap(), &[0x42; 32]);
-        let hash_offset = expected_len - 34;
+        let hash_offset = expected_len - 64;
         assert_eq!(
             journal.get(hash_offset..hash_offset + 32).unwrap(),
             key_commitment_hash(KEY_ALG_ML_DSA_65, &public)
@@ -388,7 +475,7 @@ mod tests {
         let public = [7; 1952];
         assert!(prove_ledger_migration(
             &seed,
-            &crate::keys::ledger_path(0, 0),
+            &crate::keys::ledger_path(0, 0).unwrap(),
             [0; 32],
             KEY_ALG_ML_DSA_65,
             &public,
@@ -397,7 +484,7 @@ mod tests {
         .is_err());
         assert!(prove_evm_migration(
             &seed,
-            &crate::keys::default_evm_path(0),
+            &crate::keys::default_evm_path(0).unwrap(),
             [0; 20],
             KEY_ALG_ML_DSA_65,
             &public,

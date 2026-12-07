@@ -59,6 +59,13 @@ pub fn fee_dispatch_info(info: &DispatchInfo, discount: Weight) -> DispatchInfo 
 /// Calls whose execution fee is replaced by gas after dispatch.
 pub trait GasPaidExecution<Call> {
     fn gas_paid_execution(call: &Call) -> bool;
+
+    /// Whether the active extrinsic carries a native post-quantum authorization
+    /// whose base, byte-length, and verification fees must be retained even when
+    /// EVM gas covers inner call execution.
+    fn retains_authorization_fee() -> bool {
+        false
+    }
 }
 
 #[freeze_struct("84732a1b48b3e34f")]
@@ -338,7 +345,9 @@ where
         let discount = T::fee_weight_discount(call, info);
         let fee_info = fee_dispatch_info(info, discount);
         // EVM gas covers execution, not native account authorization.
-        let retained = (AUTHORIZED && T::gas_paid_execution(call)).then_some(info.extension_weight);
+        let retained = ((AUTHORIZED || T::retains_authorization_fee())
+            && T::gas_paid_execution(call))
+        .then_some(info.extension_weight);
         let pre = self.inner.prepare(val, origin, call, &fee_info, len)?;
         Ok((pre, discount, T::fee_refund_discount(call), retained))
     }

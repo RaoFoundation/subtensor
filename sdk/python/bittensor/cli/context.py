@@ -339,7 +339,7 @@ class AppContext:
 
     def wallet_address(self, public) -> str:
         """Display/share complete receiving information using public metadata only."""
-        if public.crypto_type not in wallets.REGISTERED_CRYPTO_TYPES:
+        if not wallets.is_hashed_account_key(public):
             return public.ss58_address
         return receiving_address(public)
 

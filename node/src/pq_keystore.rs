@@ -1,59 +1,25 @@
-//! Node-side SLH keystore adapter.
+//! Node-side post-quantum keystore adapter.
 //!
 //! Consensus key operations are synchronous because Substrate's `Keystore` trait is
 //! synchronous. Aura and GRANDPA must invoke them on blocking workers, never inline in
 //! their async reactors.
 
-use codec::{Decode, Encode};
-use sp_core::crypto::{ByteArray, KeyTypeId, Pair as _};
+use codec::Encode;
+use sp_core::crypto::{ByteArray, ExposeSecret, KeyTypeId, Pair as _};
 use sp_keystore::{Error, Keystore};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 use subtensor_pq_consensus::{
     AURA_CONTEXT, ConsensusSchemeId, GRANDPA_CONTEXT, POP_CONTEXT, PQ_CRYPTO_ID, PqAuthorityId,
     PqConsensusScheme as _,
     slh_dsa::{self, Pair, Public, Signature},
 };
 
-#[derive(Clone, Default)]
-struct SecretIndex(Arc<Mutex<HashMap<(KeyTypeId, Vec<u8>), String>>>);
-
-impl SecretIndex {
-    fn insert(&self, key_type: KeyTypeId, public: &[u8], suri: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert((key_type, public.to_vec()), suri.to_owned());
-    }
-
-    fn get(&self, public: &[u8], key_type: KeyTypeId) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&(key_type, public.to_vec()))
-            .cloned()
-    }
-
-    fn keys(&self, key_type: KeyTypeId) -> Vec<Vec<u8>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .keys()
-            .filter(|(stored_type, _)| *stored_type == key_type)
-            .map(|(_, public)| public.clone())
-            .collect()
-    }
-}
-
 #[derive(Clone)]
 pub struct PqKeystore {
     inner: Arc<sc_keystore::LocalKeystore>,
-    secrets: SecretIndex,
 }
 
-/// Keep SLH keys in distinct on-disk namespaces: LocalKeystore infers the
+/// Keep PQ keys in distinct on-disk namespaces: LocalKeystore infers the
 /// classical secret algorithm from the conventional AURA/GRAN key type.
 const SLH_AURA_KEY_TYPE: KeyTypeId = KeyTypeId(*b"slha");
 const SLH_GRANDPA_KEY_TYPE: KeyTypeId = KeyTypeId(*b"slhg");
@@ -68,22 +34,46 @@ fn storage_key_type(key_type: KeyTypeId) -> KeyTypeId {
     }
 }
 
+fn ml_storage_key_type(key_type: KeyTypeId) -> Option<KeyTypeId> {
+    match key_type {
+        sp_application_crypto::key_types::AURA => Some(ML_AURA_KEY_TYPE),
+        sp_application_crypto::key_types::GRANDPA => Some(ML_GRANDPA_KEY_TYPE),
+        _ => None,
+    }
+}
+
 impl PqKeystore {
     pub fn new(inner: Arc<sc_keystore::LocalKeystore>) -> Self {
-        Self {
-            inner,
-            secrets: SecretIndex::default(),
+        Self { inner }
+    }
+
+    fn with_password<R>(&self, f: impl FnOnce(Option<&str>) -> R) -> R {
+        let password = self.inner.password();
+        let password_ref = password.as_ref().map(|p| p.expose_secret().as_str());
+        f(password_ref)
+    }
+
+    fn derive_pq_secret(
+        scheme: ConsensusSchemeId,
+        suri: &str,
+        password: Option<&str>,
+    ) -> Result<Vec<u8>, Error> {
+        let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(suri, password)
+            .map_err(|error| Error::ValidationError(format!("invalid PQ secret URI: {error:?}")))?;
+        let secret = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |seed| seed.to_vec());
+        if scheme == ConsensusSchemeId::SlhDsaShake128s {
+            let mini = <[u8; 32]>::try_from(secret.as_slice())
+                .map_err(|_| Error::ValidationError("invalid SLH seed".into()))?;
+            Ok(subtensor_pq_consensus::derive_seed(&mini).to_vec())
+        } else {
+            Ok(secret)
         }
     }
 
     fn insert_secret(&self, key_type: KeyTypeId, suri: &str, public: &[u8]) -> Result<(), Error> {
         self.inner
             .insert_anonymous(key_type, suri, public)
-            .map_err(Error::from)?;
-        // The vendored LocalKeystore retains anonymous in-memory entries as
-        // well as disk-backed entries, matching its typed insertion behavior.
-        self.secrets.insert(key_type, public, suri);
-        Ok(())
+            .map_err(Error::from)
     }
 
     fn key_phrase_by_type(
@@ -91,9 +81,6 @@ impl PqKeystore {
         public: &[u8],
         key_type: KeyTypeId,
     ) -> Result<Option<String>, Error> {
-        if let Some(suri) = self.secrets.get(public, key_type) {
-            return Ok(Some(suri));
-        }
         Ok(self.inner.key_phrase_by_type(public, key_type)?)
     }
 
@@ -108,34 +95,23 @@ impl PqKeystore {
         scheme: ConsensusSchemeId,
         seed: Option<&str>,
     ) -> Result<PqAuthorityId, Error> {
-        let suri = match seed {
-            Some(seed) => seed.to_owned(),
-            None => sp_core::sr25519::Pair::generate_with_phrase(None).1,
-        };
-        let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(&suri, None)
-            .map_err(|error| Error::ValidationError(format!("invalid ML secret URI: {error:?}")))?;
-        let secret = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |seed| seed.to_vec());
-        let seed;
-        let secret = if scheme == ConsensusSchemeId::SlhDsaShake128s {
-            seed = subtensor_pq_consensus::derive_seed(
-                &<[u8; 32]>::try_from(secret.as_slice())
-                    .map_err(|_| Error::ValidationError("invalid SLH seed".into()))?,
-            );
-            seed.as_slice()
-        } else {
-            secret.as_slice()
-        };
+        let ml_type = ml_storage_key_type(key_type)
+            .ok_or_else(|| Error::ValidationError("invalid PQ key type".into()))?;
+        let (suri, secret) =
+            self.with_password(|password| -> Result<(String, Vec<u8>), Error> {
+                let suri = match seed {
+                    Some(seed) => seed.to_owned(),
+                    None => sp_core::sr25519::Pair::generate_with_phrase(password).1,
+                };
+                let secret = Self::derive_pq_secret(scheme, &suri, password)?;
+                Ok((suri, secret))
+            })?;
         let public = scheme
-            .public_from_seed(secret)
-            .ok_or_else(|| Error::ValidationError("invalid ML secret".into()))?;
+            .public_from_seed(&secret)
+            .ok_or_else(|| Error::ValidationError("invalid PQ secret".into()))?;
         let public = PqAuthorityId::new(scheme, public)
-            .ok_or_else(|| Error::ValidationError("ML public key length mismatch".into()))?;
-        let key_type = match key_type {
-            sp_application_crypto::key_types::AURA => ML_AURA_KEY_TYPE,
-            sp_application_crypto::key_types::GRANDPA => ML_GRANDPA_KEY_TYPE,
-            _ => return Err(Error::ValidationError("invalid ML key type".into())),
-        };
-        self.insert_secret(key_type, &suri, &public.encode())?;
+            .ok_or_else(|| Error::ValidationError("PQ public key length mismatch".into()))?;
+        self.insert_secret(ml_type, &suri, &public.encode())?;
         Ok(public)
     }
 
@@ -149,39 +125,45 @@ impl PqKeystore {
         let Some(scheme) = authority.scheme() else {
             return Ok(None);
         };
-        let key_type = match id {
-            sp_application_crypto::key_types::AURA => ML_AURA_KEY_TYPE,
-            sp_application_crypto::key_types::GRANDPA => ML_GRANDPA_KEY_TYPE,
-            _ => return Ok(None),
-        };
-        let Some(suri) = self.key_phrase_by_type(&authority.encode(), key_type)? else {
+        let Some(key_type) = ml_storage_key_type(id) else {
             return Ok(None);
         };
-        log::debug!(
-            target: "pq_keystore",
-            "Found ML secret for {:?} scheme {:?}; deriving signer",
-            id,
-            scheme,
-        );
-        let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(&suri, None)
-            .map_err(|error| Error::ValidationError(format!("invalid ML secret URI: {error:?}")))?;
-        let secret = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |seed| seed.to_vec());
-        let seed;
-        let secret = if scheme == ConsensusSchemeId::SlhDsaShake128s {
-            seed = subtensor_pq_consensus::derive_seed(
-                &<[u8; 32]>::try_from(secret.as_slice())
-                    .map_err(|_| Error::ValidationError("invalid SLH seed".into()))?,
+        if let Some(suri) = self.key_phrase_by_type(&authority.encode(), key_type)? {
+            log::debug!(
+                target: "pq_keystore",
+                "Found PQ secret for {:?} scheme {:?}; deriving signer",
+                id,
+                scheme,
             );
-            seed.as_slice()
-        } else {
-            secret.as_slice()
-        };
-        if scheme.public_from_seed(secret).as_deref() != Some(authority.as_ref()) {
-            return Err(Error::ValidationError(
-                "stored ML secret does not match public key".into(),
-            ));
+            let secret =
+                self.with_password(|password| Self::derive_pq_secret(scheme, &suri, password))?;
+            if scheme.public_from_seed(&secret).as_deref() != Some(authority.raw_public_bytes()) {
+                return Err(Error::ValidationError(
+                    "stored PQ secret does not match public key".into(),
+                ));
+            }
+            return Ok(scheme.sign(&secret, msg, context, None));
         }
-        Ok(scheme.sign(secret, msg, context, None))
+
+        // Backwards-compatible lookup for legacy 32-byte SLH keys stored under slha/slhg.
+        if scheme == ConsensusSchemeId::SlhDsaShake128s
+            && let Some(suri) =
+                self.key_phrase_by_type(authority.raw_public_bytes(), storage_key_type(id))?
+        {
+            let pair = self.with_password(|password| {
+                Pair::from_string(&suri, password).map_err(|error| {
+                    Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
+                })
+            })?;
+            if pair.public().as_ref() != authority.raw_public_bytes() {
+                return Err(Error::ValidationError(
+                    "stored SLH secret does not match public key".into(),
+                ));
+            }
+            return Ok(Some(pair.sign_with_context(msg, context).as_ref().to_vec()));
+        }
+
+        Ok(None)
     }
 
     pub fn ml_proof_of_possession(
@@ -189,12 +171,14 @@ impl PqKeystore {
         key_type: KeyTypeId,
         public: &PqAuthorityId,
     ) -> Result<Option<Vec<u8>>, Error> {
-        self.sign_ml(key_type, public, public.as_ref(), POP_CONTEXT)
+        self.sign_ml(key_type, public, public.raw_public_bytes(), POP_CONTEXT)
     }
 
     pub fn insert(&self, key_type: KeyTypeId, suri: &str, public: &Public) -> Result<(), Error> {
-        let pair = Pair::from_string(suri, None).map_err(|error| {
-            Error::ValidationError(format!("invalid SLH secret URI: {error:?}"))
+        let pair = self.with_password(|password| {
+            Pair::from_string(suri, password).map_err(|error| {
+                Error::ValidationError(format!("invalid SLH secret URI: {error:?}"))
+            })
         })?;
         if pair.public() != *public {
             return Err(Error::ValidationError(
@@ -206,18 +190,17 @@ impl PqKeystore {
 
     #[allow(dead_code)]
     pub fn generate_new(&self, key_type: KeyTypeId, seed: Option<&str>) -> Result<Public, Error> {
-        let (pair, phrase) = match seed {
-            Some(seed) => (
-                Pair::from_string(seed, None).map_err(|error| {
+        let (pair, phrase) = self.with_password(|password| match seed {
+            Some(seed) => Pair::from_string(seed, password)
+                .map(|pair| (pair, seed.to_owned()))
+                .map_err(|error| {
                     Error::ValidationError(format!("invalid SLH secret URI: {error:?}"))
-                })?,
-                seed.to_owned(),
-            ),
+                }),
             None => {
-                let (pair, phrase, _) = Pair::generate_with_phrase(None);
-                (pair, phrase)
+                let (pair, phrase, _) = Pair::generate_with_phrase(password);
+                Ok((pair, phrase))
             }
-        };
+        })?;
         let public = pair.public();
         self.insert_secret(storage_key_type(key_type), &phrase, public.as_ref())?;
         Ok(public)
@@ -241,6 +224,7 @@ impl PqKeystore {
         public: &Public,
         message: &[u8],
     ) -> Result<Option<Signature>, Error> {
+        use codec::Decode;
         self.sign_with(key_type, slh_dsa::CRYPTO_ID, public.as_ref(), message)
             .map(|signature| {
                 signature.and_then(|bytes| Signature::decode(&mut bytes.as_slice()).ok())
@@ -257,8 +241,10 @@ impl PqKeystore {
         else {
             return Ok(None);
         };
-        let pair = Pair::from_string(&suri, None).map_err(|error| {
-            Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
+        let pair = self.with_password(|password| {
+            Pair::from_string(&suri, password).map_err(|error| {
+                Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
+            })
         })?;
         if pair.public() != *public {
             return Err(Error::ValidationError(
@@ -293,7 +279,7 @@ impl Keystore for PqKeystore {
             let authority = PqAuthorityId::from_raw_vec(public)
                 .filter(|authority| authority.scheme().is_some())
                 .ok_or_else(|| {
-                    Error::ValidationError("invalid scheme-tagged ML public key".into())
+                    Error::ValidationError("invalid scheme-tagged PQ public key".into())
                 })?;
             let context = match id {
                 sp_application_crypto::key_types::AURA => AURA_CONTEXT,
@@ -310,8 +296,10 @@ impl Keystore for PqKeystore {
         let Some(suri) = self.key_phrase_by_type(public.as_ref(), storage_key_type(id))? else {
             return Ok(None);
         };
-        let pair = Pair::from_string(&suri, None).map_err(|error| {
-            Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
+        let pair = self.with_password(|password| {
+            Pair::from_string(&suri, password).map_err(|error| {
+                Error::ValidationError(format!("invalid stored SLH secret URI: {error:?}"))
+            })
         })?;
         if pair.public() != public {
             return Err(Error::ValidationError(
@@ -332,59 +320,49 @@ impl Keystore for PqKeystore {
     }
 
     fn keys(&self, key_type: KeyTypeId) -> Result<Vec<Vec<u8>>, Error> {
-        let mut keys = self.secrets.keys(key_type);
-        keys.extend(self.secrets.keys(storage_key_type(key_type)));
-        keys.extend(self.inner.keys(key_type)?);
-        keys.extend(self.inner.keys(storage_key_type(key_type))?);
-        if let Ok(mut ml) = self.inner.keys(match key_type {
-            sp_application_crypto::key_types::AURA => ML_AURA_KEY_TYPE,
-            sp_application_crypto::key_types::GRANDPA => ML_GRANDPA_KEY_TYPE,
-            _ => {
-                keys.extend(self.secrets.keys(key_type));
-                keys.sort();
-                keys.dedup();
-                return Ok(keys);
-            }
-        }) {
-            let ml_type = match key_type {
-                sp_application_crypto::key_types::AURA => ML_AURA_KEY_TYPE,
-                sp_application_crypto::key_types::GRANDPA => ML_GRANDPA_KEY_TYPE,
-                _ => unreachable!(),
-            };
-            ml.extend(self.secrets.keys(ml_type));
-            keys.extend(ml.drain(..).filter_map(|key| {
-                PqAuthorityId::decode(&mut key.as_slice())
-                    .ok()
-                    .map(|id| id.as_ref().to_vec())
+        let mut keys = self.inner.keys(key_type)?;
+        let slh_type = storage_key_type(key_type);
+        if slh_type != key_type {
+            keys.extend(self.inner.keys(slh_type)?);
+        }
+        if let Some(ml_type) = ml_storage_key_type(key_type)
+            && let Ok(ml) = self.inner.keys(ml_type)
+        {
+            keys.extend(ml.into_iter().filter_map(|key| {
+                PqAuthorityId::from_raw_vec(&key)
+                    .filter(|id| id.scheme().is_some())
+                    .map(|id| id.raw_public_bytes().to_vec())
             }));
         }
+        keys.sort();
+        keys.dedup();
         Ok(keys)
     }
 
     fn has_keys(&self, public_keys: &[(Vec<u8>, KeyTypeId)]) -> bool {
+        if public_keys.is_empty() {
+            return false;
+        }
         public_keys.iter().all(|(public, key_type)| {
             let ml_type = match *key_type {
                 sp_application_crypto::key_types::AURA => ML_AURA_KEY_TYPE,
                 sp_application_crypto::key_types::GRANDPA => ML_GRANDPA_KEY_TYPE,
                 ML_AURA_KEY_TYPE | ML_GRANDPA_KEY_TYPE => *key_type,
-                _ => {
-                    return self.secrets.get(public, *key_type).is_some()
-                        || self.inner.has_keys(&[(public.clone(), *key_type)]);
-                }
+                _ => return self.inner.has_keys(&[(public.clone(), *key_type)]),
             };
-            let encoded = PqAuthorityId::from_raw_vec(public)
-                .filter(|key| key.scheme().is_some())
-                .map(|key| key.encode());
-            self.secrets.get(public, *key_type).is_some()
-                || self
-                    .secrets
-                    .get(public, storage_key_type(*key_type))
-                    .is_some()
-                || self.secrets.get(public, ml_type).is_some()
-                || encoded.as_ref().is_some_and(|key| {
-                    self.secrets.get(key, ml_type).is_some()
-                        || self.inner.has_keys(&[(key.clone(), ml_type)])
-                })
+            let parsed_pq =
+                PqAuthorityId::from_raw_vec(public).filter(|key| key.scheme().is_some());
+            let has_canonical_ml = parsed_pq
+                .as_ref()
+                .is_some_and(|key| self.inner.has_keys(&[(key.encode(), ml_type)]));
+            let has_legacy_slh = parsed_pq.as_ref().is_some_and(|key| {
+                key.scheme() == Some(ConsensusSchemeId::SlhDsaShake128s)
+                    && self
+                        .inner
+                        .has_keys(&[(key.raw_public_bytes().to_vec(), storage_key_type(*key_type))])
+            });
+            has_canonical_ml
+                || has_legacy_slh
                 || self.inner.has_keys(&[(public.clone(), *key_type)])
                 || self
                     .inner
@@ -394,10 +372,6 @@ impl Keystore for PqKeystore {
                         PqAuthorityId::from_raw_vec(&stored)
                             .is_some_and(|key| key.scheme().is_some() && key.as_ref() == public)
                     })
-                })
-                || self.secrets.keys(ml_type).into_iter().any(|stored| {
-                    PqAuthorityId::from_raw_vec(&stored)
-                        .is_some_and(|key| key.scheme().is_some() && key.as_ref() == public)
                 })
         })
     }
@@ -414,18 +388,17 @@ impl Keystore for PqKeystore {
                 self.insert(key_type, suri, &public).map_err(|_| ())
             }
             ML_AURA_KEY_TYPE | ML_GRANDPA_KEY_TYPE => {
-                let authority = PqAuthorityId::decode(&mut &public[..]).map_err(|_| ())?;
-                let scheme = authority
-                    .scheme()
-                    .filter(|scheme| *scheme != ConsensusSchemeId::SlhDsaShake128s)
-                    .ok_or(())?;
-                let (sr_pair, raw_seed) =
-                    sp_core::sr25519::Pair::from_string_with_seed(suri, None).map_err(|_| ())?;
-                let seed = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |seed| seed.to_vec());
-                if scheme.public_from_seed(&seed).as_deref() != Some(authority.as_ref()) {
+                let authority = PqAuthorityId::from_raw_vec(public).ok_or(())?;
+                let scheme = authority.scheme().ok_or(())?;
+                let secret = self
+                    .with_password(|password| Self::derive_pq_secret(scheme, suri, password))
+                    .map_err(|_| ())?;
+                if scheme.public_from_seed(&secret).as_deref() != Some(authority.raw_public_bytes())
+                {
                     return Err(());
                 }
-                self.insert_secret(key_type, suri, public).map_err(|_| ())
+                self.insert_secret(key_type, suri, &authority.encode())
+                    .map_err(|_| ())
             }
             // Preserve author_insertKey's classical aura/gran behavior. Only explicit
             // slha/slhg and mlsa/mlsg namespaces opt into PQ secret parsing.
@@ -632,8 +605,16 @@ mod tests {
     use sc_consensus_aura::{AuraConsensusPair, AuraScheme, PqAuraPair};
     use sc_keystore::LocalKeystore;
     use sp_consensus_aura::Slot;
+    use sp_core::crypto::SecretString;
     const AURA: KeyTypeId = sp_application_crypto::key_types::AURA;
     const GRANDPA: KeyTypeId = sp_application_crypto::key_types::GRANDPA;
+
+    const ALL_PQ_SCHEMES: [ConsensusSchemeId; 4] = [
+        ConsensusSchemeId::SlhDsaShake128s,
+        ConsensusSchemeId::MlDsa44,
+        ConsensusSchemeId::MlDsa65,
+        ConsensusSchemeId::MlDsa87,
+    ];
 
     fn pair(n: u8) -> (Pair, String) {
         let pair = Pair::from_seed_slice(&subtensor_pq_consensus::derive_seed(&[n; 32])).unwrap();
@@ -711,17 +692,10 @@ mod tests {
     }
 
     #[test]
-    fn disk_backed_ml_keys_support_all_schemes_and_restart()
+    fn disk_backed_pq_keys_support_all_four_schemes_and_restart()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp_dir = tempfile::tempdir()?;
-        for (index, scheme) in [
-            ConsensusSchemeId::MlDsa44,
-            ConsensusSchemeId::MlDsa65,
-            ConsensusSchemeId::MlDsa87,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, scheme) in ALL_PQ_SCHEMES.into_iter().enumerate() {
             let suri = format!("//Disk//{index}");
             let (aura, grandpa) = {
                 let store = PqKeystore::new(Arc::new(LocalKeystore::open(
@@ -742,7 +716,7 @@ mod tests {
             assert_eq!(store.keys(AURA)?, vec![aura.as_ref().to_vec()]);
             let pop = store
                 .ml_proof_of_possession(AURA, &aura)?
-                .ok_or("disk-backed ML key missing after restart")?;
+                .ok_or("disk-backed PQ key missing after restart")?;
             assert!(scheme.verify(aura.as_ref(), aura.as_ref(), POP_CONTEXT, &pop));
             for (key_type, authority, context) in [
                 (AURA, aura, AURA_CONTEXT),
@@ -751,7 +725,7 @@ mod tests {
                 assert!(store.has_keys(&[(authority.to_raw_vec(), key_type)]));
                 let signature = store
                     .sign_with(key_type, PQ_CRYPTO_ID, &authority.to_raw_vec(), b"vote")?
-                    .ok_or("disk-backed ML vote secret missing after restart")?;
+                    .ok_or("disk-backed PQ vote secret missing after restart")?;
                 assert_eq!(signature.len(), scheme.signature_len());
                 assert!(scheme.verify(authority.as_ref(), b"vote", context, &signature));
             }
@@ -760,16 +734,9 @@ mod tests {
     }
 
     #[test]
-    fn ml_keys_support_all_schemes_and_explicit_insertion() {
+    fn pq_keys_support_all_four_schemes_and_explicit_insertion() {
         let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
-        for (index, scheme) in [
-            ConsensusSchemeId::MlDsa44,
-            ConsensusSchemeId::MlDsa65,
-            ConsensusSchemeId::MlDsa87,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, scheme) in ALL_PQ_SCHEMES.into_iter().enumerate() {
             let suri = format!("0x{}", hex::encode([index as u8 + 1; 32]));
             let authority = store.generate_ml(AURA, scheme, Some(&suri)).unwrap();
             assert!(store.has_keys(&[(authority.to_raw_vec(), AURA)]));
@@ -807,6 +774,193 @@ mod tests {
                 signature,
             );
         }
+    }
+
+    #[test]
+    fn slh_dsa_end_to_end_aura_and_grandpa_signing_and_verification() {
+        let store = Arc::new(PqKeystore::new(Arc::new(LocalKeystore::in_memory())));
+        let keystore: sp_keystore::KeystorePtr = store.clone();
+        let aura = store
+            .generate_ml(
+                AURA,
+                ConsensusSchemeId::SlhDsaShake128s,
+                Some("//Slh//aura"),
+            )
+            .unwrap();
+        let grandpa = store
+            .generate_ml(
+                GRANDPA,
+                ConsensusSchemeId::SlhDsaShake128s,
+                Some("//Slh//grandpa"),
+            )
+            .unwrap();
+
+        // Aura claim_slot + seal + verify with PQ_CRYPTO_ID (#8).
+        let scheme = PqAuraPair::scheme(&aura, Some(Slot::from(10)), Slot::from(10)).unwrap();
+        assert_eq!(scheme, AuraScheme::Pq(ConsensusSchemeId::SlhDsaShake128s));
+        let claimed = PqAuraPair::claim_slot(
+            Slot::from(10),
+            scheme,
+            std::slice::from_ref(&aura),
+            &keystore,
+        );
+        assert_eq!(claimed.as_ref(), Some(&aura));
+        let seal = PqAuraPair::seal(b"header-hash", scheme, &aura, &keystore).unwrap();
+        assert!(PqAuraPair::verify_scheme(
+            &seal,
+            scheme,
+            b"header-hash",
+            &aura
+        ));
+        assert!(!PqAuraPair::verify_scheme(
+            &seal,
+            scheme,
+            b"other-hash",
+            &aura
+        ));
+
+        // GRANDPA sign_message_with_activation + verify_signature with PQ_CRYPTO_ID (#8).
+        let msg =
+            sp_consensus_grandpa::Message::<node_subtensor_runtime::opaque::Header>::Precommit(
+                sp_consensus_grandpa::Precommit::<node_subtensor_runtime::opaque::Header> {
+                    target_hash: sp_core::H256::repeat_byte(0xab),
+                    target_number: 42u32,
+                },
+            );
+        let signed = sp_consensus_grandpa::sign_message_with_activation(
+            keystore,
+            msg.clone(),
+            grandpa.clone(),
+            1,
+            5,
+            Some(5),
+        )
+        .expect("SLH GRANDPA signing must succeed");
+        assert!(
+            sp_consensus_grandpa::check_message_signature_with_activation(
+                &signed.message,
+                &signed.id,
+                &signed.signature,
+                1,
+                5,
+                Some(5),
+            )
+        );
+        assert!(
+            !sp_consensus_grandpa::check_message_signature_with_activation(
+                &signed.message,
+                &signed.id,
+                &signed.signature,
+                2,
+                5,
+                Some(5),
+            )
+        );
+    }
+
+    #[test]
+    fn disk_backed_pq_keystore_respects_password_and_rejects_wrong_password()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let dir = temp_dir.path().join("pw");
+        let correct_pw = Some(SecretString::from("validator-secret-pw".to_owned()));
+        let wrong_pw = Some(SecretString::from("wrong-password".to_owned()));
+
+        // Generate a random mnemonic key with keystore password configured (#9).
+        let authority = {
+            let store = PqKeystore::new(Arc::new(LocalKeystore::open(&dir, correct_pw.clone())?));
+            let key = store.generate_ml(AURA, ConsensusSchemeId::MlDsa44, None)?;
+            let sig = store
+                .sign_with(AURA, PQ_CRYPTO_ID, &key.to_raw_vec(), b"msg")?
+                .ok_or("missing key with correct password")?;
+            assert!(ConsensusSchemeId::MlDsa44.verify(key.as_ref(), b"msg", AURA_CONTEXT, &sig));
+            key
+        };
+
+        // Reopening with the same password signs cleanly.
+        {
+            let store = PqKeystore::new(Arc::new(LocalKeystore::open(&dir, correct_pw)?));
+            let sig = store
+                .sign_with(AURA, PQ_CRYPTO_ID, &authority.to_raw_vec(), b"msg")?
+                .ok_or("missing key after reopen with correct password")?;
+            assert!(ConsensusSchemeId::MlDsa44.verify(
+                authority.as_ref(),
+                b"msg",
+                AURA_CONTEXT,
+                &sig
+            ));
+        }
+
+        // Reopening without password or with wrong password must fail with public-key mismatch (#9).
+        for bad_pw in [None, wrong_pw] {
+            let store = PqKeystore::new(Arc::new(LocalKeystore::open(&dir, bad_pw)?));
+            assert!(
+                store
+                    .sign_with(AURA, PQ_CRYPTO_ID, &authority.to_raw_vec(), b"msg")
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn has_keys_returns_false_for_empty_list() {
+        let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+        assert!(!store.has_keys(&[]));
+    }
+
+    #[test]
+    fn deleting_disk_key_file_immediately_revokes_pq_key() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp_dir = tempfile::tempdir()?;
+        let dir = temp_dir.path().join("revoke");
+        let store = PqKeystore::new(Arc::new(LocalKeystore::open(&dir, None)?));
+        let authority = store.generate_ml(AURA, ConsensusSchemeId::MlDsa44, Some("//Revoke"))?;
+        assert!(store.has_keys(&[(authority.to_raw_vec(), AURA)]));
+        assert!(store.keys(AURA)?.contains(&authority.as_ref().to_vec()));
+        assert!(
+            store
+                .sign_with(AURA, PQ_CRYPTO_ID, &authority.to_raw_vec(), b"block")?
+                .is_some()
+        );
+
+        // Remove all key files from the keystore directory on disk (#107).
+        for entry in std::fs::read_dir(&dir)? {
+            std::fs::remove_file(entry?.path())?;
+        }
+
+        // Revocation must take effect immediately without restarting the process.
+        assert!(!store.has_keys(&[(authority.to_raw_vec(), AURA)]));
+        assert!(!store.has_keys(&[(authority.as_ref().to_vec(), AURA)]));
+        assert!(store.keys(AURA)?.is_empty());
+        assert!(
+            store
+                .sign_with(AURA, PQ_CRYPTO_ID, &authority.to_raw_vec(), b"block")?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn insert_ml_rejects_trailing_bytes_and_keys_are_deduplicated() {
+        let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+        let suri = "//Canonical//test";
+        let authority = store
+            .generate_ml(AURA, ConsensusSchemeId::MlDsa44, Some(suri))
+            .unwrap();
+        let mut with_trailing = authority.to_raw_vec();
+        with_trailing.push(0x99);
+
+        // Trailing bytes must be rejected strictly (#108).
+        let fresh = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+        assert!(Keystore::insert(&fresh, ML_AURA_KEY_TYPE, suri, &with_trailing).is_err());
+        assert!(!fresh.has_keys(&[(authority.to_raw_vec(), AURA)]));
+        assert!(fresh.keys(AURA).unwrap().is_empty());
+
+        // Inserting canonical bytes twice yields a single deduplicated entry in keys().
+        Keystore::insert(&fresh, ML_AURA_KEY_TYPE, suri, &authority.to_raw_vec()).unwrap();
+        Keystore::insert(&fresh, ML_AURA_KEY_TYPE, suri, &authority.to_raw_vec()).unwrap();
+        assert_eq!(fresh.keys(AURA).unwrap(), vec![authority.as_ref().to_vec()]);
     }
 
     #[test]
@@ -860,28 +1014,36 @@ mod tests {
     }
 
     #[test]
-    fn aura_scheme_follows_installed_authorities_across_activation_boundaries() {
+    fn aura_scheme_enforces_activation_boundaries_for_legacy_and_all_pq_schemes() {
         let legacy = PqAuthorityId::from([7; 32]);
         for (from_slot, slot) in [(None, 0), (Some(100), 10)] {
             assert_eq!(
                 PqAuraPair::scheme(&legacy, from_slot.map(Slot::from), slot.into()),
-                AuraScheme::Legacy
+                Some(AuraScheme::Legacy)
+            );
+        }
+        // Once slot >= from_slot, legacy keys are rejected (#2).
+        for slot in [100, 101] {
+            assert_eq!(
+                PqAuraPair::scheme(&legacy, Some(Slot::from(100)), slot.into()),
+                None
             );
         }
 
-        for scheme in [
-            ConsensusSchemeId::MlDsa44,
-            ConsensusSchemeId::MlDsa65,
-            ConsensusSchemeId::MlDsa87,
-        ] {
+        for scheme in ALL_PQ_SCHEMES {
             let public = PqAuthorityId::new(scheme, vec![scheme as u8; scheme.public_len()])
                 .expect("test authority has the scheme's exact public-key length");
-            // An installed PQ set signs immediately, including slots before the
-            // legacy-era boundary retained from the first activation.
-            for (from_slot, slot) in [(None, 10), (Some(100), 10), (Some(100), 100)] {
+            // PQ authorities are rejected before activation and active at or after from_slot.
+            for (from_slot, slot) in [(None, 10), (Some(100), 10), (Some(100), 99)] {
                 assert_eq!(
                     PqAuraPair::scheme(&public, from_slot.map(Slot::from), slot.into()),
-                    AuraScheme::Pq(scheme)
+                    None
+                );
+            }
+            for slot in [100, 101] {
+                assert_eq!(
+                    PqAuraPair::scheme(&public, Some(Slot::from(100)), slot.into()),
+                    Some(AuraScheme::Pq(scheme))
                 );
             }
         }

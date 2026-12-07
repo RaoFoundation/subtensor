@@ -113,7 +113,9 @@ mod tests {
             "One",
             subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
         );
-        assert_eq!(aura.to_raw_vec().len(), 1_313);
+        // Canonical enum SCALE: variant (1) + scheme (1) + Compact(1312) (2) + pubkey (1312).
+        assert_eq!(aura.to_raw_vec().len(), 1_316);
+        assert_eq!(aura.to_raw_vec(), codec::Encode::encode(&aura));
         assert_eq!(grandpa.as_ref().len(), 1_312);
         assert_ne!(aura.as_ref(), grandpa.as_ref());
         assert_eq!(aura.scheme(), grandpa.scheme());

@@ -111,18 +111,27 @@ mod corpus_tests {
     }
 
     #[test]
-    fn pq_authority_uses_its_custom_wire_encoding() {
+    fn pq_authority_uses_standard_derived_enum_scale_encoding() {
         #[derive(Clone, codec::Encode, codec::Decode, scale_info::TypeInfo)]
-        enum Scheme {
-            SlhDsaShake128s,
-            MlDsa44,
-            MlDsa65,
-            MlDsa87,
+        enum ConsensusSchemeId {
+            #[codec(index = 1)]
+            SlhDsaShake128s = 1,
+            #[codec(index = 2)]
+            MlDsa44 = 2,
+            #[codec(index = 3)]
+            MlDsa65 = 3,
+            #[codec(index = 4)]
+            MlDsa87 = 4,
         }
         #[derive(Clone, codec::Encode, codec::Decode, scale_info::TypeInfo)]
         enum PqAuthorityId {
+            #[codec(index = 0)]
             Legacy([u8; 32]),
-            Pq { scheme: Scheme, public: Vec<u8> },
+            #[codec(index = 1)]
+            Pq {
+                scheme: ConsensusSchemeId,
+                public: Vec<u8>,
+            },
         }
         let mut registry = scale_info::Registry::new();
         // TypeInfo's crate path is replaced with the production primitive path.
@@ -136,9 +145,14 @@ mod corpus_tests {
         };
         let mut rt = runtime();
         rt.types = registry;
-        for (tag, len) in [(0x81, 32), (0x82, 1_312), (0x83, 1_952), (0x84, 2_592)] {
-            let mut encoded = vec![tag];
-            encoded.extend((0..len).map(|index| index as u8));
+        for (scheme, len) in [
+            (ConsensusSchemeId::SlhDsaShake128s, 32usize),
+            (ConsensusSchemeId::MlDsa44, 1_312),
+            (ConsensusSchemeId::MlDsa65, 1_952),
+            (ConsensusSchemeId::MlDsa87, 2_592),
+        ] {
+            let public: Vec<u8> = (0..len).map(|index| (index as u8) | 0x80).collect();
+            let encoded = codec::Encode::encode(&PqAuthorityId::Pq { scheme, public });
             let decoded = rt.decode_spec(&TypeSpec::Id(id), &encoded, true).unwrap();
             assert_eq!(
                 rt.encode_spec(&TypeSpec::Id(id), &decoded).unwrap(),
@@ -150,14 +164,24 @@ mod corpus_tests {
                 encoded,
             );
         }
-        let legacy = rt.decode_spec(&TypeSpec::Id(id), &[7; 32], true).unwrap();
+        let legacy_encoded = codec::Encode::encode(&PqAuthorityId::Legacy([7; 32]));
+        assert_eq!(legacy_encoded.len(), 33);
+        assert_eq!(legacy_encoded[0], 0x00);
+        let legacy = rt
+            .decode_spec(&TypeSpec::Id(id), &legacy_encoded, true)
+            .unwrap();
         assert_eq!(
             legacy,
             Value::record(vec![("Legacy".into(), Value::hex(&[7; 32]))])
         );
         assert_eq!(
             rt.encode_spec(&TypeSpec::Id(id), &legacy).unwrap(),
-            vec![7; 32]
+            legacy_encoded
+        );
+        assert_eq!(
+            rt.encode_spec(&TypeSpec::Id(id), &Value::Bytes(vec![7; 32]))
+                .unwrap(),
+            legacy_encoded
         );
     }
 

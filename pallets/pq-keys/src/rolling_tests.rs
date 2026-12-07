@@ -69,7 +69,13 @@ fn p384_commitments_rotate_and_reject_old_or_substituted_authorizations() {
             ));
             let (requires, provides) = PqKeys::rolling_transaction_tags(&account, next);
             assert_ne!(requires, provides);
-            assert_ok!(PqKeys::commit_p384_rotation(&account, next));
+            assert_ok!(PqKeys::commit_p384_rotation(
+                &account,
+                KeyCommitment {
+                    alg: KeyAlg::P384Rolling,
+                    hash: next,
+                }
+            ));
             assert_eq!(PqCommitmentOf::<Test>::get(&account).unwrap().hash, next);
             assert!(!PqKeys::verify_p384_signature(
                 &account,
@@ -189,7 +195,7 @@ fn h160_commitment_mirrors_rotation_and_reveal() {
         assert!(PqKeys::verify_p384_signature(
             &account, &public, &signature, b"call", next.hash
         ));
-        assert_ok!(PqKeys::commit_p384_rotation(&account, next.hash));
+        assert_ok!(PqKeys::commit_p384_rotation(&account, next));
         assert_eq!(
             PqCommitmentOfH160::<Test>::get(h160).unwrap().hash,
             next.hash
@@ -212,10 +218,84 @@ fn h160_commitment_mirrors_rotation_and_reveal() {
             ml_public
         );
         assert!(!PqCommitmentOfH160::<Test>::contains_key(other));
-        assert_eq!(
-            PqCommitmentH160OfAccount::<Test>::get(&other_account),
-            Some(other)
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::get(&other_account), None);
+        assert_eq!(PqCommitmentAccountOfH160::<Test>::get(other), None);
+    });
+}
+
+#[test]
+fn p384_rolling_can_transition_to_ml_dsa_commitment_and_emit_distinct_events() {
+    new_test_ext().execute_with(|| {
+        let h160 = sp_core::H160::repeat_byte(0x44);
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+        let (secret, public, initial) = rolling(&[44; 32], 0);
+        assert_ok!(PqKeys::do_bind_h160_commitment(h160, initial));
+        System::assert_has_event(RuntimeEvent::PqKeys(Event::PqCommitmentBound {
+            account: mapped.clone(),
+            commitment: initial,
+        }));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqH160CommitmentBound {
+            address: h160,
+            account: mapped.clone(),
+            commitment: initial,
+        }));
+
+        let ml_public = ml_dsa_65_public_from_seed(&[45; 32]);
+        let next_ml = key_commitment(KeyAlg::MlDsa65, &ml_public);
+        let sig =
+            sign_p384_rolling_transition(&secret, b"upgrade", next_ml.alg as u8, &next_ml.hash)
+                .expect("transition signature");
+        assert!(PqKeys::verify_p384_transition_signature(
+            &mapped, &public, &sig, b"upgrade", next_ml
+        ));
+        // Variant-4 rolling signature cannot verify under variant-7 transition domain.
+        let legacy_sig =
+            sign_p384_rolling(&secret, b"upgrade", &next_ml.hash).expect("rolling sig");
+        assert!(!PqKeys::verify_p384_transition_signature(
+            &mapped,
+            &public,
+            &legacy_sig,
+            b"upgrade",
+            next_ml
+        ));
+        // Unsupported target algorithm is rejected.
+        let unsupported = KeyCommitment {
+            alg: KeyAlg::SlhDsaShake128s,
+            hash: next_ml.hash,
+        };
+        assert_noop!(
+            PqKeys::commit_p384_rotation(&mapped, unsupported),
+            Error::<Test>::UnsupportedKeyAlgorithm
         );
+
+        assert_ok!(PqKeys::commit_p384_rotation(&mapped, next_ml));
+        assert_eq!(PqCommitmentOf::<Test>::get(&mapped), Some(next_ml));
+        assert_eq!(PqCommitmentOfH160::<Test>::get(h160), Some(next_ml));
+
+        // Now reveal the transitioned ML-DSA-65 key.
+        assert_ok!(PqKeys::reveal_committed_ml_dsa(
+            &mapped,
+            ml_public.to_vec().try_into().unwrap()
+        ));
+        assert_eq!(
+            PqKeyOf::<Test>::get(&mapped).unwrap().public.as_slice(),
+            ml_public
+        );
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(h160).unwrap().public.as_slice(),
+            ml_public
+        );
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::get(&mapped), None);
+        assert_eq!(PqCommitmentAccountOfH160::<Test>::get(h160), None);
+        System::assert_has_event(RuntimeEvent::PqKeys(Event::PqKeyRevealed {
+            account: mapped.clone(),
+            scheme: PqScheme::MlDsa65,
+        }));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqH160KeyRevealed {
+            address: h160,
+            account: mapped,
+            scheme: PqScheme::MlDsa65,
+        }));
     });
 }
 

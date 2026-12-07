@@ -6,11 +6,8 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::collections::HashMap;
-#[cfg(unix)]
 use std::io::Write;
-#[cfg(unix)]
 use std::path::Path;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{engine::general_purpose, Engine as _};
@@ -96,9 +93,9 @@ fn nacl_decrypt(keyfile_data: &[u8], key: &secretbox::Key) -> Result<Vec<u8>, Co
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Publish a host keyfile only after its complete contents are durable.
-#[cfg(unix)]
 pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result<(), CoreError> {
     use std::fs::OpenOptions;
+    #[cfg(unix)]
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let parent = path
@@ -118,12 +115,11 @@ pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result
             std::process::id(),
             sequence
         ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&candidate)
-        {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&candidate) {
             Ok(file) => {
                 temporary = Some((candidate, file));
                 break;
@@ -141,7 +137,21 @@ pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result
             .map_err(|error| key_err(error.to_string()))?;
         drop(file);
         if overwrite {
+            #[cfg(unix)]
             std::fs::rename(&temporary, path).map_err(|error| key_err(error.to_string()))?;
+            #[cfg(not(unix))]
+            {
+                if let Err(error) = std::fs::rename(&temporary, path) {
+                    if path.exists() {
+                        std::fs::remove_file(path)
+                            .map_err(|remove_err| key_err(remove_err.to_string()))?;
+                        std::fs::rename(&temporary, path)
+                            .map_err(|rename_err| key_err(rename_err.to_string()))?;
+                    } else {
+                        return Err(key_err(error.to_string()));
+                    }
+                }
+            }
         } else {
             std::fs::hard_link(&temporary, path).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -155,12 +165,16 @@ pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result
             })?;
             std::fs::remove_file(&temporary).map_err(|error| key_err(error.to_string()))?;
         }
-        let directory = std::fs::File::open(parent).map_err(|error| key_err(error.to_string()))?;
-        directory
-            .sync_all()
-            .map_err(|error| key_err(error.to_string()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| key_err(error.to_string()))?;
+        #[cfg(unix)]
+        {
+            let directory =
+                std::fs::File::open(parent).map_err(|error| key_err(error.to_string()))?;
+            directory
+                .sync_all()
+                .map_err(|error| key_err(error.to_string()))?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|error| key_err(error.to_string()))?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -228,24 +242,24 @@ fn legacy_decrypt(password: &str, keyfile_data: &[u8]) -> Result<Vec<u8>, CoreEr
 pub fn decrypt_keyfile_data(
     keyfile_data: &[u8],
     password: Option<&str>,
-) -> Result<Vec<u8>, CoreError> {
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
     ensure_sodium()?;
     let password = password.ok_or_else(|| key_err("password required to decrypt keyfile"))?;
 
     if keyfile_data_is_encrypted_nacl(keyfile_data) {
         let key = derive_key(password.as_bytes())?;
-        return nacl_decrypt(keyfile_data, &key);
+        return nacl_decrypt(keyfile_data, &key).map(Zeroizing::new);
     }
 
     if keyfile_data_is_encrypted_ansible(keyfile_data) {
         let decrypted = ansible_vault::decrypt_vault(keyfile_data, password).map_err(|_| {
             CoreError::WrongPassword("wrong password for ansible vault decryption".into())
         })?;
-        return Ok(decrypted);
+        return Ok(Zeroizing::new(decrypted));
     }
 
     if keyfile_data_is_encrypted_legacy(keyfile_data) {
-        return legacy_decrypt(password, keyfile_data);
+        return legacy_decrypt(password, keyfile_data).map(Zeroizing::new);
     }
 
     Err(key_err("invalid or unknown keyfile encryption method"))
@@ -625,7 +639,7 @@ mod tests {
         let encrypted = encrypt_keyfile_data(message, "test-password").unwrap();
         assert!(keyfile_data_is_encrypted_nacl(&encrypted));
         let decrypted = decrypt_keyfile_data(&encrypted, Some("test-password")).unwrap();
-        assert_eq!(decrypted, message);
+        assert_eq!(decrypted.as_slice(), message);
     }
 
     #[test]
@@ -645,7 +659,7 @@ mod tests {
         assert!(keyfile_data_is_encrypted_ansible(encrypted.as_bytes()));
         let decrypted = decrypt_keyfile_data(encrypted.as_bytes(), Some("test-password"))
             .expect("ansible decrypt");
-        assert_eq!(decrypted, original);
+        assert_eq!(decrypted.as_slice(), original);
     }
 
     #[test]
@@ -658,7 +672,7 @@ mod tests {
         let encrypted = fernet.encrypt(original);
         assert!(keyfile_data_is_encrypted_legacy(encrypted.as_bytes()));
         let decrypted = decrypt_keyfile_data(encrypted.as_bytes(), Some("test-password")).unwrap();
-        assert_eq!(decrypted, original);
+        assert_eq!(decrypted.as_slice(), original);
     }
 
     #[test]

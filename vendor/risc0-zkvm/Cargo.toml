@@ -48,14 +48,13 @@ client = [
     "dep:bincode",
     "dep:bytes",
     "dep:lazy-regex",
-    "dep:risc0-build",
-    "dep:rzup",
     "dep:prost",
     "dep:tempfile",
     "std",
 ]
 cuda = [
     "prove",
+    "groth16-prove",
     "risc0-circuit-keccak/cuda",
     "risc0-circuit-recursion/cuda",
     "risc0-circuit-rv32im/cuda",
@@ -70,6 +69,7 @@ disable-dev-mode = []
 docker = []
 dual = []
 getrandom = ["risc0-zkvm-platform/getrandom"]
+groth16-prove = ["risc0-groth16/prove"]
 heap-embedded-alloc = ["risc0-zkvm-platform/heap-embedded-alloc"]
 metal = ["prove"]
 prove = [
@@ -96,7 +96,6 @@ prove = [
     "risc0-circuit-recursion/prove",
     "risc0-circuit-rv32im/prove",
     "risc0-core/perf",
-    "risc0-groth16/prove",
     "risc0-zkp/prove",
     "dep:rrs-lib",
     "std",
@@ -390,19 +389,9 @@ version = "3.0.6"
 features = ["rand"]
 default-features = false
 
-[target.'cfg(not(target_os = "zkvm"))'.dependencies.risc0-build]
-version = "3.0.7"
-optional = true
-default-features = false
-
 [target.'cfg(not(target_os = "zkvm"))'.dependencies.rustc-demangle]
 version = "0.1"
 optional = true
-
-[target.'cfg(not(target_os = "zkvm"))'.dependencies.rzup]
-version = "0.5.2"
-optional = true
-default-features = false
 
 [target.'cfg(not(target_os = "zkvm"))'.dependencies.tempfile]
 version = "3"

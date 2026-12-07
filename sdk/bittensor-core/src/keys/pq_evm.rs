@@ -15,6 +15,7 @@ use crate::{
 
 pub const DEFAULT_ETH_PATH: &str = "m/44'/60'/0'/0/0";
 pub const H160_BIND_DOMAIN: &[u8; 22] = b"bittensor/pq-bind-h160";
+pub const H160_COMMITMENT_BIND_DOMAIN: &str = "bittensor/pq-bind-h160-commitment";
 
 fn err(message: impl Into<String>) -> CoreError {
     CoreError::Crypto(message.into())
@@ -38,21 +39,45 @@ pub fn h160_bind_message(genesis: &[u8; 32], address: &[u8; 20], public: &[u8]) 
     )
 }
 
-/// The unsigned commitment call signs the SCALE `(domain, genesis, H160, commitment)` message.
-#[cfg(any(test, feature = "host"))]
+/// Human-readable EIP-191 (`personal_sign`) statement for binding an H160 account
+/// to a tagged PQ commitment `(key_alg, commitment)`.
+pub fn evm_commitment_bind_message(
+    genesis: &[u8; 32],
+    address: &[u8; 20],
+    key_alg: u8,
+    commitment: &[u8; 32],
+) -> Result<String, CoreError> {
+    let alg_name = match key_alg {
+        super::KEY_ALG_P384_ROLLING => "p384-rolling",
+        super::KEY_ALG_ML_DSA_65 => "ml-dsa-65",
+        _ => return Err(err("unsupported PQ commitment key algorithm")),
+    };
+    Ok(format!(
+        "{H160_COMMITMENT_BIND_DOMAIN}\ngenesis: 0x{}\naddress: 0x{}\nalg: {alg_name}\ncommitment: 0x{}",
+        hex::encode(genesis),
+        hex::encode(address),
+        hex::encode(commitment),
+    ))
+}
+
+/// Convenience wrapper computing `commitment_hash(key_alg, public)` and returning
+/// the exact UTF-8 bytes of the EIP-191 commitment binding statement.
 pub fn commitment_bind_message(
     genesis: &[u8; 32],
     address: &[u8; 20],
     key_alg: u8,
     public: &[u8],
-) -> Vec<u8> {
-    (
-        H160_BIND_DOMAIN,
-        genesis,
-        address,
-        (key_alg, super::commitment_hash(key_alg, public)),
-    )
-        .encode()
+) -> Result<Vec<u8>, CoreError> {
+    let commitment = super::commitment_hash(key_alg, public);
+    evm_commitment_bind_message(genesis, address, key_alg, &commitment).map(String::into_bytes)
+}
+
+/// Sign `message` with EIP-191 `personal_sign` framing:
+/// `keccak256("\x19Ethereum Signed Message:\n" || len(message) || message)`.
+pub fn sign_ethereum_message(pair: &ecdsa::Pair, message: &[u8]) -> [u8; 65] {
+    let mut prefixed = format!("\x19Ethereum Signed Message:\n{}", message.len()).into_bytes();
+    prefixed.extend_from_slice(message);
+    pair.sign_prehashed(&hashing::keccak_256(&prefixed)).0
 }
 
 pub fn h160_bind_pq_payload(genesis: &[u8; 32], address: &[u8; 20]) -> Vec<u8> {
@@ -82,14 +107,14 @@ pub fn evm_private_key_from_mnemonic(
     mnemonic: &str,
     passphrase: Option<&str>,
     path: &str,
-) -> Result<[u8; 32], CoreError> {
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
     let seed = bip39_seed_from_mnemonic(mnemonic, passphrase.unwrap_or(""))?;
     let extended = bip32::XPrv::derive_from_path(
         seed.as_slice(),
         &path.parse().map_err(|_| err("invalid BIP32 path"))?,
     )
     .map_err(|_| err("could not derive Ethereum private key"))?;
-    Ok(*Zeroizing::new(extended.to_bytes()))
+    Ok(Zeroizing::new(extended.to_bytes()))
 }
 
 pub fn h160_from_private_key(private_key: &[u8]) -> Result<[u8; 20], CoreError> {
@@ -127,7 +152,7 @@ pub fn derive_h160_bind(
     let secret = Zeroizing::new(extended.to_bytes());
     let pair = ecdsa::Pair::from_seed_slice(secret.as_slice())
         .map_err(|_| err("invalid secp256k1 private key"))?;
-    let h160 = derive_evm_address(&seed, &numbers);
+    let h160 = derive_evm_address(&seed, &numbers)?;
     let pq = evm_pq_keypair(&seed, &numbers)?;
     sign_h160_bind(&pair, &pq, &h160, genesis)
 }
@@ -154,9 +179,7 @@ fn sign_h160_bind(
     genesis: &[u8; 32],
 ) -> Result<EvmPqDerivation, CoreError> {
     let message = h160_bind_message(genesis, h160, pq.public_key());
-    let mut prefixed = format!("\x19Ethereum Signed Message:\n{}", message.len()).into_bytes();
-    prefixed.extend_from_slice(message.as_bytes());
-    let eth_signature = pair.sign_prehashed(&hashing::keccak_256(&prefixed)).0;
+    let eth_signature = sign_ethereum_message(pair, message.as_bytes());
     let pq_signature = pq.sign_for_address_with_randomness(
         mapped_evm_account(h160),
         &h160_bind_pq_payload(genesis, h160),
@@ -193,7 +216,7 @@ mod tests {
                 .unwrap()
                 .as_slice()
         );
-        assert_eq!(derive_evm_address(&seed, &numbers), zero_address);
+        assert_eq!(derive_evm_address(&seed, &numbers).unwrap(), zero_address);
         let one =
             bip32::XPrv::derive_from_path(seed.as_slice(), &eth_path(1).parse().unwrap()).unwrap();
         assert_eq!(
@@ -222,21 +245,19 @@ mod tests {
             "\naddress: 0x0202020202020202020202020202020202020202\nscheme: ml-dsa-65\npq_key: 0x"
         ));
         assert!(!message.ends_with('\n'));
-        let commitment_message = commitment_bind_message(&genesis, &h160, 1, &public);
-        assert_eq!(
-            commitment_message,
-            (
-                H160_BIND_DOMAIN,
-                &genesis,
-                &sp_core::H160(h160),
-                (
-                    pallet_pq_keys::KeyAlg::MlDsa65,
-                    sp_core::H256(crate::keys::commitment_hash(1, &public)),
-                ),
-            )
-                .encode()
+        let commitment = crate::keys::commitment_hash(1, &public);
+        let commitment_message = commitment_bind_message(&genesis, &h160, 1, &public).unwrap();
+        let expected_text = format!(
+            "bittensor/pq-bind-h160-commitment\ngenesis: 0x{}\naddress: 0x{}\nalg: ml-dsa-65\ncommitment: 0x{}",
+            hex::encode(genesis),
+            hex::encode(h160),
+            hex::encode(commitment),
         );
-        assert!(commitment_message.ends_with(&crate::keys::commitment_hash(1, &public)));
+        assert_eq!(commitment_message, expected_text.as_bytes());
+        assert!(!expected_text.ends_with('\n'));
+        let p384_msg = evm_commitment_bind_message(&genesis, &h160, 0, &commitment).unwrap();
+        assert!(p384_msg.contains("\nalg: p384-rolling\ncommitment: 0x"));
+        assert!(evm_commitment_bind_message(&genesis, &h160, 2, &commitment).is_err());
         let payload = h160_bind_pq_payload(&genesis, &h160);
         assert_eq!(payload.len(), 74);
         assert_eq!(&payload[52..], H160_BIND_DOMAIN);
@@ -263,8 +284,8 @@ mod tests {
         ));
         let seed = bip39_seed_from_mnemonic(MNEMONIC, "").unwrap();
         assert_ne!(
-            derive_evm_pq_seed(&seed, &parse_bip32_path(DEFAULT_ETH_PATH).unwrap()),
-            derive_evm_pq_seed(&seed, &parse_bip32_path(&eth_path(1)).unwrap())
+            derive_evm_pq_seed(&seed, &parse_bip32_path(DEFAULT_ETH_PATH).unwrap()).unwrap(),
+            derive_evm_pq_seed(&seed, &parse_bip32_path(&eth_path(1)).unwrap()).unwrap()
         );
     }
 }

@@ -37,6 +37,14 @@ pub enum SubtensorSignature {
         pubkey: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<1952>>,
         sig: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<3309>>,
     },
+    /// Rolling P-384 transition committing to a next commitment with an explicit algorithm tag.
+    #[codec(index = 7)]
+    P384RollingTransition {
+        pubkey: [u8; 49],
+        sig: [u8; 96],
+        next_alg: u8,
+        next_hash: sp_core::H256,
+    },
 }
 
 /// Drand's offchain adapter is defined by pallet-drand so that it retains the
@@ -54,7 +62,8 @@ impl Verify for SubtensorSignature {
             Self::PqMlDsa65 { .. }
             | Self::PqSlhDsaShake128s { .. }
             | Self::PqMlDsa65Reveal { .. }
-            | Self::P384Rolling { .. } => false,
+            | Self::P384Rolling { .. }
+            | Self::P384RollingTransition { .. } => false,
         }
     }
 }

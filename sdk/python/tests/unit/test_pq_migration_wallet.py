@@ -13,7 +13,7 @@ from bittensor import pq_migration as pq
 from bittensor import wallets
 from bittensor._transport import extrinsics as ex
 from bittensor.cli.main import app
-from bittensor.sp_core import Keypair, ss58_encode
+from bittensor.sp_core import CRYPTO_ECDSA, Keypair, ss58_encode
 from bittensor.wallet import Wallet
 
 
@@ -87,7 +87,15 @@ def test_mini_secret_supports_mnemonic_and_rejects_other_scheme(tmp_path):
         suppress=True,
     )
     assert len(pq.mini_secret(wallet, wallet.get_coldkey())) == 32
-    other = SimpleNamespace(crypto_type=wallets.CRYPTO_ED25519)
+    ed_wallet = Wallet("pq-ed25519", path=str(tmp_path / "ed25519"))
+    ed_wallet.regenerate_coldkey(
+        seed=bytes([9]) * 32,
+        crypto_type=wallets.CRYPTO_ED25519,
+        use_password=False,
+        suppress=True,
+    )
+    assert pq.mini_secret(ed_wallet, ed_wallet.get_coldkey()) == bytes([9]) * 32
+    other = SimpleNamespace(crypto_type=CRYPTO_ECDSA)
     with pytest.raises(ValueError, match="no base sr25519 mini secret"):
         pq.mini_secret(wallet, other)
 
@@ -115,10 +123,12 @@ def test_pq_keyfile_save_refuses_implicit_overwrite(tmp_path):
     key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([7]) * 32)
     path = tmp_path / "coldkey"
     path.write_bytes(b"existing key")
+    path.chmod(0o644)
+    mode_before = stat.S_IMODE(path.stat().st_mode)
     with pytest.raises(FileExistsError):
         key.save(str(path), "local-test-password", bytes([7]) * 32)
     assert path.read_bytes() == b"existing key"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.stat().st_mode) == mode_before
     key.save(str(path), "local-test-password", bytes([7]) * 32, overwrite=True)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not list(tmp_path.glob("*.tmp"))
@@ -146,21 +156,43 @@ def test_pq_wallet_save_requires_overwrite_and_preserves_existing_files(tmp_path
 def test_unlocked_pq_signer_retains_migration_identity():
     from bittensor.signing import resolve_signer
 
-    wrapped = SimpleNamespace(
-        coldkey=SimpleNamespace(is_pq_migration=True), coldkeypub=None, hotkey=None
+    account = bytes([7]) * 32
+    ss58 = ss58_encode(account)
+    coldkey = SimpleNamespace(
+        is_pq_migration=True, ss58_address=ss58, public_key=account, crypto_type=3
     )
+    matching_pub = SimpleNamespace(ss58_address=ss58, public_key=account, crypto_type=1)
+    wrapped = SimpleNamespace(coldkey=coldkey, coldkeypub=matching_pub, hotkey=None)
     assert resolve_signer(wrapped) is wrapped.coldkey
+
+    missing_pub = SimpleNamespace(coldkey=coldkey, coldkeypub=None, hotkey=None)
+    with pytest.raises(ValueError, match="matching public coldkey view"):
+        resolve_signer(missing_pub)
+
+    other = bytes([8]) * 32
+    mismatched_pub = SimpleNamespace(
+        ss58_address=ss58_encode(other), public_key=other, crypto_type=1
+    )
+    mismatched = SimpleNamespace(coldkey=coldkey, coldkeypub=mismatched_pub, hotkey=None)
+    with pytest.raises(ValueError, match="does not match the public wallet"):
+        resolve_signer(mismatched)
 
 
 # PQ transport retains the exact account and signature wire shape.
 # PROTECTED_REGRESSION: changes require explicit human approval.
 def test_pq_signature_wire_shape_is_single_mldsa_variant():
     address = bytes([7]) * 32
-    signer = bittensor_core.PqMigrationKeypair.from_mini_secret(address).signer(address)
-    signature = bytes(signer.sign(b"local wire test"))
-    assert signature == address + bytes([4]) * 3309
+    keypair = bittensor_core.PqMigrationKeypair.from_mini_secret(address)
+    signer = keypair.signer(address)
+    payload = b"local wire test"
+    signature = bytes(signer.sign(payload))
+    assert signature[:32] == address
     assert len(signature) == 3341
     assert signer.signature_version == 3
+    assert bittensor_core.verify_pq_transaction(bytes(keypair.public_key), payload, signature[32:])
+    assert not bittensor_core.verify_pq_transaction(
+        bytes(keypair.public_key), b"tampered payload", signature[32:]
+    )
 
 
 def test_full_payload_pq_transport(monkeypatch):
@@ -192,3 +224,379 @@ def test_full_payload_pq_transport(monkeypatch):
     assert encoded.call_args.kwargs["public_key"] == address
     with pytest.raises(ValueError, match="linked account"):
         ex.attach_signature(codec, unsigned, bytes([3]) * 32 + signature[32:])
+
+
+def test_legacy_supplied_signature_and_pq_fee_placeholders():
+    import asyncio
+
+    from bittensor._transport.interface import (
+        SubstrateConnection,
+        _fee_placeholder_signature,
+    )
+    from bittensor.sp_core import (
+        CRYPTO_ECDSA,
+        CRYPTO_ED25519,
+        CRYPTO_SR25519,
+        ECDSA_SIGNATURE_LEN,
+        is_hashed_account_key,
+    )
+
+    address = bytes([9]) * 32
+    ss58 = ss58_encode(address)
+
+    # Legacy supplied signatures must route to encode_signed_extrinsic, not PQ encoding.
+    encoded = Mock(return_value=(b"legacy-signed", "0x" + "11" * 32))
+    codec = SimpleNamespace(encode_signed_extrinsic=encoded)
+    for crypto_type, sig_len in (
+        (CRYPTO_ED25519, 64),
+        (CRYPTO_SR25519, 64),
+        (CRYPTO_ECDSA, ECDSA_SIGNATURE_LEN),
+    ):
+        kp = SimpleNamespace(
+            crypto_type=crypto_type,
+            public_key=address,
+            ss58_address=ss58,
+        )
+        placeholder = _fee_placeholder_signature(kp)
+        assert len(placeholder) == sig_len
+        signed = asyncio.run(
+            ex.create_signed_extrinsic(
+                codec,
+                b"call",
+                kp,
+                era="00",
+                nonce=0,
+                genesis_hash="0x" + "08" * 32,
+                era_block_hash="0x" + "08" * 32,
+                signature=placeholder,
+            )
+        )
+        assert signed.data == b"legacy-signed"
+        assert encoded.call_args.kwargs["signature_version"] == crypto_type
+
+    # PQ placeholders carry account prefix and valid SCALE compact prefixes for v5 reveal.
+    v5_kp = SimpleNamespace(
+        is_pq_migration=True,
+        is_pq_commitment_reveal=True,
+        crypto_type=5,
+        public_key=address,
+        ss58_address=ss58,
+    )
+    v5_placeholder = _fee_placeholder_signature(v5_kp)
+    assert len(v5_placeholder) == 32 + 1954 + 3311
+    assert v5_placeholder[:32] == address
+    assert v5_placeholder[32:34] == b"\x81\x1e"
+    assert v5_placeholder[34 + 1952 : 34 + 1952 + 2] == b"\xb5\x33"
+
+    # PQ migration signers with crypto_type 4/6 are never treated as hashed accounts (#80).
+    for variant in (3, 4, 5, 6):
+        pq_kp = SimpleNamespace(is_pq_migration=True, crypto_type=variant)
+        assert not is_hashed_account_key(pq_kp)
+        assert not wallets.requires_registration(pq_kp)
+
+    # Shielded fee quote for unrevealed ML-DSA uses v3 inner and v5 outer without mutating signer.
+    ml_kp = SimpleNamespace(
+        is_pq_migration=True,
+        is_p384_rolling=False,
+        scheme="ml-dsa-65",
+        crypto_type=3,
+        public_key=address,
+        ss58_address=ss58,
+    )
+    conn = object.__new__(SubstrateConnection)
+    seen: list[tuple[int, int]] = []
+
+    async def next_for(_addr, *, use_cache=True):
+        return 7
+
+    async def query(module, storage, params=None, block_hash=None):
+        assert (module, storage) == ("PqKeys", "PqCommitmentOf")
+        return {"alg": "MlDsa65", "hash": "0x" + "aa" * 32}
+
+    async def sign_without_nonce(call, kp, *, nonce, era=None, signature=None, **kwargs):
+        seen.append((kp.crypto_type, len(signature)))
+        return SimpleNamespace(data=b"\x01" * 100)
+
+    async def compose_call(*args, **kwargs):
+        return b"outer-call"
+
+    async def rpc_request(*args, **kwargs):
+        return "0x00"
+
+    async def codec_at(_block):
+        return "codec"
+
+    conn._nonces = SimpleNamespace(next_for=next_for)
+    conn.query = query
+    conn.sign_without_nonce_tracking = sign_without_nonce
+    conn.compose_call = compose_call
+    conn._session = SimpleNamespace(request=rpc_request)
+    conn._runtimes = SimpleNamespace(codec_at=codec_at)
+    from bittensor._transport import interface
+
+    orig_decode = interface.decode_runtime_api_result
+    interface.decode_runtime_api_result = lambda *args: {"partial_fee": 1}
+    try:
+        asyncio.run(conn.get_shielded_payment_info(b"inner-call", ml_kp, period=8))
+    finally:
+        interface.decode_runtime_api_result = orig_decode
+    assert seen == [(3, 32 + 3309), (5, 32 + 1954 + 3311)]
+    assert ml_kp.crypto_type == 3
+
+    # P-384 rolling accounts fail fast on shielded quotes and shielded signing.
+    rolling_kp = SimpleNamespace(
+        is_pq_migration=True,
+        is_p384_rolling=True,
+        scheme="p384-rolling",
+        crypto_type=4,
+        public_key=address,
+        ss58_address=ss58,
+    )
+    with pytest.raises(ValueError, match="p384-rolling"):
+        asyncio.run(conn.get_shielded_payment_info(b"inner-call", rolling_kp, period=8))
+
+
+def test_shield_prepare_splits_unrevealed_mldsa_into_non_mutating_v3_inner_and_v5_outer(
+    monkeypatch,
+):
+    import asyncio
+
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([5]) * 32)
+    address = bytes([9]) * 32
+    wallet = SimpleNamespace(coldkeypub=SimpleNamespace(ss58_address=ss58_encode(address)))
+    monkeypatch.setattr(pq, "wallet_scheme", lambda _w: "ml-dsa-65")
+    signer = pq.PqMigrationSigner(wallet, password="unused")
+    monkeypatch.setattr(pq, "unlock_pq_signer", lambda *a, **kw: key.signer(address))
+
+    commit_hex = pq.commitment(bytes(key.public_key), "MlDsa65")
+
+    class Substrate:
+        async def query(self, pallet, storage, params):
+            return {"alg": "MlDsa65", "hash": "0x" + commit_hex}
+
+    inner, outer = asyncio.run(pq.prepare_shielded_pq_signers(Substrate(), signer))
+    assert inner.crypto_type == 3 and not inner.is_pq_commitment_reveal
+    assert outer.crypto_type == 5 and outer.is_pq_commitment_reveal
+    # Original signer state must not have been mutated.
+    assert signer.crypto_type == 3
+    assert not getattr(signer, "is_pq_commitment_reveal", False)
+    assert len(inner.sign(b"inner")) == 32 + 3309
+    assert len(outer.sign(b"outer")) == 32 + 1954 + 3311
+
+
+def test_unsigned_extrinsic_from_dict_rejects_private_routing_fields():
+    address = bytes([9]) * 32
+    codec = SimpleNamespace(
+        spec_version=1,
+        transaction_version=1,
+        extrinsic_version=4,
+        signature_payload_parts=lambda *a, **kw: (b"call", b"ext", b"signed"),
+        call_data=lambda value: value,
+        signed_extension_identifiers=lambda: [],
+    )
+    unsigned = ex.prepare_extrinsic(
+        codec,
+        b"call",
+        address=ss58_encode(address),
+        public_key=address,
+        crypto_type=1,
+        era="00",
+        nonce=0,
+        genesis_hash="0x" + "08" * 32,
+        era_block_hash="0x" + "08" * 32,
+    )
+    payload = unsigned.to_dict()
+    payload["_pq_migration"] = True
+    with pytest.raises(ValueError, match="private routing"):
+        ex.UnsignedExtrinsic.from_dict(payload)
+
+
+def test_keypair_class_supports_p384_rolling_and_pq_status_checks(tmp_path, monkeypatch):
+    import asyncio
+
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    assert pq.keypair_class("p384-rolling") is bittensor_core.PqMigrationKeypair
+
+    # Freshly committed ML-DSA wallet matches on-chain PqCommitmentOf (#33).
+    source = Wallet("source", path=str(tmp_path))
+    source.regenerate_coldkey(
+        seed=bytes([7]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([7]) * 32)
+    pq_wallet = Wallet("pq", path=str(tmp_path))
+    pq.save_wallet(key, source, pq_wallet, "local-test-password", pq_key_type="ml-dsa-65")
+    address = source.coldkeypub.ss58_address
+    commit_hex = "0x" + pq.commitment(bytes(key.public_key), "MlDsa65")
+
+    output = SimpleNamespace(detail=Mock(), error=Mock())
+    app_ctx = SimpleNamespace(
+        wallet=lambda: pq_wallet,
+        resolve_address=lambda *args: args[1] or address,
+        run=lambda callback: asyncio.run(callback(SimpleNamespace(query=Mock()))),
+        output=output,
+    )
+
+    async def gather_committed(*queries):
+        return None, {"alg": "MlDsa65", "hash": commit_hex}, False
+
+    monkeypatch.setattr(wallet_commands, "ctx_of", lambda ctx: app_ctx)
+    monkeypatch.setattr(wallet_commands, "confirm_wallet", lambda *args, **kwargs: None)
+    monkeypatch.setattr(wallet_commands.asyncio, "gather", gather_committed)
+    wallet_commands.pq_status(SimpleNamespace(obj=app_ctx), address=None)
+    fields = output.detail.call_args.args[1]
+    assert fields["scheme"] == "ml-dsa-65"
+    assert fields["local_pq_wallet"] is True
+    assert fields["local_wallet_match"] is True
+    assert fields["pq_fingerprint"] == pq.fingerprint(bytes(key.public_key))
+
+    # Querying a DIFFERENT --address must not match the default local wallet.
+    other_address = ss58_encode(bytes([42]) * 32)
+    wallet_commands.pq_status(SimpleNamespace(obj=app_ctx), address=other_address)
+    other_fields = output.detail.call_args.args[1]
+    assert other_fields["local_pq_wallet"] is False
+    assert other_fields["local_wallet_match"] is False
+
+    # Watch-only PQ wallet (missing secret coldkey file) must report local_pq_wallet=False.
+    Path(pq_wallet.coldkey_file.path).unlink()
+    wallet_commands.pq_status(SimpleNamespace(obj=app_ctx), address=None)
+    watch_fields = output.detail.call_args.args[1]
+    assert watch_fields["local_pq_wallet"] is False
+    assert watch_fields["local_wallet_match"] is False
+
+
+def test_wallet_migrate_rejects_unsupported_tx_flags_and_aliasing(tmp_path):
+    source = Wallet("same", path=str(tmp_path))
+    source.regenerate_coldkey(
+        seed=bytes([7]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    # Aliasing source and destination must be rejected with exit code 2 (#27).
+    alias = CliRunner().invoke(
+        app,
+        [
+            "--yes",
+            "--wallet-path",
+            str(tmp_path),
+            "--wallet",
+            "same",
+            "wallet",
+            "migrate",
+            "--pq-wallet-name",
+            "same",
+            "--overwrite",
+        ],
+    )
+    assert alias.exit_code == 2
+    assert "distinct" in alias.output
+
+    # Unsupported tx flags must fail upfront with exit code 2 (#78).
+    for flag in (
+        ("--proxy-for", source.coldkeypub.ss58_address),
+        ("--mev-shield",),
+        ("--signer", "ledger"),
+    ):
+        res = CliRunner().invoke(
+            app,
+            [
+                "--yes",
+                "--wallet-path",
+                str(tmp_path),
+                "--wallet",
+                "same",
+                *flag,
+                "wallet",
+                "migrate",
+                "--pq-wallet-name",
+                "other",
+            ],
+        )
+        assert res.exit_code == 2, f"{flag}: {res.output}"
+
+    # --generate-pq refuses overwriting an existing candidate PQ wallet (#44).
+    existing = Wallet("cand", path=str(tmp_path))
+    existing.regenerate_coldkey(
+        seed=bytes([8]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    gen_overwrite = CliRunner().invoke(
+        app,
+        [
+            "--yes",
+            "--wallet-path",
+            str(tmp_path),
+            "--wallet",
+            "same",
+            "wallet",
+            "migrate",
+            "--pq-wallet-name",
+            "cand",
+            "--generate-pq",
+            "--overwrite",
+        ],
+    )
+    assert gen_overwrite.exit_code == 2
+    assert "--generate-pq" in gen_overwrite.output
+
+
+def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
+    import typer
+
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    source = Wallet("src", path=str(tmp_path))
+    source.regenerate_coldkey(
+        seed=bytes([7]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+
+    output = SimpleNamespace(detail=Mock(), error=Mock(), alert=Mock(), json_mode=False)
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: source,
+        dry_run=True,
+        wallet_password_file=None,
+        macos_password=False,
+        keychain_password=False,
+        confirm=Mock(side_effect=AssertionError("confirm must not run on dry_run")),
+        run=lambda cb: (None, None, None, False, None, None),
+        output=output,
+    )
+    monkeypatch.setattr(wallet_commands, "ctx_of", lambda ctx: app_ctx)
+    monkeypatch.setattr(wallet_commands, "confirm_wallet", lambda *a, **kw: None)
+    wallet_commands.migrate_wallet(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="dry-dest",
+        migration_type="p384-rolling",
+        seed_stdin=False,
+        generate_pq=False,
+        zk=False,
+        ledger=False,
+        address=None,
+        derivation_path="m/44'/354'/0'/0'/0'",
+        mnemonic_stdin=False,
+        passphrase_stdin=False,
+        overwrite=False,
+    )
+    assert output.detail.call_args.args[1]["dry_run"] is True
+    assert not (tmp_path / "dry-dest").exists()
+
+    # Frozen error must keep "EC binding is frozen" and point to --zk / --ledger (#115).
+    app_ctx.dry_run = False
+    app_ctx.run = lambda cb: (None, None, None, True, None, None)
+    with pytest.raises(typer.Exit):
+        wallet_commands.migrate_wallet(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="frozen-dest",
+            migration_type="ml-dsa-65",
+            seed_stdin=False,
+            generate_pq=False,
+            zk=False,
+            ledger=False,
+            address=None,
+            derivation_path="m/44'/354'/0'/0'/0'",
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            overwrite=False,
+        )
+    err_args, err_kwargs = output.error.call_args
+    assert "EC binding is frozen" in err_args[0]
+    assert "--zk" in err_kwargs.get("help", "")
+    assert "--ledger" in err_kwargs.get("help", "")

@@ -36,7 +36,7 @@ from ....pq_migration import (
 from ....pq_migration import (
     verify_binding as verify_pq_binding,
 )
-from ....seed_migration import binding_matches, h160_status
+from ....seed_migration import h160_status, match_existing_binding
 from ....sp_core import Keypair
 from ...context import ctx_of
 from ...globals import with_globals, with_tx_globals
@@ -44,6 +44,8 @@ from ...prompt import interactive
 from ._shared import PANEL_KEYS, PANEL_MONEY
 
 _HEX = set("0123456789abcdefABCDEF")
+_U64_MAX = (1 << 64) - 1
+_U256_MAX = (1 << 256) - 1
 
 
 def register(app: typer.Typer) -> None:
@@ -51,12 +53,42 @@ def register(app: typer.Typer) -> None:
     app.command("transfer", rich_help_panel=PANEL_MONEY)(transfer)
 
 
-def _secret(stdin: bool, prompt: str) -> str:
+def _u256_limbs(value: int, name: str) -> list[int]:
+    """Validate an unsigned 256-bit integer and encode as four little-endian u64 limbs."""
+    if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= _U256_MAX):
+        raise ValueError(f"{name} must be an integer in [0, 2^256 - 1]")
+    return [(value >> (64 * index)) & _U64_MAX for index in range(4)]
+
+
+def _validate_gas_limit(gas_limit: int) -> int:
+    if (
+        isinstance(gas_limit, bool)
+        or not isinstance(gas_limit, int)
+        or not (0 <= gas_limit <= _U64_MAX)
+    ):
+        raise ValueError("gas_limit must be an integer in [0, 2^64 - 1]")
+    return gas_limit
+
+
+def _secret(stdin: bool, prompt: str, *, allow_empty: bool = False) -> str:
     if stdin:
-        return sys.stdin.readline().rstrip("\r\n")
+        line = sys.stdin.readline()
+        if line == "":
+            raise ValueError(f"unexpected EOF while reading {prompt}")
+        value = line.rstrip("\r\n")
+        if not value and not allow_empty:
+            raise ValueError(f"{prompt} cannot be empty")
+        return value
     if not sys.stdin.isatty():
         raise typer.BadParameter("secret input requires a terminal or its --*-stdin flag")
-    return typer.prompt(prompt, hide_input=True)
+    value = (
+        typer.prompt(prompt, hide_input=True, default="")
+        if allow_empty
+        else typer.prompt(prompt, hide_input=True)
+    )
+    if not value and not allow_empty:
+        raise ValueError(f"{prompt} cannot be empty")
+    return value
 
 
 def _path(index: Optional[int], path: Optional[str]) -> str:
@@ -79,7 +111,10 @@ def _password(app_ctx: Any, *, stdin: bool = False, confirm: bool = False) -> st
     # password rather than its general-purpose environment lookup.
     if not interactive(app_ctx):
         raise ValueError("PQ keyfile password requires --pq-wallet-password-stdin or a terminal")
-    return typer.prompt("PQ keyfile password", hide_input=True, confirmation_prompt=confirm)
+    password = typer.prompt("PQ keyfile password", hide_input=True, confirmation_prompt=confirm)
+    if not password:
+        raise ValueError("PQ keyfile password cannot be empty")
+    return password
 
 
 def _keyfile(app_ctx: Any, name: str) -> Path:
@@ -120,6 +155,19 @@ def _mapped_ss58(mapped: bytes) -> str:
     return ss58_encode(mapped)
 
 
+def _evm_failure_reason(result: Any) -> Optional[str]:
+    for entry in getattr(result, "events", None) or ():
+        event = entry.get("event", entry) if isinstance(entry, dict) else {}
+        if event.get("module_id") == "EVM" and event.get("event_id") == "ExecutedFailed":
+            attrs = event.get("attributes")
+            if isinstance(attrs, dict) and attrs.get("exit_reason") is not None:
+                return str(attrs["exit_reason"])
+            if attrs is not None:
+                return str(attrs)
+            return "ExecutedFailed"
+    return None
+
+
 async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict[str, Any]]:
     if await client.query(("PqKeys", "EcFrozen")):
         raise ValueError("PQ H160 binding is frozen")
@@ -144,10 +192,10 @@ async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict
     }
 
 
-async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, bytes]):
+async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, Any]):
     h160 = "0x" + derivation["h160"].hex()
     await _bind_precheck(client, h160, derivation["mapped_account"])
-    if app_ctx.dry_run:
+    if getattr(app_ctx, "dry_run", False):
         return {"dry_run": True, "address": h160}
     migration_type = derivation["migration_type"]
     committed = migration_type is not None
@@ -183,9 +231,11 @@ async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, bytes]):
         raise ValueError(f"binding failed: {result.message}")
     storage = "PqCommitmentOfH160" if committed else "PqKeyOfH160"
     native_storage = "PqCommitmentOf" if committed else "PqKeyOf"
-    h160_record = await client.query(("PqKeys", storage), [h160])
+    h160_record = await client.query(("PqKeys", storage), [h160], block_hash=result.block_hash)
     mapped_record = await client.query(
-        ("PqKeys", native_storage), [_mapped_ss58(derivation["mapped_account"])]
+        ("PqKeys", native_storage),
+        [_mapped_ss58(derivation["mapped_account"])],
+        block_hash=result.block_hash,
     )
     if committed:
         expected = {
@@ -198,15 +248,17 @@ async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, bytes]):
         valid = pq_public(h160_record) == expected and pq_public(mapped_record) == expected
     if not valid:
         raise ValueError("on-chain PQ binding verification failed")
-    return {
+    fields: dict[str, Any] = {
         "address": h160,
         "mapped_ss58": ss58_encode(derivation["mapped_account"]),
         "algorithm": binding_commitment["alg"] if committed else "MlDsa65",
         "commitment": "0x" + binding_commitment["hash"].hex() if committed else None,
-        "pq_key": "0x" + derivation["pq_public"].hex(),
         "block_hash": result.block_hash,
         "verified": True,
     }
+    if migration_type != "p384-rolling":
+        fields["pq_key"] = "0x" + derivation["pq_public"].hex()
+    return fields
 
 
 @with_tx_globals
@@ -251,14 +303,32 @@ def bind(
     if private_key_stdin and mnemonic_stdin:
         app_ctx.output.error("choose one of --private-key-stdin or --mnemonic-stdin")
         raise typer.Exit(2)
+    if passphrase_stdin and private_key_stdin:
+        app_ctx.output.error("--passphrase-stdin cannot be combined with --private-key-stdin")
+        raise typer.Exit(2)
+    if passphrase_stdin and not mnemonic_stdin:
+        app_ctx.output.error("--passphrase-stdin requires --mnemonic-stdin")
+        raise typer.Exit(2)
     keyfile = _keyfile(app_ctx, pq_wallet_name)
     destination = _wallet(app_ctx, pq_wallet_name)
     public_keyfile = Path(destination.coldkeypub_file.path)
     generated_mnemonic: Optional[str] = None
     try:
         derivation_path = _path(index, path)
-        if not overwrite and (keyfile.exists() or public_keyfile.exists()):
+        dest_exists = keyfile.exists() or public_keyfile.exists()
+        if not overwrite and dest_exists:
             raise ValueError(f"PQ wallet already exists: {keyfile}")
+        if getattr(app_ctx, "dry_run", False):
+            app_ctx.output.detail(
+                "PQ EVM binding",
+                {
+                    "dry_run": True,
+                    "pq_wallet": pq_wallet_name,
+                    "scheme": migration_type,
+                    "derivation_path": derivation_path,
+                },
+            )
+            return
         genesis = app_ctx.run(_chain_genesis)
         if private_key_stdin:
             private = _hex(_secret(True, "secp256k1 private key"), "private key", 32)
@@ -266,11 +336,7 @@ def bind(
             key = bittensor_core.PqMigrationKeypair.from_mnemonic(generated_mnemonic)
             derived = bittensor_core.evm_bind_from_private_key(private, key, genesis)
             if migration_type == "p384-rolling":
-                derived["pq_public"] = bytes(
-                    bittensor_core.P384RollingKeypair.from_mini_secret(
-                        bytes(key.pq_seed_bytes), 0
-                    ).public_key
-                )
+                derived["pq_public"] = bytes(key.p384_rolling_keypair(0).public_key)
             derived["eth_signature"] = bytes(
                 bittensor_core.evm_commitment_signature_from_private_key(
                     private,
@@ -282,17 +348,17 @@ def bind(
             )
         else:
             mnemonic = _secret(mnemonic_stdin, "BIP39 mnemonic")
-            passphrase = _secret(passphrase_stdin, "BIP39 passphrase") if passphrase_stdin else None
+            passphrase = (
+                _secret(passphrase_stdin, "BIP39 passphrase", allow_empty=True)
+                if passphrase_stdin
+                else None
+            )
             key = bittensor_core.evm_pq_key_from_mnemonic(mnemonic, derivation_path, passphrase)
             derived = bittensor_core.evm_bind_from_mnemonic(
                 mnemonic, genesis, derivation_path, passphrase
             )
             if migration_type == "p384-rolling":
-                derived["pq_public"] = bytes(
-                    bittensor_core.P384RollingKeypair.from_mini_secret(
-                        bytes(key.pq_seed_bytes), 0
-                    ).public_key
-                )
+                derived["pq_public"] = bytes(key.p384_rolling_keypair(0).public_key)
             derived["eth_signature"] = bytes(
                 bittensor_core.evm_commitment_signature_from_private_key(
                     bittensor_core.evm_private_key_from_mnemonic(
@@ -305,83 +371,105 @@ def bind(
                 )
             )
         derived["migration_type"] = migration_type
+        h160_hex = "0x" + derived["h160"].hex()
         existing = app_ctx.run(
-            lambda client: _bind_precheck(
-                client, "0x" + derived["h160"].hex(), derived["mapped_account"]
-            )
+            lambda client: _bind_precheck(client, h160_hex, derived["mapped_account"])
         )
         if existing is not None:
             algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
-            expected = {
-                "alg": algorithm,
-                "hash": bytes.fromhex(commitment(derived["pq_public"], algorithm)),
-            }
-            matches = binding_matches(
+            expected_hash = bytes.fromhex(commitment(derived["pq_public"], algorithm))
+            h160_match, h160_index = match_existing_binding(
                 existing["bound"],
                 existing["committed"],
-                derived["pq_public"],
-                expected["hash"],
-                algorithm,
-            ) and binding_matches(
+                key=key,
+                migration_type=migration_type,
+                public_key=derived["pq_public"],
+                commitment_hash=expected_hash,
+                algorithm=algorithm,
+            )
+            mapped_match, mapped_index = match_existing_binding(
                 existing["mapped_bound"],
                 existing["mapped_committed"],
-                derived["pq_public"],
-                expected["hash"],
-                algorithm,
+                key=key,
+                migration_type=migration_type,
+                public_key=derived["pq_public"],
+                commitment_hash=expected_hash,
+                algorithm=algorithm,
             )
-            if not matches:
+            if not (h160_match and mapped_match and h160_index == mapped_index):
                 raise ValueError("on-chain PQ key or commitment does not match the derived key")
-            app_ctx.output.detail(
-                "PQ EVM binding",
-                {
-                    "address": "0x" + derived["h160"].hex(),
-                    "algorithm": algorithm,
-                    "verified": True,
-                    "already_bound": True,
-                },
-            )
+            wallet_saved = False
+            if not dest_exists or overwrite:
+                password = _password(app_ctx, stdin=password_stdin, confirm=True)
+                linked = SimpleNamespace(
+                    coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+                )
+                save_wallet(
+                    key,
+                    linked,
+                    destination,
+                    password,
+                    pq_key_type=migration_type,
+                    overwrite=overwrite,
+                    extra_public_metadata={"h160": h160_hex},
+                )
+                wallet_saved = True
+            already_fields: dict[str, Any] = {
+                "address": h160_hex,
+                "algorithm": algorithm,
+                "verified": True,
+                "already_bound": True,
+                "wallet_saved": wallet_saved,
+                "pq_wallet": pq_wallet_name,
+            }
+            if h160_index is not None:
+                already_fields["rolling_index"] = h160_index
+            app_ctx.output.detail("PQ EVM binding", already_fields)
             return
+
         app_ctx.output.alert(
             "After binding, ordinary Ethereum ECDSA transactions from this H160 will be refused."
         )
-        app_ctx.confirm(f"Permanently bind {'0x' + derived['h160'].hex()} to {migration_type}?")
-        if app_ctx.dry_run:
-            app_ctx.output.detail(
-                "PQ EVM binding", {"dry_run": True, "address": "0x" + derived["h160"].hex()}
-            )
-            return
+        app_ctx.confirm(f"Permanently bind {h160_hex} to {migration_type}?")
 
         if generated_mnemonic is not None:
             # Reveal the phrase before any fallible persistence or submission.
             # Otherwise a filesystem or chain error can hide its only recovery path.
-            app_ctx.output.alert("BACK UP THIS NEW PQ WALLET MNEMONIC NOW; it is shown only once.")
-            app_ctx.output.message(generated_mnemonic)
-            app_ctx.output.alert("Without this phrase the PQ wallet cannot be recovered.")
+            if hasattr(app_ctx.output, "mnemonic"):
+                app_ctx.output.mnemonic("PQ EVM wallet", generated_mnemonic)
+            else:
+                app_ctx.output.alert(
+                    "BACK UP THIS NEW PQ WALLET MNEMONIC NOW; it is shown only once."
+                )
+                app_ctx.output.message(generated_mnemonic)
         password = _password(app_ctx, stdin=password_stdin, confirm=True)
-        try:
-            linked = SimpleNamespace(
-                coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
-            )
-            save_wallet(
-                key, linked, destination, password, pq_key_type=migration_type, overwrite=overwrite
-            )
-            metadata = json.loads(public_keyfile.read_text())
-            metadata["h160"] = "0x" + derived["h160"].hex()
-            from ....keyfiles import Keyfile
-
-            Keyfile(str(public_keyfile))._write_data(json.dumps(metadata).encode(), overwrite=True)
-        except BaseException:
-            keyfile.unlink(missing_ok=True)
-            public_keyfile.unlink(missing_ok=True)
-            raise
+        linked = SimpleNamespace(
+            coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+        )
+        save_wallet(
+            key,
+            linked,
+            destination,
+            password,
+            pq_key_type=migration_type,
+            overwrite=overwrite,
+            extra_public_metadata={"h160": h160_hex},
+        )
         fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
+        if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
+            fields = {**fields, "mnemonic": generated_mnemonic}
         app_ctx.output.detail("PQ EVM binding", fields)
+        if generated_mnemonic is not None and hasattr(app_ctx.output, "mnemonic_clear_hint"):
+            app_ctx.output.mnemonic_clear_hint()
     except (ValueError, OSError, json.JSONDecodeError) as error:
-        app_ctx.output.error(str(error))
+        if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
+            app_ctx.output.error(str(error), data={"mnemonic": generated_mnemonic})
+        else:
+            app_ctx.output.error(str(error))
         raise typer.Exit(1) from error
 
 
-async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdin: bool):
+def _public_pq_evm_wallet(app_ctx: Any, name: str) -> tuple[Any, bytes, str]:
     wallet = _wallet(app_ctx, name)
     if not _keyfile(app_ctx, name).is_file():
         raise ValueError(f"PQ wallet not found: {wallet.coldkey_file.path}")
@@ -393,6 +481,81 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
     mapped = bittensor_core.evm_mapped_account(address)
     if bytes.fromhex(ss58_decode(wallet.coldkeypub.ss58_address)) != mapped:
         raise ValueError("PQ wallet account does not match its H160 link")
+    return wallet, mapped, h160
+
+
+def _review_and_confirm_pq_evm_call(
+    app_ctx: Any,
+    *,
+    name: str,
+    target: bytes,
+    data: bytes,
+    value_wei: int,
+    gas_limit: int,
+    max_fee: int,
+    summary: str,
+) -> Optional[dict[str, Any]]:
+    """Validate inputs, show review summary, honor --dry-run, and confirm BEFORE unlocking."""
+    _u256_limbs(value_wei, "value")
+    _u256_limbs(max_fee, "max_fee_per_gas")
+    _validate_gas_limit(gas_limit)
+    _, mapped, h160 = _public_pq_evm_wallet(app_ctx, name)
+    mapped_ss58 = _mapped_ss58(mapped)
+    target_hex = "0x" + target.hex()
+    data_hex = "0x" + data.hex()
+    data_display = data_hex if len(data_hex) <= 74 else f"{data_hex[:70]}... ({len(data)} bytes)"
+    stages = [
+        (
+            "PQ EVM",
+            [
+                ("source", h160),
+                ("mapped account", mapped_ss58),
+                ("target", target_hex),
+                ("value (wei)", str(value_wei)),
+            ],
+        ),
+        (
+            "Gas",
+            [
+                ("gas limit", str(gas_limit)),
+                ("max fee per gas", str(max_fee)),
+            ],
+        ),
+        (
+            "Transaction",
+            [
+                ("operation", summary),
+                ("pq wallet", name),
+                ("calldata", data_display, "dim"),
+            ],
+        ),
+    ]
+    if getattr(app_ctx, "dry_run", False):
+        if hasattr(app_ctx, "output") and hasattr(app_ctx.output, "transaction_card"):
+            app_ctx.output.transaction_card(stages)
+        return {
+            "dry_run": True,
+            "source": h160,
+            "mapped_ss58": mapped_ss58,
+            "target": target_hex,
+            "value_wei": value_wei,
+            "gas_limit": gas_limit,
+            "max_fee_per_gas": max_fee,
+            "calldata_bytes": len(data),
+        }
+    if hasattr(app_ctx, "show_review"):
+        app_ctx.show_review(
+            stages,
+            question=f"{summary} to {target_hex}",
+            confirm_facts=[("signing as", h160), ("mapped account", mapped_ss58)],
+        )
+    elif hasattr(app_ctx, "confirm"):
+        app_ctx.confirm(f"{summary} from {h160} to {target_hex}?")
+    return None
+
+
+async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdin: bool):
+    wallet, mapped, h160 = _public_pq_evm_wallet(app_ctx, name)
     signer = _signer(wallet, _password(app_ctx, stdin=password_stdin))
     binding = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
     if isinstance(binding, dict):
@@ -421,10 +584,31 @@ async def _pq_evm_call(
     gas_limit: int,
     max_fee: int,
     password_stdin: bool,
+    *,
+    _reviewed: bool = False,
+    summary: str = "PQ EVM call",
 ):
+    value_limbs = _u256_limbs(value_wei, "value")
+    max_fee_limbs = _u256_limbs(max_fee, "max_fee_per_gas")
+    validated_gas_limit = _validate_gas_limit(gas_limit)
+    if not _reviewed and (
+        getattr(app_ctx, "dry_run", False)
+        or hasattr(app_ctx, "show_review")
+        or hasattr(app_ctx, "confirm")
+    ):
+        preview = _review_and_confirm_pq_evm_call(
+            app_ctx,
+            name=name,
+            target=target,
+            data=data,
+            value_wei=value_wei,
+            gas_limit=validated_gas_limit,
+            max_fee=max_fee,
+            summary=summary,
+        )
+        if preview is not None:
+            return preview
     signer, _, h160 = await _authorized_wallet(client, app_ctx, name, password_stdin)
-    if app_ctx.dry_run:
-        return {"dry_run": True, "source": h160, "target": "0x" + target.hex()}
     call = await client._substrate.raw.compose_call(
         "PqKeys",
         "evm_call",
@@ -433,15 +617,28 @@ async def _pq_evm_call(
             "target": target,
             "input": data,
             # primitive_types::U256 SCALE-encodes as four little-endian u64 limbs.
-            "value": [(value_wei >> (64 * index)) & (2**64 - 1) for index in range(4)],
-            "gas_limit": gas_limit,
-            "max_fee_per_gas": [(max_fee >> (64 * index)) & (2**64 - 1) for index in range(4)],
+            "value": value_limbs,
+            "gas_limit": validated_gas_limit,
+            "max_fee_per_gas": max_fee_limbs,
             "max_priority_fee_per_gas": None,
             "access_list": [],
         },
     )
     result = await submit_pq_call(client, call, signer)
-    if not result.success or not evm_execution_succeeded(result):
+    if not result.success:
+        detail = result.message or (
+            str(result.error) if getattr(result, "error", None) is not None else "unknown error"
+        )
+        if getattr(result, "data", None) and result.data.get("submission_outcome_unknown"):
+            raise ValueError(
+                f"PQ EVM call submission outcome unknown: {detail} "
+                "(verify on-chain state before retrying)"
+            )
+        raise ValueError(f"PQ EVM call failed: {detail}")
+    if not evm_execution_succeeded(result):
+        reason = _evm_failure_reason(result)
+        if reason:
+            raise ValueError(f"EVM execution failed: {reason}")
         raise ValueError("EVM execution reverted or its execution event is missing")
     # Frontier increments the mapped account's EVM nonce in addition to the
     # signed extrinsic nonce. The transport's inclusion hook only retires the
@@ -463,7 +660,7 @@ def transfer(
     amount: str = typer.Option(..., "--amount", help="Amount in TAO."),
     gas_limit: int = typer.Option(100_000, "--gas-limit", min=21_000),
     max_fee: int = typer.Option(
-        10_000_000_000, "--max-fee-per-gas", help="Maximum fee in wei per gas."
+        10_000_000_000, "--max-fee-per-gas", min=0, help="Maximum fee in wei per gas."
     ),
     password_stdin: bool = typer.Option(
         False, "--pq-wallet-password-stdin", help="Read the PQ keyfile password from stdin."
@@ -481,6 +678,19 @@ def transfer(
             target = bytes.fromhex(precompile.address.removeprefix("0x"))
             encoded = evm_precompiles.encode_call(precompile.function("transfer"), [dest])
             data = bytes.fromhex(encoded.removeprefix("0x"))
+        preview = _review_and_confirm_pq_evm_call(
+            app_ctx,
+            name=pq_wallet_name,
+            target=target,
+            data=data,
+            value_wei=value,
+            gas_limit=gas_limit,
+            max_fee=max_fee,
+            summary=f"PQ EVM transfer ({amount} TAO)",
+        )
+        if preview is not None:
+            app_ctx.output.detail("PQ EVM transfer", preview)
+            return
         result = app_ctx.run(
             lambda client: _pq_evm_call(
                 client,
@@ -492,6 +702,8 @@ def transfer(
                 gas_limit,
                 max_fee,
                 password_stdin,
+                _reviewed=True,
+                summary=f"PQ EVM transfer ({amount} TAO)",
             )
         )
         app_ctx.output.detail("PQ EVM transfer", result)
@@ -509,7 +721,7 @@ def pq_call(
     value: str = typer.Option("0", "--value", help="TAO value."),
     gas_limit: int = typer.Option(100_000, "--gas-limit", min=21_000),
     max_fee: int = typer.Option(
-        10_000_000_000, "--max-fee-per-gas", help="Maximum fee in wei per gas."
+        10_000_000_000, "--max-fee-per-gas", min=0, help="Maximum fee in wei per gas."
     ),
     password_stdin: bool = typer.Option(
         False, "--pq-wallet-password-stdin", help="Read the PQ keyfile password from stdin."
@@ -519,17 +731,34 @@ def pq_call(
     app_ctx = ctx_of(ctx)
     try:
         _, address = _h160(target)
+        calldata = _hex(data, "data")
+        value_wei = balance_to_wei(Balance.from_tao(value))
+        preview = _review_and_confirm_pq_evm_call(
+            app_ctx,
+            name=pq_wallet_name,
+            target=address,
+            data=calldata,
+            value_wei=value_wei,
+            gas_limit=gas_limit,
+            max_fee=max_fee,
+            summary="PQ EVM call",
+        )
+        if preview is not None:
+            app_ctx.output.detail("PQ EVM call", preview)
+            return
         result = app_ctx.run(
             lambda client: _pq_evm_call(
                 client,
                 app_ctx,
                 pq_wallet_name,
                 address,
-                _hex(data, "data"),
-                balance_to_wei(Balance.from_tao(value)),
+                calldata,
+                value_wei,
                 gas_limit,
                 max_fee,
                 password_stdin,
+                _reviewed=True,
+                summary="PQ EVM call",
             )
         )
         app_ctx.output.detail("PQ EVM call", result)

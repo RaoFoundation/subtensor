@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,15 @@ from .wallet import Wallet
 PQ_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "p384-rolling")
 _PQ_SIGNATURE_LEN = {"ml-dsa-65": 3309, "slh-dsa-shake-128s": 7856}
 _PQ_VERSION = {"ml-dsa-65": 3, "slh-dsa-shake-128s": 6, "p384-rolling": 4}
+DEFAULT_ROLLING_SCAN_LIMIT = 100_000
+_ROLLING_SCAN_CHUNK = 4_096
+_ROLLING_REORG_WINDOW = 64
 _NO_MINI_SECRET = (
     "no base sr25519 mini secret is available (derived, hardware, expanded-key, or other key "
+    "type); bind with a PQ key you control or transfer funds to a new PQ-capable wallet"
+)
+_NO_ED25519_MINI_SECRET = (
+    "no base ed25519 mini secret is available (derived, hardware, expanded-key, or other key "
     "type); bind with a PQ key you control or transfer funds to a new PQ-capable wallet"
 )
 
@@ -27,22 +35,56 @@ def normalize_scheme(scheme: str) -> str:
     """Convert a runtime SCALE enum variant name to its public metadata name."""
     return {
         "MlDsa65": "ml-dsa-65",
+        "mlDsa65": "ml-dsa-65",
         "SlhDsaShake128s": "slh-dsa-shake-128s",
+        "slhDsaShake128s": "slh-dsa-shake-128s",
+        "P384Rolling": "p384-rolling",
+        "p384Rolling": "p384-rolling",
     }.get(scheme, scheme)
 
 
 def keypair_class(scheme: str):
-    if scheme == "ml-dsa-65":
+    if scheme in ("ml-dsa-65", "p384-rolling"):
         return bittensor_core.PqMigrationKeypair
     if scheme == "slh-dsa-shake-128s":
         return bittensor_core.SlhPqMigrationKeypair
     raise ValueError(f"unsupported PQ migration scheme: {scheme}")
 
 
-def wallet_scheme(wallet: Wallet) -> str | None:
+def wallet_public_metadata(wallet: Wallet) -> dict[str, Any] | None:
     try:
-        return json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqKeyType")
+        data = json.loads(Path(wallet.coldkeypub_file.path).read_text())
+        return data if isinstance(data, dict) else None
     except (AttributeError, OSError, ValueError, TypeError):
+        return None
+
+
+def wallet_scheme(wallet: Wallet) -> str | None:
+    data = wallet_public_metadata(wallet)
+    value = data.get("pqKeyType") if data else None
+    return value if isinstance(value, str) else None
+
+
+def wallet_pq_public_key(wallet: Wallet) -> bytes | None:
+    data = wallet_public_metadata(wallet)
+    raw = data.get("pqPublicKey") if data else None
+    if raw is None:
+        return None
+    try:
+        return public_bytes(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def wallet_initial_commitment(wallet: Wallet) -> bytes | None:
+    data = wallet_public_metadata(wallet)
+    raw = data.get("pqInitialCommitment") if data else None
+    if raw is None:
+        return None
+    try:
+        digest = public_bytes(raw)
+        return digest if len(digest) == 32 else None
+    except (ValueError, TypeError):
         return None
 
 
@@ -67,6 +109,26 @@ def is_pq_wallet(wallet: Wallet, role: str = "coldkey") -> bool:
     return role == "coldkey" and wallet_scheme(wallet) in PQ_SCHEMES
 
 
+def check_distinct_wallet_paths(source: Any, destination: Any) -> None:
+    """Refuse aliasing between source and destination coldkey/coldkeypub paths."""
+    source_paths: set[Path] = set()
+    dest_paths: set[Path] = set()
+    for attr in ("coldkey_file", "coldkeypub_file"):
+        src_file = getattr(source, attr, None)
+        dst_file = getattr(destination, attr, None)
+        src_path = getattr(src_file, "path", None)
+        dst_path = getattr(dst_file, "path", None)
+        if isinstance(src_path, (str, Path)):
+            source_paths.add(Path(src_path).resolve())
+        if isinstance(dst_path, (str, Path)):
+            dest_paths.add(Path(dst_path).resolve())
+    if source_paths & dest_paths:
+        raise ValueError(
+            "destination --pq-wallet-name must be distinct from the source wallet "
+            "so the source coldkey is never overwritten"
+        )
+
+
 def _read_stdin_secret() -> bytes:
     import sys
 
@@ -77,9 +139,15 @@ def _read_stdin_secret() -> bytes:
 
 
 def mini_secret(wallet: Wallet, coldkey: Any, *, seed_stdin: bool = False) -> bytes:
-    """Recover and authenticate a base sr25519 mini secret."""
-    if coldkey.crypto_type != wallets.CRYPTO_SR25519:
+    """Recover and authenticate a base sr25519 or ed25519 mini secret."""
+    if coldkey.crypto_type not in (wallets.CRYPTO_SR25519, wallets.CRYPTO_ED25519):
         raise ValueError(_NO_MINI_SECRET)
+    no_secret_message = (
+        _NO_ED25519_MINI_SECRET
+        if coldkey.crypto_type == wallets.CRYPTO_ED25519
+        else _NO_MINI_SECRET
+    )
+    scheme_name = "ed25519" if coldkey.crypto_type == wallets.CRYPTO_ED25519 else "sr25519"
     mini = _read_stdin_secret() if seed_stdin else None
     if mini is None:
         raw = Path(wallet.coldkey_file.path).read_bytes()
@@ -103,14 +171,94 @@ def mini_secret(wallet: Wallet, coldkey: Any, *, seed_stdin: bool = False) -> by
             try:
                 mini = bytes(bittensor_core.mini_secret_from_mnemonic(data["secretPhrase"]))
             except ValueError as error:
-                raise ValueError(_NO_MINI_SECRET) from error
-    if mini is None or Keypair.create_from_seed(mini).ss58_address != coldkey.ss58_address:
+                raise ValueError(no_secret_message) from error
+    if (
+        mini is None
+        or Keypair.create_from_seed(mini, coldkey.crypto_type).ss58_address != coldkey.ss58_address
+    ):
         raise ValueError(
-            _NO_MINI_SECRET
+            no_secret_message
             if mini is None
-            else "mini secret does not reproduce this wallet's sr25519 address"
+            else f"mini secret does not reproduce this wallet's {scheme_name} address"
         )
     return mini
+
+
+def _configured_rolling_scan_limit(max_scan: int | None) -> int:
+    if max_scan is not None:
+        return int(max_scan)
+    raw = os.environ.get("BT_PQ_ROLLING_SCAN_LIMIT")
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError as error:
+            raise ValueError("BT_PQ_ROLLING_SCAN_LIMIT must be a positive integer") from error
+        if parsed < 1:
+            raise ValueError("BT_PQ_ROLLING_SCAN_LIMIT must be a positive integer")
+        return parsed
+    return DEFAULT_ROLLING_SCAN_LIMIT
+
+
+def recover_rolling_keypair(
+    source: Any,
+    expected_commitment: bytes | str,
+    *,
+    start_hint: int = 0,
+    max_scan: int | None = None,
+):
+    """Locate the active P-384 rolling keypair for ``expected_commitment``.
+
+    Probes forward from ``start_hint`` first (O(1) on steady-state use), then
+    checks recent indices below ``start_hint`` and finally ``0..start_hint`` to
+    recover cleanly across a chain reorg. When ``source`` is a Rust
+    ``PqMigrationSigner`` or ``PqMigrationKeypair``, scanning stays inside Rust
+    so raw rolling seed bytes are never exposed in Python memory.
+    """
+    expected = public_bytes(expected_commitment)
+    if len(expected) != 32:
+        raise ValueError("rolling P-384 commitment must be 32 bytes")
+    limit = _configured_rolling_scan_limit(max_scan)
+    if limit < 1:
+        raise ValueError("max_scan must be at least 1")
+    hint = max(0, int(start_hint))
+
+    def _probe(start: int, steps: int):
+        if steps <= 0:
+            return None
+        if hasattr(source, "recover_p384_rolling"):
+            return source.recover_p384_rolling(expected, start, steps)
+        return bittensor_core.P384RollingKeypair.recover_from(bytes(source), expected, start, steps)
+
+    # 1. Forward scan from start_hint in bounded chunks up to limit steps.
+    remaining = limit
+    cursor = hint
+    while remaining > 0 and cursor <= 0xFFFF_FFFF:
+        chunk = min(remaining, _ROLLING_SCAN_CHUNK, 0xFFFF_FFFF - cursor + 1)
+        found = _probe(cursor, chunk)
+        if found is not None:
+            return found
+        cursor += chunk
+        remaining -= chunk
+
+    # 2. Reorg fallback: probe recent indices right below hint, then [0, recent_start).
+    if hint > 0:
+        recent_start = max(0, hint - _ROLLING_REORG_WINDOW)
+        found = _probe(recent_start, hint - recent_start)
+        if found is not None:
+            return found
+        cursor = 0
+        fallback_end = min(recent_start, limit)
+        while cursor < fallback_end:
+            chunk = min(fallback_end - cursor, _ROLLING_SCAN_CHUNK)
+            found = _probe(cursor, chunk)
+            if found is not None:
+                return found
+            cursor += chunk
+
+    raise ValueError(
+        f"could not recover P-384 rolling keypair within {limit} indices "
+        f"(starting from index {hint})"
+    )
 
 
 def unlock_pq_signer(wallet: Wallet, **unlock_options):
@@ -150,7 +298,6 @@ class PqMigrationSigner:
         self._unlock_options = unlock_options
         self._wallet = wallet
         self._signer = None
-        self._rolling_seed = None
         self.cached_index = 0
 
     def _unlock(self):
@@ -172,25 +319,26 @@ class PqMigrationSigner:
     def public_key(self) -> bytes:
         return bytes(ss58_decode(self.ss58_address))
 
-    def _rolling_recovery_seed(self) -> bytes:
-        """Retain the migration signer's seed when authority recovery replaces it."""
-        if self._rolling_seed is None:
-            self._rolling_seed = bytes(self._unlock().pq_seed)
-        return self._rolling_seed
-
     @property
     def pq_public_key(self) -> bytes:
         if self.is_p384_rolling:
-            seed = self._rolling_recovery_seed()
-            return bytes(bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0).public_key)
+            signer = self._unlock()
+            if hasattr(signer, "p384_rolling_keypair"):
+                return bytes(signer.p384_rolling_keypair(0).public_key)
+            initial = wallet_initial_commitment(self._wallet)
+            if initial is not None:
+                recovered = signer.recover_p384_rolling(initial, 0, 1)
+                if recovered is not None:
+                    return bytes(recovered.public_key)
+            return bytes(signer.sign_p384_rolling(0, b""))[:49]
         return bytes(self._unlock().public_key)
 
     def sign(self, payload: bytes) -> bytes:
         # Full account-linked fields where required; the codec supplies the variant.
         if self.is_p384_rolling:
-            signer = self._unlock()
-            signed = bytes(signer.sign(payload))
-            self.cached_index = signer.index + 1
+            index = self.cached_index
+            signed = bytes(self._unlock().sign_p384_rolling(index, payload))
+            self.cached_index = index + 1
             return signed
         if getattr(self, "is_pq_commitment_reveal", False):
             return bytes(self._unlock().sign_reveal(payload))
@@ -204,6 +352,76 @@ class PqMigrationSigner:
         return self.sign(payload)
 
 
+class _ScopedMldsaRevealSigner:
+    """Non-mutating view of a PqMigrationSigner pinned to reveal (v5) or standard (v3)."""
+
+    is_pq_migration = True
+    is_p384_rolling = False
+    _skip_verify_binding = True
+
+    def __init__(self, signer: PqMigrationSigner, *, reveal: bool):
+        self._base = signer
+        self.scheme = getattr(signer, "scheme", "ml-dsa-65")
+        self.ss58_address = signer.ss58_address
+        self.is_pq_commitment_reveal = reveal
+        self.crypto_type = 5 if reveal else 3
+
+    @property
+    def public_key(self) -> bytes:
+        return self._base.public_key
+
+    @property
+    def pq_public_key(self) -> bytes:
+        return self._base.pq_public_key
+
+    def sign(self, payload: bytes) -> bytes:
+        if self.is_pq_commitment_reveal:
+            return bytes(self._base._unlock().sign_reveal(payload))
+        return bytes(self._base._unlock().sign(payload))
+
+    def sign_unsigned_extrinsic(self, unsigned) -> bytes:
+        payload = (
+            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
+        )
+        return self.sign(payload)
+
+
+async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
+    """Return ``(inner_signer, outer_signer)`` for a PQ migration MEV Shield pair.
+
+    - ``p384-rolling`` fails fast before signing because the outer carrier advances
+      the rolling commitment before the decrypted inner transaction executes.
+    - Unrevealed ``ml-dsa-65`` commitment accounts verify the on-chain commitment once
+      and return non-mutating scoped signers: ``outer`` as v5 reveal (nonce) and
+      ``inner`` as post-reveal standard v3 (nonce + 1).
+    - Already-revealed ``ml-dsa-65`` and ``slh-dsa-shake-128s`` return ``(signer, signer)``.
+    """
+    if getattr(signer, "is_p384_rolling", False):
+        raise ValueError(
+            "MEV Shield is not supported for p384-rolling accounts; "
+            "submit without shielding (--no-mev-shield)"
+        )
+    if (
+        getattr(signer, "scheme", None) == "slh-dsa-shake-128s"
+        or getattr(signer, "crypto_type", None) == 6
+    ):
+        return signer, signer
+    stored = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
+    if not isinstance(stored, dict):
+        return signer, signer
+    algorithm = stored.get("alg")
+    if isinstance(algorithm, dict):
+        algorithm = next(iter(algorithm), None)
+    if algorithm not in ("MlDsa65", "mlDsa65"):
+        raise ValueError(f"on-chain commitment uses unsupported algorithm {algorithm}")
+    expected = public_bytes(stored["hash"])
+    if commitment(signer.pq_public_key, "MlDsa65") != expected.hex():
+        raise ValueError("local PQ key does not match the on-chain ML-DSA commitment")
+    return _ScopedMldsaRevealSigner(signer, reveal=False), _ScopedMldsaRevealSigner(
+        signer, reveal=True
+    )
+
+
 async def verify_binding(substrate, signer) -> None:
     stored_commitment = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
     if isinstance(stored_commitment, dict):
@@ -214,10 +432,11 @@ async def verify_binding(substrate, signer) -> None:
         if signer.is_p384_rolling:
             if algorithm not in ("P384Rolling", "p384Rolling"):
                 raise ValueError(f"on-chain commitment is {algorithm}, not P384Rolling")
-            seed = signer._rolling_recovery_seed()
             expected = public_bytes(stored_commitment["hash"])
-            signer._signer = bittensor_core.P384RollingKeypair.recover(seed, expected, 1024)
-            signer.cached_index = signer._signer.index
+            rolling_key = recover_rolling_keypair(
+                signer._unlock(), expected, start_hint=signer.cached_index
+            )
+            signer.cached_index = rolling_key.index
             return
         if algorithm not in ("MlDsa65", "mlDsa65"):
             raise ValueError(f"on-chain commitment uses unsupported algorithm {algorithm}")
@@ -244,6 +463,7 @@ def save_wallet(
     *,
     pq_key_type: str = "ml-dsa-65",
     overwrite: bool = False,
+    extra_public_metadata: dict[str, Any] | None = None,
 ) -> None:
     """Save only the derived PQ seed; retain the ordinary linked public keyfile."""
     from .keyfiles import Keyfile
@@ -257,22 +477,45 @@ def save_wallet(
         path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
     }
     public_overwrite = source is destination or overwrite
-    destination._set_coldkeypub(source.coldkeypub, overwrite=public_overwrite)
+    if (
+        not overwrite
+        and source is not destination
+        and (public_path.exists() or secret_path.exists())
+    ):
+        raise FileExistsError(
+            f"refusing to overwrite existing PQ wallet files at {destination.coldkey_file.path}"
+        )
+    modified: set[Path] = set()
     try:
+        destination._set_coldkeypub(source.coldkeypub, overwrite=public_overwrite)
+        modified.add(public_path)
         key.save(
             destination.coldkey_file.path,
             password,
             ss58_decode(address),
             overwrite,
         )
+        modified.add(secret_path)
         data = json.loads(public_path.read_text())
         if pq_key_type == "p384-rolling":
-            seed = bytes(key.pq_seed_bytes)
-            key = bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0)
-        data.update(pqPublicKey="0x" + bytes(key.public_key).hex(), pqKeyType=pq_key_type)
+            rolling = key.p384_rolling_keypair(0)
+            data.pop("pqPublicKey", None)
+            data.update(
+                pqInitialCommitment="0x" + bytes(rolling.commitment).hex(),
+                pqKeyType=pq_key_type,
+            )
+        else:
+            data.pop("pqInitialCommitment", None)
+            data.update(
+                pqPublicKey="0x" + bytes(key.public_key).hex(),
+                pqKeyType=pq_key_type,
+            )
+        if extra_public_metadata:
+            data.update(extra_public_metadata)
         Keyfile(str(public_path))._write_data(json.dumps(data).encode(), overwrite=True)
     except BaseException:
-        for path, contents in previous.items():
+        for path in modified:
+            contents = previous[path]
             if contents is None:
                 path.unlink(missing_ok=True)
             else:
@@ -285,11 +528,33 @@ def migration_signature_length(scheme: str) -> int:
 
 
 def local_binding(wallet: Wallet) -> tuple[bool, bool, str | None]:
-    """(PQ keyfile present, public key matches the public link, fingerprint)."""
-    if not is_pq_wallet(wallet):
+    """(PQ signing keyfile present, public link metadata valid, fingerprint)."""
+    scheme = wallet_scheme(wallet)
+    if scheme not in PQ_SCHEMES:
         return False, False, None
     try:
-        public = json.loads(Path(wallet.coldkeypub_file.path).read_text()).get("pqPublicKey")
-        return True, public is not None, fingerprint(public_bytes(public)) if public else None
-    except (OSError, ValueError):
+        has_secret = Path(wallet.coldkey_file.path).is_file()
+    except (AttributeError, OSError, TypeError):
+        has_secret = False
+    if not has_secret:
+        return False, False, None
+    data = wallet_public_metadata(wallet)
+    if not data:
+        return True, False, None
+    if scheme == "p384-rolling":
+        raw_commitment = data.get("pqInitialCommitment")
+        if raw_commitment is None:
+            return True, False, None
+        try:
+            digest = public_bytes(raw_commitment)
+            return True, len(digest) == 32, None
+        except (ValueError, TypeError):
+            return True, False, None
+    public = data.get("pqPublicKey")
+    if public is None:
+        return True, False, None
+    try:
+        pub = public_bytes(public)
+        return True, bool(pub), fingerprint(pub) if pub else None
+    except (ValueError, TypeError):
         return True, False, None

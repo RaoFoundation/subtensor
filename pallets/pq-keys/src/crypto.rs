@@ -13,8 +13,10 @@ pub const SLH_DSA_SHAKE_128S_PUBLIC_KEY_LEN: usize = 32;
 pub const SLH_DSA_SHAKE_128S_SIGNATURE_LEN: u32 = 7856;
 pub const SLH_BINDING_DOMAIN: &[u8; 36] = b"bittensor/pq-bind/slh-dsa-shake-128s";
 pub const H160_BIND_DOMAIN: &[u8; 22] = b"bittensor/pq-bind-h160";
+pub const H160_COMMITMENT_BIND_DOMAIN: &[u8] = b"bittensor/pq-bind-h160-commitment";
 pub const KEY_COMMITMENT_DOMAIN: &[u8] = b"bittensor/pq-keys/commitment/v1";
 pub const P384_TRANSACTION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1/transaction";
+pub const P384_TRANSITION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1/transition";
 pub const P384_DERIVATION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1";
 pub const P384_PUBLIC_KEY_LEN: usize = 49;
 pub const P384_SIGNATURE_LEN: usize = 96;
@@ -48,11 +50,24 @@ pub fn p384_signing_payload(payload: &[u8], next: &sp_core::H256) -> Vec<u8> {
     message
 }
 
-pub fn verify_p384_rolling(
+/// SHA-384 prehash with low-S canonical signatures for algorithm-tagged transitions.
+pub fn p384_transition_signing_payload(
+    payload: &[u8],
+    next_alg: u8,
+    next_hash: &sp_core::H256,
+) -> Vec<u8> {
+    let mut message = Vec::new();
+    message.extend_from_slice(P384_TRANSITION_DOMAIN);
+    message.extend_from_slice(payload);
+    message.push(next_alg);
+    message.extend_from_slice(next_hash.as_bytes());
+    message
+}
+
+fn verify_p384_prehash_message(
     public: &[u8; P384_PUBLIC_KEY_LEN],
     signature: &[u8; P384_SIGNATURE_LEN],
-    payload: &[u8],
-    next: &sp_core::H256,
+    message: &[u8],
 ) -> bool {
     use p384::ecdsa::signature::hazmat::PrehashVerifier;
     use p384::elliptic_curve::scalar::IsHigh;
@@ -66,8 +81,31 @@ pub fn verify_p384_rolling(
     let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(public) else {
         return false;
     };
-    let digest = Sha384::digest(p384_signing_payload(payload, next));
+    let digest = Sha384::digest(message);
     key.verify_prehash(&digest, &signature).is_ok()
+}
+
+pub fn verify_p384_rolling(
+    public: &[u8; P384_PUBLIC_KEY_LEN],
+    signature: &[u8; P384_SIGNATURE_LEN],
+    payload: &[u8],
+    next: &sp_core::H256,
+) -> bool {
+    verify_p384_prehash_message(public, signature, &p384_signing_payload(payload, next))
+}
+
+pub fn verify_p384_rolling_transition(
+    public: &[u8; P384_PUBLIC_KEY_LEN],
+    signature: &[u8; P384_SIGNATURE_LEN],
+    payload: &[u8],
+    next_alg: u8,
+    next_hash: &sp_core::H256,
+) -> bool {
+    verify_p384_prehash_message(
+        public,
+        signature,
+        &p384_transition_signing_payload(payload, next_alg, next_hash),
+    )
 }
 
 #[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
@@ -119,6 +157,31 @@ pub fn sign_p384_rolling(
     signature.to_bytes().as_slice().try_into().ok()
 }
 
+#[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
+pub fn sign_p384_rolling_transition(
+    secret: &p384::SecretKey,
+    payload: &[u8],
+    next_alg: u8,
+    next_hash: &sp_core::H256,
+) -> Option<[u8; P384_SIGNATURE_LEN]> {
+    use p384::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
+    use sha2::{Digest, Sha384};
+    let digest = Sha384::digest(p384_transition_signing_payload(
+        payload, next_alg, next_hash,
+    ));
+    let signature: Signature = SigningKey::from(secret).sign_prehash(&digest).ok()?;
+    let signature = signature.normalize_s();
+    signature.to_bytes().as_slice().try_into().ok()
+}
+
+pub fn key_alg_label(alg: KeyAlg) -> &'static str {
+    match alg {
+        KeyAlg::P384Rolling => "p384-rolling",
+        KeyAlg::MlDsa65 => "ml-dsa-65",
+        KeyAlg::SlhDsaShake128s => "slh-dsa-shake-128s",
+    }
+}
+
 /// Byte-for-byte EIP-191 personal_sign statement shared by runtime and clients.
 pub fn h160_bind_message(genesis: &[u8; 32], address: &sp_core::H160, public: &[u8]) -> Vec<u8> {
     use alloc::fmt::Write;
@@ -134,7 +197,27 @@ pub fn h160_bind_message(genesis: &[u8; 32], address: &sp_core::H160, public: &[
     message.into_bytes()
 }
 
-fn ethereum_message_hash(message: &[u8]) -> [u8; 32] {
+/// Byte-for-byte EIP-191 personal_sign statement for H160 commitment bindings.
+pub fn h160_commitment_bind_message(
+    genesis: &[u8; 32],
+    address: &sp_core::H160,
+    commitment: &KeyCommitment,
+) -> Vec<u8> {
+    use alloc::fmt::Write;
+    let mut message = alloc::string::String::new();
+    let _ = write!(
+        message,
+        "{}\ngenesis: 0x{}\naddress: 0x{}\nalg: {}\ncommitment: 0x{}",
+        alloc::string::String::from_utf8_lossy(H160_COMMITMENT_BIND_DOMAIN),
+        hex::encode(genesis),
+        hex::encode(address.as_bytes()),
+        key_alg_label(commitment.alg),
+        hex::encode(commitment.hash.as_bytes()),
+    );
+    message.into_bytes()
+}
+
+pub fn ethereum_message_hash(message: &[u8]) -> [u8; 32] {
     let mut prefixed = b"\x19Ethereum Signed Message:\n".to_vec();
     prefixed.extend_from_slice(message.len().to_string().as_bytes());
     prefixed.extend_from_slice(message);
@@ -142,12 +225,7 @@ fn ethereum_message_hash(message: &[u8]) -> [u8; 32] {
 }
 
 /// Reject high-s signatures before secp256k1 recovery to prevent malleability.
-pub fn recover_h160_bind_signer(
-    genesis: &[u8; 32],
-    address: &sp_core::H160,
-    public: &[u8],
-    signature: &[u8; 65],
-) -> Option<sp_core::H160> {
+pub fn recover_eip191_signer(message: &[u8], signature: &[u8; 65]) -> Option<sp_core::H160> {
     let s = &signature[32..64];
     // secp256k1 n/2, big endian.
     const HALF_ORDER: [u8; 32] =
@@ -157,10 +235,33 @@ pub fn recover_h160_bind_signer(
     }
     let mut recoverable = *signature;
     recoverable[64] = signature[64] % 27;
-    let hash = ethereum_message_hash(&h160_bind_message(genesis, address, public));
+    let hash = ethereum_message_hash(message);
     let recovered = sp_io::crypto::secp256k1_ecdsa_recover(&recoverable, &hash).ok()?;
     let hash = sp_io::hashing::keccak_256(&recovered);
     Some(sp_core::H160::from_slice(&hash[12..]))
+}
+
+/// Reject high-s signatures before secp256k1 recovery to prevent malleability.
+pub fn recover_h160_bind_signer(
+    genesis: &[u8; 32],
+    address: &sp_core::H160,
+    public: &[u8],
+    signature: &[u8; 65],
+) -> Option<sp_core::H160> {
+    recover_eip191_signer(&h160_bind_message(genesis, address, public), signature)
+}
+
+/// Reject high-s signatures before secp256k1 recovery for commitment bindings.
+pub fn recover_h160_commitment_signer(
+    genesis: &[u8; 32],
+    address: &sp_core::H160,
+    commitment: &KeyCommitment,
+    signature: &[u8; 65],
+) -> Option<sp_core::H160> {
+    recover_eip191_signer(
+        &h160_commitment_bind_message(genesis, address, commitment),
+        signature,
+    )
 }
 
 /// Payload signed by ML-DSA, with a fixed-size domain array (no Vec length).

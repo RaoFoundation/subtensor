@@ -174,14 +174,17 @@ def test_mini_secret_rolling_commitment_matches_saved_wallet(monkeypatch):
     public = pq.Keypair.create_from_seed(mini)
     wallet = SimpleNamespace(coldkeypub=public, get_coldkey=Mock(return_value=public))
     key = bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
-    rolling = bittensor_core.P384RollingKeypair.from_mini_secret(bytes(key.pq_seed_bytes), 0)
+    rolling = key.p384_rolling_keypair(0)
     saved = {}
     captured = {}
+    submit_kwargs = {}
+    query_block_hashes = []
     context = SimpleNamespace(
         output=SimpleNamespace(detail=Mock(), error=Mock()),
         wallet_path="unused",
         wallet=Mock(return_value=wallet),
         confirm=Mock(),
+        dry_run=False,
     )
     monkeypatch.setattr(pq, "save_wallet", lambda *args, **kwargs: saved.update(key=args[0]))
     monkeypatch.setattr(seed.pq, "mini_secret", lambda *args, **kwargs: mini)
@@ -210,9 +213,11 @@ def test_mini_secret_rolling_commitment_matches_saved_wallet(monkeypatch):
             return SimpleNamespace(data=bytes.fromhex("00"))
 
         async def submit_extrinsic(self, *args, **kwargs):
+            submit_kwargs.update(kwargs)
             return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x00")
 
-        async def query(self, *args):
+        async def query(self, *args, block_hash=None):
+            query_block_hashes.append(block_hash)
             return {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
 
     def run(callback):
@@ -233,21 +238,27 @@ def test_mini_secret_rolling_commitment_matches_saved_wallet(monkeypatch):
     assert saved["key"].pq_seed_bytes == key.pq_seed_bytes
     assert proof_public == [bytes(rolling.public_key)]
     assert captured["commitment"] == {"alg": "P384Rolling", "hash": bytes(rolling.commitment)}
+    assert submit_kwargs.get("wait_for_finalization") is True
+    assert query_block_hashes == ["0x00"]
 
 
 def test_address_mismatch_is_rejected_before_wallet_or_prover(monkeypatch, tmp_path):
+    events: list[str] = []
     output = SimpleNamespace(error=Mock(), detail=Mock())
     context = SimpleNamespace(
         output=output,
         wallet_path=str(tmp_path),
+        dry_run=False,
         run=Mock(side_effect=AssertionError("network must not be contacted")),
-        confirm=Mock(side_effect=AssertionError("confirmation must not be requested")),
+        confirm=Mock(side_effect=lambda _prompt: events.append("confirm")),
     )
     prover = Mock(side_effect=AssertionError("prover must not run"))
     monkeypatch.setattr(bittensor_core, "prove_evm_migration", prover, raising=False)
     # Exercise the actual mismatch using a real, public test vector. No phrase
     # is logged or supplied through argv, environment, or a file.
-    monkeypatch.setattr(seed, "read_mnemonic", lambda *, stdin: ABANDON)
+    monkeypatch.setattr(
+        seed, "read_mnemonic", lambda *, stdin: events.append("read_mnemonic") or ABANDON
+    )
     with pytest.raises(typer.Exit):
         seed.migrate_seed(
             context,
@@ -257,6 +268,245 @@ def test_address_mismatch_is_rejected_before_wallet_or_prover(monkeypatch, tmp_p
             pq_wallet_name="unused",
             mnemonic_stdin=True,
         )
+    # Consent must occur before reading the recovery phrase (#82).
+    assert events == ["confirm", "read_mnemonic"]
     prover.assert_not_called()
     assert not list(tmp_path.iterdir())
     assert all(ABANDON not in str(call) for call in output.error.call_args_list)
+
+
+def test_refused_consent_aborts_before_reading_recovery_phrase(monkeypatch, tmp_path):
+    output = SimpleNamespace(error=Mock(), detail=Mock())
+    context = SimpleNamespace(
+        output=output,
+        wallet_path=str(tmp_path),
+        dry_run=False,
+        run=Mock(side_effect=AssertionError("network must not be contacted")),
+        confirm=Mock(side_effect=typer.Exit(1)),
+    )
+    read_mock = Mock(side_effect=AssertionError("phrase must not be read before consent"))
+    monkeypatch.setattr(bittensor_core, "prove_evm_migration", Mock(), raising=False)
+    monkeypatch.setattr(seed, "read_mnemonic", read_mock)
+    with pytest.raises(typer.Exit):
+        seed.migrate_seed(
+            context,
+            kind="evm",
+            address=EVM,
+            derivation_path="m/44'/60'/0'/0/0",
+            pq_wallet_name="unused",
+            mnemonic_stdin=True,
+        )
+    read_mock.assert_not_called()
+
+
+def test_seed_migration_dry_run_skips_consent_reading_and_proving(monkeypatch, tmp_path):
+    output = SimpleNamespace(error=Mock(), detail=Mock())
+    context = SimpleNamespace(
+        output=output,
+        wallet_path=str(tmp_path),
+        dry_run=True,
+        run=Mock(side_effect=AssertionError("network must not be contacted")),
+        confirm=Mock(side_effect=AssertionError("confirm must not run on dry_run")),
+    )
+    prover = Mock(side_effect=AssertionError("prover must not run on dry_run"))
+    read_mock = Mock(side_effect=AssertionError("phrase must not be read on dry_run"))
+    monkeypatch.setattr(bittensor_core, "prove_evm_migration", prover, raising=False)
+    monkeypatch.setattr(seed, "read_mnemonic", read_mock)
+    seed.migrate_seed(
+        context,
+        kind="evm",
+        address=EVM,
+        derivation_path="m/44'/60'/0'/0/0",
+        pq_wallet_name="unused",
+        mnemonic_stdin=True,
+    )
+    assert output.detail.call_args.args[1]["dry_run"] is True
+    prover.assert_not_called()
+    read_mock.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+def test_passphrase_stdin_parsing_and_cli_flags(monkeypatch):
+    monkeypatch.setattr(seed.sys, "stdin", StringIO(ABANDON + "\nmy-passphrase\n"))
+    assert seed.read_mnemonic_and_passphrase(mnemonic_stdin=True, passphrase_stdin=True) == (
+        ABANDON,
+        "my-passphrase",
+    )
+    # Explicit empty line is accepted as an empty BIP-39 passphrase.
+    monkeypatch.setattr(seed.sys, "stdin", StringIO(ABANDON + "\n\n"))
+    assert seed.read_mnemonic_and_passphrase(mnemonic_stdin=True, passphrase_stdin=True) == (
+        ABANDON,
+        "",
+    )
+    # EOF on passphrase line is rejected.
+    monkeypatch.setattr(seed.sys, "stdin", StringIO(ABANDON + "\n"))
+    with pytest.raises(ValueError, match="EOF"):
+        seed.read_mnemonic_and_passphrase(mnemonic_stdin=True, passphrase_stdin=True)
+    # Trailing third line is rejected.
+    monkeypatch.setattr(seed.sys, "stdin", StringIO(ABANDON + "\npass\nextra\n"))
+    with pytest.raises(ValueError, match="two stdin lines"):
+        seed.read_mnemonic_and_passphrase(mnemonic_stdin=True, passphrase_stdin=True)
+    # --passphrase-stdin requires --mnemonic-stdin.
+    with pytest.raises(ValueError, match="--mnemonic-stdin"):
+        seed.read_mnemonic_and_passphrase(mnemonic_stdin=False, passphrase_stdin=True)
+
+    for cmd in (["wallet", "migrate", "--help"], ["evm", "migrate", "--help"]):
+        res = CliRunner().invoke(app, cmd)
+        assert res.exit_code == 0, res.output
+        assert "--passphrase-stdin" in res.output
+
+
+def test_ed25519_mini_secret_zk_passes_classical_scheme_1(monkeypatch):
+    mini = bytes([11]) * 32
+    ed_key = pq.Keypair.create_from_seed(mini, seed.wallets.CRYPTO_ED25519)
+    wallet = SimpleNamespace(coldkeypub=ed_key, get_coldkey=Mock(return_value=ed_key))
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
+    seen_scheme = []
+
+    def prove(_mini, _pub, alg, _genesis, classical_scheme=0):
+        assert alg == 1
+        seen_scheme.append(classical_scheme)
+        return bytes.fromhex("00")
+
+    monkeypatch.setattr(bittensor_core, "migrate_proof", prove, raising=False)
+    monkeypatch.setattr(pq, "save_wallet", lambda *a, **kw: None)
+    monkeypatch.setattr(seed.pq, "mini_secret", lambda *a, **kw: mini)
+    monkeypatch.setattr(
+        seed.wallets,
+        "open_wallet",
+        Mock(
+            return_value=SimpleNamespace(
+                coldkey_file=Mock(path="unused"), coldkeypub_file=Mock(path="unused")
+            )
+        ),
+    )
+    monkeypatch.setattr(seed.wallets, "resolve_wallet_password", lambda *a, **kw: "pw")
+
+    commit_hash = bytes.fromhex(pq.commitment(bytes(key.public_key), "MlDsa65"))
+
+    class Substrate:
+        async def compose_call(self, pallet, function, params):
+            return SimpleNamespace(data=bytes.fromhex("00"))
+
+        async def submit_extrinsic(self, *args, **kwargs):
+            return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x01")
+
+        async def query(self, *args, block_hash=None):
+            return {"alg": "MlDsa65", "hash": commit_hash}
+
+    def run(callback):
+        if callback.__name__ == "check":
+            return ("00" * 32, None, None)
+        return asyncio.run(callback(SimpleNamespace(_substrate=SimpleNamespace(raw=Substrate()))))
+
+    context = SimpleNamespace(
+        output=SimpleNamespace(detail=Mock(), error=Mock()),
+        wallet_path="unused",
+        wallet=Mock(return_value=wallet),
+        confirm=Mock(),
+        run=Mock(side_effect=run),
+        dry_run=False,
+    )
+    seed.migrate_seed(
+        context,
+        kind="mini-secret",
+        address=ed_key.ss58_address,
+        derivation_path="",
+        pq_wallet_name="ed-pq",
+        mnemonic_stdin=False,
+        migration_type="ml-dsa-65",
+    )
+    assert seen_scheme == [1]
+
+
+def test_already_bound_rolling_recovery_saves_local_wallet(monkeypatch, tmp_path):
+    mini = bytes([12]) * 32
+    public = pq.Keypair.create_from_seed(mini)
+    wallet = SimpleNamespace(coldkeypub=public, get_coldkey=Mock(return_value=public))
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
+    spent_rolling = key.p384_rolling_keypair(5)
+    saved = []
+
+    monkeypatch.setattr(bittensor_core, "migrate_proof", Mock(), raising=False)
+    monkeypatch.setattr(pq, "save_wallet", lambda *a, **kw: saved.append((a, kw)))
+    monkeypatch.setattr(seed.pq, "mini_secret", lambda *a, **kw: mini)
+    monkeypatch.setattr(seed.wallets, "resolve_wallet_password", lambda *a, **kw: "pw")
+
+    context = SimpleNamespace(
+        output=SimpleNamespace(detail=Mock(), error=Mock()),
+        wallet_path=str(tmp_path),
+        wallet=Mock(return_value=wallet),
+        confirm=Mock(),
+        run=Mock(
+            return_value=(
+                "00" * 32,
+                None,
+                {"alg": "P384Rolling", "hash": "0x" + bytes(spent_rolling.commitment).hex()},
+            )
+        ),
+        dry_run=False,
+    )
+    seed.migrate_seed(
+        context,
+        kind="mini-secret",
+        address=public.ss58_address,
+        derivation_path="",
+        pq_wallet_name="recovered-rolling",
+        mnemonic_stdin=False,
+        migration_type="p384-rolling",
+    )
+    assert len(saved) == 1
+    fields = context.output.detail.call_args.args[1]
+    assert fields["already_bound"] is True
+    assert fields["wallet_saved"] is True
+    assert fields["rolling_index"] == 5
+
+
+@pytest.mark.parametrize(
+    ("bound", "commitment", "mirrored", "mirrored_commitment", "frozen", "expected_substr"),
+    [
+        (
+            {"scheme": "MlDsa65", "public": bytes([1]) * 1952},
+            None,
+            {"scheme": "MlDsa65", "public": bytes([1]) * 1952},
+            None,
+            False,
+            "use PQ-signed evm_call",
+        ),
+        (
+            {"scheme": "MlDsa65", "public": bytes([1]) * 1952},
+            None,
+            None,
+            None,
+            False,
+            "without a matching native mirror",
+        ),
+        (
+            None,
+            None,
+            None,
+            None,
+            True,
+            "Chain-wide EC freeze is active",
+        ),
+        (
+            None,
+            None,
+            None,
+            None,
+            False,
+            "ordinary Ethereum ECDSA transactions remain available",
+        ),
+    ],
+)
+def test_h160_status_note_covers_all_four_states(
+    bound, commitment, mirrored, mirrored_commitment, frozen, expected_substr
+):
+    output = SimpleNamespace(detail=Mock(), error=Mock())
+    app_ctx = SimpleNamespace(
+        output=output,
+        run=lambda _fn: (bound, commitment, mirrored, mirrored_commitment, frozen),
+    )
+    seed.h160_status(app_ctx, EVM)
+    fields = output.detail.call_args.args[1]
+    assert expected_substr in fields["note"]

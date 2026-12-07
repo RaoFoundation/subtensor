@@ -154,7 +154,7 @@ def call(
     value: str = typer.Option("0", "--value", help="Raw-call TAO value (PQ wallet only)."),
     gas_limit: int = typer.Option(100_000, "--gas-limit", min=21_000),
     max_fee: int = typer.Option(
-        10_000_000_000, "--max-fee-per-gas", help="Maximum fee in wei per gas."
+        10_000_000_000, "--max-fee-per-gas", min=0, help="Maximum fee in wei per gas."
     ),
     pq_password_stdin: bool = typer.Option(
         False, "--pq-wallet-password-stdin", help="Read the PQ keyfile password from stdin."
@@ -177,17 +177,34 @@ def call(
             )
         try:
             _, address = pq._h160(target)
+            calldata = pq._hex(data, "data")
+            value_wei = evm_rpc.balance_to_wei(Balance.from_tao(value))
+            preview = pq._review_and_confirm_pq_evm_call(
+                app_ctx,
+                name=pq_wallet_name,
+                target=address,
+                data=calldata,
+                value_wei=value_wei,
+                gas_limit=gas_limit,
+                max_fee=max_fee,
+                summary="PQ EVM call",
+            )
+            if preview is not None:
+                app_ctx.output.detail("PQ EVM call", preview)
+                return
             result = app_ctx.run(
                 lambda client: pq._pq_evm_call(
                     client,
                     app_ctx,
                     pq_wallet_name,
                     address,
-                    pq._hex(data, "data"),
-                    evm_rpc.balance_to_wei(Balance.from_tao(value)),
+                    calldata,
+                    value_wei,
                     gas_limit,
                     max_fee,
                     pq_password_stdin,
+                    _reviewed=True,
+                    summary="PQ EVM call",
                 )
             )
             app_ctx.output.detail("PQ EVM call", result)

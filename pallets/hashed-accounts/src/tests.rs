@@ -34,6 +34,14 @@ parameter_types! {
     pub static Enabled: bool = true;
     pub static RejectRegistration: bool = false;
     pub static RejectSponsorship: bool = false;
+    pub static ExternalPqAccounts: alloc::vec::Vec<AccountId32> = alloc::vec::Vec::new();
+}
+
+pub struct TestExternalPqAuthority;
+impl frame_support::traits::Contains<AccountId32> for TestExternalPqAuthority {
+    fn contains(account: &AccountId32) -> bool {
+        ExternalPqAccounts::get().contains(account)
+    }
 }
 
 pub struct RegistrationGuard;
@@ -115,6 +123,7 @@ impl Config for Test {
     type MlDsaRegistrationDeposit = ConstU64<10>;
     type DerivedRegistrationDeposit = ConstU64<10>;
     type Enabled = Enabled;
+    type ExternalPqAuthority = TestExternalPqAuthority;
     type OnRegister = RegistrationGuard;
     type WeightInfo = ();
 }
@@ -123,6 +132,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     Enabled::set(true);
     RejectRegistration::set(false);
     RejectSponsorship::set(false);
+    ExternalPqAccounts::set(alloc::vec::Vec::new());
     let mut storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
         .unwrap();

@@ -74,22 +74,27 @@ pub(crate) fn decompose(gamma2: i32, r: Zq) -> (Zq, Zq) {
     // 6: else r_1 ← (r+ − r0)/(2γ2)
     // 7: end if
 
+    // `r` is secret when signing, so the arithmetic wraps, as in `partial_reduce32()`: a release
+    // build with overflow checks on then has no overflow-check branch on it. With `rp` in [0, q)
+    // nothing below wraps.
     let rp = full_reduce32(r);
     let mut xr1;
     if gamma2 & (1 << 17) == 0 {
         // ml-dsa-44
-        xr1 = (rp + 127) >> 7;
-        xr1 = (xr1 * 11275 + (1 << 23)) >> 24;
-        xr1 ^= ((43 - xr1) >> 31) & xr1;
+        xr1 = rp.wrapping_add(127) >> 7;
+        xr1 = xr1.wrapping_mul(11275).wrapping_add(1 << 23) >> 24;
+        // `xr1` is in [0, 44] and 44 becomes 0 (steps 3 and 4). Subtract 44 (0x2c) under the
+        // mask so release builds with overflow checks stay branch-free on secret coefficients.
+        xr1 = xr1.wrapping_sub(0x2c & (43_i32.wrapping_sub(xr1) >> 31));
     } else {
         // ml-dsa-65 and ml-dsa-87
-        xr1 = (rp + 127) >> 7;
-        xr1 = (xr1 * 1025 + (1 << 21)) >> 22;
+        xr1 = rp.wrapping_add(127) >> 7;
+        xr1 = xr1.wrapping_mul(1025).wrapping_add(1 << 21) >> 22;
         xr1 &= 15;
     }
 
-    let xr0 = rp - xr1 * 2 * gamma2;
-    let xr0 = xr0 - ((((Q - 1) / 2 - xr0) >> 31) & Q);
+    let xr0 = rp.wrapping_sub(xr1.wrapping_mul(2).wrapping_mul(gamma2));
+    let xr0 = xr0.wrapping_sub((((Q - 1) / 2).wrapping_sub(xr0) >> 31) & Q);
 
     // Reconstruct/validate outputs
     debug_assert_eq!(
@@ -140,7 +145,8 @@ pub(crate) fn make_hint(gamma2: i32, z: Zq, r: Zq) -> bool {
     let r1 = high_bits(gamma2, r);
 
     // 2: v1 ← HighBits(r + z)
-    let v1 = high_bits(gamma2, r + z);
+    // Signing passes `z` in (0, q] and `r` in (−q, q), so the sum does not wrap; see `decompose()`
+    let v1 = high_bits(gamma2, r.wrapping_add(z));
 
     // 3: return [[r1 != v1]]
     r1 != v1

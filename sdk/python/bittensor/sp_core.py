@@ -81,9 +81,40 @@ def is_stateless_mldsa(keypair) -> bool:
     return getattr(keypair, "crypto_type", None) == CRYPTO_MLDSA65_FIXED
 
 
+def _is_pq_migration_keypair(keypair) -> bool:
+    """Check ``is_pq_migration`` without invoking custom ``__getattr__`` hooks."""
+    cls_attr = getattr(type(keypair), "is_pq_migration", None)
+    if cls_attr is not None:
+        return bool(
+            cls_attr.__get__(keypair, type(keypair)) if hasattr(cls_attr, "__get__") else cls_attr
+        )
+    try:
+        inst_dict = object.__getattribute__(keypair, "__dict__")
+    except AttributeError:
+        return False
+    return bool(inst_dict.get("is_pq_migration", False))
+
+
+def is_hashed_account_key(keypair) -> bool:
+    """Whether ``keypair`` belongs to the hashed/registered-account family.
+
+    PQ migration signers reuse wire signature variants 4 (P-384 rolling) and 6
+    (SLH-DSA), which overlap ``CRYPTO_HASHED`` (4) and ``CRYPTO_HASHED_ED25519``
+    (6). Exclude ``is_pq_migration`` explicitly so migration signers never enter
+    hashed-account code paths.
+    """
+    return (
+        not _is_pq_migration_keypair(keypair)
+        and getattr(keypair, "crypto_type", None) in REGISTERED_CRYPTO_TYPES
+    )
+
+
 def requires_registration(keypair) -> bool:
     """Only rotating hashed accounts require authority registration."""
-    return getattr(keypair, "crypto_type", None) in HASHED_CRYPTO_TYPES
+    return (
+        not _is_pq_migration_keypair(keypair)
+        and getattr(keypair, "crypto_type", None) in HASHED_CRYPTO_TYPES
+    )
 
 
 def account_crypto_type(crypto_type: int, account_type: str | None = None) -> int:

@@ -72,7 +72,16 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
     }
 
     fn is_ethereum_authority_allowed(address: H160) -> bool {
-        hashed_owner(&address).is_none()
+        ensure_legacy_ethereum_allowed(&address).is_ok()
+    }
+
+    fn ensure_ethereum_authority_allowed(address: H160) -> Result<(), TransactionValidityError> {
+        ensure_legacy_ethereum_allowed(&address)
+    }
+
+    fn authority_check_weight() -> Weight {
+        // EvmAliases + PqKeyOfH160 + PqCommitmentOfH160 + PqKeyOf + PqCommitmentOf + EcFrozen
+        <crate::Runtime as frame_system::Config>::DbWeight::get().reads(6)
     }
 
     fn into_account_id(address: H160) -> AccountId32 {
@@ -194,8 +203,11 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
     // Custom codes are stable client-facing transaction validation errors.
     // 220: this H160 now requires its bound or committed PQ authorization.
     // 221: all Ethereum ECDSA authorization is frozen by governance.
+    let mapped = legacy_backing_account(*address);
     if pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
         || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
+        || pallet_pq_keys::PqKeyOf::<crate::Runtime>::contains_key(&mapped)
+        || pallet_pq_keys::PqCommitmentOf::<crate::Runtime>::contains_key(&mapped)
     {
         return Err(InvalidTransaction::Custom(220).into());
     }
@@ -219,17 +231,21 @@ where
         if address.is_zero()
             || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
             || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
-            || (pallet_pq_keys::EcFrozen::<crate::Runtime>::get()
-                && hashed_owner(address).is_none())
         {
             return Err(origin);
         }
         let owner = hashed_owner(address);
+        let frozen = pallet_pq_keys::EcFrozen::<crate::Runtime>::get();
         origin.into().and_then(|o| match o {
             RawOrigin::Signed(who)
                 if match &owner {
                     Some(owner) => &who == owner,
-                    None => AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20],
+                    None => {
+                        AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20]
+                            && (!frozen
+                                || pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(&who)
+                                || pallet_pq_keys::is_hashed_pq_authorized_account(&who))
+                    }
                 } =>
             {
                 Ok(who)
@@ -247,8 +263,16 @@ impl crate::transaction_payment_wrapper::GasPaidExecution<crate::RuntimeCall> fo
                 pallet_evm::Call::call { .. }
                     | pallet_evm::Call::create { .. }
                     | pallet_evm::Call::create2 { .. }
-            ) | crate::RuntimeCall::PqKeys(pallet_pq_keys::Call::evm_call { .. })
+            ) | crate::RuntimeCall::PqKeys(
+                pallet_pq_keys::Call::evm_call { .. }
+                    | pallet_pq_keys::Call::evm_create { .. }
+                    | pallet_pq_keys::Call::evm_create2 { .. }
+            )
         )
+    }
+
+    fn retains_authorization_fee() -> bool {
+        pallet_pq_keys::is_pq_keys_authorization()
     }
 }
 

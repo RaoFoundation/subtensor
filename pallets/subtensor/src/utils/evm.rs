@@ -83,6 +83,10 @@ impl<T: Config> Pallet<T> {
             evm_key == hashed_evm_key,
             Error::<T>::InvalidRecoveredPublicKey
         );
+        ensure!(
+            T::HotkeyOwnerPolicy::allows_ethereum_authority(&evm_key),
+            Error::<T>::InvalidRecoveredPublicKey
+        );
 
         Self::ensure_evm_address_index_capacity(netuid, uid, evm_key)?;
 

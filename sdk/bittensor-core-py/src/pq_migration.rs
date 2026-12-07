@@ -12,24 +12,60 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyModule};
 
 use crate::errors::to_py_err;
-use zeroize::Zeroizing;
+
+fn address(bytes: &[u8]) -> PyResult<[u8; 32]> {
+    bytes
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("address must be 32 bytes"))
+}
+
+fn commitment32(bytes: &[u8]) -> PyResult<[u8; 32]> {
+    bytes
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("commitment must be 32 bytes"))
+}
+
+fn save_encrypted_keyfile(path: &Path, encrypted: &[u8], overwrite: bool) -> PyResult<()> {
+    bittensor_core::keyfiles::write_keyfile_atomic(path, encrypted, overwrite).map_err(|error| {
+        let message = error.to_string();
+        if !overwrite
+            && (message.contains("refusing to overwrite existing keyfile")
+                || path.symlink_metadata().is_ok())
+        {
+            pyo3::exceptions::PyFileExistsError::new_err(message)
+        } else {
+            pyo3::exceptions::PyIOError::new_err(message)
+        }
+    })
+}
 
 #[pyclass(name = "P384RollingKeypair")]
 pub struct P384RollingKeypairPy {
     inner: keys::P384RollingKeypair,
-    seed: Zeroizing<[u8; 32]>,
 }
 
 #[pymethods]
 impl P384RollingKeypairPy {
+    /// Derive a rolling keypair from an already-derived 32-byte PQ seed.
     #[staticmethod]
-    fn from_mini_secret(seed: &[u8], index: u32) -> PyResult<Self> {
-        let seed: [u8; 32] = seed
+    fn from_pq_seed(pq_seed: &[u8], index: u32) -> PyResult<Self> {
+        let pq_seed: &[u8; 32] = pq_seed
             .try_into()
             .map_err(|_| pyo3::exceptions::PyValueError::new_err("P-384 seed must be 32 bytes"))?;
         Ok(Self {
-            inner: keys::P384RollingKeypair::from_seed(&seed, index),
-            seed: Zeroizing::new(seed),
+            inner: keys::P384RollingKeypair::from_pq_seed(pq_seed, index),
+        })
+    }
+
+    /// Derive a rolling keypair from a classical 32-byte mini-secret by first deriving
+    /// `derive_pq_seed(mini_secret)`, matching Rust `P384RollingKeypair::from_mini_secret`.
+    #[staticmethod]
+    fn from_mini_secret(mini_secret: &[u8], index: u32) -> PyResult<Self> {
+        let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err("mini secret must be exactly 32 bytes")
+        })?;
+        Ok(Self {
+            inner: keys::P384RollingKeypair::from_mini_secret(mini_secret, index),
         })
     }
 
@@ -37,60 +73,81 @@ impl P384RollingKeypairPy {
     fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.inner.public_key())
     }
+
     #[getter]
     fn commitment<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.inner.commitment())
     }
+
     #[getter]
     fn index(&self) -> u32 {
-        self.inner.index
+        self.inner.index()
     }
 
     #[staticmethod]
     fn recover(seed: &[u8], commitment: &[u8], scan_limit: u32) -> PyResult<Self> {
-        let seed: [u8; 32] = seed
+        let seed: &[u8; 32] = seed
             .try_into()
             .map_err(|_| pyo3::exceptions::PyValueError::new_err("P-384 seed must be 32 bytes"))?;
-        let commitment: [u8; 32] = commitment
-            .try_into()
-            .map_err(|_| pyo3::exceptions::PyValueError::new_err("commitment must be 32 bytes"))?;
+        let commitment = commitment32(commitment)?;
         let inner =
-            keys::P384RollingKeypair::recover(&seed, commitment, scan_limit).map_err(to_py_err)?;
-        Ok(Self {
-            inner,
-            seed: Zeroizing::new(seed),
-        })
+            keys::P384RollingKeypair::recover(seed, commitment, scan_limit).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    fn recover_from(
+        seed: &[u8],
+        expected_commitment: &[u8],
+        start_index: u32,
+        max_steps: u32,
+    ) -> PyResult<Option<Self>> {
+        let seed: &[u8; 32] = seed
+            .try_into()
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("P-384 seed must be 32 bytes"))?;
+        let commitment = commitment32(expected_commitment)?;
+        Ok(
+            keys::P384RollingKeypair::recover_from(seed, commitment, start_index, max_steps)
+                .map(|inner| Self { inner }),
+        )
     }
 
     /// Return `{pubkey, sig, next}`; the transport supplies signature variant 4.
     fn sign<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-        let signature = self
-            .inner
-            .sign_next(self.seed.as_slice(), payload)
-            .map_err(to_py_err)?;
-        let mut encoded = signature.pubkey.to_vec();
+        let signature = self.inner.sign_next_owned(payload).map_err(to_py_err)?;
+        let mut encoded = Vec::with_capacity(49 + 96 + 32);
+        encoded.extend_from_slice(&signature.pubkey);
         encoded.extend_from_slice(&signature.sig);
         encoded.extend_from_slice(&signature.next);
         Ok(PyBytes::new(py, &encoded))
     }
 
-    fn next_keypair(&self) -> PyResult<Self> {
-        let index = self
+    /// Return `{pubkey, sig, next_alg, next_hash}`; the transport supplies signature variant 7.
+    fn sign_transition<'py>(
+        &self,
+        py: Python<'py>,
+        payload: &[u8],
+        next_alg: u8,
+        next_hash: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let next_hash = commitment32(next_hash)?;
+        let signature = self
             .inner
-            .index
-            .checked_add(1)
-            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("P-384 index exhausted"))?;
+            .sign_transition(payload, next_alg, next_hash)
+            .map_err(to_py_err)?;
+        let mut encoded = Vec::with_capacity(49 + 96 + 1 + 32);
+        encoded.extend_from_slice(&signature.pubkey);
+        encoded.extend_from_slice(&signature.sig);
+        encoded.push(signature.next_alg);
+        encoded.extend_from_slice(&signature.next_hash);
+        Ok(PyBytes::new(py, &encoded))
+    }
+
+    fn next_keypair(&self) -> PyResult<Self> {
         Ok(Self {
-            inner: keys::P384RollingKeypair::from_seed(self.seed.as_slice(), index),
-            seed: Zeroizing::new(*self.seed),
+            inner: self.inner.next_keypair().map_err(to_py_err)?,
         })
     }
-}
-
-fn address(bytes: &[u8]) -> PyResult<[u8; 32]> {
-    bytes
-        .try_into()
-        .map_err(|_| pyo3::exceptions::PyValueError::new_err("address must be 32 bytes"))
 }
 
 #[pyclass(name = "PqMigrationKeypair")]
@@ -130,6 +187,26 @@ impl PqMigrationKeypairPy {
         PyBytes::new(py, self.inner.public_key())
     }
 
+    fn p384_rolling_keypair(&self, index: u32) -> P384RollingKeypairPy {
+        P384RollingKeypairPy {
+            inner: self.inner.p384_rolling_keypair(index),
+        }
+    }
+
+    #[pyo3(signature = (expected_commitment, start_index=0, max_steps=100_000))]
+    fn recover_p384_rolling(
+        &self,
+        expected_commitment: &[u8],
+        start_index: u32,
+        max_steps: u32,
+    ) -> PyResult<Option<P384RollingKeypairPy>> {
+        let commitment = commitment32(expected_commitment)?;
+        Ok(self
+            .inner
+            .recover_p384_rolling(commitment, start_index, max_steps)
+            .map(|inner| P384RollingKeypairPy { inner }))
+    }
+
     fn sign_ec_binding<'py>(
         &self,
         py: Python<'py>,
@@ -151,10 +228,8 @@ impl PqMigrationKeypairPy {
     }
 
     fn signer(&self, bound_address: &[u8]) -> PyResult<PqMigrationSignerPy> {
-        let key =
-            PqMigrationKeypair::from_pq_seed(self.inner.pq_seed_bytes()).map_err(to_py_err)?;
         Ok(PqMigrationSignerPy {
-            inner: PqMigrationSigner::new(key, address(bound_address)?),
+            inner: PqMigrationSigner::new(self.inner.clone(), address(bound_address)?),
         })
     }
 
@@ -166,32 +241,10 @@ impl PqMigrationKeypairPy {
         bound_address: &[u8],
         overwrite: bool,
     ) -> PyResult<()> {
-        let plain = Zeroizing::new(
-            keys::pq_keyfile_data(&self.inner, address(bound_address)?, 42).map_err(to_py_err)?,
-        );
+        let plain =
+            keys::pq_keyfile_data(&self.inner, address(bound_address)?, 42).map_err(to_py_err)?;
         let encrypted = encrypt_keyfile_data(&plain, password).map_err(to_py_err)?;
-        let path = Path::new(path);
-        if path.exists() && !overwrite {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
-            }
-            return Err(pyo3::exceptions::PyFileExistsError::new_err(format!(
-                "refusing to overwrite existing keyfile {}",
-                path.display()
-            )));
-        }
-        bittensor_core::keyfiles::write_keyfile_atomic(path, &encrypted, overwrite).map_err(
-            |error| {
-                if path.exists() && !overwrite {
-                    pyo3::exceptions::PyFileExistsError::new_err(error.to_string())
-                } else {
-                    pyo3::exceptions::PyIOError::new_err(error.to_string())
-                }
-            },
-        )
+        save_encrypted_keyfile(Path::new(path), &encrypted, overwrite)
     }
 
     #[staticmethod]
@@ -210,18 +263,20 @@ impl PqMigrationKeypairPy {
             keys::pq_keypair_from_keyfile_data(&plain, expected).map_err(to_py_err)?;
         Ok((Self { inner }, PyBytes::new(py, &address)))
     }
+
     #[getter]
     fn pq_seed_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.inner.pq_seed_bytes())
+        let seed = self.inner.pq_seed_bytes();
+        PyBytes::new(py, seed.as_slice())
     }
 
     #[staticmethod]
     fn from_pq_seed(seed: &[u8]) -> PyResult<Self> {
-        let seed: [u8; 32] = seed
+        let seed: &[u8; 32] = seed
             .try_into()
             .map_err(|_| pyo3::exceptions::PyValueError::new_err("PQ seed must be 32 bytes"))?;
         Ok(Self {
-            inner: PqMigrationKeypair::from_pq_seed(seed).map_err(to_py_err)?,
+            inner: PqMigrationKeypair::from_pq_seed_ref(seed).map_err(to_py_err)?,
         })
     }
 }
@@ -264,7 +319,8 @@ impl PqMigrationSignerPy {
     /// Recovery material for deterministic rolling derivation from any supported migration path.
     #[getter]
     fn pq_seed<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.inner.key().pq_seed_bytes())
+        let seed = self.inner.key().pq_seed_bytes();
+        PyBytes::new(py, seed.as_slice())
     }
 
     #[getter]
@@ -272,14 +328,50 @@ impl PqMigrationSignerPy {
         keys::PQ_MIGRATION_SIGNATURE_VERSION
     }
 
-    /// Return SCALE `PqMlDsa65 { signer, sig }` fields, without the enum variant.
-    fn sign_reveal<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-        let key = PqMigrationKeypair::from_pq_seed(self.inner.key().pq_seed_bytes())
+    fn p384_rolling_keypair(&self, index: u32) -> P384RollingKeypairPy {
+        P384RollingKeypairPy {
+            inner: self.inner.p384_rolling_keypair(index),
+        }
+    }
+
+    #[pyo3(signature = (expected_commitment, start_index=0, max_steps=100_000))]
+    fn recover_p384_rolling(
+        &self,
+        expected_commitment: &[u8],
+        start_index: u32,
+        max_steps: u32,
+    ) -> PyResult<Option<P384RollingKeypairPy>> {
+        let commitment = commitment32(expected_commitment)?;
+        Ok(self
+            .inner
+            .recover_p384_rolling(commitment, start_index, max_steps)
+            .map(|inner| P384RollingKeypairPy { inner }))
+    }
+
+    /// Sign a rolling P-384 transaction payload at `index` inside Rust without
+    /// exposing raw seed bytes to Python.
+    fn sign_p384_rolling<'py>(
+        &self,
+        py: Python<'py>,
+        index: u32,
+        payload: &[u8],
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let signature = self
+            .inner
+            .sign_p384_rolling(index, payload)
             .map_err(to_py_err)?;
+        let mut encoded = Vec::with_capacity(49 + 96 + 32);
+        encoded.extend_from_slice(&signature.pubkey);
+        encoded.extend_from_slice(&signature.sig);
+        encoded.extend_from_slice(&signature.next);
+        Ok(PyBytes::new(py, &encoded))
+    }
+
+    /// Return SCALE `PqMlDsa65Reveal { signer, pubkey, sig }` fields, without the enum variant.
+    fn sign_reveal<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
         Ok(PyBytes::new(
             py,
-            &key.sign_for_address_with_commitment_reveal(self.inner.address(), payload)
-                .map_err(to_py_err)?,
+            &self.inner.sign_reveal(payload).map_err(to_py_err)?,
         ))
     }
 
@@ -289,6 +381,17 @@ impl PqMigrationSignerPy {
         let signature = self.inner.sign(payload).map_err(to_py_err)?;
         Ok(PyBytes::new(py, &signature.encode()))
     }
+}
+
+#[pyfunction]
+fn verify_pq_transaction(public_key: &[u8], payload: &[u8], signature: &[u8]) -> bool {
+    let Ok(public_key): Result<&[u8; keys::PQ_PUBLIC_KEY_LEN], _> = public_key.try_into() else {
+        return false;
+    };
+    let Ok(signature): Result<&[u8; keys::PQ_SIGNATURE_LEN], _> = signature.try_into() else {
+        return false;
+    };
+    keys::verify_pq_transaction(public_key, payload, signature)
 }
 
 #[pyfunction]
@@ -309,14 +412,18 @@ fn parse_bip32_path(path: &str) -> PyResult<Vec<u32>> {
 
 #[pyfunction]
 #[pyo3(signature = (account=0, index=0))]
-fn ledger_path(account: u32, index: u32) -> Vec<u32> {
-    keys::ledger_path(account, index).to_vec()
+fn ledger_path(account: u32, index: u32) -> PyResult<Vec<u32>> {
+    keys::ledger_path(account, index)
+        .map(|path| path.to_vec())
+        .map_err(to_py_err)
 }
 
 #[pyfunction]
 #[pyo3(signature = (index=0))]
-fn evm_path(index: u32) -> Vec<u32> {
-    keys::default_evm_path(index).to_vec()
+fn evm_path(index: u32) -> PyResult<Vec<u32>> {
+    keys::default_evm_path(index)
+        .map(|path| path.to_vec())
+        .map_err(to_py_err)
 }
 
 #[pyfunction]
@@ -328,7 +435,8 @@ fn derive_ledger_address<'py>(
     let seed: &[u8; 64] = seed
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
-    Ok(PyBytes::new(py, &keys::derive_ledger_address(seed, &path)))
+    let addr = keys::derive_ledger_address(seed, &path).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, &addr))
 }
 
 #[pyfunction]
@@ -340,7 +448,8 @@ fn derive_evm_address<'py>(
     let seed: &[u8; 64] = seed
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
-    Ok(PyBytes::new(py, &keys::derive_evm_address(seed, &path)))
+    let addr = keys::derive_evm_address(seed, &path).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, &addr))
 }
 
 #[pyfunction]
@@ -352,10 +461,8 @@ fn derive_ledger_pq_seed<'py>(
     let seed: &[u8; 64] = seed
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
-    Ok(PyBytes::new(
-        py,
-        keys::derive_ledger_pq_seed(seed, &path).as_ref(),
-    ))
+    let pq_seed = keys::derive_ledger_pq_seed(seed, &path).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, pq_seed.as_ref()))
 }
 
 #[pyfunction]
@@ -367,10 +474,8 @@ fn derive_evm_pq_seed<'py>(
     let seed: &[u8; 64] = seed
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("BIP39 seed must be 64 bytes"))?;
-    Ok(PyBytes::new(
-        py,
-        keys::derive_evm_pq_seed(seed, &path).as_ref(),
-    ))
+    let pq_seed = keys::derive_evm_pq_seed(seed, &path).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, pq_seed.as_ref()))
 }
 
 #[cfg(feature = "pq-prover")]
@@ -446,6 +551,7 @@ impl SlhPqMigrationKeypairPy {
             inner: SlhPqMigrationKeypair::generate().map_err(to_py_err)?,
         })
     }
+
     #[staticmethod]
     fn from_mini_secret(mini_secret: &[u8]) -> PyResult<Self> {
         let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
@@ -455,6 +561,7 @@ impl SlhPqMigrationKeypairPy {
             inner: SlhPqMigrationKeypair::from_mini_secret(mini_secret),
         })
     }
+
     #[staticmethod]
     #[pyo3(signature = (mnemonic, password=None))]
     fn from_mnemonic(mnemonic: &str, password: Option<&str>) -> PyResult<Self> {
@@ -462,10 +569,12 @@ impl SlhPqMigrationKeypairPy {
             inner: SlhPqMigrationKeypair::from_mnemonic(mnemonic, password).map_err(to_py_err)?,
         })
     }
+
     #[getter]
     fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, self.inner.public_key())
     }
+
     fn sign_ec_binding<'py>(
         &self,
         py: Python<'py>,
@@ -486,21 +595,27 @@ impl SlhPqMigrationKeypairPy {
         }
         Ok(PyBytes::new(py, &signature))
     }
+
     fn signer(&self, bound_address: &[u8]) -> PyResult<SlhPqMigrationSignerPy> {
         Ok(SlhPqMigrationSignerPy {
-            inner: SlhPqMigrationSigner::new(
-                SlhPqMigrationKeypair::from_pq_seed(self.inner.pq_seed_bytes()),
-                address(bound_address)?,
-            ),
+            inner: SlhPqMigrationSigner::new(self.inner.clone(), address(bound_address)?),
         })
     }
-    fn save(&self, path: &str, password: &str, bound_address: &[u8]) -> PyResult<()> {
+
+    #[pyo3(signature = (path, password, bound_address, overwrite=false))]
+    fn save(
+        &self,
+        path: &str,
+        password: &str,
+        bound_address: &[u8],
+        overwrite: bool,
+    ) -> PyResult<()> {
         let plain = keys::slh_pq_keyfile_data(&self.inner, address(bound_address)?, 42)
             .map_err(to_py_err)?;
         let encrypted = encrypt_keyfile_data(&plain, password).map_err(to_py_err)?;
-        fs::write(Path::new(path), encrypted)
-            .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))
+        save_encrypted_keyfile(Path::new(path), &encrypted, overwrite)
     }
+
     #[staticmethod]
     #[pyo3(signature = (path, password, bound_address=None))]
     fn load<'py>(
@@ -538,22 +653,27 @@ impl SlhPqMigrationSignerPy {
             inner: SlhPqMigrationSigner::new(key, bound_address),
         })
     }
+
     #[getter]
     fn address<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.inner.address())
     }
+
     #[getter]
     fn bound_address<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.inner.address())
     }
+
     #[getter]
     fn public_key<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, self.inner.public_key())
     }
+
     #[getter]
     fn signature_version(&self) -> u8 {
         keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION
     }
+
     fn sign<'py>(&self, py: Python<'py>, payload: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
         use codec::Encode;
         let signature = self.inner.sign(payload).map_err(to_py_err)?;
@@ -563,19 +683,27 @@ impl SlhPqMigrationSignerPy {
 
 #[cfg(feature = "pq-prover")]
 #[pyfunction]
+#[pyo3(signature = (mini_secret, pq_public, key_alg, genesis_hash, classical_scheme=0))]
 fn migrate_proof<'py>(
     py: Python<'py>,
     mini_secret: &[u8],
     pq_public: &[u8],
     key_alg: u8,
     genesis_hash: &[u8],
+    classical_scheme: u8,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let mini_secret: &[u8; 32] = mini_secret.try_into().map_err(|_| {
         pyo3::exceptions::PyValueError::new_err("mini secret must be exactly 32 bytes")
     })?;
     let genesis_hash = self::address(genesis_hash)?;
     let receipt = py.allow_threads(|| {
-        bittensor_core::pq_prover::migrate_proof(mini_secret, key_alg, pq_public, genesis_hash)
+        bittensor_core::pq_prover::prove_mini_secret_with_scheme(
+            mini_secret,
+            key_alg,
+            pq_public,
+            genesis_hash,
+            classical_scheme,
+        )
     });
     Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
 }
@@ -598,6 +726,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SlhPqMigrationKeypairPy>()?;
     module.add_class::<SlhPqMigrationSignerPy>()?;
     module.add_function(wrap_pyfunction!(mini_secret_from_mnemonic, module)?)?;
+    module.add_function(wrap_pyfunction!(verify_pq_transaction, module)?)?;
     module.add(
         "PQ_MIGRATION_SIGNATURE_VERSION",
         keys::PQ_MIGRATION_SIGNATURE_VERSION,

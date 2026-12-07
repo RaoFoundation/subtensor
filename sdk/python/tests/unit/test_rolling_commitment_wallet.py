@@ -98,24 +98,33 @@ def test_same_wallet_save_failure_restores_existing_files(tmp_path, monkeypatch)
 
 
 def rolling_wallet(tmp_path):
+    import json
+
     wallet = wallets.Wallet(name="source", path=str(tmp_path))
     source = wallets.Keypair.create_from_seed(bytes([7]) * 32)
     wallet._set_coldkeypub(source, overwrite=False)
     key = bittensor_core.PqMigrationKeypair.from_pq_seed(bytes([8]) * 32)
     pq.save_wallet(key, wallet, wallet, "test-password", pq_key_type="p384-rolling")
+    pub_meta = json.loads(Path(wallet.coldkeypub_file.path).read_text())
+    assert "pqPublicKey" not in pub_meta
+    assert pub_meta["pqInitialCommitment"] == (
+        "0x" + bytes(key.p384_rolling_keypair(0).commitment).hex()
+    )
+    assert pq.local_binding(wallet) == (True, True, None)
     signer = pq.PqMigrationSigner(wallet, password="test-password")
+    assert not hasattr(signer, "_rolling_seed")
     assert signer.is_p384_rolling
     assert signer.crypto_type == 4
     assert (
         signer.pq_public_key
-        == bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 0).public_key
+        == bittensor_core.P384RollingKeypair.from_pq_seed(bytes([8]) * 32, 0).public_key
     )
     return signer, key
 
 
 def test_rolling_wallet_recovers_and_rotates_deterministically(tmp_path, monkeypatch):
     signer, key = rolling_wallet(tmp_path)
-    next_key = bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 1)
+    next_key = bittensor_core.P384RollingKeypair.from_pq_seed(bytes([8]) * 32, 1)
     commitment = {
         "alg": "P384Rolling",
         "hash": "0x" + bytes(next_key.commitment).hex(),
@@ -137,13 +146,29 @@ def test_rolling_wallet_recovers_and_rotates_deterministically(tmp_path, monkeyp
         assert signer.cached_index == 1
         signature = signer.sign(b"full payload")
         assert len(signature) == 49 + 96 + 32
-        following = bittensor_core.P384RollingKeypair.from_mini_secret(bytes([8]) * 32, 2)
+        following = bittensor_core.P384RollingKeypair.from_pq_seed(bytes([8]) * 32, 2)
         assert signature[49 + 96 :] == bytes(following.commitment)
         assert signer.cached_index == 2
+        assert not hasattr(signer, "_rolling_seed")
 
     import asyncio
 
     asyncio.run(verify())
+
+
+def test_rolling_windowed_recovery_scales_beyond_1024_and_handles_reorg():
+    pq_seed = bytes([8]) * 32
+    key = bittensor_core.PqMigrationKeypair.from_pq_seed(pq_seed)
+    high = key.p384_rolling_keypair(1030)
+    recovered = pq.recover_rolling_keypair(key, bytes(high.commitment), start_hint=1028)
+    assert recovered.index == 1030
+    # Reorg below start_hint falls back cleanly.
+    reorged = key.p384_rolling_keypair(1020)
+    recovered_reorg = pq.recover_rolling_keypair(key, bytes(reorged.commitment), start_hint=1030)
+    assert recovered_reorg.index == 1020
+    # Direct raw pq_seed recovery also works via recover_from.
+    recovered_seed = pq.recover_rolling_keypair(pq_seed, bytes(high.commitment), start_hint=0)
+    assert recovered_seed.index == 1030
 
 
 def test_committed_ml_dsa_switches_to_reveal(monkeypatch):
@@ -152,6 +177,7 @@ def test_committed_ml_dsa_switches_to_reveal(monkeypatch):
         b"bittensor/pq-keys/commitment/v1\x01" + bytes(key.public_key), digest_size=32
     ).hexdigest()
     wallet = SimpleNamespace(coldkeypub=SimpleNamespace(ss58_address=ss58_encode(bytes([9]) * 32)))
+    monkeypatch.setattr(pq, "wallet_scheme", lambda _wallet: "ml-dsa-65")
     signer = pq.PqMigrationSigner(wallet, password="test-password")
     monkeypatch.setattr(
         pq,

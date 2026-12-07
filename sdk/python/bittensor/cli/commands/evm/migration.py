@@ -26,22 +26,34 @@ def register(app: typer.Typer) -> None:
             "--mnemonic-stdin",
             help="Read exactly one phrase line from stdin; never put a phrase in argv/env.",
         ),
+        passphrase_stdin: bool = typer.Option(
+            False,
+            "--passphrase-stdin",
+            help=(
+                "Read an optional BIP39 passphrase from the next stdin line "
+                "(with --mnemonic-stdin)."
+            ),
+        ),
         overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
     ):
         """Bind a seed-derived PQ key; enforcement is ACTIVE when the native binding mirrors it."""
+        app_ctx = ctx_of(ctx)
+        if not isinstance(passphrase_stdin, bool):
+            passphrase_stdin = bool(passphrase_stdin.default)
         migrate_seed(
-            ctx_of(ctx),
+            app_ctx,
             kind="evm",
             address=address,
             derivation_path=derivation_path,
             pq_wallet_name=pq_wallet_name,
             mnemonic_stdin=mnemonic_stdin,
+            passphrase_stdin=passphrase_stdin,
             migration_type=migration_type,
             overwrite=overwrite,
             unlock_options={
-                "password_file": ctx_of(ctx).wallet_password_file,
-                "macos_prompt": ctx_of(ctx).macos_password,
-                "keychain": ctx_of(ctx).keychain_password,
+                "password_file": app_ctx.wallet_password_file,
+                "macos_prompt": app_ctx.macos_password,
+                "keychain": app_ctx.keychain_password,
             },
         )
 

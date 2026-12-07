@@ -123,6 +123,26 @@ class UnsignedExtrinsic:
     # cannot preserve this private routing decision.
     _pq_migration: bool = field(default=False, compare=False)
 
+    _PUBLIC_FIELDS: ClassVar[tuple[str, ...]] = (
+        "call_data",
+        "address",
+        "public_key",
+        "crypto_type",
+        "era",
+        "nonce",
+        "tip",
+        "tip_asset_id",
+        "genesis_hash",
+        "era_block_hash",
+        "spec_version",
+        "transaction_version",
+        "metadata_hash",
+        "payload",
+        "payload_json",
+        "included_in_extrinsic",
+        "included_in_signed_data",
+    )
+
     _BYTES_FIELDS: ClassVar[tuple[str, ...]] = (
         "call_data",
         "public_key",
@@ -147,11 +167,25 @@ class UnsignedExtrinsic:
 
     @classmethod
     def from_dict(cls, data: dict) -> "UnsignedExtrinsic":
-        values = dict(data)
+        if not isinstance(data, dict):
+            raise TypeError("UnsignedExtrinsic data must be a dict")
+        private_keys = [key for key in data if isinstance(key, str) and key.startswith("_")]
+        if private_keys:
+            raise ValueError(
+                "serialized prepared extrinsics cannot set private routing fields: "
+                + ", ".join(sorted(private_keys))
+            )
+        unexpected = [key for key in data if key not in cls._PUBLIC_FIELDS]
+        if unexpected:
+            raise ValueError(
+                "unexpected fields in serialized UnsignedExtrinsic: "
+                + ", ".join(sorted(map(str, unexpected)))
+            )
+        values = {name: data[name] for name in cls._PUBLIC_FIELDS if name in data}
         for name in cls._BYTES_FIELDS:
             if isinstance(values.get(name), str):
                 values[name] = bytes.fromhex(values[name].removeprefix("0x"))
-        return cls(**values)
+        return cls(**values, _pq_migration=False)
 
 
 @dataclass

@@ -4,6 +4,7 @@ use scale_info::TypeInfo;
 
 /// Raw journal identifiers are protocol values, not SCALE enum discriminants.
 pub const CLASSICAL_SR25519: u8 = 0;
+pub const CLASSICAL_ED25519: u8 = 1;
 pub const CLASSICAL_LEDGER_ED25519_BIP32: u8 = 2;
 pub const CLASSICAL_EVM: u8 = 0x10;
 pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
@@ -43,6 +44,13 @@ fn key_alg_byte(alg: KeyAlg) -> u8 {
     alg as u8
 }
 
+fn pq_scheme_byte(scheme: PqScheme) -> u8 {
+    match scheme {
+        PqScheme::MlDsa65 => PQ_SCHEME_ML_DSA_65,
+        PqScheme::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
+    }
+}
+
 /// The 98-byte mini-secret statement:
 /// address (32) | classical scheme (1) | key algorithm (1) |
 /// commitment hash (32) | genesis hash (32).
@@ -77,6 +85,14 @@ impl MigrationProofJournal {
         genesis_hash: [u8; 32],
     ) -> Self {
         Self::with_classical_scheme(address, CLASSICAL_SR25519, commitment, genesis_hash)
+    }
+
+    pub fn for_ed25519_commitment(
+        address: [u8; 32],
+        commitment: KeyCommitment,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self::with_classical_scheme(address, CLASSICAL_ED25519, commitment, genesis_hash)
     }
 
     pub fn for_seed(
@@ -131,10 +147,7 @@ impl MigrationProofJournal {
         journal[..32].copy_from_slice(&self.address);
         journal[32] = self.classical_scheme;
         journal[33] = self.commitment.map_or_else(
-            || match self.pq_scheme {
-                PqScheme::MlDsa65 => PQ_SCHEME_ML_DSA_65,
-                PqScheme::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
-            },
+            || pq_scheme_byte(self.pq_scheme),
             |commitment| key_alg_byte(commitment.alg),
         );
         journal[34..66].copy_from_slice(&self.pq_public_hash);
@@ -191,10 +204,10 @@ impl EvmMigrationProofJournal {
         let mut journal = [0u8; EVM_MIGRATION_PROOF_JOURNAL_LEN];
         journal[..20].copy_from_slice(self.address.as_bytes());
         journal[20] = CLASSICAL_EVM;
-        journal[21] = self
-            .commitment
-            .map(|commitment| key_alg_byte(commitment.alg))
-            .unwrap_or(PQ_SCHEME_ML_DSA_65);
+        journal[21] = self.commitment.map_or_else(
+            || pq_scheme_byte(self.pq_scheme),
+            |commitment| key_alg_byte(commitment.alg),
+        );
         journal[22..54].copy_from_slice(&self.pq_public_hash);
         journal[54..].copy_from_slice(&self.genesis_hash);
         journal
@@ -223,6 +236,24 @@ pub trait MigrationProofVerifier {
             return false;
         };
         Self::verify(journal, proof)
+    }
+
+    /// Verify a receipt produced exclusively by the current commitment guest image.
+    fn verify_commitment_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        Self::verify_statement(statement, journal, proof)
+    }
+
+    /// Verify a receipt produced exclusively by the legacy raw-key guest image.
+    fn verify_legacy_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        Self::verify_statement(statement, journal, proof)
     }
 }
 
@@ -253,24 +284,40 @@ impl MigrationProofVerifier for Risc0Verifier {
 
     fn verify(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
         crate::risc0::verify_image(journal, proof, RISC0_MIGRATION_IMAGE_ID)
-            || crate::risc0::verify_image(journal, proof, RISC0_LEGACY_MIGRATION_IMAGE_ID)
     }
 
     fn verify_statement(statement: MigrationProofStatement, journal: &[u8], proof: &[u8]) -> bool {
-        let (image_id, legacy_image_id) = match statement {
-            MigrationProofStatement::MiniSecret => {
-                (RISC0_MIGRATION_IMAGE_ID, RISC0_LEGACY_MIGRATION_IMAGE_ID)
+        Self::verify_commitment_statement(statement, journal, proof)
+    }
+
+    fn verify_commitment_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        let image_id = match statement {
+            MigrationProofStatement::MiniSecret => RISC0_MIGRATION_IMAGE_ID,
+            MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => {
+                RISC0_LEDGER_SEED_IMAGE_ID
             }
-            MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => (
-                RISC0_LEDGER_SEED_IMAGE_ID,
-                RISC0_LEGACY_LEDGER_SEED_IMAGE_ID,
-            ),
-            MigrationProofStatement::Evm => {
-                (RISC0_EVM_SEED_IMAGE_ID, RISC0_LEGACY_EVM_SEED_IMAGE_ID)
-            }
+            MigrationProofStatement::Evm => RISC0_EVM_SEED_IMAGE_ID,
         };
         crate::risc0::verify_image(journal, proof, image_id)
-            || crate::risc0::verify_image(journal, proof, legacy_image_id)
+    }
+
+    fn verify_legacy_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        let legacy_image_id = match statement {
+            MigrationProofStatement::MiniSecret => RISC0_LEGACY_MIGRATION_IMAGE_ID,
+            MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => {
+                RISC0_LEGACY_LEDGER_SEED_IMAGE_ID
+            }
+            MigrationProofStatement::Evm => RISC0_LEGACY_EVM_SEED_IMAGE_ID,
+        };
+        crate::risc0::verify_image(journal, proof, legacy_image_id)
     }
 }
 

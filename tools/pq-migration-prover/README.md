@@ -10,7 +10,7 @@ The core ships the Docker-built `pq-guest-r0` ELF under
 guest build or RISC Zero toolchain. The core wraps that ELF once with the v1
 compatibility kernel and refuses to prove unless its computed image ID matches
 `RISC0_MIGRATION_IMAGE_ID`:
-`46f41ef9a6d4d26d7351484b7fe10468aab027490cd3cdbe47f8e7237db1a200`.
+`9f6c612dbd0923a227c3dec53a2bc587f1e1eeadd692736ca0f3919d43772534`.
 
 To reproduce the shipped bytes or audit all pins:
 
@@ -27,8 +27,9 @@ The reproducible registry also produces `pq-ledger-guest-r0` and `pq-evm-guest-r
 Ledger guest uses the Zondax/Polkadot generic app BIP32-Ed25519 derivation (not
 SLIP-10) at `m/44'/354'/account'/0'/index'`; the EVM guest uses standard BIP32
 secp256k1 with hardened and non-hardened components, at most eight components.
-Both take the 64-byte standard BIP-39 seed and SCALE-encoded path as private
-witnesses. Their committed journals use statement byte `2` for Ledger and `0x10`
+Both take the 64-byte standard BIP-39 seed and packed little-endian `u32` path
+bytes (4 bytes per component; host PQ-seed derivation separately uses
+`scale_path`) as private witnesses. Their committed journals use statement byte `2` for Ledger and `0x10`
 for EVM, with a 20-byte EVM address in place of the 32-byte account address. The
 native helpers derive PQ ξ from that same seed, path, and a separate domain,
 never from a classical leaf key. The prover checks the supplied target address
