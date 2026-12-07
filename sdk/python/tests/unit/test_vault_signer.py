@@ -1,5 +1,6 @@
 """Vault scheme boundaries are checked before any browser/device interaction."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -111,3 +112,36 @@ def test_chained_round_keeps_vault_member_metadata(ctx, monkeypatch, code):
         with pytest.raises(ValueError, match="standard sr25519/ed25519"):
             ctx._submit_signatory_rounds(None, plan)
         assert not selected
+
+
+@pytest.mark.parametrize(
+    "stage,label,more_coming,deadline",
+    [
+        (0, None, False, 96),
+        (1, "scan 1 of 2 — the shielded transaction", True, None),
+        (2, "scan 2 of 2 — the encrypted carrier", False, None),
+    ],
+)
+async def test_summary_follows_the_shield_stage(monkeypatch, stage, label, more_coming, deadline):
+    key = Keypair.create_from_seed(bytes([3]) * 32)
+    signer = VaultSigner(key.ss58_address, open_browser=False)
+    signer.shield_stage = stage
+    summaries = []
+
+    async def request_signature(*, summary, **_kwargs):
+        summaries.append(summary)
+        return "00"
+
+    server = SimpleNamespace(http_url="http://vault.invalid", request_signature=request_signature)
+    monkeypatch.setattr(signer, "_ensure_server", lambda: asyncio.sleep(0, server))
+    monkeypatch.setattr(signer, "_validated_signature", lambda *_a: b"sig")
+    monkeypatch.setattr("bittensor.vault.signer.transaction_frames", lambda _u: ([b"qr"], False))
+    monkeypatch.setattr("bittensor.vault.signer.svg_data_uri", lambda frame: frame)
+    monkeypatch.setattr("bittensor.vault.signer._era_seconds", lambda _era: 96)
+    unsigned = SimpleNamespace(genesis_hash="0x00", spec_version=1, nonce=0, era=None)
+
+    await signer.sign_unsigned_extrinsic(unsigned)
+
+    assert summaries[0]["stage"] == label
+    assert summaries[0]["moreComing"] is more_coming
+    assert summaries[0]["deadlineSeconds"] == deadline

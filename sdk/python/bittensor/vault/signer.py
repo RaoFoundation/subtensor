@@ -196,7 +196,9 @@ class VaultSigner:
             "specVersion": unsigned.spec_version,
             "nonce": unsigned.nonce,
             "hashed": hashed,
-            "deadlineSeconds": deadline,
+            # A shielded scan has about 20 s, far less than the era, so the
+            # page shows no era countdown for it.
+            "deadlineSeconds": None if stage else deadline,
             "text": self.summary,
             "stage": stage,
             "moreComing": self.shield_stage == 1,
