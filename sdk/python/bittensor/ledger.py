@@ -87,6 +87,9 @@ class LedgerSigner:
         # transport always resolves the digest before preparing the payload,
         # so this is populated by the time sign_unsigned_extrinsic runs.
         self._context: Optional[SigningContext] = None
+        # Set for MEV-shielded flows: the device approves the shielded
+        # transaction, then its encrypted carrier.
+        self.two_stage: bool = False
 
     @property
     def ss58_address(self) -> str:

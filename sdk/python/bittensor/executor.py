@@ -184,10 +184,10 @@ async def nest_origin_wrappers(
 async def _prepare_shielded_signer(keypair) -> None:
     """Label two-stage signers and warm up Vault before the 8-block era starts.
 
-    Vault and the extension set ``two_stage`` so their UI can say "1 of 2".
+    Signers a person approves (Vault, the extension, Ledger) have ``two_stage``;
+    Vault and the extension use it so their UI can say "1 of 2".
     Vault's ``warm_up`` opens the page and camera before the first QR, so the
     mortal era does not start while the user is still unlocking the phone.
-    Ledger has no extra hook — it just prompts twice.
     """
     if hasattr(keypair, "two_stage"):
         keypair.two_stage = True
@@ -1541,7 +1541,13 @@ class Executor:
                 call, keypair, **inner_options
             )
             # The key is accepted in one block only, so read it after the inner
-            # approval: a hardware signer then spends only the carrier approval in it.
+            # approval. A person approves the carrier next: reading the key as a
+            # block arrives gives that approval the full two blocks before it.
+            if hasattr(keypair, "two_stage"):
+                head = await self.substrate.block_number()
+                async for update in self.substrate.blocks():
+                    if update["header"]["number"] > head:
+                        break
             next_key = await self.substrate.mev_next_key()
             for _ in range(2):
                 if next_key:

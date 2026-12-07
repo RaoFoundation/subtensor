@@ -822,7 +822,7 @@ class RpcSubstrate:
                 self.raw.clear_nonce_cache_for_account(keypair.ss58_address)
             message = (
                 "the MEV Shield key expired while the carrier was being signed; "
-                "submit again and approve the second signature within one block"
+                "submit again and approve the second signature within ~20 seconds"
             )
             return ExtrinsicResult(
                 success=False,

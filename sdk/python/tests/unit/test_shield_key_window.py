@@ -22,7 +22,18 @@ wallet_dir = test_cli.wallet_dir
 runner = CliRunner()
 
 
-async def test_key_is_read_after_the_inner_approval(monkeypatch):
+class Approver:
+    """A signer a person approves, like Ledger."""
+
+    def __init__(self, key):
+        self._key, self.two_stage = key, False
+
+    def __getattr__(self, name):
+        return getattr(self._key, name)
+
+
+@pytest.mark.parametrize("person,read_at", [(False, 2), (True, 3)])
+async def test_key_is_read_after_the_inner_approval(monkeypatch, person, read_at):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     sign = substrate.sign_extrinsic
@@ -31,18 +42,26 @@ async def test_key_is_read_after_the_inner_approval(monkeypatch):
         substrate.block += 2
         return await sign(*args, **kwargs)
 
+    async def blocks(*, finalized=False):
+        while True:
+            yield {"header": {"number": substrate.block}}
+            substrate.block += 1
+
     monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
+    monkeypatch.setattr(substrate, "blocks", blocks)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
     start = substrate.block
+    key = dev_wallet().coldkey
     await Executor(substrate)._submit_encrypted_call(
         ("System", "remark", {"remark": b""}),
-        dev_wallet().coldkey,
+        Approver(key) if person else key,
         {},
         period=8,
         wait_for_inclusion=False,
         wait_for_finalization=False,
     )
-    assert substrate.submissions[-1][2]["shield_key_expires_at"] == start + 2 + 3
+    # A person gets the key as the next block arrives, so the whole window.
+    assert substrate.submissions[-1][2]["shield_key_expires_at"] == start + read_at + 3
 
 
 async def test_missing_key_after_the_inner_approval_returns_both_nonces(monkeypatch):
