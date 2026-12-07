@@ -803,6 +803,10 @@ class RpcSubstrate:
                     else {}
                 ),
             )
+            expired = (
+                shield_key_expires_at is not None
+                and await self.block_number() + 1 >= shield_key_expires_at
+            )
         except Exception as error:
             # Signing may already have consumed a cached nonce; see _failed_submit.
             return self._failed_submit(
@@ -811,10 +815,7 @@ class RpcSubstrate:
                 reservation=reservation,
                 reset_nonce_cache=not is_stateless_pq(keypair),
             )
-        if (
-            shield_key_expires_at is not None
-            and await self.block_number() + 1 >= shield_key_expires_at
-        ):
+        if expired:
             if reservation is not None:
                 self.release_nonce_reservation(keypair.ss58_address, *reservation)
             else:

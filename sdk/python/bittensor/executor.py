@@ -1565,8 +1565,7 @@ class Executor:
                 )
             )
         except BaseException:
-            if is_stateless_pq(keypair):
-                self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
+            self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
             raise
         result = await self.substrate.submit(
             outer,

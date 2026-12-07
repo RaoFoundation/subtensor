@@ -43,6 +43,24 @@ async def test_key_is_read_after_the_inner_approval(monkeypatch):
     assert substrate.submissions[-1][2]["shield_key_expires_at"] == start + 2 + 3
 
 
+async def test_missing_key_after_the_inner_approval_returns_both_nonces(monkeypatch):
+    substrate = FakeSubstrate()
+    released = []
+    monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
+    monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
+    signer = dev_wallet().coldkey
+    with pytest.raises(ChainError, match="NextKey not available"):
+        await Executor(substrate)._submit_encrypted_call(
+            ("System", "remark", {"remark": b""}),
+            signer,
+            {},
+            period=8,
+            wait_for_inclusion=False,
+            wait_for_finalization=False,
+        )
+    assert released == [(signer.ss58_address, 0, 2)]
+
+
 async def test_key_and_expiry_are_read_at_one_block():
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate.block_hash = AsyncMock(return_value="0xhead")
@@ -79,15 +97,41 @@ async def test_carrier_is_not_broadcast_once_the_key_expired(head, broadcast):
         assert result.error.name == "ShieldKeyExpired"
 
 
-TRANSFER = ["wallet", "transfer", "--dest", ALICE, "--amount", "1", "--mev-shield"]
+async def test_failed_head_read_after_signing_returns_the_nonce():
+    conn = SimpleNamespace(
+        create_signed_extrinsic=AsyncMock(return_value=object()),
+        submit_extrinsic=AsyncMock(),
+        clear_nonce_cache_for_account=Mock(),
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    substrate.block_number = AsyncMock(side_effect=OSError("connection lost"))
+    with pytest.raises(ChainError):
+        await substrate.submit(
+            b"carrier",
+            Keypair.create_from_seed(bytes([7]) * 32),
+            nonce=5,
+            shield_key_expires_at=103,
+        )
+    conn.submit_extrinsic.assert_not_awaited()
+    conn.clear_nonce_cache_for_account.assert_called_once()
+
+
+UNSTAKE = ["stake", "remove", "--netuid", "1", "--hotkey", ALICE, "--amount-alpha", "1"]
 REGISTER = ["subnets", "register", "--netuid", "1"]
+TRANSFER = ["wallet", "transfer", "--dest", ALICE, "--amount", "1", "--mev-shield"]
 
 
 @pytest.mark.parametrize(
     "command,error,hint",
-    [(REGISTER, "Payment", False), (TRANSFER, "Invalid", False), (TRANSFER, "Payment", True)],
+    [
+        (UNSTAKE, "Payment", True),
+        (UNSTAKE, "Invalid", False),
+        (REGISTER, "Payment", False),
+        (TRANSFER, "Payment", False),
+    ],
 )
-def test_unshielded_retry_is_suggested_only_for_carrier_fees_on_optional_calls(
+def test_unshielded_retry_is_suggested_only_where_the_bare_call_pays_in_alpha(
     fake, monkeypatch, command, error, hint
 ):
     fake.mev_key = bytes(1184)
@@ -97,4 +141,4 @@ def test_unshielded_retry_is_suggested_only_for_carrier_fees_on_optional_calls(
     monkeypatch.setattr(Executor, "_submit_encrypted_call", AsyncMock(return_value=failed))
     result = runner.invoke(app, ["--yes", "--network", "local", *command])
     assert result.exit_code == 1, result.output
-    assert ("the outer carrier needs free TAO" in result.output) is hint
+    assert ("--no-mev-shield" in result.output) is hint

@@ -2077,7 +2077,8 @@ class AppContext:
                 and result.data.get("shielded") is not True
                 and result.error is not None
                 and result.error.name == "Payment"
-                and not semantic_intent.mev_shield_required
+                and not (shield_forced or semantic_intent.mev_shield_required)
+                and _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
             ):
                 # The encrypted pool submission could not pay its carrier fee.
                 # Outer carrier fees need free TAO; alpha fees only apply to the
