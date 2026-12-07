@@ -248,7 +248,6 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
             params.short,
             ShortParams {
                 cover_bps: 40_000,
-                max_short_share_bps: 100,
             }
         );
         assert_eq!(
@@ -294,10 +293,7 @@ fn the_upgrade_initialises_a_chain_without_lending_and_never_rewrites_it() {
         );
 
         // A later upgrade keeps what root has set since.
-        let short = ShortParams {
-            max_short_share_bps: 250,
-            ..ShortParams::default()
-        };
+        let short = ShortParams { cover_bps: 25_000 };
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
             short.clone()

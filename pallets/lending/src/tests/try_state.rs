@@ -308,10 +308,7 @@ fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() 
 fn invariant_13_the_parameters() {
     fails_with(
         |_| {
-            ShortParamsStore::<Test>::put(ShortParams {
-                cover_bps: 9_999,
-                ..ShortParams::default()
-            });
+            ShortParamsStore::<Test>::put(ShortParams { cover_bps: 9_999 });
         },
         "13: ShortParams out of bounds",
     );

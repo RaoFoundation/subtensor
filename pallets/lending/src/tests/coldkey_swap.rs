@@ -451,7 +451,6 @@ fn a_swap_with_nothing_to_move_does_nothing() {
 fn a_short_moved_before_the_settlement_is_settled_once_under_the_new_key() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         let holders: Vec<U256> = (0..6).map(trader).collect();
         for who in &holders {
             assert_ok!(Lending::open_short(

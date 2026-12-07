@@ -209,7 +209,6 @@ fn on_an_ordinary_chain_every_position_is_charged_once_in_every_window() {
     new_test_ext().execute_with(|| {
         OrdinaryHashes::set(true);
         let netuid = long_subnet();
-        uncap(netuid);
         uncap_longs();
         // Twelve shorts and four longs, opened in the first window.
         let shorts: Vec<U256> = (0..12).map(trader).collect();
@@ -300,7 +299,6 @@ fn the_block_of_a_charge_follows_the_hashes_of_the_chain() {
 fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         let holders: Vec<U256> = (0..30).map(trader).collect();
         for who in &holders {
             open_small(*who, netuid);
@@ -369,9 +367,6 @@ fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
             HashSalt::set(salt);
             let netuid = lending_subnet();
             let others: Vec<NetUid> = (0..4).map(another_subnet).collect();
-            for other in &others {
-                uncap(*other);
-            }
             let sam = alice();
             open_standard(sam, netuid);
             let window = position(sam, netuid).unwrap().charge_by;
@@ -429,7 +424,6 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
     new_test_ext().execute_with(|| {
         OrdinaryHashes::set(true);
         let netuid = lending_subnet();
-        uncap(netuid);
         for index in 0..150 {
             open_small(trader(index), netuid);
         }

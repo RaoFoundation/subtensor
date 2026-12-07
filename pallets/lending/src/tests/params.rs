@@ -34,10 +34,7 @@ fn the_launch_parameters_are_the_spec_defaults() {
         assert!(!IsLongingEnabled::<Test>::get());
         assert_eq!(
             ShortParamsStore::<Test>::get(),
-            ShortParams {
-                cover_bps: 40_000,
-                max_short_share_bps: 100,
-            }
+            ShortParams { cover_bps: 40_000 }
         );
         assert_eq!(
             LongParamsStore::<Test>::get(),
@@ -132,10 +129,7 @@ fn a_chain_with_the_first_long_parameters_reads_its_cover_multiple_as_the_dump_c
 #[test]
 fn a_later_initialisation_never_rewrites_stored_parameters() {
     new_test_ext().execute_with(|| {
-        let short = ShortParams {
-            cover_bps: 25_000,
-            max_short_share_bps: 5_000,
-        };
+        let short = ShortParams { cover_bps: 25_000 };
         let params = LendingParams {
             min_notional: RAO,
             apr_bps: 100,
@@ -223,10 +217,7 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
         ));
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
-            ShortParams {
-                cover_bps: 30_000,
-                max_short_share_bps: 150,
-            }
+            ShortParams { cover_bps: 30_000 }
         ));
         assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
@@ -500,10 +491,7 @@ fn set_is_shorting_enabled_sets_the_switch_and_emits_its_event() {
 fn set_short_params_applies_at_once_and_emits_its_event() {
     new_test_ext().execute_with(|| {
         let old = ShortParamsStore::<Test>::get();
-        let new = ShortParams {
-            cover_bps: 20_000,
-            max_short_share_bps: 5_000,
-        };
+        let new = ShortParams { cover_bps: 20_000 };
         System::reset_events();
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
@@ -525,10 +513,8 @@ fn set_short_params_applies_at_once_and_emits_its_event() {
 fn set_short_params_refuses_every_field_outside_its_bounds() {
     new_test_ext().execute_with(|| {
         let base = ShortParams::default();
-        let bounds: [(fn(&mut ShortParams, u32), u32, u32); 2] = [
-            (|p, v| p.cover_bps = v, 10_000, 100_000),
-            (|p, v| p.max_short_share_bps = v, 1, 10_000),
-        ];
+        let bounds: [(fn(&mut ShortParams, u32), u32, u32); 1] =
+            [(|p, v| p.cover_bps = v, 10_000, 100_000)];
         for (set, min, max) in bounds {
             for (value, ok) in [
                 (min, true),

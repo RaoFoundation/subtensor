@@ -7,7 +7,7 @@
 //! longs).
 //!
 //! The others take one rule each on random pools, prices and sizes: the cover of an open, the
-//! open-interest cap on the live pool, and the buy-back of a default.
+//! books of the shorts with no cap on their size, and the buy-back of a default.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -16,10 +16,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{
-    assert_noop, assert_ok,
-    storage::{TransactionOutcome, with_transaction},
-};
+use frame_support::{assert_noop, assert_ok};
 use pallet_subtensor::SubnetAlphaIn;
 use sp_core::U256;
 use sp_runtime::DispatchError;
@@ -221,7 +218,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                     // The open is the first trade of its block: the pool the quote read
                     // is the pool the block began with.
                     begin_block_on(netuid);
-                    let pool_before = pool_tao(netuid);
                     let spot_before = spot(netuid);
                     let opened =
                         Lending::open_short(RuntimeOrigin::signed(who), netuid, q, collateral, 0);
@@ -244,16 +240,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                         let cover =
                             short_cover(pos.q, pos.proceeds, spot_before, short.cover_bps).unwrap();
                         assert!(pos.collateral + pos.proceeds >= cover, "seed {seed}");
-                        // Invariant 5: on the pool TAO of the start of the block, less
-                        // the proceeds of this sale.
-                        assert!(
-                            within_share(
-                                u128::from(books(netuid).2),
-                                pool_before - pos.proceeds,
-                                short.max_short_share_bps
-                            ),
-                            "seed {seed} step {step}"
-                        );
                     }
                 }
                 // A few blocks pass.
@@ -287,7 +273,6 @@ fn run(seed: u64, steps: u32) -> Seen {
                         RuntimeOrigin::root(),
                         ShortParams {
                             cover_bps: rng.range(10_000, 60_000) as u32,
-                            max_short_share_bps: rng.range(50, 3_000) as u32,
                         }
                     ));
                     let mut lending = LendingParamsStore::<Test>::get();
@@ -397,17 +382,14 @@ fn scenario(seed: u64) -> Rng {
     Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
 }
 
-/// A lending subnet on a pool of a random weight, with the smallest minimum size, the
-/// open-interest cap at `share_bps` and the cover multiple at `cover_bps`.
-fn random_market(rng: &mut Rng, cover_bps: u32, share_bps: u32) -> NetUid {
+/// A lending subnet on a pool of a random weight, with the smallest minimum size and the
+/// cover multiple at `cover_bps`.
+fn random_market(rng: &mut Rng, cover_bps: u32) -> NetUid {
     let weights = [20, 35, 50, 65, 80];
     let netuid = lending_subnet_weighted(weights[rng.range(0, 4) as usize]);
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
-        ShortParams {
-            cover_bps,
-            max_short_share_bps: share_bps,
-        }
+        ShortParams { cover_bps }
     ));
     assert_ok!(Lending::set_lending_params(
         RuntimeOrigin::root(),
@@ -439,7 +421,7 @@ fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
         new_test_ext().execute_with(|| {
             let mut rng = scenario(seed);
             let cover_bps = rng.range(10_000, 100_000) as u32;
-            let netuid = random_market(&mut rng, cover_bps, 10_000);
+            let netuid = random_market(&mut rng, cover_bps);
             // A price between a fifth of the standard pool's and five times it.
             move_price(netuid, rng.range(20, 500));
             let spot_before = spot(netuid);
@@ -476,85 +458,81 @@ fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
     }
 }
 
-/// What the open of `q` by `who` would do with the open-interest cap lifted: its proceeds and
-/// the pool TAO the cap reads, that of the start of the block less those proceeds. Nothing
-/// is kept.
-fn uncapped_sale(who: U256, netuid: NetUid, q: u64) -> (u64, u64) {
-    with_transaction(|| {
-        uncap(netuid);
-        let pool_before = pool_tao(netuid);
-        let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
-        assert_ok!(open(who, netuid, q, quote.min_collateral));
-        let proceeds = position(who, netuid).unwrap().proceeds;
-        let sale = (proceeds, pool_before - proceeds);
-        TransactionOutcome::Rollback(Ok::<_, DispatchError>(sale))
-    })
-    .unwrap()
-}
-
-// Invariant 5, as a property. For any pool weight and any share: after every open the
-// proceeds total is within the share of the pool TAO of the start of the block less the
-// proceeds of the sale, a refused open is one whose own sale would have taken the total
-// past it, and a refused open changes nothing. Each open is the first trade of its block.
+// Invariants 1 and 2 with no cap on the shorts, as a property. For any pool weight: every
+// open its cover admits goes through, however much the subnet's shorts already took, and
+// after every open, close and default `SyntheticOutstanding` is the sum of the open shorts'
+// `q` and `ShortProceedsTotal` the sum of their proceeds. Once every short has ended both
+// books are empty.
 #[test]
-fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_sale() {
-    let mut refused = 0u32;
+fn property_the_books_of_uncapped_shorts_follow_every_open_close_and_default() {
     let mut opened = 0u32;
+    let mut closed = 0u32;
+    let mut defaulted = 0u32;
     for seed in 1..=30 {
         new_test_ext().execute_with(|| {
             let mut rng = scenario(seed);
-            let share_bps = rng.range(1, 2_000) as u32;
-            let netuid = random_market(&mut rng, 10_000, share_bps);
-            let mut total = 0u64;
+            let netuid = random_market(&mut rng, 10_000);
+            let mut open_shorts: Vec<U256> = Vec::new();
+            let check_books = |open_shorts: &[U256]| {
+                let (q, p) = open_shorts.iter().fold((0u64, 0u64), |(q, p), who| {
+                    let pos = position(*who, netuid).unwrap();
+                    (q + pos.q, p + pos.proceeds)
+                });
+                assert_eq!(books(netuid).0, q, "seed {seed}");
+                assert_eq!(books(netuid).2, p, "seed {seed}");
+                assert_invariants();
+            };
             for index in 0..24 {
-                // The pool moves between opens.
                 move_price(netuid, rng.range(80, 125));
-                let q = rng.range(20, 2_000) * RAO;
                 let who = trader(1_000 * seed + index);
-                let before = (books(netuid), pool_tao(netuid), pool_alpha(netuid));
-                match Lending::quote_open_short(netuid, q) {
-                    Ok(quote) => {
-                        assert_ok!(open(who, netuid, q, quote.min_collateral));
-                        let proceeds = position(who, netuid).unwrap().proceeds;
-                        total += proceeds;
-                        assert_eq!(books(netuid).2, total);
-                        // The cap is read on the pool TAO the block began with, less
-                        // the proceeds of this sale.
-                        let pool = before.1 - proceeds;
-                        assert!(
-                            u128::from(total) * 10_000 <= u128::from(share_bps) * u128::from(pool),
-                            "seed {seed} open {index}"
-                        );
-                        assert!(within_share(u128::from(total), pool, share_bps));
-                        opened += 1;
+                let q = rng.range(20, 20_000) * RAO;
+                let quote = Lending::quote_open_short(netuid, q).expect("no cap refuses it");
+                assert_ok!(open(who, netuid, q, quote.min_collateral));
+                open_shorts.push(who);
+                opened += 1;
+                check_books(&open_shorts);
+                if rng.range(0, 3) == 0 {
+                    let closer =
+                        open_shorts.remove(rng.range(0, open_shorts.len() as u64 - 1) as usize);
+                    if Lending::close_short(RuntimeOrigin::signed(closer), netuid, u64::MAX).is_ok()
+                    {
+                        closed += 1;
+                    } else {
+                        open_shorts.push(closer);
                     }
-                    Err(error) => {
-                        assert_eq!(error, Error::<Test>::ShortInterestCapExceeded.into());
-                        assert_noop!(
-                            open(who, netuid, q, START_BALANCE / 2),
-                            Error::<Test>::ShortInterestCapExceeded
-                        );
-                        let (proceeds, pool_after) = uncapped_sale(who, netuid, q);
-                        assert!(
-                            u128::from(total + proceeds) * 10_000
-                                > u128::from(share_bps) * u128::from(pool_after),
-                            "seed {seed} open {index}"
-                        );
-                        assert_eq!(
-                            (books(netuid), pool_tao(netuid), pool_alpha(netuid)),
-                            before
-                        );
-                        refused += 1;
-                    }
+                    check_books(&open_shorts);
                 }
             }
-            assert_invariants();
+            // A short left with almost no collateral defaults at its next charge.
+            let thin = trader(1_000 * seed + 999);
+            open_min(thin, netuid, 200 * RAO);
+            leave_collateral(thin, netuid, 1);
+            open_shorts.push(thin);
+            check_books(&open_shorts);
+            let charge_by = position(thin, netuid).unwrap().charge_by;
+            run_lending_to(charge_by);
+            assert!(position(thin, netuid).is_none(), "seed {seed}");
+            open_shorts.retain(|who| position(*who, netuid).is_some());
+            defaulted += 1;
+            check_books(&open_shorts);
+            // The rest close or default; the books end empty.
+            for who in core::mem::take(&mut open_shorts) {
+                if position(who, netuid).is_some() {
+                    let _ = Lending::close_short(RuntimeOrigin::signed(who), netuid, u64::MAX);
+                }
+                if position(who, netuid).is_some() {
+                    open_shorts.push(who);
+                }
+            }
+            check_books(&open_shorts);
+            if open_shorts.is_empty() {
+                assert_eq!((books(netuid).0, books(netuid).2), (0, 0), "seed {seed}");
+            }
         });
     }
-    // Both sides of the cap were reached.
     assert!(
-        opened > 100 && refused > 100,
-        "{opened} opened, {refused} refused"
+        opened > 500 && closed > 50 && defaulted == 30,
+        "{opened} {closed} {defaulted}"
     );
 }
 
@@ -570,7 +548,7 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
     for seed in 1..=60 {
         new_test_ext().execute_with(|| {
             let mut rng = scenario(seed);
-            let netuid = random_market(&mut rng, 10_000, 10_000);
+            let netuid = random_market(&mut rng, 10_000);
             let q = rng.range(100, 3_000) * RAO;
             // Less collateral than the first charge takes: the short defaults at that charge.
             let collateral = rng.range(1, 50_000);

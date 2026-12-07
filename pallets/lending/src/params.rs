@@ -35,7 +35,7 @@ fn ensure_range<V: PartialOrd>(
 }
 
 /// Short parameters (`set_short_params`).
-#[freeze_struct("e55a1becd41fd1a5")]
+#[freeze_struct("9f7efcaabb670f8b")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -43,26 +43,18 @@ pub struct ShortParams {
     /// Cover multiple `M` in bps: a short opens only with `C + P >= M * max(P, q * spot)`,
     /// with the spot price of the start of the block.
     pub cover_bps: u32,
-    /// The open-interest cap in bps: the proceeds of a subnet's open shorts may be at most
-    /// this share of its pool TAO at the start of the block of an open, less the proceeds
-    /// of that open.
-    pub max_short_share_bps: u32,
 }
 
 impl Default for ShortParams {
     fn default() -> Self {
-        Self {
-            cover_bps: 40_000,
-            max_short_share_bps: 100,
-        }
+        Self { cover_bps: 40_000 }
     }
 }
 
 impl ShortParams {
     /// Checks every bound of this group.
     pub fn validate(&self) -> Result<(), OutOfRange> {
-        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)?;
-        ensure_range("max_short_share_bps", self.max_short_share_bps, 1, 10_000)
+        ensure_range("cover_bps", self.cover_bps, 10_000, 100_000)
     }
 }
 

@@ -187,7 +187,6 @@ fn closes_trade_on_weighted_pools_as_the_swap_does() {
     for weight in [10, 30, 50, 70, 90] {
         new_test_ext().execute_with(|| {
             let netuid = lending_subnet_weighted(weight);
-            uncap(netuid);
             let issued = alpha_issuance(netuid);
             let pool = pool_alpha(netuid);
             open_min(alice(), netuid, Q);
@@ -496,7 +495,6 @@ fn a_buy_back_cheaper_than_the_existential_deposit_closes() {
 fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         // 50,000 TAO against 1 alpha: 50,000 TAO per alpha, above 32,767.
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(RAO));
         begin_block_on(netuid);
@@ -531,7 +529,6 @@ fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
 
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        uncap(netuid);
         // Collateral enough that the buy-back is still payable after the price
         // is driven up. The buy-back is large; the formula, not a search, prices it.
         assert_ok!(Lending::open_short(

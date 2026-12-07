@@ -333,7 +333,7 @@ From the dissolution flag of the subnet to the settlement, no position of the su
 
 A long and a short may both be open on the same subnet, including by the same coldkey (one of each).
 
-A matched long and short can thin a pool: the long lifts TAO and alpha, and the short sells minted alpha into the thinner pool. Both sides pay interest, so the pair is not free. That is accepted. The lift cap and the short open-interest cap each still apply on their own side.
+A matched long and short can thin a pool: the long lifts TAO and alpha, and the short sells minted alpha into the thinner pool. Both sides pay interest, so the pair is not free. That is accepted. The lift cap still applies to the longs. The shorts have no cap beyond their cover (`SPEC-v2.3.md`, update 37).
 
 There are no work budgets (decision 41). Charges of longs and shorts that the draw picks in a block all run in that block. Neither side ends by time (section 9). The dissolution settlement has no budget: it is one call for both sides (section 10).
 
@@ -594,7 +594,7 @@ Fill-ins of both sides of the pallet:
     * In the block in which the first switch is turned on there is no record. No position opens in that block. The open is refused with the "disabled" error of its side. Positions open from the next block. Why: a record made by the switch call itself could be a pumped pool.
     * A subnet being dissolved gets no record, and its record is removed with its other lending books.
     * The weight of the record is the database weight of its reads and writes. It is not a measurement.
-11. **The cap of the shorts on the start-of-block pool (FILL-IN 11).** The cap was `ShortProceedsTotal + P_new ≤ share × T_after`, with `T_after` the live pool TAO after the short's own sale. It is now the pool TAO of the start of the block less `P_new`. Why: it keeps "after its own sale" and reads nothing live. Two shorts of one block are both counted in `ShortProceedsTotal`, and each is held to the same start-of-block pool.
+11. **The cap of the shorts on the start-of-block pool (FILL-IN 11; moot since `SPEC-v2.3.md` update 37 removed the cap).** The cap was `ShortProceedsTotal + P_new ≤ share × T_after`, with `T_after` the live pool TAO after the short's own sale. It is now the pool TAO of the start of the block less `P_new`. Why: it keeps "after its own sale" and reads nothing live. Two shorts of one block are both counted in `ShortProceedsTotal`, and each is held to the same start-of-block pool.
 12. **A quote reads the pool as it is (FILL-IN 12).** `quote_open_short`, `quote_open_long` and `quote_open_buy_long` read the pool as it is when the quote runs. Why: a quote runs on the state at the end of a block. The open runs in the next block, whose start is that state plus one emission step. The record of the block the quote runs in is one block older.
 
 13. **Longs: the live pool is checked as well (FILL-IN 13).** Decision 37 is the rule: the lift cap and the dump cover of an open, of a borrow and of a buying long, read the pool of the start of the block. That part is decided and is not a fill-in. The fill-in is one more check: the open must also pass the same cap and the same cover on the live pool.
