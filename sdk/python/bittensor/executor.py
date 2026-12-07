@@ -1540,9 +1540,19 @@ class Executor:
             inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
                 call, keypair, **inner_options
             )
-            # The key is accepted for one block only, so read it after the inner
+            # The key is accepted in one block only, so read it after the inner
             # approval: a hardware signer then spends only the carrier approval in it.
-            pubkey, key_expires_at = await self._shield_key()
+            next_key = await self.substrate.mev_next_key()
+            for _ in range(2):
+                if next_key:
+                    break
+                await asyncio.sleep(await self.substrate.block_time())
+                next_key = await self.substrate.mev_next_key()
+            if not next_key:
+                raise ChainError(
+                    "MEV Shield NextKey not available; is the MevShield pallet active?"
+                )
+            pubkey, key_expires_at = next_key
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
             if len(ciphertext) > limit:
@@ -1596,16 +1606,6 @@ class Executor:
         if release_reservation and is_stateless_pq(keypair):
             self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
         return result
-
-    async def _shield_key(self) -> tuple[bytes, int]:
-        """The MEV Shield ``NextKey`` and its expiry block, waiting up to two blocks."""
-        for attempt in range(3):
-            if attempt:
-                await asyncio.sleep(await self.substrate.block_time())
-            key = await self.substrate.mev_next_key()
-            if key is not None:
-                return key
-        raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
 
     async def _resolve_shielded_inner(
         self,
