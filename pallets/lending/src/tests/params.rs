@@ -454,16 +454,16 @@ fn set_long_params_refuses_every_field_outside_its_bounds() {
         // The dump cover starts at zero, which turns the check off: it has no lower bound.
         let bounds: [(fn(&mut LongParams, u32), u32, u32); 3] = [
             (|p, v| p.dump_cover_bps = v, 0, 100_000),
-            (|p, v| p.max_long_share_bps = v, 1, 10_000),
-            (|p, v| p.max_long_duration_blocks = v, 7_200, 2_628_000),
+            (|p, v| p.max_long_share_bps = v, 1, 90_000),
+            (|p, v| p.max_long_duration_blocks = v, 7_200, u32::MAX),
         ];
         for (set, min, max) in bounds {
             for (value, ok) in [
                 (Some(min), true),
                 (Some(max), true),
                 (min.checked_sub(1), false),
-                (Some(max + 1), false),
-                (Some(u32::MAX), false),
+                (max.checked_add(1), false),
+                (Some(u32::MAX), max == u32::MAX),
             ] {
                 let Some(value) = value else { continue };
                 let mut params = base.clone();
@@ -531,17 +531,18 @@ fn set_short_params_refuses_every_field_outside_its_bounds() {
         let base = ShortParams::default();
         let bounds: [(fn(&mut ShortParams, u32), u32, u32); 3] = [
             (|p, v| p.cover_bps = v, 10_000, 100_000),
-            (|p, v| p.max_short_share_bps = v, 1, 10_000),
-            (|p, v| p.max_short_duration_blocks = v, 7_200, 2_628_000),
+            (|p, v| p.max_short_share_bps = v, 1, u32::MAX),
+            (|p, v| p.max_short_duration_blocks = v, 7_200, u32::MAX),
         ];
         for (set, min, max) in bounds {
             for (value, ok) in [
-                (min, true),
-                (max, true),
-                (min - 1, false),
-                (max + 1, false),
-                (u32::MAX, false),
+                (Some(min), true),
+                (Some(max), true),
+                (min.checked_sub(1), false),
+                (max.checked_add(1), false),
+                (Some(u32::MAX), max == u32::MAX),
             ] {
+                let Some(value) = value else { continue };
                 let mut params = base.clone();
                 set(&mut params, value);
                 if ok {

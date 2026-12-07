@@ -557,6 +557,59 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
     });
 }
 
+// The runtime's block numbers are 32 bits. Under the longest duration root can set, the
+// end window of a short starts after the last block number: the views report that last
+// number and no smaller one, nothing wraps, and the chain charges the short and does not
+// end it. A duration that puts the end past the last block number does the same.
+#[test]
+fn the_longest_duration_does_not_wrap_the_block_numbers_of_the_runtime() {
+    new_test_ext().execute_with(|| {
+        let netuid = enabled_market();
+        open(&alice(), netuid);
+        let never = pallet_lending::params::MAX_DURATION_BLOCKS;
+        assert_eq!(never, u32::MAX);
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            ShortParams {
+                max_short_duration_blocks: never,
+                max_short_share_bps: pallet_lending::params::MAX_SHORT_SHARE_BPS,
+                ..ShortParamsStore::<Runtime>::get()
+            }
+        ));
+        let view = Api::position(alice(), netuid).expect("the short is open");
+        assert_eq!((view.ends_from, view.ends_by), (u32::MAX, u32::MAX));
+        // The sums are in 64 bits and are cut to the last block number: no opening
+        // block gives a window that wraps to a small block number.
+        for opened in [1u32, u32::MAX - 50_400, u32::MAX - 1, u32::MAX] {
+            let from = Lending::ends_from(pallet_lending::types::Side::Short, opened);
+            assert!(from >= opened, "{opened}: {from}");
+            assert_eq!(from, u32::MAX);
+        }
+        // The first charge runs, and the short is not ended: here, and at a block a
+        // thousand years on, where a wrapped end would be far in the past.
+        let charge_by = view.position.charge_by;
+        System::set_block_number(charge_by);
+        <Lending as Hooks<u32>>::on_initialize(charge_by);
+        let after = Api::position(alice(), netuid).expect("the short is open");
+        assert!(after.position.collateral < COLLATERAL);
+        assert!(!after.position.overdue);
+        let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
+        for now in [u64::from(charge_by), 4_000_000_000, u64::from(u32::MAX) - 1] {
+            assert_eq!(
+                Lending::stage(
+                    pallet_lending::schedule::Lane::ShortEnd,
+                    Lending::end_set(1),
+                    now,
+                    interval
+                ),
+                pallet_lending::schedule::Stage::NotYet
+            );
+        }
+        assert!(Api::position(alice(), netuid).is_some());
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
 #[test]
 fn the_open_quote_is_what_the_open_needs() {
     new_test_ext().execute_with(|| {

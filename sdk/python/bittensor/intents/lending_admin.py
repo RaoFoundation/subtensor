@@ -25,15 +25,19 @@ UNCHANGED_HELP = "Omit to keep the value in force."
 # Bounds of each root parameter, as `validate` has them in
 # pallets/lending/src/params.rs. A value outside them fails on chain with
 # `InvalidParams`, which does not name the field; checking here does.
+# The largest value of a 32-bit parameter. As `max_short_share_bps` it is no cap, and as
+# a longest duration it is about 1,630 years: the chain never ends the position.
+U32_MAX = 2**32 - 1
 SHORT_PARAM_BOUNDS = {
     "cover_bps": (10_000, 100_000),
-    "max_short_share_bps": (1, 10_000),
-    "max_short_duration_blocks": (7_200, 2_628_000),
+    "max_short_share_bps": (1, U32_MAX),
+    "max_short_duration_blocks": (7_200, U32_MAX),
 }
 LONG_PARAM_BOUNDS = {
     "dump_cover_bps": (0, 100_000),
-    "max_long_share_bps": (1, 10_000),
-    "max_long_duration_blocks": (7_200, 2_628_000),
+    # A hard bound: the loans can take at most nine tenths of the pool.
+    "max_long_share_bps": (1, 90_000),
+    "max_long_duration_blocks": (7_200, U32_MAX),
 }
 LENDING_PARAM_BOUNDS = {
     "min_notional": (RAO_PER_TAO // 10, 10_000 * RAO_PER_TAO),
@@ -261,7 +265,8 @@ class SetShortParams(_SetGroup):
         metadata={
             "help": _range_help(
                 "Open-interest cap in bps: the proceeds of a subnet's shorts may be at "
-                "most this share of its pool TAO (100 = 1%).",
+                "most this share of the TAO its pool has left (100 = 1%). It can be "
+                "above 10,000 (100%); the largest value is no cap.",
                 SHORT_PARAM_BOUNDS["max_short_share_bps"],
             )
         },
@@ -271,7 +276,7 @@ class SetShortParams(_SetGroup):
         metadata={
             "help": _range_help(
                 "Blocks after which the chain closes a short, at a random block of the "
-                "next day (50,400 = 7 days).",
+                "next day (50,400 = 7 days). The largest value is never.",
                 SHORT_PARAM_BOUNDS["max_short_duration_blocks"],
             )
         },
@@ -323,7 +328,8 @@ class SetLongParams(_SetGroup):
         metadata={
             "help": _range_help(
                 "Cap in bps: the TAO a subnet's longs borrow may be at most this share "
-                "of its pool TAO (100 = 1%).",
+                "of the TAO its pool has left (100 = 1%). It can be above 10,000 (100%); "
+                "at the largest value the pool keeps a tenth of its TAO.",
                 LONG_PARAM_BOUNDS["max_long_share_bps"],
             )
         },
@@ -333,7 +339,9 @@ class SetLongParams(_SetGroup):
         metadata={
             "help": _range_help(
                 "Blocks after which a long defaults, at a random block of the next day "
-                "(50,400 = 7 days).",
+                "(50,400 = 7 days). A long must lock alpha for the interest of all these "
+                "blocks at the highest rate, so a longer duration needs more collateral, "
+                "and at the largest value no long opens while the cover check is on.",
                 LONG_PARAM_BOUNDS["max_long_duration_blocks"],
             )
         },
