@@ -930,7 +930,9 @@ mod dispatches {
 
         /// Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.
         ///
-        /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.
+        /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call. While
+        /// either coldkey has a swap announcement or dispute, the swap is refused until that
+        /// swap finishes or root resets it.
         ///
         /// The `ColdkeySwapped` event is emitted on successful swap.
         #[pallet::call_index(71)]
@@ -946,11 +948,24 @@ mod dispatches {
                 old_coldkey != new_coldkey,
                 Self::fail_with_weight(Error::<T>::NewColdKeyIsSameWithOld, base)
             );
+            // `CheckColdkeySwap` refuses this for signers with swap state, but `sudo_as` skips it.
+            // Merged work could keep a destination's own swap from executing.
+            let checked = base.saturating_add(T::DbWeight::get().reads(4));
+            ensure!(
+                !ColdkeySwapDisputes::<T>::contains_key(&old_coldkey)
+                    && !ColdkeySwapDisputes::<T>::contains_key(&new_coldkey),
+                Self::fail_with_weight(Error::<T>::ColdkeySwapDisputed, checked)
+            );
+            ensure!(
+                !ColdkeySwapAnnouncements::<T>::contains_key(&old_coldkey)
+                    && !ColdkeySwapAnnouncements::<T>::contains_key(&new_coldkey),
+                Self::fail_with_weight(Error::<T>::ColdkeySwapAnnounced, checked)
+            );
             Self::charge_swap_cost(&old_coldkey, Self::get_key_swap_cost()).map_err(|error| {
-                Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
+                Self::fail_with_weight(error, checked.saturating_add(T::DbWeight::get().reads(2)))
             })?;
             let work = Self::do_swap_coldkey_tracked(&old_coldkey, &new_coldkey).map_err(
-                |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
+                |(done, error)| Self::fail_with_weight(error, checked.saturating_add(done)),
             )?;
 
             Ok((Some(Self::swap_coldkey_actual_weight(work)), Pays::Yes).into())
@@ -2591,10 +2606,9 @@ mod dispatches {
 
         /// Reset a coldkey swap while retaining its recovery lock.
         ///
-        /// Clears the announcement and active dispute. The coldkey may announce again,
-        /// dispute, execute the new swap, or submit an encrypted transaction, but cannot
-        /// clear the announcement to unlock itself or make unrelated calls. Uses the
-        /// existing dispute entry with block zero.
+        /// Clears the announcement and active dispute. New announcements are closed, so the
+        /// coldkey can only submit encrypted transactions and remove its own proxy announcements
+        /// until a full reset. Uses the existing dispute entry with block zero.
         ///
         /// The dispatch origin of this call must be root.
         ///
