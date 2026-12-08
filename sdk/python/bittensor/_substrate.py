@@ -1210,6 +1210,7 @@ class RpcSubstrate:
                 nonce = await self.raw.get_account_next_index(address)
                 reservation = (nonce, 1)
                 guard["nonce"] = nonce
+                guard["era"] = {"period": DEFAULT_ERA_PERIOD}
             extrinsic = await self.raw.create_multisig_extrinsic(
                 call, keypair, multisig_account, **guard
             )

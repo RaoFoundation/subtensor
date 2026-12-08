@@ -410,6 +410,31 @@ async def test_automatic_submissions_fill_gaps_before_reusing_a_released_explici
     assert await cache.next_for("account") == 68
 
 
+async def test_multisig_nonce_recovers_after_its_mortal_approval_expires():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    finalized_height = AsyncMock(return_value=227)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=finalized_height)
+    conn.create_multisig_extrinsic = AsyncMock(
+        return_value=SignedExtrinsic(b"approval", "0x1", address, 63, mortal_era_deadline=228)
+    )
+    conn.submit_extrinsic = AsyncMock(side_effect=SubstrateRequestException("connection lost"))
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    result = await substrate.submit_multisig(b"call", key, object())
+    assert result.data["submission_outcome_unknown"]
+    assert conn.create_multisig_extrinsic.call_args.kwargs == {
+        "nonce": 63,
+        "era": {"period": 128},
+    }
+    assert await conn.get_account_next_index(address) == 64
+    finalized_height.return_value = 228
+    assert await conn.get_account_next_index(address) == 63
+    assert await conn.get_account_next_index(address) == 65
+
+
 async def test_unwatched_classical_submission_recovers_only_after_its_era_expires():
     key = Keypair.create_from_uri("//Alice")
     address = key.ss58_address
