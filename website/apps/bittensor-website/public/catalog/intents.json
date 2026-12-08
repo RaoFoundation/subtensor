@@ -3019,8 +3019,8 @@
   },
   {
     "name": "remark",
-    "summary": "Record a text remark on chain, signed by the coldkey.",
-    "description": "Record a text remark on chain, signed by the coldkey.\n\nThe text is sent as its UTF-8 bytes in a `System.remark_with_event`\nextrinsic. The call changes no state, but the block keeps the extrinsic and\na `System.Remarked` event with the coldkey and the blake2-256 hash of the\ntext, so anyone can check that the coldkey signed that text at that block.\nThis works for every key type the wallet signs with, including post-quantum\ncoldkeys.",
+    "summary": "Record a text remark on chain from the coldkey.",
+    "description": "Record a text remark on chain from the coldkey.\n\nThe text is sent as its UTF-8 bytes in a `System.remark_with_event`\nextrinsic. The call changes no state, but the block keeps the extrinsic and\na `System.Remarked` event with the dispatching account (the proxied\naccount when sent through a proxy) and the blake2-256 hash of the text, so\nanyone can check that the account sent that text at that block. This works\nfor every key type the wallet signs with, including post-quantum coldkeys.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
