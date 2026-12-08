@@ -276,6 +276,7 @@ INTENT_SAMPLES: dict[str, dict] = {
     "evm_withdraw": {"amount_tao": 1.0},
     "associate_hotkey": {"hotkey_ss58": BOB_HOT},
     "disassociate_hotkey": {"hotkey_ss58": BOB_HOT},
+    "remark": {"remark": "subnet 1 channel claim"},
     "associate_evm_key": {
         "netuid": 1,
         "evm_key": "0x" + "11" * 20,

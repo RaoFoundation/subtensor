@@ -3018,6 +3018,37 @@
     ]
   },
   {
+    "name": "remark",
+    "summary": "Record a text remark on chain, signed by the coldkey.",
+    "description": "Record a text remark on chain, signed by the coldkey.\n\nThe text is sent as its UTF-8 bytes in a `System.remark_with_event`\nextrinsic. The call changes no state, but the block keeps the extrinsic and\na `System.Remarked` event with the coldkey and the blake2-256 hash of the\ntext, so anyone can check that the coldkey signed that text at that block.\nThis works for every key type the wallet signs with, including post-quantum\ncoldkeys.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "System",
+        "remark_with_event"
+      ]
+    ],
+    "docs_url": "/docs/tx/remark",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "remark": {
+          "type": "string",
+          "description": "Text to record on chain."
+        }
+      },
+      "required": [
+        "remark"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx remark --remark <value>",
+    "python_class": "Remark",
+    "markdown_url": "/llms.mdx/docs/tx/remark/content.md"
+  },
+  {
     "name": "remove_proxies",
     "summary": "Revoke every proxy delegation for the signing account at once.",
     "description": "Revoke every proxy delegation for the signing account at once.\n\nA cleanup/panic switch: all delegates lose access in one call and all proxy\ndeposits are returned. Careful if this account spawned pure proxies \u2014 they\nare controlled *through* delegations, so removing everything can strand them\npermanently (there is no key to recover a pure proxy with). `Validate` and\n`Weights` grants are keyed by the hotkey, so revoking those needs a second\ncall with `from_hotkey` set.",

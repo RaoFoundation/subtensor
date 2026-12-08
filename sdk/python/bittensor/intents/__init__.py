@@ -89,6 +89,7 @@ from .registration import (
     SwapHotkey,
 )
 from .registry import REGISTRY, build, list_tools, register
+from .remark import Remark
 from .root import SetRootClaimThreshold, SetSubnetEmissionEnabled, SetSubnetGammaEmissionWhitelisted
 from .serving import ResetAxon, ServeAxon, ServeAxonTls, ServePrometheus, SetService
 from .staking import (
@@ -180,6 +181,7 @@ __all__ = [
     "RegisterLeasedNetwork",
     "RegisterSubnet",
     "RejectProxyAnnouncement",
+    "Remark",
     "RemoveProxies",
     "RemoveProxy",
     "RemoveProxyAnnouncement",
