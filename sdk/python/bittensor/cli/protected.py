@@ -506,13 +506,12 @@ def record_coldkey_migration(app_ctx: AppContext, events: list) -> Optional[dict
     Once the controller is topped up, a resumed setup could no longer tell that a swap run
     by hand already happened and would swap again.
     """
+    settled = None
     for entry in events:
         module, event, swapped, _index = _event_parts(entry)
         if (module, event) == ("SubtensorModule", "ColdkeySwapped") and isinstance(swapped, dict):
-            record = _record_coldkey_swap(app_ctx, swapped)
-            if record is not None:
-                return record
-    return None
+            settled = _record_coldkey_swap(app_ctx, swapped) or settled
+    return settled
 
 
 def _record_coldkey_swap(app_ctx: AppContext, swapped: dict) -> Optional[dict[str, Any]]:
