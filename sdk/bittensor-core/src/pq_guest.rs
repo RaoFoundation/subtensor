@@ -24,6 +24,7 @@ pub fn migration_program_binary() -> Result<Vec<u8>, String> {
 
 pub const LEDGER_SEED_ELF: &[u8] = include_bytes!("../guests/pq-ledger-guest-r0.elf");
 pub const EVM_SEED_ELF: &[u8] = include_bytes!("../guests/pq-evm-guest-r0.elf");
+pub const MNEMONIC_MIGRATION_ELF: &[u8] = include_bytes!("../guests/pq-mnemonic-guest-r0.elf");
 
 pub const RISC0_LEDGER_SEED_IMAGE_ID: [u8; 32] = [
     0x10, 0x46, 0xdb, 0x44, 0x6d, 0x4a, 0xb0, 0x73, 0x0c, 0x93, 0x75, 0x7a, 0x87, 0xb9, 0xe5, 0xad,
@@ -37,11 +38,25 @@ pub const RISC0_EVM_SEED_IMAGE_ID: [u8; 32] = [
 ];
 pub const RISC0_EVM_SEED_IMAGE_ID_HEX: &str =
     "0d3644b45079827b55297cdf59d5b297efeecd3260240ca74adea37eb91b3095";
+pub const RISC0_MNEMONIC_MIGRATION_IMAGE_ID: [u8; 32] = [
+    0x19, 0x1a, 0xca, 0x92, 0x35, 0x4c, 0xa8, 0x1e, 0x1a, 0x48, 0xfe, 0x2b, 0xed, 0x83, 0x21, 0x5f,
+    0x10, 0x16, 0xb3, 0x50, 0x90, 0x01, 0xe4, 0x6d, 0x34, 0xe7, 0xaa, 0x65, 0x4c, 0x12, 0x0d, 0x8c,
+];
+pub const RISC0_MNEMONIC_MIGRATION_IMAGE_ID_HEX: &str =
+    "191aca92354ca81e1a48fe2bed83215f1016b3509001e46d34e7aa654c120d8c";
+
+pub fn mnemonic_migration_program_binary() -> Result<Vec<u8>, String> {
+    program_binary(
+        MNEMONIC_MIGRATION_ELF,
+        RISC0_MNEMONIC_MIGRATION_IMAGE_ID_HEX,
+    )
+}
 
 pub fn seed_program_binary(binary: &str, expected_id: &str) -> Result<Vec<u8>, String> {
     let elf = match binary {
         "pq-ledger-guest-r0" => LEDGER_SEED_ELF,
         "pq-evm-guest-r0" => EVM_SEED_ELF,
+        "pq-mnemonic-guest-r0" => MNEMONIC_MIGRATION_ELF,
         _ => return Err(format!("unknown embedded seed guest {binary}")),
     };
     program_binary(elf, expected_id)
@@ -118,6 +133,12 @@ mod tests {
                 EVM_SEED_ELF,
                 "RISC0_EVM_SEED_IMAGE_ID",
                 RISC0_EVM_SEED_IMAGE_ID_HEX,
+            ),
+            (
+                "pq-mnemonic-guest-r0",
+                MNEMONIC_MIGRATION_ELF,
+                "RISC0_MNEMONIC_MIGRATION_IMAGE_ID",
+                RISC0_MNEMONIC_MIGRATION_IMAGE_ID_HEX,
             ),
         ] {
             assert_eq!(

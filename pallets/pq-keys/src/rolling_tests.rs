@@ -2,10 +2,11 @@
 
 use super::mock::*;
 use crate::*;
-use frame_support::{assert_noop, assert_ok};
+use frame_support::{BoundedVec, assert_noop, assert_ok};
 use pallet_evm::AddressMapping;
 use sp_core::H256;
 use sp_runtime::AccountId32;
+use subtensor_pq_consensus::PqConsensusScheme;
 
 fn rolling(seed: &[u8; 32], index: u32) -> (p384::SecretKey, [u8; 49], KeyCommitment) {
     let secret = derive_p384_scalar(seed, index).expect("scalar");
@@ -299,24 +300,106 @@ fn p384_rolling_can_transition_to_ml_dsa_commitment_and_emit_distinct_events() {
     });
 }
 
+// Freezing ECC stops P-384 rolling (v4 and v7) signing while allowing P-384 accounts to escape
+// to ML-DSA-65 or SLH-DSA-SHAKE-128s via ZK seed/mini-secret proof migration.
+// PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
-fn frozen_commitment_accounts_still_verify_pq() {
+fn frozen_commitment_accounts_block_p384_and_allow_zk_escape_to_pq() {
     new_test_ext().execute_with(|| {
         let owner = AccountId32::new([11; 32]);
-        let (_, public, commitment) = rolling(&[12; 32], 0);
+        let (secret, public, commitment) = rolling(&[12; 32], 0);
         assert_ok!(PqKeys::bind_with_commitment(
             RuntimeOrigin::signed(owner.clone()),
             commitment
         ));
         EcFrozen::<Test>::put(true);
         let (_, signature, next) = signed(&[12; 32], 0, b"frozen");
-        assert!(PqKeys::verify_p384_signature(
+        assert!(!PqKeys::verify_p384_signature(
             &owner, &public, &signature, b"frozen", next
         ));
+        let ml_pub = ml_dsa_65_public_from_seed(&[14; 32]);
+        let ml_commitment = key_commitment(KeyAlg::MlDsa65, &ml_pub);
+        let transition_sig = sign_p384_rolling_transition(
+            &secret,
+            b"frozen",
+            ml_commitment.alg as u8,
+            &ml_commitment.hash,
+        )
+        .expect("transition signature");
+        assert!(!PqKeys::verify_p384_transition_signature(
+            &owner,
+            &public,
+            &transition_sig,
+            b"frozen",
+            ml_commitment
+        ));
+        assert_noop!(
+            PqKeys::commit_p384_rotation(&owner, ml_commitment),
+            Error::<Test>::EcFrozen
+        );
         assert!(!PqKeys::is_ec_allowed(&owner));
         assert_noop!(
             PqKeys::bind_with_commitment(RuntimeOrigin::signed(account(2)), commitment),
             Error::<Test>::EcFrozen
+        );
+        // New P-384 migrations are also rejected while frozen.
+        let fresh = AccountId32::new([19; 32]);
+        let valid_proof = BoundedVec::try_from(b"valid mock migration proof".to_vec()).unwrap();
+        assert_noop!(
+            PqKeys::migrate_with_commitment(
+                RuntimeOrigin::none(),
+                fresh,
+                commitment,
+                valid_proof.clone()
+            ),
+            Error::<Test>::EcFrozen
+        );
+
+        // Escape hatch: frozen P384Rolling account re-binds to ML-DSA-65 via migrate_with_seed_proof.
+        let ml_bounded: BoundedVec<u8, _> = ml_pub.to_vec().try_into().unwrap();
+        let before_sufficients = frame_system::Account::<Test>::get(&owner).sufficients;
+        assert_ok!(PqKeys::migrate_with_seed_proof(
+            RuntimeOrigin::none(),
+            owner.clone(),
+            SeedStatement::LedgerEd25519Bip32,
+            PqScheme::MlDsa65,
+            ml_bounded.clone(),
+            valid_proof.clone(),
+        ));
+        assert!(PqCommitmentOf::<Test>::get(&owner).is_none());
+        assert_eq!(
+            PqKeyOf::<Test>::get(&owner).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::MlDsa65, ml_bounded))
+        );
+        assert_eq!(
+            frame_system::Account::<Test>::get(&owner).sufficients,
+            before_sufficients
+        );
+
+        // Escape hatch: another frozen P384Rolling account re-binds to SLH-DSA-SHAKE-128s via migrate_with_seed_proof.
+        let slh_owner = AccountId32::new([21; 32]);
+        EcFrozen::<Test>::put(false);
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(slh_owner.clone()),
+            commitment
+        ));
+        EcFrozen::<Test>::put(true);
+        let slh_seed = derive_slh_dsa_shake_128s_seed(&[22u8; 32]);
+        let slh_pub =
+            subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&slh_seed).expect("slh pub");
+        let slh_bounded: BoundedVec<u8, _> = slh_pub.try_into().unwrap();
+        assert_ok!(PqKeys::migrate_with_seed_proof(
+            RuntimeOrigin::none(),
+            slh_owner.clone(),
+            SeedStatement::LedgerEd25519Bip32,
+            PqScheme::SlhDsaShake128s,
+            slh_bounded.clone(),
+            valid_proof,
+        ));
+        assert!(PqCommitmentOf::<Test>::get(&slh_owner).is_none());
+        assert_eq!(
+            PqKeyOf::<Test>::get(&slh_owner).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_bounded))
         );
     });
 }

@@ -122,7 +122,15 @@ impl KeyAlg {
     pub fn pq_scheme(self) -> Option<PqScheme> {
         match self {
             Self::MlDsa65 => Some(PqScheme::MlDsa65),
+            Self::SlhDsaShake128s => Some(PqScheme::SlhDsaShake128s),
             _ => None,
+        }
+    }
+
+    pub fn from_pq_scheme(scheme: PqScheme) -> Self {
+        match scheme {
+            PqScheme::MlDsa65 => Self::MlDsa65,
+            PqScheme::SlhDsaShake128s => Self::SlhDsaShake128s,
         }
     }
 }
@@ -145,6 +153,11 @@ pub trait BindGuard {
         account: &sp_runtime::AccountId32,
     ) -> frame_support::dispatch::DispatchResult {
         Self::ensure_ec_bind(account)
+    }
+    /// Guard checked before enabling the emergency EC freeze (`set_ec_frozen(true)`),
+    /// ensuring governance/Sudo cannot lock itself out.
+    fn ensure_can_freeze() -> frame_support::dispatch::DispatchResult {
+        Ok(())
     }
 }
 impl BindGuard for () {
@@ -361,6 +374,8 @@ pub mod pallet {
         BindingNotAllowed,
         /// A proof migration requires existing on-chain account state.
         AccountStateRequired,
+        /// The active Sudo key must be protected by a non-ECC PQ key before enabling EC freeze.
+        SudoNotPqProtected,
     }
 
     #[pallet::call]
@@ -379,7 +394,11 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_supported_proof_scheme(scheme)?;
-            ensure!(!Self::is_bound(&address), Error::<T>::AlreadyBound);
+            let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
+            ensure!(
+                !Self::is_bound(&address) || rebinding_p384,
+                Error::<T>::AlreadyBound
+            );
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&address)?;
             T::BindGuard::ensure_can_bind(&address)?;
@@ -394,7 +413,11 @@ pub mod pallet {
                 ),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::bind(address, scheme, pq_public)?;
+            if rebinding_p384 {
+                Self::rebind_frozen_p384_to_key(address, scheme, pq_public)?;
+            } else {
+                Self::bind(address, scheme, pq_public)?;
+            }
             Self::note_migration();
             Ok(())
         }
@@ -454,7 +477,11 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_none(origin)?;
             Self::ensure_supported_proof_scheme(scheme)?;
-            ensure!(!Self::is_bound(&address), Error::<T>::AlreadyBound);
+            let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
+            ensure!(
+                !Self::is_bound(&address) || rebinding_p384,
+                Error::<T>::AlreadyBound
+            );
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&address)?;
             T::BindGuard::ensure_can_bind(&address)?;
@@ -470,7 +497,11 @@ pub mod pallet {
                 ),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::bind(address, scheme, pq_public)?;
+            if rebinding_p384 {
+                Self::rebind_frozen_p384_to_key(address, scheme, pq_public)?;
+            } else {
+                Self::bind(address, scheme, pq_public)?;
+            }
             Self::note_migration();
             Ok(())
         }
@@ -514,7 +545,15 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            ensure!(!Self::is_bound(&address), Error::<T>::AlreadyBound);
+            ensure!(
+                !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
+                Error::<T>::EcFrozen
+            );
+            let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
+            ensure!(
+                !Self::is_bound(&address) || rebinding_p384,
+                Error::<T>::AlreadyBound
+            );
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&address)?;
             T::BindGuard::ensure_can_bind(&address)?;
@@ -528,7 +567,11 @@ pub mod pallet {
                 ),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::bind_commitment(address, commitment)?;
+            if rebinding_p384 {
+                Self::rebind_frozen_p384_to_commitment(address, commitment)?;
+            } else {
+                Self::bind_commitment(address, commitment)?;
+            }
             Self::note_migration();
             Ok(())
         }
@@ -561,7 +604,15 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            ensure!(!Self::is_bound(&address), Error::<T>::AlreadyBound);
+            ensure!(
+                !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
+                Error::<T>::EcFrozen
+            );
+            let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
+            ensure!(
+                !Self::is_bound(&address) || rebinding_p384,
+                Error::<T>::AlreadyBound
+            );
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&address)?;
             T::BindGuard::ensure_can_bind(&address)?;
@@ -576,7 +627,11 @@ pub mod pallet {
                 ),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::bind_commitment(address, commitment)?;
+            if rebinding_p384 {
+                Self::rebind_frozen_p384_to_commitment(address, commitment)?;
+            } else {
+                Self::bind_commitment(address, commitment)?;
+            }
             Self::note_migration();
             Ok(())
         }
@@ -590,6 +645,10 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            ensure!(
+                !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
+                Error::<T>::EcFrozen
+            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
             Self::ensure_can_bind_or_complete_h160_commitment(address, &account, commitment)?;
@@ -630,6 +689,9 @@ pub mod pallet {
         /// Existing proof-based migrations remain available in either state.
         pub fn set_ec_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
             T::FreezeOrigin::ensure_origin(origin)?;
+            if frozen {
+                T::BindGuard::ensure_can_freeze()?;
+            }
             EcFrozen::<T>::put(frozen);
             Self::deposit_event(Event::EcFreezeChanged { frozen });
             Ok(())
@@ -905,9 +967,89 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         fn ensure_supported_proof_scheme(scheme: PqScheme) -> DispatchResult {
             ensure!(
-                scheme == PqScheme::MlDsa65,
+                matches!(scheme, PqScheme::MlDsa65 | PqScheme::SlhDsaShake128s),
                 Error::<T>::UnsupportedKeyAlgorithm
             );
+            Ok(())
+        }
+
+        pub fn is_non_ecc_pq_bound(account: &T::AccountId) -> bool {
+            PqKeyOf::<T>::contains_key(account)
+                || PqCommitmentOf::<T>::get(account)
+                    .is_some_and(|commitment| commitment.alg != KeyAlg::P384Rolling)
+        }
+
+        pub fn can_rebind_frozen_p384(account: &T::AccountId) -> bool {
+            EcFrozen::<T>::get()
+                && !PqKeyOf::<T>::contains_key(account)
+                && PqCommitmentOf::<T>::get(account)
+                    .is_some_and(|commitment| commitment.alg == KeyAlg::P384Rolling)
+        }
+
+        fn can_rebind_frozen_h160_p384(address: sp_core::H160, account: &T::AccountId) -> bool {
+            if !EcFrozen::<T>::get()
+                || PqKeyOf::<T>::contains_key(account)
+                || PqKeyOfH160::<T>::contains_key(address)
+            {
+                return false;
+            }
+            let h160 = PqCommitmentOfH160::<T>::get(address);
+            let native = PqCommitmentOf::<T>::get(account);
+            (h160.is_some() || native.is_some())
+                && h160.is_none_or(|c| c.alg == KeyAlg::P384Rolling)
+                && native.is_none_or(|c| c.alg == KeyAlg::P384Rolling)
+        }
+
+        fn rebind_frozen_p384_to_key(
+            account: T::AccountId,
+            scheme: PqScheme,
+            public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+        ) -> DispatchResult {
+            ensure!(
+                valid_public_key(scheme, &public),
+                Error::<T>::InvalidPublicKey
+            );
+            ensure!(
+                Self::can_rebind_frozen_p384(&account),
+                Error::<T>::AlreadyBound
+            );
+            T::BindGuard::ensure_can_bind(&account)?;
+            PqCommitmentOf::<T>::remove(&account);
+            if let Some(address) = PqCommitmentH160OfAccount::<T>::take(&account) {
+                PqCommitmentOfH160::<T>::remove(address);
+                PqCommitmentAccountOfH160::<T>::remove(address);
+            }
+            if frame_system::Account::<T>::get(&account).sufficients == 0 {
+                frame_system::Pallet::<T>::inc_sufficients(&account);
+            }
+            PqKeyOf::<T>::insert(&account, BoundPqKey { scheme, public });
+            Self::deposit_event(Event::PqKeyBound { account, scheme });
+            Ok(())
+        }
+
+        fn rebind_frozen_p384_to_commitment(
+            account: T::AccountId,
+            commitment: KeyCommitment,
+        ) -> DispatchResult {
+            Self::ensure_commitment_supported(commitment)?;
+            ensure!(commitment.alg != KeyAlg::P384Rolling, Error::<T>::EcFrozen);
+            ensure!(
+                Self::can_rebind_frozen_p384(&account),
+                Error::<T>::AlreadyBound
+            );
+            T::BindGuard::ensure_can_bind(&account)?;
+            if let Some(address) = PqCommitmentH160OfAccount::<T>::take(&account) {
+                PqCommitmentOfH160::<T>::remove(address);
+                PqCommitmentAccountOfH160::<T>::remove(address);
+            }
+            if frame_system::Account::<T>::get(&account).sufficients == 0 {
+                frame_system::Pallet::<T>::inc_sufficients(&account);
+            }
+            PqCommitmentOf::<T>::insert(&account, commitment);
+            Self::deposit_event(Event::PqCommitmentBound {
+                account,
+                commitment,
+            });
             Ok(())
         }
 
@@ -969,6 +1111,9 @@ pub mod pallet {
             scheme: PqScheme,
             public: &[u8],
         ) -> DispatchResult {
+            if Self::can_rebind_frozen_h160_p384(address, account) {
+                return Ok(());
+            }
             ensure!(
                 !PqCommitmentOfH160::<T>::contains_key(address)
                     && !PqCommitmentOf::<T>::contains_key(account),
@@ -996,6 +1141,11 @@ pub mod pallet {
                 !PqKeyOfH160::<T>::contains_key(address) && !PqKeyOf::<T>::contains_key(account),
                 Error::<T>::AlreadyBound
             );
+            if commitment.alg != KeyAlg::P384Rolling
+                && Self::can_rebind_frozen_h160_p384(address, account)
+            {
+                return Ok(());
+            }
             match (
                 PqCommitmentOfH160::<T>::get(address),
                 PqCommitmentOf::<T>::get(account),
@@ -1023,7 +1173,8 @@ pub mod pallet {
         /// Shared by the pre-freeze bind and post-crack seed-proof migration.
         /// Bindings are permanent and mirror the exact native balance account.
         /// Also completes pre-existing one-sided H160/native bindings when the
-        /// existing side matches the requested key (#37).
+        /// existing side matches the requested key (#37), and allows replacing a
+        /// frozen P-384 rolling commitment with a true PQ key during `EcFrozen`.
         pub fn do_bind_h160(
             address: sp_core::H160,
             scheme: PqScheme,
@@ -1038,10 +1189,19 @@ pub mod pallet {
             T::BindGuard::ensure_can_bind(&account)?;
             Self::ensure_can_bind_or_complete_h160_key(address, &account, scheme, &public)?;
             Self::clear_eip7702_delegation_if_present(address)?;
+            let rebinding_p384 = Self::can_rebind_frozen_h160_p384(address, &account);
+            if rebinding_p384 {
+                PqCommitmentOf::<T>::remove(&account);
+                PqCommitmentOfH160::<T>::remove(address);
+                PqCommitmentAccountOfH160::<T>::remove(address);
+                PqCommitmentH160OfAccount::<T>::remove(&account);
+            }
             let native_missing = !PqKeyOf::<T>::contains_key(&account);
             let h160_missing = !PqKeyOfH160::<T>::contains_key(address);
             if native_missing {
-                frame_system::Pallet::<T>::inc_sufficients(&account);
+                if !rebinding_p384 || frame_system::Account::<T>::get(&account).sufficients == 0 {
+                    frame_system::Pallet::<T>::inc_sufficients(&account);
+                }
                 PqKeyOf::<T>::insert(
                     &account,
                     BoundPqKey {
@@ -1118,10 +1278,14 @@ pub mod pallet {
             T::BindGuard::ensure_can_bind(&account)?;
             Self::ensure_can_bind_or_complete_h160_commitment(address, &account, commitment)?;
             Self::clear_eip7702_delegation_if_present(address)?;
-            let native_missing = !PqCommitmentOf::<T>::contains_key(&account);
-            let h160_missing = !PqCommitmentOfH160::<T>::contains_key(address);
+            let rebinding_p384 = commitment.alg != KeyAlg::P384Rolling
+                && Self::can_rebind_frozen_h160_p384(address, &account);
+            let native_missing = rebinding_p384 || !PqCommitmentOf::<T>::contains_key(&account);
+            let h160_missing = rebinding_p384 || !PqCommitmentOfH160::<T>::contains_key(address);
             if native_missing {
-                frame_system::Pallet::<T>::inc_sufficients(&account);
+                if !rebinding_p384 || frame_system::Account::<T>::get(&account).sufficients == 0 {
+                    frame_system::Pallet::<T>::inc_sufficients(&account);
+                }
                 PqCommitmentOf::<T>::insert(&account, commitment);
                 Self::deposit_event(Event::PqCommitmentBound {
                     account: account.clone(),
@@ -1260,7 +1424,10 @@ pub mod pallet {
             pq_signature: &[u8],
         ) -> DispatchResult {
             ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
-            Self::ensure_supported_proof_scheme(scheme)?;
+            ensure!(
+                scheme == PqScheme::MlDsa65,
+                Error::<T>::UnsupportedKeyAlgorithm
+            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
             T::BindGuard::ensure_h160_ec_bind(address, &account)?;
@@ -1321,6 +1488,9 @@ pub mod pallet {
             payload: &[u8],
             next: sp_core::H256,
         ) -> bool {
+            if EcFrozen::<T>::get() {
+                return false;
+            }
             let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
                 return false;
             };
@@ -1337,6 +1507,9 @@ pub mod pallet {
             payload: &[u8],
             next: KeyCommitment,
         ) -> bool {
+            if EcFrozen::<T>::get() {
+                return false;
+            }
             let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
                 return false;
             };
@@ -1372,6 +1545,7 @@ pub mod pallet {
         }
 
         pub fn commit_p384_rotation(account: &T::AccountId, next: KeyCommitment) -> DispatchResult {
+            ensure!(!EcFrozen::<T>::get(), Error::<T>::EcFrozen);
             let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
                 return Err(Error::<T>::RollingSignatureNotPrepared.into());
             };
@@ -1449,30 +1623,33 @@ pub mod pallet {
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if scheme != PqScheme::MlDsa65 {
-                return false;
-            }
             let (Ok(address), Ok(genesis)) =
                 (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
             else {
                 return false;
             };
-            let commitment = key_commitment(KeyAlg::MlDsa65, public);
+            let commitment = key_commitment(KeyAlg::from_pq_scheme(scheme), public);
             valid_public_key(scheme, public)
-                && (T::MigrationProofVerifier::verify_legacy_statement(
-                    MigrationProofStatement::MiniSecret,
-                    &MigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
-                    proof,
-                ) || T::MigrationProofVerifier::verify_commitment_statement(
-                    MigrationProofStatement::MiniSecret,
-                    &MigrationProofJournal::for_commitment(address, commitment, genesis).to_bytes(),
-                    proof,
-                ) || T::MigrationProofVerifier::verify_commitment_statement(
-                    MigrationProofStatement::MiniSecret,
-                    &MigrationProofJournal::for_ed25519_commitment(address, commitment, genesis)
+                && ((scheme == PqScheme::MlDsa65
+                    && T::MigrationProofVerifier::verify_legacy_statement(
+                        MigrationProofStatement::MiniSecret,
+                        &MigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
+                        proof,
+                    ))
+                    || T::MigrationProofVerifier::verify_commitment_statement(
+                        MigrationProofStatement::MiniSecret,
+                        &MigrationProofJournal::for_commitment(address, commitment, genesis)
+                            .to_bytes(),
+                        proof,
+                    )
+                    || T::MigrationProofVerifier::verify_commitment_statement(
+                        MigrationProofStatement::MiniSecret,
+                        &MigrationProofJournal::for_ed25519_commitment(
+                            address, commitment, genesis,
+                        )
                         .to_bytes(),
-                    proof,
-                ))
+                        proof,
+                    ))
         }
 
         fn legacy_valid_seed_proof(
@@ -1483,31 +1660,30 @@ pub mod pallet {
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if scheme != PqScheme::MlDsa65 {
-                return false;
-            }
             let (Ok(address), Ok(genesis)) =
                 (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
             else {
                 return false;
             };
+            let commitment = key_commitment(KeyAlg::from_pq_scheme(scheme), public);
             valid_public_key(scheme, public)
-                && (T::MigrationProofVerifier::verify_legacy_statement(
-                    MigrationProofStatement::Seed(statement),
-                    &MigrationProofJournal::for_seed(address, statement, scheme, public, genesis)
+                && ((scheme == PqScheme::MlDsa65
+                    && T::MigrationProofVerifier::verify_legacy_statement(
+                        MigrationProofStatement::Seed(statement),
+                        &MigrationProofJournal::for_seed(
+                            address, statement, scheme, public, genesis,
+                        )
                         .to_bytes(),
-                    proof,
-                ) || T::MigrationProofVerifier::verify_commitment_statement(
-                    MigrationProofStatement::Seed(statement),
-                    &MigrationProofJournal::for_seed_commitment(
-                        address,
-                        statement,
-                        key_commitment(KeyAlg::MlDsa65, public),
-                        genesis,
-                    )
-                    .to_bytes(),
-                    proof,
-                ))
+                        proof,
+                    ))
+                    || T::MigrationProofVerifier::verify_commitment_statement(
+                        MigrationProofStatement::Seed(statement),
+                        &MigrationProofJournal::for_seed_commitment(
+                            address, statement, commitment, genesis,
+                        )
+                        .to_bytes(),
+                        proof,
+                    ))
         }
 
         fn legacy_valid_evm_proof(
@@ -1517,27 +1693,23 @@ pub mod pallet {
             genesis: &[u8],
             proof: &[u8],
         ) -> bool {
-            if scheme != PqScheme::MlDsa65 {
-                return false;
-            }
             let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
                 return false;
             };
+            let commitment = key_commitment(KeyAlg::from_pq_scheme(scheme), public);
             valid_public_key(scheme, public)
-                && (T::MigrationProofVerifier::verify_legacy_statement(
-                    MigrationProofStatement::Evm,
-                    &EvmMigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
-                    proof,
-                ) || T::MigrationProofVerifier::verify_commitment_statement(
-                    MigrationProofStatement::Evm,
-                    &EvmMigrationProofJournal::for_commitment(
-                        address,
-                        key_commitment(KeyAlg::MlDsa65, public),
-                        genesis,
-                    )
-                    .to_bytes(),
-                    proof,
-                ))
+                && ((scheme == PqScheme::MlDsa65
+                    && T::MigrationProofVerifier::verify_legacy_statement(
+                        MigrationProofStatement::Evm,
+                        &EvmMigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
+                        proof,
+                    ))
+                    || T::MigrationProofVerifier::verify_commitment_statement(
+                        MigrationProofStatement::Evm,
+                        &EvmMigrationProofJournal::for_commitment(address, commitment, genesis)
+                            .to_bytes(),
+                        proof,
+                    ))
         }
 
         fn h160_commitment_account(
@@ -1619,10 +1791,31 @@ pub mod pallet {
             Self::ensure_migration_capacity().map_err(|_| InvalidTransaction::ExhaustsResources)?;
             let account = match call {
                 Call::migrate_with_proof { address, .. }
-                | Call::migrate_with_seed_proof { address, .. }
-                | Call::migrate_with_commitment { address, .. }
-                | Call::migrate_with_seed_commitment { address, .. } => {
-                    ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
+                | Call::migrate_with_seed_proof { address, .. } => {
+                    ensure!(
+                        !Self::is_bound(address) || Self::can_rebind_frozen_p384(address),
+                        InvalidTransaction::Stale
+                    );
+                    address.clone()
+                }
+                Call::migrate_with_commitment {
+                    address,
+                    commitment,
+                    ..
+                }
+                | Call::migrate_with_seed_commitment {
+                    address,
+                    commitment,
+                    ..
+                } => {
+                    ensure!(
+                        !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
+                        InvalidTransaction::Call
+                    );
+                    ensure!(
+                        !Self::is_bound(address) || Self::can_rebind_frozen_p384(address),
+                        InvalidTransaction::Stale
+                    );
                     address.clone()
                 }
                 Call::migrate_h160_with_proof {
@@ -1651,8 +1844,24 @@ pub mod pallet {
                     address,
                     commitment,
                     ..
+                } => {
+                    ensure!(
+                        !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
+                        InvalidTransaction::Call
+                    );
+                    let mapped =
+                        T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?;
+                    Self::ensure_can_bind_or_complete_h160_commitment(
+                        *address,
+                        &mapped,
+                        *commitment,
+                    )
+                    .map_err(|_| InvalidTransaction::Stale)?;
+                    Self::ensure_h160_eoa_or_delegation(*address)
+                        .map_err(|_| InvalidTransaction::BadProof)?;
+                    mapped
                 }
-                | Call::bind_h160_with_commitment {
+                Call::bind_h160_with_commitment {
                     address,
                     commitment,
                     ..
@@ -1700,8 +1909,12 @@ pub mod pallet {
                 }
                 | Call::migrate_h160_with_proof {
                     scheme, pq_public, ..
-                }
-                | Call::bind_h160_with_ec_signature {
+                } => ensure!(
+                    matches!(*scheme, PqScheme::MlDsa65 | PqScheme::SlhDsaShake128s)
+                        && valid_public_key(*scheme, pq_public),
+                    InvalidTransaction::BadProof
+                ),
+                Call::bind_h160_with_ec_signature {
                     scheme, pq_public, ..
                 } => ensure!(
                     *scheme == PqScheme::MlDsa65 && valid_public_key(*scheme, pq_public),

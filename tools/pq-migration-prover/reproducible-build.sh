@@ -105,7 +105,8 @@ for guest in guests:
     manifest = tomllib.loads(manifest_path.read_text())
     lockfile = manifest.get("package", {}).get("metadata", {}).get("pq-reproducible", {}).get("lockfile", "Cargo.lock")
     lock = tomllib.loads((manifest_path.parent / lockfile).read_text())
-    patches = tomllib.loads((root / "guest/Cargo.toml").read_text())["patch"]["crates-io"]
+    patch_manifest = manifest if "patch" in manifest else tomllib.loads((root / "guest/Cargo.toml").read_text())
+    patches = patch_manifest["patch"]["crates-io"]
     locked_sources = {package["name"]: package.get("source", "") for package in lock["package"]}
     for name in ("sha2", "curve25519_dalek", "crypto_bigint"):
         key = name.replace("_", "-")
@@ -113,7 +114,7 @@ for guest in guests:
         if expected_rev not in locked_sources.get(key, ""):
             raise SystemExit(f"{guest['name']}: {key}: lockfile does not contain its exact immutable revision")
         if patches.get(key, {}).get("rev") != expected_rev:
-            raise SystemExit(f"{guest['name']}: {key}: guest/Cargo.toml does not contain its exact immutable revision")
+            raise SystemExit(f"{guest['name']}: {key}: Cargo.toml does not contain its exact immutable revision")
 PY
 
 build_one() {
@@ -133,21 +134,26 @@ build_one() {
   if [[ $MODE != check ]]; then
     staging=$(mktemp -d "${TMPDIR:-/tmp}/pq-guest-build.XXXXXX")
     work="$staging/work"
-    mkdir -p "$work/src/tools/pq-migration-prover/$crate" "$work/src/tools/pq-migration-prover/statement" "$work/src/tools/pq-migration-prover/seed-statement" "$work/cargo-home" "$work/target" "$work/output"
+    mkdir -p "$work/src/tools/pq-migration-prover/$crate" "$work/src/tools/pq-migration-prover/statement" "$work/src/tools/pq-migration-prover/seed-statement" "$work/src/tools/pq-migration-prover/mnemonic-statement" "$work/cargo-home" "$work/target" "$work/output"
     chmod 0777 "$work/cargo-home" "$work/target"
     cp -a "$TOOLS/$crate/." "$work/src/tools/pq-migration-prover/$crate/"
     cp -a "$ROOT/vendor" "$work/src/vendor"
     cp -a "$TOOLS/statement/." "$work/src/tools/pq-migration-prover/statement/"
     cp -a "$TOOLS/seed-statement/." "$work/src/tools/pq-migration-prover/seed-statement/"
-    rm -rf "$work/src/tools/pq-migration-prover/$crate/target" "$work/src/tools/pq-migration-prover/statement/target" "$work/src/tools/pq-migration-prover/seed-statement/target"
-    if [[ $crate != guest ]]; then
+    cp -a "$TOOLS/mnemonic-statement/." "$work/src/tools/pq-migration-prover/mnemonic-statement/"
+    rm -rf "$work/src/tools/pq-migration-prover/$crate/target" "$work/src/tools/pq-migration-prover/statement/target" "$work/src/tools/pq-migration-prover/seed-statement/target" "$work/src/tools/pq-migration-prover/mnemonic-statement/target"
+    if [[ $crate == guest/* ]]; then
       cp -a "$TOOLS/guest/evm" "$work/src/tools/pq-migration-prover/guest/evm"
       cp -a "$TOOLS/guest/ledger" "$work/src/tools/pq-migration-prover/guest/ledger"
       cp "$TOOLS/guest/Cargo.toml" "$work/src/tools/pq-migration-prover/guest/Cargo.toml"
       cp "$TOOLS/guest/main.rs" "$work/src/tools/pq-migration-prover/guest/main.rs"
       build_manifest=guest
+      cp "$TOOLS/guest/Cargo.lock" "$work/src/tools/pq-migration-prover/guest/Cargo.lock"
+    elif [[ $crate == guest ]]; then
+      cp "$TOOLS/guest/Cargo.lock" "$work/src/tools/pq-migration-prover/guest/Cargo.lock"
+    else
+      cp "$TOOLS/$crate/Cargo.lock" "$work/src/tools/pq-migration-prover/$crate/Cargo.lock"
     fi
-    cp "$TOOLS/guest/Cargo.lock" "$work/src/tools/pq-migration-prover/guest/Cargo.lock"
     cat >"$work/build.sh" <<EOF
 #!/bin/bash
 set -euo pipefail

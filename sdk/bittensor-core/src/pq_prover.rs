@@ -4,6 +4,7 @@
 use pq_seed_statement::{
     key_commitment_hash, EvmPublicInputs, PublicInputs, CLASSICAL_EVM_SECP256K1_BIP32,
     CLASSICAL_LEDGER_ED25519_BIP32, CLASSICAL_SR25519, KEY_ALG_ML_DSA_65, KEY_ALG_P384_ROLLING,
+    KEY_ALG_SLH_DSA_SHAKE128S,
 };
 use risc0_zkvm::{
     get_prover_server, ExecutorEnv, ExecutorImpl, InnerReceipt, ProverOpts, Receipt,
@@ -12,10 +13,81 @@ use risc0_zkvm::{
 use sp_core::Pair;
 
 use crate::error::CoreError;
-pub use crate::pq_guest::{RISC0_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID_HEX};
+pub use crate::pq_guest::{
+    RISC0_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID_HEX, RISC0_MNEMONIC_MIGRATION_IMAGE_ID,
+    RISC0_MNEMONIC_MIGRATION_IMAGE_ID_HEX,
+};
 
 /// Ordinary Substrate Ed25519 (RFC 8032 from 32-byte mini-secret) classical scheme ID.
 pub const CLASSICAL_ED25519: u8 = 1;
+const SECRET_KIND_MNEMONIC: u8 = 0;
+const SECRET_KIND_RAW: u8 = 1;
+
+fn validate_pq_alg_and_public(alg: u8, pq_public: &[u8]) -> Result<(), CoreError> {
+    let expected_len = match alg {
+        KEY_ALG_P384_ROLLING => 49,
+        KEY_ALG_ML_DSA_65 => 1952,
+        KEY_ALG_SLH_DSA_SHAKE128S => 32,
+        _ => {
+            return Err(prover_err(
+                "unsupported key algorithm or invalid public key length",
+            ))
+        }
+    };
+    if pq_public.len() != expected_len {
+        return Err(prover_err(
+            "unsupported key algorithm or invalid public key length",
+        ));
+    }
+    Ok(())
+}
+
+/// Wrap the checked-in, Docker-reproducible in-guest mnemonic/SURI/SLH migration guest.
+pub fn mnemonic_migration_guest() -> Result<Vec<u8>, CoreError> {
+    crate::pq_guest::mnemonic_migration_program_binary().map_err(prover_err)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_with_mnemonic_guest(
+    statement: u8,
+    address: &[u8],
+    alg: u8,
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+    secret_kind: u8,
+    secret: &[u8],
+    passphrase: &[u8],
+    path: &[u8],
+) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
+    validate_pq_alg_and_public(alg, pq_public)?;
+    let elf = mnemonic_migration_guest()?;
+    let pq_public_hash = key_commitment_hash(alg, pq_public);
+    let env = ExecutorEnv::builder()
+        .write(&statement)
+        .map_err(prover_err)?
+        .write(&address.to_vec())
+        .map_err(prover_err)?
+        .write(&alg)
+        .map_err(prover_err)?
+        .write(&pq_public_hash)
+        .map_err(prover_err)?
+        .write(&genesis_hash)
+        .map_err(prover_err)?
+        .write(&pq_public.to_vec())
+        .map_err(prover_err)?
+        .write(&secret_kind)
+        .map_err(prover_err)?
+        .write(&secret.to_vec())
+        .map_err(prover_err)?
+        .write(&passphrase.to_vec())
+        .map_err(prover_err)?
+        .write(&path.to_vec())
+        .map_err(prover_err)?
+        .build()
+        .map_err(prover_err)?;
+    prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
+}
 
 fn prover_err(error: impl std::fmt::Display) -> CoreError {
     CoreError::Crypto(format!("local PQ proof generation failed: {error}"))
@@ -82,14 +154,7 @@ pub fn prove_mini_secret_with_scheme(
     classical_scheme: u8,
 ) -> Result<Vec<u8>, CoreError> {
     require_production_proving()?;
-    if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
-        || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
-        || alg > KEY_ALG_ML_DSA_65
-    {
-        return Err(prover_err(
-            "unsupported key algorithm or invalid public key length",
-        ));
-    }
+    validate_pq_alg_and_public(alg, pq_public)?;
     let address = match classical_scheme {
         CLASSICAL_SR25519 => {
             sp_core::sr25519::Pair::from_seed_slice(mini_secret)
@@ -105,6 +170,19 @@ pub fn prove_mini_secret_with_scheme(
         }
         _ => return Err(prover_err("unsupported classical key scheme")),
     };
+    if alg == KEY_ALG_SLH_DSA_SHAKE128S {
+        return prove_with_mnemonic_guest(
+            classical_scheme,
+            &address,
+            alg,
+            pq_public,
+            genesis_hash,
+            SECRET_KIND_RAW,
+            mini_secret,
+            &[],
+            &[],
+        );
+    }
     let elf = migration_guest()?;
     let input = PublicInputs {
         address,
@@ -123,6 +201,49 @@ pub fn prove_mini_secret_with_scheme(
         .build()
         .map_err(prover_err)?;
     prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
+}
+
+/// Prove Substrate mnemonic + optional password (`///...`) + optional SURI path
+/// (`//hard`, `/soft`) inside `pq-mnemonic-guest-r0` (PBKDF2 runs inside ZK!).
+/// Supports P-384 rolling, ML-DSA-65, and SLH-DSA-SHAKE-128s.
+#[allow(clippy::too_many_arguments)]
+pub fn prove_substrate_mnemonic_migration(
+    mnemonic: &str,
+    password: &str,
+    suri_path: &str,
+    expected_address: Option<[u8; 32]>,
+    alg: u8,
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+    classical_scheme: u8,
+) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
+    validate_pq_alg_and_public(alg, pq_public)?;
+    let pass_opt = (!password.is_empty()).then_some(password);
+    let derived = crate::keys::derive_substrate_suri_address(
+        mnemonic,
+        pass_opt,
+        suri_path,
+        classical_scheme,
+    )?;
+    if let Some(expected) = expected_address {
+        if derived != expected {
+            return Err(prover_err(
+                "derived Substrate SURI address does not match expected address",
+            ));
+        }
+    }
+    prove_with_mnemonic_guest(
+        classical_scheme,
+        &derived,
+        alg,
+        pq_public,
+        genesis_hash,
+        SECRET_KIND_MNEMONIC,
+        mnemonic.as_bytes(),
+        password.as_bytes(),
+        suri_path.as_bytes(),
+    )
 }
 
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
@@ -163,13 +284,20 @@ pub fn prove_ledger_migration(
     if derived != address {
         return Err(prover_err("derived Ledger address does not match target"));
     }
-    if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
-        || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
-        || alg > KEY_ALG_ML_DSA_65
-    {
-        return Err(prover_err(
-            "unsupported key algorithm or invalid public key length",
-        ));
+    validate_pq_alg_and_public(alg, pq_public)?;
+    let path_bytes = encode_path(path)?;
+    if alg == KEY_ALG_SLH_DSA_SHAKE128S {
+        return prove_with_mnemonic_guest(
+            CLASSICAL_LEDGER_ED25519_BIP32,
+            &address,
+            alg,
+            pq_public,
+            genesis_hash,
+            SECRET_KIND_RAW,
+            seed,
+            &[],
+            &path_bytes,
+        );
     }
     let elf = seed_guest("pq-ledger-guest-r0", RISC0_LEDGER_SEED_IMAGE_ID_HEX)?;
     let input = PublicInputs {
@@ -184,13 +312,44 @@ pub fn prove_ledger_migration(
         .map_err(prover_err)?
         .write(&seed.as_slice())
         .map_err(prover_err)?
-        .write(&encode_path(path)?)
+        .write(&path_bytes)
         .map_err(prover_err)?
         .write(&pq_public)
         .map_err(prover_err)?
         .build()
         .map_err(prover_err)?;
     prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
+}
+
+/// Prove a Ledger Ed25519 BIP-32 migration with BIP-39 PBKDF2 executed inside
+/// `pq-mnemonic-guest-r0`. Supports P-384 rolling, ML-DSA-65, and SLH-DSA-SHAKE-128s.
+pub fn prove_ledger_mnemonic_migration(
+    mnemonic: &str,
+    passphrase: &str,
+    path: &[u32],
+    address: [u8; 32],
+    alg: u8,
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
+    let seed = crate::keys::bip39_seed_from_mnemonic(mnemonic, passphrase)?;
+    let derived = crate::keys::derive_ledger_address(&seed, path)?;
+    if derived != address {
+        return Err(prover_err("derived Ledger address does not match target"));
+    }
+    let path_bytes = encode_path(path)?;
+    prove_with_mnemonic_guest(
+        CLASSICAL_LEDGER_ED25519_BIP32,
+        &address,
+        alg,
+        pq_public,
+        genesis_hash,
+        SECRET_KIND_MNEMONIC,
+        mnemonic.as_bytes(),
+        passphrase.as_bytes(),
+        &path_bytes,
+    )
 }
 
 pub fn prove_evm_migration(
@@ -206,13 +365,20 @@ pub fn prove_evm_migration(
     if derived != address {
         return Err(prover_err("derived EVM address does not match target"));
     }
-    if (alg == KEY_ALG_ML_DSA_65 && pq_public.len() != 1952)
-        || (alg == KEY_ALG_P384_ROLLING && pq_public.len() != 49)
-        || alg > KEY_ALG_ML_DSA_65
-    {
-        return Err(prover_err(
-            "unsupported key algorithm or invalid public key length",
-        ));
+    validate_pq_alg_and_public(alg, pq_public)?;
+    let path_bytes = encode_path(path)?;
+    if alg == KEY_ALG_SLH_DSA_SHAKE128S {
+        return prove_with_mnemonic_guest(
+            CLASSICAL_EVM_SECP256K1_BIP32,
+            &address,
+            alg,
+            pq_public,
+            genesis_hash,
+            SECRET_KIND_RAW,
+            seed,
+            &[],
+            &path_bytes,
+        );
     }
     let elf = seed_guest("pq-evm-guest-r0", RISC0_EVM_SEED_IMAGE_ID_HEX)?;
     let input = EvmPublicInputs {
@@ -227,13 +393,44 @@ pub fn prove_evm_migration(
         .map_err(prover_err)?
         .write(&seed.as_slice())
         .map_err(prover_err)?
-        .write(&encode_path(path)?)
+        .write(&path_bytes)
         .map_err(prover_err)?
         .write(&pq_public)
         .map_err(prover_err)?
         .build()
         .map_err(prover_err)?;
     prove_in_memory(&elf, env).map(|(receipt, _)| receipt)
+}
+
+/// Prove an EVM secp256k1 BIP-32 migration with BIP-39 PBKDF2 executed inside
+/// `pq-mnemonic-guest-r0`. Supports P-384 rolling, ML-DSA-65, and SLH-DSA-SHAKE-128s.
+pub fn prove_evm_mnemonic_migration(
+    mnemonic: &str,
+    passphrase: &str,
+    path: &[u32],
+    address: [u8; 20],
+    alg: u8,
+    pq_public: &[u8],
+    genesis_hash: [u8; 32],
+) -> Result<Vec<u8>, CoreError> {
+    require_production_proving()?;
+    let seed = crate::keys::bip39_seed_from_mnemonic(mnemonic, passphrase)?;
+    let derived = crate::keys::derive_evm_address(&seed, path)?;
+    if derived != address {
+        return Err(prover_err("derived EVM address does not match target"));
+    }
+    let path_bytes = encode_path(path)?;
+    prove_with_mnemonic_guest(
+        CLASSICAL_EVM_SECP256K1_BIP32,
+        &address,
+        alg,
+        pq_public,
+        genesis_hash,
+        SECRET_KIND_MNEMONIC,
+        mnemonic.as_bytes(),
+        passphrase.as_bytes(),
+        &path_bytes,
+    )
 }
 
 #[cfg(test)]
@@ -491,5 +688,204 @@ mod tests {
             [0x42; 32]
         )
         .is_err());
+    }
+
+    #[test]
+    fn mnemonic_guest_executes_suri_slh_ledger_and_evm_in_zkvm_executor() {
+        let elf = mnemonic_migration_guest().unwrap();
+        let phrase = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+        let slh_pub = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&[7u8; 32])
+            .public_key()
+            .to_vec();
+        let slh_hash = key_commitment_hash(KEY_ALG_SLH_DSA_SHAKE128S, &slh_pub);
+        let genesis = [0x33u8; 32];
+
+        // 1. Sr25519 mnemonic + SURI hard/soft path + password + SLH-DSA-SHAKE-128s.
+        let sr_addr = crate::keys::derive_substrate_suri_address(
+            phrase,
+            Some("secret-pw"),
+            "//Alice/soft//0",
+            CLASSICAL_SR25519,
+        )
+        .unwrap();
+        let env = ExecutorEnv::builder()
+            .write(&CLASSICAL_SR25519)
+            .unwrap()
+            .write(&sr_addr.to_vec())
+            .unwrap()
+            .write(&KEY_ALG_SLH_DSA_SHAKE128S)
+            .unwrap()
+            .write(&slh_hash)
+            .unwrap()
+            .write(&genesis)
+            .unwrap()
+            .write(&slh_pub)
+            .unwrap()
+            .write(&SECRET_KIND_MNEMONIC)
+            .unwrap()
+            .write(&phrase.as_bytes().to_vec())
+            .unwrap()
+            .write(&b"secret-pw".to_vec())
+            .unwrap()
+            .write(&b"//Alice/soft//0".to_vec())
+            .unwrap()
+            .build()
+            .unwrap();
+        let session = ExecutorImpl::from_elf(env, &elf).unwrap().run().unwrap();
+        let journal = session.journal.unwrap().bytes;
+        assert_eq!(journal.len(), 98);
+        assert_eq!(journal.get(..32), Some(sr_addr.as_slice()));
+        assert_eq!(journal.get(32), Some(&CLASSICAL_SR25519));
+        assert_eq!(journal.get(33), Some(&KEY_ALG_SLH_DSA_SHAKE128S));
+        assert_eq!(journal.get(34..66), Some(slh_hash.as_slice()));
+        assert_eq!(journal.get(66..98), Some(genesis.as_slice()));
+
+        // 2. Ed25519 mnemonic + SURI hard path + SLH-DSA-SHAKE-128s.
+        let ed_addr =
+            crate::keys::derive_substrate_suri_address(phrase, None, "//Alice", CLASSICAL_ED25519)
+                .unwrap();
+        let env = ExecutorEnv::builder()
+            .write(&CLASSICAL_ED25519)
+            .unwrap()
+            .write(&ed_addr.to_vec())
+            .unwrap()
+            .write(&KEY_ALG_SLH_DSA_SHAKE128S)
+            .unwrap()
+            .write(&slh_hash)
+            .unwrap()
+            .write(&genesis)
+            .unwrap()
+            .write(&slh_pub)
+            .unwrap()
+            .write(&SECRET_KIND_MNEMONIC)
+            .unwrap()
+            .write(&phrase.as_bytes().to_vec())
+            .unwrap()
+            .write(&Vec::<u8>::new())
+            .unwrap()
+            .write(&b"//Alice".to_vec())
+            .unwrap()
+            .build()
+            .unwrap();
+        let session = ExecutorImpl::from_elf(env, &elf).unwrap().run().unwrap();
+        let journal = session.journal.unwrap().bytes;
+        assert_eq!(journal.len(), 98);
+        assert_eq!(journal.get(..32), Some(ed_addr.as_slice()));
+        assert_eq!(journal.get(32), Some(&CLASSICAL_ED25519));
+        assert_eq!(journal.get(33), Some(&KEY_ALG_SLH_DSA_SHAKE128S));
+
+        // 3. EVM mnemonic (in-guest PBKDF2) + SLH-DSA-SHAKE-128s.
+        let evm_seed = crate::keys::bip39_seed_from_mnemonic(phrase, "evm-pass").unwrap();
+        let evm_path = crate::keys::default_evm_path(0).unwrap();
+        let evm_addr = crate::keys::derive_evm_address(&evm_seed, &evm_path).unwrap();
+        let env = ExecutorEnv::builder()
+            .write(&CLASSICAL_EVM_SECP256K1_BIP32)
+            .unwrap()
+            .write(&evm_addr.to_vec())
+            .unwrap()
+            .write(&KEY_ALG_SLH_DSA_SHAKE128S)
+            .unwrap()
+            .write(&slh_hash)
+            .unwrap()
+            .write(&genesis)
+            .unwrap()
+            .write(&slh_pub)
+            .unwrap()
+            .write(&SECRET_KIND_MNEMONIC)
+            .unwrap()
+            .write(&phrase.as_bytes().to_vec())
+            .unwrap()
+            .write(&b"evm-pass".to_vec())
+            .unwrap()
+            .write(&encode_path(&evm_path).unwrap())
+            .unwrap()
+            .build()
+            .unwrap();
+        let session = ExecutorImpl::from_elf(env, &elf).unwrap().run().unwrap();
+        let journal = session.journal.unwrap().bytes;
+        assert_eq!(journal.len(), 86);
+        assert_eq!(journal.get(..20), Some(evm_addr.as_slice()));
+        assert_eq!(journal.get(20), Some(&CLASSICAL_EVM_SECP256K1_BIP32));
+        assert_eq!(journal.get(21), Some(&KEY_ALG_SLH_DSA_SHAKE128S));
+    }
+
+    #[test]
+    #[ignore = "local CPU proof (~15s); run explicitly"]
+    fn real_mnemonic_guest_slh_succinct_proof_verifies_locally() {
+        let _guard = production_environment();
+        let mini = [7u8; 32];
+        let slh_pub = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&mini)
+            .public_key()
+            .to_vec();
+        let genesis = [0x33u8; 32];
+        let expected_addr: [u8; 32] = sp_core::sr25519::Pair::from_seed_slice(&mini)
+            .unwrap()
+            .public()
+            .0;
+        let receipt_bytes = prove_mini_secret_with_scheme(
+            &mini,
+            KEY_ALG_SLH_DSA_SHAKE128S,
+            &slh_pub,
+            genesis,
+            CLASSICAL_SR25519,
+        )
+        .unwrap();
+        let receipt = Receipt::try_from_slice(&receipt_bytes).unwrap();
+        receipt
+            .verify(risc0_zkvm::sha::Digest::from(
+                RISC0_MNEMONIC_MIGRATION_IMAGE_ID,
+            ))
+            .unwrap();
+        assert_eq!(receipt.journal.bytes.len(), 98);
+        assert_eq!(
+            receipt.journal.bytes.get(..32),
+            Some(expected_addr.as_slice())
+        );
+        assert_eq!(receipt.journal.bytes.get(32), Some(&CLASSICAL_SR25519));
+        assert_eq!(
+            receipt.journal.bytes.get(33),
+            Some(&KEY_ALG_SLH_DSA_SHAKE128S)
+        );
+    }
+
+    #[test]
+    #[ignore = "local CPU proof (in-guest PBKDF2); run explicitly"]
+    fn real_mnemonic_suri_slh_succinct_proof_verifies_locally() {
+        let _guard = production_environment();
+        let phrase = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+        let slh_pub = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&[7u8; 32])
+            .public_key()
+            .to_vec();
+        let genesis = [0x33u8; 32];
+        let expected_addr =
+            crate::keys::derive_substrate_suri_address(phrase, None, "//Alice", CLASSICAL_SR25519)
+                .unwrap();
+        let receipt_bytes = prove_substrate_mnemonic_migration(
+            phrase,
+            "",
+            "//Alice",
+            Some(expected_addr),
+            KEY_ALG_SLH_DSA_SHAKE128S,
+            &slh_pub,
+            genesis,
+            CLASSICAL_SR25519,
+        )
+        .unwrap();
+        let receipt = Receipt::try_from_slice(&receipt_bytes).unwrap();
+        receipt
+            .verify(risc0_zkvm::sha::Digest::from(
+                RISC0_MNEMONIC_MIGRATION_IMAGE_ID,
+            ))
+            .unwrap();
+        assert_eq!(receipt.journal.bytes.len(), 98);
+        assert_eq!(
+            receipt.journal.bytes.get(..32),
+            Some(expected_addr.as_slice())
+        );
+        assert_eq!(receipt.journal.bytes.get(32), Some(&CLASSICAL_SR25519));
+        assert_eq!(
+            receipt.journal.bytes.get(33),
+            Some(&KEY_ALG_SLH_DSA_SHAKE128S)
+        );
     }
 }

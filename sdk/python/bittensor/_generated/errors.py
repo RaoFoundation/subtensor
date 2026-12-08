@@ -510,4 +510,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 14): ErrorInfo('PqKeys', 'RevealAlreadyBound', 'A commitment can be revealed only while it remains unbound.'),
     (34, 15): ErrorInfo('PqKeys', 'BindingNotAllowed', "The account does not meet the runtime's binding policy."),
     (34, 16): ErrorInfo('PqKeys', 'AccountStateRequired', 'A proof migration requires existing on-chain account state.'),
+    (34, 17): ErrorInfo('PqKeys', 'SudoNotPqProtected', 'The active Sudo key must be protected by a non-ECC PQ key before enabling EC freeze.'),
 }

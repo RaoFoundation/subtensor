@@ -237,3 +237,86 @@ def verify_mldsa_authorization(
             proof, payload, descriptor, generation, expected_commitment
         )
     )
+
+
+_CURVE25519_P = (1 << 255) - 19
+_CURVE25519_SQRT_M1 = pow(2, (_CURVE25519_P - 1) // 4, _CURVE25519_P)
+_CURVE25519_D = (-121665 * pow(121666, _CURVE25519_P - 2, _CURVE25519_P)) % _CURVE25519_P
+
+
+def _curve25519_sqrt_ratio_i(u: int, v: int) -> tuple[bool, int]:
+    p = _CURVE25519_P
+    u %= p
+    v %= p
+    v3 = (v * v * v) % p
+    v7 = (v3 * v3 * v) % p
+    r = (u * v3 * pow((u * v7) % p, (p - 5) // 8, p)) % p
+    check = (v * r * r) % p
+    correct = check == u
+    flipped = check == (-u) % p
+    flipped_i = check == ((-u) * _CURVE25519_SQRT_M1) % p
+    if flipped or flipped_i:
+        r = (r * _CURVE25519_SQRT_M1) % p
+    if r & 1:
+        r = (-r) % p
+    return (correct or flipped), r
+
+
+def _decompresses_edwards_y(account: bytes) -> bool:
+    p = _CURVE25519_P
+    y = (int.from_bytes(account, "little") & ((1 << 255) - 1)) % p
+    yy = (y * y) % p
+    ok, _r = _curve25519_sqrt_ratio_i((yy - 1) % p, (_CURVE25519_D * yy + 1) % p)
+    return ok
+
+
+def _decompresses_ristretto(account: bytes) -> bool:
+    p = _CURVE25519_P
+    s = int.from_bytes(account, "little")
+    if s >= p or (s & 1) != 0:
+        return False
+    ss = (s * s) % p
+    u1 = (1 - ss) % p
+    u2 = (1 + ss) % p
+    u2_sqr = (u2 * u2) % p
+    v = ((-_CURVE25519_D) * u1 * u1 - u2_sqr) % p
+    ok, invsqrt = _curve25519_sqrt_ratio_i(1, (v * u2_sqr) % p)
+    if not ok:
+        return False
+    dx = (invsqrt * u2) % p
+    dy = (invsqrt * dx * v) % p
+    x = (2 * s * dx) % p
+    if x & 1:
+        x = (-x) % p
+    y = (u1 * dy) % p
+    t = (x * y) % p
+    return (t & 1) == 0 and y != 0
+
+
+def rejects_legacy_public_keys(account: bytes) -> bool:
+    """Return True iff 32-byte ``account`` is off both Ed25519 (ZIP-215) and Ristretto255."""
+    raw = bytes(account)
+    if len(raw) != 32:
+        raise ValueError("account ID must be exactly 32 bytes")
+    native = getattr(_backend, "rejects_legacy_public_keys", None)
+    if native is not None:
+        return bool(native(raw))
+    return (not _decompresses_edwards_y(raw)) and (not _decompresses_ristretto(raw))
+
+
+def is_off_curve(keypair_or_account) -> bool:
+    """Return True iff the keypair or 32-byte/SS58 account is off Ed25519 and Ristretto255."""
+    if isinstance(keypair_or_account, (bytes, bytearray, memoryview)):
+        raw = bytes(keypair_or_account)
+    elif isinstance(keypair_or_account, str):
+        raw = bytes(ss58_decode(keypair_or_account))
+    else:
+        pk = getattr(keypair_or_account, "public_key", None)
+        if pk is not None:
+            raw = bytes(pk)
+        else:
+            ss58 = getattr(keypair_or_account, "ss58_address", None)
+            if not isinstance(ss58, str):
+                return False
+            raw = bytes(ss58_decode(ss58))
+    return len(raw) == 32 and rejects_legacy_public_keys(raw)

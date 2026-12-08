@@ -71,6 +71,10 @@ pub trait ProxyAccountPolicy<AccountId>:
         false
     }
 
+    fn can_create_protected(account: &AccountId) -> bool {
+        Self::requires_protection(account)
+    }
+
     /// Atomically register the newly created pure account's permanent policy.
     /// Encoded type and height preserve this generic pallet's derivation bytes.
     fn on_create_protected_pure(
@@ -784,7 +788,7 @@ pub mod pallet {
         ) -> DispatchResult {
             let who = ensure_signed(origin)?;
             ensure!(
-                T::AccountPolicy::requires_protection(&who),
+                T::AccountPolicy::can_create_protected(&who),
                 Error::<T>::AccountPolicyViolation
             );
             Self::do_create_pure(who, proxy_type, delay, index, true, false)

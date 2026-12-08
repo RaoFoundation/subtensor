@@ -83,6 +83,11 @@ mod mock;
 #[cfg(test)]
 mod bls12381_tests;
 
+/// Runtime-supplied ECC emergency-freeze status for gating elliptic-curve EVM precompiles.
+pub trait EcFreezePolicy {
+    fn is_ec_frozen() -> bool;
+}
+
 pub struct Precompiles<R>(PhantomData<R>);
 
 impl<R> Default for Precompiles<R>
@@ -101,6 +106,7 @@ where
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
         + pallet_timestamp::Config
+        + EcFreezePolicy
         + Send
         + Sync
         + scale_info::TypeInfo,
@@ -146,6 +152,7 @@ where
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
         + pallet_timestamp::Config
+        + EcFreezePolicy
         + Send
         + Sync
         + scale_info::TypeInfo,
@@ -172,6 +179,18 @@ where
 {
     pub fn new() -> Self {
         Self(Default::default())
+    }
+
+    /// Elliptic-curve cryptographic precompiles disabled during an emergency EC freeze.
+    pub fn is_ecc_precompile(address: H160) -> bool {
+        address == hash(1)
+            || address == hash(7)
+            || address == hash(8)
+            || address == hash(9)
+            || (0x0b..=0x11).any(|index| address == hash(index))
+            || address == hash(1025)
+            || address == hash(Ed25519Verify::<R::AccountId>::INDEX)
+            || address == hash(Sr25519Verify::<R::AccountId>::INDEX)
     }
 
     /// Read-only and cryptographic precompiles may run in a borrowed frame.
@@ -263,6 +282,7 @@ where
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
         + pallet_timestamp::Config
+        + EcFreezePolicy
         + Send
         + Sync
         + scale_info::TypeInfo,
@@ -300,6 +320,12 @@ where
                 exit_status: ExitError::Other(
                     "Cannot be called with DELEGATECALL or CALLCODE".into(),
                 ),
+            }));
+        }
+        if Self::is_ecc_precompile(code_address) && R::is_ec_frozen() {
+            return Some(Err(PrecompileFailure::Revert {
+                exit_status: fp_evm::ExitRevert::Reverted,
+                output: b"ECC precompiles are frozen".to_vec(),
             }));
         }
 
@@ -1080,3 +1106,94 @@ mod address_and_selector_tests {
 
 #[cfg(test)]
 mod dispatch_security;
+
+#[cfg(test)]
+mod ecc_freeze_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::mock::{MockEcFrozen, Runtime, addr_from_index, execute_precompile, new_test_ext};
+
+    // ECC EVM precompiles must revert while EcFrozen is active while non-ECC
+    // precompiles (SHA-256, Identity, SHA3-FIPS-256, Modexp) remain usable.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn ec_freeze_blocks_all_ecc_precompiles_and_preserves_non_ecc_precompiles() {
+        new_test_ext().execute_with(|| {
+            let precompiles = Precompiles::<Runtime>::new();
+            let caller = addr_from_index(0xdead);
+            let ecc_indices: &[u64] = &[
+                1,    // ECRecover
+                7,    // Bn128Mul
+                8,    // Bn128Pairing
+                9,    // Bn128Add
+                11,   // Bls12381G1Add
+                12,   // Bls12381G1MultiExp
+                13,   // Bls12381G2Add
+                14,   // Bls12381G2MultiExp
+                15,   // Bls12381Pairing
+                16,   // Bls12381MapG1
+                17,   // Bls12381MapG2
+                1025, // ECRecoverPublicKey
+                1026, // Ed25519Verify
+                1027, // Sr25519Verify
+            ];
+
+            // Unfrozen: representative ECC precompile (ECRecover on empty input) succeeds.
+            MockEcFrozen::set(false);
+            let unfrozen_ecrecover = execute_precompile(
+                &precompiles,
+                addr_from_index(1),
+                caller,
+                vec![],
+                U256::zero(),
+            )
+            .expect("ECRecover is registered");
+            assert!(
+                unfrozen_ecrecover.is_ok(),
+                "unfrozen ECRecover should not fail: {unfrozen_ecrecover:?}"
+            );
+
+            // Frozen: every ECC precompile reverts with the freeze message.
+            MockEcFrozen::set(true);
+            for &index in ecc_indices {
+                let addr = addr_from_index(index);
+                let result = execute_precompile(&precompiles, addr, caller, vec![], U256::zero())
+                    .expect("ECC precompile remains registered");
+                match result {
+                    Err(PrecompileFailure::Revert { output, .. }) => {
+                        assert_eq!(
+                            output, b"ECC precompiles are frozen",
+                            "unexpected revert payload for precompile 0x{index:x}"
+                        );
+                    }
+                    other => {
+                        panic!("expected freeze revert for precompile 0x{index:x}, got {other:?}")
+                    }
+                }
+            }
+
+            // Non-ECC precompiles remain callable while ECC is frozen.
+            for (index, input) in [
+                (2u64, b"hello".to_vec()),    // Sha256
+                (4u64, b"identity".to_vec()), // Identity
+                (1024u64, b"sha3".to_vec()),  // Sha3FIPS256
+            ] {
+                let res = execute_precompile(
+                    &precompiles,
+                    addr_from_index(index),
+                    caller,
+                    input,
+                    U256::zero(),
+                )
+                .expect("non-ECC precompile is registered");
+                assert!(
+                    res.is_ok(),
+                    "non-ECC precompile 0x{index:x} must still work during EcFrozen: {res:?}"
+                );
+            }
+
+            MockEcFrozen::set(false);
+        });
+    }
+}

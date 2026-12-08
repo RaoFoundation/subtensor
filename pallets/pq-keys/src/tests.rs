@@ -709,50 +709,50 @@ fn initial_binding_increments_sufficients_once_and_blocks_hashed_pq_authorizatio
 }
 
 #[test]
-fn proof_migrations_reject_unsupported_slh_scheme_and_support_ed25519_journal() {
+fn proof_migrations_support_slh_scheme_and_ed25519_journal() {
     new_test_ext().execute_with(|| {
         let seed = derive_slh_dsa_shake_128s_seed(&[9; 32]);
-        let slh_public = subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let proof: frame_support::BoundedVec<u8, MaxProofLen> =
-            b"valid mock migration proof".to_vec().try_into().unwrap();
-        assert_noop!(
-            PqKeys::migrate_with_proof(
-                RuntimeOrigin::none(),
-                account(70),
-                PqScheme::SlhDsaShake128s,
-                slh_public,
-                proof.clone(),
-            ),
-            Error::<Test>::UnsupportedKeyAlgorithm
-        );
         let slh_public: frame_support::BoundedVec<u8, MaxPublicKeyLen> =
             subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
                 .unwrap()
                 .try_into()
                 .unwrap();
-        assert_noop!(
-            PqKeys::migrate_with_seed_proof(
-                RuntimeOrigin::none(),
-                account(71),
-                SeedStatement::LedgerEd25519Bip32,
-                PqScheme::SlhDsaShake128s,
-                slh_public.clone(),
-                proof.clone(),
-            ),
-            Error::<Test>::UnsupportedKeyAlgorithm
+        let proof: frame_support::BoundedVec<u8, MaxProofLen> =
+            b"valid mock migration proof".to_vec().try_into().unwrap();
+        assert_ok!(PqKeys::migrate_with_proof(
+            RuntimeOrigin::none(),
+            account(70),
+            PqScheme::SlhDsaShake128s,
+            slh_public.clone(),
+            proof.clone(),
+        ));
+        assert_eq!(
+            PqKeyOf::<Test>::get(account(70)).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_public.clone()))
         );
-        assert_noop!(
-            PqKeys::migrate_h160_with_proof(
-                RuntimeOrigin::none(),
-                sp_core::H160::repeat_byte(72),
-                PqScheme::SlhDsaShake128s,
-                slh_public,
-                proof,
-            ),
-            Error::<Test>::UnsupportedKeyAlgorithm
+        assert_ok!(PqKeys::migrate_with_seed_proof(
+            RuntimeOrigin::none(),
+            account(71),
+            SeedStatement::LedgerEd25519Bip32,
+            PqScheme::SlhDsaShake128s,
+            slh_public.clone(),
+            proof.clone(),
+        ));
+        assert_eq!(
+            PqKeyOf::<Test>::get(account(71)).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_public.clone()))
+        );
+        let h160 = sp_core::H160::repeat_byte(72);
+        assert_ok!(PqKeys::migrate_h160_with_proof(
+            RuntimeOrigin::none(),
+            h160,
+            PqScheme::SlhDsaShake128s,
+            slh_public.clone(),
+            proof,
+        ));
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(h160).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_public))
         );
     });
     let ed_journal = MigrationProofJournal::for_ed25519_commitment(

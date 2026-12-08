@@ -343,7 +343,8 @@ def test_legacy_supplied_signature_and_pq_fee_placeholders():
     assert seen == [(3, 32 + 3309), (5, 32 + 1954 + 3311)]
     assert ml_kp.crypto_type == 3
 
-    # P-384 rolling accounts fail fast on shielded quotes and shielded signing.
+    # Active P-384 rolling accounts quote v4 (177B) for both inner and outer shielded envelopes.
+    seen.clear()
     rolling_kp = SimpleNamespace(
         is_pq_migration=True,
         is_p384_rolling=True,
@@ -352,8 +353,19 @@ def test_legacy_supplied_signature_and_pq_fee_placeholders():
         public_key=address,
         ss58_address=ss58,
     )
-    with pytest.raises(ValueError, match="p384-rolling"):
+
+    async def rolling_query(pallet, storage, params, block_hash=None):
+        if storage == "PqCommitmentOf":
+            return {"alg": "P384Rolling", "hash": "0x" + "11" * 32}
+        return None
+
+    conn.query = rolling_query
+    interface.decode_runtime_api_result = lambda *args: {"partial_fee": 1}
+    try:
         asyncio.run(conn.get_shielded_payment_info(b"inner-call", rolling_kp, period=8))
+    finally:
+        interface.decode_runtime_api_result = orig_decode
+    assert seen == [(4, 49 + 96 + 32), (4, 49 + 96 + 32)]
 
 
 def test_shield_prepare_splits_unrevealed_mldsa_into_non_mutating_v3_inner_and_v5_outer(
@@ -601,7 +613,8 @@ def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
     assert "--zk" in err_kwargs.get("help", "")
     assert "--ledger" in err_kwargs.get("help", "")
 
-    # SLH freeze guidance must not tell the user to run proof migration with SLH (#115).
+    # SLH freeze guidance points to --zk / --ledger with ml-dsa-65 or slh-dsa-shake-128s
+    # and does not promise governance recovery.
     with pytest.raises(typer.Exit):
         wallet_commands.migrate_wallet(
             SimpleNamespace(obj=app_ctx),
@@ -618,9 +631,12 @@ def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
             overwrite=False,
         )
     slh_help = output.error.call_args[1].get("help", "")
-    assert "not slh-dsa-shake-128s" in slh_help
+    assert "--zk" in slh_help
+    assert "slh-dsa-shake-128s" in slh_help
+    assert "governance recovery" not in slh_help.lower()
 
-    # --generate-pq freeze guidance must reject proof migration combination (#115).
+    # --generate-pq freeze guidance must reject proof migration combination and omit
+    # governance recovery promises.
     with pytest.raises(typer.Exit):
         wallet_commands.migrate_wallet(
             SimpleNamespace(obj=app_ctx),
@@ -638,8 +654,10 @@ def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
         )
     gen_help = output.error.call_args[1].get("help", "")
     assert "cannot be combined with --generate-pq" in gen_help
+    assert "governance recovery" not in gen_help.lower()
 
-    # Combined --type slh-dsa-shake-128s --generate-pq guidance must cover BOTH flags (#115).
+    # Combined --type slh-dsa-shake-128s --generate-pq guidance points away from --generate-pq
+    # and does not promise governance recovery.
     with pytest.raises(typer.Exit):
         wallet_commands.migrate_wallet(
             SimpleNamespace(obj=app_ctx),
@@ -656,8 +674,8 @@ def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
             overwrite=False,
         )
     slh_gen_help = output.error.call_args[1].get("help", "")
-    assert "not support slh-dsa-shake-128s" in slh_gen_help
     assert "without --generate-pq" in slh_gen_help
+    assert "governance recovery" not in slh_gen_help.lower()
 
 
 def test_wallet_migrate_rejects_unfinalized_best_block_binding(tmp_path, monkeypatch):

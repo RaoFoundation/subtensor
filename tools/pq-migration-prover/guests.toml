@@ -29,6 +29,16 @@ sha256 = "2a1dcce4368d541d954ca2c6253a03a7daf2da8567edf6468bbaca630b91411f"
 image_id = "0d3644b45079827b55297cdf59d5b297efeecd3260240ca74adea37eb91b3095"
 runtime_constant = "RISC0_EVM_SEED_IMAGE_ID"
 
+[[guest]]
+name = "pq-mnemonic-guest-r0"
+crate_dir = "guest-mnemonic"
+elf_filename = "pq-mnemonic-guest-r0"
+embedded_file = "sdk/bittensor-core/guests/pq-mnemonic-guest-r0.elf"
+program_binary = false
+sha256 = "a73c0f904feab5b1e2a947a6ed2793e815a86bc4d96f0f07179c3c31bcdbf41b"
+image_id = "191aca92354ca81e1a48fe2bed83215f1016b3509001e46d34e7aa654c120d8c"
+runtime_constant = "RISC0_MNEMONIC_MIGRATION_IMAGE_ID"
+
 # Historical pre-commitment guests retained in pallet-pq-keys for legacy receipt
 # compatibility. `check-guest-pins.py` pins every constant in `risc0.rs` so no
 # trusted image ID can drift or be added silently.

@@ -254,6 +254,7 @@ def test_address_mismatch_is_rejected_before_wallet_or_prover(monkeypatch, tmp_p
     )
     prover = Mock(side_effect=AssertionError("prover must not run"))
     monkeypatch.setattr(bittensor_core, "prove_evm_migration", prover, raising=False)
+    monkeypatch.setattr(bittensor_core, "prove_evm_mnemonic_migration", prover, raising=False)
     # Exercise the actual mismatch using a real, public test vector. No phrase
     # is logged or supplied through argv, environment, or a file.
     monkeypatch.setattr(
@@ -286,6 +287,7 @@ def test_refused_consent_aborts_before_reading_recovery_phrase(monkeypatch, tmp_
     )
     read_mock = Mock(side_effect=AssertionError("phrase must not be read before consent"))
     monkeypatch.setattr(bittensor_core, "prove_evm_migration", Mock(), raising=False)
+    monkeypatch.setattr(bittensor_core, "prove_evm_mnemonic_migration", Mock(), raising=False)
     monkeypatch.setattr(seed, "read_mnemonic", read_mock)
     with pytest.raises(typer.Exit):
         seed.migrate_seed(
@@ -311,6 +313,7 @@ def test_seed_migration_dry_run_skips_consent_reading_and_proving(monkeypatch, t
     prover = Mock(side_effect=AssertionError("prover must not run on dry_run"))
     read_mock = Mock(side_effect=AssertionError("phrase must not be read on dry_run"))
     monkeypatch.setattr(bittensor_core, "prove_evm_migration", prover, raising=False)
+    monkeypatch.setattr(bittensor_core, "prove_evm_mnemonic_migration", prover, raising=False)
     monkeypatch.setattr(seed, "read_mnemonic", read_mock)
     seed.migrate_seed(
         context,
@@ -520,6 +523,12 @@ def test_disconnected_offline_proof_and_online_submission(tmp_path, monkeypatch)
     proof_file = tmp_path / "ledger-proof.json"
     monkeypatch.setattr(
         bittensor_core, "prove_ledger_migration", lambda *a: b"\xde\xad\xbe\xef", raising=False
+    )
+    monkeypatch.setattr(
+        bittensor_core,
+        "prove_ledger_mnemonic_migration",
+        lambda *a: b"\xde\xad\xbe\xef",
+        raising=False,
     )
     monkeypatch.setattr(seed, "read_mnemonic_and_passphrase", lambda **kw: (ABANDON, ""))
     monkeypatch.setattr(seed.wallets, "resolve_wallet_password", lambda *a, **kw: "offline-pw")

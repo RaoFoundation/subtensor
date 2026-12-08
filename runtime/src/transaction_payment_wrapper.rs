@@ -1,3 +1,4 @@
+use crate::check_nonce::SudoFeeBypass;
 use crate::{NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY, Weight};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_election_provider_support::private::sp_arithmetic::traits::SaturatedConversion;
@@ -16,6 +17,7 @@ use sp_runtime::traits::{
 };
 use sp_runtime::transaction_validity::{
     TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
+    ValidTransaction,
 };
 use sp_std::vec::Vec;
 use subtensor_macros::freeze_struct;
@@ -34,6 +36,13 @@ const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
 /// lets this generic extension stay free of a hardcoded allow-list.
 pub trait ColdkeyFeeCallFilter<Call> {
     fn charges_coldkey(call: &Call) -> bool;
+
+    /// Unwrap a top-level deposit-ceiling guard (`Utility::batch_all([check_registration_deposit,
+    /// inner])`) so proxy `RealPaysFee` and coldkey fee policies stay intact on first-spend
+    /// off-curve auto-registration.
+    fn unwrap_deposit_guard(call: &Call) -> &Call {
+        call
+    }
 }
 
 /// Weight subsidies apply only to fees, never to block admission or execution accounting.
@@ -103,6 +112,10 @@ where
         let inner = ChargeTransactionPayment::<T>::from(fee);
         Self { inner }
     }
+
+    pub fn tip(&self) -> BalanceOf<T> {
+        self.inner.tip()
+    }
 }
 
 impl<
@@ -121,7 +134,7 @@ where
     /// Resolve the real account and inner call of an ordinary `proxy`.
     /// `proxy_announced` does not participate in fee propagation.
     fn resolve_proxy_call(call: &RuntimeCallOf<T>) -> Option<(AccountIdOf<T>, &RuntimeCallOf<T>)> {
-        match call.is_sub_type()? {
+        match T::unwrap_deposit_guard(call).is_sub_type()? {
             pallet_proxy::Call::proxy { real, call, .. } => {
                 let real = LookupOf::<T>::lookup(real.clone()).ok()?;
                 Some((real, call.as_ref().into_ref()))
@@ -251,7 +264,8 @@ where
         + IsSubType<pallet_utility::Call<T>>,
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>
         + FeeWeightDiscount<RuntimeCallOf<T>>
-        + GasPaidExecution<RuntimeCallOf<T>>,
+        + GasPaidExecution<RuntimeCallOf<T>>
+        + SudoFeeBypass<AccountIdOf<T>, RuntimeCallOf<T>>,
     BalanceOf<T>: Zero + Send + Sync,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>>
         + Clone
@@ -314,6 +328,21 @@ where
         } else {
             (origin.clone(), self.inner.tip())
         };
+
+        if tip.is_zero()
+            && origin
+                .as_system_origin_signer()
+                .is_some_and(|who| T::is_sudo_fee_exempt(who, call))
+        {
+            return Ok((
+                ValidTransaction {
+                    priority: overridden_priority,
+                    ..Default::default()
+                },
+                Val::NoCharge,
+                origin,
+            ));
+        }
 
         let fee_info = fee_dispatch_info(info, T::fee_weight_discount(call, info));
         let (mut valid_transaction, val, _fee_origin) = ChargeTransactionPayment::<T>::from(tip)

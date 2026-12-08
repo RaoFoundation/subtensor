@@ -566,6 +566,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "RevealAlreadyBound": _C.ALREADY_EXISTS,
     "BindingNotAllowed": _C.POLICY_VIOLATION,
     "AccountStateRequired": _C.POLICY_VIOLATION,
+    "SudoNotPqProtected": _C.POLICY_VIOLATION,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

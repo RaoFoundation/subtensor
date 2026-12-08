@@ -711,3 +711,116 @@ fn p384_rolling_transition_upgrades_to_ml_dsa_and_reveals_through_executive() {
         );
     });
 }
+
+#[test]
+fn p384_rolling_outer_and_inner_mev_shield_apply_sequentially_in_one_block() {
+    new_test_ext().execute_with(|| {
+        let who = AccountId::new([1; 32]);
+        let destination = AccountId::new([9; 32]);
+        let seed = [41; 32];
+        let initial_public =
+            p384_public_from_scalar(&derive_p384_scalar(&seed, 0).expect("scalar 0"));
+        let initial_commitment = key_commitment(KeyAlg::P384Rolling, &initial_public);
+        let after_outer_public =
+            p384_public_from_scalar(&derive_p384_scalar(&seed, 1).expect("scalar 1"));
+        let after_outer_commitment = key_commitment(KeyAlg::P384Rolling, &after_outer_public);
+        let after_inner_public =
+            p384_public_from_scalar(&derive_p384_scalar(&seed, 2).expect("scalar 2"));
+        let after_inner_commitment = key_commitment(KeyAlg::P384Rolling, &after_inner_public);
+
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(who.clone()),
+            initial_commitment,
+        ));
+
+        // Inner shielded transaction signed at rolling index 1 (nonce 1) before submission.
+        let inner_call = transfer(&destination, TRANSFER);
+        let inner_xt = rolling_signed(&who, &seed, 1, inner_call, 1);
+
+        // Seed NextKey and construct a syntactically valid MEV Shield ciphertext carrier.
+        let next_key_raw = vec![0x5au8; 1184];
+        let key_hash = sp_io::hashing::twox_128(&next_key_raw);
+        pallet_shield::NextKey::<Runtime>::put(
+            frame_support::BoundedVec::try_from(next_key_raw).expect("bounded next key"),
+        );
+        let mut carrier = Vec::new();
+        carrier.extend_from_slice(&key_hash);
+        carrier.extend_from_slice(&1088u16.to_le_bytes());
+        carrier.extend_from_slice(&[0x11u8; 1088]);
+        carrier.extend_from_slice(&[0x22u8; 24]);
+        carrier.extend_from_slice(&inner_xt.encode());
+
+        // Outer carrier transaction signed at rolling index 0 (nonce 0) with mortal era.
+        let outer_call = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: frame_support::BoundedVec::try_from(carrier).expect("bounded"),
+        });
+        let secret0 = derive_p384_scalar(&seed, 0).expect("scalar 0");
+        let outer_ext: TxExtension = (
+            (
+                check_nonzero_sender::CheckNonZeroSender::new(),
+                frame_system::CheckSpecVersion::new(),
+                frame_system::CheckTxVersion::new(),
+                frame_system::CheckGenesis::new(),
+                check_mortality::CheckMortality::from(Era::mortal(4, 0)),
+                check_nonce::CheckNonce::from(0),
+                frame_system::CheckWeight::new(),
+            ),
+            (
+                transaction_payment_wrapper::ChargeTransactionPaymentWrapper::new(TaoBalance::new(
+                    0,
+                )),
+                sudo_wrapper::SudoTransactionExtension::new(),
+                pallet_shield::CheckShieldedTxValidity::new(),
+                pallet_subtensor::SubtensorTransactionExtension::new(),
+                pallet_drand::drand_priority::DrandPriority::new(),
+                pallet_pq_keys::CheckPqBinding::new(),
+            ),
+            frame_metadata_hash_extension::CheckMetadataHash::new(false),
+        );
+        let outer_payload = (
+            &outer_call,
+            &outer_ext,
+            outer_ext.implicit().expect("implicit"),
+        )
+            .encode();
+        let outer_sig = sign_p384_rolling(&secret0, &outer_payload, &after_outer_commitment.hash)
+            .expect("outer P-384 sig");
+        let outer_xt = UncheckedExtrinsic::new_signed(
+            outer_call,
+            Address::Id(who.clone()),
+            Signature::P384Rolling {
+                pubkey: initial_public,
+                sig: outer_sig,
+                next: after_outer_commitment.hash,
+            },
+            outer_ext,
+        );
+
+        // Outer validates against index 0 and advances commitment 0 -> 1.
+        Executive::validate_transaction(
+            TransactionSource::External,
+            outer_xt.clone(),
+            System::block_hash(0),
+        )
+        .expect("outer P-384 rolling carrier validates");
+        Executive::apply_extrinsic(outer_xt)
+            .expect("outer P-384 rolling carrier applies")
+            .expect("submit_encrypted dispatches");
+        assert_eq!(
+            PqCommitmentOf::<Runtime>::get(&who),
+            Some(after_outer_commitment)
+        );
+        assert_eq!(System::account_nonce(&who), 1);
+
+        // Decrypted inner applies immediately in the same/next block at index 1 -> 2.
+        Executive::apply_extrinsic(inner_xt)
+            .expect("inner P-384 rolling tx applies after outer carrier")
+            .expect("inner transfer succeeds");
+        assert_eq!(
+            PqCommitmentOf::<Runtime>::get(&who),
+            Some(after_inner_commitment)
+        );
+        assert_eq!(System::account_nonce(&who), 2);
+        assert_eq!(Balances::free_balance(&destination), TRANSFER);
+    });
+}

@@ -728,6 +728,7 @@ class AppContext:
         if is_pq_wallet(wallet, role):
             return PqMigrationSigner(
                 wallet,
+                role=role,
                 password_file=self.wallet_password_file,
                 macos_prompt=self.macos_password,
                 keychain=self.keychain_password,
@@ -915,7 +916,10 @@ class AppContext:
             raise ValueError("need at least one signatory")
         resolved: list[str] = []
         for part in parts:
-            address = self.resolve_account("coldkey_ss58", part)
+            h160_ss58 = ms_helpers._h160_mapped_ss58(part)
+            address = (
+                h160_ss58 if h160_ss58 is not None else self.resolve_account("coldkey_ss58", part)
+            )
             if not address:
                 raise ValueError(f"cannot resolve {part!r}")
             resolved.append(address)
@@ -1800,26 +1804,46 @@ class AppContext:
                 coldkeypub=wallet.coldkeypub,
                 hotkey=hotkey,
             )
-        elif (
-            intent.signer == "hotkey"
-            and not self.uses_external_signer()
-            and not (self.macos_password or self.keychain_password or self.wallet_password_file)
-            and _hotkey_encrypted(wallet)
-        ):
-            # Same hazard for encrypted hotkeys: the lazy unlock at first
-            # signature would prompt underneath the submission spinner. Unlock
-            # now, while the terminal still belongs to prompts.
-            hotkey_pair = wallet.get_hotkey()
-            try:
-                coldkeypub = wallet.coldkeypub
-            except FileNotFoundError:
-                coldkeypub = None  # hotkey-only wallet; intents needing it fail on use
-            local_signer = SimpleNamespace(
-                _wallet=wallet,
-                coldkey=None,
-                coldkeypub=coldkeypub,
-                hotkey=hotkey_pair,
-            )
+        elif intent.signer == "hotkey" and not self.uses_external_signer():
+            from ..pq_migration import PqMigrationSigner, is_pq_wallet
+
+            if is_pq_wallet(wallet, "hotkey"):
+                hotkey_pair = PqMigrationSigner(
+                    wallet,
+                    role="hotkey",
+                    password_file=self.wallet_password_file,
+                    macos_prompt=self.macos_password,
+                    keychain=self.keychain_password,
+                )
+                hotkey_pair._unlock()
+                try:
+                    coldkeypub = wallet.coldkeypub
+                except FileNotFoundError:
+                    coldkeypub = None
+                local_signer = SimpleNamespace(
+                    _wallet=wallet,
+                    coldkey=None,
+                    coldkeypub=coldkeypub,
+                    hotkey=hotkey_pair,
+                    hotkeypub=wallet.hotkeypub,
+                )
+            elif not (
+                self.macos_password or self.keychain_password or self.wallet_password_file
+            ) and _hotkey_encrypted(wallet):
+                # Same hazard for encrypted hotkeys: the lazy unlock at first
+                # signature would prompt underneath the submission spinner. Unlock
+                # now, while the terminal still belongs to prompts.
+                hotkey_pair = wallet.get_hotkey()
+                try:
+                    coldkeypub = wallet.coldkeypub
+                except FileNotFoundError:
+                    coldkeypub = None  # hotkey-only wallet; intents needing it fail on use
+                local_signer = SimpleNamespace(
+                    _wallet=wallet,
+                    coldkey=None,
+                    coldkeypub=coldkeypub,
+                    hotkey=hotkey_pair,
+                )
 
         def activity_update(_text: str, _announce: bool = False) -> None:
             pass
@@ -2259,7 +2283,7 @@ class AppContext:
                 self.wallet_name = preset
                 self.wallet_given = True
                 self.multisig_wallet_name = None
-                self.signatory_wallet = ss58
+                self.signatory_wallet = name if backend == "wallet" else ss58
                 self.signer_backend = None if backend == "wallet" else backend
                 self.signer_address = (
                     None if backend == "wallet" else name if backend == "vault" else ss58

@@ -290,6 +290,7 @@ def resolve_signer(
         if is_pq_wallet(wallet, role):
             return PqMigrationSigner(
                 wallet,
+                role=role,
                 password=password,
                 password_file=password_file,
                 macos_prompt=macos_prompt,
@@ -309,12 +310,13 @@ def resolve_signer(
         return wallet
     if isinstance(wallet, KeyedWallet):
         public = public_view(wallet, role)
-        if role == "coldkey" and getattr(wallet.coldkey, "is_pq_migration", False):
+        candidate = wallet.coldkey if role == "coldkey" else wallet.hotkey
+        if getattr(candidate, "is_pq_migration", False):
             if public is None:
                 raise ValueError(
-                    "unlocked PQ migration signer requires a matching public coldkey view"
+                    f"unlocked PQ migration signer requires a matching public {role} view"
                 )
-            keypair = wallet.coldkey
+            keypair = candidate
             try:
                 key_account = bytes(ss58_decode(keypair.ss58_address))
                 pub_account = bytes(ss58_decode(public.ss58_address))
@@ -328,7 +330,7 @@ def resolve_signer(
                 raise ValueError("unlocked signing identity does not match the public wallet")
             return keypair
         expected = _signer_identity(public)
-        keypair = wallet.coldkey if role == "coldkey" else wallet.hotkey
+        keypair = candidate
         _check_signer_identity(keypair, expected)
         return keypair
     raise TypeError(

@@ -20,7 +20,7 @@ scale-info = { version = "2.11.6", default-features = false }
 zeroize = "1"
 
 [features]
-default = ["ledger"]
+default = ["ledger", "pq-prover"]
 # Ledger generic-app support (HID). On in every published wheel: the Linux
 # build uses hidapi's pure-Rust hidraw backend (no libudev, no C), so it is
 # manylinux-safe. Disable to build a wheel without HID support entirely.

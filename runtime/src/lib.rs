@@ -616,6 +616,12 @@ impl pallet_sudo::Config for Runtime {
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Runtime>;
 }
 
+impl check_nonce::SudoFeeBypass<AccountId, RuntimeCall> for Runtime {
+    fn is_sudo_fee_exempt(account: &AccountId, call: &RuntimeCall) -> bool {
+        hashed_auth::is_active_sudo_call(account, call)
+    }
+}
+
 parameter_types! {
     // According to multisig pallet, key and value size be computed as follows:
     // value size is `4 + sizeof((BlockNumber, Balance, AccountId))` bytes
@@ -1226,9 +1232,7 @@ use sp_runtime::BoundedVec;
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
     type BindGuard = hashed_auth::PqBindingGuard;
-    // Existing-state enforcement for proof migrations is not active in this release;
-    // `hashed_auth::PqMigrationAccountState` implements it for a later runtime.
-    type MigrationAccountState = ();
+    type MigrationAccountState = hashed_auth::PqMigrationAccountState;
     type EvmAddressMapping = evm_origin::HashedAddressMapping;
     fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {
         if evm_origin::hashed_owner(&address).is_some() {
@@ -1437,6 +1441,12 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
             );
             None
         }
+    }
+}
+
+impl subtensor_precompiles::EcFreezePolicy for Runtime {
+    fn is_ec_frozen() -> bool {
+        pallet_pq_keys::EcFrozen::<Runtime>::get()
     }
 }
 
@@ -1686,6 +1696,7 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
         !HashedAccounts::is_protected(signer)
+            && !HashedAccounts::is_stateless_pq_authority(signer)
             && PqKeys::is_ec_allowed(signer)
             && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
             && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(signer)
@@ -2307,7 +2318,15 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            staking_fee::query_info(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
+            let info = uxt.get_dispatch_info();
+            if uxt.is_sudo_fee_exempt_quote() {
+                return pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo {
+                    weight: info.total_weight(),
+                    class: info.class,
+                    partial_fee: Balance::ZERO,
+                };
+            }
+            staking_fee::query_info(uxt.call(), &info, len, uxt.is_bare())
         }
         fn query_fee_details(
             uxt: <Block as BlockT>::Extrinsic,
@@ -2315,6 +2334,12 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment::FeeDetails<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
+            if uxt.is_sudo_fee_exempt_quote() {
+                return pallet_transaction_payment::FeeDetails {
+                    inclusion_fee: None,
+                    tip: Balance::ZERO,
+                };
+            }
             staking_fee::query_fee_details(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_weight_to_fee(weight: Weight) -> Balance {

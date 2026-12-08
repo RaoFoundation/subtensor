@@ -50,6 +50,16 @@ def test_pq_payload_does_not_shorten_large_transactions():
     assert payload.endswith(bytes([8]) * 64 + b"\x00")
 
 
-def test_pq_prover_is_opt_in():
-    # Ordinary wheels must not require a RISC Zero host prover or its toolchain.
-    assert not hasattr(bittensor_core, "migrate_proof")
+def test_pq_prover_is_enabled_by_default():
+    # Default bittensor-core-py builds include local RISC Zero proving with in-guest PBKDF2.
+    for fn in (
+        "migrate_proof",
+        "prove_mnemonic_migration",
+        "prove_ledger_migration",
+        "prove_ledger_mnemonic_migration",
+        "prove_evm_migration",
+        "prove_evm_mnemonic_migration",
+        "derive_substrate_suri_address",
+        "derive_substrate_suri_pq_seed",
+    ):
+        assert hasattr(bittensor_core, fn), f"missing bittensor_core.{fn}"

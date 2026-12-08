@@ -40,7 +40,8 @@ mod pq_migration;
 #[cfg(feature = "host")]
 pub use pq_consensus::{PqConsensusKeys, PQ_AUTHORITY_SCHEMES};
 pub use pq_migration::{
-    derive_pq_seed, derive_slh_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
+    derive_pq_seed, derive_slh_pq_seed, derive_substrate_suri_address,
+    derive_substrate_suri_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
     verify_ec_binding, verify_pq_transaction, verify_slh_ec_binding, verify_slh_pq_transaction,
     PqMigrationKeypair, PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature,
     CRYPTO_PQ_MIGRATION, PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN,

@@ -120,11 +120,10 @@ fn mldsa_checksum(descriptor: &[u8]) -> [u8; CHECKSUM_LEN] {
 pub fn encode_mldsa_receiving_address(descriptor: &[u8]) -> Result<String, CoreError> {
     let parsed = subtensor_hashed::mldsa::Descriptor::from_bytes(descriptor)
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
-    if parsed.is_stateless() {
-        return Ok(
-            AccountId32::new(subtensor_hashed::mldsa::account_id(&parsed))
-                .to_ss58check_with_version(Ss58AddressFormat::custom(super::DEFAULT_SS58_FORMAT)),
-        );
+    let acct = subtensor_hashed::mldsa::account_id(&parsed);
+    if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
+        return Ok(AccountId32::new(acct)
+            .to_ss58check_with_version(Ss58AddressFormat::custom(super::DEFAULT_SS58_FORMAT)));
     }
     let mut body = descriptor.to_vec();
     body.extend_from_slice(&mldsa_checksum(descriptor));
@@ -153,7 +152,8 @@ pub fn decode_mldsa_receiving_address(address: &str) -> Result<Vec<u8>, CoreErro
     }
     let parsed = subtensor_hashed::mldsa::Descriptor::from_bytes(descriptor)
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
-    if parsed.is_stateless() {
+    let acct = subtensor_hashed::mldsa::account_id(&parsed);
+    if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
         return Err(crypto_err("unsupported post-quantum receiving descriptor"));
     }
     Ok(descriptor.to_vec())

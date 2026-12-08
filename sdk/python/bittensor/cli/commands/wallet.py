@@ -2258,10 +2258,16 @@ def migrate_wallet(
         False, "--ledger", help="Derive from a Ledger BIP32-Ed25519 recovery phrase."
     ),
     address: Optional[str] = typer.Option(
-        None, "--address", help="Expected Ledger SS58 address (required with --ledger)."
+        None,
+        "--address",
+        help="Expected SS58 address (required with --ledger, or with --zk mnemonic/SURI proving).",
     ),
     derivation_path: str = typer.Option(
-        "m/44'/354'/0'/0'/0'", "--derivation-path", help="Ledger BIP32 path (maximum depth 8)."
+        "m/44'/354'/0'/0'/0'",
+        "--derivation-path",
+        help=(
+            "Ledger BIP32 path (max depth 8) or Substrate SURI path (e.g. //Alice/soft) with --zk."
+        ),
     ),
     mnemonic_stdin: bool = typer.Option(
         False,
@@ -2272,9 +2278,19 @@ def migrate_wallet(
         False,
         "--passphrase-stdin",
         help=(
-            "Read an optional BIP39 passphrase from the next stdin line "
-            "(with --ledger --mnemonic-stdin)."
+            "Read an optional BIP39 passphrase / SURI password from the next stdin line "
+            "(with --mnemonic-stdin)."
         ),
+    ),
+    classical_scheme: str = typer.Option(
+        "sr25519",
+        "--classical-scheme",
+        help="Classical key scheme for --zk mnemonic/SURI proving: sr25519 or ed25519.",
+    ),
+    hotkey: bool = typer.Option(
+        False,
+        "--hotkey",
+        help="Migrate the wallet hotkey instead of the coldkey.",
     ),
     genesis_hash: Optional[str] = typer.Option(
         None,
@@ -2299,7 +2315,9 @@ def migrate_wallet(
     ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
 ):
-    """Bind a deterministic PQ key to this sr25519 or ed25519 coldkey before the EC freeze."""
+    """Bind a deterministic PQ key to this sr25519 or ed25519 coldkey or hotkey."""
+    from types import SimpleNamespace
+
     from ... import pq_migration as pq
     from ...keyfiles import resolve_key_password
     from ...seed_migration import (
@@ -2312,13 +2330,21 @@ def migrate_wallet(
     app_ctx: AppContext = ctx_of(ctx)
     if not isinstance(passphrase_stdin, bool):
         passphrase_stdin = bool(passphrase_stdin.default)
+    if isinstance(classical_scheme, typer.models.OptionInfo):
+        classical_scheme = str(classical_scheme.default)
+    if not isinstance(hotkey, bool):
+        hotkey = bool(hotkey.default)
     if isinstance(genesis_hash, typer.models.OptionInfo):
         genesis_hash = genesis_hash.default
     if isinstance(proof_out, typer.models.OptionInfo):
         proof_out = proof_out.default
     if isinstance(proof_in, typer.models.OptionInfo):
         proof_in = proof_in.default
-    reject_unsupported_tx_options(app_ctx, "wallet migrate")
+    role = "hotkey" if hotkey else "coldkey"
+    allow_external_signer = bool(generate_pq and not zk and not ledger and proof_in is None)
+    reject_unsupported_tx_options(
+        app_ctx, "wallet migrate", allow_external_signer=allow_external_signer
+    )
     if proof_in is not None:
         if (
             proof_out is not None
@@ -2360,8 +2386,11 @@ def migrate_wallet(
     if ledger and zk:
         app_ctx.output.error("--ledger and --zk are mutually exclusive")
         raise typer.Exit(2)
-    if passphrase_stdin and not ledger:
-        app_ctx.output.error("--passphrase-stdin is only used with --ledger")
+    if ledger and hotkey:
+        app_ctx.output.error("--hotkey cannot be combined with --ledger")
+        raise typer.Exit(2)
+    if passphrase_stdin and not (ledger or zk):
+        app_ctx.output.error("--passphrase-stdin is only used with --ledger or --zk")
         raise typer.Exit(2)
     if passphrase_stdin and not mnemonic_stdin:
         app_ctx.output.error("--passphrase-stdin requires --mnemonic-stdin")
@@ -2389,15 +2418,50 @@ def migrate_wallet(
         )
         return
     if zk:
-        if address is not None or mnemonic_stdin or derivation_path != "m/44'/354'/0'/0'/0'":
-            app_ctx.output.error(
-                "--address, --derivation-path and --mnemonic-stdin are only used with --ledger"
+        suri_path = "" if derivation_path == "m/44'/354'/0'/0'/0'" else derivation_path
+        zk_mnemonic_mode = bool(
+            mnemonic_stdin or passphrase_stdin or suri_path or address is not None
+        )
+        if zk_mnemonic_mode:
+            if seed_stdin:
+                app_ctx.output.error("--seed-stdin cannot be combined with mnemonic/SURI proving")
+                raise typer.Exit(2)
+            if address is None:
+                app_ctx.output.error(
+                    "--address is required with --zk mnemonic/SURI proving "
+                    "(or omit --mnemonic-stdin / --derivation-path to migrate a local wallet)"
+                )
+                raise typer.Exit(2)
+            migrate_seed(
+                app_ctx,
+                kind="mini-secret",
+                address=address,
+                derivation_path=suri_path,
+                pq_wallet_name=pq_wallet_name,
+                mnemonic_stdin=mnemonic_stdin,
+                passphrase_stdin=passphrase_stdin,
+                migration_type=migration_type,
+                unlock_options=_unlock_options(app_ctx),
+                overwrite=overwrite,
+                genesis_hash=genesis_hash,
+                proof_out=proof_out,
+                role=role,
+                use_mnemonic=True,
+                classical_scheme_name=classical_scheme,
             )
-            raise typer.Exit(2)
+            return
         try:
-            confirm_wallet(app_ctx, help_text="Existing sr25519 or ed25519 wallet to migrate.")
+            if hotkey:
+                confirm_wallet(
+                    app_ctx,
+                    help_text="Existing wallet whose hotkey to migrate.",
+                    require_coldkey=False,
+                    hotkey_help="Existing sr25519 or ed25519 hotkey to migrate.",
+                )
+            else:
+                confirm_wallet(app_ctx, help_text="Existing sr25519 or ed25519 wallet to migrate.")
             source = app_ctx.wallet()
-            address = source.coldkeypub.ss58_address
+            address = pq._role_pub(source, role).ss58_address
         except OSError as error:
             app_ctx.output.error(str(error))
             raise typer.Exit(1)
@@ -2414,20 +2478,55 @@ def migrate_wallet(
             overwrite=overwrite,
             genesis_hash=genesis_hash,
             proof_out=proof_out,
+            role=role,
         )
         return
-    confirm_wallet(app_ctx, help_text="Existing sr25519 or ed25519 wallet to migrate.")
-    source = app_ctx.wallet()
-    destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
-    try:
-        pq.check_distinct_wallet_paths(source, destination)
-    except ValueError as error:
-        app_ctx.output.error(str(error))
-        raise typer.Exit(2)
-    dest_exists = (
-        Path(destination.coldkey_file.path).exists()
-        or Path(destination.coldkeypub_file.path).exists()
+    uses_external = (
+        callable(getattr(app_ctx, "uses_external_signer", None)) and app_ctx.uses_external_signer()
     )
+    external_signer = None
+    source = None
+    if uses_external:
+        ext_addr = (
+            app_ctx.external_signer_address()
+            if callable(getattr(app_ctx, "external_signer_address", None))
+            else None
+        )
+        if not (getattr(app_ctx, "dry_run", False) and ext_addr):
+            external_signer = app_ctx.run(lambda _c: app_ctx.resolve_signing_wallet(role))
+            ext_addr = external_signer.ss58_address
+        pub_kp = wallets.Keypair(ss58_address=ext_addr)
+        source = SimpleNamespace(coldkeypub=pub_kp, hotkeypub=pub_kp)
+        address = ext_addr
+    else:
+        if hotkey:
+            confirm_wallet(
+                app_ctx,
+                help_text="Existing wallet whose hotkey to migrate.",
+                require_coldkey=False,
+                hotkey_help="Existing sr25519 or ed25519 hotkey to migrate.",
+            )
+        else:
+            confirm_wallet(app_ctx, help_text="Existing sr25519 or ed25519 wallet to migrate.")
+        source = app_ctx.wallet()
+    destination = (
+        wallets.open_wallet(
+            name=pq_wallet_name, hotkey=app_ctx.hotkey_name, path=app_ctx.wallet_path
+        )
+        if hotkey
+        else wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+    )
+    if not uses_external:
+        try:
+            if role == "coldkey":
+                pq.check_distinct_wallet_paths(source, destination)
+            else:
+                pq.check_distinct_wallet_paths(source, destination, role=role)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+    dest_secret_file, dest_pub_file = pq._role_files(destination, role)
+    dest_exists = Path(dest_secret_file.path).exists() or Path(dest_pub_file.path).exists()
     if generate_pq and dest_exists:
         app_ctx.output.error(
             "refusing to overwrite an existing PQ wallet with --generate-pq",
@@ -2442,37 +2541,31 @@ def migrate_wallet(
         app_ctx.output.error("the PQ wallet already exists; choose a new wallet name")
         raise typer.Exit(1)
 
-    try:
-        address = source.coldkeypub.ss58_address
-    except (KeyfileError, ValueError, OSError) as error:
-        _report_unlock_error(app_ctx, error)
+    if not uses_external:
+        try:
+            address = pq._role_pub(source, role).ss58_address
+        except (KeyfileError, ValueError, OSError) as error:
+            _report_unlock_error(app_ctx, error)
 
     def _freeze_help() -> str:
-        if migration_type == "slh-dsa-shake-128s" and generate_pq:
+        if migration_type == "p384-rolling":
             return (
-                "proof migration (--zk / --ledger) derives keys deterministically from a "
-                "mini secret or recovery phrase using --type ml-dsa-65 or --type p384-rolling; "
-                "it does not support slh-dsa-shake-128s and cannot be combined with "
-                "--generate-pq. Rerun without --generate-pq using --zk or --ledger and "
-                "--type ml-dsa-65 or --type p384-rolling on a pq-prover build, or wait for "
-                "governance recovery if the wallet has no base mini secret"
-            )
-        if migration_type == "slh-dsa-shake-128s":
-            return (
-                "proof migration (--zk / --ledger) supports --type ml-dsa-65 or "
-                "--type p384-rolling, not slh-dsa-shake-128s; rerun with --zk or --ledger "
-                "using --type ml-dsa-65 or --type p384-rolling on a pq-prover build"
+                "P-384 rolling keys are frozen while EcFrozen is active; rerun with --zk "
+                "(local wallet or --mnemonic-stdin) or --ledger using --type ml-dsa-65 "
+                "or --type slh-dsa-shake-128s"
             )
         if generate_pq:
             return (
-                "proof migration (--zk / --ledger) derives keys deterministically from a "
-                "mini secret or recovery phrase and cannot be combined with --generate-pq; "
-                "rerun without --generate-pq using --zk or --ledger on a pq-prover build, "
-                "or wait for governance recovery if the wallet has no base mini secret"
+                "proof migration (--zk / --ledger) requires proving knowledge of the original "
+                "seed, mnemonic, or mini secret and cannot be combined with --generate-pq; "
+                "rerun without --generate-pq using --zk or --ledger (ml-dsa-65 or "
+                "slh-dsa-shake-128s). Accounts without recoverable seed/mnemonic material "
+                "cannot bind after an EC freeze"
             )
         return (
-            "rerun with --zk (sr25519 or ed25519 wallet) or --ledger (Ledger wallet) "
-            "using a pq-prover build"
+            "rerun with --zk (local sr25519/ed25519 wallet or --mnemonic-stdin with "
+            "optional --derivation-path) or --ledger using --type ml-dsa-65 or "
+            "--type slh-dsa-shake-128s"
         )
 
     async def check(client):
@@ -2542,19 +2635,36 @@ def migrate_wallet(
         )
         raise typer.Exit(1)
 
+    save_role_kwargs = {"role": role} if role != "coldkey" else {}
     try:
-        coldkey = source.get_coldkey(
-            wallets.resolve_wallet_password(source, **_unlock_options(app_ctx))
-        )
-        if generate_pq:
-            if coldkey.crypto_type not in (wallets.CRYPTO_SR25519, wallets.CRYPTO_ED25519):
-                raise ValueError("generated-key migration requires an sr25519 or ed25519 coldkey")
+        if uses_external:
+            if external_signer is None:
+                external_signer = app_ctx.run(lambda _c: app_ctx.resolve_signing_wallet(role))
+            signing_kp = external_signer
             key = None
             rolling = None
         else:
-            secret = pq.mini_secret(source, coldkey, seed_stdin=seed_stdin)
-            key = pq.keypair_class(migration_type).from_mini_secret(secret)
-            rolling = key.p384_rolling_keypair(0) if migration_type == "p384-rolling" else None
+            source_password = wallets.resolve_wallet_password(source, **_unlock_options(app_ctx))
+            signing_kp = (
+                source.get_hotkey(source_password)
+                if hotkey
+                else source.get_coldkey(source_password)
+            )
+            if generate_pq:
+                if signing_kp.crypto_type not in (wallets.CRYPTO_SR25519, wallets.CRYPTO_ED25519):
+                    raise ValueError(
+                        f"generated-key migration requires an sr25519 or ed25519 {role}"
+                    )
+                key = None
+                rolling = None
+            else:
+                secret = (
+                    pq.mini_secret(source, signing_kp, seed_stdin=seed_stdin)
+                    if role == "coldkey"
+                    else pq.mini_secret(source, signing_kp, seed_stdin=seed_stdin, role=role)
+                )
+                key = pq.keypair_class(migration_type).from_mini_secret(secret)
+                rolling = key.p384_rolling_keypair(0) if migration_type == "p384-rolling" else None
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
 
@@ -2598,7 +2708,13 @@ def migrate_wallet(
                 app_ctx.output.error("a password is required for the encrypted PQ wallet")
                 raise typer.Exit(1)
             pq.save_wallet(
-                key, source, destination, password, pq_key_type=migration_type, overwrite=overwrite
+                key,
+                source,
+                destination,
+                password,
+                pq_key_type=migration_type,
+                overwrite=overwrite,
+                **save_role_kwargs,
             )
             wallet_saved = True
         done_fields: dict[str, Any] = {
@@ -2608,6 +2724,8 @@ def migrate_wallet(
             "already_bound": True,
             "wallet_saved": wallet_saved,
         }
+        if role != "coldkey":
+            done_fields["role"] = role
         if recovered_index is not None:
             done_fields["rolling_index"] = recovered_index
         app_ctx.output.detail("PQ migration already complete", done_fields)
@@ -2650,11 +2768,14 @@ def migrate_wallet(
         "pq_fingerprint": pq.fingerprint(bytes(binding_key.public_key)),
         "pq_wallet": pq_wallet_name,
     }
+    if role != "coldkey":
+        fields["role"] = role
     app_ctx.output.detail("PQ migration binding", fields)
     if generate_pq:
         warning = (
             "This PQ secret is independent of the source mnemonic/seed; back it up separately. "
-            "Losing it after a freeze requires governance recovery."
+            "Losing it after an EC freeze permanently locks the account unless you can prove "
+            "the original seed or mnemonic."
         )
         if app_ctx.output.json_mode:
             fields["warning"] = warning
@@ -2669,7 +2790,13 @@ def migrate_wallet(
         app_ctx.output.error("a password is required for the encrypted PQ wallet")
         raise typer.Exit(1)
     pq.save_wallet(
-        key, source, destination, password, pq_key_type=migration_type, overwrite=overwrite
+        key,
+        source,
+        destination,
+        password,
+        pq_key_type=migration_type,
+        overwrite=overwrite,
+        **save_role_kwargs,
     )
     binding_call = (
         calls.PqKeys.bind_with_ec_signature(
@@ -2687,7 +2814,7 @@ def migrate_wallet(
         async def bind(client):
             result = await client.submit_call(
                 binding_call,
-                coldkey,
+                signing_kp,
                 shielded=False,
                 wait_for_inclusion=True,
                 wait_for_finalization=True,
@@ -2800,6 +2927,11 @@ def pq_status(
         "--resolve-rolling-index",
         help="Unlock a matching local p384-rolling wallet to recover a spent rolling index.",
     ),
+    hotkey: bool = typer.Option(
+        False,
+        "--hotkey",
+        help="Inspect the wallet hotkey instead of the coldkey.",
+    ),
 ):
     """Show the account's PQ binding, local key match, and chain-wide EC freeze state."""
     from ... import pq_migration as pq
@@ -2807,21 +2939,37 @@ def pq_status(
     app_ctx: AppContext = ctx_of(ctx)
     if not isinstance(resolve_rolling_index, bool):
         resolve_rolling_index = bool(resolve_rolling_index.default)
+    if not isinstance(hotkey, bool):
+        hotkey = bool(hotkey.default)
+    role = "hotkey" if hotkey else "coldkey"
     if address is None:
-        confirm_wallet(app_ctx, help_text="Wallet whose PQ status to inspect.")
-    address = app_ctx.resolve_address("coldkey_ss58", address)
+        if hotkey:
+            confirm_wallet(
+                app_ctx,
+                help_text="Wallet whose hotkey PQ status to inspect.",
+                require_coldkey=False,
+                hotkey_help="Hotkey whose PQ status to inspect.",
+            )
+        else:
+            confirm_wallet(app_ctx, help_text="Wallet whose PQ status to inspect.")
+    address = app_ctx.resolve_address("hotkey_ss58" if hotkey else "coldkey_ss58", address)
 
     wallet = None
     local, linked, local_fingerprint = False, False, None
     try:
         candidate = app_ctx.wallet()
+        candidate_pub = pq._role_pub(candidate, role) if candidate is not None else None
         if (
             candidate is not None
-            and candidate.coldkeypub is not None
-            and pq.ss58_decode(candidate.coldkeypub.ss58_address) == pq.ss58_decode(address)
+            and candidate_pub is not None
+            and pq.ss58_decode(candidate_pub.ss58_address) == pq.ss58_decode(address)
         ):
             wallet = candidate
-            local, linked, local_fingerprint = pq.local_binding(wallet)
+            local, linked, local_fingerprint = (
+                pq.local_binding(wallet)
+                if role == "coldkey"
+                else pq.local_binding(wallet, role=role)
+            )
     except (AttributeError, FileNotFoundError, OSError, ValueError, TypeError):
         wallet = None
 
@@ -2859,6 +3007,11 @@ def pq_status(
     rolling_index_note = None
     local_wallet_match = False
 
+    local_scheme = (
+        None
+        if wallet is None
+        else (pq.wallet_scheme(wallet) if role == "coldkey" else pq.wallet_scheme(wallet, role))
+    )
     if public is not None:
         local_wallet_match = bool(
             local
@@ -2866,11 +3019,15 @@ def pq_status(
             and wallet is not None
             and fp is not None
             and local_fingerprint == fp
-            and pq.wallet_scheme(wallet) == scheme
+            and local_scheme == scheme
         )
     elif isinstance(commitment, dict) and scheme == "ml-dsa-65":
-        if local and linked and wallet is not None and pq.wallet_scheme(wallet) == "ml-dsa-65":
-            local_pub = pq.wallet_pq_public_key(wallet)
+        if local and linked and wallet is not None and local_scheme == "ml-dsa-65":
+            local_pub = (
+                pq.wallet_pq_public_key(wallet)
+                if role == "coldkey"
+                else pq.wallet_pq_public_key(wallet, role)
+            )
             if (
                 local_pub is not None
                 and commitment.get("hash") is not None
@@ -2884,18 +3041,26 @@ def pq_status(
         and local
         and linked
         and wallet is not None
-        and pq.wallet_scheme(wallet) == "p384-rolling"
+        and local_scheme == "p384-rolling"
     ):
         expected_hash = (
             pq.public_bytes(commitment["hash"]) if commitment.get("hash") is not None else None
         )
-        initial = pq.wallet_initial_commitment(wallet)
+        initial = (
+            pq.wallet_initial_commitment(wallet)
+            if role == "coldkey"
+            else pq.wallet_initial_commitment(wallet, role)
+        )
         if expected_hash is not None and initial is not None and initial == expected_hash:
             rolling_index = 0
             local_wallet_match = True
         elif expected_hash is not None and resolve_rolling_index:
             try:
-                unlocked = pq.unlock_pq_signer(wallet)
+                unlocked = (
+                    pq.unlock_pq_signer(wallet)
+                    if role == "coldkey"
+                    else pq.unlock_pq_signer(wallet, role=role)
+                )
                 rolling_key = pq.recover_rolling_keypair(unlocked, expected_hash)
                 rolling_index = rolling_key.index
                 fp = pq.fingerprint(bytes(rolling_key.public_key))
@@ -2920,6 +3085,8 @@ def pq_status(
         "local_wallet_match": local_wallet_match,
         "ec_frozen": bool(frozen),
     }
+    if role != "coldkey":
+        fields["role"] = role
     if rolling_index_error is not None:
         fields["rolling_index_error"] = rolling_index_error
     if rolling_index_note is not None:

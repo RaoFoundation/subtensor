@@ -19,7 +19,7 @@ any proxy type.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.add_proxy`](/code/pallets/proxy/src/lib.rs#L336-L347) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.add_proxy`](/code/pallets/proxy/src/lib.rs#L340-L351) |
 
 ## Parameters
 
@@ -71,7 +71,7 @@ result = sub.execute_tool("add_proxy", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.add_proxy` — [`pallets/proxy/src/lib.rs#L338`](/code/pallets/proxy/src/lib.rs#L336-L347):
+`Proxy.add_proxy` — [`pallets/proxy/src/lib.rs#L342`](/code/pallets/proxy/src/lib.rs#L340-L351):
 
 ```rust
 #[pallet::call_index(1)]
@@ -88,6 +88,6 @@ pub fn add_proxy(
 }
 ```
 
-Delegates to [`add_proxy_delegate`](/code/pallets/proxy/src/lib.rs#L1195).
+Delegates to [`add_proxy_delegate`](/code/pallets/proxy/src/lib.rs#L1199).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

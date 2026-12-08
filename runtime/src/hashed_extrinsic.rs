@@ -308,6 +308,9 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 });
             }
             if let Signature::P384Rolling { pubkey, sig, next } = signature {
+                if pallet_pq_keys::EcFrozen::<Runtime>::get() {
+                    return Err(InvalidTransaction::Call.into());
+                }
                 if let Address::Id(account) = address {
                     let next_commitment = pallet_pq_keys::KeyCommitment {
                         alg: pallet_pq_keys::KeyAlg::P384Rolling,
@@ -353,6 +356,9 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 next_hash,
             } = signature
             {
+                if pallet_pq_keys::EcFrozen::<Runtime>::get() {
+                    return Err(InvalidTransaction::Call.into());
+                }
                 if let Address::Id(account) = address {
                     let Some(alg) = pallet_pq_keys::KeyAlg::from_byte(*next_alg) else {
                         return Err(InvalidTransaction::BadProof.into());
@@ -406,6 +412,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             }
             // Context is derived only from the signed address, never caller-supplied state.
             extension.1 = None;
+            extension.2 = None;
             if let Address::Raw(bytes) = address {
                 if xt.0.function.is_self_contained() {
                     return Err(InvalidTransaction::Call.into());
@@ -419,6 +426,17 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         pallet_pq_keys::PqAuthorization::HashedPq
                     }
                 };
+                let len = u32::try_from(xt.0.function.encoded_size())
+                    .map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
+                let pq_outer_kind = authorization.pq_outer_signer_kind();
+                let sudo_mode = crate::hashed_auth::classify_sudo_call_with_signer_kind(
+                    &account,
+                    &xt.0.function,
+                    pq_outer_kind,
+                );
+                let full_sudo = sudo_mode.is_full();
+                let mut validated_stateless = None;
                 match &authorization {
                     AccountAuthorization::V1(address) => {
                         let matches = matches!(
@@ -426,8 +444,58 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             (Signature::Sr25519(_), subtensor_hashed::Scheme::Sr25519)
                                 | (Signature::Ed25519(_), subtensor_hashed::Scheme::Ed25519)
                         );
-                        if !matches
-                            || !signature.verify(
+                        if !matches {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let auth_weight = crate::hashed_auth::v1_authorization_weight(
+                            address.scheme,
+                            address.generation,
+                            len,
+                        );
+                        if auth_weight.any_gt(max_block) {
+                            return Err(InvalidTransaction::ExhaustsResources.into());
+                        }
+                        let is_unregistered = !crate::HashedAccounts::is_registered(&account);
+                        if is_unregistered {
+                            if !full_sudo
+                                && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            if address.generation != 0 {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            let candidate_descriptor = subtensor_hashed::Descriptor {
+                                version: subtensor_hashed::VERSION,
+                                scheme: address.scheme,
+                                initial_commitment: subtensor_hashed::key_commitment(
+                                    address.scheme,
+                                    &address.public_key,
+                                ),
+                            };
+                            if subtensor_hashed::account_id(&candidate_descriptor)
+                                != *AsRef::<[u8; 32]>::as_ref(&account)
+                            {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                            if !signature.verify(
+                                signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
+                                &AccountId::new(address.public_key),
+                            ) {
+                                return Err(InvalidTransaction::BadProof.into());
+                            }
+                        }
+                        crate::HashedAccounts::check_authorization_with_mode(
+                            &account,
+                            address.scheme,
+                            &address.public_key,
+                            address.generation,
+                            address.next_commitment,
+                            sudo_mode,
+                        )
+                        .map_err(|_| InvalidTransaction::BadProof)?;
+                        if !is_unregistered
+                            && !signature.verify(
                                 signing_hash(address, &xt.0.function, &extension.0)?.as_slice(),
                                 &AccountId::new(address.public_key),
                             )
@@ -444,32 +512,52 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        let len = u32::try_from(xt.0.function.encoded_size())
-                            .map_err(|_| InvalidTransaction::ExhaustsResources)?;
-                        if crate::hashed_auth::falcon_authorization_weight(header.algorithm, len)
-                            .any_gt(
-                                <Runtime as frame_system::Config>::BlockWeights::get().max_block,
-                            )
+                        let is_fixed = subtensor_hashed::falcon::is_fixed_profile(header.algorithm);
+                        let is_unregistered_rotating =
+                            !is_fixed && !crate::HashedAccounts::is_registered_mldsa(&account);
+                        let enabled_allowed = if is_unregistered_rotating {
+                            full_sudo
+                        } else {
+                            sudo_mode.allows_disabled_pause()
+                        };
+                        if !enabled_allowed
+                            && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
                         {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let auth_weight = crate::hashed_auth::falcon_authorization_weight(
+                            header.algorithm,
+                            header.generation,
+                            len,
+                        );
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        if (is_fixed || is_unregistered_rotating) && header.generation != 0 {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization_pre_verify(
                             &account,
                             header.algorithm,
                             &header.public_key,
                             header.generation,
                             header.next_commitment,
+                            sudo_mode,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::falcon::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
-                        if !address.verify_encoded(&payload) {
+                        if !address.verify_signature_encoded(&payload) {
                             return Err(InvalidTransaction::BadProof.into());
+                        }
+                        crate::HashedAccounts::check_mldsa_auto_register_ready(&ticket)
+                            .map_err(|_| InvalidTransaction::BadProof)?;
+                        if is_fixed {
+                            validated_stateless = Some(ticket);
                         }
                     }
                     AccountAuthorization::MlDsa(header) => {
-                        use pallet_hashed_accounts::weights::WeightInfo;
                         if crate::PqKeys::is_bound(&account) {
                             return Err(InvalidTransaction::BadSigner.into());
                         }
@@ -478,34 +566,54 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         {
                             return Err(InvalidTransaction::BadProof.into());
                         }
-                        // Fail before matrix expansion when the protocol is disabled,
-                        // state is stale, or calibrated verification cannot fit a block.
-                        let len = u32::try_from(xt.0.function.encoded_size())
-                            .map_err(|_| InvalidTransaction::ExhaustsResources)?;
-                        let cost = <Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_mldsa65(len)
-                            .max(<Runtime as pallet_hashed_accounts::Config>::WeightInfo::authorize_mldsa65_invalid(len));
-                        if cost.any_gt(
-                            <Runtime as frame_system::Config>::BlockWeights::get().max_block,
-                        ) {
+                        let is_fixed = header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM;
+                        let is_unregistered_rotating =
+                            !is_fixed && !crate::HashedAccounts::is_registered_mldsa(&account);
+                        let enabled_allowed = if is_unregistered_rotating {
+                            full_sudo
+                        } else {
+                            sudo_mode.allows_disabled_pause()
+                        };
+                        if !enabled_allowed
+                            && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let auth_weight = crate::hashed_auth::mldsa_authorization_weight(
+                            header.algorithm,
+                            header.generation,
+                            len,
+                        );
+                        if auth_weight.any_gt(max_block) {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        if (is_fixed || is_unregistered_rotating) && header.generation != 0 {
+                            return Err(InvalidTransaction::BadProof.into());
+                        }
+                        let ticket = crate::HashedAccounts::check_mldsa_authorization_pre_verify(
                             &account,
                             header.algorithm,
                             &header.public_key,
                             header.generation,
                             header.next_commitment,
+                            sudo_mode,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         let address = subtensor_hashed::mldsa::SignerAddress::from_bytes(bytes)
                             .map_err(|_| InvalidTransaction::BadProof)?;
                         let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
-                        if !address.verify_encoded(&payload) {
+                        if !address.verify_signature_encoded(&payload) {
                             return Err(InvalidTransaction::BadProof.into());
+                        }
+                        crate::HashedAccounts::check_mldsa_auto_register_ready(&ticket)
+                            .map_err(|_| InvalidTransaction::BadProof)?;
+                        if is_fixed {
+                            validated_stateless = Some(ticket);
                         }
                     }
                 }
                 extension.1 = Some(authorization);
+                extension.2 = validated_stateless;
                 return Ok(CheckedExtrinsic {
                     inner: LegacyChecked {
                         signed: fp_self_contained::CheckedSignature::GenericDelegated(
@@ -591,6 +699,62 @@ impl GetDispatchInfo for CheckedExtrinsic {
         info
     }
 }
+impl UncheckedExtrinsic {
+    /// True iff this signed extrinsic qualifies for zero-fee Sudo/Shield-carrier exemption
+    /// (zero tip + active Sudo/wrapper/Shield-carrier signer), matching
+    /// `ChargeTransactionPaymentWrapper::validate` so signed fee RPC quotes agree with charging.
+    pub fn is_sudo_fee_exempt_quote(&self) -> bool {
+        use sp_runtime::traits::Zero as _;
+        let Self::Legacy(xt) = self;
+        let Preamble::Signed(address, _sig, extension) = &xt.0.preamble else {
+            return false;
+        };
+        let tip = ((extension.0).1).0.tip();
+        if !tip.is_zero() {
+            return false;
+        }
+        let (account, pq_kind) = if let Some(auth) = &extension.1 {
+            (auth.account(), auth.pq_outer_signer_kind())
+        } else if let Address::Id(who) = address {
+            (who.clone(), crate::hashed_auth::PqOuterSignerKind::None)
+        } else {
+            return false;
+        };
+        crate::hashed_auth::classify_sudo_call_with_signer_kind(&account, &xt.0.function, pq_kind)
+            .is_full()
+    }
+}
+
+impl CheckedExtrinsic {
+    fn signer_contexts(
+        &self,
+    ) -> (
+        Option<AccountId>,
+        Option<(AccountId, crate::hashed_auth::PqOuterSignerKind)>,
+    ) {
+        match &self.inner.signed {
+            fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(
+                account,
+                extension,
+            )) => {
+                let stateless = extension
+                    .1
+                    .as_ref()
+                    .is_some_and(AccountAuthorization::is_off_curve_stateless_fixed)
+                    .then(|| account.clone());
+                let pq_outer = extension
+                    .1
+                    .as_ref()
+                    .map(AccountAuthorization::pq_outer_signer_kind)
+                    .filter(|k| k.can_act_as_pq_parent())
+                    .map(|k| (account.clone(), k));
+                (stateless, pq_outer)
+            }
+            _ => (None, None),
+        }
+    }
+}
+
 impl Applyable for CheckedExtrinsic {
     type Call = RuntimeCall;
     fn validate<U: ValidateUnsigned<Call = RuntimeCall>>(
@@ -606,24 +770,31 @@ impl Applyable for CheckedExtrinsic {
             )) => Some(signer.clone()),
             _ => None,
         };
-        pallet_pq_keys::with_pq_authorization_for(self.pq_signed, signer, || {
-            self.inner.validate::<U>(source, info, len).map(|valid| {
-                if let Some(pallet_pq_keys::PreparedPqAuthorization::Roll { account, next }) =
-                    &self.pq_transition
-                {
-                    let (current_tag, _) =
-                        crate::PqKeys::rolling_transaction_tags(account, next.hash);
-                    // Emit the current commitment tag being consumed so at most one
-                    // rolling transaction per commitment can sit in the pool.
-                    sp_runtime::transaction_validity::ValidTransaction::with_tag_prefix(
-                        "PqKeys:P384Rolling",
-                    )
-                    .combine_with(valid)
-                    .and_provides(current_tag)
-                    .into()
-                } else {
-                    valid
-                }
+        let (stateless_signer, pq_outer_signer) = self.signer_contexts();
+        crate::hashed_auth::with_stateless_pq_signer(stateless_signer, || {
+            crate::hashed_auth::with_pq_outer_signer(pq_outer_signer, || {
+                pallet_pq_keys::with_pq_authorization_for(self.pq_signed, signer, || {
+                    self.inner.validate::<U>(source, info, len).map(|valid| {
+                        if let Some(pallet_pq_keys::PreparedPqAuthorization::Roll {
+                            account,
+                            next,
+                        }) = &self.pq_transition
+                        {
+                            let (current_tag, _) =
+                                crate::PqKeys::rolling_transaction_tags(account, next.hash);
+                            // Emit the current commitment tag being consumed so at most one
+                            // rolling transaction per commitment can sit in the pool.
+                            sp_runtime::transaction_validity::ValidTransaction::with_tag_prefix(
+                                "PqKeys:P384Rolling",
+                            )
+                            .combine_with(valid)
+                            .and_provides(current_tag)
+                            .into()
+                        } else {
+                            valid
+                        }
+                    })
+                })
             })
         })
     }
@@ -632,64 +803,93 @@ impl Applyable for CheckedExtrinsic {
         info: &DispatchInfoOf<RuntimeCall>,
         len: usize,
     ) -> sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>> {
-        crate::hashed_auth::with_registration_extrinsic_length(len, || {
-            let pq_signed = self.pq_signed;
-            let signer = match &self.inner.signed {
-                fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(
-                    signer,
-                    _,
-                )) => Some(signer.clone()),
-                _ => None,
-            };
-            let authorized = matches!(&self.inner.signed,
-                fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
-            if !authorized && !pq_signed.is_pq() {
-                return self.inner.apply::<U>(info, len);
-            }
-            let pq_transition = self.pq_transition;
-            let inner = self.inner;
-            frame_support::storage::transactional::with_transaction_opaque_err(|| -> frame_support::storage::TransactionOutcome<sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>>> {
-                // Keep permanently PQ-bound accounts sufficient so balance draining
-                // cannot reap the account and reset its nonce (#34).
-                if pq_signed == pallet_pq_keys::PqAuthorization::PqKeys
-                    && let Some(ref who) = signer
-                    && frame_system::Account::<Runtime>::get(who).sufficients == 0
-                {
-                    frame_system::Pallet::<Runtime>::inc_sufficients(who);
-                }
-                // Run the authenticated key transition inside the outer validity
-                // transaction so validity errors (nonce/payment/weight) roll back,
-                // while Ok(Err(DispatchError)) still commits the transition (#51).
-                if let Some(ref transition) = pq_transition {
-                    let transition_result = match transition {
-                        pallet_pq_keys::PreparedPqAuthorization::Roll { account, next } => {
-                            crate::PqKeys::commit_p384_rotation(account, *next)
+        let (stateless_signer, pq_outer_signer) = self.signer_contexts();
+        crate::hashed_auth::with_stateless_pq_signer(stateless_signer, || {
+            crate::hashed_auth::with_pq_outer_signer(pq_outer_signer, || {
+                let full_sudo = match &self.inner.signed {
+                    fp_self_contained::CheckedSignature::GenericDelegated(
+                        ExtrinsicFormat::Signed(account, _),
+                    ) => crate::hashed_auth::is_active_sudo_call(account, &self.inner.function),
+                    _ => false,
+                };
+                crate::hashed_auth::with_full_sudo_override(full_sudo, || {
+                    crate::hashed_auth::with_registration_extrinsic_length(len, || {
+                        let pq_signed = self.pq_signed;
+                        let signer = match &self.inner.signed {
+                            fp_self_contained::CheckedSignature::GenericDelegated(
+                                ExtrinsicFormat::Signed(signer, _),
+                            ) => Some(signer.clone()),
+                            _ => None,
+                        };
+                        let authorized = matches!(&self.inner.signed,
+                            fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
+                        if !authorized && !pq_signed.is_pq() {
+                            return self.inner.apply::<U>(info, len);
                         }
-                        pallet_pq_keys::PreparedPqAuthorization::Reveal { account, public } => {
-                            crate::PqKeys::reveal_committed_ml_dsa(account, public.clone())
-                        }
-                    };
-                    if transition_result.is_err() {
-                        return frame_support::storage::TransactionOutcome::Rollback(Err(
-                            InvalidTransaction::Stale.into(),
-                        ));
-                    }
-                }
-                let result = pallet_pq_keys::with_pq_authorization_for(pq_signed, signer, || {
-                    inner.apply::<U>(info, len)
-                });
-                if result.is_ok() {
-                    frame_support::storage::TransactionOutcome::Commit(result)
-                } else {
-                    frame_support::storage::TransactionOutcome::Rollback(result)
-                }
+                        let pq_transition = self.pq_transition;
+                        let inner = self.inner;
+                        frame_support::storage::transactional::with_transaction_opaque_err(|| -> frame_support::storage::TransactionOutcome<sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>>> {
+                            // Keep permanently PQ-bound accounts sufficient so balance draining
+                            // cannot reap the account and reset its nonce (#34).
+                            if pq_signed == pallet_pq_keys::PqAuthorization::PqKeys
+                                && let Some(ref who) = signer
+                                && frame_system::Account::<Runtime>::get(who).sufficients == 0
+                            {
+                                frame_system::Pallet::<Runtime>::inc_sufficients(who);
+                            }
+                            // Run the authenticated key transition inside the outer validity
+                            // transaction so validity errors (nonce/payment/weight) roll back,
+                            // while Ok(Err(DispatchError)) still commits the transition (#51).
+                            if let Some(ref transition) = pq_transition {
+                                let transition_result = match transition {
+                                    pallet_pq_keys::PreparedPqAuthorization::Roll { account, next } => {
+                                        crate::PqKeys::commit_p384_rotation(account, *next)
+                                    }
+                                    pallet_pq_keys::PreparedPqAuthorization::Reveal { account, public } => {
+                                        crate::PqKeys::reveal_committed_ml_dsa(account, public.clone())
+                                    }
+                                };
+                                if transition_result.is_err() {
+                                    return frame_support::storage::TransactionOutcome::Rollback(Err(
+                                        InvalidTransaction::Stale.into(),
+                                    ));
+                                }
+                            }
+                            let result = pallet_pq_keys::with_pq_authorization_for(pq_signed, signer, || {
+                                inner.apply::<U>(info, len)
+                            });
+                            if result.is_ok() {
+                                frame_support::storage::TransactionOutcome::Commit(result)
+                            } else {
+                                frame_support::storage::TransactionOutcome::Rollback(result)
+                            }
+                        })
+                        .map_err(|_| InvalidTransaction::ExhaustsResources)?
+                    })
+                })
             })
-            .map_err(|_| InvalidTransaction::ExhaustsResources)?
         })
     }
     fn call(&self) -> &RuntimeCall {
         &self.inner.function
     }
+}
+
+/// Unwrap a single-level `Utility::batch_all([HashedAccounts::check_registration_deposit, inner])`
+/// wrapper used to cap first-spend off-curve auto-registration deposits without breaking top-level
+/// call rules (`MevShield::submit_encrypted`, `ColdkeyPaysFeeCalls`, `Proxy::proxy` `RealPaysFee`).
+pub(crate) fn unwrap_deposit_guarded_call(call: &RuntimeCall) -> &RuntimeCall {
+    if let RuntimeCall::Utility(crate::pallet_utility::Call::batch_all { calls }) = call
+        && let [
+            RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::check_registration_deposit {
+                ..
+            }),
+            inner,
+        ] = calls.as_slice()
+    {
+        return inner;
+    }
+    call
 }
 
 /// Syntactic proposer recognition, not authorization. The API's extrinsic
@@ -704,8 +904,8 @@ pub(crate) fn shielded_transaction(
     if !matches!(xt.0.preamble, Preamble::Signed(..)) {
         return None;
     }
-    let RuntimeCall::MevShield(call) = xt.0.function else {
+    let RuntimeCall::MevShield(call) = unwrap_deposit_guarded_call(&xt.0.function) else {
         return None;
     };
-    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(&call)?)
+    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(call)?)
 }

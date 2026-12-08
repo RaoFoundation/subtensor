@@ -742,6 +742,128 @@ fn mini_secret_from_mnemonic<'py>(
     Ok(PyBytes::new(py, secret.as_slice()))
 }
 
+#[pyfunction]
+#[pyo3(signature = (mnemonic, password=None, suri_path="", classical_scheme=0))]
+fn derive_substrate_suri_address<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    password: Option<&str>,
+    suri_path: &str,
+    classical_scheme: u8,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let addr = keys::derive_substrate_suri_address(mnemonic, password, suri_path, classical_scheme)
+        .map_err(to_py_err)?;
+    Ok(PyBytes::new(py, &addr))
+}
+
+#[pyfunction]
+#[pyo3(signature = (mnemonic, password=None, suri_path="", classical_scheme=0))]
+fn derive_substrate_suri_pq_seed<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    password: Option<&str>,
+    suri_path: &str,
+    classical_scheme: u8,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed = keys::derive_substrate_suri_pq_seed(mnemonic, password, suri_path, classical_scheme)
+        .map_err(to_py_err)?;
+    Ok(PyBytes::new(py, seed.as_slice()))
+}
+
+#[cfg(feature = "pq-prover")]
+#[pyfunction]
+#[pyo3(signature = (mnemonic, pq_public, key_alg, genesis_hash, password="", suri_path="", address=None, classical_scheme=0))]
+#[allow(clippy::too_many_arguments)]
+fn prove_mnemonic_migration<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    pq_public: &[u8],
+    key_alg: u8,
+    genesis_hash: &[u8],
+    password: &str,
+    suri_path: &str,
+    address: Option<&[u8]>,
+    classical_scheme: u8,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let expected = address.map(self::address).transpose()?;
+    let genesis_hash = self::address(genesis_hash)?;
+    let receipt = py.allow_threads(|| {
+        bittensor_core::pq_prover::prove_substrate_mnemonic_migration(
+            mnemonic,
+            password,
+            suri_path,
+            expected,
+            key_alg,
+            pq_public,
+            genesis_hash,
+            classical_scheme,
+        )
+    });
+    Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
+}
+
+#[cfg(feature = "pq-prover")]
+#[pyfunction]
+#[pyo3(signature = (mnemonic, path, address, pq_public, key_alg, genesis_hash, passphrase=""))]
+#[allow(clippy::too_many_arguments)]
+fn prove_ledger_mnemonic_migration<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    path: Vec<u32>,
+    address: &[u8],
+    pq_public: &[u8],
+    key_alg: u8,
+    genesis_hash: &[u8],
+    passphrase: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let address = self::address(address)?;
+    let genesis_hash = self::address(genesis_hash)?;
+    let receipt = py.allow_threads(|| {
+        bittensor_core::pq_prover::prove_ledger_mnemonic_migration(
+            mnemonic,
+            passphrase,
+            &path,
+            address,
+            key_alg,
+            pq_public,
+            genesis_hash,
+        )
+    });
+    Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
+}
+
+#[cfg(feature = "pq-prover")]
+#[pyfunction]
+#[pyo3(signature = (mnemonic, path, address, pq_public, key_alg, genesis_hash, passphrase=""))]
+#[allow(clippy::too_many_arguments)]
+fn prove_evm_mnemonic_migration<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    path: Vec<u32>,
+    address: &[u8],
+    pq_public: &[u8],
+    key_alg: u8,
+    genesis_hash: &[u8],
+    passphrase: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let address: [u8; 20] = address
+        .try_into()
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("H160 address must be 20 bytes"))?;
+    let genesis_hash = self::address(genesis_hash)?;
+    let receipt = py.allow_threads(|| {
+        bittensor_core::pq_prover::prove_evm_mnemonic_migration(
+            mnemonic,
+            passphrase,
+            &path,
+            address,
+            key_alg,
+            pq_public,
+            genesis_hash,
+        )
+    });
+    Ok(PyBytes::new(py, &receipt.map_err(to_py_err)?))
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PqMigrationKeypairPy>()?;
     module.add_class::<P384RollingKeypairPy>()?;
@@ -749,6 +871,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SlhPqMigrationKeypairPy>()?;
     module.add_class::<SlhPqMigrationSignerPy>()?;
     module.add_function(wrap_pyfunction!(mini_secret_from_mnemonic, module)?)?;
+    module.add_function(wrap_pyfunction!(derive_substrate_suri_address, module)?)?;
+    module.add_function(wrap_pyfunction!(derive_substrate_suri_pq_seed, module)?)?;
     module.add_function(wrap_pyfunction!(verify_pq_transaction, module)?)?;
     module.add(
         "PQ_MIGRATION_SIGNATURE_VERSION",
@@ -760,6 +884,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     #[cfg(feature = "pq-prover")]
     module.add_function(wrap_pyfunction!(migrate_proof, module)?)?;
+    #[cfg(feature = "pq-prover")]
+    module.add_function(wrap_pyfunction!(prove_mnemonic_migration, module)?)?;
     module.add_function(wrap_pyfunction!(bip39_seed_from_mnemonic, module)?)?;
     module.add_function(wrap_pyfunction!(parse_bip32_path, module)?)?;
     module.add_function(wrap_pyfunction!(ledger_path, module)?)?;
@@ -772,5 +898,9 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(prove_ledger_migration, module)?)?;
     #[cfg(feature = "pq-prover")]
     module.add_function(wrap_pyfunction!(prove_evm_migration, module)?)?;
+    #[cfg(feature = "pq-prover")]
+    module.add_function(wrap_pyfunction!(prove_ledger_mnemonic_migration, module)?)?;
+    #[cfg(feature = "pq-prover")]
+    module.add_function(wrap_pyfunction!(prove_evm_mnemonic_migration, module)?)?;
     Ok(())
 }

@@ -36,6 +36,11 @@ pub const RISC0_EVM_SEED_IMAGE_ID: [u8; 32] = [
     0x0d, 0x36, 0x44, 0xb4, 0x50, 0x79, 0x82, 0x7b, 0x55, 0x29, 0x7c, 0xdf, 0x59, 0xd5, 0xb2, 0x97,
     0xef, 0xee, 0xcd, 0x32, 0x60, 0x24, 0x0c, 0xa7, 0x4a, 0xde, 0xa3, 0x7e, 0xb9, 0x1b, 0x30, 0x95,
 ];
+/// SHA-256 image ID of the reviewed in-guest BIP-39 PBKDF2 + SURI + SLH-DSA migration guest.
+pub const RISC0_MNEMONIC_MIGRATION_IMAGE_ID: [u8; 32] = [
+    0x19, 0x1a, 0xca, 0x92, 0x35, 0x4c, 0xa8, 0x1e, 0x1a, 0x48, 0xfe, 0x2b, 0xed, 0x83, 0x21, 0x5f,
+    0x10, 0x16, 0xb3, 0x50, 0x90, 0x01, 0xe4, 0x6d, 0x34, 0xe7, 0xaa, 0x65, 0x4c, 0x12, 0x0d, 0x8c,
+];
 /// Bounded calldata must include the 223,371-byte Borsh receipt of the benchmark guest.
 pub const MAX_RISC0_RECEIPT_LEN: usize = 256 * 1024;
 
@@ -79,22 +84,25 @@ fn decode_envelope(proof: &[u8]) -> Option<(SuccinctReceipt<ReceiptClaim>, Journ
     Some((inner, encoded_journal))
 }
 
-fn decode_receipt(
+fn decode_receipt_any(
     journal: &[u8],
     proof: &[u8],
-    image_id: [u8; 32],
+    image_ids: &[[u8; 32]],
 ) -> Option<SuccinctReceipt<ReceiptClaim>> {
     let (inner, encoded_journal) = decode_envelope(proof)?;
-    let expected = ReceiptClaim::ok(
-        risc0_zkp::core::digest::Digest::from(image_id),
-        MaybePruned::Pruned(journal.digest()),
-    );
-    if (!journal.is_empty() && encoded_journal.bytes.as_slice() != journal)
-        || inner.claim.digest() != expected.digest()
-    {
+    if !journal.is_empty() && encoded_journal.bytes.as_slice() != journal {
         return None;
     }
-    Some(inner)
+    let claim_digest = inner.claim.digest();
+    let journal_digest = journal.digest();
+    let matched = image_ids.iter().any(|&image_id| {
+        let expected = ReceiptClaim::ok(
+            risc0_zkp::core::digest::Digest::from(image_id),
+            MaybePruned::Pruned(journal_digest),
+        );
+        claim_digest == expected.digest()
+    });
+    matched.then_some(inner)
 }
 
 /// The image-specific journal and claim are checked by full verification after these
@@ -104,7 +112,12 @@ pub(crate) fn valid_proof_shape(proof: &[u8]) -> bool {
 }
 
 pub fn verify_image(journal: &[u8], proof: &[u8], image_id: [u8; 32]) -> bool {
-    decode_receipt(journal, proof, image_id).is_some_and(|inner| inner.verify_integrity().is_ok())
+    verify_image_any(journal, proof, &[image_id])
+}
+
+pub fn verify_image_any(journal: &[u8], proof: &[u8], image_ids: &[[u8; 32]]) -> bool {
+    decode_receipt_any(journal, proof, image_ids)
+        .is_some_and(|inner| inner.verify_integrity().is_ok())
 }
 
 /// Statement bytes are the protocol journal bytes, not SCALE enum discriminants.
@@ -115,5 +128,9 @@ pub fn verify_statement(statement: u8, journal: &[u8], proof: &[u8]) -> bool {
         0x10 => RISC0_EVM_SEED_IMAGE_ID,
         _ => return false,
     };
-    verify_image(journal, proof, image_id)
+    verify_image_any(
+        journal,
+        proof,
+        &[image_id, RISC0_MNEMONIC_MIGRATION_IMAGE_ID],
+    )
 }

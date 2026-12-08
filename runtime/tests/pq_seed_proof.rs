@@ -50,15 +50,24 @@ fn ledger_receipt_migrates_through_executive() {
     assert_eq!(&expected, journal);
     new_test_ext().execute_with(|| {
         frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
-        apply_unsigned(RuntimeCall::PqKeys(
-            pallet_pq_keys::Call::migrate_with_seed_proof {
-                address: address.clone(),
-                statement: SeedStatement::LedgerEd25519Bip32,
-                scheme: PqScheme::MlDsa65,
-                pq_public: pq_public.to_vec().try_into().expect("bounded public key"),
-                proof: receipt.to_vec().try_into().expect("bounded receipt"),
-            },
-        ));
+        let call = RuntimeCall::PqKeys(pallet_pq_keys::Call::migrate_with_seed_proof {
+            address: address.clone(),
+            statement: SeedStatement::LedgerEd25519Bip32,
+            scheme: PqScheme::MlDsa65,
+            pq_public: pq_public.to_vec().try_into().expect("bounded public key"),
+            proof: receipt.to_vec().try_into().expect("bounded receipt"),
+        });
+        assert!(
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::new_bare(call.clone()),
+                System::parent_hash(),
+            )
+            .is_err(),
+            "stateless accounts must be rejected before unsigned proof verification"
+        );
+        frame_system::Pallet::<Runtime>::inc_providers(&address);
+        apply_unsigned(call);
         assert!(pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(address));
         assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
         assert_eq!(
@@ -88,15 +97,25 @@ fn evm_receipt_migrates_through_executive() {
             proof: receipt.to_vec().try_into().expect("bounded receipt"),
         });
         assert!(!codec::Encode::encode(&call).is_empty());
-        apply_unsigned(call);
-        assert!(pallet_pq_keys::PqKeyOfH160::<Runtime>::contains_key(
-            address
-        ));
+        assert!(
+            Executive::validate_transaction(
+                sp_runtime::transaction_validity::TransactionSource::External,
+                UncheckedExtrinsic::new_bare(call.clone()),
+                System::parent_hash(),
+            )
+            .is_err(),
+            "stateless H160 accounts must be rejected before unsigned proof verification"
+        );
         let mapped =
             <node_subtensor_runtime::Runtime as pallet_pq_keys::Config>::h160_binding_account(
                 address,
             )
             .expect("fixture H160 maps to its native balance account");
+        frame_system::Pallet::<Runtime>::inc_providers(&mapped);
+        apply_unsigned(call);
+        assert!(pallet_pq_keys::PqKeyOfH160::<Runtime>::contains_key(
+            address
+        ));
         let mirrored = pallet_pq_keys::PqKeyOf::<Runtime>::get(mapped)
             .expect("H160 migration writes the native mirror");
         let h160_binding = pallet_pq_keys::PqKeyOfH160::<Runtime>::get(address)

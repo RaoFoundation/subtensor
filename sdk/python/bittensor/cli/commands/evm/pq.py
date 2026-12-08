@@ -285,9 +285,12 @@ async def _bind_chain(
     committed = migration_type is not None
     if committed:
         algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
+        commit_hash = derivation.get("commitment_hash") or bytes.fromhex(
+            commitment(derivation["pq_public"], algorithm)
+        )
         binding_commitment = {
             "alg": algorithm,
-            "hash": bytes.fromhex(commitment(derivation["pq_public"], algorithm)),
+            "hash": commit_hash,
         }
         call = await client._substrate.raw.compose_call(
             "PqKeys",
@@ -340,9 +343,49 @@ async def _bind_chain(
         "block_hash": result.block_hash,
         "verified": True,
     }
-    if migration_type != "p384-rolling":
+    if migration_type != "p384-rolling" and derivation.get("pq_public"):
         fields["pq_key"] = "0x" + derivation["pq_public"].hex()
     return fields
+
+
+def _read_saved_evm_pq_commitment(
+    destination: Any,
+    *,
+    h160_hex: str,
+    migration_type: str,
+) -> tuple[bytes, Optional[bytes]]:
+    """Read and validate the saved local PQ wallet's commitment for external EIP-191 binding."""
+    secret_path = Path(destination.coldkey_file.path)
+    pub_path = Path(destination.coldkeypub_file.path)
+    if not secret_path.is_file() or not pub_path.is_file():
+        raise ValueError(
+            f"PQ wallet {destination.name!r} was not found; run `--prepare-message` first "
+            "to generate and save the local PQ wallet"
+        )
+    meta = json.loads(pub_path.read_text())
+    saved_h160 = meta.get("h160") or meta.get("evmAddress")
+    if not saved_h160 or normalize_h160(saved_h160) != h160_hex:
+        raise ValueError(
+            f"PQ wallet {destination.name!r} is linked to {saved_h160!r}, not {h160_hex}"
+        )
+    saved_type = meta.get("pqKeyType")
+    if saved_type != migration_type:
+        raise ValueError(
+            f"PQ wallet {destination.name!r} has scheme {saved_type!r}, not {migration_type!r}"
+        )
+    if migration_type == "p384-rolling":
+        raw_commit = meta.get("pqInitialCommitment")
+        if not raw_commit:
+            raise ValueError("PQ wallet is missing pqInitialCommitment metadata")
+        commit_bytes = bytes.fromhex(str(raw_commit).removeprefix("0x"))
+        if len(commit_bytes) != 32:
+            raise ValueError("PQ wallet pqInitialCommitment must be 32 bytes")
+        return commit_bytes, None
+    raw_pub = meta.get("pqPublicKey")
+    if not raw_pub:
+        raise ValueError("PQ wallet is missing pqPublicKey metadata")
+    pq_pub_bytes = bytes.fromhex(str(raw_pub).removeprefix("0x"))
+    return bytes.fromhex(commitment(pq_pub_bytes, "MlDsa65")), pq_pub_bytes
 
 
 @with_tx_globals
@@ -375,15 +418,56 @@ def bind(
         help="Read the new PQ keyfile password and confirmation from stdin.",
     ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
+    address: Optional[str] = typer.Option(
+        None,
+        "--address",
+        help="0x EVM H160 address for external EIP-191 signing (MetaMask, Ledger ETH, MPC).",
+    ),
+    prepare_message: bool = typer.Option(
+        False,
+        "--prepare-message",
+        help="Generate/save a local PQ wallet and print the EIP-191 message to sign externally.",
+    ),
+    eth_signature: Optional[str] = typer.Option(
+        None,
+        "--eth-signature",
+        help="65-byte 0x-hex EIP-191 signature from an external Ethereum signer.",
+    ),
 ):
     """Bind an Ethereum H160 to a tagged PQ commitment; EC transactions are refused afterwards."""
     app_ctx = ctx_of(ctx)
     # Direct callers receive Typer's declaration object for omitted options.
     if not isinstance(overwrite, bool):
         overwrite = bool(overwrite.default)
+    if isinstance(address, typer.models.OptionInfo):
+        address = address.default
+    if not isinstance(prepare_message, bool):
+        prepare_message = bool(prepare_message.default)
+    if isinstance(eth_signature, typer.models.OptionInfo):
+        eth_signature = eth_signature.default
     if migration_type not in ("ml-dsa-65", "p384-rolling"):
         app_ctx.output.error("--type must be ml-dsa-65 or p384-rolling")
         raise typer.Exit(2)
+    external_eip191 = bool(address is not None or prepare_message or eth_signature is not None)
+    if external_eip191:
+        if private_key_stdin or mnemonic_stdin or passphrase_stdin:
+            app_ctx.output.error(
+                "--address / --prepare-message / --eth-signature cannot be combined with "
+                "--private-key-stdin, --mnemonic-stdin, or --passphrase-stdin"
+            )
+            raise typer.Exit(2)
+        if prepare_message and eth_signature is not None:
+            app_ctx.output.error("--prepare-message and --eth-signature are mutually exclusive")
+            raise typer.Exit(2)
+        if not address:
+            app_ctx.output.error("--address is required with --prepare-message or --eth-signature")
+            raise typer.Exit(2)
+        if not prepare_message and eth_signature is None:
+            app_ctx.output.error(
+                "pass either --prepare-message (step 1) or --eth-signature 0x... (step 2) "
+                "with --address"
+            )
+            raise typer.Exit(2)
     if private_key_stdin and mnemonic_stdin:
         app_ctx.output.error("choose one of --private-key-stdin or --mnemonic-stdin")
         raise typer.Exit(2)
@@ -398,6 +482,204 @@ def bind(
     public_keyfile = Path(destination.coldkeypub_file.path)
     generated_mnemonic: Optional[str] = None
     try:
+        if external_eip191:
+            assert address is not None
+            h160_hex, h160_bytes = _h160(address)
+            mapped = bytes(bittensor_core.evm_mapped_account(h160_bytes))
+            algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
+            key_alg = 0 if migration_type == "p384-rolling" else 1
+            dest_exists = keyfile.exists() or public_keyfile.exists()
+            if prepare_message:
+                if getattr(app_ctx, "dry_run", False):
+                    app_ctx.output.detail(
+                        "PQ EVM external binding message",
+                        {
+                            "dry_run": True,
+                            "address": h160_hex,
+                            "mapped_ss58": _mapped_ss58(mapped),
+                            "pq_wallet": pq_wallet_name,
+                            "scheme": migration_type,
+                            "algorithm": algorithm,
+                        },
+                    )
+                    return
+                genesis = app_ctx.run(_chain_genesis)
+                app_ctx.run(lambda client: _bind_precheck_for_bind(client, h160_hex, mapped))
+                if dest_exists:
+                    commit_bytes, pq_pub_bytes = _read_saved_evm_pq_commitment(
+                        destination, h160_hex=h160_hex, migration_type=migration_type
+                    )
+                else:
+                    generated_mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
+                    key = bittensor_core.PqMigrationKeypair.from_mnemonic(generated_mnemonic)
+                    if migration_type == "p384-rolling":
+                        commit_bytes = bytes(key.p384_rolling_keypair(0).commitment)
+                        pq_pub_bytes = None
+                    else:
+                        pq_pub_bytes = bytes(key.public_key)
+                        commit_bytes = bytes.fromhex(commitment(pq_pub_bytes, "MlDsa65"))
+                    if hasattr(app_ctx.output, "mnemonic"):
+                        app_ctx.output.mnemonic("PQ EVM wallet", generated_mnemonic)
+                    else:
+                        app_ctx.output.alert(
+                            "BACK UP THIS NEW PQ WALLET MNEMONIC NOW; it is shown only once."
+                        )
+                        app_ctx.output.message(generated_mnemonic)
+                    error_scope = (
+                        app_ctx.output.with_error_data({"mnemonic": generated_mnemonic})
+                        if hasattr(app_ctx.output, "with_error_data")
+                        else contextlib.nullcontext()
+                    )
+                    with error_scope:
+                        password = _password(app_ctx, stdin=password_stdin, confirm=True)
+                        linked = SimpleNamespace(
+                            coldkeypub=Keypair(ss58_address=_mapped_ss58(mapped))
+                        )
+                        save_wallet(
+                            key,
+                            linked,
+                            destination,
+                            password,
+                            pq_key_type=migration_type,
+                            overwrite=False,
+                            extra_public_metadata={"h160": h160_hex},
+                        )
+                message_bytes = bytes(
+                    bittensor_core.evm_commitment_bind_message(
+                        genesis, h160_bytes, key_alg, commit_bytes
+                    )
+                )
+                prep_fields: dict[str, Any] = {
+                    "address": h160_hex,
+                    "mapped_ss58": _mapped_ss58(mapped),
+                    "pq_wallet": pq_wallet_name,
+                    "scheme": migration_type,
+                    "algorithm": algorithm,
+                    "commitment": "0x" + commit_bytes.hex(),
+                    "genesis_hash": "0x" + genesis.hex(),
+                    "message": message_bytes.decode("utf-8"),
+                    "message_hex": "0x" + message_bytes.hex(),
+                    "next_step": (
+                        f"sign this EIP-191 message with {h160_hex} (MetaMask/Ledger/wallet), "
+                        f"then run: btcli evm bind --address {h160_hex} "
+                        f"--pq-wallet.name {pq_wallet_name} --type {migration_type} "
+                        "--eth-signature 0x<65-byte-sig>"
+                    ),
+                }
+                if pq_pub_bytes is not None:
+                    prep_fields["pq_key"] = "0x" + pq_pub_bytes.hex()
+                if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
+                    prep_fields["mnemonic"] = generated_mnemonic
+                app_ctx.output.detail("PQ EVM external binding message", prep_fields)
+                if generated_mnemonic is not None and hasattr(
+                    app_ctx.output, "mnemonic_clear_hint"
+                ):
+                    app_ctx.output.mnemonic_clear_hint()
+                return
+
+            # Step 2: submit an externally produced EIP-191 signature for the saved PQ wallet.
+            assert eth_signature is not None
+            eth_sig_bytes = _hex(eth_signature, "--eth-signature", 65)
+            commit_bytes, pq_pub_bytes = _read_saved_evm_pq_commitment(
+                destination, h160_hex=h160_hex, migration_type=migration_type
+            )
+            if getattr(app_ctx, "dry_run", False):
+                app_ctx.output.detail(
+                    "PQ EVM binding",
+                    {
+                        "dry_run": True,
+                        "address": h160_hex,
+                        "mapped_ss58": _mapped_ss58(mapped),
+                        "pq_wallet": pq_wallet_name,
+                        "scheme": migration_type,
+                        "algorithm": algorithm,
+                        "commitment": "0x" + commit_bytes.hex(),
+                    },
+                )
+                return
+            existing = app_ctx.run(lambda client: _bind_precheck_for_bind(client, h160_hex, mapped))
+            repairing_one_sided = False
+            if existing is not None:
+                expected_record = {"alg": algorithm, "hash": "0x" + commit_bytes.hex()}
+
+                def _matches_commit(rec: Any) -> bool:
+                    if not isinstance(rec, dict):
+                        return False
+                    rec_alg = rec.get("alg")
+                    if isinstance(rec_alg, dict):
+                        rec_alg = next(iter(rec_alg), None)
+                    raw_hash = rec.get("hash")
+                    rec_hash = (
+                        "0x" + bytes.fromhex(raw_hash.removeprefix("0x")).hex()
+                        if isinstance(raw_hash, str)
+                        else ("0x" + bytes(raw_hash).hex() if raw_hash is not None else None)
+                    )
+                    return (
+                        rec_alg
+                        in (
+                            algorithm,
+                            algorithm[0].lower() + algorithm[1:],
+                        )
+                        and rec_hash == expected_record["hash"]
+                    )
+
+                if existing.get("one_sided"):
+                    h160_present = (
+                        existing["bound"] is not None or existing["committed"] is not None
+                    )
+                    present_committed = (
+                        existing["committed"] if h160_present else existing["mapped_committed"]
+                    )
+                    if not _matches_commit(present_committed):
+                        raise ValueError(
+                            "existing one-sided on-chain binding does not match this PQ wallet's "
+                            "commitment"
+                        )
+                    repairing_one_sided = True
+                else:
+                    if not (
+                        _matches_commit(existing["committed"])
+                        and _matches_commit(existing["mapped_committed"])
+                    ):
+                        raise ValueError(
+                            "on-chain PQ key or commitment does not match this PQ wallet"
+                        )
+                    app_ctx.output.detail(
+                        "PQ EVM binding",
+                        {
+                            "address": h160_hex,
+                            "algorithm": algorithm,
+                            "commitment": "0x" + commit_bytes.hex(),
+                            "verified": True,
+                            "already_bound": True,
+                            "wallet_saved": False,
+                            "pq_wallet": pq_wallet_name,
+                        },
+                    )
+                    return
+
+            app_ctx.output.alert(
+                "After binding, ordinary Ethereum ECDSA transactions from this H160 will be "
+                "refused."
+            )
+            app_ctx.confirm(f"Permanently bind {h160_hex} to {migration_type}?")
+            derived = {
+                "h160": h160_bytes,
+                "mapped_account": mapped,
+                "migration_type": migration_type,
+                "commitment_hash": commit_bytes,
+                "pq_public": pq_pub_bytes,
+                "eth_signature": eth_sig_bytes,
+            }
+            submit_bind = (
+                (lambda client: _bind_chain(client, app_ctx, derived, allow_one_sided=True))
+                if repairing_one_sided
+                else (lambda client: _bind_chain(client, app_ctx, derived))
+            )
+            fields = app_ctx.run(submit_bind)
+            app_ctx.output.detail("PQ EVM binding", fields)
+            return
+
         derivation_path = _path(index, path)
         dest_exists = keyfile.exists() or public_keyfile.exists()
         if private_key_stdin and dest_exists:

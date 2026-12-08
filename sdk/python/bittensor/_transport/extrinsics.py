@@ -331,6 +331,34 @@ def _normalize_signature(signature: bytes | str, default_version: int) -> tuple[
     return signature, default_version
 
 
+_PQ_VARIANTS = (3, 4, 5, 6, 7)
+_PQ_P384_ROLLING_LEN = 49 + 96 + 32
+_PQ_P384_TRANSITION_LEN = 49 + 96 + 1 + 32
+_PQ_MLDSA_RAW_LEN = 3309
+_PQ_MLDSA_REVEAL_BODY_LEN = 1953 + 3312
+_PQ_SLH_RAW_LEN = 7856
+
+
+def _strip_pq_variant_prefix(signature: bytes, default_version: int) -> tuple[bytes, int]:
+    """Accept an optional leading MultiSignature variant byte for external PQ signers."""
+    if not signature:
+        return signature, default_version
+    prefix = signature[0]
+    if prefix not in _PQ_VARIANTS:
+        return signature, default_version
+    body_len = len(signature) - 1
+    expected_lengths = {
+        3: (_PQ_MLDSA_RAW_LEN, 32 + _PQ_MLDSA_RAW_LEN),
+        4: (_PQ_P384_ROLLING_LEN,),
+        5: (_PQ_MLDSA_REVEAL_BODY_LEN, 32 + _PQ_MLDSA_REVEAL_BODY_LEN),
+        6: (_PQ_SLH_RAW_LEN, 32 + _PQ_SLH_RAW_LEN),
+        7: (_PQ_P384_TRANSITION_LEN,),
+    }
+    if body_len in expected_lengths[prefix]:
+        return signature[1:], prefix
+    return signature, default_version
+
+
 def attach_signature(
     codec: RuntimeCodec,
     unsigned: UnsignedExtrinsic,
@@ -343,37 +371,53 @@ def attach_signature(
     is spliced back in from its raw bytes, so nothing needs re-composing.
     """
     signature, signature_version = _normalize_signature(signature, unsigned.crypto_type)
-    if signature_version in (3, 4, 5, 6, 7) and not unsigned._pq_migration:
+    if unsigned._pq_migration:
+        signature, signature_version = _strip_pq_variant_prefix(signature, signature_version)
+    if signature_version in _PQ_VARIANTS and not unsigned._pq_migration:
         raise ValueError("hashed accounts require the synchronized local wallet signing path")
     if unsigned._pq_migration:
-        if signature_version not in (3, 4, 5, 6, 7):
+        if signature_version not in _PQ_VARIANTS:
             raise ValueError("PQ migration requires a supported signature variant")
-        if signature_version == 4 and len(signature) != 49 + 96 + 32:
+        if signature_version == 4 and len(signature) != _PQ_P384_ROLLING_LEN:
             raise ValueError(
                 "P-384 rolling signature must contain pubkey, r||s, and next commitment"
             )
-        if signature_version == 7 and len(signature) != 49 + 96 + 1 + 32:
+        if signature_version == 7 and len(signature) != _PQ_P384_TRANSITION_LEN:
             raise ValueError(
                 "P-384 rolling transition signature must contain pubkey, r||s, next_alg, "
                 "and next commitment"
             )
-        if signature_version in (3, 5):
-            expected = 32 + (3309 if signature_version == 3 else 1953 + 3312)
-            if len(signature) != expected or signature[:32] != unsigned.public_key:
+        if signature_version == 3:
+            if len(signature) == _PQ_MLDSA_RAW_LEN:
+                pass
+            elif len(signature) == 32 + _PQ_MLDSA_RAW_LEN and signature[:32] == unsigned.public_key:
+                signature = signature[32:]
+            else:
                 raise ValueError(
                     "PQ migration signature must contain the linked account and ML-DSA-65 fields"
                 )
-            if signature_version == 3:
-                signature = signature[32:]
-        if signature_version == 6:
-            if (
-                len(signature) != migration_signature_length("slh-dsa-shake-128s")
+        elif signature_version == 5:
+            if len(signature) == _PQ_MLDSA_REVEAL_BODY_LEN:
+                signature = unsigned.public_key + signature
+            elif (
+                len(signature) != 32 + _PQ_MLDSA_REVEAL_BODY_LEN
                 or signature[:32] != unsigned.public_key
             ):
                 raise ValueError(
+                    "PQ migration signature must contain the linked account and ML-DSA-65 fields"
+                )
+        if signature_version == 6:
+            if len(signature) == _PQ_SLH_RAW_LEN:
+                pass
+            elif (
+                len(signature) == migration_signature_length("slh-dsa-shake-128s")
+                and signature[:32] == unsigned.public_key
+            ):
+                signature = signature[32:]
+            else:
+                raise ValueError(
                     "SLH migration signature must contain the linked account and signature"
                 )
-            signature = signature[32:]
             encoder = codec.encode_slh_pq_migration_extrinsic
         else:
             encoder = codec.encode_pq_commitment_extrinsic

@@ -67,6 +67,64 @@ pub fn mini_secret_from_mnemonic(
     Ok(Zeroizing::new(*secret.as_bytes()))
 }
 
+/// Derive a Substrate Sr25519 (`classical_scheme = 0`) or Ed25519 (`classical_scheme = 1`)
+/// 32-byte AccountId from a BIP-39 mnemonic, optional password (`///...`), and SURI junction
+/// suffix (`""`, `"//hard"`, `"/soft"`, `"//0/1//Alice"`).
+pub fn derive_substrate_suri_address(
+    mnemonic: &str,
+    password: Option<&str>,
+    suri_path: &str,
+    classical_scheme: u8,
+) -> Result<[u8; 32], CoreError> {
+    use sp_core::Pair as _;
+    if suri_path.contains("///") {
+        return Err(crypto_err(
+            "pass SURI password separately rather than inside derivation_path",
+        ));
+    }
+    if !suri_path.is_empty() && !suri_path.starts_with('/') {
+        return Err(crypto_err(
+            "Substrate SURI derivation path must be empty or start with '/'",
+        ));
+    }
+    let parsed = Mnemonic::parse_normalized(mnemonic)
+        .map_err(|error| crypto_err(format!("invalid mnemonic: {error}")))?;
+    let suri = Zeroizing::new(format!("{parsed}{suri_path}"));
+    let pass = password.filter(|p| !p.is_empty());
+    match classical_scheme {
+        0 => sp_core::sr25519::Pair::from_string(&suri, pass)
+            .map(|pair| pair.public().0)
+            .map_err(|error| crypto_err(format!("invalid sr25519 SURI: {error:?}"))),
+        1 => sp_core::ed25519::Pair::from_string(&suri, pass)
+            .map(|pair| pair.public().0)
+            .map_err(|error| crypto_err(format!("invalid ed25519 SURI: {error:?}"))),
+        _ => Err(crypto_err("unsupported Substrate classical scheme")),
+    }
+}
+
+/// Derive a deterministic 32-byte PQ seed from a Substrate mnemonic, optional password,
+/// SURI derivation path, and classical scheme. For bare mnemonics (empty `suri_path`),
+/// this matches `derive_pq_seed(mini_secret_from_mnemonic(mnemonic, password))` identically.
+pub fn derive_substrate_suri_pq_seed(
+    mnemonic: &str,
+    password: Option<&str>,
+    suri_path: &str,
+    classical_scheme: u8,
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    let mini = mini_secret_from_mnemonic(mnemonic, password)?;
+    if suri_path.is_empty() {
+        return Ok(derive_pq_seed(&mini));
+    }
+    // Validate the SURI path & scheme before deriving.
+    let _ = derive_substrate_suri_address(mnemonic, password, suri_path, classical_scheme)?;
+    let mut hasher = Blake2b::<U32>::new();
+    Digest::update(&mut hasher, b"bittensor/pq-suri-seed/v1");
+    Digest::update(&mut hasher, [classical_scheme]);
+    Digest::update(&mut hasher, mini.as_slice());
+    Digest::update(&mut hasher, suri_path.as_bytes());
+    Ok(Zeroizing::new(hasher.finalize().into()))
+}
+
 /// An ML-DSA-65 migration key. Its transaction address is the original bound
 /// AccountId32, never a hash or descriptor derived from the PQ public key.
 #[derive(Clone)]

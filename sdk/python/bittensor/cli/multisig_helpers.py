@@ -63,8 +63,28 @@ def hex_bytes(value: bytes | str) -> str:
     return text if text.startswith("0x") else "0x" + text
 
 
+def _h160_mapped_ss58(ref: str) -> Optional[str]:
+    """Map an Ethereum 0x H160 signatory ref to its Substrate mapped SS58 account."""
+    if not isinstance(ref, str) or len(ref) != 42 or not ref.startswith(("0x", "0X")):
+        return None
+    try:
+        import bittensor_core
+
+        from .._transport.codec import ss58_encode
+        from ..evm.addresses import normalize_h160
+
+        normalized = normalize_h160(ref)
+        mapped = bytes(bittensor_core.evm_mapped_account(bytes.fromhex(normalized[2:])))
+        return ss58_encode(mapped, 42)
+    except Exception:
+        return None
+
+
 def _soft_resolve_coldkey(app_ctx, ref: str) -> Optional[str]:
     """Resolve a coldkey ref without exiting the CLI."""
+    h160_ss58 = _h160_mapped_ss58(ref)
+    if h160_ss58 is not None:
+        return h160_ss58
     if is_receiving_address(ref):
         try:
             return app_ctx.identity_address(ref)
@@ -93,11 +113,49 @@ def _address_book_name(ss58: str) -> Optional[str]:
     return None
 
 
+def _is_pq_local_wallet(app_ctx, wallet_name: str) -> bool:
+    try:
+        from ..pq_migration import is_pq_wallet
+
+        wallet = wallets.open_wallet(name=wallet_name, path=app_ctx.wallet_path)
+        return is_pq_wallet(wallet, "coldkey")
+    except Exception:
+        return False
+
+
+def _local_wallet_priority(app_ctx, wallet_name: str) -> tuple[int, int, int, str]:
+    """Rank same-SS58 local wallets: PQ+secret > classical+secret > PQ-pub > classical-pub."""
+    has_secret = _has_coldkey_secret(app_ctx, wallet_name)
+    is_pq = _is_pq_local_wallet(app_ctx, wallet_name)
+    return (
+        0 if (is_pq and has_secret) else 1,
+        0 if has_secret else 1,
+        0 if is_pq else 1,
+        wallet_name,
+    )
+
+
+def _preferred_local_by_ss58(app_ctx, locals_: list[tuple[str, str]]) -> dict[str, str]:
+    """Pick the best local wallet for each distinct member SS58."""
+    grouped: dict[str, list[str]] = {}
+    for name, ss58 in locals_:
+        grouped.setdefault(ss58, []).append(name)
+    return {
+        ss58: min(names, key=lambda n: _local_wallet_priority(app_ctx, n))
+        for ss58, names in grouped.items()
+    }
+
+
 def _wallet_name_for_ss58(app_ctx, ss58: str) -> Optional[str]:
     try:
-        for coldkey in wallets.list_wallets_detailed(app_ctx.wallet_path):
-            if coldkey.ss58 == ss58:
-                return coldkey.name
+        matches = [
+            coldkey.name
+            for coldkey in wallets.list_wallets_detailed(app_ctx.wallet_path)
+            if coldkey.ss58 == ss58
+        ]
+        if matches:
+            return min(matches, key=lambda n: _local_wallet_priority(app_ctx, n))
+        return None
     except Exception:
         return None
 
@@ -245,10 +303,13 @@ def saved_account_mode(name: Optional[str]) -> str:
 
 
 def _resolve_stored_signatories(app_ctx, refs: list[str]) -> list[str]:
-    """Resolve a saved multisig signer list (ss58, book names, or wallets)."""
+    """Resolve a saved multisig signer list (ss58, 0x H160, book names, or wallets)."""
     resolved: list[str] = []
     for ref in refs:
-        address = app_ctx.resolve_account("coldkey_ss58", ref)
+        h160_ss58 = _h160_mapped_ss58(ref)
+        address = (
+            h160_ss58 if h160_ss58 is not None else app_ctx.resolve_account("coldkey_ss58", ref)
+        )
         if not address:
             raise ValueError(f"cannot resolve signatory {ref!r} in multisig preset")
         resolved.append(address)
@@ -398,19 +459,24 @@ def _address_book_signer(ref: str) -> Optional[str]:
 
 def resolve_member_ref(app_ctx, ref: str, signatories: list[str]) -> Optional[tuple[str, str]]:
     """Resolve a ``--signatory`` value to ``(name, ss58)`` when it names a member."""
+    h160_ss58 = _h160_mapped_ss58(ref)
+    if h160_ss58 is not None:
+        if h160_ss58 in signatories:
+            return resolve_signatory_name(app_ctx, h160_ss58), h160_ss58
+        return None
     if is_receiving_address(ref) or is_bittensor_address(ref):
         account = parse_recipient(ref).account
         if account in signatories:
             return resolve_signatory_name(app_ctx, account), account
         return None
+    for wallet_name, ss58 in local_signatory_wallets(app_ctx, signatories):
+        if wallet_name == ref:
+            return wallet_name, ss58
     booked = cfg.get_address(ref)
     if booked:
         account = parse_recipient(booked).account
         if account in signatories:
             return ref, account
-    for wallet_name, ss58 in local_signatory_wallets(app_ctx, signatories):
-        if wallet_name == ref:
-            return wallet_name, ss58
     return None
 
 
@@ -483,7 +549,9 @@ def plan_signatory_rounds(
             f"multisig {preset!r} executes after {threshold} approvals, but "
             f"{len(refs)} --signatory members were given; pass at most {threshold}"
         )
-    locals_by_ss58 = {ss58: name for name, ss58 in local_signatory_wallets(app_ctx, signatories)}
+    locals_ = local_signatory_wallets(app_ctx, signatories)
+    locals_by_ss58 = _preferred_local_by_ss58(app_ctx, locals_)
+    local_ss58_by_name = {wallet_name: wallet_ss58 for wallet_name, wallet_ss58 in locals_}
     rounds: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for raw in refs:
@@ -520,7 +588,7 @@ def plan_signatory_rounds(
         if backend == "wallet":
             if ss58 not in locals_by_ss58:
                 raise ValueError(f"member {ref!r} has no local wallet for --signatory {ref}=wallet")
-            name = locals_by_ss58[ss58]
+            name = ref if local_ss58_by_name.get(ref) == ss58 else locals_by_ss58[ss58]
         rounds.append((name, ss58, backend))
     return rounds
 
@@ -553,7 +621,9 @@ def plan_default_rounds(
     """
     if threshold < 2:
         return None
-    locals_by_ss58 = {ss58: name for name, ss58 in local_signatory_wallets(app_ctx, signatories)}
+    locals_by_ss58 = _preferred_local_by_ss58(
+        app_ctx, local_signatory_wallets(app_ctx, signatories)
+    )
     rounds: list[tuple[str, str, str]] = []
     for ss58 in signatories:
         name = locals_by_ss58.get(ss58)
@@ -657,14 +727,28 @@ def pick_local_signatory(app_ctx, *, preset: str, signatories: list[str]) -> tup
     from .prompt import PromptSpec, fill_missing, interactive
 
     locals_ = local_signatory_wallets(app_ctx, signatories)
+    preferred_by_ss58 = _preferred_local_by_ss58(app_ctx, locals_)
     chosen = getattr(app_ctx, "signatory_wallet", None)
     if chosen:
-        member = resolve_member_ref(app_ctx, chosen, signatories)
+        # 1. Exact local wallet name match takes precedence (e.g. choosing between
+        #    a classical wallet and a migrated PQ wallet sharing the same SS58).
         for name, ss58 in locals_:
-            if chosen in (name, ss58) or (member is not None and member[1] == ss58):
+            if chosen == name:
                 return name, ss58
+        # 2. Match by SS58, 0x H160 mapped account, or address-book alias using
+        #    the preferred local wallet (PQ+secret > classical+secret > pubkey-only).
+        member = resolve_member_ref(app_ctx, chosen, signatories)
+        target_ss58 = member[1] if member is not None else chosen
+        if target_ss58 in preferred_by_ss58:
+            return preferred_by_ss58[target_ss58], target_ss58
         known = ", ".join(name for name, _ in locals_) or "none found under --wallet-path"
         if member is not None:
+            if _h160_mapped_ss58(chosen) is not None:
+                raise ValueError(
+                    f"--signatory {chosen!r} maps to member {member[1]} of {preset!r} "
+                    "but has no local PQ EVM wallet; bind or migrate it with "
+                    "`btcli evm bind` / `btcli evm migrate` to approve multisigs locally"
+                )
             raise ValueError(
                 f"--signatory {chosen!r} is a member of {preset!r} but has no "
                 "local wallet; pass `--signer vault` (or ledger/extension) to "
@@ -674,24 +758,27 @@ def pick_local_signatory(app_ctx, *, preset: str, signatories: list[str]) -> tup
             f"--signatory {chosen!r} is not a local member wallet of multisig {preset!r}; "
             f"local members: {known}"
         )
-    if not locals_:
+    unique_locals = [
+        (preferred_by_ss58[ss58], ss58) for ss58 in signatories if ss58 in preferred_by_ss58
+    ]
+    if not unique_locals:
         raise ValueError(
             f"no local signatory wallet for multisig {preset!r}; "
             "install one of its member coldkeys under --wallet-path, pass "
             f"`--multisig {preset} -w <signatory>`, or sign externally with "
             "`--signer vault` (also: extension, ledger); `--signatory` already names the member"
         )
-    if len(locals_) == 1:
+    if len(unique_locals) == 1:
         # The review card names the signer too; this early line exists so a
         # coldkey password prompt that follows is attributable to a wallet.
-        name, ss58 = locals_[0]
+        name, ss58 = unique_locals[0]
         app_ctx.output.message(f"[dim]signing as local member {name or ss58} of {preset}[/dim]")
         return name, ss58
 
-    by_name = {name: ss58 for name, ss58 in locals_}
+    by_name = {name: ss58 for name, ss58 in unique_locals}
     if app_ctx.assume_yes or not interactive(app_ctx):
         raise ValueError(
-            f"multisig {preset!r} has {len(locals_)} local member wallets "
+            f"multisig {preset!r} has {len(unique_locals)} local member wallets "
             f"({', '.join(by_name)}); pass `--signatory <member>` to choose one "
             "non-interactively"
         )
@@ -711,7 +798,7 @@ def pick_local_signatory(app_ctx, *, preset: str, signatories: list[str]) -> tup
                 flag="--signatory",
                 help=f"Which local member of multisig {preset!r} signs this approval.",
                 parse=_parse,
-                default=locals_[0][0],
+                default=unique_locals[0][0],
             )
         ],
         answers,
@@ -784,7 +871,7 @@ def wrap_intent_for_multisig_wallet(app_ctx, intent):
             rounds = plan_default_rounds(app_ctx, signatories=signatories, threshold=_threshold)
             if rounds:
                 name, ss58, backend = rounds[0]
-                app_ctx.signatory_wallet = ss58
+                app_ctx.signatory_wallet = name if backend == "wallet" else ss58
                 app_ctx.signer_backend = None if backend == "wallet" else backend
                 app_ctx.signer_address = (
                     None if backend == "wallet" else name if backend == "vault" else ss58

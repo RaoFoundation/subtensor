@@ -283,6 +283,16 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
     }
 }
 
+parameter_types! {
+    pub static MockEcFrozen: bool = false;
+}
+
+impl crate::EcFreezePolicy for Runtime {
+    fn is_ec_frozen() -> bool {
+        MockEcFrozen::get()
+    }
+}
+
 impl pallet_evm::Config for Runtime {
     type BalanceConverter = SubtensorEvmBalanceConverter;
     type AccountProvider = pallet_evm::FrameSystemAccountProvider<Self>;

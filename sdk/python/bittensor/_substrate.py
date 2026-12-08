@@ -254,7 +254,7 @@ class Substrate(Protocol):
         ...
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call: Any = None
     ) -> HashedSigningSnapshot:
         """A finalized authority snapshot for a paired Shield authorization."""
         ...
@@ -293,6 +293,7 @@ class Substrate(Protocol):
         period: Optional[int] = DEFAULT_ERA_PERIOD,
         tip: int = 0,
         metadata_hash: Optional[bytes] = None,
+        pq_migration: bool = False,
     ) -> UnsignedExtrinsic:
         """An unsigned extrinsic for out-of-process signing (no key material)."""
         ...
@@ -699,10 +700,12 @@ class RpcSubstrate:
         return bytes(value)
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call: Any = None
     ) -> HashedSigningSnapshot:
         return await self._read(
-            lambda raw: raw.prepare_hashed_snapshot(keypair, reserve_nonces=reserve_nonces)
+            lambda raw: raw.prepare_hashed_snapshot(
+                keypair, reserve_nonces=reserve_nonces, call=call
+            )
         )
 
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
@@ -823,6 +826,7 @@ class RpcSubstrate:
         period: Optional[int] = DEFAULT_ERA_PERIOD,
         tip: int = 0,
         metadata_hash: Optional[bytes] = None,
+        pq_migration: bool = False,
     ) -> UnsignedExtrinsic:
         """An unsigned extrinsic for out-of-process signing.
 
@@ -840,6 +844,7 @@ class RpcSubstrate:
                 era={"period": period} if period is not None else None,
                 tip=tip,
                 metadata_hash=metadata_hash,
+                pq_migration=pq_migration,
             )
         except SubstrateRequestException as error:
             raise _public_request_error(error) from error

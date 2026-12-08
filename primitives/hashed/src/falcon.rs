@@ -112,7 +112,10 @@ impl Header {
         self.version == VERSION && public_key_len(self.algorithm) == Some(self.public_key.len())
     }
 
-    pub fn is_valid_stateless(&self) -> bool {
+    /// True iff this fixed Falcon header binds a valid non-zero public key to
+    /// `self.account` at generation 0 (regardless of whether the derived account ID
+    /// is on-curve or off-curve).
+    pub fn is_valid_fixed_binding(&self) -> bool {
         if !self.is_supported() || !is_fixed_profile(self.algorithm) || self.generation != 0 {
             return false;
         }
@@ -127,7 +130,10 @@ impl Header {
         current != [0; COMMITMENT_LEN]
             && self.next_commitment == current
             && self.account == account_id(&descriptor)
-            && rejects_legacy_public_keys(&self.account)
+    }
+
+    pub fn is_valid_stateless(&self) -> bool {
+        self.is_valid_fixed_binding() && rejects_legacy_public_keys(&self.account)
     }
 
     fn representative(&self, payload: &impl Encode) -> Option<[u8; 64]> {
@@ -151,7 +157,8 @@ impl Header {
         payload: &[u8],
         randomness: &[u8; 32],
     ) -> Result<SignerAddress, &'static str> {
-        if !self.is_supported() || (is_fixed_profile(self.algorithm) && !self.is_valid_stateless())
+        if !self.is_supported()
+            || (is_fixed_profile(self.algorithm) && !self.is_valid_fixed_binding())
         {
             return Err("Invalid Falcon signing header");
         }
@@ -252,6 +259,47 @@ impl SignerAddress {
     pub fn verify(&self, payload: &[u8]) -> bool {
         self.verify_encoded(&RawPayload(payload))
     }
+
+    /// Verify already encoded payload bytes allowing explicitly registered (or Sudo)
+    /// on-curve fixed Falcon bindings in addition to stateless off-curve bindings.
+    pub fn verify_fixed_binding(&self, payload: &[u8]) -> bool {
+        if public_key_len(self.algorithm) != Some(self.public_key.len())
+            || signature_len(self.algorithm) != Some(self.signature.len())
+        {
+            return false;
+        }
+        let header = self.header();
+        if !header.is_supported()
+            || (is_fixed_profile(self.algorithm) && !header.is_valid_fixed_binding())
+        {
+            return false;
+        }
+        self.verify_signature_with_header(&header, &RawPayload(payload))
+    }
+    fn verify_signature_with_header(&self, header: &Header, payload: &impl Encode) -> bool {
+        let Some(digest) = header.representative(payload) else {
+            return false;
+        };
+        verify_digest(self.algorithm, &self.public_key, &digest, &self.signature)
+    }
+
+    /// Verify signature over an `Encode` payload after the caller has already validated
+    /// header binding and on-curve/off-curve registration policy.
+    pub fn verify_signature_encoded(&self, payload: &impl Encode) -> bool {
+        if public_key_len(self.algorithm) != Some(self.public_key.len())
+            || signature_len(self.algorithm) != Some(self.signature.len())
+        {
+            return false;
+        }
+        let header = self.header();
+        if !header.is_supported()
+            || (is_fixed_profile(self.algorithm) && !header.is_valid_fixed_binding())
+        {
+            return false;
+        }
+        self.verify_signature_with_header(&header, payload)
+    }
+
     pub fn verify_encoded(&self, payload: &impl Encode) -> bool {
         if public_key_len(self.algorithm) != Some(self.public_key.len())
             || signature_len(self.algorithm) != Some(self.signature.len())
@@ -264,10 +312,7 @@ impl SignerAddress {
         {
             return false;
         }
-        let Some(digest) = header.representative(payload) else {
-            return false;
-        };
-        verify_digest(self.algorithm, &self.public_key, &digest, &self.signature)
+        self.verify_signature_with_header(&header, payload)
     }
     pub fn encoded_len(&self) -> usize {
         proof_len(self.algorithm).unwrap_or(0)

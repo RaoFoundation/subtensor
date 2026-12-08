@@ -31,4 +31,8 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "BindingNotAllowed": "The account does not meet the runtime's post-quantum binding policy.",
     "AccountStateRequired": "A proof migration requires existing on-chain account state.",
+    "SudoNotPqProtected": (
+        "Cannot freeze elliptic-curve signatures while the Sudo key relies on ECC; "
+        "migrate the Sudo key to ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first."
+    ),
 }

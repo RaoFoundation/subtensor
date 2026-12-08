@@ -287,7 +287,8 @@ def test_rolling_transition_variant_7_sign_attach_fee_and_mev_shield(tmp_path, m
     with pytest.raises(ValueError, match="transition signature"):
         ex.attach_signature(codec, request, sig[:-1])
 
-    # Fee placeholder matches variant 7 wire length (178 bytes) and MEV Shield rejects it.
+    # Fee placeholder matches variant 7 wire length (178 bytes) and MEV Shield splits into
+    # v4 outer (index i) + v7 inner transition (index i + 1).
     placeholder = interface._fee_placeholder_signature(transition)
     assert len(placeholder) == 178
     asyncio.run(
@@ -303,8 +304,19 @@ def test_rolling_transition_variant_7_sign_attach_fee_and_mev_shield(tmp_path, m
         )
     )
     assert encoded.call_args.kwargs["signature_version"] == 7
-    with pytest.raises(ValueError, match="MEV Shield is not supported"):
-        asyncio.run(pq.prepare_shielded_pq_signers(Substrate(), transition))
+    inner_shield, outer_shield = asyncio.run(
+        pq.prepare_shielded_pq_signers(Substrate(), transition)
+    )
+    assert outer_shield.crypto_type == 4
+    assert inner_shield.crypto_type == 7
+    outer_sig = outer_shield.sign(b"outer")
+    inner_sig = inner_shield.sign(b"inner")
+    assert len(outer_sig) == 49 + 96 + 32
+    assert outer_sig[:49] == bytes(active.public_key)
+    assert len(inner_sig) == 49 + 96 + 1 + 32
+    assert inner_sig[:49] == bytes(key.p384_rolling_keypair(3).public_key)
+    assert inner_sig[49 + 96] == 1
+    assert inner_sig[49 + 96 + 1 :] == transition.next_hash
 
 
 # Reopening a same-seed p384-rolling wallet after a #52 P-384 -> ML-DSA-65 transition must
