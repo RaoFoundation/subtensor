@@ -443,9 +443,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 352,
-        "end_line": 360,
-        "url": "/code/pallets/lending/src/views.rs#L352-L360",
+        "line": 351,
+        "end_line": 359,
+        "url": "/code/pallets/lending/src/views.rs#L351-L359",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1379,7 +1379,7 @@
   {
     "name": "lending_market",
     "summary": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.",
-    "description": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.\n\nNone when the subnet does not exist. Positions open only while\n`in_emission_set` is true (the chain emits to the subnet) and `is_dissolving`\nis false.\n\n- `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.\n- `staker_yield_bps`: the yearly yield of the subnet's stakers as lending\n  reads it, in bps: twice the subnet's root proportion.\n- Shorts: `short_base_rate_bps` (the yearly rate of a short before its\n  utilisation), `short_alpha_owed` (the alpha the open shorts owe),\n  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most\n  proceeds one more short can add under the cap) and `residual_alpha`\n  (minted alpha that defaulted shorts did not buy back).\n- Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs\n  borrowed) and `long_room_tao` (the most TAO one more long can borrow under\n  the cap).",
+    "description": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.\n\nNone when the subnet does not exist. Positions open only on non-root,\ndynamic-mechanism subnets that are not dissolving. `in_emission_set` reports\nwhether the chain emits to the subnet; it is not an admission requirement.\n\n- `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.\n- `staker_yield_bps`: the yearly yield of the subnet's stakers as lending\n  reads it, in bps: twice the subnet's root proportion.\n- Shorts: `short_base_rate_bps` (the yearly rate of a short before its\n  utilisation), `short_alpha_owed` (the alpha the open shorts owe),\n  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most\n  proceeds one more short can add under the cap) and `residual_alpha`\n  (minted alpha that defaulted shorts did not buy back).\n- Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs\n  borrowed) and `long_room_tao` (the most TAO one more long can borrow under\n  the cap).",
     "params": {
       "netuid": "integer"
     },
@@ -1406,7 +1406,7 @@
   {
     "name": "lending_params",
     "summary": "Whether shorts and longs may open, and every lending parameter in force.",
-    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`\n(buying longs) are the three root switches. A switch stops new opens only:\nopen positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO) and `max_long_duration_blocks`. Borrows\n  and buying longs share this group.\n- `lending`, for both sides: `min_notional_tao` (the smallest position),\n  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at\n  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)\n  and `charge_interval_blocks` (the blocks between two interest charges).\n  A change of a parameter is live at once.",
+    "description": "Whether shorts and longs may open, and every lending parameter in force.\n\n`shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`\n(buying longs) are the three root switches. A switch stops new opens only:\nopen positions still close, pay interest and expire.\n\nThe parameter groups, with rates and shares in basis points (bps; 10,000 bps\nare 100%) and durations in blocks:\n\n- `short`: `cover_bps` (the collateral and the proceeds of a short must reach\n  this multiple of its size), `max_short_share_bps` (the proceeds of a\n  subnet's shorts may be at most this share of its pool TAO) and\n  `max_short_duration_blocks` (a short expires after it).\n- `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover\n  check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at\n  most this share of its pool TAO), `max_long_duration_blocks`, `apr_bps`\n  (the base yearly rate) and `rate_cap_bps` (no long rate is above it).\n  Borrows and buying longs share this group.\n- `lending`: `min_notional_tao` (the smallest position) and\n  `charge_interval_blocks` (the blocks between two interest charges) are\n  shared. `apr_bps` and `rate_cap_bps` are the independent short settings.\n  `yield_margin_bps` is retained for compatibility but ignored by both sides.\n  Each side's base is its APR or the subnet staker yield, whichever is higher,\n  capped by that side's cap. A change of a parameter is live at once.",
     "params": {},
     "param_docs": {},
     "category": "Lending",
@@ -1539,9 +1539,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 385,
-        "end_line": 391,
-        "url": "/code/pallets/lending/src/views.rs#L385-L391",
+        "line": 384,
+        "end_line": 390,
+        "url": "/code/pallets/lending/src/views.rs#L384-L390",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2046,9 +2046,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 452,
-        "end_line": 467,
-        "url": "/code/pallets/lending/src/views.rs#L452-L467",
+        "line": 451,
+        "end_line": 466,
+        "url": "/code/pallets/lending/src/views.rs#L451-L466",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2075,9 +2075,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 473,
-        "end_line": 498,
-        "url": "/code/pallets/lending/src/views.rs#L473-L498",
+        "line": 472,
+        "end_line": 503,
+        "url": "/code/pallets/lending/src/views.rs#L472-L503",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2104,9 +2104,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 530,
-        "end_line": 545,
-        "url": "/code/pallets/lending/src/views.rs#L530-L545",
+        "line": 535,
+        "end_line": 550,
+        "url": "/code/pallets/lending/src/views.rs#L535-L550",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2193,9 +2193,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 420,
-        "end_line": 448,
-        "url": "/code/pallets/lending/src/views.rs#L420-L448",
+        "line": 419,
+        "end_line": 447,
+        "url": "/code/pallets/lending/src/views.rs#L419-L447",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2224,9 +2224,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 398,
-        "end_line": 414,
-        "url": "/code/pallets/lending/src/views.rs#L398-L414",
+        "line": 397,
+        "end_line": 413,
+        "url": "/code/pallets/lending/src/views.rs#L397-L413",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2253,9 +2253,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 504,
-        "end_line": 526,
-        "url": "/code/pallets/lending/src/views.rs#L504-L526",
+        "line": 509,
+        "end_line": 531,
+        "url": "/code/pallets/lending/src/views.rs#L509-L531",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2609,9 +2609,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 317,
-        "end_line": 323,
-        "url": "/code/pallets/lending/src/views.rs#L317-L323",
+        "line": 316,
+        "end_line": 322,
+        "url": "/code/pallets/lending/src/views.rs#L316-L322",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]

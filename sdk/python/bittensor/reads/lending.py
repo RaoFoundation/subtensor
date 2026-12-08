@@ -112,13 +112,15 @@ async def lending_params(view) -> dict:
       `max_short_duration_blocks` (a short expires after it).
     - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
       check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
-      most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
-      and buying longs share this group.
-    - `lending`, for both sides: `min_notional_tao` (the smallest position),
-      `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
-      least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
-      and `charge_interval_blocks` (the blocks between two interest charges).
-      A change of a parameter is live at once.
+      most this share of its pool TAO), `max_long_duration_blocks`, `apr_bps`
+      (the base yearly rate) and `rate_cap_bps` (no long rate is above it).
+      Borrows and buying longs share this group.
+    - `lending`: `min_notional_tao` (the smallest position) and
+      `charge_interval_blocks` (the blocks between two interest charges) are
+      shared. `apr_bps` and `rate_cap_bps` are the independent short settings.
+      `yield_margin_bps` is retained for compatibility but ignored by both sides.
+      Each side's base is its APR or the subnet staker yield, whichever is higher,
+      capped by that side's cap. A change of a parameter is live at once.
     """
     view = await view.at()
     params, long_params = await asyncio.gather(
@@ -144,9 +146,9 @@ async def lending_params(view) -> dict:
 async def lending_market(view, netuid: int) -> Optional[dict]:
     """A subnet's lending market: its pool, what is borrowed, the room left, and the rates.
 
-    None when the subnet does not exist. Positions open only while
-    `in_emission_set` is true (the chain emits to the subnet) and `is_dissolving`
-    is false.
+    None when the subnet does not exist. Positions open only on non-root,
+    dynamic-mechanism subnets that are not dissolving. `in_emission_set` reports
+    whether the chain emits to the subnet; it is not an admission requirement.
 
     - `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.
     - `staker_yield_bps`: the yearly yield of the subnet's stakers as lending

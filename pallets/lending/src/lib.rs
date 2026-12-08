@@ -125,7 +125,7 @@ pub mod pallet {
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -243,9 +243,14 @@ pub mod pallet {
     #[pallet::storage]
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// The slow average buy-back price at which a subnet's open shorts settle at dissolution.
+    /// The slow average unclamped spot price used by a subnet's shorts at dissolution.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
+
+    /// The slow average `SubnetAlphaIn` reserve used with `ShortSettlePrice` to price each
+    /// short's own buy-back at dissolution, without other shorts' slippage.
+    #[pallet::storage]
+    pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
     /// Minted alpha that defaulted shorts could not buy back, in rao. It stays in the
     /// subnet's alpha issuance and is never burned.
@@ -606,6 +611,8 @@ pub mod pallet {
         /// returned less alpha than the short owes. The close is refused and nothing is
         /// kept. Alpha the swap returned above the amount owed stays in the pool.
         BuyBackUnderfilled,
+        /// A stable one-for-one subnet cannot open a short, long or buying long.
+        StableSubnetNotAllowed,
     }
 
     /// Nothing to configure: a chain that starts with this pallet gets the state the runtime
@@ -679,12 +686,12 @@ pub mod pallet {
 
         #[cfg(feature = "try-runtime")]
         fn pre_upgrade() -> Result<alloc::vec::Vec<u8>, sp_runtime::TryRuntimeError> {
-            Ok(migrations::switches::<T>().encode())
+            Ok(migrations::before::<T>().encode())
         }
 
         #[cfg(feature = "try-runtime")]
         fn post_upgrade(state: alloc::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
-            let before = <(Option<bool>, Option<bool>)>::decode(&mut state.as_slice())
+            let before = migrations::Before::decode(&mut state.as_slice())
                 .map_err(|_| "lending: the pre-upgrade state does not decode")?;
             migrations::ensure_initialized::<T>(before)
         }

@@ -19,9 +19,9 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, HolderPositions, ShortSettlePrice, TotalPositions, WeightInfo,
+    Event, HolderPositions, ShortSettleAlpha, ShortSettlePrice, TotalPositions, WeightInfo,
     dissolution::{Dissolved, PotSplit},
-    math::{pot_price, pro_rata_floor, value_floor},
+    math::{mul_div_floor, pot_price, pro_rata_floor, value_floor},
 };
 
 /// The `LongSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -398,6 +398,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
         set_moving(netuid, 0.08);
         step_lending(1);
         let frozen = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let averaged_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
         let pot_before = pot(netuid);
         let before = staker_balances();
         let alpha = begin(netuid).alpha;
@@ -406,12 +407,19 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
         let done = settle_now(netuid);
         let events = lending_events();
 
-        // The three shorts, at the moving price.
+        // Each short buys back only its own alpha at the slow price and reserve average.
         let shorts = settled_shorts(&events);
         assert_eq!(shorts.len(), 3);
         assert!(shorts.iter().all(|short| short.1 == frozen));
         let from_shorts: u64 = shorts.iter().map(|short| short.2).sum();
-        assert_eq!(from_shorts, 3 * value_floor(120 * RAO, frozen));
+        let q = 120 * RAO;
+        let own_buy_back = mul_div_floor(
+            u128::from(value_floor(q, frozen)),
+            u128::from(averaged_alpha),
+            u128::from(averaged_alpha - q),
+        )
+        .unwrap() as u64;
+        assert_eq!(from_shorts, 3 * own_buy_back);
         // Every short is settled before any long.
         let first_long = events
             .iter()
@@ -471,7 +479,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::dissolution_weight(&done),
-            db.reads_writes(3, 7)
+            db.reads_writes(4, 8)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(3))
                 .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
         );
@@ -1083,7 +1091,7 @@ fn last_block_long(kind: u8, covered: bool) -> LastBlockLongOutcome {
                 lifted_tao: lift,
                 lifted_alpha,
             };
-            Lending::dump_cover(netuid, &lifted, LONG_COLLATERAL, &params, &lending)
+            Lending::dump_cover(netuid, &lifted, LONG_COLLATERAL, &params)
                 .is_some_and(|cover| LONG_COLLATERAL >= cover)
         };
         assert!(permitted(lending.min_notional));
@@ -1105,7 +1113,7 @@ fn last_block_long(kind: u8, covered: bool) -> LastBlockLongOutcome {
         };
         assert!(
             lift == cap
-                || Lending::dump_cover(netuid, &above, LONG_COLLATERAL, &params, &lending)
+                || Lending::dump_cover(netuid, &above, LONG_COLLATERAL, &params)
                     .is_none_or(|cover| LONG_COLLATERAL < cover)
         );
         let opened = if kind == 0 {

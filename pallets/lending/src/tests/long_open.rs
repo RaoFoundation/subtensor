@@ -195,14 +195,35 @@ fn check_3_only_root_is_excluded_and_emission_flags_do_not_gate_a_long_open() {
             Error::<Test>::SubnetNotInEmission
         );
         assert_noop!(
+            Lending::quote_open_long(NetUid::ROOT, LIFT, LONG_COLLATERAL),
+            Error::<Test>::SubnetNotInEmission
+        );
+        assert_noop!(
             open_long(alice(), NetUid::from(77), LIFT, LONG_COLLATERAL),
-            Error::<Test>::LongingDisabled
+            Error::<Test>::StableSubnetNotAllowed
         );
         FirstEmissionBlockNumber::<Test>::remove(netuid);
         SubtokenEnabled::<Test>::insert(netuid, false);
         NetworkRegistrationAllowed::<Test>::insert(netuid, false);
         open_standard_long(alice(), netuid);
         assert!(long(alice(), netuid).is_some());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn check_3_a_stable_subnet_refuses_a_long_open_and_quote() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        pallet_subtensor::SubnetMechanism::<Test>::insert(netuid, 0);
+        assert_noop!(
+            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::StableSubnetNotAllowed
+        );
+        assert_noop!(
+            Lending::quote_open_long(netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::StableSubnetNotAllowed
+        );
         assert_invariants();
     });
 }
@@ -610,7 +631,7 @@ fn the_interest_headroom_follows_the_rate_cap_and_the_longest_life() {
         let base = required();
         // Twice the rate cap: twice the interest the long can owe, and about twice the
         // headroom, 550 alpha more.
-        LendingParamsStore::<Test>::mutate(|params| params.rate_cap_bps = 40_000);
+        set_long_params(|params| params.rate_cap_bps = 40_000);
         let capped_higher = required();
         assert!(close_to_model(capped_higher, model()));
         let more = capped_higher - base;

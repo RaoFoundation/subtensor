@@ -120,6 +120,7 @@ fn run(exit: Exit) -> Outcome {
                 dump_cover_bps: exit.cover_bps,
                 max_long_share_bps: exit.cap_bps,
                 max_long_duration_blocks: LIFE,
+                ..LongParamsStore::<Test>::get()
             }
         ));
         assert_ok!(Lending::set_lending_params(
@@ -500,8 +501,8 @@ fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
         new_test_ext().execute_with(|| {
             let netuid = lending_subnet_weighted(weight);
             assert_ok!(Lending::set_is_longing_enabled(RuntimeOrigin::root(), true));
-            // The base rate is the cap: every block is charged at the cap, 100% a year.
-            LendingParamsStore::<Test>::mutate(|params| {
+            // The long base rate is its cap: every block is charged at 100% a year.
+            LongParamsStore::<Test>::mutate(|params| {
                 params.apr_bps = 10_000;
                 params.rate_cap_bps = 10_000;
             });

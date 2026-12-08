@@ -23,7 +23,7 @@ use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
     BlockStartPools, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, Pallet,
-    ShortSettlePrice, SyntheticOutstanding, math::Price, types::BlockStartPool,
+    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, math::Price, types::BlockStartPool,
 };
 
 /// Storage reads of one subnet's record: the subnet in the list of subnets, its
@@ -68,60 +68,58 @@ impl<T: Config> Pallet<T> {
             })
     }
 
-    /// The per-alpha cost of buying back all open shorts as one group: the pool's unclamped
-    /// spot price times `A / (A - S)`, where `A` is the same `SubnetAlphaIn` reserve the spot
-    /// price uses and `S` is the alpha the shorts owe. Since spot is `TAO / A`, the group costs
-    /// `TAO × S / (A - S)`, or `TAO / (A - S)` per alpha. Every short pays that same pro-rata
-    /// share of the group close. `None` when that price is undefined.
-    #[must_use]
-    pub fn buy_back_price(netuid: NetUid, outstanding: u64) -> Option<Price> {
-        let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
-        let remaining = alpha.checked_sub(outstanding).filter(|left| *left > 0)?;
-        Some(
-            Self::spot_price(netuid)
-                .saturating_mul(Price::saturating_from_num(alpha))
-                .saturating_div(Price::saturating_from_num(remaining)),
-        )
-    }
-
-    /// Advances the slow buy-back price of each subnet with open shorts by the same step
-    /// as `SubnetMovingPrice`. A new average starts at the current moving price. The
-    /// average holds before start_call, while dissolution is pending, and whenever buying
-    /// back all owed alpha would exhaust the pool. It is removed when no shorts remain.
+    /// Advances the slow spot price and alpha reserve of each subnet with open shorts by
+    /// the same step as `SubnetMovingPrice`. The price starts at the current moving price
+    /// and the reserve at the current `SubnetAlphaIn`. Both hold before start_call and
+    /// while dissolution is pending, and are removed when no shorts remain.
     pub(crate) fn update_short_settle_prices() -> Weight {
         let mut reads = 0u64;
         let mut writes = 0u64;
-        for (netuid, outstanding) in SyntheticOutstanding::<T>::iter() {
-            // The walk, dissolution state, old price, mechanism and moving-price seed. A
-            // step that has a first-emission block adds three EMA reads, `SubnetAlphaIn`,
-            // and the swap price's four. A missing first-emission block stops at its read.
-            // (The mechanism is read again by the swap price.)
-            reads = reads.saturating_add(5);
+        for (netuid, _) in SyntheticOutstanding::<T>::iter() {
+            // The walk, dissolution state, old price, old alpha, mechanism and both seeds.
+            // A step adds three EMA reads, `SubnetAlphaIn` and the swap price's four.
+            reads = reads.saturating_add(6);
             if Self::is_dissolving(netuid) {
                 continue;
             }
+            let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
             let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
                 ShortSettlePrice::<T>::insert(
                     netuid,
                     pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid),
                 );
+                ShortSettleAlpha::<T>::insert(netuid, alpha);
+                writes = writes.saturating_add(2);
+                continue;
+            };
+            let Some(old_alpha) = ShortSettleAlpha::<T>::get(netuid) else {
+                // Only a partially initialized pre-launch development state can reach this.
+                ShortSettleAlpha::<T>::insert(netuid, alpha);
                 writes = writes.saturating_add(1);
                 continue;
             };
             let Some(step) = pallet_subtensor::Pallet::<T>::moving_price_step(netuid) else {
                 continue;
             };
-            reads = reads.saturating_add(8);
-            let Some(current) = Self::buy_back_price(netuid, outstanding) else {
-                continue;
-            };
+            reads = reads.saturating_add(6);
+            let current = Self::spot_price(netuid);
             let next = step.saturating_mul(current).saturating_add(
                 Price::saturating_from_num(1)
                     .saturating_sub(step)
                     .saturating_mul(old),
             );
+            let alpha_step = step.saturating_mul(Price::saturating_from_num(alpha));
+            let retained_alpha = Price::saturating_from_num(1)
+                .saturating_sub(step)
+                .saturating_mul(Price::saturating_from_num(old_alpha));
             ShortSettlePrice::<T>::insert(netuid, next);
-            writes = writes.saturating_add(1);
+            ShortSettleAlpha::<T>::insert(
+                netuid,
+                alpha_step
+                    .saturating_add(retained_alpha)
+                    .saturating_to_num::<u64>(),
+            );
+            writes = writes.saturating_add(2);
         }
         T::DbWeight::get().reads_writes(reads, writes)
     }

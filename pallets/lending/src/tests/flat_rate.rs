@@ -13,9 +13,9 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, LendingParamsStore, ShortParamsStore,
+    Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     math::RATE_DEN,
-    params::{LendingParams, ShortParams},
+    params::{LendingParams, LongParams, ShortParams},
 };
 
 fn set_short(change: impl FnOnce(&mut ShortParams)) {
@@ -30,15 +30,25 @@ fn set_lending(change: impl FnOnce(&mut LendingParams)) {
     assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), params));
 }
 
-// A flat rate (asked by Jacob on 2026-12-07): `apr_bps = rate_cap_bps = 1,800` is 18% a
-// year for every position. The base rate is `min(max(apr, y + m), cap)`, so the cap
-// holds it at the APR whatever the staker yield, and the rate is `min(cap, base * u)`, so
-// the cap holds it there whatever the utilisation.
+fn set_long(change: impl FnOnce(&mut LongParams)) {
+    let mut params = LongParamsStore::<Test>::get();
+    change(&mut params);
+    assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
+}
+
+// A flat rate: `apr_bps = rate_cap_bps = 1,800` on both independent sides is 18% a
+// year for every position. Each base rate is `min(max(apr, y), cap)`, so its cap
+// holds it at the APR whatever the subnet yield, and the rate is `min(cap, base * u)`,
+// so the cap holds it there whatever the utilisation.
 #[test]
 fn an_apr_equal_to_the_rate_cap_is_a_flat_rate() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         set_lending(|p| {
+            p.apr_bps = 1_800;
+            p.rate_cap_bps = 1_800;
+        });
+        set_long(|p| {
             p.apr_bps = 1_800;
             p.rate_cap_bps = 1_800;
         });

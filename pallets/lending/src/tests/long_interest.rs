@@ -177,6 +177,56 @@ fn the_interest_is_on_the_lifted_tao_and_the_price_sets_the_alpha_it_costs() {
 }
 
 #[test]
+fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        let mut short = LendingParamsStore::<Test>::get();
+        short.apr_bps = 1_800;
+        short.rate_cap_bps = 2_000;
+        assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), short));
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            crate::params::LongParams {
+                apr_bps: 3_000,
+                rate_cap_bps: 3_500,
+                ..crate::LongParamsStore::<Test>::get()
+            }
+        ));
+        let rates = || {
+            let market = Lending::market_view(netuid).unwrap();
+            (market.base_rate_bps, market.long_base_rate_bps)
+        };
+        // Below the APRs, then above each APR and above the short cap.
+        set_root_proportion(netuid, 0.0);
+        assert_eq!(rates(), (1_800, 3_000));
+        set_root_proportion(netuid, 0.10);
+        assert_eq!(rates(), (2_000, 3_000));
+        set_root_proportion(netuid, 0.16);
+        assert_eq!(rates(), (2_000, 3_200));
+
+        // Neither setter moves the other side's stored parameters or rate.
+        let long_before = crate::LongParamsStore::<Test>::get();
+        let mut short = LendingParamsStore::<Test>::get();
+        short.apr_bps = 4_000;
+        short.rate_cap_bps = 5_000;
+        assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), short));
+        assert_eq!(crate::LongParamsStore::<Test>::get(), long_before);
+        assert_eq!(rates(), (4_000, 3_200));
+        assert_ok!(Lending::set_long_params(
+            RuntimeOrigin::root(),
+            crate::params::LongParams {
+                apr_bps: 1_800,
+                rate_cap_bps: 1_800,
+                ..long_before
+            }
+        ));
+        assert_eq!(LendingParamsStore::<Test>::get().apr_bps, 4_000);
+        assert_eq!(rates(), (4_000, 1_800));
+        assert_invariants();
+    });
+}
+
+#[test]
 fn the_rate_rises_when_the_collateral_sells_for_less_than_the_lifted_tao() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
@@ -250,26 +300,26 @@ fn the_rate_is_capped() {
     });
 }
 
-// The base rate of a long is the base rate of a short: `min(max(apr, y + margin), cap)`
-// with `y` twice the subnet's root proportion (decision of 2026-12-03). It counts block by
-// block.
+// The long base rate uses the same subnet yield as the short base rate, without a margin:
+// `min(max(apr, y), cap)`. Each side's own APR and cap remain independent.
 #[test]
 fn the_base_rate_follows_twice_the_root_proportion_block_by_block() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         open_standard_long(alice(), netuid);
         // For 600 blocks the subnet has a root proportion of 12.83%: the yield is 25.66%
-        // and, with the margin, the base rate is 30.66%.
+        // and is the base rate of both sides.
         run_lending_to(1_000);
         let market = || Lending::market_view(netuid).unwrap();
         set_root_proportion(netuid, 0.1283);
         let high = market().base_rate_bps;
         assert_eq!(market().long_base_rate_bps, high);
         assert_eq!(market().staker_yield_bps, 2_566);
-        assert_eq!(high, 3_066);
+        assert_eq!(high, 2_566);
         run_lending_to(1_600);
         set_root_proportion(netuid, 0.0);
-        assert_eq!(market().base_rate_bps, 2_000);
+        assert_eq!(market().base_rate_bps, 1_800);
+        assert_eq!(market().long_base_rate_bps, 2_000);
         run_lending_to(1_800);
 
         // 1,200 blocks at 20% and 600 at the higher base rate, each block in full.
@@ -367,12 +417,12 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
         // The highest rates the bounds allow: an APR of 100% and a cap of 100,000% a year.
         // And a price that fell tenfold: the collateral sells for about a tenth of the
         // lifted TAO, so the rate is about ten times the APR.
-        assert_ok!(Lending::set_lending_params(
+        assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
-            LendingParams {
+            crate::params::LongParams {
                 apr_bps: 10_000,
                 rate_cap_bps: 10_000_000,
-                ..LendingParamsStore::<Test>::get()
+                ..crate::LongParamsStore::<Test>::get()
             }
         ));
         set_spot(netuid, 0.01);
@@ -748,14 +798,14 @@ fn a_raise_of_the_rate_applies_at_once_for_longs_as_for_shorts() {
         open_standard_long(alice(), netuid);
         run_lending_to(901);
         // Root doubles the APR in block 901: the blocks from 902 on are at 40%.
-        assert_ok!(Lending::set_lending_params(
+        assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
-            LendingParams {
+            crate::params::LongParams {
                 apr_bps: 4_000,
-                ..LendingParamsStore::<Test>::get()
+                ..crate::LongParamsStore::<Test>::get()
             }
         ));
-        assert_eq!(LendingParamsStore::<Test>::get().apr_bps, 4_000);
+        assert_eq!(crate::LongParamsStore::<Test>::get().apr_bps, 4_000);
         assert_eq!(
             Lending::market_view(netuid).unwrap().long_base_rate_bps,
             4_000

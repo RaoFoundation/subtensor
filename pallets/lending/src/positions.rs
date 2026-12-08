@@ -34,8 +34,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use crate::{
-    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, Pallet,
-    Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
     math::{
         ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor,
@@ -129,13 +129,31 @@ impl<T: Config> Pallet<T> {
         <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
-    /// The base rate of `netuid` under `lending`: `min(max(apr, y + m), cap)` with `y` the
+    /// The base rate of `netuid` under `lending`: `min(max(apr, y), cap)` with `y` the
     /// staker yield lending reads, twice the subnet's root proportion.
     #[must_use]
     pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
         lending.base_rate_bps(pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
             netuid,
         ))
+    }
+
+    /// The long base rate: long APR/cap and the same subnet staker yield as shorts.
+    #[must_use]
+    pub fn long_base_rate_bps(netuid: NetUid) -> u32 {
+        LongParamsStore::<T>::get().base_rate_bps(
+            pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid),
+        )
+    }
+
+    /// Every open is limited to a dynamic balancer. Stable one-for-one pools cannot open
+    /// shorts, walk-away longs or buying longs.
+    pub(crate) fn ensure_dynamic_subnet(netuid: NetUid) -> DispatchResult {
+        ensure!(
+            SubnetMechanism::<T>::get(netuid) != 0,
+            Error::<T>::StableSubnetNotAllowed
+        );
+        Ok(())
     }
 
     /// Whether `netuid` is being dissolved. From its dissolution flag until its cleanup ends,
@@ -248,6 +266,7 @@ impl<T: Config> Pallet<T> {
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
         if outstanding == 0 {
             crate::ShortSettlePrice::<T>::remove(netuid);
+            crate::ShortSettleAlpha::<T>::remove(netuid);
         }
         Self::drop_idle_debt_index(netuid);
         Self::lower_proceeds_total(netuid, pos.proceeds);
@@ -416,6 +435,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DissolutionInProgress
         );
         ensure!(!netuid.is_root(), Error::<T>::SubnetNotInEmission);
+        Self::ensure_dynamic_subnet(netuid)?;
         ensure!(
             pallet_subtensor::FirstEmissionBlockNumber::<T>::get(netuid).is_some(),
             Error::<T>::SubnetNotInEmission

@@ -214,10 +214,14 @@ fn check_3_a_short_requires_start_call_but_not_the_other_emission_flags() {
             open(alice(), NetUid::ROOT, Q, COLLATERAL, 0),
             Error::<Test>::SubnetNotInEmission
         );
-        // An absent subnet also has no first-emission block.
+        assert_noop!(
+            Lending::quote_open_short(NetUid::ROOT, Q),
+            Error::<Test>::SubnetNotInEmission
+        );
+        // An absent subnet is treated as a stable one-for-one pool by the storage default.
         assert_noop!(
             open(alice(), NetUid::from(77), Q, COLLATERAL, 0),
-            Error::<Test>::SubnetNotInEmission
+            Error::<Test>::StableSubnetNotAllowed
         );
         // start_call is required: until then SubnetMovingPrice has its zero default.
         FirstEmissionBlockNumber::<Test>::remove(netuid);
@@ -230,6 +234,23 @@ fn check_3_a_short_requires_start_call_but_not_the_other_emission_flags() {
         FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
         assert_ok!(open(alice(), netuid, Q, COLLATERAL, 0));
         assert!(position(alice(), netuid).is_some());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn check_3_a_stable_subnet_refuses_a_short_open_and_quote() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        pallet_subtensor::SubnetMechanism::<Test>::insert(netuid, 0);
+        assert_noop!(
+            open(alice(), netuid, Q, COLLATERAL, 0),
+            Error::<Test>::StableSubnetNotAllowed
+        );
+        assert_noop!(
+            Lending::quote_open_short(netuid, Q),
+            Error::<Test>::StableSubnetNotAllowed
+        );
         assert_invariants();
     });
 }

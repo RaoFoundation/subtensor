@@ -822,9 +822,9 @@
         "pallet": "Lending",
         "call": "close_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 836,
-        "end_line": 839,
-        "url": "/code/pallets/lending/src/lib.rs#L834-L839",
+        "line": 843,
+        "end_line": 846,
+        "url": "/code/pallets/lending/src/lib.rs#L841-L846",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -911,9 +911,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 753,
-        "end_line": 756,
-        "url": "/code/pallets/lending/src/lib.rs#L749-L756",
+        "line": 760,
+        "end_line": 763,
+        "url": "/code/pallets/lending/src/lib.rs#L756-L763",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -957,9 +957,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 720,
-        "end_line": 727,
-        "url": "/code/pallets/lending/src/lib.rs#L718-L727",
+        "line": 727,
+        "end_line": 734,
+        "url": "/code/pallets/lending/src/lib.rs#L725-L734",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2940,9 +2940,9 @@
         "pallet": "Lending",
         "call": "open_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 812,
-        "end_line": 829,
-        "url": "/code/pallets/lending/src/lib.rs#L810-L829",
+        "line": 819,
+        "end_line": 836,
+        "url": "/code/pallets/lending/src/lib.rs#L817-L836",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3030,9 +3030,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 734,
-        "end_line": 743,
-        "url": "/code/pallets/lending/src/lib.rs#L732-L743",
+        "line": 741,
+        "end_line": 750,
+        "url": "/code/pallets/lending/src/lib.rs#L739-L750",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3103,9 +3103,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 704,
-        "end_line": 713,
-        "url": "/code/pallets/lending/src/lib.rs#L702-L713",
+        "line": 711,
+        "end_line": 720,
+        "url": "/code/pallets/lending/src/lib.rs#L709-L720",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4226,9 +4226,9 @@
         "pallet": "Lending",
         "call": "set_is_buy_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 845,
-        "end_line": 850,
-        "url": "/code/pallets/lending/src/lib.rs#L843-L850",
+        "line": 852,
+        "end_line": 857,
+        "url": "/code/pallets/lending/src/lib.rs#L850-L857",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5194,8 +5194,8 @@
   },
   {
     "name": "set_lending_params",
-    "summary": "Set the interest and size parameters of shorts and longs (root only).",
-    "description": "Set the interest and size parameters of shorts and longs (root only).\n\nChanges the smallest position, the rates and the interval of interest\ncharges. Pass the parameters to change; the others keep the value in force.\n\nEvery change is live at once, also a change that raises a rate: open\npositions pay the new rate from the next block. The plan warns when a\nchange raises a rate.\n\nVerify the effect afterwards with the `lending_params` read (`lending`).",
+    "summary": "Set the shared size/charge and independent short-interest parameters (root only).",
+    "description": "Set the shared size/charge and independent short-interest parameters (root only).\n\nChanges the smallest position, the short APR and rate cap, the stored yield\nmargin and the interval of interest charges. Walk-away and buying longs use\nthe independent APR and rate cap in `set_long_params`. The stored yield\nmargin is retained for compatibility but is ignored by both rate formulas.\n\nPass the parameters to change; the others keep the value in force. Every\nchange is live at once, also a change that raises a rate: open shorts pay\nthe new rate from the next block. The plan warns when a change raises a\nshort rate.\n\nVerify the effect afterwards with the `lending_params` read (`lending`).",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5228,15 +5228,15 @@
         },
         "apr_bps": {
           "type": "integer",
-          "description": "Base yearly rate in bps (2,000 = 20%). From 1 to 10,000. Omit to keep the value in force."
+          "description": "Short base yearly rate in bps (1,800 = 18%). The base is the larger of this and the subnet's alpha staking yield, capped by rate_cap_bps. From 1 to 10,000. Omit to keep the value in force."
         },
         "yield_margin_bps": {
           "type": "integer",
-          "description": "Margin in bps: the base rate is at least the stakers' yearly yield plus this (500 = 5 points). From 0 to 10,000. Omit to keep the value in force."
+          "description": "Stored yield margin in bps (500 = 5 points). Retained for compatibility but ignored: neither the short nor the long base rate includes it. From 0 to 10,000. Omit to keep the value in force."
         },
         "rate_cap_bps": {
           "type": "integer",
-          "description": "Highest yearly rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
+          "description": "Highest yearly short rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
         },
         "charge_interval_blocks": {
           "type": "integer",
@@ -5254,9 +5254,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 781,
-        "end_line": 784,
-        "url": "/code/pallets/lending/src/lib.rs#L779-L784",
+        "line": 788,
+        "end_line": 791,
+        "url": "/code/pallets/lending/src/lib.rs#L786-L791",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5264,7 +5264,7 @@
   {
     "name": "set_long_params",
     "summary": "Set the parameters of longs (root only).",
-    "description": "Set the parameters of longs (root only).\n\nChanges the scale of the cover, the cap on borrowed TAO and the longest\nduration of longs. Pass the parameters to change; the others keep the value\nin force. The change is live at once. The cover and the cap are checked\nonly when a long opens, so they do not touch open longs. The duration is\nread when the chain ends a long: a shorter one makes older longs default at\nonce.\n\nVerify the effect afterwards with the `lending_params` read (`long`).",
+    "description": "Set the parameters of longs (root only).\n\nChanges the scale of the cover, the cap on borrowed TAO, the longest\nduration and the independent interest rate of walk-away and buying longs.\nPass the parameters to change; the others keep the value in force. The\nchange is live at once. The cover and the lift cap are checked only when a\nlong opens, so they do not touch open longs. A higher APR or rate cap is\npaid by open longs from the next block. The duration is read when the chain\nends a long: a shorter one makes older longs default at once.\n\nVerify the effect afterwards with the `lending_params` read (`long`).",
     "signer": "coldkey",
     "origin": "root",
     "verify": "lending_params",
@@ -5293,6 +5293,14 @@
         "max_long_duration_blocks": {
           "type": "integer",
           "description": "Blocks after which a long defaults, at a random block of the next day (50,400 = 7 days). A long must lock alpha for the interest of all these blocks at the highest rate, so a longer duration needs more collateral. At the largest value, in practice, no long opens while the cover check is on. From 7,200 to 4,294,967,295. Omit to keep the value in force."
+        },
+        "apr_bps": {
+          "type": "integer",
+          "description": "Independent long base yearly rate in bps (1,800 = 18%). The base is the larger of this and the subnet's alpha staking yield, capped by rate_cap_bps. From 1 to 10,000. Omit to keep the value in force."
+        },
+        "rate_cap_bps": {
+          "type": "integer",
+          "description": "Highest yearly long rate in bps (1,800 = 18%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
         }
       },
       "required": [],
@@ -5306,9 +5314,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 801,
-        "end_line": 804,
-        "url": "/code/pallets/lending/src/lib.rs#L799-L804",
+        "line": 808,
+        "end_line": 811,
+        "url": "/code/pallets/lending/src/lib.rs#L806-L811",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5352,9 +5360,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 791,
-        "end_line": 796,
-        "url": "/code/pallets/lending/src/lib.rs#L789-L796",
+        "line": 798,
+        "end_line": 803,
+        "url": "/code/pallets/lending/src/lib.rs#L796-L803",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5798,9 +5806,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 773,
-        "end_line": 776,
-        "url": "/code/pallets/lending/src/lib.rs#L771-L776",
+        "line": 780,
+        "end_line": 783,
+        "url": "/code/pallets/lending/src/lib.rs#L778-L783",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5844,9 +5852,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 763,
-        "end_line": 768,
-        "url": "/code/pallets/lending/src/lib.rs#L761-L768",
+        "line": 770,
+        "end_line": 775,
+        "url": "/code/pallets/lending/src/lib.rs#L768-L775",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

@@ -56,6 +56,7 @@ PINNED_CODES = {
     "InsufficientStake": "LEND-E018",
     "BuyLongingDisabled": "LEND-E019",
     "BuyBackUnderfilled": "LEND-E020",
+    "StableSubnetNotAllowed": "LEND-E021",
 }
 
 # Words that belong in the technical details, not in what a user reads first.

@@ -1,8 +1,10 @@
 //! Root-settable parameters: launch values and bounds.
 //!
 //! Each setter replaces a whole group, so validation is all-or-nothing: `validate` passes only
-//! if every bound holds. Every setter applies at once: no change waits. The interest and
-//! size parameters are one store for both sides.
+//! if every bound holds. Every setter applies at once: no change waits. Shorts and longs
+//! have independent APRs and rate caps; the charge interval and minimum size stay shared.
+//! Both sides use `min(cap, max(apr, subnet staker yield))`. The stored yield margin is
+//! retained for layout compatibility but no longer affects either rate.
 //!
 //! The live groups are written once, when the pallet is initialised
 //! (`migrations::initialize`), and after that only by their setters: a change of a launch
@@ -14,8 +16,7 @@ use scale_info::TypeInfo;
 use subtensor_macros::freeze_struct;
 
 use crate::{
-    Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, ShortParamsStore,
-    math::{RAO, base_rate_bps},
+    Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, ShortParamsStore, math::RAO,
 };
 
 /// The highest `max_short_share_bps` root can set: no limit but the type.
@@ -117,7 +118,7 @@ impl ShortParams {
 }
 
 /// Long parameters (`set_long_params`).
-#[freeze_struct("685192208ca77a0e")]
+#[freeze_struct("d447ebac8d4d2ada")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -134,6 +135,10 @@ pub struct LongParams {
     pub max_long_share_bps: u32,
     /// Blocks after which a long expires and the chain defaults it.
     pub max_long_duration_blocks: u32,
+    /// Base APR in bps for longs and buying longs, independent of shorts.
+    pub apr_bps: u32,
+    /// Cap of the yearly rate of longs and buying longs in bps. At least `apr_bps`.
+    pub rate_cap_bps: u32,
 }
 
 impl Default for LongParams {
@@ -142,6 +147,8 @@ impl Default for LongParams {
             dump_cover_bps: 10_000,
             max_long_share_bps: 100,
             max_long_duration_blocks: 50_400,
+            apr_bps: 1_800,
+            rate_cap_bps: 1_800,
         }
     }
 }
@@ -161,12 +168,21 @@ impl LongParams {
             self.max_long_duration_blocks,
             7_200,
             MAX_DURATION_BLOCKS,
-        )
+        )?;
+        ensure_range("apr_bps", self.apr_bps, 1, 10_000)?;
+        ensure_range("rate_cap_bps", self.rate_cap_bps, self.apr_bps, 10_000_000)
+    }
+
+    /// The long base rate from the long APR and cap and the subnet staker yield.
+    #[must_use]
+    pub fn base_rate_bps(&self, yield_bps: u32) -> u32 {
+        crate::math::base_rate_bps(self.apr_bps, self.rate_cap_bps, yield_bps)
     }
 }
 
-/// Interest and size parameters (`set_lending_params`). Shorts and longs share them.
-#[freeze_struct("a906b574ef5b89c5")]
+/// Short interest, and the interest and size parameters both sides share
+/// (`set_lending_params`).
+#[freeze_struct("f64bb2b7df782c5c")]
 #[derive(
     Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo, Clone, PartialEq, Eq, Debug,
 )]
@@ -176,8 +192,8 @@ pub struct LendingParams {
     pub min_notional: u64,
     /// Base APR in bps. Positive: interest is what ends a stretched position.
     pub apr_bps: u32,
-    /// Margin `m` in bps the base rate keeps over the subnet's staker yield `y`, so borrowing
-    /// alpha always costs more than holding it earns.
+    /// Deprecated margin over the subnet's staker yield. Retained for storage/API
+    /// compatibility, but ignored by both sides' rate formulas.
     pub yield_margin_bps: u32,
     /// Cap of the yearly rate in bps. At least `apr_bps`.
     pub rate_cap_bps: u32,
@@ -189,7 +205,7 @@ impl Default for LendingParams {
     fn default() -> Self {
         Self {
             min_notional: 10 * RAO,
-            apr_bps: 2_000,
+            apr_bps: 1_800,
             yield_margin_bps: 500,
             rate_cap_bps: 20_000,
             charge_interval_blocks: 1_800,
@@ -213,16 +229,11 @@ impl LendingParams {
         )
     }
 
-    /// The base rate of a subnet whose stakers earn `yield_bps` a year:
-    /// `min(max(apr, y + m), cap)`.
+    /// The short base rate from the short APR and cap and the subnet staker yield:
+    /// `min(cap, max(apr, yield))`.
     #[must_use]
     pub fn base_rate_bps(&self, yield_bps: u32) -> u32 {
-        base_rate_bps(
-            self.apr_bps,
-            self.yield_margin_bps,
-            self.rate_cap_bps,
-            yield_bps,
-        )
+        crate::math::base_rate_bps(self.apr_bps, self.rate_cap_bps, yield_bps)
     }
 }
 

@@ -200,14 +200,15 @@ impl<T: Config> Pallet<T> {
                 pos.accrual.remainder < RATE_DEN,
                 "L8: accrual remainder is a rao or more"
             );
-            let base = Self::base_rate_bps(netuid, &lending);
+            let long = crate::LongParamsStore::<T>::get();
+            let base = Self::long_base_rate_bps(netuid);
             let rate = pos.rate_bps(
                 Self::sale_value(netuid, pos.collateral),
                 base,
-                lending.rate_cap_bps,
+                long.rate_cap_bps,
             );
             ensure!(
-                lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
+                long.apr_bps <= base && base <= rate && rate <= long.rate_cap_bps,
                 "L8: apr <= base <= rate <= cap does not hold"
             );
         }

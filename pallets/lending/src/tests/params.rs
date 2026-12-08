@@ -46,13 +46,15 @@ fn the_launch_parameters_are_the_spec_defaults() {
                 dump_cover_bps: 10_000,
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
+                apr_bps: 1_800,
+                rate_cap_bps: 1_800,
             }
         );
         assert_eq!(
             lending(),
             LendingParams {
                 min_notional: 10 * RAO,
-                apr_bps: 2_000,
+                apr_bps: 1_800,
                 yield_margin_bps: 500,
                 rate_cap_bps: 20_000,
                 charge_interval_blocks: 1_800,
@@ -119,6 +121,8 @@ fn a_chain_with_the_first_long_parameters_reads_its_cover_multiple_as_the_dump_c
                 dump_cover_bps: 40_000,
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
+                apr_bps: 1_800,
+                rate_cap_bps: 20_000,
             }
         );
         // Root sets the launch value.
@@ -127,6 +131,36 @@ fn a_chain_with_the_first_long_parameters_reads_its_cover_multiple_as_the_dump_c
             LongParams::default()
         ));
         assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
+    });
+}
+
+#[test]
+fn the_long_rate_migration_copies_the_stored_short_apr_and_cap_exactly() {
+    new_test_ext().execute_with(|| {
+        LendingParamsStore::<Test>::put(LendingParams {
+            apr_bps: 3_700,
+            yield_margin_bps: 900,
+            rate_cap_bps: 73_000,
+            ..LendingParamsStore::<Test>::get()
+        });
+        frame_support::storage::unhashed::put(
+            &LongParamsStore::<Test>::hashed_key(),
+            &(40_000u32, 100u32, 50_400u32),
+        );
+        Lending::on_runtime_upgrade();
+        assert_eq!(
+            LongParamsStore::<Test>::get(),
+            LongParams {
+                dump_cover_bps: 40_000,
+                max_long_share_bps: 100,
+                max_long_duration_blocks: 50_400,
+                apr_bps: 3_700,
+                rate_cap_bps: 73_000,
+            }
+        );
+        // The compatibility margin is preserved and does not enter the new long rate.
+        assert_eq!(LendingParamsStore::<Test>::get().yield_margin_bps, 900);
+        assert_eq!(LongParamsStore::<Test>::get().base_rate_bps(2_000), 3_700);
     });
 }
 
@@ -161,6 +195,7 @@ fn a_later_initialisation_never_rewrites_stored_parameters() {
             dump_cover_bps: 30_000,
             max_long_share_bps: 2_500,
             max_long_duration_blocks: 9_000,
+            ..LongParamsStore::<Test>::get()
         };
         assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
@@ -209,8 +244,8 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
         assert!(lending_storage().is_empty());
         Lending::on_runtime_upgrade();
         let first = lending_storage();
-        // The three switches and the three parameter groups, and nothing else.
-        assert_eq!(first.len(), 6);
+        // The three switches and three parameter groups, plus the pallet storage version.
+        assert_eq!(first.len(), 7);
         Lending::on_runtime_upgrade();
         assert_eq!(lending_storage(), first);
     });
@@ -237,6 +272,7 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
                 dump_cover_bps: 12_000,
                 max_long_share_bps: 150,
                 max_long_duration_blocks: 9_000,
+                ..LongParamsStore::<Test>::get()
             }
         ));
         assert_ok!(Lending::set_lending_params(
@@ -306,8 +342,8 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert!(!IsShortingEnabled::<Test>::get());
         assert!(!IsLongingEnabled::<Test>::get());
         assert!(!IsBuyLongingEnabled::<Test>::get());
-        // The step does not write the version: it is no marker of the step.
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(1));
+        // The migration records the independent-long-rate layout at version 2.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(2));
     });
 }
 
@@ -430,6 +466,8 @@ fn set_long_params_applies_at_once_and_emits_its_event() {
             dump_cover_bps: 20_000,
             max_long_share_bps: 5_000,
             max_long_duration_blocks: 100_000,
+            apr_bps: 1_800,
+            rate_cap_bps: 1_800,
         };
         System::reset_events();
         assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), new.clone()));
@@ -451,13 +489,21 @@ fn set_long_params_applies_at_once_and_emits_its_event() {
 fn set_long_params_refuses_every_field_outside_its_bounds() {
     new_test_ext().execute_with(|| {
         let base = LongParams::default();
+        let mut below_apr = base.clone();
+        below_apr.rate_cap_bps = below_apr.apr_bps - 1;
+        assert_noop!(
+            Lending::set_long_params(RuntimeOrigin::root(), below_apr),
+            Error::<Test>::InvalidParams
+        );
         // The dump cover starts at zero, which turns the check off: it has no lower bound.
-        let bounds: [(fn(&mut LongParams, u32), u32, u32); 3] = [
+        let bounds: [(fn(&mut LongParams, u32), u32, u32); 5] = [
             (|p, v| p.dump_cover_bps = v, 0, 100_000),
             (|p, v| p.max_long_share_bps = v, 1, 90_000),
             (|p, v| p.max_long_duration_blocks = v, 7_200, u32::MAX),
+            (|p, v| p.apr_bps = v, 1, 10_000),
+            (|p, v| p.rate_cap_bps = v, 1_800, 10_000_000),
         ];
-        for (set, min, max) in bounds {
+        for (field, (set, min, max)) in bounds.into_iter().enumerate() {
             for (value, ok) in [
                 (Some(min), true),
                 (Some(max), true),
@@ -468,6 +514,9 @@ fn set_long_params_refuses_every_field_outside_its_bounds() {
                 let Some(value) = value else { continue };
                 let mut params = base.clone();
                 set(&mut params, value);
+                if field != 4 {
+                    params.rate_cap_bps = params.rate_cap_bps.max(params.apr_bps);
+                }
                 if ok {
                     assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
                 } else {
@@ -705,7 +754,7 @@ fn a_raise_of_the_rate_is_charged_from_the_next_block() {
         ));
         assert_eq!(Lending::market_view(netuid).unwrap().base_rate_bps, 4_000);
         let pos = position(alice(), netuid).unwrap();
-        // 900 blocks at 20% and 900 blocks at 40%.
+        // 900 blocks at this fixture's 20% and 900 blocks at 40%.
         let mut sums = flat_sums(spot(netuid), 2_000, 900);
         sums.step(spot(netuid), 4_000, 20_000, 900);
         let owed = crate::math::accrue(pos.q, pos.holdings(), &sums, 0).owed;

@@ -388,6 +388,7 @@
     "SlippageTooHigh",
     "SpaceLimitExceeded",
     "SpecVersionNeedsToIncrease",
+    "StableSubnetNotAllowed",
     "StakeTooLowForRoot",
     "StakeUnavailable",
     "StakingRateLimitExceeded",

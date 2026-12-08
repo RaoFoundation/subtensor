@@ -508,4 +508,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 18): ErrorInfo('Lending', 'InsufficientStake', 'The caller does not have that much free stake on the hotkey on this subnet. Stake that a lock or a miner collateral holds does not count.'),
     (34, 19): ErrorInfo('Lending', 'BuyLongingDisabled', 'Buying longs are off: no buying long opens. Also in the block in which the first switch of the pallet was turned on: that block has no record of the pool at its start, and buying longs open from the next block.'),
     (34, 20): ErrorInfo('Lending', 'BuyBackUnderfilled', 'The buy-back paid the rounded-up cost plus its safety margin, and the swap returned less alpha than the short owes. The close is refused and nothing is kept. Alpha the swap returned above the amount owed stays in the pool.'),
+    (34, 21): ErrorInfo('Lending', 'StableSubnetNotAllowed', 'A stable one-for-one subnet cannot open a short, long or buying long.'),
 }

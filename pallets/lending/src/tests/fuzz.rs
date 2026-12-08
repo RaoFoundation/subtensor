@@ -205,6 +205,7 @@ fn run(seed: u64, steps: u32) -> Seen {
                             dump_cover_bps: rng.range(0, 30_000) as u32,
                             max_long_share_bps: rng.range(50, 3_000) as u32,
                             max_long_duration_blocks: rng.range(7_200, 40_000) as u32,
+                            ..LongParamsStore::<Test>::get()
                         }
                     ));
                 }

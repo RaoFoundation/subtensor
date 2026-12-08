@@ -181,6 +181,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DissolutionInProgress
         );
         ensure!(!netuid.is_root(), Error::<T>::SubnetNotInEmission);
+        Self::ensure_dynamic_subnet(netuid)?;
         Ok(())
     }
 
@@ -218,29 +219,12 @@ impl<T: Config> Pallet<T> {
         pool: &LiftedPool,
         collateral: u64,
         long: &LongParams,
-        lending: &LendingParams,
     ) -> Option<u64> {
         if long.dump_cover_bps == 0 {
             return Some(0);
         }
-        // A stable subnet trades one for one, the same guard the buy and sale
-        // estimates use. The dynamic balancer's powers would not match those
-        // estimates. Fill-in, awaiting Jacob: the cover is
-        // `ceil((L + interest) * dump_cover_bps / 10,000)`, with `interest` the
-        // most the long can owe, because a one-for-one sale of that many alpha
-        // pays that many TAO.
-        if SubnetMechanism::<T>::get(netuid) != 1 {
-            let interest = interest_at_cap(
-                pool.lifted_tao,
-                lending.rate_cap_bps,
-                long.max_long_duration_blocks,
-            )?;
-            let base = u128::from(pool.lifted_tao.checked_add(interest)?);
-            let scaled = base
-                .checked_mul(u128::from(long.dump_cover_bps))?
-                .div_ceil(10_000);
-            return u64::try_from(scaled).ok();
-        }
+        // Stable one-for-one subnets are refused by open admission, so only the dynamic
+        // balancer reaches this cover formula.
         let balancer = pallet_subtensor_swap::SwapBalancer::<T>::get(netuid);
         let supply = Self::dumpable_alpha(netuid);
         let tao_left = pool.tao.checked_sub(pool.lifted_tao)?;
@@ -267,7 +251,7 @@ impl<T: Config> Pallet<T> {
         let dumped_tao = value_floor(tao_left, squeeze);
         let interest = interest_at_cap(
             pool.lifted_tao,
-            lending.rate_cap_bps,
+            long.rate_cap_bps,
             long.max_long_duration_blocks,
         )?;
         if interest >= dumped_tao {
@@ -320,7 +304,7 @@ impl<T: Config> Pallet<T> {
         };
         Ok(Lift {
             lifted_alpha,
-            required_alpha: Self::dump_cover(netuid, &pool, collateral, &long, &lending),
+            required_alpha: Self::dump_cover(netuid, &pool, collateral, &long),
         })
     }
 
@@ -441,14 +425,10 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &mut LongOf<T>,
         rates: &RateSums,
-        lending: &LendingParams,
+        long: &LongParams,
     ) -> LongInterest {
         let worth = Self::sale_value(netuid, pos.collateral);
-        let rate_bps = pos.rate_bps(
-            worth,
-            Self::base_rate_bps(netuid, lending),
-            lending.rate_cap_bps,
-        );
+        let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
         let due = pos.accrue_to(rates, worth);
         if due == 0 {
             return LongInterest::default();
@@ -598,7 +578,8 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
+        let interest =
+            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
         // A long with no collateral left defaults: nothing goes back to the holder, so
         // this default cannot fail. A long whose expiry was refused (`Self::expire_long`)
         // is tried again here.
@@ -654,7 +635,13 @@ impl<T: Config> Pallet<T> {
         let ended = with_storage_layer(|| {
             let mut pos = pos;
             let rates = Self::rate_sums(netuid, now, lending);
-            let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
+            let interest = Self::settle_long_interest(
+                netuid,
+                who,
+                &mut pos,
+                &rates,
+                &LongParamsStore::<T>::get(),
+            );
             Self::default_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
         });
         if ended.is_err() {
@@ -784,7 +771,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
-        let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, &lending);
+        let interest =
+            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
         ensure!(
             CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
                 .to_u64()

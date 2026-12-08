@@ -562,6 +562,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidParams": _C.INVALID_ARGUMENT,
     "BuyLongingDisabled": _C.DISABLED,
     "BuyBackUnderfilled": _C.INSUFFICIENT_LIQUIDITY,
+    "StableSubnetNotAllowed": _C.DISABLED,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

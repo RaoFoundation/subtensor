@@ -54,7 +54,7 @@ pub struct LongParamsView {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("d84881a7175c42e6")]
+#[freeze_struct("cdc83fbb1056905c")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -75,15 +75,14 @@ pub struct MarketView {
     pub cap_room: u64,
     /// The stakers' yearly yield `y`, in bps.
     pub staker_yield_bps: u32,
-    /// The base rate `min(max(apr, y + m), cap)`, in bps.
+    /// The short base rate `min(max(short APR, y), short cap)`, in bps.
     pub base_rate_bps: u32,
     /// The lifted TAO of the open longs, in rao.
     pub long_lift_total: u64,
     /// The largest lift one more long can add under the lift cap, in rao TAO: `l` with
     /// `total + l <= share * (pool_tao - l)`.
     pub long_cap_room: u64,
-    /// The base rate of a long, in bps: the same rule and the same parameters as the base
-    /// rate of a short.
+    /// The long base rate `min(max(long APR, y), long cap)`, in bps.
     pub long_base_rate_bps: u32,
     /// Whether the coinbase emits to the subnet now. This does not gate opening a position.
     pub in_emission_set: bool,
@@ -282,7 +281,7 @@ impl<T: Config> Pallet<T> {
             base_rate_bps,
             long_lift_total,
             long_cap_room: Self::cap_room(pool_tao, long_lift_total, long.max_long_share_bps),
-            long_base_rate_bps: base_rate_bps,
+            long_base_rate_bps: long.base_rate_bps(staker_yield_bps),
             in_emission_set: pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
             is_dissolving,
         })
@@ -364,15 +363,15 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         position: LongPosition<T::AccountId, BlockNumberFor<T>>,
     ) -> LongPositionView<T::AccountId, BlockNumberFor<T>> {
-        let lending = LendingParamsStore::<T>::get();
         let sale_value = Self::sale_value(netuid, position.collateral);
+        let long = LongParamsStore::<T>::get();
         LongPositionView {
             netuid,
             sale_value,
             rate_bps: position.rate_bps(
                 sale_value,
-                Self::base_rate_bps(netuid, &lending),
-                lending.rate_cap_bps,
+                Self::long_base_rate_bps(netuid),
+                long.rate_cap_bps,
             ),
             ends_from: Self::ends_from(Side::Long, position.opened_at),
             ends_by: Self::ends_by(Side::Long, position.opened_at),
@@ -484,7 +483,13 @@ impl<T: Config> Pallet<T> {
                 let now = frame_system::Pallet::<T>::block_number();
                 let lending = LendingParamsStore::<T>::get();
                 let rates = Self::rate_sums(netuid, now, &lending);
-                let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, &lending);
+                let interest = Self::settle_long_interest(
+                    netuid,
+                    who,
+                    &mut pos,
+                    &rates,
+                    &LongParamsStore::<T>::get(),
+                );
                 Ok(LongCloseQuote {
                     interest_burned: interest.burned,
                     alpha_sold: interest.alpha_sold,

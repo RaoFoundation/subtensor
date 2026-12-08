@@ -38,6 +38,8 @@ LONG_PARAM_BOUNDS = {
     # A hard bound: the loans can take at most nine tenths of the pool.
     "max_long_share_bps": (1, 90_000),
     "max_long_duration_blocks": (7_200, U32_MAX),
+    "apr_bps": (1, 10_000),
+    "rate_cap_bps": (1, 10_000_000),
 }
 LENDING_PARAM_BOUNDS = {
     "min_notional": (RAO_PER_TAO // 10, 10_000 * RAO_PER_TAO),
@@ -298,12 +300,13 @@ class SetShortParams(_SetGroup):
 class SetLongParams(_SetGroup):
     """Set the parameters of longs (root only).
 
-    Changes the scale of the cover, the cap on borrowed TAO and the longest
-    duration of longs. Pass the parameters to change; the others keep the value
-    in force. The change is live at once. The cover and the cap are checked
-    only when a long opens, so they do not touch open longs. The duration is
-    read when the chain ends a long: a shorter one makes older longs default at
-    once.
+    Changes the scale of the cover, the cap on borrowed TAO, the longest
+    duration and the independent interest rate of walk-away and buying longs.
+    Pass the parameters to change; the others keep the value in force. The
+    change is live at once. The cover and the lift cap are checked only when a
+    long opens, so they do not touch open longs. A higher APR or rate cap is
+    paid by open longs from the next block. The duration is read when the chain
+    ends a long: a shorter one makes older longs default at once.
 
     Verify the effect afterwards with the ``lending_params`` read (``long``).
     """
@@ -347,6 +350,25 @@ class SetLongParams(_SetGroup):
             )
         },
     )
+    apr_bps: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": _range_help(
+                "Independent long base yearly rate in bps (1,800 = 18%). The base is the "
+                "larger of this and the subnet's alpha staking yield, capped by rate_cap_bps.",
+                LONG_PARAM_BOUNDS["apr_bps"],
+            )
+        },
+    )
+    rate_cap_bps: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Highest yearly long rate in bps (1,800 = 18%). From `apr_bps` to "
+                f"10,000,000. {UNCHANGED_HELP}"
+            )
+        },
+    )
 
     def __post_init__(self):
         self._require_a_change()
@@ -355,6 +377,14 @@ class SetLongParams(_SetGroup):
         params = await lending_runtime_call(substrate, LendingRuntimeApi.long_params, [])
         return {name: int(params["long"][name]) for name in self.bounds}
 
+    def _check(self, new: dict[str, int]) -> None:
+        super()._check(new)
+        if new["rate_cap_bps"] < new["apr_bps"]:
+            raise BittensorError(
+                f"rate_cap_bps ({new['rate_cap_bps']:,}) must be at least apr_bps "
+                f"({new['apr_bps']:,})"
+            )
+
     def _call(self, values: dict[str, int]):
         return calls.Lending.set_long_params(params=values)
 
@@ -362,14 +392,17 @@ class SetLongParams(_SetGroup):
 @register
 @dataclass
 class SetLendingParams(_SetGroup):
-    """Set the interest and size parameters of shorts and longs (root only).
+    """Set the shared size/charge and independent short-interest parameters (root only).
 
-    Changes the smallest position, the rates and the interval of interest
-    charges. Pass the parameters to change; the others keep the value in force.
+    Changes the smallest position, the short APR and rate cap, the stored yield
+    margin and the interval of interest charges. Walk-away and buying longs use
+    the independent APR and rate cap in ``set_long_params``. The stored yield
+    margin is retained for compatibility but is ignored by both rate formulas.
 
-    Every change is live at once, also a change that raises a rate: open
-    positions pay the new rate from the next block. The plan warns when a
-    change raises a rate.
+    Pass the parameters to change; the others keep the value in force. Every
+    change is live at once, also a change that raises a rate: open shorts pay
+    the new rate from the next block. The plan warns when a change raises a
+    short rate.
 
     Verify the effect afterwards with the ``lending_params`` read (``lending``).
     """
@@ -393,7 +426,9 @@ class SetLendingParams(_SetGroup):
         default=None,
         metadata={
             "help": _range_help(
-                "Base yearly rate in bps (2,000 = 20%).", LENDING_PARAM_BOUNDS["apr_bps"]
+                "Short base yearly rate in bps (1,800 = 18%). The base is the larger of "
+                "this and the subnet's alpha staking yield, capped by rate_cap_bps.",
+                LENDING_PARAM_BOUNDS["apr_bps"],
             )
         },
     )
@@ -401,8 +436,8 @@ class SetLendingParams(_SetGroup):
         default=None,
         metadata={
             "help": _range_help(
-                "Margin in bps: the base rate is at least the stakers' yearly yield plus "
-                "this (500 = 5 points).",
+                "Stored yield margin in bps (500 = 5 points). Retained for compatibility "
+                "but ignored: neither the short nor the long base rate includes it.",
                 LENDING_PARAM_BOUNDS["yield_margin_bps"],
             )
         },
@@ -411,7 +446,7 @@ class SetLendingParams(_SetGroup):
         default=None,
         metadata={
             "help": (
-                "Highest yearly rate in bps (20,000 = 200%). From `apr_bps` to "
+                "Highest yearly short rate in bps (20,000 = 200%). From `apr_bps` to "
                 f"10,000,000. {UNCHANGED_HELP}"
             )
         },
@@ -463,11 +498,7 @@ class SetLendingParams(_SetGroup):
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         live = await self._in_force(substrate)
         new = {**live, **self._given()}
-        raised = [
-            name
-            for name in ("apr_bps", "yield_margin_bps", "rate_cap_bps")
-            if new[name] > live[name]
-        ]
+        raised = [name for name in ("apr_bps", "rate_cap_bps") if new[name] > live[name]]
         if not raised:
             return []
         return [

@@ -454,7 +454,7 @@ fn legacy_position_id() -> pallet_subtensor_swap::PositionId {
 #[case::lending_set_short_params(RuntimeCall::Lending(pallet_lending::Call::set_short_params { params: pallet_lending::params::ShortParams { cover_bps: 1, max_short_share_bps: 1, max_short_duration_blocks: 1 } }))]
 #[case::lending_set_lending_params(RuntimeCall::Lending(pallet_lending::Call::set_lending_params { params: pallet_lending::params::LendingParams { min_notional: 1, apr_bps: 1, yield_margin_bps: 1, rate_cap_bps: 1, charge_interval_blocks: 1 } }))]
 #[case::lending_set_is_longing_enabled(RuntimeCall::Lending(pallet_lending::Call::set_is_longing_enabled { enabled: false }))]
-#[case::lending_set_long_params(RuntimeCall::Lending(pallet_lending::Call::set_long_params { params: pallet_lending::params::LongParams { dump_cover_bps: 1, max_long_share_bps: 1, max_long_duration_blocks: 1 } }))]
+#[case::lending_set_long_params(RuntimeCall::Lending(pallet_lending::Call::set_long_params { params: pallet_lending::params::LongParams { dump_cover_bps: 1, max_long_share_bps: 1, max_long_duration_blocks: 1, apr_bps: 1800, rate_cap_bps: 1800 } }))]
 
 fn dispatchable_fee_matches_snapshot(
     #[context] ctx: Context,

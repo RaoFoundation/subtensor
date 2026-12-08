@@ -50,7 +50,7 @@ There is **no new price average**, and the cover of a long reads **no price at a
 * **The pool's reserves and weights**: `T`, `R` and `w_α`. The lift takes `α_lift = ⌊L × R / T⌋` with `L`. The cover (section 4) counts alpha with them. It does not value the alpha.
 * **`spot`**, the subnet pool's current price, only inside the swap.
 
-`SubnetMovingPrice`, mainnet's existing moving price, is the deregistration settlement price of the shorts (v2.3 section 10). Longs do not read it.
+`SubnetMovingPrice`, mainnet's existing moving price, seeds the shorts' slow deregistration price average; it is not the settlement price itself (v2.3 section 10). Longs do not read it.
 
 Deregistration ranking is unchanged: `get_network_to_prune` stays exactly as on mainnet `main`. The diff to pallet-subtensor's prune logic must be zero. Emission keeps its own prices. A lift removes TAO and alpha in proportion, so it does not move the price the ranking uses.
 
@@ -60,7 +60,7 @@ Deregistration ranking is unchanged: `get_network_to_prune` stays exactly as on 
 
 1. `IsLongingEnabled` is true, and the chain recorded the subnet's pool at the start of this block (`SPEC-v2.3.md` section 2). Otherwise `LongingDisabled`. No long opens in the block in which the first switch of the pallet is turned on (FILL-IN 10).
 2. The subnet is not being dissolved. Otherwise `DissolutionInProgress`.
-3. The subnet is not root. Otherwise `SubnetNotInEmission`. Emission eligibility is not an admission condition for either kind of long: opens work before `start_call`, with subtokens disabled, and with registration disallowed. A subnet with no start-of-block pool record, including one that does not exist, cannot open a position.
+3. The subnet is not root and `SubnetMechanism != 0`. Otherwise `SubnetNotInEmission` on root, or `StableSubnetNotAllowed` on a stable one-for-one pool. Both kinds of long, and shorts, are refused on every stable-mechanism subnet. Emission eligibility is not an admission condition for either kind of long: opens work before `start_call`, with subtokens disabled, and with registration disallowed. A subnet with no start-of-block pool record, including one that does not exist, cannot open a position.
 4. The caller has no open long on this subnet. One long per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit: 32 positions, shorts and longs together; otherwise `TooManyPositions`. A short on the same subnet does not block a long.
 5. `L > 0` and the lift leaves `T_after > 0` and `R_after > 0`. Otherwise `InvalidAmount`.
 6. **Minimum size:** `L ≥ min_notional`, default **10 TAO** (the same parameter as shorts). Otherwise `BelowMinNotional`.
@@ -161,13 +161,13 @@ The dump cover (section 4) does not depend on the cap. The tests run the exit at
 
 ## 7. Interest
 
-The rate formula is the same as shorts in `SPEC-v2.3.md` section 7. Only utilisation and the payment source differ.
+The rate formula is symmetric with shorts in `SPEC-v2.3.md` section 7, with the long side's independent APR and cap. Only utilisation and the payment source differ.
 
 **Base rate.**
 
-`base = min(max(apr, y + m), cap)`
+`base = min(max(apr, y), cap)`
 
-with `apr` = **20%**, `m` = `yield_margin_bps` = **5 percentage points**, `cap` = **200%**.
+with long `apr_bps` = **18%** and long `rate_cap_bps` = **18%** at launch. The cap therefore keeps both kinds of long at 18% until root raises it (**FILL-IN**). The stored `yield_margin_bps` remains for storage/API compatibility but does not contribute. The cap is also the rate used for dump-cover headroom and settlement.
 
 `y` is a simple approximation of the subnet's staker yield, chosen on 2026-12-03 (decision 34), the same as for shorts (v2.3 section 7):
 
@@ -176,9 +176,9 @@ with `apr` = **20%**, `m` = `yield_margin_bps` = **5 percentage points**, `cap` 
 * `r` is the subnet's root proportion, the chain's own `root_proportion(netuid)`: `w × T_root / (w × T_root + alpha issuance of the subnet)`, with `w` the TAO weight and `T_root` the TAO on the root subnet. It is a fraction from 0 to 1.
 * `y` reads nothing else: no emission, no emission-set check, no `SubnetAlphaOut` and no validator share.
 * `y_bps` is rounded to the nearest bps. It is at most 20,000.
-* Examples: `r = 12.83%` gives `y = 25.66%` and `base = 30.66%`. `r = 96%` gives `y = 192%` and `base = 197%`.
+* Examples: `r = 12.83%` gives `y = 25.66%`; `r = 96%` gives `y = 192%`. The launch long cap leaves `base = 18%` in both cases. If root raises the cap enough, the base equals the yield.
 
-The parameters `apr_bps`, `yield_margin_bps`, `rate_cap_bps` and `charge_interval_blocks` are the same store as shorts.
+The parameters `apr_bps` and `rate_cap_bps` are in `LongParams` and set by `set_long_params`, independently of shorts. `charge_interval_blocks` and `min_notional` remain shared in `LendingParams`. **FILL-IN:** `y` reads current storage and has no trailing window.
 
 **Rate.** With utilisation `u = L / sale(A)`, on the `A` the position holds now:
 
@@ -288,7 +288,7 @@ The cleanup calls lending once, when it has counted the subnet's alpha and befor
 Order within the call:
 
 1. **No interest is charged**, on either side (decision 31). The interest that accrued since a position's last charge is simply not paid.
-2. The shorts are settled at `S_dereg`, the subnet's moving price (v2.3 section 10). What they pay goes into the pot (`SubnetTAO`).
+2. The shorts are settled per position from the slow price and alpha-reserve averages (`p̄` and `Ā`, v2.3 section 10). What they pay goes into the pot (`SubnetTAO`).
 3. The call reads three numbers, once, before it settles any long:
    * the pot `P` (`SubnetTAO`), with what the shorts paid in it;
    * the lifted TAO of the subnet's longs, `ΣL` (`LongLiftTotal`). It is not in the pot: the holders have it;
@@ -374,7 +374,7 @@ The main use of a long is a team taking TAO out of its pool without lowering the
 
 ## 14. Parameters
 
-All parameters are sudo-settable, and every change applies in the block of the call (decision 33). Interest-rate parameters, and `min_notional` are the v2.3 stores, shared with shorts. The enable flag, the dump cover, the cap and the duration are long-specific. All numbers are launch hyperparameters.
+All parameters are sudo-settable, and every change applies in the block of the call (decision 33). The long APR and rate cap are in `LongParams`; only `min_notional` and `charge_interval_blocks` are shared with shorts. The enable flag, dump cover, lift cap and duration are also long-specific. All numbers are launch hyperparameters.
 
 | Parameter | Default | Bounds | Setter |
 |---|---|---|---|
@@ -384,16 +384,16 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | `max_long_share_bps` | 100 (1% of the pool TAO, at the start of the block and live) | 1 – 90,000 (a hard bound; FILL-IN 44) | `set_long_params` |
 | `max_long_duration_blocks` | 50,400 (7 days) | 7,200 – 4,294,967,295 (never; FILL-IN 45) | `set_long_params` |
 | `min_notional` | 10 TAO (shared with shorts) | 0.1 – 10,000 TAO | `set_lending_params` |
-| `apr_bps` | 2,000 (20%), shared | 1 – 10,000 | `set_lending_params` |
-| `yield_margin_bps` (m) | 500 (5 pts), shared | 0 – 10,000 | `set_lending_params` |
-| `rate_cap_bps` | 20,000 (200%), shared | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_lending_params` |
+| `apr_bps` | 1,800 (18%), independent long rate | 1 – 10,000 | `set_long_params` |
+| `yield_margin_bps` | 500 (5 pts), stored but ignored by both sides | 0 – 10,000 | `set_lending_params` |
+| `rate_cap_bps` | 1,800 (18%), independent long rate; FILL-IN: yield cannot raise the launch rate | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_long_params` |
 | `charge_interval_blocks` | 1,800, shared | 1 – 7,200 | `set_lending_params` |
 
 There are no per-block work budgets (decision 41): `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and `set_work_budgets` are removed.
 
 Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (the longs upgrade) writes these defaults. `IsLongingEnabled` starts false. Sudo switches it on. The start-up step runs at every runtime upgrade and writes only what is missing (`SPEC-v2.3.md`, update 30; FILL-IN 9).
 
-`dump_cover_bps` is the first field of the stored long parameters. The cover multiple of the first design was in that place. A chain that stored the long parameters under that design (a test chain) reads its old value, 40,000, as `dump_cover_bps` until sudo sets it. No live chain has the pallet. A genesis and the first upgrade write 10,000.
+`dump_cover_bps` is the first field of the stored long parameters. The cover multiple of the first design was in that place. A chain that stored the three-field long layout reads its old values unchanged. If shared `LendingParams` is stored, the migration appends its short APR and cap exactly; if it is absent, it appends the new short defaults 1,800/20,000. It writes storage version 2 and preserves the old compatibility margin. An already-migrated five-field value is left untouched. No live chain has the pallet. A genesis and the first upgrade write 10,000 for dump cover and the launch long rates 1,800/1,800.
 
 ## 15. Extrinsics, events, errors, storage
 
@@ -402,7 +402,7 @@ Changing a default never rewrites a live chain's stored parameters. A fresh init
 * user calls: `open_long`, `close_long`;
 * root calls: `set_is_longing_enabled`, `set_long_params`.
 
-`set_lending_params` already exists for shorts and also applies here. Call index 13, which was `set_work_budgets`, is unused (FILL-IN 38). There is no top-up call for either side.
+`set_lending_params` remains the setter for shared minimum size/charge interval and short-only APR/cap. Long APR/cap are set with `set_long_params`. Call index 13, which was `set_work_budgets`, is unused (FILL-IN 38). There is no top-up call for either side.
 
 Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`, long cap room and the long base rate, `long_position`, `longs_of`, `quote_open_long` (the lifted alpha and the alpha the cover asks for), `quote_close_long`.
 
@@ -414,7 +414,7 @@ Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`,
 
 **Errors:**
 
-* `LongingDisabled`, `DissolutionInProgress`, `SubnetNotInEmission`;
+* `LongingDisabled`, `DissolutionInProgress`, `SubnetNotInEmission`, `StableSubnetNotAllowed`;
 * `PositionExists`, `TooManyPositions`, `NoPosition`;
 * `InvalidAmount`, `BelowMinNotional`, `LongInterestCapExceeded`, `CoverageNotMet`;
 * `InsufficientStake`, `InsufficientBalance`, `InvalidParams`, `Overflow`. A long has no `CloseInsolvent`: that error is of the shorts only;
@@ -466,9 +466,9 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 8. **Deregistration.** Stakers repaid first, remainder to the holder, in a batched walk like the one of the shorts. Replaced on 2026-12-02 by decision 17 (the collateral gets a pro-rata share of the pot, not the frozen `SubnetMovingPrice`) and by decision 20 (one call, no batches).
 9. **Close.** Return exactly what was lifted. The price may move. No burning or creating alpha.
 10. **Enable.** Sudo switch, starting false, in the same style as `IsShortingEnabled`.
-11. **Eligibility.** All non-root subnets, independent of emission eligibility; one long per coldkey per subnet, minimum `L` of 10 TAO.
+11. **Eligibility.** All non-root, non-stable-mechanism subnets, independent of emission eligibility; one long per coldkey per subnet, minimum `L` of 10 TAO. A stable one-for-one subnet is refused for both long kinds and for shorts.
 12. **Shipping (2026-12-02 12:58 UTC).** Longs ship in the same runtime upgrade as shorts. Each side has its own sudo switch; both start off at genesis and after the upgrade. This replaces "shorts ship first, longs are a later upgrade".
-13. **Cover at open (2026-12-02 14:12 UTC).** `sale(A) ≥ M × L` values `A` on the pool after the lift, not before it. Replaced by decision 19. The rates are unchanged: the base rate of a long is `min(max(apr, y + m), cap)`, with no other term.
+13. **Cover at open (2026-12-02 14:12 UTC).** `sale(A) ≥ M × L` values `A` on the pool after the lift, not before it. Replaced by decision 19. The rates at that point were `min(max(apr, y + m), cap)`; the margin is superseded by update 38.
 14. **No top-ups (2026-12-02 14:14 UTC).** Neither side has a top-up: no `add_collateral`, no `add_long_collateral`, no `add_long_interest`. A position is opened, then closed in full, expired, defaulted or settled at deregistration. Collateral is fixed at open.
 15. **Interest from the collateral (2026-12-02 14:14 UTC, corrected 14:17 UTC).** There is no TAO interest balance `I`. Each charge takes from `A` the least alpha whose real sale pays the interest due, sells it through the normal swap and burns the TAO received. The alpha is not burned. If `A` cannot pay, all of `A` is sold, the TAO is burned and the long defaults. A close, an expiry and a default settle accrued interest the same way first. Changed on 2026-12-03: there is no unpaid interest (decision 25), and a deregistration charges no interest (decision 31).
 
@@ -497,8 +497,8 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 30. **One expiry queue (2026-12-03; the order inside a block is restated by decision 40 and FILL-IN 32).** Expiries run in one queue across shorts and longs, oldest `opened_at` first. Shorts no longer go first (section 9; v2.3 section 9).
 31. **Dissolving subnet (2026-12-03).** Closes are refused on both sides, and the deregistration settlement charges no interest at all: the interest that accrued since the last charge is simply not paid. Shorts pay into the pot first. Then the collateral of the longs splits the pot like stake: a long gets its share minus its debt, in TAO, and the lifted alpha is not in the split. The interest charge is removed from the dissolution path (section 10).
 32. **Coldkey swap (2026-12-03).** A swap is refused at the request if the new coldkey has any open lending position. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts. Otherwise all positions move from the old coldkey to the new one (section 11; v2.3 section 11).
-33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 14).
-34. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate is unchanged: `min(max(apr, y + m), cap)` (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
+33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the short default stays 20,000 (200%), and update 38 gives the independent long cap an 18% default. The other bounds are unchanged (sections 7 and 14).
+34. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate was then `min(max(apr, y + m), cap)`; update 38 removes the margin from both sides' formulas (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
 
 35. **Choices kept as coded (2026-12-04).** Decisions 23 to 34 and section 19 list choices that Jacob had not stated. Jacob reviewed them and decided on 2026-12-04 UTC to keep each of the choices below as it is coded. No code changed with this decision.
     * **Collateral that would sell for zero** (decision 25; sections 6, 7 and 8). If the collateral of a long would sell for zero at a check-up or at a close, all of it goes into the pool.
@@ -610,7 +610,7 @@ Fill-ins of the buying long:
 
 Fill-ins of both sides of the pallet:
 
-9. **The start-up step writes only what is missing (FILL-IN 9).** Jacob decided on 2026-12-04 to drop the storage-version gate and to run the start-up step at every runtime upgrade (`SPEC-v2.3.md`, update 30). The step has seven values: the three switches, `ShortParams`, `LongParams`, `LendingParams` and the work budgets. Each value has its own check. It is written only if its storage key is missing, and a stored value is never read back or replaced. The step writes no version and touches no other storage. Why: a per-value check needs no marker, so it also repairs a chain where only some values are stored. A test runs the step twice on a chain with changed settings, switches on and open positions, and compares every stored key and value of the pallet.
+9. **The start-up step writes only what is missing, plus the long-layout migration (FILL-IN 9).** The start-up step runs at every runtime upgrade. Missing switches and parameter groups are initialized; existing values are not reset. A raw 12-byte legacy `LongParams` value is decoded as three `u32` fields and extended with stored short APR/cap when present, or with the new short defaults 1,800/20,000 when absent; a 20-byte value is recognized as already migrated. The step removes the obsolete work-budget key and stores version 2. A test runs the step twice with changed settings, switches on and open positions, and compares every stored key and value.
 
 10. **Where the start-of-block pool comes from (FILL-IN 10).** The block hook of the pallet records the pool TAO, the pool alpha and the spot price of every live subnet, first thing in every block. That is after the chain's own block step (emission), before any extrinsic and before lending's own trades of the block. The checks of an open read the record of their own block and no other.
     * Why the hook and not "at the first use in a block": a pump can be the extrinsic before the open, so the first use comes after it.
@@ -753,7 +753,7 @@ Fill-ins of the wide bounds and of the burned interest (decisions 42 and 43).
     * A test lifts nine tenths of a pool with the cover off, is refused one rao more, and checks that the pool still trades.
 45. **The upper bound of both durations (FILL-IN 45), awaiting Jacob.** 4,294,967,295 blocks: the largest value of the field's type, about 1,630 years. It means never.
     * A position under it has an end scheduled that never starts. Root can still end it by a cut of the duration, and the holder by a close. Charges and defaults run as before.
-    * For a long the largest value has a second effect. `I_max` of 1,630 years is 3,268 times the lifted TAO at the launch rate cap of 200%, and 294 times at a flat 18%. A long must lock the alpha whose sale pays that on the dumped pool. If the dumped pool holds less TAO than `I_max`, the open is refused with `CoverageNotMet`. So in practice no long opens while the dump cover is on. The longest duration at which a long can open depends on the rate cap, on the pool and on the size of the long.
+    * For a long the largest value has a second effect. `I_max` of 1,630 years is 3,268 times the lifted TAO at a rate cap of 200%, and 294 times at the launch flat 18% cap. A long must lock the alpha whose sale pays that on the dumped pool. If the dumped pool holds less TAO than `I_max`, the open is refused with `CoverageNotMet`. So in practice no long opens while the dump cover is on. The longest duration at which a long can open depends on the rate cap, on the pool and on the size of the long.
     * **Not changed, and to decide:** the headroom counts `max_long_duration_blocks` blocks. Since decision 40 a long can live up to one day more, its end window, and that day is not in the headroom: at the launch values the headroom is seven eighths of the most interest a long can owe. Counting `max_long_duration_blocks + 7,200` is a one-line change, and it raises the collateral of every open of a long a little.
 46. **What follows from the burned interest (FILL-IN 46), awaiting Jacob.**
     * The event `InterestCharged` has no field `alpha_burned` any more: no alpha is burned, and a field that is always zero says nothing. `tao` is the interest burned.
@@ -763,5 +763,5 @@ Fill-ins of the wide bounds and of the burned interest (decisions 42 and 43).
 The points below continue section 19. They are not buying-long fill-ins.
 
 29. **A missed interest sale (2026-12-04).** The alpha an interest sale or a default sells is the pool formula rounded up, with no search. Approved by Jacob on 2026-12-04: if that sale misses the TAO it was meant to raise, the miss still counts as paid and there is no second sale. The alpha offered goes into the pool. The short buy-back does not use this rule. It pays a safety margin and refuses a short fill (`SPEC-v2.3.md`, update 29).
-30. **A stable subnet (2026-12-04, fill-in, awaiting Jacob).** `dump_cover` uses the same stable-subnet guard as the buy and sale estimates (`SubnetMechanism != 1`). On that subnet the cover is `ceil((L + interest) * dump_cover_bps / 10,000)`, because the swap trades one for one.
+30. **A stable subnet (superseded 2026-12-08 UTC).** `SubnetMechanism == 0` is refused by every open kind and open quote with `StableSubnetNotAllowed`. The former one-for-one `dump_cover` branch is unreachable and has been removed. No test exclusively exercised that branch, so none was deleted for this change.
 31. **`quote_close_long` does not look at the free balance (2026-12-04).** The quote reports the interest, the TAO to repay and the collateral that would come back even when the borrower has spent the borrowed TAO. The close extrinsic still refuses that call with `InsufficientBalance`.

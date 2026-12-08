@@ -26,7 +26,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
     BuyLongPositions, Config, Error, Event, HolderPositions, IsBuyLongingEnabled,
-    LendingParamsStore, LongCollateralTotal, LongLiftTotal, Pallet,
+    LendingParamsStore, LongCollateralTotal, LongLiftTotal, LongParamsStore, Pallet,
     longs::{DefaultCause, LongInterest, LongOf},
     params::LendingParams,
     types::{LongAccrual, Side},
@@ -67,6 +67,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::DissolutionInProgress
         );
         ensure!(!netuid.is_root(), Error::<T>::SubnetNotInEmission);
+        Self::ensure_dynamic_subnet(netuid)?;
         Ok(())
     }
 
@@ -215,7 +216,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
-        let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, &lending);
+        let interest =
+            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
         // The close is refused when all the locked alpha would sell for less than the
         // lifted TAO, by the swap's own simulation.
         let worth = Self::sale_value(netuid, pos.collateral);
@@ -274,7 +276,8 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
+        let interest =
+            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
         // As for a borrow: a buying long with no locked alpha left defaults, and one whose
         // expiry was refused is tried again.
         if (pos.collateral == 0 || Self::expiry_was_refused(Side::BuyLong, netuid, who, &pos, now))
@@ -312,7 +315,13 @@ impl<T: Config> Pallet<T> {
         let ended = with_storage_layer(|| {
             let mut pos = pos;
             let rates = Self::rate_sums(netuid, now, lending);
-            let interest = Self::settle_long_interest(netuid, who, &mut pos, &rates, lending);
+            let interest = Self::settle_long_interest(
+                netuid,
+                who,
+                &mut pos,
+                &rates,
+                &LongParamsStore::<T>::get(),
+            );
             Self::default_buy_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
         });
         if ended.is_err() {

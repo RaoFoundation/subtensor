@@ -19,11 +19,12 @@
 //!
 //! The order within the call:
 //!
-//! 1. The slow average of the real buy-back cost price is read once. If no average was
-//!    recorded, the moving price (`SubnetMovingPrice`) supplies its starting value.
-//! 2. Every short is settled at that price:
-//!    - it owes `q * price`. Of what its custody holds, that much (or all of it, if it
-//!      holds less) is paid onto the subnet account and into the pot;
+//! 1. The slow averages of spot price and pool alpha are read once. Missing entries fall
+//!    back to the moving price (`SubnetMovingPrice`) and the current alpha reserve.
+//! 2. Every short is settled at those averages, as though buying back only its own `q`:
+//!    - it owes `floor(q * price) * alpha / (alpha - q)`, with the second multiplication
+//!      also rounded down. Unbounded debt means all of custody. Otherwise the computed debt
+//!      (or all of custody, if it holds less) is paid onto the subnet account and into the pot;
 //!    - the rest of custody goes back to the holder;
 //!    - `q` leaves `SyntheticOutstanding`, its proceeds leave `ShortProceedsTotal`, and the
 //!      position is removed. The minted alpha stays where the sale put it: none is burned.
@@ -76,7 +77,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, Event, LongCollateralTotal,
     LongLiftTotal, LongPositions, Pallet, Positions, ResidualAlpha, ShortProceedsTotal,
-    ShortSettlePrice, SyntheticOutstanding, WeightInfo,
+    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, WeightInfo,
     longs::LongOf,
     math::{Price, mul_div_floor, pot_price, pro_rata_floor, value_floor},
     types::{Position, Side},
@@ -149,10 +150,10 @@ impl<T: Config> Pallet<T> {
                 weight(count)
             }
         };
-        // Two empty prefixes and the settlement price read; seven removals, including the
-        // empty outstanding book and the settlement price.
+        // Two empty prefixes and the two settlement-average reads; eight removals,
+        // including the empty outstanding book and both averages.
         T::DbWeight::get()
-            .reads_writes(3, 7)
+            .reads_writes(4, 8)
             .saturating_add(part(
                 done.shorts,
                 <T as Config>::WeightInfo::settle_on_dissolution,
@@ -189,10 +190,12 @@ impl<T: Config> Pallet<T> {
         }
         let price = ShortSettlePrice::<T>::get(netuid)
             .unwrap_or_else(|| pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid));
+        let alpha = ShortSettleAlpha::<T>::get(netuid)
+            .unwrap_or_else(|| pallet_subtensor::SubnetAlphaIn::<T>::get(netuid).to_u64());
 
         for who in shorts {
             if let Some(pos) = Positions::<T>::get(netuid, &who) {
-                let paid = Self::settle_short(netuid, &who, pos, price);
+                let paid = Self::settle_short(netuid, &who, pos, price, alpha);
                 done.paid_into_pot = done.paid_into_pot.saturating_add(paid);
                 done.shorts = done.shorts.saturating_add(1);
             }
@@ -225,15 +228,28 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Settles one short of a dissolved subnet and removes it. No interest is charged.
-    /// Returns the TAO it paid onto the subnet account, for the pot.
+    /// The debt is the constant-product cost of buying only this short's `q` from the
+    /// averaged pool: `q * price * alpha / (alpha - q)`, rounded down. If `q >= alpha`,
+    /// custody alone caps the payment. Returns the TAO paid onto the subnet account.
     fn settle_short(
         netuid: NetUid,
         who: &T::AccountId,
         pos: Position<BlockNumberFor<T>>,
         price: Price,
+        alpha: u64,
     ) -> u64 {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
-        let owed = value_floor(pos.q, price);
+        let owed = alpha
+            .checked_sub(pos.q)
+            .filter(|remaining| *remaining > 0)
+            .and_then(|remaining| {
+                mul_div_floor(
+                    u128::from(value_floor(pos.q, price)),
+                    u128::from(alpha),
+                    u128::from(remaining),
+                )
+            })
+            .map_or(u64::MAX, |owed| owed.try_into().unwrap_or(u64::MAX));
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
         let (paid, refund) = Self::pay_out(&custody, pot.as_ref(), owed, who);
         Self::retire(netuid, who, &pos, 0);
@@ -331,6 +347,7 @@ impl<T: Config> Pallet<T> {
         ResidualAlpha::<T>::remove(netuid);
         ShortProceedsTotal::<T>::remove(netuid);
         ShortSettlePrice::<T>::remove(netuid);
+        ShortSettleAlpha::<T>::remove(netuid);
         LongLiftTotal::<T>::remove(netuid);
         LongCollateralTotal::<T>::remove(netuid);
         BlockStartPools::<T>::remove(netuid);

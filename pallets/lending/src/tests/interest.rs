@@ -630,10 +630,10 @@ fn a_pump_that_stretches_a_thin_short_raises_its_rate_for_the_pumped_blocks() {
     );
 }
 
-// The staker yield lending reads is twice the subnet's root proportion (decision of
-// 2026-12-03), and the base rate is `min(max(apr, y + margin), cap)`.
+// The staker yield lending reads is twice the subnet's root proportion, and the short base
+// rate is `min(max(apr, y), cap)`. The stored margin is retained but ignored.
 #[test]
-fn the_base_rate_follows_twice_the_root_proportion_plus_the_margin() {
+fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
@@ -648,37 +648,35 @@ fn the_base_rate_follows_twice_the_root_proportion_plus_the_margin() {
         assert_eq!(y(netuid), 0);
         assert_eq!(base(netuid), 2_000);
 
-        // A root proportion of about 12.83%: the yield is about 25.66% and the base about
-        // 30.66%.
+        // A root proportion of about 12.83%: the yield and base are 25.66%.
         set_root_proportion(netuid, 0.1283);
         let r = SubtensorModule::root_proportion(netuid).to_num::<f64>();
         assert!((r - 0.1283).abs() < 1e-6, "{r}");
         let yield_bps = y(netuid);
         assert_eq!(yield_bps, 2_566);
         assert_eq!(yield_bps, (2.0 * r * 10_000.0).round() as u32);
-        assert_eq!(base(netuid), 3_066);
+        assert_eq!(base(netuid), 2_566);
         assert_eq!(
             Lending::market_view(netuid).unwrap().staker_yield_bps,
             2_566
         );
 
-        // The charge reads it: borrowing costs more than staking earns.
+        // The charge reads it, and the compatibility margin does not change it.
         System::reset_events();
         run_lending_to(short_charge_block(alice(), netuid));
-        assert_eq!(charges()[0].2, 3_066);
-        // The margin is a parameter.
+        assert_eq!(charges()[0].2, 2_566);
         set_lending(|params| params.yield_margin_bps = 0);
         assert_eq!(base(netuid), 2_566);
         set_lending(|params| params.yield_margin_bps = 500);
 
-        // A root proportion of 96%: the yield is 192% and the base 197%.
+        // A root proportion of 96%: the yield and base are 192%.
         set_root_proportion(netuid, 0.96);
         assert_eq!(y(netuid), 19_200);
-        assert_eq!(base(netuid), 19_700);
+        assert_eq!(base(netuid), 19_200);
         // Close to one the base stops at the cap.
         set_root_proportion(netuid, 0.999);
         assert_eq!(y(netuid), 19_980);
-        assert_eq!(base(netuid), 20_000);
+        assert_eq!(base(netuid), 19_980);
 
         // The yield reads the root proportion and nothing else: not the emission set, not
         // the alpha outside the pool and not the last block's emission.
@@ -686,7 +684,7 @@ fn the_base_rate_follows_twice_the_root_proportion_plus_the_margin() {
         SubtokenEnabled::<Test>::insert(netuid, false);
         SubnetAlphaOutEmission::<Test>::insert(netuid, AlphaBalance::from(1_000 * RAO));
         assert_eq!(y(netuid), 2_566);
-        assert_eq!(base(netuid), 3_066);
+        assert_eq!(base(netuid), 2_566);
         assert_invariants();
     });
 }

@@ -25,8 +25,11 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, Positions, ResidualAlpha,
-    ShortProceedsTotal, ShortSettlePrice, SyntheticOutstanding, TotalPositions, WeightInfo,
-    dissolution::Dissolved, math::value_floor, types::Position,
+    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
+    WeightInfo,
+    dissolution::Dissolved,
+    math::{mul_div_floor, value_floor},
+    types::Position,
 };
 
 /// The `ShortSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -44,6 +47,21 @@ fn settled(events: &[Event<Test>]) -> Vec<(U256, U64F64, u64, u64)> {
             _ => None,
         })
         .collect()
+}
+
+/// The floor of a short's own constant-product buy-back cost on the averaged pool.
+fn settle_owed(q: u64, price: U64F64, alpha: u64) -> u64 {
+    alpha
+        .checked_sub(q)
+        .filter(|remaining| *remaining > 0)
+        .and_then(|remaining| {
+            mul_div_floor(
+                u128::from(value_floor(q, price)),
+                u128::from(alpha),
+                u128::from(remaining),
+            )
+        })
+        .map_or(u64::MAX, |owed| owed.try_into().unwrap())
 }
 
 /// Makes `netuid` a legacy subnet: its owner is refunded its lock at dissolution, less the
@@ -110,6 +128,7 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
         set_moving(netuid, 0.25);
         step_lending(700);
         let settle_price = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let settle_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
         assert!(settle_price > spot(netuid));
         let alice_pos = position(alice(), netuid).unwrap();
         let bob_pos = position(bob(), netuid).unwrap();
@@ -145,9 +164,11 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
                 .any(|event| matches!(event, Event::InterestCharged { .. }))
         );
 
-        // Each short owes its alpha at the slow buy-back average.
-        let owed = value_floor(Q, settle_price);
-        assert_eq!(owed, 249_999_510_974);
+        // Each short owes only its own buy-back on the averaged pool.
+        let owed = settle_owed(Q, settle_price, settle_alpha);
+        let bob_q = bob_pos.q;
+        let bob_owed = settle_owed(bob_q, settle_price, settle_alpha)
+            .min(bob_pos.proceeds + bob_pos.collateral);
         // Alice holds more than she owes: she pays `q * S_dereg` and gets the rest back.
         let alice_held = alice_pos.proceeds + alice_pos.collateral;
         assert!(alice_held > owed);
@@ -160,7 +181,7 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
             seen,
             vec![
                 (alice(), settle_price, owed, alice_held - owed),
-                (bob(), settle_price, bob_held, 0),
+                (bob(), settle_price, bob_owed, 0),
             ]
         );
         assert_eq!(balance(&alice()), balances.0 + alice_held - owed);
@@ -178,7 +199,7 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
 
         // What the shorts paid went into the pot. The cleanup split the pot, with that in
         // it, over all the alpha it counts: each staker has its share by its alpha.
-        let paid = owed + bob_held;
+        let paid = owed + bob_owed;
         let pot = u128::from(pot_before + paid);
         for ((who, before), value) in stakers.iter().zip(&stakers_before).zip(&staked) {
             let share = (pot * value / counted) as u64;
@@ -208,8 +229,8 @@ fn settle_with_prices(spot_price: f64, moving_price: f64) -> (u64, u64, u64, u64
         set_moving(netuid, moving_price);
         step_lending(1);
         let frozen = ShortSettlePrice::<Test>::get(netuid).unwrap();
-        let at_spot = value_floor(Q, spot(netuid));
-        let at_average = value_floor(Q, frozen);
+        let at_spot = settle_owed(Q, spot(netuid), pool_alpha(netuid));
+        let at_average = settle_owed(Q, frozen, ShortSettleAlpha::<Test>::get(netuid).unwrap());
         let pos = position(alice(), netuid).unwrap();
         let events = dissolve_to_completion(netuid);
         let seen = settled(&events);
@@ -229,8 +250,8 @@ fn settle_with_prices(spot_price: f64, moving_price: f64) -> (u64, u64, u64, u64
 #[test]
 fn a_falling_subnet_settles_at_its_slow_buy_back_price_and_not_at_spot() {
     let (paid, refund, at_spot, at_average) = settle_with_prices(0.04, 0.07);
-    assert!(at_spot.abs_diff(40 * RAO) < RAO / 100);
-    assert!(at_average.abs_diff(70 * RAO) < RAO / 100);
+    assert!(at_spot.abs_diff(40 * RAO) < RAO);
+    assert!(at_average.abs_diff(70 * RAO) < RAO);
     assert_eq!(paid, at_average);
     // The holder keeps the rest: about 100 TAO of proceeds and 400 of collateral, less 70.
     assert!(refund > 429 * RAO && refund < 430 * RAO);
@@ -242,7 +263,7 @@ fn a_falling_subnet_settles_at_its_slow_buy_back_price_and_not_at_spot() {
 fn a_settlement_price_below_spot_settles_below_the_debt_at_spot() {
     let (paid, refund, at_spot, at_average) = settle_with_prices(0.1, 0.03);
     assert!(at_average < at_spot);
-    assert!(at_average.abs_diff(30 * RAO) < RAO / 100);
+    assert!(at_average.abs_diff(30 * RAO) < RAO);
     assert_eq!(paid, at_average);
     assert!(refund > 469 * RAO);
     let (paid_at_zero, _, _, _) = settle_with_prices(0.1, 0.0);
@@ -263,19 +284,20 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         // The spot price moves after the flag: the settlement average stays frozen.
         set_spot(netuid, 3.0);
         let frozen = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
         System::reset_events();
         let done = settle_now(netuid);
         let all = settled(&lending_events());
         assert_eq!(all.len(), 6);
         for (_, price, paid, _) in all {
             assert_eq!(price, frozen);
-            assert_eq!(paid, value_floor(120 * RAO, frozen));
+            assert_eq!(paid, settle_owed(120 * RAO, frozen, alpha));
         }
         assert_eq!(
             done,
             Dissolved {
                 shorts: 6,
-                paid_into_pot: 6 * value_floor(120 * RAO, frozen),
+                paid_into_pot: 6 * settle_owed(120 * RAO, frozen, alpha),
                 ..Dissolved::default()
             }
         );
@@ -287,12 +309,21 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         System::reset_events();
         assert_eq!(
             settle_now(other).paid_into_pot,
-            value_floor(120 * RAO, U64F64::from_num(0.125))
+            settle_owed(
+                120 * RAO,
+                U64F64::from_num(0.125),
+                pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64(),
+            )
         );
         let all = settled(&lending_events());
+        assert_eq!(all.len(), 1);
         assert_eq!(
-            (all.len(), all[0].2),
-            (1, value_floor(120 * RAO, U64F64::from_num(0.125)))
+            all[0].2,
+            settle_owed(
+                120 * RAO,
+                U64F64::from_num(0.125),
+                pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64()
+            )
         );
         assert_invariants();
     });
@@ -416,7 +447,7 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             expected,
-            db.reads_writes(3, 7)
+            db.reads_writes(4, 8)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(20))
         );
         // More positions weigh more, in a line, and the stakers of the subnet weigh
@@ -478,7 +509,7 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
         // No staker is walked for a subnet with nothing to settle.
         assert_eq!(
             Lending::settle_at_dissolution(netuid, counted_alpha(netuid)),
-            <Test as frame_system::Config>::DbWeight::get().reads_writes(3, 7)
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 8)
         );
         // The whole cleanup ends and leaves nothing of lending behind.
         dissolve_rest(netuid);
@@ -510,7 +541,10 @@ fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: 
         let (_, _, paid, refund) = seen[0];
         // Invariant 11: settled once, at the frozen price, with `paid + refund = custody`.
         assert_eq!(paid + refund, held);
-        assert_eq!(paid, value_floor(q, moving(netuid)).min(held));
+        assert_eq!(
+            paid,
+            settle_owed(q, moving(netuid), pool_alpha(netuid)).min(held)
+        );
         assert_eq!(balance(&pot), pot_before + paid);
         assert_eq!(balance(&alice()), holder_before + refund);
         assert_eq!(balance(&custody_account), 0);
@@ -539,11 +573,9 @@ fn settlement_edge_custody_is_empty() {
 
 #[test]
 fn settlement_edge_custody_equals_what_is_owed() {
-    // 1,000 alpha at 0.25 owe 250 TAO, and custody holds exactly that.
-    assert_eq!(
-        settle_edge(Q, 100 * RAO, 150 * RAO, 250 * RAO, 0.25),
-        (250 * RAO, 0)
-    );
+    // 1,000 alpha at 0.25 on the 1,000-alpha averaged pool owe about 250.5 TAO.
+    let owed = 250_501_002_004;
+    assert_eq!(settle_edge(Q, 100 * RAO, 150 * RAO, owed, 0.25), (owed, 0));
 }
 
 #[test]
@@ -563,7 +595,7 @@ fn settlement_edge_owed_is_above_custody() {
 fn settlement_edge_owed_is_below_custody() {
     assert_eq!(
         settle_edge(Q, 100 * RAO, 300 * RAO, 400 * RAO, 0.25),
-        (250 * RAO, 150 * RAO)
+        (250_501_002_004, 149_498_997_996)
     );
     // A moving price of zero: the short owes nothing and takes everything back.
     assert_eq!(
@@ -577,7 +609,7 @@ fn settlement_edge_custody_holds_more_than_the_books() {
     // Someone sent TAO to the custody account. The amounts are read from custody.
     assert_eq!(
         settle_edge(Q, 100 * RAO, 300 * RAO, 450 * RAO, 0.25),
-        (250 * RAO, 200 * RAO)
+        (250_501_002_004, 199_498_997_996)
     );
 }
 
@@ -651,10 +683,14 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
         set_moving(netuid, 0.25);
         step_lending(1);
         assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(moving(netuid)));
+        assert_eq!(
+            ShortSettleAlpha::<Test>::get(netuid),
+            Some(pool_alpha(netuid))
+        );
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::update_short_settle_prices(),
-            db.reads_writes(13, 1)
+            db.reads_writes(12, 2)
         );
 
         pallet_subtensor::SubnetMovingAlpha::<Test>::set(substrate_fixed::types::I96F32::from_num(
@@ -662,22 +698,29 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
         ));
         pallet_subtensor::EMAPriceHalvingBlocks::<Test>::insert(netuid, 10);
         let old = ShortSettlePrice::<Test>::get(netuid).unwrap();
-        let current = Lending::buy_back_price(netuid, Q).unwrap();
+        let old_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
+        let current = spot(netuid);
+        let current_alpha = pool_alpha(netuid);
         let step = SubtensorModule::moving_price_step(netuid).unwrap();
         step_lending(1);
         let next = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let next_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
         let expected = step * current + (U64F64::from_num(1) - step) * old;
+        let expected_alpha = step * U64F64::from_num(current_alpha)
+            + (U64F64::from_num(1) - step) * U64F64::from_num(old_alpha);
         let tolerance = U64F64::from_num(1) / U64F64::from_num(1u64 << 32);
         assert!(
             next.saturating_sub(expected) <= tolerance
                 || expected.saturating_sub(next) <= tolerance
         );
+        assert_eq!(next_alpha, expected_alpha.to_num::<u64>());
 
         pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
         set_spot(netuid, 0.2);
-        assert_eq!(Lending::update_short_settle_prices(), db.reads_writes(5, 0));
+        assert_eq!(Lending::update_short_settle_prices(), db.reads_writes(6, 0));
         step_lending(1);
         assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(next));
+        assert_eq!(ShortSettleAlpha::<Test>::get(netuid), Some(next_alpha));
 
         pallet_subtensor::FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
         flag(netuid);
@@ -686,6 +729,7 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
         assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(next));
         dissolve_rest(netuid);
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
+        assert!(!ShortSettleAlpha::<Test>::contains_key(netuid));
         assert_invariants();
     });
 }
@@ -704,25 +748,20 @@ fn the_slow_buy_back_average_is_not_clamped_at_one_tao() {
             0,
         ));
         begin_block_on(netuid);
-        // The pool has 1,000 alpha of headroom over the 1,000 owed, so its group close is
-        // defined: spot 1 TAO and buy-back price 2 TAO. Its live spot is then raised to 2.
-        pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(2_000 * RAO));
+        // The pool has 1,000 alpha of headroom over the 1,000 owed. Its unclamped spot
+        // is 2 TAO; the averaged alpha reserve remains 2,000 alpha.
+        pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(4_000 * RAO));
         pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(2_000 * RAO));
 
-        // The moving-price seed is at its ceiling, below the actual group buy-back cost.
+        // The moving-price seed is at its ceiling, below the unclamped spot.
         step_lending(1);
         assert_eq!(moving(netuid), U64F64::from_num(1));
         assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(moving(netuid)));
-        let current =
-            Lending::buy_back_price(netuid, SyntheticOutstanding::<Test>::get(netuid)).unwrap();
-        eprintln!(
-            "above-parity pool: TAO={}, alpha={}, S={}, spot={}, buy-back={current}, seed={}",
-            pool_tao(netuid),
-            pool_alpha(netuid),
-            SyntheticOutstanding::<Test>::get(netuid),
-            spot(netuid),
-            moving(netuid),
+        assert_eq!(
+            ShortSettleAlpha::<Test>::get(netuid),
+            Some(pool_alpha(netuid))
         );
+        let current = spot(netuid);
         assert!(current > U64F64::from_num(1));
 
         // Even the first slow step takes the average above one. Its spot input is unclamped.
@@ -734,7 +773,7 @@ fn the_slow_buy_back_average_is_not_clamped_at_one_tao() {
         let price = ShortSettlePrice::<Test>::get(netuid).unwrap();
         eprintln!(
             "above-parity stepped average={price}, owed={}",
-            value_floor(Q, price)
+            settle_owed(Q, price, ShortSettleAlpha::<Test>::get(netuid).unwrap())
         );
         assert!(price > U64F64::from_num(1));
         assert!(price < current);
@@ -746,23 +785,72 @@ fn the_slow_buy_back_average_is_not_clamped_at_one_tao() {
         let seen = settled(&lending_events());
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].1, price);
-        assert_eq!(seen[0].2, value_floor(Q, price));
+        assert_eq!(seen[0].2, settle_owed(Q, price, 2_000 * RAO));
         assert!(seen[0].2 > value_floor(Q, U64F64::from_num(1)));
     });
 }
 
 #[test]
-fn the_settlement_price_holds_when_the_pool_cannot_buy_back_all_shorts() {
+fn a_short_whose_q_reaches_the_averaged_reserve_pays_only_its_custody() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         step_lending(1);
-        let held = ShortSettlePrice::<Test>::get(netuid).unwrap();
-        assert_eq!(Lending::buy_back_price(netuid, pool_alpha(netuid)), None);
-        assert!(Lending::buy_back_price(netuid, pool_alpha(netuid) + 1).is_none());
-        pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(Q));
-        step_lending(10);
-        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(held));
+        ShortSettlePrice::<Test>::insert(netuid, U64F64::from_num(2));
+        ShortSettleAlpha::<Test>::insert(netuid, Q);
+        let held = position(alice(), netuid)
+            .map(|pos| pos.proceeds + pos.collateral)
+            .unwrap();
+        flag(netuid);
+        let done = settle_now(netuid);
+        assert_eq!(done.paid_into_pot, held);
+        assert_eq!(settled(&lending_events())[0].3, 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn splitting_shorts_lowers_their_total_payment_but_never_spends_more_than_custody() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        for who in [alice(), bob()] {
+            assert_ok!(Lending::open_short(
+                RuntimeOrigin::signed(who),
+                netuid,
+                Q / 2,
+                4_000 * RAO,
+                0,
+            ));
+        }
+        set_moving(netuid, 0.25);
+        step_lending(1);
+        let price = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
+        let alone = settle_owed(Q, price, alpha);
+        let each = settle_owed(Q / 2, price, alpha);
+        // At the 0.25 moving price and the averaged 501,000-alpha reserve, one
+        // 1,000-alpha short owes 250_500_000_000 rao. Two 500-alpha shorts owe
+        // 125_124_875_124 each, or 250_249_752 rao less in total.
+        assert_eq!(price, U64F64::from_num(0.25));
+        assert_eq!(alpha, 501_000 * RAO);
+        assert_eq!(alone, 250_500_000_000);
+        assert_eq!(each, 125_124_875_124);
+        assert_eq!(alone - 2 * each, 250_249_752);
+        let custody: u64 = [alice(), bob()]
+            .iter()
+            .map(|who| {
+                let pos = position(*who, netuid).unwrap();
+                assert!(each <= pos.proceeds + pos.collateral);
+                pos.proceeds + pos.collateral
+            })
+            .sum();
+        assert!(2 * each < alone);
+        assert!(2 * each < custody);
+        flag(netuid);
+        let done = settle_now(netuid);
+        assert_eq!(done.paid_into_pot, 2 * each);
+        assert!(done.paid_into_pot < alone);
         assert_invariants();
     });
 }
@@ -780,8 +868,10 @@ fn closing_the_last_short_removes_the_settlement_price() {
             u64::MAX
         ));
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
+        assert!(!ShortSettleAlpha::<Test>::contains_key(netuid));
         step_lending(1);
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
+        assert!(!ShortSettleAlpha::<Test>::contains_key(netuid));
         assert_invariants();
     });
 }
@@ -819,7 +909,11 @@ fn honest_short_after_sales() -> (u64, u64, u64) {
         pallet_subtensor::EMAPriceHalvingBlocks::<Test>::insert(netuid, 1_000);
         step_lending(1);
         let price = ShortSettlePrice::<Test>::get(netuid).unwrap();
-        let expected = value_floor(10 * RAO, price);
+        let expected = settle_owed(
+            10 * RAO,
+            price,
+            ShortSettleAlpha::<Test>::get(netuid).unwrap(),
+        );
         let events = dissolve_to_completion(netuid);
         let paid = settled(&events)[0].2;
         out = (quote.proceeds, paid, expected);
@@ -927,7 +1021,7 @@ fn settlement_edge_the_holder_account_does_not_exist() {
         // less than the existential deposit.
         let ghost = U256::from(8_001);
         let dust_ghost = U256::from(8_002);
-        let owed = value_floor(Q, moving(netuid));
+        let owed = settle_owed(Q, moving(netuid), pool_alpha(netuid));
         craft_short(ghost, netuid, Q, 100 * RAO, 300 * RAO, 400 * RAO);
         // This one holds 8 rao more than it owes.
         craft_short(dust_ghost, netuid, Q, 100 * RAO, 0, owed + 8);
@@ -941,8 +1035,9 @@ fn settlement_edge_the_holder_account_does_not_exist() {
         settle_now(netuid);
         let mut seen = settled(&lending_events());
         seen.sort();
-        // The moving price is a hair under 0.1 in its own fixed-point format.
-        assert!(owed < 100 * RAO && owed > 100 * RAO - 1_000);
+        // The moving price is a hair under 0.1 in its own fixed-point format; the
+        // per-position reserve factor adds about 0.2% over that spot debt.
+        assert!(owed > 100 * RAO && owed < 101 * RAO);
         // The first refund creates the holder's account.
         assert_eq!(seen[0], (ghost, moving(netuid), owed, 400 * RAO - owed));
         assert_eq!(balance(&ghost), 400 * RAO - owed);
@@ -979,8 +1074,8 @@ fn settlement_edge_a_fresh_pot_account() {
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         let done = settle_now(netuid);
-        let owed = value_floor(Q, moving(netuid));
-        let small = value_floor(1_000, moving(netuid));
+        let owed = settle_owed(Q, moving(netuid), pool_alpha(netuid));
+        let small = settle_owed(1_000, moving(netuid), pool_alpha(netuid));
         assert_eq!(small, 99);
         let mut seen = settled(&lending_events());
         seen.sort();
@@ -1324,7 +1419,7 @@ fn property_settlement_never_fails_and_conserves_custody() {
             for (who, at, paid, refund) in seen {
                 let (custody_tao, q, before) = held.remove(&who).expect("settled once");
                 assert_eq!(at, price);
-                let owed = value_floor(q, price).min(custody_tao);
+                let owed = settle_owed(q, price, pool_alpha(netuid)).min(custody_tao);
                 assert_eq!(paid, owed, "seed {seed}");
                 let rest = custody_tao - owed;
                 // The refund reaches the holder unless it is dust for an account that does

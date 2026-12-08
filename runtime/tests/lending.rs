@@ -239,6 +239,8 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
                 dump_cover_bps: 10_000,
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
+                apr_bps: 1_800,
+                rate_cap_bps: 1_800,
             }
         );
         assert_eq!(params.short, ShortParams::default());
@@ -256,7 +258,7 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
             params.lending,
             LendingParams {
                 min_notional: 10 * RAO,
-                apr_bps: 2_000,
+                apr_bps: 1_800,
                 yield_margin_bps: 500,
                 rate_cap_bps: 20_000,
                 charge_interval_blocks: 1_800,
@@ -452,8 +454,8 @@ fn a_long_opens_pays_interest_from_its_collateral_and_closes_in_the_runtime() {
             pool_alpha + sold
         );
         let burned = tao_issued - pallet_balances::Pallet::<Runtime>::total_issuance().to_u64();
-        // 100 TAO at 20% a year for the blocks since the open.
-        let due = (u128::from(LIFT) * 2_000 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
+        // 100 TAO at the default 18% a year for the blocks since the open.
+        let due = (u128::from(LIFT) * 1_800 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
         assert!(burned >= due && burned <= due + 2);
         assert_eq!(alpha_issuance(netuid), issued);
 
@@ -523,10 +525,10 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         <Lending as Hooks<u32>>::on_initialize(charge_by);
         let after = Api::position(alice(), netuid).unwrap().position;
         let charged = COLLATERAL - after.collateral;
-        // 20% a year for the blocks since the open on the alpha owed, at a price a little
-        // under the 0.1 TAO of the pool before the open sold into it.
+        // The default 18% a year for the blocks since the open on the alpha owed, at a price
+        // a little under the 0.1 TAO of the pool before the open sold into it.
         let at_open_price =
-            (u128::from(Q) / 10 * 2_000 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
+            (u128::from(Q) / 10 * 1_800 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
         assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
         assert_eq!(after.q, Q);
         assert_eq!(

@@ -219,7 +219,7 @@ INTENT_SAMPLES: dict[str, dict] = {
     "set_longing_enabled": {"enabled": True},
     "set_buy_longing_enabled": {"enabled": True},
     "set_short_params": {"cover_bps": 50_000},
-    "set_long_params": {"dump_cover_bps": 20_000},
+    "set_long_params": {"dump_cover_bps": 20_000, "apr_bps": 2_000, "rate_cap_bps": 20_000},
     "set_lending_params": {"apr_bps": 1_000},
     "mint_gamma": {"netuid": 1, "hotkey_ss58": BOB_HOT, "amount_tao": 1.0},
     "mint_gamma_with_stake": {

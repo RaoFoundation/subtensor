@@ -213,6 +213,23 @@ fn the_buying_long_has_its_own_switch() {
 }
 
 #[test]
+fn a_stable_subnet_refuses_a_buying_long_open_and_quote() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        pallet_subtensor::SubnetMechanism::<Test>::insert(netuid, 0);
+        assert_noop!(
+            open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::StableSubnetNotAllowed
+        );
+        assert_noop!(
+            Lending::quote_open_buy_long(netuid, LIFT, LONG_COLLATERAL),
+            Error::<Test>::StableSubnetNotAllowed
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
 fn only_root_is_excluded_and_emission_flags_do_not_gate_a_buying_long_open() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
@@ -221,8 +238,12 @@ fn only_root_is_excluded_and_emission_flags_do_not_gate_a_buying_long_open() {
             Error::<Test>::SubnetNotInEmission
         );
         assert_noop!(
+            Lending::quote_open_buy_long(NetUid::ROOT, LIFT, LONG_COLLATERAL),
+            Error::<Test>::SubnetNotInEmission
+        );
+        assert_noop!(
             open_buy_long(alice(), NetUid::from(77), LIFT, LONG_COLLATERAL),
-            Error::<Test>::BuyLongingDisabled
+            Error::<Test>::StableSubnetNotAllowed
         );
         pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
         pallet_subtensor::SubtokenEnabled::<Test>::insert(netuid, false);

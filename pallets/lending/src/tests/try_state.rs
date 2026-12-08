@@ -365,7 +365,7 @@ fn invariant_13_the_parameters() {
     fails_with(
         |_| {
             LendingParamsStore::<Test>::put(LendingParams {
-                rate_cap_bps: 1_999,
+                rate_cap_bps: 1_799,
                 ..LendingParams::default()
             });
         },

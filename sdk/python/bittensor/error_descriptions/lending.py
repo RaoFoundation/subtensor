@@ -43,12 +43,17 @@ DESCRIPTIONS: dict[str, str] = {
         "or `LongSettledOnDissolution` event of the position."
     ),
     "SubnetNotInEmission": (
-        "`open_short`, `open_long` or `open_buy_long` targets a subnet the coinbase does not "
-        "emit to now: it "
-        "does not exist, it has no first emission block, its subtoken is disabled, or its "
-        "registrations are closed. Check `FirstEmissionBlockNumber`, `SubtokenEnabled` and "
-        "`NetworkRegistrationAllowed` of the subnet. `btcli lending market --netuid N` says "
-        "whether positions can open on a subnet."
+        "An `open_short`, `open_long` or `open_buy_long` targets root, or a short targets "
+        "a subnet before `start_call`: root has no lending pool, and a short needs the "
+        "first-emission block. Check `FirstEmissionBlockNumber` and choose a started dynamic "
+        "subnet with `btcli lending market --netuid N`. Stable one-for-one pools use "
+        "`StableSubnetNotAllowed`; subtoken and registration flags do not gate an open."
+    ),
+    "StableSubnetNotAllowed": (
+        "`open_short`, `open_long` or `open_buy_long` targets a stable one-for-one subnet "
+        "(`SubtensorModule.SubnetMechanism` is zero). No lending position can open on such "
+        "a pool, and its open quote fails with the same error. Choose a dynamic-mechanism "
+        "subnet with `btcli lending market --netuid N`."
     ),
     "PositionExists": (
         "The caller already has a position of this side on this subnet. A coldkey holds at "
@@ -271,10 +276,10 @@ GUIDES: dict[str, LendingErrorGuide] = {
             2,
             "SubnetNotInEmission",
             "Positions cannot be opened on this subnet right now.",
-            "Lending only works on subnets that are active and receive emissions now. "
-            "This subnet does not exist, has not started, or is not open for trading.",
-            "Check the subnet with `btcli lending market --netuid {netuid}`, or pick an "
-            "active subnet from `btcli subnets list`.",
+            "Root has no lending pool, and a short cannot open before its subnet has "
+            "started. A stable one-for-one subnet has a separate error.",
+            "Check the subnet with `btcli lending market --netuid {netuid}`, or pick a "
+            "started dynamic subnet from `btcli subnets list`.",
         ),
         _guide(
             3,
@@ -442,6 +447,15 @@ GUIDES: dict[str, LendingErrorGuide] = {
             "Closing a short buys back the alpha it owes. The pool returned a little less "
             "alpha than that, so the chain kept the short as it was.",
             "Run `btcli lending short close --netuid {netuid}` again.",
+        ),
+        _guide(
+            21,
+            "StableSubnetNotAllowed",
+            "Lending positions cannot be opened on this stable subnet.",
+            "Shorts, borrows and longs require a dynamic-mechanism subnet. This subnet "
+            "uses a stable one-for-one pool.",
+            "Check another subnet with `btcli lending market --netuid N`, or choose one "
+            "from `btcli subnets list`.",
         ),
     )
 }

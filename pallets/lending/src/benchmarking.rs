@@ -522,6 +522,7 @@ mod benchmarks {
             dump_cover_bps: 20_000,
             max_long_share_bps: 200,
             max_long_duration_blocks: 100_000,
+            ..LongParams::default()
         };
 
         #[extrinsic_call]

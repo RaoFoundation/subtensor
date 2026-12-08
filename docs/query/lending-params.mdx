@@ -18,13 +18,15 @@ are 100%) and durations in blocks:
   `max_short_duration_blocks` (a short expires after it).
 - `long`: `dump_cover_bps` (the scale of a long's cover; 0 turns the cover
   check off), `max_long_share_bps` (the TAO a subnet's longs borrow may be at
-  most this share of its pool TAO) and `max_long_duration_blocks`. Borrows
-  and buying longs share this group.
-- `lending`, for both sides: `min_notional_tao` (the smallest position),
-  `apr_bps` (the base yearly rate), `yield_margin_bps` (the base rate is at
-  least the stakers' yield plus this), `rate_cap_bps` (no rate is above it)
-  and `charge_interval_blocks` (the blocks between two interest charges).
-  A change of a parameter is live at once.
+  most this share of its pool TAO), `max_long_duration_blocks`, `apr_bps`
+  (the base yearly rate) and `rate_cap_bps` (no long rate is above it).
+  Borrows and buying longs share this group.
+- `lending`: `min_notional_tao` (the smallest position) and
+  `charge_interval_blocks` (the blocks between two interest charges) are
+  shared. `apr_bps` and `rate_cap_bps` are the independent short settings.
+  `yield_margin_bps` is retained for compatibility but ignored by both sides.
+  Each side's base is its APR or the subnet staker yield, whichever is higher,
+  capped by that side's cap. A change of a parameter is live at once.
 
 **Category:** Lending
 

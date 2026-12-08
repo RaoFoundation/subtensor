@@ -3,7 +3,7 @@
 //!
 //! Accrual. A short owes interest for every block on its debt value at that block's spot
 //! price, `q * spot_b`, at that block's rate `min(cap, base_b * max(1, u_b))` with
-//! `u_b = q * spot_b / (C + P)` and `base_b = min(max(apr, y_b + m), cap)`. No short is
+//! `u_b = q * spot_b / (C + P)` and `base_b = min(max(apr, y_b), cap)`. No short is
 //! visited per block. Each subnet with open shorts has a debt index (`DebtIndexes`): three
 //! running sums of per-block terms that do not depend on any position (`math::DebtSums`).
 //! `on_initialize` reads the subnet's spot price and base rate once per block and adds one
@@ -59,8 +59,8 @@ use sp_runtime::{SaturatedConversion, traits::Saturating};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, Pallet, Positions,
-    SyntheticOutstanding, WeightInfo,
+    Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, LongParamsStore, Pallet,
+    Positions, SyntheticOutstanding, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
     math::{DebtSums, RateSums},
     params::LendingParams,
@@ -118,14 +118,18 @@ impl<T: Config> Pallet<T> {
     ) -> DebtIndex<BlockNumberFor<T>> {
         let blocks: u64 = now.saturating_sub(index.at).saturated_into();
         if blocks > 0 {
-            let base_bps = Self::base_rate_bps(netuid, lending);
+            let yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
+            let base_bps = lending.base_rate_bps(yield_bps);
             index.sums.step(
                 Self::spot_price(netuid),
                 base_bps,
                 lending.rate_cap_bps,
                 blocks,
             );
-            index.rates.step(base_bps, lending.rate_cap_bps, blocks);
+            let long = LongParamsStore::<T>::get();
+            index
+                .rates
+                .step(long.base_rate_bps(yield_bps), long.rate_cap_bps, blocks);
             index.at = now;
             DebtIndexes::<T>::insert(netuid, index);
         }

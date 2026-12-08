@@ -14,7 +14,7 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, ShortParamsStore,
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     longs::LiftedPool,
     math::{value_floor, within_share},
     params::{LendingParams, LongParams},
@@ -195,7 +195,7 @@ fn quote_open_short_fails_as_the_open_would_before_it_reads_the_caller() {
         );
         assert_eq!(
             quote(NetUid::from(9), Q),
-            Err(Error::<Test>::SubnetNotInEmission.into())
+            Err(Error::<Test>::StableSubnetNotAllowed.into())
         );
         // A caller's own short does not change the quote of the next one.
         open_standard(alice(), netuid);
@@ -271,6 +271,7 @@ fn long_params_shows_the_switch_and_the_long_parameters() {
             dump_cover_bps: 25_000,
             max_long_share_bps: 300,
             max_long_duration_blocks: 10_000,
+            ..LongParamsStore::<Test>::get()
         };
         assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), new.clone()));
         let view = Lending::long_params_view();
@@ -289,8 +290,8 @@ fn market_shows_the_lift_total_the_room_under_the_lift_cap_and_the_long_base_rat
         assert_eq!(empty.long_lift_total, 0);
         // The largest lift the 1% cap allows on a pool with no long.
         assert_eq!(empty.long_cap_room, POOL_TAO / 101);
+        assert_eq!(empty.base_rate_bps, 1_800);
         assert_eq!(empty.long_base_rate_bps, 2_000);
-        assert_eq!(empty.long_base_rate_bps, empty.base_rate_bps);
 
         open_standard_long(alice(), netuid);
         let view = Lending::market_view(netuid).unwrap();
@@ -377,8 +378,7 @@ fn quote_open_long_reads_what_the_open_reads_and_changes_nothing() {
                     lifted_alpha: quote.lifted_alpha,
                 },
                 LONG_COLLATERAL,
-                &LongParams::default(),
-                &LendingParams::default(),
+                &LongParamsStore::<Test>::get(),
             )
         );
         assert!(quote.required_alpha > 0);
@@ -431,7 +431,7 @@ fn quote_open_long_fails_as_the_open_would_before_it_reads_the_caller() {
         );
         assert_eq!(
             Lending::quote_open_long(NetUid::from(77), LIFT, LONG_COLLATERAL),
-            Err(Error::<Test>::InvalidAmount.into())
+            Err(Error::<Test>::StableSubnetNotAllowed.into())
         );
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         assert_eq!(

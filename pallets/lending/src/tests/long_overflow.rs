@@ -20,10 +20,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, LongParamsStore,
-    longs::DefaultCause,
-    math::interest_at_cap,
-    params::{LendingParams, LongParams},
+    Error, Event, LongParamsStore, longs::DefaultCause, math::interest_at_cap, params::LongParams,
 };
 
 fn set_long(change: impl FnOnce(&mut LongParams)) {
@@ -32,19 +29,12 @@ fn set_long(change: impl FnOnce(&mut LongParams)) {
     assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
 }
 
-fn set_lending(change: impl FnOnce(&mut LendingParams)) {
-    let mut params = LendingParamsStore::<Test>::get();
-    change(&mut params);
-    assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), params));
-}
-
-/// The interest headroom's power, on the pool a cover reads. `None` is the overflow.
+/// The interest headroom's power, on the pool a cover reads. `None` is the overflow./// The interest headroom's power, on the pool a cover reads. `None` is the overflow.
 fn headroom_power(netuid: NetUid, lifted_tao: u64, collateral: u64) -> Option<Option<u64>> {
     let pool_tao = pool_tao(netuid);
     let pool_alpha = pool_alpha(netuid);
     let lifted_alpha = crate::math::lifted_alpha(lifted_tao, pool_tao, pool_alpha)?;
     let long = LongParamsStore::<Test>::get();
-    let lending = LendingParamsStore::<Test>::get();
     let balancer = SwapBalancer::<Test>::get(netuid);
     let tao_left = pool_tao.checked_sub(lifted_tao)?;
     let alpha_left = pool_alpha.checked_sub(lifted_alpha)?;
@@ -54,11 +44,7 @@ fn headroom_power(netuid: NetUid, lifted_tao: u64, collateral: u64) -> Option<Op
     let dumped_alpha = dumped_alpha.max(alpha_left);
     let squeeze = balancer.exp_base_quote(alpha_left, dumped_alpha.saturating_sub(alpha_left));
     let dumped_tao = crate::math::value_floor(tao_left, squeeze);
-    let interest = interest_at_cap(
-        lifted_tao,
-        lending.rate_cap_bps,
-        long.max_long_duration_blocks,
-    )?;
+    let interest = interest_at_cap(lifted_tao, long.rate_cap_bps, long.max_long_duration_blocks)?;
     if interest >= dumped_tao {
         return None;
     }
@@ -76,7 +62,7 @@ fn an_interest_headroom_overflow_refuses_the_open() {
                 params.dump_cover_bps = 10_000;
             });
             for cap in [150_000, 1_280_000, 10_000_000] {
-                set_lending(|params| params.rate_cap_bps = cap);
+                set_long(|params| params.rate_cap_bps = cap);
                 for lift in [100 * RAO, 1_000 * RAO, 5_000 * RAO] {
                     let Some(power) = headroom_power(netuid, lift, LONG_COLLATERAL) else {
                         continue;

@@ -177,12 +177,10 @@ pub fn within_share(total: u128, of: u64, bps: u32) -> bool {
 }
 
 /// The base rate of a subnet whose stakers earn `yield_bps` a year:
-/// `min(max(apr, y + m), cap)`.
+/// `min(max(apr, y), cap)`. The stored compatibility margin does not enter it.
 #[must_use]
-pub fn base_rate_bps(apr_bps: u32, yield_margin_bps: u32, cap_bps: u32, yield_bps: u32) -> u32 {
-    apr_bps
-        .max(yield_bps.saturating_add(yield_margin_bps))
-        .min(cap_bps)
+pub fn base_rate_bps(apr_bps: u32, cap_bps: u32, yield_bps: u32) -> u32 {
+    apr_bps.max(yield_bps).min(cap_bps)
 }
 
 /// The yearly rate in bps of a position with debt `num = floor(q * spot)` over holdings
@@ -561,17 +559,17 @@ mod tests {
     }
 
     #[test]
-    fn base_rate_is_apr_or_yield_plus_margin_under_the_cap() {
-        assert_eq!(base_rate_bps(APR, 500, CAP, 0), APR);
-        assert_eq!(base_rate_bps(APR, 500, CAP, 1_500), APR);
-        assert_eq!(base_rate_bps(APR, 500, CAP, 1_501), 2_001);
-        assert_eq!(base_rate_bps(APR, 500, CAP, 19_500), CAP);
-        assert_eq!(base_rate_bps(APR, 500, CAP, u32::MAX), CAP);
-        assert_eq!(base_rate_bps(APR, 0, CAP, 3_000), 3_000);
-        // The staker yield is twice the root proportion. A root proportion of 12.83% is a
-        // yield of 25.66% and a base of 30.66%; one of 96% is 192% and 197%.
-        assert_eq!(base_rate_bps(APR, 500, CAP, 2_566), 3_066);
-        assert_eq!(base_rate_bps(APR, 500, CAP, 19_200), 19_700);
+    fn base_rate_is_apr_or_yield_under_the_cap() {
+        assert_eq!(base_rate_bps(APR, CAP, 0), APR);
+        assert_eq!(base_rate_bps(APR, CAP, 1_500), APR);
+        assert_eq!(base_rate_bps(APR, CAP, 2_001), 2_001);
+        assert_eq!(base_rate_bps(APR, CAP, 19_500), 19_500);
+        assert_eq!(base_rate_bps(APR, CAP, 20_000), CAP);
+        assert_eq!(base_rate_bps(APR, CAP, u32::MAX), CAP);
+        assert_eq!(base_rate_bps(APR, CAP, 3_000), 3_000);
+        // A root proportion of 12.83% gives 25.66%; 96% gives 192%.
+        assert_eq!(base_rate_bps(APR, CAP, 2_566), 2_566);
+        assert_eq!(base_rate_bps(APR, CAP, 19_200), 19_200);
     }
 
     #[test]

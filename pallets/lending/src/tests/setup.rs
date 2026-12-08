@@ -42,7 +42,8 @@ pub use crate::schedule::{END_SET_BLOCKS, Lane};
 pub use crate::types::Side;
 use crate::{
     BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
-    LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal, SyntheticOutstanding,
+    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal,
+    SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
     positions::{CloseBy, Closed},
@@ -252,6 +253,7 @@ pub fn add_dynamic_network(hotkey: &U256, coldkey: &U256) -> NetUid {
     NetworkRegistrationAllowed::<Test>::insert(netuid, true);
     FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
     SubtokenEnabled::<Test>::insert(netuid, true);
+    pallet_subtensor::SubnetMechanism::<Test>::insert(netuid, 1);
     BurnHalfLife::<Test>::insert(netuid, 1);
     BurnIncreaseMult::<Test>::insert(netuid, U64F64::from_num(1));
     netuid
@@ -303,7 +305,11 @@ pub fn lending_subnet_weighted(weight: u64) -> NetUid {
 
 /// [`lending_subnet_weighted`] on a constant-product pool.
 pub fn lending_subnet() -> NetUid {
-    lending_subnet_weighted(50)
+    let netuid = lending_subnet_weighted(50);
+    // Tests that spell out the old 20% short APR keep that scenario explicitly; the launch
+    // default itself is now 18%.
+    LendingParamsStore::<Test>::mutate(|params| params.apr_bps = 2_000);
+    netuid
 }
 
 /// One more subnet with the standard pool, on a chain that already has a lending subnet.
@@ -368,7 +374,15 @@ pub fn long_subnet_weighted(weight: u64) -> NetUid {
 
 /// [`long_subnet_weighted`] on a constant-product pool.
 pub fn long_subnet() -> NetUid {
-    long_subnet_weighted(50)
+    let netuid = long_subnet_weighted(50);
+    // Most long-interest scenarios specify the old shared 20% APR and 200% cap explicitly.
+    // Keep those inputs intact while making them independent of the short-side settings.
+    LongParamsStore::<Test>::put(crate::params::LongParams {
+        apr_bps: 2_000,
+        rate_cap_bps: 20_000,
+        ..LongParamsStore::<Test>::get()
+    });
+    netuid
 }
 
 pub fn long(who: U256, netuid: NetUid) -> Option<LongPosition<U256, u64>> {
@@ -519,7 +533,6 @@ pub fn least_collateral_for(netuid: NetUid, lifted_tao: u64) -> u64 {
 /// at the rate cap for the longest life on the pool that holds `X - (A + lifted alpha)`.
 pub fn model_required_alpha(netuid: NetUid, lift: u64, collateral: u64, alpha_weight: f64) -> f64 {
     let long = crate::LongParamsStore::<Test>::get();
-    let lending = crate::LendingParamsStore::<Test>::get();
     let tao_weight = 1.0 - alpha_weight;
     let (pool_tao, pool_alpha) = (pool_tao(netuid) as f64, pool_alpha(netuid) as f64);
     let duration = f64::from(long.max_long_duration_blocks);
@@ -534,7 +547,7 @@ pub fn model_required_alpha(netuid: NetUid, lift: u64, collateral: u64, alpha_we
     let (tao_left, alpha_left) = (pool_tao - lift, pool_alpha - lifted_alpha);
     let dumped_alpha = (supply - collateral - lifted_alpha).max(alpha_left);
     let dumped_tao = tao_left * (alpha_left / dumped_alpha).powf(alpha_weight / tao_weight);
-    let interest = lift * f64::from(lending.rate_cap_bps) * duration / (10_000.0 * 2_628_000.0);
+    let interest = lift * f64::from(long.rate_cap_bps) * duration / (10_000.0 * 2_628_000.0);
     let net = dumped_alpha
         * ((dumped_tao / (dumped_tao - interest)).powf(tao_weight / alpha_weight) - 1.0);
     dump + net
@@ -989,6 +1002,7 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
         || DebtIndexes::<Test>::contains_key(netuid)
         || SyntheticOutstanding::<Test>::contains_key(netuid)
         || crate::ShortSettlePrice::<Test>::contains_key(netuid)
+        || crate::ShortSettleAlpha::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)
         || ShortProceedsTotal::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)
