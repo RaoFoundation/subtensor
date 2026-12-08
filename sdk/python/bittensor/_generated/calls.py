@@ -225,16 +225,6 @@ class SubtensorModule:
         return Call('SubtensorModule', 'add_stake_limit', {'hotkey': hotkey, 'netuid': netuid, 'amount_staked': amount_staked, 'limit_price': limit_price, 'allow_partial': allow_partial})
 
     @staticmethod
-    def announce_coldkey_swap(new_coldkey_hash: 'H256') -> Call:
-        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
-        return Call('SubtensorModule', 'announce_coldkey_swap', {'new_coldkey_hash': new_coldkey_hash})
-
-    @staticmethod
-    def announce_coldkey_swap_v2(new_coldkey: 'AccountId32') -> Call:
-        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
-        return Call('SubtensorModule', 'announce_coldkey_swap_v2', {'new_coldkey': new_coldkey})
-
-    @staticmethod
     def associate_evm_key(netuid: 'NetUid', evm_key: 'H160', block_number: 'u64', signature: 'Any') -> Call:
         'Attempts to associate a hotkey with an EVM key.  The signature will be checked to see if the recovered public key matches the `evm_key` provided.  The EVM key is expected to sign the message according to this formula to produce the signature: ```text keccak_256(hotkey ++ keccak_256(block_number)) ```  # Arguments * `origin`: The origin of the transaction, which must be signed by the `hotkey`. * `netuid`: The netuid that the `hotkey` belongs to. * `evm_key`: The EVM key to associate with the `hotkey`. * `block_number`: The block number used in the `signature`. * `signature`: A signed message by the `evm_key` containing the `hotkey` and the hashed `block_number`.  # Errors * `BadOrigin`: The transaction is not signed. * `SubnetNotExists`: The subnet identified by `netuid` does not exist. * `NonAssociatedColdKey`: The hotkey is not associated with a coldkey. * `HotKeyNotRegisteredInSubNet`: The hotkey is not registered on the subnet identified by `netuid`. * `EvmKeyAssociateRateLimitExceeded`: The association rate limit has not elapsed since the last association. * `InvalidIdentity`: The public key cannot be recovered from the signature. * `UnableToRecoverPublicKey`: The recovered public key cannot be parsed. * `InvalidRecoveredPublicKey`: The EVM key recovered from the signature does not match the given `evm_key`. * `EvmKeyAssociationLimitExceeded`: The EVM key is already associated with the maximum number of UIDs.  # Events May emit a `EvmKeyAssociated` event on success'
         return Call('SubtensorModule', 'associate_evm_key', {'netuid': netuid, 'evm_key': evm_key, 'block_number': block_number, 'signature': signature})
@@ -273,11 +263,6 @@ class SubtensorModule:
     def claim_root_with_hotkey(hotkey: 'AccountId32') -> Call:
         "Claims the root emissions for a coldkey on one validator hotkey.  Redemption is fund-level for that validator: the staker's accrued entitlement is paid as their pro-rata fraction of the basket's full-liquidation NAV and staked on root. The corresponding alpha fraction is sold; any concavity surplus over the NAV-priced entitlement remains in the basket as root TAO for the other holders. Other validators' accrued yield is left untouched.  Dust rows are not sold: a fund row worth less than `min(BasketClaimRowDustCapTao, BasketClaimRowDustBps × anchored NAV)`, or one whose slice for this claimant is worth less than `BasketClaimSliceDustTao`, is skipped when that slice is also worth at most `BasketClaimForfeitCapTao` (all at the anchored mark, which decides dust only). The claim burns the full entitlement, so the claimant's slice of a skipped row — never more than the cap at the anchored mark — is left to the remaining holders (`BasketClaimDustSkipped` reports it). A claim that is admitted and then fails is charged the work it did, not the declared envelope; a claim refused at admission keeps the envelope.  The declared weight follows the fund: it is sized from the validator's stored basket rows and queued dividend credits ([`Pallet::root_claim_hotkey_declared_weight_for`]), up to a fund of [`crate::MAX_ROOT_CLAIM_HOTKEY_WORK`] claim units. A batch or proxy computes it before any inner call runs, so a claim is refused when a `swap_basket` buy or a hotkey swap gave the same fund a new row earlier in the same transaction. Send that claim in a later transaction.  # Arguments * `origin`: The signature of the caller's coldkey. * `hotkey`: The validator whose basket entitlement to redeem.  # Events * `RootClaimed`: On successfully claiming the root emissions for this coldkey+hotkey. * `BasketClaimDustSkipped`: When the claim left dust rows unsold.  # Errors * `RootClaimTooHeavy`: The fund has more rows (stored, or to be opened by queued credits) than one claim may walk, or it got a new row from a trade or a hotkey swap earlier in the same transaction."
         return Call('SubtensorModule', 'claim_root_with_hotkey', {'hotkey': hotkey})
-
-    @staticmethod
-    def clear_coldkey_swap_announcement() -> Call:
-        'Clears a coldkey swap announcement after the reannouncement delay if it has not been disputed.  The `ColdkeySwapCleared` event is emitted on successful clear.'
-        return Call('SubtensorModule', 'clear_coldkey_swap_announcement', {})
 
     @staticmethod
     def close_gamma_deposit(hotkey: 'AccountId32', netuid: 'NetUid') -> Call:
@@ -338,11 +323,6 @@ class SubtensorModule:
     def disassociate_hotkey(hotkey: 'AccountId32') -> Call:
         'Releases a hotkey the signer owns so any coldkey can associate it. The reverse of `try_associate_hotkey`, refused while anything still refers to the hotkey: stake, a registration, children, take, a root fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma deposit, a service, collateral or a lock.'
         return Call('SubtensorModule', 'disassociate_hotkey', {'hotkey': hotkey})
-
-    @staticmethod
-    def dispute_coldkey_swap() -> Call:
-        'Dispute a coldkey swap.  This will prevent any further actions on the coldkey swap until triumvirate step in to resolve the issue.  * `coldkey`: The coldkey to dispute the swap for.'
-        return Call('SubtensorModule', 'dispute_coldkey_swap', {})
 
     @staticmethod
     def dissolve_network(coldkey: 'AccountId32', netuid: 'NetUid') -> Call:
@@ -435,11 +415,6 @@ class SubtensorModule:
         return Call('SubtensorModule', 'register_network_with_identity', {'hotkey': hotkey, 'identity': identity})
 
     @staticmethod
-    def release_own_coldkey_swap_destination_reservation() -> Call:
-        "Destination-authorized release of a coldkey-swap destination reservation.  V2 announce takes the destination in cleartext and exclusively reserves it. The reserved account can free that hold so a third party cannot squat someone else's coldkey indefinitely. Reservations also expire after `when + ColdkeySwapReannouncementDelay`."
-        return Call('SubtensorModule', 'release_own_coldkey_swap_destination_reservation', {})
-
-    @staticmethod
     def remove_stake(hotkey: 'AccountId32', netuid: 'NetUid', amount_unstaked: 'AlphaBalance') -> Call:
         "Remove stake from the staking account. The call must be made from the coldkey account attached to the neuron metadata. Only this key has permission to make staking and unstaking requests.  # Arguments * `origin`: The signature of the caller's coldkey.  * `hotkey`: The associated hotkey account.  * `netuid`: Subnetwork UID.  * `amount_unstaked`: The amount of stake to be added to the hotkey staking account.  # Events * `StakeRemoved`: On the successfully removing stake from the hotkey account.  # Errors * `NotRegistered`: Thrown if the account we are attempting to unstake from is non existent.  * `NonAssociatedColdKey`: Thrown if the coldkey does not own the hotkey we are unstaking from.  * `NotEnoughStakeToWithdraw`: Thrown if there is not enough stake on the hotkey to withdwraw this amount."
         return Call('SubtensorModule', 'remove_stake', {'hotkey': hotkey, 'netuid': netuid, 'amount_unstaked': amount_unstaked})
@@ -453,16 +428,6 @@ class SubtensorModule:
     def remove_stake_limit(hotkey: 'AccountId32', netuid: 'NetUid', amount_unstaked: 'AlphaBalance', limit_price: 'TaoBalance', allow_partial: 'bool') -> Call:
         "Removes stake from a hotkey on a subnet with a price limit. This extrinsic allows to specify the limit price for alpha token at which or better (higher) the staking should execute.  In case if slippage occurs and the price shall move beyond the limit price, the staking order may execute only partially or not execute at all.  # Arguments * `origin`: The signature of the caller's coldkey.  * `hotkey`: The associated hotkey account.  * `netuid`: Subnetwork UID.  * `amount_unstaked`: The amount of stake to be added to the hotkey staking account.  * `limit_price`: The limit price expressed in units of RAO per one Alpha.  * `allow_partial`: Allows partial execution of the amount. If set to false, this becomes fill or kill type of order.  # Events * `StakeRemoved`: On the successfully removing stake from the hotkey account.  # Errors * `NotRegistered`: Thrown if the account we are attempting to unstake from is non existent.  * `NonAssociatedColdKey`: Thrown if the coldkey does not own the hotkey we are unstaking from.  * `NotEnoughStakeToWithdraw`: Thrown if there is not enough stake on the hotkey to withdwraw this amount."
         return Call('SubtensorModule', 'remove_stake_limit', {'hotkey': hotkey, 'netuid': netuid, 'amount_unstaked': amount_unstaked, 'limit_price': limit_price, 'allow_partial': allow_partial})
-
-    @staticmethod
-    def reset_coldkey_swap(coldkey: 'AccountId32') -> Call:
-        'Reset a coldkey swap by clearing the announcement and dispute status.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for.'
-        return Call('SubtensorModule', 'reset_coldkey_swap', {'coldkey': coldkey})
-
-    @staticmethod
-    def reset_coldkey_swap_keep_locked(coldkey: 'AccountId32') -> Call:
-        'Reset a coldkey swap while retaining its recovery lock.  Clears the announcement and active dispute. New announcements are closed, so the coldkey can only submit encrypted transactions and remove its own proxy announcements until a full reset. Uses the existing dispute entry with block zero.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for while keeping it locked.'
-        return Call('SubtensorModule', 'reset_coldkey_swap_keep_locked', {'coldkey': coldkey})
 
     @staticmethod
     def reveal_mechanism_weights(netuid: 'NetUid', mecid: 'MechId', uids: 'Any', values: 'Any', salt: 'Any', version_key: 'u64') -> Call:
@@ -488,11 +453,6 @@ class SubtensorModule:
     def root_register(hotkey: 'AccountId32') -> Call:
         "Register the hotkey to root network.  Admission is burn-based: the coldkey pays the root burn price (demand-priced like subnet registration), recycled out of issuance. No prior stake is required. When the network is full, the lowest-staked non-immune member is pruned to make room.  After a successful registration, the hotkey is auto-childkeyed to every existing subnet owner unless the validator opted out of auto parent delegation. Pruning a seat clears that validator's protocol auto-parent edges.  Declared weight is `WeightInfo::root_register` plus the evicted hotkey's two possible pending-dividend flushes and a `TotalNetworks`-scaled `DbWeight` term for the per-subnet persist (and prune cleanup). Re-benchmark on reference hardware so the base measurement includes that work."
         return Call('SubtensorModule', 'root_register', {'hotkey': hotkey})
-
-    @staticmethod
-    def schedule_swap_coldkey(new_coldkey: 'AccountId32') -> Call:
-        'Schedules a coldkey swap operation to be executed at a future block.  # Note This function is deprecated; please migrate to `swap_coldkey`.'
-        return Call('SubtensorModule', 'schedule_swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod
     def serve_axon(netuid: 'NetUid', version: 'u32', ip: 'u128', port: 'u16', ip_type: 'u8', protocol: 'u8', placeholder1: 'u8', placeholder2: 'u8') -> Call:
@@ -660,11 +620,6 @@ class SubtensorModule:
         return Call('SubtensorModule', 'swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod
-    def swap_coldkey_announced(new_coldkey: 'AccountId32') -> Call:
-        'Performs a coldkey swap if an announcement has been made.  The dispatch origin of this call must be the original coldkey that made the announcement.  * `new_coldkey`: The new coldkey to swap to. It must match the legacy destination hash or the V2 destination-and-policy commitment.  The `ColdkeySwapped` event is emitted on successful swap.'
-        return Call('SubtensorModule', 'swap_coldkey_announced', {'new_coldkey': new_coldkey})
-
-    @staticmethod
     def swap_hotkey(hotkey: 'AccountId32', new_hotkey: 'AccountId32', netuid: 'Any') -> Call:
         'The extrinsic for user to change its hotkey in subnet or all subnets.  # Arguments * `origin`: The origin of the transaction (must be signed by the coldkey). * `hotkey`: The old hotkey to be swapped. * `new_hotkey`: The new hotkey to replace the old one. * `netuid`: Optional subnet ID. If `Some`, swap only on that subnet; if `None`, swap on all subnets.'
         return Call('SubtensorModule', 'swap_hotkey', {'hotkey': hotkey, 'new_hotkey': new_hotkey, 'netuid': netuid})
@@ -691,7 +646,7 @@ class SubtensorModule:
 
     @staticmethod
     def transfer_gamma(destination_coldkey: 'AccountId32', origin_hotkey: 'Any', destination_hotkey: 'Any', netuid: 'NetUid', amount: 'GammaBalance') -> Call:
-        "Sends exactly `amount` gamma on `netuid` from the signer's balance, or its deposit at `origin_hotkey`, to another coldkey's balance, or its deposit at `destination_hotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist opens with no daily spend cap, only at a hotkey no other coldkey owns and while `destination_coldkey` holds fewer than 32 across subnets, its own included, and has no coldkey swap underway. A transfer that empties a source deposit closes it."
+        "Sends exactly `amount` gamma on `netuid` from the signer's balance, or its deposit at `origin_hotkey`, to another coldkey's balance, or its deposit at `destination_hotkey`: at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist opens with no daily spend cap, only at a hotkey no other coldkey owns and while `destination_coldkey` holds fewer than 32 across subnets, its own included. A transfer that empties a source deposit closes it."
         return Call('SubtensorModule', 'transfer_gamma', {'destination_coldkey': destination_coldkey, 'origin_hotkey': origin_hotkey, 'destination_hotkey': destination_hotkey, 'netuid': netuid, 'amount': amount})
 
     @staticmethod
@@ -1175,16 +1130,6 @@ class AdminUtils:
     def sudo_set_ck_burn(burn: 'u64') -> Call:
         'Sets the childkey burn for a subnet. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the childkey burn.'
         return Call('AdminUtils', 'sudo_set_ck_burn', {'burn': burn})
-
-    @staticmethod
-    def sudo_set_coldkey_swap_announcement_delay(duration: 'u32') -> Call:
-        'Sets the announcement delay for coldkey swap.'
-        return Call('AdminUtils', 'sudo_set_coldkey_swap_announcement_delay', {'duration': duration})
-
-    @staticmethod
-    def sudo_set_coldkey_swap_reannouncement_delay(duration: 'u32') -> Call:
-        'Sets the coldkey swap reannouncement delay.'
-        return Call('AdminUtils', 'sudo_set_coldkey_swap_reannouncement_delay', {'duration': duration})
 
     @staticmethod
     def sudo_set_collateral_drain_ratio(netuid: 'NetUid', drain_ratio: 'FixedU128') -> Call:

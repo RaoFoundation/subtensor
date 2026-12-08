@@ -18,7 +18,7 @@ new coldkey and have its mnemonic backed up.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L936-L963) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L935-L956) |
 
 ## Parameters
 
@@ -68,7 +68,7 @@ result = sub.execute_tool("swap_coldkey", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L938`](/code/pallets/subtensor/src/macros/dispatches.rs#L936-L963):
+`SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L937`](/code/pallets/subtensor/src/macros/dispatches.rs#L935-L956):
 
 ```rust
 #[pallet::call_index(71)]
@@ -91,16 +91,10 @@ pub fn swap_coldkey(
         |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
     )?;
 
-    // We also clear any announcement, destination reservation, or dispute.
-    Self::release_coldkey_swap_destination_reservation(&old_coldkey);
-    ColdkeySwapAnnouncements::<T>::remove(&old_coldkey);
-    Self::set_coldkey_swap_v2_policy_snapshot(&old_coldkey, None);
-    ColdkeySwapDisputes::<T>::remove(old_coldkey);
-
     Ok((Some(Self::swap_coldkey_actual_weight(work)), Pays::Yes).into())
 }
 ```
 
-Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1790), [`charge_swap_cost`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L1083), [`get_key_swap_cost`](/code/pallets/subtensor/src/utils/misc.rs#L836).
+Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1790), [`charge_swap_cost`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L714), [`get_key_swap_cost`](/code/pallets/subtensor/src/utils/misc.rs#L836).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
