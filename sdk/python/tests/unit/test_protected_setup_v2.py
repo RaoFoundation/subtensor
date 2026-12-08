@@ -37,10 +37,10 @@ def v2_setup():
         client=Client("local", substrate=storage),
     )
 
-    def seed_swap(*, committed_policy=False, stored_policy=False):
-        commitment = _runtime_v2_commitment(pure, committed_policy)
+    def seed_swap():
+        commitment = _runtime_v2_commitment(pure, False)
         storage.seed("SubtensorModule", "ColdkeySwapAnnouncements", [controller], (200, commitment))
-        storage.seed("SubtensorModule", "ColdkeySwapV2PolicySnapshots", [controller], stored_policy)
+        storage.seed("SubtensorModule", "ColdkeySwapV2PolicySnapshots", [controller], False)
 
     chain.seed_swap = seed_swap
     return chain
@@ -48,7 +48,7 @@ def v2_setup():
 
 def test_coldkey_swap_read_preserves_false_policy_snapshot(v2_setup):
     chain = v2_setup
-    chain.seed_swap(committed_policy=False, stored_policy=False)
+    chain.seed_swap()
 
     announcement = asyncio.run(
         chain.client.read("coldkey_swap_announcement", coldkey_ss58=chain.controller)
@@ -63,7 +63,7 @@ def test_coldkey_swap_read_pins_commitment_and_policy_to_one_block(
     v2_setup, monkeypatch, explicit_snapshot
 ):
     chain = v2_setup
-    chain.seed_swap(committed_policy=False, stored_policy=False)
+    chain.seed_swap()
     chain.storage.block = 100
     queries = []
     query = chain.storage.query
@@ -113,7 +113,7 @@ def test_coldkey_swap_read_supports_runtime_without_policy_snapshot_metadata(v2_
 
 def test_policy_snapshot_rpc_failure_is_not_treated_as_absent_metadata(v2_setup, monkeypatch):
     chain = v2_setup
-    chain.seed_swap(committed_policy=False, stored_policy=False)
+    chain.seed_swap()
     query = chain.storage.query
 
     async def failed_snapshot(module, item, params=None, block_hash=None):
