@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Protocol, TypeVar
 
 from ._transport import SubstrateConnection
@@ -1064,7 +1065,7 @@ class RpcSubstrate:
         if reservation is not None and deadline is not None:
             tracking = self.raw.track_mortal_nonces(signer_address, *reservation, deadline)
         waited = wait_for_inclusion or wait_for_finalization
-        report = None
+        handoff = False
         try:
             report = await self.raw.submit_extrinsic(
                 extrinsic,
@@ -1078,12 +1079,21 @@ class RpcSubstrate:
                 reservation=reservation,
                 release_reservation=isinstance(error, ExtrinsicSubmissionRejected),
             )
+        else:
+            result = self._result_from_report(report, waited)
+            if (
+                tracking is not None
+                and reservation is not None
+                and reservation[1] == 2
+                and waited
+                and result.success
+            ):
+                result = replace(result, _finish_shield_receipt=tracking.finish)
+                handoff = True
+            return result
         finally:
-            if tracking is not None and reservation is not None:
-                # A watched Shield carrier hands the inner nonce to the
-                # executor's receipt scan, which owns its expiry cleanup.
-                tracking.submission_finished = reservation[1] == 1 or not waited or report is None
-        return self._result_from_report(report, waited)
+            if tracking is not None and not handoff:
+                tracking.finish()
 
     def _abandon_nonce(self, address: str, reservation: Optional[tuple[int, int]]) -> None:
         """Return the nonces of an extrinsic known to be out of the pool."""

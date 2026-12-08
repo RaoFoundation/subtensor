@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -345,6 +346,31 @@ async def test_expired_inner_returns_only_the_inner_nonce(monkeypatch, stateless
     assert result.to_dict()["data"]["shield_inner_fee_rao"] == 0
     assert "submission_not_broadcast" not in result.to_dict()["data"]
     release.assert_called_once_with(signer.ss58_address, 64, 1)
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RpcConnectionError])
+async def test_interrupted_shield_receipt_returns_nonce_cleanup_to_transport(monkeypatch, error):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    executor = Executor(substrate)
+    finish = Mock()
+    receipt = replace(success_result(10), _finish_shield_receipt=finish)
+    monkeypatch.setattr(substrate, "submit", AsyncMock(return_value=receipt))
+    scan = AsyncMock(side_effect=error("receipt unavailable"))
+    monkeypatch.setattr(executor, "_resolve_shielded_inner", scan)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+
+    with pytest.raises(error):
+        await executor._submit_encrypted_call(
+            b"call",
+            dev_wallet().coldkey,
+            {},
+            period=8,
+            wait_for_inclusion=True,
+            wait_for_finalization=True,
+        )
+    scan.assert_awaited_once()
+    finish.assert_called_once()
 
 
 async def test_key_and_expiry_are_read_at_one_block():

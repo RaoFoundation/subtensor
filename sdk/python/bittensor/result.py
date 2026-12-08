@@ -9,6 +9,7 @@ a human sentence.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -785,6 +786,9 @@ class ExtrinsicResult:
     events: list = field(default_factory=list)
     error: Optional[ChainError] = None
     data: dict[str, Any] = field(default_factory=dict)
+    _finish_shield_receipt: Callable[[], None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def raise_for_failure(self) -> "ExtrinsicResult":
         """Raise the underlying ChainError if the extrinsic did not succeed."""

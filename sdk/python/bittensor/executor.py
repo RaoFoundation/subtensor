@@ -1686,32 +1686,43 @@ class Executor:
             era_start_hash=era_start_hash,
             **signing_options,
         )
-        # Transport releases the pair on definite rejection. An included
-        # carrier consumed its own nonce even if dispatch failed.
-        release_inner = not result.success and result.block_hash is not None
-        if result.success:
-            result = replace(
-                result,
-                data={
-                    **result.data,
-                    **extras,
-                    "shielded": True,
-                    "inner_extrinsic_hash": inner_hash,
-                    "shield_carrier_fee_rao": result.fee.rao if result.fee is not None else None,
-                },
-            )
-        if result.success and (wait_for_inclusion or wait_for_finalization):
-            result = await self._resolve_shielded_inner(
-                result,
-                inner_hash,
-                inner_end - 1,
-                wait_for_finalization=wait_for_finalization,
-            )
-            result = _with_nested_dispatch_failure(result)
-            release_inner = result.error is not None and result.error.name == "ShieldInnerExpired"
-        if owns_pair and release_inner:
-            self.substrate.release_nonce_reservation(address, nonce + 1, 1)
-        return result
+        finish_receipt = result._finish_shield_receipt
+        if finish_receipt is not None:
+            result = replace(result, _finish_shield_receipt=None)
+        try:
+            # Transport releases the pair on definite rejection. An included
+            # carrier consumed its own nonce even if dispatch failed.
+            release_inner = not result.success and result.block_hash is not None
+            if result.success:
+                result = replace(
+                    result,
+                    data={
+                        **result.data,
+                        **extras,
+                        "shielded": True,
+                        "inner_extrinsic_hash": inner_hash,
+                        "shield_carrier_fee_rao": result.fee.rao
+                        if result.fee is not None
+                        else None,
+                    },
+                )
+            if result.success and (wait_for_inclusion or wait_for_finalization):
+                result = await self._resolve_shielded_inner(
+                    result,
+                    inner_hash,
+                    inner_end - 1,
+                    wait_for_finalization=wait_for_finalization,
+                )
+                result = _with_nested_dispatch_failure(result)
+                release_inner = (
+                    result.error is not None and result.error.name == "ShieldInnerExpired"
+                )
+            if owns_pair and release_inner:
+                self.substrate.release_nonce_reservation(address, nonce + 1, 1)
+            return result
+        finally:
+            if finish_receipt is not None:
+                finish_receipt()
 
     async def _shield_key(self) -> tuple[bytes, int]:
         """The Shield's ``NextKey`` and its expiry, waiting up to two blocks for one."""

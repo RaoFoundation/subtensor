@@ -94,6 +94,9 @@ class MortalNonce:
     deadline: int
     submission_finished: bool = False
 
+    def finish(self) -> None:
+        self.submission_finished = True
+
 
 class NonceCache:
     """Per-account next-nonce cache for pipelined submissions.
