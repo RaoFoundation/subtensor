@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from bittensor._substrate import RpcSubstrate
 from bittensor._transport.errors import RpcPolicyRejection
+from bittensor._transport.interface import SubstrateConnection
 from bittensor.cli.context import _can_pay_fee_in_alpha
 from bittensor.cli.main import app
 from bittensor.cli.output import Output
@@ -207,6 +208,57 @@ async def test_inner_found_after_a_reorg_is_not_reported_expired(monkeypatch):
     result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 12)
     assert result.success
     assert result.extrinsic_id.startswith("11-")
+
+
+async def test_a_failed_reorg_check_scans_again(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.finalized = 12
+    # Scan 10-12, fail checking 11, scan 11-12 again, then find all three canonical.
+    answers = iter(
+        ["0xa", "0xb", "0xc", "0xa", ConnectionError("blip"), "0xb", "0xc", "0xa", "0xb", "0xc"]
+    )
+
+    async def block_hash(_n):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(substrate, "block_hash", block_hash)
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 12)
+    assert result.error.name == "ShieldInnerExpired"
+    assert substrate.find_extrinsic.await_count == 5
+
+
+def fork_aware_connection():
+    """A connection whose block 10 is finalized just after its hash is looked up."""
+    conn = SubstrateConnection("ws://unused.invalid")
+    chain = {"finalized": 9}
+
+    async def request(method, params):
+        if method == "chain_getBlockHash":
+            chain["finalized"] = 10
+            return "0xfork"
+        if method == "chain_getFinalizedHead":
+            return "0xfinal"
+        return {"number": hex(10 if params == ["0xfork"] else chain["finalized"])}
+
+    conn._session.request = request
+    return conn
+
+
+async def test_a_hash_finalized_after_its_lookup_is_not_cached():
+    conn = fork_aware_connection()
+    assert await conn.get_block_hash(10) == "0xfork"
+    assert conn._block_hash_by_number.get(10) is None
+
+
+async def test_a_header_looked_up_by_hash_does_not_cache_its_height():
+    conn = fork_aware_connection()
+    assert await conn.get_block_number("0xfork") == 10
+    assert conn._block_hash_by_number.get(10) is None
 
 
 async def test_expired_inner_forgets_the_pinned_nonce(monkeypatch):

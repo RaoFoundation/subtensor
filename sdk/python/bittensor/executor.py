@@ -1742,11 +1742,17 @@ class Executor:
                 else:
                     raise ChainError("shielded inner expiration is not yet finalized")
                 # A block scanned on a fork may have been replaced by one that
-                # includes the inner extrinsic; scan again from the first such height.
-                reorged = [n for n, h in scanned.items() if await self.substrate.block_hash(n) != h]
-                if not reorged:
+                # includes the inner extrinsic; scan again from the first such
+                # height, or from one that cannot be checked now.
+                for height, scanned_hash in scanned.items():
+                    try:
+                        if await self.substrate.block_hash(height) != scanned_hash:
+                            break
+                    except Exception:
+                        break
+                else:
                     break
-                block = min(reorged)
+                block = height
             try:
                 block_hash = await self.substrate.block_hash(block)
             except Exception:
