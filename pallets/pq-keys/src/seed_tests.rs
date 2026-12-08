@@ -10,8 +10,12 @@ use sp_runtime::{
     transaction_validity::{InvalidTransaction, TransactionSource},
 };
 
-fn key(seed: u8) -> Vec<u8> {
-    ml_dsa_65_public_from_seed(&[seed; 32]).to_vec()
+fn descriptor(seed: u8, scheme: subtensor_hashed::Scheme) -> subtensor_hashed::Descriptor {
+    subtensor_hashed::Descriptor {
+        version: subtensor_hashed::VERSION,
+        scheme,
+        initial_commitment: [seed; 32],
+    }
 }
 
 fn proof() -> BoundedVec<u8, MaxProofLen> {
@@ -21,25 +25,19 @@ fn proof() -> BoundedVec<u8, MaxProofLen> {
         .expect("bounded proof")
 }
 
-fn public(seed: u8) -> BoundedVec<u8, MaxPublicKeyLen> {
-    key(seed).try_into().expect("bounded public key")
-}
-
-fn seed_call(who: AccountId32, public: BoundedVec<u8, MaxPublicKeyLen>) -> RuntimeCall {
+fn seed_call(who: AccountId32, descriptor: subtensor_hashed::Descriptor) -> RuntimeCall {
     RuntimeCall::PqKeys(Call::migrate_with_seed_proof {
         address: who,
         statement: SeedStatement::LedgerEd25519Bip32,
-        scheme: PqScheme::MlDsa65,
-        pq_public: public,
+        descriptor,
         proof: proof(),
     })
 }
 
-fn h160_call(address: H160, public: BoundedVec<u8, MaxPublicKeyLen>) -> RuntimeCall {
+fn h160_call(address: H160, descriptor: subtensor_hashed::Descriptor) -> RuntimeCall {
     RuntimeCall::PqKeys(Call::migrate_h160_with_proof {
         address,
-        scheme: PqScheme::MlDsa65,
-        pq_public: public,
+        descriptor,
         proof: proof(),
     })
 }
@@ -52,10 +50,12 @@ fn pallet_call(call: &RuntimeCall) -> &Call<Test> {
 }
 
 #[test]
-fn seed_binds_and_duplicate_is_rejected_at_validation_and_dispatch() {
+fn seed_migrates_and_duplicate_is_rejected_at_validation_and_dispatch() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         let who = account(21);
-        let call = seed_call(who.clone(), public(21));
+        let desc = descriptor(21, subtensor_hashed::Scheme::Sr25519);
+        let call = seed_call(who.clone(), desc);
         let validity = PqKeys::validate_unsigned(TransactionSource::External, pallet_call(&call))
             .expect("valid seed migration");
         assert_eq!(validity.priority, 1000);
@@ -64,11 +64,10 @@ fn seed_binds_and_duplicate_is_rejected_at_validation_and_dispatch() {
             RuntimeOrigin::none(),
             who.clone(),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::MlDsa65,
-            public(21),
+            desc,
             proof(),
         ));
-        assert_eq!(PqKeyOf::<Test>::get(&who).unwrap().public, key(21));
+        assert!(MigratedAccounts::<Test>::contains_key(&who));
         assert_eq!(MigrationsThisBlock::<Test>::get(), 1);
         assert_eq!(
             PqKeys::validate_unsigned(TransactionSource::External, pallet_call(&call)),
@@ -79,8 +78,7 @@ fn seed_binds_and_duplicate_is_rejected_at_validation_and_dispatch() {
                 RuntimeOrigin::none(),
                 who,
                 SeedStatement::LedgerEd25519Bip32,
-                PqScheme::MlDsa65,
-                public(21),
+                desc,
                 proof(),
             ),
             Error::<Test>::AlreadyBound
@@ -89,10 +87,12 @@ fn seed_binds_and_duplicate_is_rejected_at_validation_and_dispatch() {
 }
 
 #[test]
-fn h160_binds_only_h160_map_and_duplicate_is_rejected() {
+fn h160_migrates_in_place_and_duplicate_is_rejected() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         let address = H160::repeat_byte(22);
-        let call = h160_call(address, public(22));
+        let desc = descriptor(22, subtensor_hashed::Scheme::Sr25519);
+        let call = h160_call(address, desc);
         let validity = PqKeys::validate_unsigned(TransactionSource::External, pallet_call(&call))
             .expect("valid EVM migration");
         assert_eq!(validity.priority, 1000);
@@ -100,49 +100,46 @@ fn h160_binds_only_h160_map_and_duplicate_is_rejected() {
         assert_ok!(PqKeys::migrate_h160_with_proof(
             RuntimeOrigin::none(),
             address,
-            PqScheme::MlDsa65,
-            public(22),
+            desc,
             proof(),
         ));
-        assert_eq!(PqKeyOfH160::<Test>::get(address).unwrap().public, key(22));
         let mapped = <Test as Config>::h160_binding_account(address).unwrap();
-        let mirrored = PqKeyOf::<Test>::get(mapped.clone()).unwrap();
-        let h160_binding = PqKeyOfH160::<Test>::get(address).unwrap();
-        assert_eq!(mirrored.scheme, h160_binding.scheme);
-        assert_eq!(mirrored.public, h160_binding.public);
+        assert_eq!(MigratedH160::<Test>::get(address), Some(mapped.clone()));
+        assert!(MigratedAccounts::<Test>::contains_key(&mapped));
         assert_eq!(MigrationsThisBlock::<Test>::get(), 1);
-        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqH160Bound {
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::H160Migrated {
             address,
             account: mapped,
-            scheme: PqScheme::MlDsa65,
+            scheme: desc.scheme,
+            initial_commitment: desc.initial_commitment,
         }));
         assert_eq!(
             PqKeys::validate_unsigned(TransactionSource::External, pallet_call(&call)),
             Err(InvalidTransaction::Stale.into())
         );
         assert_noop!(
-            PqKeys::migrate_h160_with_proof(
-                RuntimeOrigin::none(),
-                address,
-                PqScheme::MlDsa65,
-                public(22),
-                proof(),
-            ),
+            PqKeys::migrate_h160_with_proof(RuntimeOrigin::none(), address, desc, proof(),),
             Error::<Test>::AlreadyBound
         );
     });
 }
 
 #[test]
-fn new_migrations_reject_bad_proofs_and_invalid_public_keys() {
+fn new_migrations_reject_bad_proofs_and_invalid_descriptors() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
+        let desc = descriptor(23, subtensor_hashed::Scheme::Sr25519);
+        let bad_desc = subtensor_hashed::Descriptor {
+            version: 2,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: [23; 32],
+        };
         assert_noop!(
             PqKeys::migrate_with_seed_proof(
                 RuntimeOrigin::none(),
                 account(23),
                 SeedStatement::LedgerEd25519Bip32,
-                PqScheme::MlDsa65,
-                public(23),
+                desc,
                 b"bad".to_vec().try_into().unwrap(),
             ),
             Error::<Test>::InvalidMigrationProof
@@ -151,8 +148,7 @@ fn new_migrations_reject_bad_proofs_and_invalid_public_keys() {
             PqKeys::migrate_h160_with_proof(
                 RuntimeOrigin::none(),
                 H160::repeat_byte(23),
-                PqScheme::MlDsa65,
-                public(23),
+                desc,
                 b"bad".to_vec().try_into().unwrap(),
             ),
             Error::<Test>::InvalidMigrationProof
@@ -162,21 +158,19 @@ fn new_migrations_reject_bad_proofs_and_invalid_public_keys() {
                 RuntimeOrigin::none(),
                 account(23),
                 SeedStatement::LedgerEd25519Bip32,
-                PqScheme::MlDsa65,
-                vec![0; 1951].try_into().unwrap(),
+                bad_desc,
                 proof(),
             ),
-            Error::<Test>::InvalidMigrationProof
+            Error::<Test>::InvalidRotatingDescriptor
         );
         assert_noop!(
             PqKeys::migrate_h160_with_proof(
                 RuntimeOrigin::none(),
                 H160::repeat_byte(23),
-                PqScheme::MlDsa65,
-                vec![0; 1951].try_into().unwrap(),
+                bad_desc,
                 proof(),
             ),
-            Error::<Test>::InvalidMigrationProof
+            Error::<Test>::InvalidRotatingDescriptor
         );
         assert_eq!(MigrationsThisBlock::<Test>::get(), 0);
     });
@@ -185,39 +179,42 @@ fn new_migrations_reject_bad_proofs_and_invalid_public_keys() {
 #[test]
 fn shared_cap_covers_mini_secret_seed_and_h160() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             account(30),
-            PqScheme::MlDsa65,
-            public(30),
+            descriptor(30, subtensor_hashed::Scheme::Sr25519),
             proof(),
         ));
         assert_ok!(PqKeys::migrate_with_seed_proof(
             RuntimeOrigin::none(),
             account(31),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::MlDsa65,
-            public(31),
+            descriptor(31, subtensor_hashed::Scheme::Sr25519),
             proof(),
         ));
         assert_ok!(PqKeys::migrate_h160_with_proof(
             RuntimeOrigin::none(),
             H160::repeat_byte(32),
-            PqScheme::MlDsa65,
-            public(32),
+            descriptor(32, subtensor_hashed::Scheme::Sr25519),
             proof(),
         ));
         assert_ok!(PqKeys::migrate_with_seed_proof(
             RuntimeOrigin::none(),
             account(33),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::MlDsa65,
-            public(33),
+            descriptor(33, subtensor_hashed::Scheme::Ed25519),
             proof(),
         ));
         assert_eq!(MigrationsThisBlock::<Test>::get(), 4);
-        let seed = seed_call(account(34), public(34));
-        let h160 = h160_call(H160::repeat_byte(34), public(34));
+        let seed = seed_call(
+            account(34),
+            descriptor(34, subtensor_hashed::Scheme::Sr25519),
+        );
+        let h160 = h160_call(
+            H160::repeat_byte(34),
+            descriptor(34, subtensor_hashed::Scheme::Sr25519),
+        );
         for call in [&seed, &h160] {
             assert_eq!(
                 PqKeys::validate_unsigned(TransactionSource::External, pallet_call(call)),
@@ -229,8 +226,7 @@ fn shared_cap_covers_mini_secret_seed_and_h160() {
                 RuntimeOrigin::none(),
                 account(34),
                 SeedStatement::LedgerEd25519Bip32,
-                PqScheme::MlDsa65,
-                public(34),
+                descriptor(34, subtensor_hashed::Scheme::Sr25519),
                 proof(),
             ),
             Error::<Test>::MigrationLimitReached
@@ -239,8 +235,7 @@ fn shared_cap_covers_mini_secret_seed_and_h160() {
             PqKeys::migrate_h160_with_proof(
                 RuntimeOrigin::none(),
                 H160::repeat_byte(34),
-                PqScheme::MlDsa65,
-                public(34),
+                descriptor(34, subtensor_hashed::Scheme::Sr25519),
                 proof(),
             ),
             Error::<Test>::MigrationLimitReached
@@ -249,34 +244,56 @@ fn shared_cap_covers_mini_secret_seed_and_h160() {
 }
 
 #[test]
-fn new_migrations_work_frozen_and_unfrozen() {
-    for frozen in [false, true] {
-        new_test_ext().execute_with(|| {
-            assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), frozen));
-            assert_ok!(PqKeys::migrate_with_seed_proof(
+fn new_migrations_require_ec_frozen() {
+    new_test_ext().execute_with(|| {
+        let desc = descriptor(40, subtensor_hashed::Scheme::Sr25519);
+        assert_noop!(
+            PqKeys::migrate_with_proof(RuntimeOrigin::none(), account(40), desc, proof(),),
+            Error::<Test>::MigrationNotActive
+        );
+        assert_noop!(
+            PqKeys::migrate_with_seed_proof(
                 RuntimeOrigin::none(),
                 account(40),
                 SeedStatement::LedgerEd25519Bip32,
-                PqScheme::MlDsa65,
-                public(40),
+                desc,
                 proof(),
-            ));
-            assert_ok!(PqKeys::migrate_h160_with_proof(
+            ),
+            Error::<Test>::MigrationNotActive
+        );
+        assert_noop!(
+            PqKeys::migrate_h160_with_proof(
                 RuntimeOrigin::none(),
                 H160::repeat_byte(40),
-                PqScheme::MlDsa65,
-                public(40),
+                desc,
                 proof(),
-            ));
-        });
-    }
+            ),
+            Error::<Test>::MigrationNotActive
+        );
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_ok!(PqKeys::migrate_with_seed_proof(
+            RuntimeOrigin::none(),
+            account(40),
+            SeedStatement::LedgerEd25519Bip32,
+            desc,
+            proof(),
+        ));
+        assert_ok!(PqKeys::migrate_h160_with_proof(
+            RuntimeOrigin::none(),
+            H160::repeat_byte(40),
+            desc,
+            proof(),
+        ));
+    });
 }
 
 #[test]
 fn account_and_h160_tags_do_not_collide() {
     new_test_ext().execute_with(|| {
-        let account_call = seed_call(account(41), public(41));
-        let h160_call = h160_call(H160::from_slice(&[41; 20]), public(41));
+        EcFrozen::<Test>::put(true);
+        let desc = descriptor(41, subtensor_hashed::Scheme::Sr25519);
+        let account_call = seed_call(account(41), desc);
+        let h160_call = h160_call(H160::from_slice(&[41; 20]), desc);
         let account_tag =
             PqKeys::validate_unsigned(TransactionSource::External, pallet_call(&account_call))
                 .unwrap()

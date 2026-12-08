@@ -288,3 +288,79 @@ fn set_ec_frozen_rejects_classical_and_p384_sudo_and_allows_non_ecc_pq_sudo() {
         assert!(!pallet_pq_keys::EcFrozen::<Runtime>::get());
     });
 }
+
+#[test]
+fn ml_dsa_44_sudo_binds_freezes_and_executes_unfunded_during_freeze() {
+    use pallet_pq_keys::{ML_DSA_44_BINDING_DOMAIN, ml_dsa_44_public_from_seed, sign_ml_dsa_44};
+
+    let sudo_pair = sr25519::Pair::from_seed(&[44; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+    let ml44_seed = [0x44; 32];
+    let ml44_pub = ml_dsa_44_public_from_seed(&ml44_seed);
+    new_test_ext(sudo.clone(), vec![]).execute_with(|| {
+        assert_eq!(Balances::free_balance(&sudo), TaoBalance::new(0));
+        // Classical Sudo cannot enable EcFrozen before binding a PQ key.
+        assert_noop!(
+            PqKeys::set_ec_frozen(RuntimeOrigin::root(), true),
+            pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+        );
+
+        // Bind ML-DSA-44 to Sudo via Sudo::sudo(PqKeys::bind_sudo_pq_key(...)) with zero balance.
+        let bind_payload = (System::block_hash(0), &sudo, ML_DSA_44_BINDING_DOMAIN).encode();
+        let bind_sig = sign_ml_dsa_44(&ml44_seed, &bind_payload, PQ_TRANSACTION_CONTEXT, &[1; 32])
+            .expect("ML-DSA-44 bind sig");
+        let bind_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::PqKeys(
+                pallet_pq_keys::Call::bind_sudo_pq_key {
+                    scheme: PqScheme::MlDsa44,
+                    pq_public: ml44_pub.to_vec().try_into().expect("bounded pub"),
+                    pq_signature: bind_sig.to_vec().try_into().expect("bounded sig"),
+                },
+            )),
+        });
+        let bind_xt = ec_signed(&sudo_pair, bind_call, 0);
+        assert!(bind_xt.is_sudo_fee_exempt_quote());
+        assert_ok!(Executive::apply_extrinsic(bind_xt).expect("valid bind"));
+        assert_eq!(
+            pallet_pq_keys::PqKeyOf::<Runtime>::get(&sudo)
+                .expect("bound sudo ML-DSA-44")
+                .scheme,
+            PqScheme::MlDsa44
+        );
+
+        // Helper to sign with ML-DSA-44 (Signature::PqMlDsa44, variant 8).
+        let sign_ml44 = |call: RuntimeCall, nonce: u32| -> UncheckedExtrinsic {
+            let ext = extension(nonce);
+            let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+            let sig = sign_ml_dsa_44(
+                &ml44_seed,
+                &payload,
+                PQ_TRANSACTION_CONTEXT,
+                &[nonce as u8; 32],
+            )
+            .expect("ML-DSA-44 tx sig");
+            UncheckedExtrinsic::new_signed(
+                call,
+                Address::Id(sudo.clone()),
+                Signature::PqMlDsa44 {
+                    signer: sudo.clone(),
+                    sig: sig.to_vec().try_into().expect("bounded sig"),
+                },
+                ext,
+            )
+        };
+
+        // Unfunded ML-DSA-44 Sudo enables EcFrozen -> ML-DSA-44 counts as PQ-protected!
+        let freeze_xt = sign_ml44(sudo_set_ec_frozen(true), 1);
+        assert!(freeze_xt.is_sudo_fee_exempt_quote());
+        assert_ok!(Executive::apply_extrinsic(freeze_xt).expect("valid freeze"));
+        assert!(pallet_pq_keys::EcFrozen::<Runtime>::get());
+
+        // Still unfunded while frozen, ML-DSA-44 Sudo executes calls and can unfreeze.
+        let remark_xt = sign_ml44(sudo_remark(), 2);
+        assert_ok!(Executive::apply_extrinsic(remark_xt).expect("valid remark during freeze"));
+        let unfreeze_xt = sign_ml44(sudo_set_ec_frozen(false), 3);
+        assert_ok!(Executive::apply_extrinsic(unfreeze_xt).expect("valid unfreeze"));
+        assert!(!pallet_pq_keys::EcFrozen::<Runtime>::get());
+    });
+}

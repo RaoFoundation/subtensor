@@ -1,5 +1,6 @@
 //! In-guest BIP-39 mnemonic + PBKDF2 + Substrate SURI (hard/soft/password) +
-//! Ledger + EVM statement supporting P-384 rolling, ML-DSA-65, and SLH-DSA-SHAKE-128s.
+//! Ledger + EVM statement supporting P-384 rolling, ML-DSA-65, SLH-DSA-SHAKE-128s,
+//! and `pallet-hashed-accounts` V1 rotating Sr25519 / Ed25519 wallets.
 #![no_std]
 extern crate alloc;
 
@@ -21,6 +22,11 @@ use zeroize::{Zeroize, Zeroizing};
 pub const CLASSICAL_ED25519: u8 = 1;
 pub const SLH_PUBLIC_LEN: usize = 32;
 pub const P384_PUBLIC_LEN: usize = 49;
+/// Protocol key-algorithm tag for `pallet-hashed-accounts` V1 rotating Sr25519.
+pub const KEY_ALG_HASHED_V1_SR25519: u8 = 3;
+/// Protocol key-algorithm tag for `pallet-hashed-accounts` V1 rotating Ed25519.
+pub const KEY_ALG_HASHED_V1_ED25519: u8 = 4;
+pub const HASHED_V1_COMMITMENT_LEN: usize = 32;
 pub const SECRET_KIND_MNEMONIC: u8 = 0;
 pub const SECRET_KIND_RAW: u8 = 1;
 pub const MAX_SURI_JUNCTIONS: usize = 16;
@@ -239,6 +245,13 @@ pub fn validate_pq_commitment(alg: u8, pq_public: &[u8], expected_hash: &[u8; 32
         KEY_ALG_P384_ROLLING => assert_eq!(pq_public.len(), P384_PUBLIC_LEN),
         KEY_ALG_ML_DSA_65 => assert_eq!(pq_public.len(), PQ_PUBLIC_LEN),
         KEY_ALG_SLH_DSA_SHAKE128S => assert_eq!(pq_public.len(), SLH_PUBLIC_LEN),
+        KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519 => {
+            assert_eq!(pq_public.len(), HASHED_V1_COMMITMENT_LEN);
+            assert_ne!(
+                pq_public, &[0u8; HASHED_V1_COMMITMENT_LEN],
+                "zero rotating wallet initial commitment"
+            );
+        }
         _ => panic!("unsupported PQ key algorithm"),
     }
     assert_eq!(
@@ -392,17 +405,18 @@ mod tests {
 
     #[test]
     fn substrate_dev_alice_sr25519_and_ed25519_match_known_vectors() {
-        let slh_pub = [0x42u8; 32];
-        let slh_hash = key_commitment_hash(KEY_ALG_SLH_DSA_SHAKE128S, &slh_pub);
+        let initial_commitment = [0x42u8; 32];
+        let sr_hash = key_commitment_hash(KEY_ALG_HASHED_V1_SR25519, &initial_commitment);
+        let ed_hash = key_commitment_hash(KEY_ALG_HASHED_V1_ED25519, &initial_commitment);
         let genesis = [0x99u8; 32];
 
         let sr_journal = prove_mnemonic_statement(
             CLASSICAL_SR25519,
             &ALICE_SR25519_PUB,
-            KEY_ALG_SLH_DSA_SHAKE128S,
-            slh_hash,
+            KEY_ALG_HASHED_V1_SR25519,
+            sr_hash,
             genesis,
-            &slh_pub,
+            &initial_commitment,
             SECRET_KIND_MNEMONIC,
             DEV_PHRASE.as_bytes(),
             b"",
@@ -411,17 +425,17 @@ mod tests {
         assert_eq!(sr_journal.len(), 98);
         assert_eq!(&sr_journal[..32], &ALICE_SR25519_PUB);
         assert_eq!(sr_journal[32], CLASSICAL_SR25519);
-        assert_eq!(sr_journal[33], KEY_ALG_SLH_DSA_SHAKE128S);
-        assert_eq!(&sr_journal[34..66], &slh_hash);
+        assert_eq!(sr_journal[33], KEY_ALG_HASHED_V1_SR25519);
+        assert_eq!(&sr_journal[34..66], &sr_hash);
         assert_eq!(&sr_journal[66..98], &genesis);
 
         let ed_journal = prove_mnemonic_statement(
             CLASSICAL_ED25519,
             &ALICE_ED25519_PUB,
-            KEY_ALG_SLH_DSA_SHAKE128S,
-            slh_hash,
+            KEY_ALG_HASHED_V1_ED25519,
+            ed_hash,
             genesis,
-            &slh_pub,
+            &initial_commitment,
             SECRET_KIND_MNEMONIC,
             DEV_PHRASE.as_bytes(),
             b"",
@@ -430,11 +444,11 @@ mod tests {
         assert_eq!(ed_journal.len(), 98);
         assert_eq!(&ed_journal[..32], &ALICE_ED25519_PUB);
         assert_eq!(ed_journal[32], CLASSICAL_ED25519);
-        assert_eq!(ed_journal[33], KEY_ALG_SLH_DSA_SHAKE128S);
+        assert_eq!(ed_journal[33], KEY_ALG_HASHED_V1_ED25519);
     }
 
     #[test]
-    fn substrate_soft_numeric_and_password_derivations_and_evm_slh_work() {
+    fn substrate_soft_numeric_and_password_derivations_and_evm_rotating_work() {
         // Test soft + numeric + password SURI path for Sr25519.
         let mini = substrate_mini_secret_from_mnemonic(DEV_PHRASE, "hunter2");
         let junctions =
@@ -444,15 +458,15 @@ mod tests {
         assert!(!junctions[1].hard);
         assert!(junctions[2].hard);
         let derived = derive_substrate_public(&mini, CLASSICAL_SR25519, &junctions);
-        let ml_pub = [0x11u8; 1952];
-        let ml_hash = key_commitment_hash(KEY_ALG_ML_DSA_65, &ml_pub);
+        let initial_commitment = [0x11u8; 32];
+        let sr_hash = key_commitment_hash(KEY_ALG_HASHED_V1_SR25519, &initial_commitment);
         let journal = prove_mnemonic_statement(
             CLASSICAL_SR25519,
             &derived,
-            KEY_ALG_ML_DSA_65,
-            ml_hash,
+            KEY_ALG_HASHED_V1_SR25519,
+            sr_hash,
             [0xaa; 32],
-            &ml_pub,
+            &initial_commitment,
             SECRET_KIND_MNEMONIC,
             DEV_PHRASE.as_bytes(),
             b"hunter2",
@@ -460,20 +474,20 @@ mod tests {
         );
         assert_eq!(journal.len(), 98);
 
-        // EVM mnemonic + SLH-DSA-SHAKE-128s.
+        // EVM mnemonic -> HashedV1 rotating Ed25519.
         let evm_seed = bip39_seed_from_mnemonic(DEV_PHRASE, "");
         let evm_path: Vec<u32> = alloc::vec![0x8000_002c, 0x8000_003c, 0x8000_0000, 0, 0];
         let evm_addr = derivation::derive_evm_secp256k1_address(&evm_seed, &evm_path);
         let path_bytes: Vec<u8> = evm_path.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let slh_pub = [0x77u8; 32];
-        let slh_hash = key_commitment_hash(KEY_ALG_SLH_DSA_SHAKE128S, &slh_pub);
+        let evm_commitment = [0x77u8; 32];
+        let evm_hash = key_commitment_hash(KEY_ALG_HASHED_V1_ED25519, &evm_commitment);
         let evm_journal = prove_mnemonic_statement(
             CLASSICAL_EVM_SECP256K1_BIP32,
             &evm_addr,
-            KEY_ALG_SLH_DSA_SHAKE128S,
-            slh_hash,
+            KEY_ALG_HASHED_V1_ED25519,
+            evm_hash,
             [0xbb; 32],
-            &slh_pub,
+            &evm_commitment,
             SECRET_KIND_MNEMONIC,
             DEV_PHRASE.as_bytes(),
             b"",
@@ -482,7 +496,35 @@ mod tests {
         assert_eq!(evm_journal.len(), 86);
         assert_eq!(&evm_journal[..20], &evm_addr);
         assert_eq!(evm_journal[20], CLASSICAL_EVM_SECP256K1_BIP32);
-        assert_eq!(evm_journal[21], KEY_ALG_SLH_DSA_SHAKE128S);
+        assert_eq!(evm_journal[21], KEY_ALG_HASHED_V1_ED25519);
+    }
+
+    #[test]
+    fn existing_pq_algorithms_and_zero_commitment_rejection_work() {
+        for (alg, payload_len) in [
+            (KEY_ALG_P384_ROLLING, P384_PUBLIC_LEN),
+            (KEY_ALG_ML_DSA_65, PQ_PUBLIC_LEN),
+            (KEY_ALG_SLH_DSA_SHAKE128S, SLH_PUBLIC_LEN),
+        ] {
+            let payload = alloc::vec![0x55u8; payload_len];
+            let expected = key_commitment_hash(alg, &payload);
+            validate_pq_commitment(alg, &payload, &expected);
+        }
+        let zero = [0u8; 32];
+        let zero_hash = key_commitment_hash(KEY_ALG_HASHED_V1_SR25519, &zero);
+        assert!(
+            std::panic::catch_unwind(|| {
+                validate_pq_commitment(KEY_ALG_HASHED_V1_SR25519, &zero, &zero_hash)
+            })
+            .is_err()
+        );
+        let unknown_hash = key_commitment_hash(99, &[0x55u8; 32]);
+        assert!(
+            std::panic::catch_unwind(|| {
+                validate_pq_commitment(99, &[0x55u8; 32], &unknown_hash)
+            })
+            .is_err()
+        );
     }
 
     #[test]

@@ -87,6 +87,7 @@ impl pallet_pq_keys::Config for Test {
     // Ordinary unit tests use this verifier under every feature combination.
     // Real-receipt benchmark tests use a production-verifier mock instead.
     type BindGuard = ();
+    type RotatingAccountBinder = ();
     type MigrationAccountState = ();
     type MigrationProofVerifier = pallet_pq_keys::MockVerifier;
     type FreezeOrigin = frame_system::EnsureRoot<AccountId32>;

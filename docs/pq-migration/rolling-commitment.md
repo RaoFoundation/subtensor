@@ -21,9 +21,10 @@ The algorithm byte is the stable SCALE variant index:
 | ---: | --- | --- |
 | 0 | `P384Rolling` | Compressed SEC1 key, 49 bytes |
 | 1 | `MlDsa65` | Existing ML-DSA-65 public key, 1,952 bytes |
-| 2 | `SlhDsaShake128s` | Reserved and rejected |
+| 2 | `SlhDsaShake128s` | Reserved for direct bindings |
+| 3 | `MlDsa44` | Reserved for direct bindings (`bind_with_ec_signature`, `bind_sudo_pq_key`) |
 
-The legacy migration calls retain their call indices and immediate ML-DSA bindings. They accept both the original raw-public-key journal and the current tagged ML-DSA commitment journal; freshly generated receipts use the tagged form. The new commitment migration calls use this tagged hash for either supported algorithm. The host proof establishes the classical account owner's authorization and genesis binding. **It does not prove possession of the committed PQ secret or that the key was derived from recovery material.** The EC or zk account-owner authorization is the intentional authorization boundary for a new commitment; requiring a second commitment-possession proof would duplicate the same key's authorization rather than add an independent recovery guarantee.
+The unsigned proof migration calls (`migrate_with_proof`, `migrate_with_seed_proof`, `migrate_h160_with_proof`) are active only when `EcFrozen` is enabled and migrate accounts in place on their permanent address to `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallets (using journal target bytes 3 and 4). The commitment migration calls (`migrate_with_commitment`, `migrate_with_seed_commitment`, `migrate_h160_with_commitment`) remain available for algorithm-tagged commitments (`P384Rolling` and `MlDsa65`). The host proof establishes the classical account owner's authorization and genesis binding. **It does not prove possession of the committed PQ secret or that the key was derived from recovery material.** The EC or zk account-owner authorization is the intentional authorization boundary for a new commitment; requiring a second commitment-possession proof would duplicate the same key's authorization rather than add an independent recovery guarantee.
 
 ## ML-DSA reveal
 

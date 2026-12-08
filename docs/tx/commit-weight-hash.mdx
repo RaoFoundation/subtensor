@@ -14,7 +14,7 @@ delegate on this mechanism; the delegate pays the normal transaction fee.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.commit_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L212-L221), [`SubtensorModule.commit_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3407-L3417) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.commit_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L212-L221), [`SubtensorModule.commit_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3422-L3432) |
 
 ## Parameters
 
@@ -85,7 +85,7 @@ pub fn commit_mechanism_weights(
 
 Delegates to [`do_commit_mechanism_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L290).
 
-`SubtensorModule.commit_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3409`](/code/pallets/subtensor/src/macros/dispatches.rs#L3407-L3417):
+`SubtensorModule.commit_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3424`](/code/pallets/subtensor/src/macros/dispatches.rs#L3422-L3432):
 
 ```rust
 #[pallet::call_index(172)]

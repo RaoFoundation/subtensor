@@ -33,16 +33,19 @@ export default function Page() {
             V501 adds <code>pallet-pq-keys</code> and extends <code>SubtensorSignature</code> so
             existing accounts can transition to post-quantum transaction authorization without
             changing their permanent SS58 or mapped EVM H160 addresses. Supported authorization paths
-            cover ML-DSA-65 (fixed and commitment-reveal), SLH-DSA-SHAKE-128s, and deterministic
-            P-384 rolling commitments with atomic transition support (wire variants 3 through 7).
+            cover ML-DSA-65 (fixed and commitment-reveal), SLH-DSA-SHAKE-128s, ML-DSA-44 (including
+            Sudo PQ protection via <code>bind_sudo_pq_key</code>), and deterministic P-384 rolling
+            commitments with atomic transition support (wire variants 3 through 8).
           </p>
           <p>
             Accounts can bind before an emergency freeze using classical ownership signatures
             (including human-readable EIP-191 <code>personal_sign</code> statements for H160
-            commitments), or recover after a freeze using local RISC Zero succinct zero-knowledge
-            proofs verified directly inside the Wasm runtime. Mini-secret proofs cover both standard
-            Sr25519 and ordinary Substrate Ed25519 accounts, alongside dedicated BIP-39 seed guests
-            for Ledger BIP32-Ed25519 and EVM secp256k1 derivations.
+            commitments). Once Sudo enables the reversible <code>EcFrozen</code> freeze (requiring
+            Sudo to hold a PQ binding such as ML-DSA-44, ML-DSA-65, or SLH-DSA-SHAKE-128s),
+            existing Sr25519, ordinary Substrate Ed25519, Ledger BIP32-Ed25519, and EVM H160
+            accounts can migrate in place on their permanent address to{' '}
+            <code>pallet-hashed-accounts</code> V1 rotating Sr25519 or Ed25519 wallets using local
+            RISC Zero succinct zero-knowledge proofs verified directly inside the Wasm runtime.
           </p>
         </section>
 

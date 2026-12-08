@@ -407,3 +407,101 @@ fn assert_noop_wrong_origin(source: H160, target: H160, value: U256) {
         Err(pallet_pq_keys::Error::<Runtime>::UnboundH160.into())
     );
 }
+
+#[test]
+fn migrated_h160_blocks_legacy_ethereum_and_authorizes_rotating_evm_call_during_freeze() {
+    use codec::Decode;
+    use frame_support::traits::Currency;
+    use sp_core::sr25519;
+    use subtensor_hashed::{Descriptor, Scheme, SignerAddress};
+
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let receipt =
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-succinct.borsh");
+    let raw_desc =
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-descriptor.bin");
+    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-evm-journal.bin");
+    let descriptor = Descriptor::decode(&mut &raw_desc[..]).expect("fixture V1 descriptor");
+    let source = H160::from_slice(&journal[..20]);
+    let genesis = H256::from_slice(&journal[54..]);
+    let bip39_seed = bittensor_core::keys::bip39_seed_from_mnemonic(MNEMONIC, "").unwrap();
+    let path = bittensor_core::keys::default_evm_path(0).unwrap();
+    let rotating_seed =
+        bittensor_core::keys::derive_evm_hashed_v1_seed(&bip39_seed, &path).unwrap();
+    let eoa_priv =
+        bittensor_core::keys::evm_private_key_from_mnemonic(MNEMONIC, None, "m/44'/60'/0'/0/0")
+            .unwrap();
+    let eoa_pair = ecdsa::Pair::from_seed_slice(eoa_priv.as_slice()).unwrap();
+    assert_eq!(h160(&eoa_pair), source);
+
+    new_test_ext(&eoa_pair).execute_with(|| {
+        frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+        let mapped = evm_origin::HashedAddressMapping::into_account_id(source);
+        let _ = node_subtensor_runtime::Balances::make_free_balance_be(&mapped, BALANCE);
+        frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
+            node_subtensor_runtime::RuntimeOrigin::root(),
+            true
+        ));
+        let migration = UncheckedExtrinsic::new_bare(RuntimeCall::PqKeys(
+            pallet_pq_keys::Call::migrate_h160_with_proof {
+                address: source,
+                descriptor,
+                proof: receipt.to_vec().try_into().unwrap(),
+            },
+        ));
+        Executive::apply_extrinsic(migration).unwrap().unwrap();
+        // Migrated H160 blocks legacy Ethereum ECDSA with Custom(220) both during and after freeze.
+        assert_ethereum_allowed(ethereum_call(&eoa_pair, 0), Some(220));
+        assert!(
+            EnsureAddressTruncatedNonZero::try_address_origin(
+                &source,
+                node_subtensor_runtime::RuntimeOrigin::signed(mapped.clone())
+            )
+            .is_err()
+        );
+        // Rotating V1 wallet drives PqKeys::evm_call while EcFrozen == true.
+        let target = H160::repeat_byte(0x43);
+        let target_account = evm_origin::HashedAddressMapping::into_account_id(target);
+        let call = evm_call(source, target, U256::from(1_000_000_000_000_000_000_u64));
+        let kp = bittensor_core::keys::Keypair::from_migrated_seed(
+            &rotating_seed,
+            *mapped.as_ref(),
+            bittensor_core::keys::CRYPTO_HASHED,
+            42,
+        )
+        .expect("migrated V1 keypair");
+        let ext = extension(0);
+        let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+        let proof_bytes = kp
+            .at_generation(0)
+            .expect("gen 0")
+            .sign_authorization(&payload)
+            .expect("sign_authorization");
+        let proof = subtensor_hashed::Proof::decode(&mut &proof_bytes[..]).expect("proof");
+        let addr = SignerAddress {
+            version: 1,
+            account: *mapped.as_ref(),
+            scheme: Scheme::Sr25519,
+            generation: proof.generation,
+            public_key: proof.public_key,
+            next_commitment: proof.next_commitment,
+        };
+        let xt = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Raw(addr.encode()),
+            Signature::Sr25519(sr25519::Signature::from_raw(proof.signature)),
+            ext,
+        );
+        Executive::apply_extrinsic(xt).unwrap().unwrap();
+        assert_eq!(
+            node_subtensor_runtime::Balances::free_balance(&target_account),
+            TaoBalance::new(1_000_000_000)
+        );
+        // Unfreezing still keeps migrated H160 blocked from legacy Ethereum ECDSA (Custom(220)).
+        frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
+            node_subtensor_runtime::RuntimeOrigin::root(),
+            false
+        ));
+        assert_ethereum_allowed(ethereum_call(&eoa_pair, 0), Some(220));
+    });
+}

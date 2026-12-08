@@ -497,6 +497,7 @@ call_filter_group!(
         RuntimeCall::PqKeys(PqKeysCall::evm_create2),
         RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
         RuntimeCall::PqKeys(PqKeysCall::governance_recover),
+        RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
         // Destination-authorized release of an announce reservation — same
         // coldkey-swap surface as the rest of this group.
         RuntimeCall::SubtensorModule(
@@ -907,6 +908,7 @@ call_filter_group!(
         RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
         RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
         RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
     ]
 );
 

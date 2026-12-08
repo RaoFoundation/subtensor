@@ -568,6 +568,9 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BindingNotAllowed": _C.POLICY_VIOLATION,
     "AccountStateRequired": _C.POLICY_VIOLATION,
     "SudoNotPqProtected": _C.POLICY_VIOLATION,
+    "MigrationNotActive": _C.DISABLED,
+    "InvalidRotatingDescriptor": _C.INVALID_ARGUMENT,
+    "SudoKeyUnset": _C.NOT_FOUND,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

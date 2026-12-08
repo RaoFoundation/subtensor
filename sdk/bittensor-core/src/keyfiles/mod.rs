@@ -404,6 +404,12 @@ pub fn serialized_keypair_to_keyfile_data(keypair: &Keypair) -> Result<Vec<u8>, 
         if let Ok(descriptor) = keypair.authorization_descriptor() {
             data.insert(field, json!(format!("0x{}", hex::encode(descriptor))));
         }
+        if let Some(migrated) = keypair.migrated_account_id() {
+            data.insert(
+                "migratedAccountId",
+                json!(format!("0x{}", hex::encode(migrated))),
+            );
+        }
         // A persisted rotating generation would be stale after use on another
         // machine. Restore the identity; select rotating authority from chain.
     }
@@ -507,6 +513,11 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
                 "post-quantum keyfiles require walletVersion 2 and mldsaDescriptor",
             ));
         }
+        if keyfile.get("migratedAccountId").is_some() {
+            return Err(key_err(
+                "migratedAccountId is only supported for V1 rotating hashed keyfiles",
+            ));
+        }
         "mldsaDescriptor"
     } else {
         if keyfile.get("mldsaDescriptor").is_some() {
@@ -514,20 +525,46 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
         }
         "hashedDescriptor"
     };
+    let migrated_account = match keyfile.get("migratedAccountId") {
+        Some(serde_json::Value::String(encoded)) => {
+            let bytes = hex::decode(encoded.trim_start_matches("0x"))
+                .map_err(|_| key_err("invalid migratedAccountId encoding"))?;
+            let account: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| key_err("migratedAccountId must be 32 bytes"))?;
+            if account == [0u8; 32] {
+                return Err(key_err("migratedAccountId must not be all zeros"));
+            }
+            Some(account)
+        }
+        Some(_) => return Err(key_err("migratedAccountId must be a hex string")),
+        None => None,
+    };
     let public = match keyfile.get(descriptor_field) {
         Some(serde_json::Value::String(encoded)) => {
             let descriptor = hex::decode(encoded.trim_start_matches("0x"))
                 .map_err(|_| key_err("invalid hashed descriptor encoding"))?;
-            Some(Keypair::from_hashed_descriptor(&descriptor, 42)?)
+            let keypair = Keypair::from_hashed_descriptor(&descriptor, 42)?;
+            match migrated_account {
+                Some(account) => Some(keypair.with_migrated_account(account)?),
+                None => Some(keypair),
+            }
         }
         Some(_) => return Err(key_err("hashedDescriptor must be a hex string")),
         None => None,
     };
+    if migrated_account.is_some() && public.is_none() {
+        return Err(key_err("migratedAccountId requires hashedDescriptor"));
+    }
     let private = if let Some(phrase) = keyfile.get("secretPhrase") {
         let phrase = phrase
             .as_str()
             .ok_or_else(|| key_err("invalid hashed secretPhrase"))?;
-        Some(Keypair::from_mnemonic(phrase, crypto_type, None)?)
+        let keypair = Keypair::from_mnemonic(phrase, crypto_type, None)?;
+        match migrated_account {
+            Some(account) => Some(keypair.with_migrated_account(account)?),
+            None => Some(keypair),
+        }
     } else if let Some(seed) = keyfile
         .get("secretSeed")
         .or_else(|| keyfile.get("privateKey"))
@@ -539,7 +576,11 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
             hex::decode(seed.trim_start_matches("0x"))
                 .map_err(|_| key_err("invalid hashed master seed encoding"))?,
         );
-        Some(Keypair::from_seed(&seed, crypto_type)?)
+        let keypair = Keypair::from_seed(&seed, crypto_type)?;
+        match migrated_account {
+            Some(account) => Some(keypair.with_migrated_account(account)?),
+            None => Some(keypair),
+        }
     } else {
         None
     };
@@ -641,6 +682,7 @@ pub fn deserialize_keypair_from_keyfile_data(keyfile_data: &[u8]) -> Result<Keyp
     }
     if keyfile_dict.get("hashedDescriptor").is_some()
         || keyfile_dict.get("mldsaDescriptor").is_some()
+        || keyfile_dict.get("migratedAccountId").is_some()
     {
         return Err(key_err(
             "wallet descriptors require a hashed or post-quantum cryptoType",
@@ -1176,5 +1218,77 @@ mod tests {
             .collect();
         assert_eq!(remaining.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrated_v1_hashed_keyfile_roundtrips_and_rejects_tampering() {
+        let legacy_account = [0x42; 32];
+        let seed = [0x99; 32];
+        for crypto_type in [CRYPTO_HASHED, crate::keys::CRYPTO_HASHED_ED25519] {
+            let migrated =
+                Keypair::from_migrated_seed(&seed, legacy_account, crypto_type, 42).unwrap();
+            assert_eq!(migrated.public_key_bytes(), legacy_account);
+            assert_eq!(migrated.migrated_account_id(), Some(legacy_account));
+
+            for original in [migrated.public_only().unwrap(), migrated] {
+                let bytes = serialized_keypair_to_keyfile_data(&original).unwrap();
+                let restored = deserialize_keypair_from_keyfile_data(&bytes).unwrap();
+                assert_eq!(restored.crypto_type(), crypto_type);
+                assert_eq!(restored.public_key_bytes(), legacy_account);
+                assert_eq!(restored.migrated_account_id(), Some(legacy_account));
+                assert_eq!(restored.ss58_address(), original.ss58_address());
+                assert_eq!(
+                    restored.hashed_descriptor().unwrap(),
+                    original.hashed_descriptor().unwrap()
+                );
+
+                // Tampered migratedAccountId or mismatched accountId must fail.
+                let mut tampered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                tampered["migratedAccountId"] = json!(format!("0x{}", "11".repeat(32)));
+                assert!(deserialize_keypair_from_keyfile_data(
+                    &serde_json::to_vec(&tampered).unwrap()
+                )
+                .is_err());
+
+                // All-zero migratedAccountId must fail.
+                let mut zero: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                zero["migratedAccountId"] = json!(format!("0x{}", "00".repeat(32)));
+                assert!(
+                    deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&zero).unwrap())
+                        .is_err()
+                );
+
+                // Missing hashedDescriptor with migratedAccountId must fail.
+                let mut missing_desc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                missing_desc
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("hashedDescriptor");
+                assert!(deserialize_keypair_from_keyfile_data(
+                    &serde_json::to_vec(&missing_desc).unwrap()
+                )
+                .is_err());
+            }
+        }
+
+        // Classical and PQ v2 keyfiles reject migratedAccountId.
+        let classical = Keypair::from_seed(&seed, CRYPTO_SR25519).unwrap();
+        let mut classical_json: serde_json::Value =
+            serde_json::from_slice(&serialized_keypair_to_keyfile_data(&classical).unwrap())
+                .unwrap();
+        classical_json["migratedAccountId"] = json!(format!("0x{}", hex::encode(legacy_account)));
+        assert!(deserialize_keypair_from_keyfile_data(
+            &serde_json::to_vec(&classical_json).unwrap()
+        )
+        .is_err());
+
+        let mldsa = Keypair::from_seed(&seed, crate::keys::CRYPTO_MLDSA65).unwrap();
+        let mut mldsa_json: serde_json::Value =
+            serde_json::from_slice(&serialized_keypair_to_keyfile_data(&mldsa).unwrap()).unwrap();
+        mldsa_json["migratedAccountId"] = json!(format!("0x{}", hex::encode(legacy_account)));
+        assert!(
+            deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&mldsa_json).unwrap())
+                .is_err()
+        );
     }
 }

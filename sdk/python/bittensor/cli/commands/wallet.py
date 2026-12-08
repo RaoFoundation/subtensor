@@ -2242,9 +2242,17 @@ def generate_authority_keys(
 def migrate_wallet(
     ctx: typer.Context,
     pq_wallet_name: Optional[str] = typer.Option(
-        None, "--pq-wallet-name", "--pq-wallet.name", help="Name for the new PQ wallet."
+        None, "--pq-wallet-name", "--pq-wallet.name", help="Name for the new PQ or migrated wallet."
     ),
-    migration_type: str = typer.Option("ml-dsa-65", "--type"),
+    migration_type: Optional[str] = typer.Option(
+        None,
+        "--type",
+        help=(
+            "Pre-freeze EC bind: ml-dsa-65 (default), p384-rolling, slh-dsa-shake-128s, "
+            "or ml-dsa-44. Emergency --zk / --ledger migration: hashed-sr25519 (default), "
+            "hashed-ed25519, ml-dsa-65, or p384-rolling."
+        ),
+    ),
     seed_stdin: bool = typer.Option(
         False, "--seed-stdin", help="Read the 32-byte hex mini secret from stdin."
     ),
@@ -2345,6 +2353,8 @@ def migrate_wallet(
         proof_out = proof_out.default
     if isinstance(proof_in, typer.models.OptionInfo):
         proof_in = proof_in.default
+    if isinstance(migration_type, typer.models.OptionInfo):
+        migration_type = migration_type.default
     if isinstance(recovery_slh_public, typer.models.OptionInfo):
         recovery_slh_public = recovery_slh_public.default
     expected_slh = None
@@ -2404,9 +2414,25 @@ def migrate_wallet(
             "or --passphrase-stdin"
         )
         raise typer.Exit(2)
-    if migration_type not in pq.PQ_SCHEMES:
-        app_ctx.output.error("--type must be ml-dsa-65, p384-rolling, or slh-dsa-shake-128s")
-        raise typer.Exit(2)
+    if zk or ledger:
+        raw_type = migration_type or "hashed-sr25519"
+        if raw_type in ("ml-dsa-65", "p384-rolling"):
+            migration_type = raw_type
+        else:
+            try:
+                migration_type = pq.normalize_rotating_scheme(raw_type)
+            except ValueError as error:
+                app_ctx.output.error(
+                    f"{error} (or use ml-dsa-65 / p384-rolling for commitment migration)"
+                )
+                raise typer.Exit(2)
+    else:
+        migration_type = pq.normalize_scheme(migration_type or "ml-dsa-65")
+        if migration_type not in pq.PQ_SCHEMES:
+            app_ctx.output.error(
+                "--type must be ml-dsa-65, p384-rolling, slh-dsa-shake-128s, or ml-dsa-44"
+            )
+            raise typer.Exit(2)
     if generate_pq and migration_type == "p384-rolling":
         app_ctx.output.error("--generate-pq is not supported with --type p384-rolling")
         raise typer.Exit(2)
@@ -2712,8 +2738,8 @@ def migrate_wallet(
             )
             raise typer.Exit(1)
         binding_key = rolling if rolling is not None else key
-        if migration_type == "slh-dsa-shake-128s":
-            expected_algorithm = "SlhDsaShake128s"
+        if migration_type in ("slh-dsa-shake-128s", "ml-dsa-44"):
+            expected_algorithm = pq.runtime_pq_scheme(migration_type)
             expected_hash = b""
         elif rolling is not None:
             expected_algorithm = "P384Rolling"
@@ -2834,15 +2860,16 @@ def migrate_wallet(
         overwrite=overwrite,
         **save_role_kwargs,
     )
+    direct_ec_bind = migration_type in ("slh-dsa-shake-128s", "ml-dsa-44")
     binding_call = (
         calls.PqKeys.bind_with_ec_signature(
-            scheme="SlhDsaShake128s",
+            scheme=pq.runtime_pq_scheme(migration_type),
             pq_public=bytes(key.public_key),
             pq_signature=key.sign_ec_binding(
                 bytes.fromhex(genesis.removeprefix("0x")), pq.ss58_decode(address)
             ),
         )
-        if migration_type == "slh-dsa-shake-128s"
+        if direct_ec_bind
         else calls.PqKeys.bind_with_commitment(commitment=binding_commitment)
     )
     try:
@@ -2856,7 +2883,7 @@ def migrate_wallet(
                 wait_for_finalization=True,
             )
             result.raise_for_failure()
-            if migration_type == "slh-dsa-shake-128s":
+            if direct_ec_bind:
                 stored = await client.query(
                     storage.PqKeys.PqKeyOf, [address], block_hash=result.block_hash
                 )
@@ -2948,6 +2975,171 @@ def set_ec_frozen(
     app_ctx.output.detail(
         "EC freeze updated",
         {"address": address, "ec_frozen": frozen, "block_hash": result.block_hash},
+    )
+
+
+@app.command("bind-sudo-pq", rich_help_panel=PANEL_SECURITY)
+@with_tx_globals
+def bind_sudo_pq(
+    ctx: typer.Context,
+    pq_wallet_name: str = typer.Option(
+        ...,
+        "--pq-wallet-name",
+        "--pq-wallet.name",
+        help="Name for the new encrypted Sudo PQ wallet.",
+    ),
+    migration_type: str = typer.Option(
+        "ml-dsa-44",
+        "--type",
+        help="Sudo PQ scheme: ml-dsa-44 (default), ml-dsa-65, or slh-dsa-shake-128s.",
+    ),
+    generate_pq: bool = typer.Option(
+        True,
+        "--generate-pq/--deterministic",
+        help=(
+            "Generate an independent PQ key (default) or derive deterministically from "
+            "the Sudo mini-secret."
+        ),
+    ),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
+):
+    """Bind a PQ key (ML-DSA-44, ML-DSA-65, or SLH-DSA) to the on-chain Sudo key via root."""
+    from ... import pq_migration as pq
+    from ...keyfiles import resolve_key_password
+    from ...seed_migration import reject_unsupported_tx_options
+    from ...signing import resolve_signer
+
+    app_ctx: AppContext = ctx_of(ctx)
+    if isinstance(migration_type, typer.models.OptionInfo):
+        migration_type = str(migration_type.default)
+    if not isinstance(generate_pq, bool):
+        generate_pq = bool(generate_pq.default)
+    if not isinstance(overwrite, bool):
+        overwrite = bool(overwrite.default)
+    reject_unsupported_tx_options(app_ctx, "wallet bind-sudo-pq")
+    cli_scheme = pq.normalize_scheme(migration_type)
+    if cli_scheme not in pq.SUDO_PQ_SCHEMES:
+        app_ctx.output.error("--type must be ml-dsa-44, ml-dsa-65, or slh-dsa-shake-128s")
+        raise typer.Exit(2)
+    runtime_scheme = pq.runtime_pq_scheme(cli_scheme)
+
+    confirm_wallet(app_ctx, help_text="Sudo wallet to bind a PQ key for.")
+    sudo_wallet = app_ctx.wallet()
+    sudo_address = sudo_wallet.coldkeypub.ss58_address
+    destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+    try:
+        pq.check_distinct_wallet_paths(sudo_wallet, destination)
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(2)
+    dest_secret, dest_pub = pq._role_files(destination, "coldkey")
+    dest_exists = Path(dest_secret.path).exists() or Path(dest_pub.path).exists()
+    if generate_pq and dest_exists:
+        app_ctx.output.error("refusing to overwrite an existing PQ wallet with --generate-pq")
+        raise typer.Exit(2)
+    if not overwrite and dest_exists:
+        app_ctx.output.error("the PQ wallet already exists; choose a new wallet name")
+        raise typer.Exit(1)
+
+    async def inspect_sudo(client):
+        sudo_key = await client.query(storage.Sudo.Key)
+        genesis = await client._substrate.raw.genesis_hash()
+        return sudo_key, genesis
+
+    sudo_key, genesis = app_ctx.run(inspect_sudo)
+    if sudo_key != sudo_address:
+        app_ctx.output.error("this wallet is not the on-chain sudo key")
+        raise typer.Exit(1)
+
+    if getattr(app_ctx, "dry_run", False):
+        app_ctx.output.detail(
+            "Sudo PQ key binding preview",
+            {
+                "dry_run": True,
+                "sudo": sudo_address,
+                "scheme": cli_scheme,
+                "pq_wallet": pq_wallet_name,
+            },
+        )
+        return
+
+    if generate_pq:
+        key = pq.keypair_class(cli_scheme).generate()
+    else:
+        sudo_password = wallets.resolve_wallet_password(sudo_wallet, **_unlock_options(app_ctx))
+        sudo_kp = sudo_wallet.get_coldkey(sudo_password)
+        secret = pq.mini_secret(sudo_wallet, sudo_kp, password=sudo_password)
+        key = pq.keypair_class(cli_scheme).from_mini_secret(secret)
+
+    pub_bytes = bytes(key.public_key)
+    fields = {
+        "sudo": sudo_address,
+        "scheme": cli_scheme,
+        "pq_fingerprint": pq.fingerprint(pub_bytes),
+        "pq_wallet": pq_wallet_name,
+    }
+    app_ctx.output.detail("Sudo PQ key binding", fields)
+    app_ctx.confirm(f"Bind {cli_scheme} PQ key to Sudo account {sudo_address} through sudo?")
+    password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+    if password is None:
+        password = resolve_key_password(prompt="Enter new PQ wallet password: ", confirm=True)
+    if password is None:
+        app_ctx.output.error("a password is required for the encrypted PQ wallet")
+        raise typer.Exit(1)
+    pq.save_wallet(
+        key,
+        sudo_wallet,
+        destination,
+        password,
+        pq_key_type=cli_scheme,
+        overwrite=overwrite,
+    )
+    pq_sig = key.sign_ec_binding(
+        bytes.fromhex(genesis.removeprefix("0x")), pq.ss58_decode(sudo_address)
+    )
+    try:
+
+        async def submit(client):
+            inner = await client.compose(
+                calls.PqKeys.bind_sudo_pq_key(
+                    scheme=runtime_scheme,
+                    pq_public=pub_bytes,
+                    pq_signature=pq_sig,
+                )
+            )
+            result = await client.submit_call(
+                calls.Sudo.sudo(call=inner),
+                resolve_signer(
+                    sudo_wallet,
+                    password=wallets.resolve_wallet_password(
+                        sudo_wallet, **_unlock_options(app_ctx)
+                    ),
+                ),
+                shielded=False,
+                wait_for_inclusion=True,
+                wait_for_finalization=True,
+            )
+            result.raise_for_failure()
+            stored = await client.query(
+                storage.PqKeys.PqKeyOf, [sudo_address], block_hash=result.block_hash
+            )
+            if (
+                not isinstance(stored, dict)
+                or pq.public_bytes(stored.get("public", b"")) != pub_bytes
+            ):
+                raise ValueError("on-chain PqKeyOf binding did not match the bound Sudo PQ key")
+            return result
+
+        result = app_ctx.run(submit)
+    except (ValueError, OSError) as error:
+        app_ctx.output.error(
+            f"Sudo PQ key binding failed: {error}",
+            note="the local PQ wallet was saved; check pq-status before retrying",
+        )
+        raise typer.Exit(1)
+    app_ctx.output.detail(
+        "Sudo PQ key bound",
+        {**fields, "bound": True, "block_hash": result.block_hash},
     )
 
 
@@ -3509,6 +3701,8 @@ def pq_status(
 ):
     """Show the account's PQ binding, local key match, and chain-wide EC freeze state."""
     from ... import pq_migration as pq
+    from ...seed_migration import _optional_query, _stored_rotating_descriptor_bytes
+    from ...sp_core import is_hashed_account_key
 
     app_ctx: AppContext = ctx_of(ctx)
     if not isinstance(resolve_rolling_index, bool):
@@ -3529,6 +3723,7 @@ def pq_status(
     address = app_ctx.resolve_address("hotkey_ss58" if hotkey else "coldkey_ss58", address)
 
     wallet = None
+    candidate_pub = None
     local, linked, local_fingerprint = False, False, None
     try:
         candidate = app_ctx.wallet()
@@ -3546,16 +3741,43 @@ def pq_status(
             )
     except (AttributeError, FileNotFoundError, OSError, ValueError, TypeError):
         wallet = None
+        candidate_pub = None
 
     async def fetch(client):
+        substrate = getattr(getattr(client, "_substrate", None), "raw", None)
         bound, commitment, frozen = await asyncio.gather(
             client.query(storage.PqKeys.PqKeyOf, [address]),
             client.query(storage.PqKeys.PqCommitmentOf, [address]),
             client.query(storage.PqKeys.EcFrozen),
         )
-        return bound, commitment, frozen
+        migrated_flag = (
+            await _optional_query(substrate, "PqKeys", "MigratedAccounts", [address])
+            if substrate is not None
+            else None
+        )
+        hashed_account = (
+            await _optional_query(substrate, "HashedAccounts", "Accounts", [address])
+            if substrate is not None
+            else None
+        )
+        return bound, commitment, frozen, migrated_flag, hashed_account
 
-    bound, commitment, frozen = app_ctx.run(fetch)
+    fetch_result = app_ctx.run(fetch)
+    if len(fetch_result) == 5:
+        bound, commitment, frozen, migrated_flag, hashed_account = fetch_result
+    else:
+        bound, commitment, frozen = fetch_result
+        migrated_flag, hashed_account = None, None
+    rotating_desc = _stored_rotating_descriptor_bytes(hashed_account)
+    rotating_scheme = (
+        pq.validate_rotating_descriptor(rotating_desc)[0] if rotating_desc is not None else None
+    )
+    rotating_generation = (
+        int(hashed_account["generation"])
+        if isinstance(hashed_account, dict) and hashed_account.get("generation") is not None
+        else None
+    )
+    migrated_active = migrated_flag is not None and rotating_desc is not None
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
@@ -3570,12 +3792,18 @@ def pq_status(
             commit_alg = next(iter(raw_alg), None)
 
     scheme = None
-    if isinstance(bound, dict) and isinstance(bound.get("scheme"), str):
+    if migrated_active:
+        scheme = rotating_scheme
+    elif isinstance(bound, dict) and isinstance(bound.get("scheme"), str):
         scheme = pq.normalize_scheme(bound["scheme"])
     elif isinstance(commit_alg, str):
         scheme = pq.normalize_scheme(commit_alg)
 
-    fp = pq.fingerprint(public) if public is not None else None
+    fp = (
+        pq.fingerprint(rotating_desc[2:])
+        if migrated_active and rotating_desc is not None
+        else (pq.fingerprint(public) if public is not None else None)
+    )
     rolling_index = None
     rolling_index_error = None
     rolling_index_note = None
@@ -3586,7 +3814,15 @@ def pq_status(
         if wallet is None
         else (pq.wallet_scheme(wallet) if role == "coldkey" else pq.wallet_scheme(wallet, role))
     )
-    if local and linked and local_scheme == "p384-rolling" and scheme == "ml-dsa-65":
+    if migrated_active and wallet is not None and candidate_pub is not None:
+        if is_hashed_account_key(candidate_pub):
+            try:
+                local_desc = bytes(candidate_pub.hashed_descriptor)
+                local_wallet_match = local_desc == rotating_desc
+                local = True
+            except (AttributeError, ValueError):
+                local_wallet_match = False
+    elif local and linked and local_scheme == "p384-rolling" and scheme == "ml-dsa-65":
         expected = (
             pq.commitment(public)
             if public is not None
@@ -3665,7 +3901,11 @@ def pq_status(
 
     fields = {
         "address": address,
-        "bound": public is not None or commitment is not None,
+        "bound": migrated_active or public is not None or commitment is not None,
+        "migrated": migrated_active,
+        "rotating_scheme": rotating_scheme,
+        "rotating_generation": rotating_generation,
+        "rotating_descriptor": "0x" + rotating_desc.hex() if rotating_desc is not None else None,
         "scheme": scheme,
         "algorithm": commit_alg,
         "commitment": commitment.get("hash") if isinstance(commitment, dict) else None,

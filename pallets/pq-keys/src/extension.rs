@@ -27,6 +27,8 @@ pub enum PqAuthorization {
     PqKeys,
     /// ML-DSA or Falcon authorization verified by the hashed-accounts pallet.
     HashedPq,
+    /// Migrated V1 rotating Sr25519/Ed25519 authorization verified by the hashed-accounts pallet.
+    HashedRotating,
 }
 
 impl PqAuthorization {
@@ -71,6 +73,17 @@ pub fn is_hashed_pq_authorization() -> bool {
 pub fn is_hashed_pq_authorized_account(account: &sp_runtime::AccountId32) -> bool {
     pq_authorization::with(|(authorized, signer)| {
         *authorized == PqAuthorization::HashedPq
+            && match signer {
+                Some(outer) => outer == account,
+                None => true,
+            }
+    })
+    .unwrap_or(false)
+}
+
+pub fn is_hashed_rotating_authorized_account(account: &sp_runtime::AccountId32) -> bool {
+    pq_authorization::with(|(authorized, signer)| {
+        *authorized == PqAuthorization::HashedRotating
             && match signer {
                 Some(outer) => outer == account,
                 None => true,
@@ -146,13 +159,22 @@ where
                 }
                 if crate::PqKeyOf::<T>::contains_key(account)
                     || crate::PqCommitmentOf::<T>::contains_key(account)
+                    || crate::MigratedAccounts::<T>::contains_key(account)
                 {
                     return Err(InvalidTransaction::BadSigner.into());
                 }
             }
             PqAuthorization::HashedPq => {
-                // A direct pallet-pq-keys binding permanently supersedes any
+                // A direct pallet-pq-keys binding or migration permanently supersedes any
                 // stateless HashedAccounts ML-DSA/Falcon authorization.
+                if crate::PqKeyOf::<T>::contains_key(account)
+                    || crate::PqCommitmentOf::<T>::contains_key(account)
+                    || crate::MigratedAccounts::<T>::contains_key(account)
+                {
+                    return Err(InvalidTransaction::BadSigner.into());
+                }
+            }
+            PqAuthorization::HashedRotating => {
                 if crate::PqKeyOf::<T>::contains_key(account)
                     || crate::PqCommitmentOf::<T>::contains_key(account)
                 {

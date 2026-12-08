@@ -26,6 +26,7 @@ BoundedVec = Any
 CommitmentInfo = Any
 ConsensusMode = Any
 DerivedDescriptor = Any
+Descriptor = Any
 Determinism = Any
 EpochConsensus = Any
 EquivocationProof = Any
@@ -2054,13 +2055,18 @@ class PqKeys:
         return Call('PqKeys', 'bind_h160_with_ec_signature', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'eth_signature': eth_signature, 'pq_signature': pq_signature})
 
     @staticmethod
+    def bind_sudo_pq_key(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
+        'Root-only binding of a PQ key (`MlDsa44`, `MlDsa65`, or `SlhDsaShake128s`) to the active `Sudo::Key` account, requiring a PQ possession signature.'
+        return Call('PqKeys', 'bind_sudo_pq_key', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
+
+    @staticmethod
     def bind_with_commitment(commitment: 'KeyCommitment') -> Call:
         'Bind to an algorithm-tagged commitment before the EC freeze. The signed origin authorizes this account; no separate key-possession proof is required.'
         return Call('PqKeys', 'bind_with_commitment', {'commitment': commitment})
 
     @staticmethod
     def bind_with_ec_signature(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
-        'Legacy recovery path for custody and derived keys; unavailable after a freeze.'
+        'Pre-freeze opt-in PQ key binding for custody and derived keys; unavailable after a freeze.'
         return Call('PqKeys', 'bind_with_ec_signature', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
 
     @staticmethod
@@ -2088,9 +2094,9 @@ class PqKeys:
         return Call('PqKeys', 'migrate_h160_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
-    def migrate_h160_with_proof(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
-        'Self-authorizing EVM seed proof; intentionally available during either freeze state.'
-        return Call('PqKeys', 'migrate_h160_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+    def migrate_h160_with_proof(address: 'H160', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing EVM seed proof; active only during `EcFrozen`. Migrates the existing Ethereum H160 and its mapped account in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.'
+        return Call('PqKeys', 'migrate_h160_with_proof', {'address': address, 'descriptor': descriptor, 'proof': proof})
 
     @staticmethod
     def migrate_with_commitment(address: 'AccountId32', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
@@ -2098,18 +2104,18 @@ class PqKeys:
         return Call('PqKeys', 'migrate_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
-    def migrate_with_proof(address: 'AccountId32', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
-        'Self-authorizing mini-secret ownership proof; intentionally available during a freeze. The mini secret may come from a mnemonic or be a raw 32-byte seed. This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.'
-        return Call('PqKeys', 'migrate_with_proof', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+    def migrate_with_proof(address: 'AccountId32', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing mini-secret / SURI ownership proof; active only during `EcFrozen`. Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet. Pays no fee; `MaxMigrationsPerBlock` limits spam.'
+        return Call('PqKeys', 'migrate_with_proof', {'address': address, 'descriptor': descriptor, 'proof': proof})
 
     @staticmethod
     def migrate_with_seed_commitment(address: 'AccountId32', statement: 'SeedStatement', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
         return Call('PqKeys', 'migrate_with_seed_commitment', {'address': address, 'statement': statement, 'commitment': commitment, 'proof': proof})
 
     @staticmethod
-    def migrate_with_seed_proof(address: 'AccountId32', statement: 'SeedStatement', scheme: 'PqScheme', pq_public: 'BoundedVec', proof: 'BoundedVec') -> Call:
-        'Self-authorizing Ledger seed proof; intentionally available during either freeze state.'
-        return Call('PqKeys', 'migrate_with_seed_proof', {'address': address, 'statement': statement, 'scheme': scheme, 'pq_public': pq_public, 'proof': proof})
+    def migrate_with_seed_proof(address: 'AccountId32', statement: 'SeedStatement', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing Ledger seed proof; active only during `EcFrozen`. Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.'
+        return Call('PqKeys', 'migrate_with_seed_proof', {'address': address, 'statement': statement, 'descriptor': descriptor, 'proof': proof})
 
     @staticmethod
     def set_ec_frozen(frozen: 'bool') -> Call:

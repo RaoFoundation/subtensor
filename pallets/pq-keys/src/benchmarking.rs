@@ -67,8 +67,8 @@ mod benchmarks {
         // An unsigned call is verified once in pre-dispatch and again in dispatch.
         // Time both operations rather than charging only the extrinsic's second verification.
         // This succinct receipt has a fixed size and is valid only for its exact address,
-        // public key and genesis journal. Do not replace it with a padded or mock proof.
-        let journal = include_bytes!("fixtures/r0-mini-secret-journal.bin");
+        // descriptor, and genesis journal. Do not replace it with a padded or mock proof.
+        let journal = include_bytes!("fixtures/r0-hashed-v1-mini-secret-journal.bin");
         let address = T::AccountId::decode(&mut &journal[..32])
             .map_err(|_| BenchmarkError::Stop("fixture address"))?;
         let genesis: T::Hash = sp_core::H256::from_slice(
@@ -79,21 +79,20 @@ mod benchmarks {
         .into();
         frame_system::BlockHash::<T>::insert(BlockNumberFor::<T>::zero(), genesis);
         frame_system::Pallet::<T>::inc_providers(&address);
-        let pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen> =
-            include_bytes!("fixtures/r0-mini-secret-pq-public.bin")
-                .to_vec()
-                .try_into()
-                .map_err(|_| BenchmarkError::Stop("fixture public key"))?;
+        EcFrozen::<T>::put(true);
+        let descriptor = subtensor_hashed::Descriptor::decode(
+            &mut &include_bytes!("fixtures/r0-hashed-v1-mini-secret-descriptor.bin")[..],
+        )
+        .map_err(|_| BenchmarkError::Stop("fixture descriptor"))?;
         let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
-            include_bytes!("fixtures/r0-mini-secret-succinct.borsh")
+            include_bytes!("fixtures/r0-hashed-v1-mini-secret-succinct.borsh")
                 .to_vec()
                 .try_into()
                 .map_err(|_| BenchmarkError::Stop("fixture proof"))?;
 
         let call = Call::<T>::migrate_with_proof {
             address: address.clone(),
-            scheme: PqScheme::MlDsa65,
-            pq_public: pq_public.clone(),
+            descriptor,
             proof: proof.clone(),
         };
 
@@ -104,14 +103,14 @@ mod benchmarks {
                 .expect("fixture receipt must dispatch");
         }
 
-        assert!(PqKeyOf::<T>::contains_key(address));
+        assert!(MigratedAccounts::<T>::contains_key(address));
         assert_eq!(MigrationsThisBlock::<T>::get(), 1);
         Ok(())
     }
 
     #[benchmark]
     fn migrate_with_seed_proof() -> Result<(), BenchmarkError> {
-        let journal = include_bytes!("fixtures/r0-ledger-journal.bin");
+        let journal = include_bytes!("fixtures/r0-hashed-v1-ledger-journal.bin");
         let address = T::AccountId::decode(&mut &journal[..32])
             .map_err(|_| BenchmarkError::Stop("fixture address"))?;
         let genesis: T::Hash = sp_core::H256::from_slice(
@@ -122,21 +121,20 @@ mod benchmarks {
         .into();
         frame_system::BlockHash::<T>::insert(BlockNumberFor::<T>::zero(), genesis);
         frame_system::Pallet::<T>::inc_providers(&address);
-        let pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen> =
-            include_bytes!("fixtures/r0-ledger-pq-public.bin")
-                .to_vec()
-                .try_into()
-                .map_err(|_| BenchmarkError::Stop("fixture public key"))?;
+        EcFrozen::<T>::put(true);
+        let descriptor = subtensor_hashed::Descriptor::decode(
+            &mut &include_bytes!("fixtures/r0-hashed-v1-ledger-descriptor.bin")[..],
+        )
+        .map_err(|_| BenchmarkError::Stop("fixture descriptor"))?;
         let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
-            include_bytes!("fixtures/r0-ledger-succinct.borsh")
+            include_bytes!("fixtures/r0-hashed-v1-ledger-succinct.borsh")
                 .to_vec()
                 .try_into()
                 .map_err(|_| BenchmarkError::Stop("fixture proof"))?;
         let call = Call::<T>::migrate_with_seed_proof {
             address: address.clone(),
             statement: SeedStatement::LedgerEd25519Bip32,
-            scheme: PqScheme::MlDsa65,
-            pq_public,
+            descriptor,
             proof,
         };
 
@@ -147,14 +145,14 @@ mod benchmarks {
                 .expect("fixture receipt must dispatch");
         }
 
-        assert!(PqKeyOf::<T>::contains_key(address));
+        assert!(MigratedAccounts::<T>::contains_key(address));
         assert_eq!(MigrationsThisBlock::<T>::get(), 1);
         Ok(())
     }
 
     #[benchmark]
     fn migrate_h160_with_proof() -> Result<(), BenchmarkError> {
-        let journal = include_bytes!("fixtures/r0-evm-journal.bin");
+        let journal = include_bytes!("fixtures/r0-hashed-v1-evm-journal.bin");
         let address = sp_core::H160::from_slice(
             journal
                 .get(..20)
@@ -170,20 +168,19 @@ mod benchmarks {
         let mapped =
             T::h160_binding_account(address).ok_or(BenchmarkError::Stop("fixture H160 mapping"))?;
         frame_system::Pallet::<T>::inc_providers(&mapped);
-        let pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen> =
-            include_bytes!("fixtures/r0-evm-pq-public.bin")
-                .to_vec()
-                .try_into()
-                .map_err(|_| BenchmarkError::Stop("fixture public key"))?;
+        EcFrozen::<T>::put(true);
+        let descriptor = subtensor_hashed::Descriptor::decode(
+            &mut &include_bytes!("fixtures/r0-hashed-v1-evm-descriptor.bin")[..],
+        )
+        .map_err(|_| BenchmarkError::Stop("fixture descriptor"))?;
         let proof: BoundedVec<u8, T::MaxMigrationProofLen> =
-            include_bytes!("fixtures/r0-evm-succinct.borsh")
+            include_bytes!("fixtures/r0-hashed-v1-evm-succinct.borsh")
                 .to_vec()
                 .try_into()
                 .map_err(|_| BenchmarkError::Stop("fixture proof"))?;
         let call = Call::<T>::migrate_h160_with_proof {
             address,
-            scheme: PqScheme::MlDsa65,
-            pq_public,
+            descriptor,
             proof,
         };
 
@@ -194,7 +191,8 @@ mod benchmarks {
                 .expect("fixture receipt must dispatch");
         }
 
-        assert!(PqKeyOfH160::<T>::contains_key(address));
+        assert!(MigratedH160::<T>::contains_key(address));
+        assert!(MigratedAccounts::<T>::contains_key(mapped));
         assert_eq!(MigrationsThisBlock::<T>::get(), 1);
         Ok(())
     }

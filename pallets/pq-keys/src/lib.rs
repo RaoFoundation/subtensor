@@ -39,7 +39,7 @@ pub mod weights;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 
-/// An explicitly versioned key scheme. Index 1 selects SLH-DSA-SHAKE-128s.
+/// An explicitly versioned key scheme. Index 1 selects SLH-DSA-SHAKE-128s; index 2 selects ML-DSA-44.
 #[derive(
     Clone,
     Copy,
@@ -59,6 +59,8 @@ pub enum PqScheme {
     MlDsa65,
     #[codec(index = 1)]
     SlhDsaShake128s,
+    #[codec(index = 2)]
+    MlDsa44,
 }
 
 /// Fixed scheme metadata and public key; account state remains in its original maps.
@@ -107,6 +109,8 @@ pub enum KeyAlg {
     MlDsa65,
     #[codec(index = 2)]
     SlhDsaShake128s,
+    #[codec(index = 3)]
+    MlDsa44,
 }
 
 #[derive(
@@ -132,6 +136,7 @@ impl KeyAlg {
             0 => Some(Self::P384Rolling),
             1 => Some(Self::MlDsa65),
             2 => Some(Self::SlhDsaShake128s),
+            3 => Some(Self::MlDsa44),
             _ => None,
         }
     }
@@ -140,6 +145,7 @@ impl KeyAlg {
         match self {
             Self::MlDsa65 => Some(PqScheme::MlDsa65),
             Self::SlhDsaShake128s => Some(PqScheme::SlhDsaShake128s),
+            Self::MlDsa44 => Some(PqScheme::MlDsa44),
             _ => None,
         }
     }
@@ -148,6 +154,7 @@ impl KeyAlg {
         match scheme {
             PqScheme::MlDsa65 => Self::MlDsa65,
             PqScheme::SlhDsaShake128s => Self::SlhDsaShake128s,
+            PqScheme::MlDsa44 => Self::MlDsa44,
         }
     }
 }
@@ -182,9 +189,38 @@ pub trait BindGuard {
     fn ensure_can_freeze() -> frame_support::dispatch::DispatchResult {
         Ok(())
     }
+    /// Return the active Sudo account, if any, for root-only Sudo PQ binding.
+    fn sudo_account() -> Option<sp_runtime::AccountId32> {
+        None
+    }
 }
 impl BindGuard for () {
     fn ensure_can_bind(_: &sp_runtime::AccountId32) -> frame_support::dispatch::DispatchResult {
+        Ok(())
+    }
+}
+
+/// Installs a `pallet-hashed-accounts` V1 rotating Sr25519/Ed25519 wallet in place
+/// on an existing permanent `AccountId` during post-freeze emergency ZK migration.
+pub trait RotatingAccountBinder {
+    fn is_rotating_bound(account: &sp_runtime::AccountId32) -> bool;
+    fn bind_rotating_in_place(
+        account: &sp_runtime::AccountId32,
+        descriptor: subtensor_hashed::Descriptor,
+    ) -> frame_support::dispatch::DispatchResult;
+}
+impl RotatingAccountBinder for () {
+    fn is_rotating_bound(_: &sp_runtime::AccountId32) -> bool {
+        false
+    }
+    fn bind_rotating_in_place(
+        _: &sp_runtime::AccountId32,
+        descriptor: subtensor_hashed::Descriptor,
+    ) -> frame_support::dispatch::DispatchResult {
+        frame_support::ensure!(
+            descriptor.is_supported(),
+            sp_runtime::DispatchError::Other("InvalidRotatingDescriptor")
+        );
         Ok(())
     }
 }
@@ -237,6 +273,8 @@ pub mod pallet {
         }
         /// Runtime policy for permanent account bindings.
         type BindGuard: BindGuard;
+        /// Installs V1 rotating Sr25519/Ed25519 descriptors in place during post-freeze migration.
+        type RotatingAccountBinder: RotatingAccountBinder;
         /// Existing account state required by proof-based migrations.
         type MigrationAccountState: MigrationAccountState;
         /// A verifier must prove ownership of the account's mini secret, never a static byte string.
@@ -302,6 +340,16 @@ pub mod pallet {
     /// Block number paired with the migration count.
     #[pallet::storage]
     pub type MigrationsBlockNumber<T: Config> = StorageValue<_, BlockNumberFor<T>, ValueQuery>;
+
+    /// Accounts migrated in place to `HashedAccounts` V1 rotating wallets via ZK seed proof.
+    #[pallet::storage]
+    pub type MigratedAccounts<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, (), OptionQuery>;
+
+    /// Ethereum H160 addresses migrated in place to `HashedAccounts` V1 rotating wallets.
+    #[pallet::storage]
+    pub type MigratedH160<T: Config> =
+        StorageMap<_, Blake2_128Concat, sp_core::H160, T::AccountId, OptionQuery>;
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
@@ -394,6 +442,26 @@ pub mod pallet {
             /// The installed key algorithm.
             scheme: PqScheme,
         },
+        /// An existing account migrated in place to a V1 rotating Sr25519/Ed25519 wallet.
+        AccountMigrated {
+            /// The permanent account ID whose authorization was migrated in place.
+            account: T::AccountId,
+            /// The V1 rotating signing scheme (`Sr25519` or `Ed25519`).
+            scheme: subtensor_hashed::Scheme,
+            /// Initial generation-0 key commitment installed in `HashedAccounts`.
+            initial_commitment: [u8; 32],
+        },
+        /// An existing Ethereum H160 and its mapped account migrated in place to a V1 rotating wallet.
+        H160Migrated {
+            /// The migrated Ethereum address.
+            address: sp_core::H160,
+            /// The mapped native account.
+            account: T::AccountId,
+            /// The V1 rotating signing scheme (`Sr25519` or `Ed25519`).
+            scheme: subtensor_hashed::Scheme,
+            /// Initial generation-0 key commitment installed in `HashedAccounts`.
+            initial_commitment: [u8; 32],
+        },
     }
 
     #[pallet::error]
@@ -434,27 +502,37 @@ pub mod pallet {
         AccountStateRequired,
         /// The active Sudo key must be protected by a non-ECC PQ key before enabling EC freeze.
         SudoNotPqProtected,
+        /// Emergency ZK seed-proof migration is inactive until Sudo enables `EcFrozen`.
+        MigrationNotActive,
+        /// The supplied V1 rotating descriptor is malformed or uses a zero initial commitment.
+        InvalidRotatingDescriptor,
+        /// No active Sudo key is configured on chain.
+        SudoKeyUnset,
     }
 
     #[pallet::call]
     impl<T: Config> Pallet<T> {
-        /// Self-authorizing mini-secret ownership proof; intentionally available during a freeze.
-        /// The mini secret may come from a mnemonic or be a raw 32-byte seed.
-        /// This unsigned call pays no fee; `MaxMigrationsPerBlock` limits spam.
+        /// Self-authorizing mini-secret / SURI ownership proof; active only during `EcFrozen`.
+        /// Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating
+        /// Sr25519 or Ed25519 wallet. Pays no fee; `MaxMigrationsPerBlock` limits spam.
         #[pallet::call_index(0)]
         #[pallet::weight(<T as Config>::WeightInfo::migrate_with_proof())]
+        #[frame_support::transactional]
         pub fn migrate_with_proof(
             origin: OriginFor<T>,
             address: T::AccountId,
-            scheme: PqScheme,
-            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            descriptor: subtensor_hashed::Descriptor,
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            Self::ensure_supported_proof_scheme(scheme)?;
+            ensure!(EcFrozen::<T>::get(), Error::<T>::MigrationNotActive);
+            ensure!(
+                descriptor.is_supported(),
+                Error::<T>::InvalidRotatingDescriptor
+            );
             let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
             ensure!(
-                !Self::is_bound(&address) || rebinding_p384,
+                (!Self::is_bound(&address) || rebinding_p384) && !Self::is_migrated(&address),
                 Error::<T>::AlreadyBound
             );
             Self::ensure_migration_capacity()?;
@@ -462,29 +540,20 @@ pub mod pallet {
             T::BindGuard::ensure_can_bind(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
-                Self::legacy_valid_proof(
-                    address.as_ref(),
-                    scheme,
-                    &pq_public,
-                    genesis.as_ref(),
-                    &proof
-                ),
+                Self::valid_rotating_proof(address.as_ref(), &descriptor, genesis.as_ref(), &proof),
                 Error::<T>::InvalidMigrationProof
             );
-            if rebinding_p384 {
-                Self::rebind_frozen_p384_to_key(address, scheme, pq_public)?;
-            } else {
-                Self::bind(address, scheme, pq_public)?;
-            }
+            Self::do_migrate_to_rotating(address, descriptor, rebinding_p384)?;
             Self::note_migration();
             Ok(())
         }
 
-        /// Legacy recovery path for custody and derived keys; unavailable after a freeze.
+        /// Pre-freeze opt-in PQ key binding for custody and derived keys; unavailable after a freeze.
         #[pallet::call_index(1)]
         #[pallet::weight(match scheme {
             PqScheme::MlDsa65 => <T as Config>::WeightInfo::bind_with_ec_signature(),
             PqScheme::SlhDsaShake128s => <T as Config>::WeightInfo::bind_with_slh_ec_signature(),
+            PqScheme::MlDsa44 => <T as Config>::WeightInfo::bind_with_ml_dsa_44_ec_signature(),
         })]
         pub fn bind_with_ec_signature(
             origin: OriginFor<T>,
@@ -514,6 +583,7 @@ pub mod pallet {
             let payload = match scheme {
                 PqScheme::MlDsa65 => (genesis, &account, b"bittensor/pq-bind").encode(),
                 PqScheme::SlhDsaShake128s => (genesis, &account, SLH_BINDING_DOMAIN).encode(),
+                PqScheme::MlDsa44 => (genesis, &account, ML_DSA_44_BINDING_DOMAIN).encode(),
             };
             ensure!(
                 verify_pq_signature(scheme, &pq_public, &pq_signature, &payload),
@@ -522,22 +592,28 @@ pub mod pallet {
             Self::bind(account, scheme, pq_public)
         }
 
-        /// Self-authorizing Ledger seed proof; intentionally available during either freeze state.
+        /// Self-authorizing Ledger seed proof; active only during `EcFrozen`.
+        /// Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating
+        /// Sr25519 or Ed25519 wallet.
         #[pallet::call_index(3)]
         #[pallet::weight(<T as Config>::WeightInfo::migrate_with_seed_proof())]
+        #[frame_support::transactional]
         pub fn migrate_with_seed_proof(
             origin: OriginFor<T>,
             address: T::AccountId,
             statement: SeedStatement,
-            scheme: PqScheme,
-            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            descriptor: subtensor_hashed::Descriptor,
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            Self::ensure_supported_proof_scheme(scheme)?;
+            ensure!(EcFrozen::<T>::get(), Error::<T>::MigrationNotActive);
+            ensure!(
+                descriptor.is_supported(),
+                Error::<T>::InvalidRotatingDescriptor
+            );
             let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
             ensure!(
-                !Self::is_bound(&address) || rebinding_p384,
+                (!Self::is_bound(&address) || rebinding_p384) && !Self::is_migrated(&address),
                 Error::<T>::AlreadyBound
             );
             Self::ensure_migration_capacity()?;
@@ -545,50 +621,51 @@ pub mod pallet {
             T::BindGuard::ensure_can_bind(&address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
-                Self::legacy_valid_seed_proof(
+                Self::valid_seed_rotating_proof(
                     address.as_ref(),
                     statement,
-                    scheme,
-                    &pq_public,
+                    &descriptor,
                     genesis.as_ref(),
                     &proof
                 ),
                 Error::<T>::InvalidMigrationProof
             );
-            if rebinding_p384 {
-                Self::rebind_frozen_p384_to_key(address, scheme, pq_public)?;
-            } else {
-                Self::bind(address, scheme, pq_public)?;
-            }
+            Self::do_migrate_to_rotating(address, descriptor, rebinding_p384)?;
             Self::note_migration();
             Ok(())
         }
 
-        /// Self-authorizing EVM seed proof; intentionally available during either freeze state.
+        /// Self-authorizing EVM seed proof; active only during `EcFrozen`.
+        /// Migrates the existing Ethereum H160 and its mapped account in place to a
+        /// `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.
         #[pallet::call_index(4)]
         #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_proof())]
+        #[frame_support::transactional]
         pub fn migrate_h160_with_proof(
             origin: OriginFor<T>,
             address: sp_core::H160,
-            scheme: PqScheme,
-            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            descriptor: subtensor_hashed::Descriptor,
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
-            Self::ensure_supported_proof_scheme(scheme)?;
+            ensure!(EcFrozen::<T>::get(), Error::<T>::MigrationNotActive);
+            ensure!(
+                descriptor.is_supported(),
+                Error::<T>::InvalidRotatingDescriptor
+            );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            Self::ensure_can_bind_or_complete_h160_key(address, &account, scheme, &pq_public)?;
+            Self::ensure_can_migrate_h160_to_rotating(address, &account)?;
             Self::ensure_migration_capacity()?;
             Self::ensure_account_state(&account)?;
             T::BindGuard::ensure_can_bind(&account)?;
             Self::ensure_h160_eoa_or_delegation(address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
             ensure!(
-                Self::legacy_valid_evm_proof(address, scheme, &pq_public, genesis.as_ref(), &proof),
+                Self::valid_evm_rotating_proof(address, &descriptor, genesis.as_ref(), &proof),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::do_bind_h160(address, scheme, pq_public)?;
+            Self::do_migrate_h160_to_rotating(address, account, descriptor)?;
             Self::note_migration();
             Ok(())
         }
@@ -609,7 +686,7 @@ pub mod pallet {
             );
             let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
             ensure!(
-                !Self::is_bound(&address) || rebinding_p384,
+                (!Self::is_bound(&address) || rebinding_p384) && !Self::is_migrated(&address),
                 Error::<T>::AlreadyBound
             );
             Self::ensure_migration_capacity()?;
@@ -668,7 +745,7 @@ pub mod pallet {
             );
             let rebinding_p384 = Self::can_rebind_frozen_p384(&address);
             ensure!(
-                !Self::is_bound(&address) || rebinding_p384,
+                (!Self::is_bound(&address) || rebinding_p384) && !Self::is_migrated(&address),
                 Error::<T>::AlreadyBound
             );
             Self::ensure_migration_capacity()?;
@@ -1158,6 +1235,35 @@ pub mod pallet {
                 }
             }
         }
+
+        /// Root-only binding of a PQ key (`MlDsa44`, `MlDsa65`, or `SlhDsaShake128s`) to the
+        /// active `Sudo::Key` account, requiring a PQ possession signature.
+        #[pallet::call_index(15)]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_sudo_pq_key())]
+        pub fn bind_sudo_pq_key(
+            origin: OriginFor<T>,
+            scheme: PqScheme,
+            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+            pq_signature: BoundedVec<u8, ConstU32<SLH_DSA_SHAKE_128S_SIGNATURE_LEN>>,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            let account = T::BindGuard::sudo_account().ok_or(Error::<T>::SudoKeyUnset)?;
+            ensure!(
+                valid_public_key(scheme, &pq_public),
+                Error::<T>::InvalidPublicKey
+            );
+            let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
+            let payload = match scheme {
+                PqScheme::MlDsa65 => (genesis, &account, b"bittensor/pq-bind").encode(),
+                PqScheme::SlhDsaShake128s => (genesis, &account, SLH_BINDING_DOMAIN).encode(),
+                PqScheme::MlDsa44 => (genesis, &account, ML_DSA_44_BINDING_DOMAIN).encode(),
+            };
+            ensure!(
+                verify_pq_signature(scheme, &pq_public, &pq_signature, &payload),
+                Error::<T>::InvalidPqSignature
+            );
+            Self::bind(account, scheme, pq_public)
+        }
     }
 
     impl<T: Config> Pallet<T> {
@@ -1175,8 +1281,167 @@ pub mod pallet {
                     .is_some_and(|commitment| commitment.alg != KeyAlg::P384Rolling)
         }
 
+        pub fn is_migrated(account: &T::AccountId) -> bool {
+            MigratedAccounts::<T>::contains_key(account)
+        }
+
+        pub fn is_h160_migrated(address: &sp_core::H160) -> bool {
+            MigratedH160::<T>::contains_key(address)
+        }
+
+        fn ensure_can_migrate_h160_to_rotating(
+            address: sp_core::H160,
+            account: &T::AccountId,
+        ) -> DispatchResult {
+            ensure!(
+                !MigratedH160::<T>::contains_key(address)
+                    && !MigratedAccounts::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
+            if Self::can_rebind_frozen_h160_p384(address, account) {
+                return Ok(());
+            }
+            ensure!(
+                !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqKeyOf::<T>::contains_key(account)
+                    && !PqCommitmentOfH160::<T>::contains_key(address)
+                    && !PqCommitmentOf::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
+            Ok(())
+        }
+
+        fn do_migrate_to_rotating(
+            account: T::AccountId,
+            descriptor: subtensor_hashed::Descriptor,
+            rebinding_p384: bool,
+        ) -> DispatchResult {
+            ensure!(
+                descriptor.is_supported(),
+                Error::<T>::InvalidRotatingDescriptor
+            );
+            if rebinding_p384 {
+                PqCommitmentOf::<T>::remove(&account);
+                if let Some(h160) = PqCommitmentH160OfAccount::<T>::take(&account) {
+                    PqCommitmentOfH160::<T>::remove(h160);
+                    PqCommitmentAccountOfH160::<T>::remove(h160);
+                }
+            }
+            T::RotatingAccountBinder::bind_rotating_in_place(&account, descriptor)?;
+            MigratedAccounts::<T>::insert(&account, ());
+            Self::deposit_event(Event::AccountMigrated {
+                account,
+                scheme: descriptor.scheme,
+                initial_commitment: descriptor.initial_commitment,
+            });
+            Ok(())
+        }
+
+        fn do_migrate_h160_to_rotating(
+            address: sp_core::H160,
+            account: T::AccountId,
+            descriptor: subtensor_hashed::Descriptor,
+        ) -> DispatchResult {
+            ensure!(
+                descriptor.is_supported(),
+                Error::<T>::InvalidRotatingDescriptor
+            );
+            Self::clear_eip7702_delegation_if_present(address)?;
+            let rebinding_p384 = Self::can_rebind_frozen_h160_p384(address, &account);
+            if rebinding_p384 {
+                PqCommitmentOf::<T>::remove(&account);
+                PqCommitmentOfH160::<T>::remove(address);
+                PqCommitmentAccountOfH160::<T>::remove(address);
+                PqCommitmentH160OfAccount::<T>::remove(&account);
+            }
+            T::RotatingAccountBinder::bind_rotating_in_place(&account, descriptor)?;
+            MigratedAccounts::<T>::insert(&account, ());
+            MigratedH160::<T>::insert(address, &account);
+            Self::deposit_event(Event::AccountMigrated {
+                account: account.clone(),
+                scheme: descriptor.scheme,
+                initial_commitment: descriptor.initial_commitment,
+            });
+            Self::deposit_event(Event::H160Migrated {
+                address,
+                account,
+                scheme: descriptor.scheme,
+                initial_commitment: descriptor.initial_commitment,
+            });
+            Ok(())
+        }
+
+        fn valid_rotating_proof(
+            address: &[u8],
+            descriptor: &subtensor_hashed::Descriptor,
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !descriptor.is_supported() {
+                return false;
+            }
+            let (Ok(address), Ok(genesis)) =
+                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
+            else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_rotating_statement(
+                MigrationProofStatement::MiniSecret,
+                &MigrationProofJournal::for_hashed_v1(address, descriptor, genesis).to_bytes(),
+                proof,
+            ) || T::MigrationProofVerifier::verify_rotating_statement(
+                MigrationProofStatement::MiniSecret,
+                &MigrationProofJournal::for_ed25519_hashed_v1(address, descriptor, genesis)
+                    .to_bytes(),
+                proof,
+            )
+        }
+
+        fn valid_seed_rotating_proof(
+            address: &[u8],
+            statement: SeedStatement,
+            descriptor: &subtensor_hashed::Descriptor,
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !descriptor.is_supported() {
+                return false;
+            }
+            let (Ok(address), Ok(genesis)) =
+                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
+            else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_rotating_statement(
+                MigrationProofStatement::Seed(statement),
+                &MigrationProofJournal::for_seed_hashed_v1(address, statement, descriptor, genesis)
+                    .to_bytes(),
+                proof,
+            )
+        }
+
+        fn valid_evm_rotating_proof(
+            address: sp_core::H160,
+            descriptor: &subtensor_hashed::Descriptor,
+            genesis: &[u8],
+            proof: &[u8],
+        ) -> bool {
+            if !descriptor.is_supported() {
+                return false;
+            }
+            let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
+                return false;
+            };
+            T::MigrationProofVerifier::verify_rotating_statement(
+                MigrationProofStatement::Evm,
+                &EvmMigrationProofJournal::for_hashed_v1(address, descriptor, genesis).to_bytes(),
+                proof,
+            )
+        }
+
         pub fn can_rebind_frozen_p384(account: &T::AccountId) -> bool {
             EcFrozen::<T>::get()
+                && !MigratedAccounts::<T>::contains_key(account)
                 && !PqKeyOf::<T>::contains_key(account)
                 && PqCommitmentOf::<T>::get(account)
                     .is_some_and(|commitment| commitment.alg == KeyAlg::P384Rolling)
@@ -1184,6 +1449,8 @@ pub mod pallet {
 
         fn can_rebind_frozen_h160_p384(address: sp_core::H160, account: &T::AccountId) -> bool {
             if !EcFrozen::<T>::get()
+                || MigratedH160::<T>::contains_key(address)
+                || MigratedAccounts::<T>::contains_key(account)
                 || PqKeyOf::<T>::contains_key(account)
                 || PqKeyOfH160::<T>::contains_key(address)
             {
@@ -1194,33 +1461,6 @@ pub mod pallet {
             (h160.is_some() || native.is_some())
                 && h160.is_none_or(|c| c.alg == KeyAlg::P384Rolling)
                 && native.is_none_or(|c| c.alg == KeyAlg::P384Rolling)
-        }
-
-        fn rebind_frozen_p384_to_key(
-            account: T::AccountId,
-            scheme: PqScheme,
-            public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
-        ) -> DispatchResult {
-            ensure!(
-                valid_public_key(scheme, &public),
-                Error::<T>::InvalidPublicKey
-            );
-            ensure!(
-                Self::can_rebind_frozen_p384(&account),
-                Error::<T>::AlreadyBound
-            );
-            T::BindGuard::ensure_can_bind(&account)?;
-            let previous = PqCommitmentOf::<T>::get(&account).ok_or(Error::<T>::AlreadyBound)?;
-            if let Some(address) = Self::h160_commitment_account(&account, previous)? {
-                return Self::do_bind_h160(address, scheme, public);
-            }
-            PqCommitmentOf::<T>::remove(&account);
-            if frame_system::Account::<T>::get(&account).sufficients == 0 {
-                frame_system::Pallet::<T>::inc_sufficients(&account);
-            }
-            PqKeyOf::<T>::insert(&account, BoundPqKey { scheme, public });
-            Self::deposit_event(Event::PqKeyBound { account, scheme });
-            Ok(())
         }
 
         fn rebind_frozen_p384_to_commitment(
@@ -1297,18 +1537,22 @@ pub mod pallet {
                 DispatchError::BadOrigin
             );
             ensure!(
-                PqKeyOfH160::<T>::get(source).is_some_and(|binding| {
-                    PqKeyOf::<T>::get(&account).is_some_and(|mirrored| {
-                        mirrored.scheme == binding.scheme && mirrored.public == binding.public
+                (MigratedH160::<T>::get(source).as_ref() == Some(&account)
+                    && MigratedAccounts::<T>::contains_key(&account)
+                    && !Self::is_bound(&account))
+                    || PqKeyOfH160::<T>::get(source).is_some_and(|binding| {
+                        PqKeyOf::<T>::get(&account).is_some_and(|mirrored| {
+                            mirrored.scheme == binding.scheme && mirrored.public == binding.public
+                        })
                     })
-                }) || PqCommitmentOfH160::<T>::get(source).is_some_and(|binding| {
-                    PqCommitmentOf::<T>::get(&account).is_some_and(|mirrored| {
-                        mirrored == binding
-                            && PqCommitmentAccountOfH160::<T>::get(source).as_ref()
-                                == Some(&account)
-                            && PqCommitmentH160OfAccount::<T>::get(&account) == Some(source)
-                    })
-                }),
+                    || PqCommitmentOfH160::<T>::get(source).is_some_and(|binding| {
+                        PqCommitmentOf::<T>::get(&account).is_some_and(|mirrored| {
+                            mirrored == binding
+                                && PqCommitmentAccountOfH160::<T>::get(source).as_ref()
+                                    == Some(&account)
+                                && PqCommitmentH160OfAccount::<T>::get(&account) == Some(source)
+                        })
+                    }),
                 Error::<T>::UnboundH160
             );
             Ok(account)
@@ -1320,6 +1564,11 @@ pub mod pallet {
             scheme: PqScheme,
             public: &[u8],
         ) -> DispatchResult {
+            ensure!(
+                !MigratedH160::<T>::contains_key(address)
+                    && !MigratedAccounts::<T>::contains_key(account),
+                Error::<T>::AlreadyBound
+            );
             if Self::can_rebind_frozen_h160_p384(address, account) {
                 return Ok(());
             }
@@ -1360,7 +1609,10 @@ pub mod pallet {
             commitment: KeyCommitment,
         ) -> DispatchResult {
             ensure!(
-                !PqKeyOfH160::<T>::contains_key(address) && !PqKeyOf::<T>::contains_key(account),
+                !MigratedH160::<T>::contains_key(address)
+                    && !MigratedAccounts::<T>::contains_key(account)
+                    && !PqKeyOfH160::<T>::contains_key(address)
+                    && !PqKeyOf::<T>::contains_key(account),
                 Error::<T>::AlreadyBound
             );
             if commitment.alg != KeyAlg::P384Rolling
@@ -1452,6 +1704,8 @@ pub mod pallet {
         pub fn ethereum_tx_allowed(address: &sp_core::H160) -> bool {
             let mapped = T::EvmAddressMapping::into_account_id(*address);
             !EcFrozen::<T>::get()
+                && !MigratedH160::<T>::contains_key(address)
+                && !MigratedAccounts::<T>::contains_key(&mapped)
                 && !PqKeyOfH160::<T>::contains_key(address)
                 && !PqCommitmentOfH160::<T>::contains_key(address)
                 && !PqKeyOf::<T>::contains_key(&mapped)
@@ -1469,7 +1723,9 @@ pub mod pallet {
         fn ensure_unbound(account: &T::AccountId) -> DispatchResult {
             T::BindGuard::ensure_can_bind(account)?;
             ensure!(
-                !PqKeyOf::<T>::contains_key(account) && !PqCommitmentOf::<T>::contains_key(account),
+                !PqKeyOf::<T>::contains_key(account)
+                    && !PqCommitmentOf::<T>::contains_key(account)
+                    && !MigratedAccounts::<T>::contains_key(account),
                 Error::<T>::AlreadyBound
             );
             Ok(())
@@ -1684,6 +1940,7 @@ pub mod pallet {
             !EcFrozen::<T>::get()
                 && !PqKeyOf::<T>::contains_key(account)
                 && !PqCommitmentOf::<T>::contains_key(account)
+                && !MigratedAccounts::<T>::contains_key(account)
         }
 
         pub fn is_bound(account: &T::AccountId) -> bool {
@@ -1845,102 +2102,6 @@ pub mod pallet {
             bound.scheme == scheme && verify_pq_signature(scheme, &bound.public, signature, payload)
         }
 
-        fn legacy_valid_proof(
-            address: &[u8],
-            scheme: PqScheme,
-            public: &[u8],
-            genesis: &[u8],
-            proof: &[u8],
-        ) -> bool {
-            let (Ok(address), Ok(genesis)) =
-                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
-            else {
-                return false;
-            };
-            let commitment = key_commitment(KeyAlg::from_pq_scheme(scheme), public);
-            valid_public_key(scheme, public)
-                && ((scheme == PqScheme::MlDsa65
-                    && T::MigrationProofVerifier::verify_legacy_statement(
-                        MigrationProofStatement::MiniSecret,
-                        &MigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
-                        proof,
-                    ))
-                    || T::MigrationProofVerifier::verify_commitment_statement(
-                        MigrationProofStatement::MiniSecret,
-                        &MigrationProofJournal::for_commitment(address, commitment, genesis)
-                            .to_bytes(),
-                        proof,
-                    )
-                    || T::MigrationProofVerifier::verify_commitment_statement(
-                        MigrationProofStatement::MiniSecret,
-                        &MigrationProofJournal::for_ed25519_commitment(
-                            address, commitment, genesis,
-                        )
-                        .to_bytes(),
-                        proof,
-                    ))
-        }
-
-        fn legacy_valid_seed_proof(
-            address: &[u8],
-            statement: SeedStatement,
-            scheme: PqScheme,
-            public: &[u8],
-            genesis: &[u8],
-            proof: &[u8],
-        ) -> bool {
-            let (Ok(address), Ok(genesis)) =
-                (<[u8; 32]>::try_from(address), <[u8; 32]>::try_from(genesis))
-            else {
-                return false;
-            };
-            let commitment = key_commitment(KeyAlg::from_pq_scheme(scheme), public);
-            valid_public_key(scheme, public)
-                && ((scheme == PqScheme::MlDsa65
-                    && T::MigrationProofVerifier::verify_legacy_statement(
-                        MigrationProofStatement::Seed(statement),
-                        &MigrationProofJournal::for_seed(
-                            address, statement, scheme, public, genesis,
-                        )
-                        .to_bytes(),
-                        proof,
-                    ))
-                    || T::MigrationProofVerifier::verify_commitment_statement(
-                        MigrationProofStatement::Seed(statement),
-                        &MigrationProofJournal::for_seed_commitment(
-                            address, statement, commitment, genesis,
-                        )
-                        .to_bytes(),
-                        proof,
-                    ))
-        }
-
-        fn legacy_valid_evm_proof(
-            address: sp_core::H160,
-            scheme: PqScheme,
-            public: &[u8],
-            genesis: &[u8],
-            proof: &[u8],
-        ) -> bool {
-            let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
-                return false;
-            };
-            let commitment = key_commitment(KeyAlg::from_pq_scheme(scheme), public);
-            valid_public_key(scheme, public)
-                && ((scheme == PqScheme::MlDsa65
-                    && T::MigrationProofVerifier::verify_legacy_statement(
-                        MigrationProofStatement::Evm,
-                        &EvmMigrationProofJournal::new(address, scheme, public, genesis).to_bytes(),
-                        proof,
-                    ))
-                    || T::MigrationProofVerifier::verify_commitment_statement(
-                        MigrationProofStatement::Evm,
-                        &EvmMigrationProofJournal::for_commitment(address, commitment, genesis)
-                            .to_bytes(),
-                        proof,
-                    ))
-        }
-
         fn h160_commitment_account(
             account: &T::AccountId,
             commitment: KeyCommitment,
@@ -2033,8 +2194,10 @@ pub mod pallet {
             let account = match call {
                 Call::migrate_with_proof { address, .. }
                 | Call::migrate_with_seed_proof { address, .. } => {
+                    ensure!(EcFrozen::<T>::get(), InvalidTransaction::Call);
                     ensure!(
-                        !Self::is_bound(address) || Self::can_rebind_frozen_p384(address),
+                        (!Self::is_bound(address) || Self::can_rebind_frozen_p384(address))
+                            && !Self::is_migrated(address),
                         InvalidTransaction::Stale
                     );
                     address.clone()
@@ -2054,18 +2217,23 @@ pub mod pallet {
                         InvalidTransaction::Call
                     );
                     ensure!(
-                        !Self::is_bound(address) || Self::can_rebind_frozen_p384(address),
+                        (!Self::is_bound(address) || Self::can_rebind_frozen_p384(address))
+                            && !Self::is_migrated(address),
                         InvalidTransaction::Stale
                     );
                     address.clone()
                 }
-                Call::migrate_h160_with_proof {
-                    address,
-                    scheme,
-                    pq_public,
-                    ..
+                Call::migrate_h160_with_proof { address, .. } => {
+                    ensure!(EcFrozen::<T>::get(), InvalidTransaction::Call);
+                    let mapped =
+                        T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?;
+                    Self::ensure_can_migrate_h160_to_rotating(*address, &mapped)
+                        .map_err(|_| InvalidTransaction::Stale)?;
+                    Self::ensure_h160_eoa_or_delegation(*address)
+                        .map_err(|_| InvalidTransaction::BadProof)?;
+                    mapped
                 }
-                | Call::bind_h160_with_ec_signature {
+                Call::bind_h160_with_ec_signature {
                     address,
                     scheme,
                     pq_public,
@@ -2142,19 +2310,11 @@ pub mod pallet {
                 _ => return InvalidTransaction::Call.into(),
             }
             match call {
-                Call::migrate_with_proof {
-                    scheme, pq_public, ..
+                Call::migrate_with_proof { descriptor, .. }
+                | Call::migrate_with_seed_proof { descriptor, .. }
+                | Call::migrate_h160_with_proof { descriptor, .. } => {
+                    ensure!(descriptor.is_supported(), InvalidTransaction::BadProof)
                 }
-                | Call::migrate_with_seed_proof {
-                    scheme, pq_public, ..
-                }
-                | Call::migrate_h160_with_proof {
-                    scheme, pq_public, ..
-                } => ensure!(
-                    matches!(*scheme, PqScheme::MlDsa65 | PqScheme::SlhDsaShake128s)
-                        && valid_public_key(*scheme, pq_public),
-                    InvalidTransaction::BadProof
-                ),
                 Call::bind_h160_with_ec_signature {
                     scheme, pq_public, ..
                 } => ensure!(
@@ -2177,18 +2337,16 @@ pub mod pallet {
             let (provides, extra_provides, valid) = match call {
                 Call::migrate_with_proof {
                     address,
-                    scheme,
-                    pq_public,
+                    descriptor,
                     proof,
                 } => {
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
                         None,
-                        Self::legacy_valid_proof(
+                        Self::valid_rotating_proof(
                             address.as_ref(),
-                            *scheme,
-                            pq_public,
+                            descriptor,
                             genesis.as_ref(),
                             proof,
                         ),
@@ -2197,19 +2355,17 @@ pub mod pallet {
                 Call::migrate_with_seed_proof {
                     address,
                     statement,
-                    scheme,
-                    pq_public,
+                    descriptor,
                     proof,
                 } => {
                     let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
                     (
                         (b"address", address).encode(),
                         None,
-                        Self::legacy_valid_seed_proof(
+                        Self::valid_seed_rotating_proof(
                             address.as_ref(),
                             *statement,
-                            *scheme,
-                            pq_public,
+                            descriptor,
                             genesis.as_ref(),
                             proof,
                         ),
@@ -2217,8 +2373,7 @@ pub mod pallet {
                 }
                 Call::migrate_h160_with_proof {
                     address,
-                    scheme,
-                    pq_public,
+                    descriptor,
                     proof,
                 } => {
                     let mapped =
@@ -2227,10 +2382,9 @@ pub mod pallet {
                     (
                         (b"pq-h160", address).encode(),
                         Some((b"address", &mapped).encode()),
-                        Self::legacy_valid_evm_proof(
+                        Self::valid_evm_rotating_proof(
                             *address,
-                            *scheme,
-                            pq_public,
+                            descriptor,
                             genesis.as_ref(),
                             proof,
                         ),

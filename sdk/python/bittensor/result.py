@@ -318,6 +318,15 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "this H160 uses a protected native alias mapping; use its existing native "
         "authorization or an ordinary unaliased H160"
     ),
+    "MigrationNotActive": (
+        "emergency V1 rotating ZK migration only opens after Sudo enables "
+        "PqKeys.EcFrozen; before a freeze, use pre-freeze opt-in binding or standard wallets"
+    ),
+    "InvalidRotatingDescriptor": (
+        "supply a valid V1 HashedAccounts rotating descriptor (sr25519 or ed25519 with a "
+        "non-zero 32-byte initial commitment)"
+    ),
+    "SudoKeyUnset": "configure an active Sudo account on chain before calling bind_sudo_pq_key",
     "SlippageTooHigh": (
         "the price moved past the slippage-protection limit (stake trades and gamma "
         "mints are protected by default with a 5% tolerance); retry, raise the tolerance "

@@ -24,7 +24,11 @@ use crate::error::CoreError;
 mod base58;
 mod ed25519_seed;
 mod hashed;
-pub use hashed::{verify_hashed_authorization, HashedKeypair};
+pub use hashed::{
+    derive_hashed_v1_migration_seed, derive_substrate_suri_hashed_v1_seed, hashed_v1_alg_byte,
+    verify_hashed_authorization, HashedKeypair, KEY_ALG_HASHED_V1_ED25519,
+    KEY_ALG_HASHED_V1_SR25519,
+};
 mod falcon;
 mod mldsa;
 pub use mldsa::{verify_mldsa_authorization, MldsaKeypair, ROLE_TRANSACTION};
@@ -42,24 +46,28 @@ mod pq_migration;
 #[cfg(feature = "host")]
 pub use pq_consensus::{PqConsensusKeys, PQ_AUTHORITY_SCHEMES};
 pub use pq_migration::{
-    derive_pq_seed, derive_slh_pq_seed, derive_substrate_suri_address,
+    derive_ml_dsa_44_seed, derive_pq_seed, derive_slh_pq_seed, derive_substrate_suri_address,
     derive_substrate_suri_pq_seed, mini_secret_from_mnemonic, sign_ec_binding_with_randomness,
-    verify_ec_binding, verify_pq_transaction, verify_slh_ec_binding, verify_slh_pq_transaction,
-    PqMigrationKeypair, PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature,
-    CRYPTO_PQ_MIGRATION, PQ_MIGRATION_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN, PQ_SIGNATURE_LEN,
-    PQ_SLH_KEY_TYPE, PQ_SLH_MIGRATION_SIGNATURE_VERSION, PQ_SLH_PUBLIC_KEY_LEN,
+    verify_ec_binding, verify_ml_dsa_44_pq_transaction, verify_ml_dsa_44_sudo_binding,
+    verify_pq_transaction, verify_slh_ec_binding, verify_slh_pq_transaction,
+    MlDsa44PqMigrationKeypair, MlDsa44PqMigrationSignature, PqMigrationKeypair,
+    PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature, CRYPTO_PQ_MIGRATION,
+    PQ_MIGRATION_SIGNATURE_VERSION, PQ_ML_DSA_44_KEY_TYPE, PQ_ML_DSA_44_PUBLIC_KEY_LEN,
+    PQ_ML_DSA_44_SIGNATURE_LEN, PQ_ML_DSA_44_SIGNATURE_VERSION, PQ_PUBLIC_KEY_LEN,
+    PQ_SIGNATURE_LEN, PQ_SLH_KEY_TYPE, PQ_SLH_MIGRATION_SIGNATURE_VERSION, PQ_SLH_PUBLIC_KEY_LEN,
     PQ_SLH_SIGNATURE_LEN, PQ_TRANSACTION_CONTEXT,
 };
 #[cfg(feature = "host")]
 pub use pq_migration::{
-    pq_keyfile_data, pq_keypair_from_keyfile_data, slh_pq_keyfile_data,
-    slh_pq_keypair_from_keyfile_data,
+    ml_dsa_44_pq_keyfile_data, ml_dsa_44_pq_keypair_from_keyfile_data, pq_keyfile_data,
+    pq_keypair_from_keyfile_data, slh_pq_keyfile_data, slh_pq_keypair_from_keyfile_data,
 };
 mod seed_migration;
 pub use seed_migration::{
-    bip39_seed_from_mnemonic, default_evm_path, derive_evm_address, derive_evm_pq_seed,
-    derive_ledger_address, derive_ledger_pq_seed, evm_pq_keypair, ledger_path, ledger_pq_keypair,
-    parse_bip32_path, EVM_PQ_DOMAIN, HARDENED, LEDGER_COIN_TYPE, LEDGER_PQ_DOMAIN,
+    bip39_seed_from_mnemonic, default_evm_path, derive_evm_address, derive_evm_hashed_v1_seed,
+    derive_evm_pq_seed, derive_ledger_address, derive_ledger_hashed_v1_seed, derive_ledger_pq_seed,
+    evm_pq_keypair, ledger_path, ledger_pq_keypair, parse_bip32_path, EVM_HASHED_V1_DOMAIN,
+    EVM_PQ_DOMAIN, HARDENED, LEDGER_COIN_TYPE, LEDGER_HASHED_V1_DOMAIN, LEDGER_PQ_DOMAIN,
 };
 mod pq_evm;
 #[cfg(any(test, feature = "host"))]

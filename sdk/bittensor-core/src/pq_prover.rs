@@ -13,6 +13,7 @@ use risc0_zkvm::{
 use sp_core::Pair;
 
 use crate::error::CoreError;
+use crate::keys::{KEY_ALG_HASHED_V1_ED25519, KEY_ALG_HASHED_V1_SR25519};
 pub use crate::pq_guest::{
     RISC0_MIGRATION_IMAGE_ID, RISC0_MIGRATION_IMAGE_ID_HEX, RISC0_MNEMONIC_MIGRATION_IMAGE_ID,
     RISC0_MNEMONIC_MIGRATION_IMAGE_ID_HEX,
@@ -28,10 +29,18 @@ fn validate_pq_alg_and_public(alg: u8, pq_public: &[u8]) -> Result<(), CoreError
         KEY_ALG_P384_ROLLING => 49,
         KEY_ALG_ML_DSA_65 => 1952,
         KEY_ALG_SLH_DSA_SHAKE128S => 32,
+        KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519 => {
+            if pq_public.len() != 32 || pq_public.iter().all(|&byte| byte == 0) {
+                return Err(prover_err(
+                    "invalid V1 rotating initial commitment: expected 32 non-zero bytes",
+                ));
+            }
+            return Ok(());
+        }
         _ => {
             return Err(prover_err(
                 "unsupported key algorithm or invalid public key length",
-            ))
+            ));
         }
     };
     if pq_public.len() != expected_len {
@@ -170,7 +179,10 @@ pub fn prove_mini_secret_with_scheme(
         }
         _ => return Err(prover_err("unsupported classical key scheme")),
     };
-    if alg == KEY_ALG_SLH_DSA_SHAKE128S {
+    if matches!(
+        alg,
+        KEY_ALG_SLH_DSA_SHAKE128S | KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519
+    ) {
         return prove_with_mnemonic_guest(
             classical_scheme,
             &address,
@@ -286,7 +298,10 @@ pub fn prove_ledger_migration(
     }
     validate_pq_alg_and_public(alg, pq_public)?;
     let path_bytes = encode_path(path)?;
-    if alg == KEY_ALG_SLH_DSA_SHAKE128S {
+    if matches!(
+        alg,
+        KEY_ALG_SLH_DSA_SHAKE128S | KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519
+    ) {
         return prove_with_mnemonic_guest(
             CLASSICAL_LEDGER_ED25519_BIP32,
             &address,
@@ -367,7 +382,10 @@ pub fn prove_evm_migration(
     }
     validate_pq_alg_and_public(alg, pq_public)?;
     let path_bytes = encode_path(path)?;
-    if alg == KEY_ALG_SLH_DSA_SHAKE128S {
+    if matches!(
+        alg,
+        KEY_ALG_SLH_DSA_SHAKE128S | KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519
+    ) {
         return prove_with_mnemonic_guest(
             CLASSICAL_EVM_SECP256K1_BIP32,
             &address,
@@ -887,5 +905,237 @@ mod tests {
             receipt.journal.bytes.get(33),
             Some(&KEY_ALG_SLH_DSA_SHAKE128S)
         );
+    }
+
+    #[test]
+    fn mnemonic_guest_executes_hashed_v1_rotating_targets() {
+        let elf = mnemonic_migration_guest().expect("mnemonic guest");
+        let mini: [u8; 32] =
+            hex::decode("fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let rotating_seed = crate::keys::derive_hashed_v1_migration_seed(&mini);
+        let sr_addr: [u8; 32] = sp_core::sr25519::Pair::from_seed_slice(&mini)
+            .unwrap()
+            .public()
+            .0;
+        let sr_commit = crate::keys::Keypair::from_migrated_seed(
+            &rotating_seed,
+            sr_addr,
+            crate::keys::CRYPTO_HASHED,
+            42,
+        )
+        .unwrap()
+        .hashed_commitment(0)
+        .unwrap();
+        let sr_hash = key_commitment_hash(KEY_ALG_HASHED_V1_SR25519, &sr_commit);
+        let genesis = [0x42u8; 32];
+        let env = ExecutorEnv::builder()
+            .write(&CLASSICAL_SR25519)
+            .unwrap()
+            .write(&sr_addr.to_vec())
+            .unwrap()
+            .write(&KEY_ALG_HASHED_V1_SR25519)
+            .unwrap()
+            .write(&sr_hash)
+            .unwrap()
+            .write(&genesis)
+            .unwrap()
+            .write(&sr_commit.to_vec())
+            .unwrap()
+            .write(&SECRET_KIND_RAW)
+            .unwrap()
+            .write(&mini.to_vec())
+            .unwrap()
+            .write(&Vec::<u8>::new())
+            .unwrap()
+            .write(&Vec::<u8>::new())
+            .unwrap()
+            .build()
+            .unwrap();
+        let session = ExecutorImpl::from_elf(env, &elf).unwrap().run().unwrap();
+        let journal = session.journal.unwrap().bytes;
+        assert_eq!(journal.len(), 98);
+        assert_eq!(journal.get(..32), Some(sr_addr.as_slice()));
+        assert_eq!(journal.get(32), Some(&CLASSICAL_SR25519));
+        assert_eq!(journal.get(33), Some(&KEY_ALG_HASHED_V1_SR25519));
+        assert_eq!(journal.get(34..66), Some(sr_hash.as_slice()));
+        assert_eq!(journal.get(66..98), Some(genesis.as_slice()));
+    }
+
+    #[test]
+    #[ignore = "regenerates real succinct HashedV1 fixtures (~2 min); run explicitly"]
+    fn regenerate_hashed_v1_fixtures() {
+        let _guard = production_environment();
+        let fixtures_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../pallets/pq-keys/src/fixtures");
+        let genesis = [0x42u8; 32];
+        let mini: [u8; 32] =
+            hex::decode("fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let rotating_seed = crate::keys::derive_hashed_v1_migration_seed(&mini);
+
+        // 1. Sr25519 mini-secret -> HashedV1 Sr25519
+        let sr_addr: [u8; 32] = sp_core::sr25519::Pair::from_seed_slice(&mini)
+            .unwrap()
+            .public()
+            .0;
+        let sr_kp = crate::keys::Keypair::from_migrated_seed(
+            &rotating_seed,
+            sr_addr,
+            crate::keys::CRYPTO_HASHED,
+            42,
+        )
+        .unwrap();
+        let sr_desc = sr_kp.hashed_descriptor().unwrap().to_vec();
+        let sr_commit = sr_kp.hashed_commitment(0).unwrap();
+        let sr_receipt = prove_mini_secret_with_scheme(
+            &mini,
+            KEY_ALG_HASHED_V1_SR25519,
+            &sr_commit,
+            genesis,
+            CLASSICAL_SR25519,
+        )
+        .unwrap();
+        let sr_parsed = Receipt::try_from_slice(&sr_receipt).unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-mini-secret-succinct.borsh"),
+            &sr_receipt,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-mini-secret-journal.bin"),
+            &sr_parsed.journal.bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-mini-secret-descriptor.bin"),
+            &sr_desc,
+        )
+        .unwrap();
+
+        // 2. Ed25519 mini-secret -> HashedV1 Ed25519
+        let ed_addr: [u8; 32] = sp_core::ed25519::Pair::from_seed_slice(&mini)
+            .unwrap()
+            .public()
+            .0;
+        let ed_kp = crate::keys::Keypair::from_migrated_seed(
+            &rotating_seed,
+            ed_addr,
+            crate::keys::CRYPTO_HASHED_ED25519,
+            42,
+        )
+        .unwrap();
+        let ed_desc = ed_kp.hashed_descriptor().unwrap().to_vec();
+        let ed_commit = ed_kp.hashed_commitment(0).unwrap();
+        let ed_receipt = prove_mini_secret_with_scheme(
+            &mini,
+            KEY_ALG_HASHED_V1_ED25519,
+            &ed_commit,
+            genesis,
+            CLASSICAL_ED25519,
+        )
+        .unwrap();
+        let ed_parsed = Receipt::try_from_slice(&ed_receipt).unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-ed25519-succinct.borsh"),
+            &ed_receipt,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-ed25519-journal.bin"),
+            &ed_parsed.journal.bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-ed25519-descriptor.bin"),
+            &ed_desc,
+        )
+        .unwrap();
+
+        // 3. Ledger BIP32-Ed25519 -> HashedV1 Sr25519
+        let abandon = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let bip39_seed = crate::keys::bip39_seed_from_mnemonic(abandon, "").unwrap();
+        let ledger_path = crate::keys::parse_bip32_path("m/44'/354'/0'/0'/0'").unwrap();
+        let ledger_addr = crate::keys::derive_ledger_address(&bip39_seed, &ledger_path).unwrap();
+        let ledger_rot_seed =
+            crate::keys::derive_ledger_hashed_v1_seed(&bip39_seed, &ledger_path).unwrap();
+        let ledger_kp = crate::keys::Keypair::from_migrated_seed(
+            &ledger_rot_seed,
+            ledger_addr,
+            crate::keys::CRYPTO_HASHED,
+            42,
+        )
+        .unwrap();
+        let ledger_desc = ledger_kp.hashed_descriptor().unwrap().to_vec();
+        let ledger_commit = ledger_kp.hashed_commitment(0).unwrap();
+        let ledger_receipt = prove_ledger_migration(
+            &bip39_seed,
+            &ledger_path,
+            ledger_addr,
+            KEY_ALG_HASHED_V1_SR25519,
+            &ledger_commit,
+            genesis,
+        )
+        .unwrap();
+        let ledger_parsed = Receipt::try_from_slice(&ledger_receipt).unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-ledger-succinct.borsh"),
+            &ledger_receipt,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-ledger-journal.bin"),
+            &ledger_parsed.journal.bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-ledger-descriptor.bin"),
+            &ledger_desc,
+        )
+        .unwrap();
+
+        // 4. EVM secp256k1 -> HashedV1 Sr25519
+        let evm_path = crate::keys::default_evm_path(0).unwrap();
+        let evm_addr = crate::keys::derive_evm_address(&bip39_seed, &evm_path).unwrap();
+        let evm_mapped = crate::keys::mapped_evm_account(&evm_addr);
+        let evm_rot_seed = crate::keys::derive_evm_hashed_v1_seed(&bip39_seed, &evm_path).unwrap();
+        let evm_kp = crate::keys::Keypair::from_migrated_seed(
+            &evm_rot_seed,
+            evm_mapped,
+            crate::keys::CRYPTO_HASHED,
+            42,
+        )
+        .unwrap();
+        let evm_desc = evm_kp.hashed_descriptor().unwrap().to_vec();
+        let evm_commit = evm_kp.hashed_commitment(0).unwrap();
+        let evm_receipt = prove_evm_migration(
+            &bip39_seed,
+            &evm_path,
+            evm_addr,
+            KEY_ALG_HASHED_V1_SR25519,
+            &evm_commit,
+            genesis,
+        )
+        .unwrap();
+        let evm_parsed = Receipt::try_from_slice(&evm_receipt).unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-evm-succinct.borsh"),
+            &evm_receipt,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-evm-journal.bin"),
+            &evm_parsed.journal.bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures_dir.join("r0-hashed-v1-evm-descriptor.bin"),
+            &evm_desc,
+        )
+        .unwrap();
     }
 }

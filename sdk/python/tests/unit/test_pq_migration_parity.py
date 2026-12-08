@@ -681,7 +681,7 @@ def test_substrate_suri_derivation_matches_sp_core():
     assert ed_derived == bytes(ed_ref.public_key)
 
 
-def test_zk_mnemonic_suri_slh_offline_and_online_roundtrip(tmp_path, monkeypatch):
+def test_zk_mnemonic_suri_rotating_offline_and_online_roundtrip(tmp_path, monkeypatch):
     genesis_hex = "0x" + "55" * 32
     suri_path = "//Alice/soft"
     suri_pw = "vault-pass"
@@ -689,12 +689,12 @@ def test_zk_mnemonic_suri_slh_offline_and_online_roundtrip(tmp_path, monkeypatch
         bittensor_core.derive_substrate_suri_address(MNEMONIC, suri_pw, suri_path, 0)
     )
     target_ss58 = ss58_encode(addr_bytes, 42)
-    proof_file = tmp_path / "suri-slh-proof.json"
+    proof_file = tmp_path / "suri-v1-proof.json"
 
     prover_calls = []
 
-    def fake_prove(phrase, pq_pub, key_alg, genesis_bytes, password, path, address, scheme):
-        prover_calls.append((phrase, len(pq_pub), key_alg, password, path, address, scheme))
+    def fake_prove(phrase, init_commit, key_alg, genesis_bytes, password, path, address, scheme):
+        prover_calls.append((phrase, len(init_commit), key_alg, password, path, address, scheme))
         return b"\xca\xfe\xba\xbe"
 
     monkeypatch.setattr(bittensor_core, "prove_mnemonic_migration", fake_prove)
@@ -714,10 +714,10 @@ def test_zk_mnemonic_suri_slh_offline_and_online_roundtrip(tmp_path, monkeypatch
         kind="mini-secret",
         address=target_ss58,
         derivation_path=suri_path,
-        pq_wallet_name="suri-slh-pq",
+        pq_wallet_name="suri-v1-pq",
         mnemonic_stdin=True,
         passphrase_stdin=True,
-        migration_type="slh-dsa-shake-128s",
+        migration_type="hashed-sr25519",
         genesis_hash=genesis_hex,
         proof_out=proof_file,
         use_mnemonic=True,
@@ -725,18 +725,46 @@ def test_zk_mnemonic_suri_slh_offline_and_online_roundtrip(tmp_path, monkeypatch
     )
     assert len(prover_calls) == 1
     assert prover_calls[0][1] == 32
-    assert prover_calls[0][2] == 2  # KEY_ALG_SLH_DSA_SHAKE128S
+    assert prover_calls[0][2] == 3  # KEY_ALG_HASHED_V1_SR25519
     assert prover_calls[0][3] == suri_pw
     assert prover_calls[0][4] == suri_path
     assert prover_calls[0][5] == addr_bytes
     assert prover_calls[0][6] == 0
 
     pkg = json.loads(proof_file.read_text())
-    assert pkg["scheme"] == "slh-dsa-shake-128s"
-    assert len(bytes.fromhex(pkg["pq_public"].removeprefix("0x"))) == 32
+    assert pkg["version"] == 2
+    assert pkg["scheme"] == "hashed-sr25519"
+    desc_bytes = bytes.fromhex(pkg["descriptor"].removeprefix("0x"))
+    assert len(desc_bytes) == 34 and desc_bytes[:2] == b"\x01\x01"
     assert pkg["proof"] == "0xcafebabe"
 
-    # Submit offline SLH proof package online.
+    # Pre-freeze submission must fail closed when EcFrozen is False.
+    class UnfrozenSub:
+        async def genesis_hash(self):
+            return genesis_hex
+
+        async def get_chain_finalised_head(self):
+            return "0x" + "aa" * 32
+
+        async def query(self, pallet, storage, args, block_hash=None):
+            if storage == "EcFrozen":
+                return False
+            return None
+
+    pre_out = SimpleNamespace(detail=Mock(), error=Mock())
+    pre_ctx = SimpleNamespace(
+        output=pre_out,
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=UnfrozenSub())))
+        ),
+    )
+    with pytest.raises(typer.Exit) as exc:
+        seed.submit_proof_package(pre_ctx, proof_path=proof_file, expected_kind="mini-secret")
+    assert exc.value.exit_code == 1
+    assert "EcFrozen" in pre_out.error.call_args.args[0]
+
+    # Submit offline V1 rotating proof package online once EcFrozen is True.
     submitted = []
 
     class OnlineSub:
@@ -749,8 +777,15 @@ def test_zk_mnemonic_suri_slh_offline_and_online_roundtrip(tmp_path, monkeypatch
         async def query(self, pallet, storage, args, block_hash=None):
             if storage == "EcFrozen":
                 return True
-            if block_hash == "0x" + "dd" * 32 and storage == "PqKeyOf":
-                return {"scheme": "SlhDsaShake128s", "public": pkg["pq_public"]}
+            if block_hash == "0x" + "dd" * 32:
+                if storage == "MigratedAccounts":
+                    return ()
+                if storage == "Accounts":
+                    return {
+                        "descriptor": pq.rotating_descriptor_dict(desc_bytes),
+                        "generation": 0,
+                        "commitment": desc_bytes[2:],
+                    }
             return None
 
         async def compose_call(self, pallet, fn, params):
@@ -771,15 +806,15 @@ def test_zk_mnemonic_suri_slh_offline_and_online_roundtrip(tmp_path, monkeypatch
     seed.submit_proof_package(online_ctx, proof_path=proof_file, expected_kind="mini-secret")
     assert submitted[0][0] == "PqKeys"
     assert submitted[0][1] == "migrate_with_proof"
-    assert submitted[0][2]["scheme"] == "SlhDsaShake128s"
-    assert online_out.detail.call_args.args[1]["bound"] is True
+    assert submitted[0][2]["descriptor"] == pq.rotating_descriptor_dict(desc_bytes)
+    assert online_out.detail.call_args.args[1]["migrated"] is True
 
 
 # When EcFrozen is active, an account previously committed to P384Rolling must be able
-# to escape via ZK proof migration to ml-dsa-65 or slh-dsa-shake-128s, while new
-# P384Rolling commitments remain blocked under EcFrozen.
+# to escape via ZK proof migration to ml-dsa-65 (commitment) or hashed-sr25519 (V1 rotating),
+# while new P384Rolling commitments remain blocked under EcFrozen.
 # PROTECTED_REGRESSION: changes require explicit human approval.
-@pytest.mark.parametrize("target_scheme", ["ml-dsa-65", "slh-dsa-shake-128s"])
+@pytest.mark.parametrize("target_scheme", ["ml-dsa-65", "hashed-sr25519"])
 def test_frozen_p384_rolling_escape_hatch_via_zk_migration(tmp_path, monkeypatch, target_scheme):
     mini = bytes([88]) * 32
     kp = Keypair.create_from_seed(mini, CRYPTO_SR25519)
@@ -787,9 +822,14 @@ def test_frozen_p384_rolling_escape_hatch_via_zk_migration(tmp_path, monkeypatch
     source.regenerate_coldkey(seed=mini, use_password=False, suppress=True, overwrite=True)
 
     submitted_calls = []
+    rotating_seed = bytes(bittensor_core.derive_hashed_v1_migration_seed(mini))
+    rotating_kp = bittensor_core.Keypair.from_migrated_seed(
+        rotating_seed, bytes(kp.public_key), pq.rotating_crypto_type("hashed-sr25519")
+    )
+    rotating_desc = bytes(rotating_kp.hashed_descriptor)
 
     def fake_prove(_mini, pub, alg, _gen):
-        assert alg == (2 if target_scheme == "slh-dsa-shake-128s" else 1)
+        assert alg == (3 if target_scheme == "hashed-sr25519" else 1)
         return b"\x01\x02\x03"
 
     monkeypatch.setattr(bittensor_core, "migrate_proof", fake_prove)
@@ -808,11 +848,15 @@ def test_frozen_p384_rolling_escape_hatch_via_zk_migration(tmp_path, monkeypatch
             if block_hash == "0x" + "aa" * 32 and storage == "PqCommitmentOf":
                 return {"alg": "P384Rolling", "hash": "0x" + "99" * 32}
             if block_hash == "0x" + "ee" * 32:
-                if target_scheme == "slh-dsa-shake-128s" and storage == "PqKeyOf":
-                    slh_pub = bytes(
-                        bittensor_core.SlhPqMigrationKeypair.from_mini_secret(mini).public_key
-                    )
-                    return {"scheme": "SlhDsaShake128s", "public": slh_pub}
+                if target_scheme == "hashed-sr25519":
+                    if storage == "MigratedAccounts":
+                        return ()
+                    if storage == "Accounts":
+                        return {
+                            "descriptor": pq.rotating_descriptor_dict(rotating_desc),
+                            "generation": 0,
+                            "commitment": rotating_desc[2:],
+                        }
                 if target_scheme == "ml-dsa-65" and storage == "PqCommitmentOf":
                     ml_pub = bytes(
                         bittensor_core.PqMigrationKeypair.from_mini_secret(mini).public_key
@@ -851,7 +895,7 @@ def test_frozen_p384_rolling_escape_hatch_via_zk_migration(tmp_path, monkeypatch
         migration_type=target_scheme,
     )
     expected_fn = (
-        "migrate_with_proof" if target_scheme == "slh-dsa-shake-128s" else "migrate_with_commitment"
+        "migrate_with_proof" if target_scheme == "hashed-sr25519" else "migrate_with_commitment"
     )
     assert submitted_calls == [("PqKeys", expected_fn, submitted_calls[0][2])]
     assert out.detail.call_args.args[1]["bound"] is True
@@ -886,14 +930,14 @@ def test_frozen_p384_rolling_escape_hatch_via_zk_migration(tmp_path, monkeypatch
         ("ledger", LEDGER, "m/44'/354'/0'/0'/0'", "migrate_with_seed_proof"),
     ],
 )
-def test_evm_and_ledger_slh_use_in_guest_mnemonic_provers(
+def test_evm_and_ledger_rotating_use_in_guest_mnemonic_provers(
     tmp_path, monkeypatch, kind, addr, path, expected_fn
 ):
     prover_name = f"prove_{kind}_mnemonic_migration"
     called = []
 
-    def _fake_prove(phrase, parsed_path, derived, pub, alg, genesis, passphrase=""):
-        called.append((phrase, len(pub), alg, passphrase))
+    def _fake_prove(phrase, parsed_path, derived, init_commit, alg, genesis, passphrase=""):
+        called.append((phrase, len(init_commit), alg, passphrase))
         return b"\xde\xad"
 
     monkeypatch.setattr(bittensor_core, prover_name, _fake_prove)
@@ -903,10 +947,23 @@ def test_evm_and_ledger_slh_use_in_guest_mnemonic_provers(
     submitted = []
     raw_seed = bytes(bittensor_core.bip39_seed_from_mnemonic(ABANDON, ""))
     parsed_path = bittensor_core.parse_bip32_path(path)
-    pq_seed = bytes(getattr(bittensor_core, f"derive_{kind}_pq_seed")(raw_seed, parsed_path))
-    slh_pub = bytes(bittensor_core.SlhPqMigrationKeypair.from_mini_secret(pq_seed).public_key)
+    rot_seed = bytes(
+        getattr(bittensor_core, f"derive_{kind}_hashed_v1_seed")(raw_seed, parsed_path)
+    )
+    if kind == "evm":
+        derived_h160 = bytes(bittensor_core.derive_evm_address(raw_seed, parsed_path))
+        bound_addr = bytes(bittensor_core.evm_mapped_account(derived_h160))
+    else:
+        bound_addr = bytes(bittensor_core.derive_ledger_address(raw_seed, parsed_path))
+    rot_kp = bittensor_core.Keypair.from_migrated_seed(
+        rot_seed, bound_addr, pq.rotating_crypto_type("hashed-sr25519")
+    )
+    desc_bytes = bytes(rot_kp.hashed_descriptor)
 
     class Sub:
+        def __init__(self, *, frozen: bool):
+            self.frozen = frozen
+
         async def genesis_hash(self):
             return "0x" + "11" * 32
 
@@ -915,9 +972,16 @@ def test_evm_and_ledger_slh_use_in_guest_mnemonic_provers(
 
         async def query(self, pallet, storage, args, block_hash=None):
             if storage == "EcFrozen":
-                return False
-            if block_hash == "0x" + "cc" * 32 and storage in ("PqKeyOf", "PqKeyOfH160"):
-                return {"scheme": "SlhDsaShake128s", "public": slh_pub}
+                return self.frozen
+            if block_hash == "0x" + "cc" * 32:
+                if storage in ("MigratedAccounts", "MigratedH160"):
+                    return () if storage == "MigratedAccounts" else ss58_encode(bound_addr, 42)
+                if storage == "Accounts":
+                    return {
+                        "descriptor": pq.rotating_descriptor_dict(desc_bytes),
+                        "generation": 0,
+                        "commitment": desc_bytes[2:],
+                    }
             return None
 
         async def compose_call(self, pallet, fn, params):
@@ -927,29 +991,57 @@ def test_evm_and_ledger_slh_use_in_guest_mnemonic_provers(
         async def submit_extrinsic(self, _ext, **_kw):
             return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x" + "cc" * 32)
 
+    # Pre-freeze (EcFrozen == False) must reject before proving.
+    pre_out = SimpleNamespace(detail=Mock(), error=Mock())
+    pre_ctx = SimpleNamespace(
+        output=pre_out,
+        wallet_path=str(tmp_path / f"{kind}-pre"),
+        confirm=Mock(),
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=Sub(frozen=False))))
+        ),
+    )
+    with pytest.raises(typer.Exit) as exc:
+        seed.migrate_seed(
+            pre_ctx,
+            kind=kind,
+            address=addr,
+            derivation_path=path,
+            pq_wallet_name=f"{kind}-v1-pre",
+            mnemonic_stdin=True,
+            migration_type="hashed-sr25519",
+        )
+    assert exc.value.exit_code == 1
+    assert "EcFrozen" in pre_out.error.call_args.args[0]
+    assert called == []
+
+    # Post-freeze (EcFrozen == True) succeeds and migrates in place to V1 rotating.
     out = SimpleNamespace(detail=Mock(), error=Mock())
     ctx = SimpleNamespace(
         output=out,
         wallet_path=str(tmp_path / kind),
         confirm=Mock(),
         dry_run=False,
-        run=lambda cb: asyncio.run(cb(SimpleNamespace(_substrate=SimpleNamespace(raw=Sub())))),
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=Sub(frozen=True))))
+        ),
     )
     seed.migrate_seed(
         ctx,
         kind=kind,
         address=addr,
         derivation_path=path,
-        pq_wallet_name=f"{kind}-slh",
+        pq_wallet_name=f"{kind}-v1",
         mnemonic_stdin=True,
-        migration_type="slh-dsa-shake-128s",
+        migration_type="hashed-sr25519",
     )
     assert len(called) == 1
-    assert called[0] == (ABANDON, 32, 2, "")
+    assert called[0] == (ABANDON, 32, 3, "")
     assert submitted[0][0] == "PqKeys"
     assert submitted[0][1] == expected_fn
-    assert submitted[0][2]["scheme"] == "SlhDsaShake128s"
-    assert out.detail.call_args.args[1]["bound"] is True
+    assert submitted[0][2]["descriptor"] == pq.rotating_descriptor_dict(desc_bytes)
+    assert out.detail.call_args.args[1]["migrated"] is True
 
 
 def test_wallet_migrate_cli_help_includes_new_flags():

@@ -35,8 +35,8 @@ crate_dir = "guest-mnemonic"
 elf_filename = "pq-mnemonic-guest-r0"
 embedded_file = "sdk/bittensor-core/guests/pq-mnemonic-guest-r0.elf"
 program_binary = false
-sha256 = "a73c0f904feab5b1e2a947a6ed2793e815a86bc4d96f0f07179c3c31bcdbf41b"
-image_id = "191aca92354ca81e1a48fe2bed83215f1016b3509001e46d34e7aa654c120d8c"
+sha256 = "2469040d483693065ec21a651d63d5d45bb3fb0fd50e25a985ef26216a5880ea"
+image_id = "3186d21a711e90e54dfaf448f0b133acfe79bc49ddff67c0ea79085e32bfc9ce"
 runtime_constant = "RISC0_MNEMONIC_MIGRATION_IMAGE_ID"
 
 # Historical pre-commitment guests retained in pallet-pq-keys for legacy receipt

@@ -522,6 +522,33 @@ class RuntimeCodec:
         )
         return bytes(data), "0x" + bytes(extrinsic_hash).hex()
 
+    def encode_ml_dsa_44_pq_migration_extrinsic(
+        self,
+        call: CallBytes | bytes,
+        *,
+        public_key: bytes,
+        signature: bytes,
+        signature_version: int,
+        era: dict | str,
+        nonce: int,
+        tip: int,
+        tip_asset_id: Optional[int],
+        metadata_hash_enabled: bool = False,
+    ) -> tuple[bytes, str]:
+        """Encode an ML-DSA-44 migration/sudo extrinsic (runtime variant 8)."""
+        data, extrinsic_hash = self._rt.encode_ml_dsa_44_pq_migration_extrinsic(
+            self.call_data(call),
+            public_key=bytes(public_key),
+            signature=bytes(signature),
+            signature_version=signature_version,
+            era=era,
+            nonce=nonce,
+            tip=tip,
+            tip_asset_id=tip_asset_id,
+            metadata_hash_enabled=metadata_hash_enabled,
+        )
+        return bytes(data), "0x" + bytes(extrinsic_hash).hex()
+
     def decode_extrinsic(self, data: bytes | str, *, strict: bool = True) -> Any:
         """Decode one raw extrinsic (hex or bytes) into its plain value dict."""
         if isinstance(data, str):

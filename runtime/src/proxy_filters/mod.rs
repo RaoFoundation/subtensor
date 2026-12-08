@@ -490,11 +490,15 @@ mod tests {
             alg: KeyAlg::MlDsa65,
             hash: Default::default(),
         };
+        let descriptor = subtensor_hashed::Descriptor {
+            version: subtensor_hashed::VERSION,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: [1; 32],
+        };
         let pq_calls = [
             RuntimeCall::PqKeys(PqCall::migrate_with_proof {
                 address: account.clone(),
-                scheme: PqScheme::MlDsa65,
-                pq_public: Default::default(),
+                descriptor,
                 proof: Default::default(),
             }),
             RuntimeCall::PqKeys(PqCall::bind_with_ec_signature {
@@ -506,14 +510,12 @@ mod tests {
             RuntimeCall::PqKeys(PqCall::migrate_with_seed_proof {
                 address: account.clone(),
                 statement: SeedStatement::LedgerEd25519Bip32,
-                scheme: PqScheme::MlDsa65,
-                pq_public: Default::default(),
+                descriptor,
                 proof: Default::default(),
             }),
             RuntimeCall::PqKeys(PqCall::migrate_h160_with_proof {
                 address: Default::default(),
-                scheme: PqScheme::MlDsa65,
-                pq_public: Default::default(),
+                descriptor,
                 proof: Default::default(),
             }),
             RuntimeCall::PqKeys(PqCall::bind_h160_with_ec_signature {
@@ -578,6 +580,11 @@ mod tests {
                 target: RecoveryTarget::Native(subtensor_runtime_common::AccountId::new([0; 32])),
                 scheme: PqScheme::MlDsa65,
                 pq_public: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::bind_sudo_pq_key {
+                scheme: PqScheme::MlDsa44,
+                pq_public: Default::default(),
+                pq_signature: Default::default(),
             }),
         ];
         for proxy_type in all_proxy_types() {

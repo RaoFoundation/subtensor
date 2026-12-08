@@ -45,6 +45,12 @@ pub enum SubtensorSignature {
         next_alg: u8,
         next_hash: sp_core::H256,
     },
+    /// ML-DSA-44 signature for PQ-bound governance/Sudo accounts.
+    #[codec(index = 8)]
+    PqMlDsa44 {
+        signer: AccountId32,
+        sig: sp_runtime::BoundedVec<u8, sp_runtime::traits::ConstU32<2420>>,
+    },
 }
 
 /// Drand's offchain adapter is defined by pallet-drand so that it retains the
@@ -60,6 +66,7 @@ impl Verify for SubtensorSignature {
             // Storage is intentionally not read by this context-free trait. The runtime's
             // CheckedExtrinsic performs PQ verification with its configured PqKeyLookup.
             Self::PqMlDsa65 { .. }
+            | Self::PqMlDsa44 { .. }
             | Self::PqSlhDsaShake128s { .. }
             | Self::PqMlDsa65Reveal { .. }
             | Self::P384Rolling { .. }

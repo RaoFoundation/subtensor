@@ -173,6 +173,8 @@ def _fee_placeholder_signature(keypair: Any) -> bytes:
             return account + bytes(3309)
         if getattr(keypair, "crypto_type", None) == 6:
             return account + bytes(7856)
+        if getattr(keypair, "crypto_type", None) == 8:
+            return account + bytes(2420)
         raise ValueError("unsupported PQ migration signature variant for fee estimation")
     if getattr(keypair, "crypto_type", None) == CRYPTO_ECDSA:
         return bytes(ECDSA_SIGNATURE_LEN)
@@ -1606,7 +1608,22 @@ class SubstrateConnection:
                 rotating_pq_outer_signer=mldsa,
             )
             if sudo_mode not in ("disabled_pause_only", "full"):
-                raise SubstrateRequestException("hashed accounts are not enabled on this chain")
+                migrated_v1 = False
+                if not mldsa:
+                    try:
+                        migrated_v1 = (
+                            await self.query(
+                                "PqKeys",
+                                "MigratedAccounts",
+                                [keypair.ss58_address],
+                                block_hash=block_hash,
+                            )
+                            is not None
+                        )
+                    except Exception:
+                        migrated_v1 = False
+                if not migrated_v1:
+                    raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
                 "HashedAccounts",
@@ -1929,8 +1946,8 @@ class SubstrateConnection:
         ``(3, 4, 5, 6, 7)`` to prepare a full-payload PQ migration extrinsic
         for an external PQ signer.
         """
-        if pq_migration and crypto_type not in (3, 4, 5, 6, 7):
-            raise ValueError("pq_migration=True requires crypto_type in (3, 4, 5, 6, 7)")
+        if pq_migration and crypto_type not in (3, 4, 5, 6, 7, 8):
+            raise ValueError("pq_migration=True requires crypto_type in (3, 4, 5, 6, 7, 8)")
         codec = await self._runtimes.codec_at(None)
         if nonce is None:
             nonce = await self._nonces.next_for(address, use_cache=False)

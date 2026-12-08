@@ -282,15 +282,25 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         if let Preamble::Signed(address, signature, extension) = &mut xt.0.preamble {
             if matches!(
                 signature,
-                Signature::PqMlDsa65 { .. }
+                Signature::PqMlDsa44 { .. }
+                    | Signature::PqMlDsa65 { .. }
                     | Signature::PqSlhDsaShake128s { .. }
                     | Signature::PqMlDsa65Reveal { .. }
-            ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa65 { signer, .. } | Signature::PqSlhDsaShake128s { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
+            ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa44 { signer, .. } | Signature::PqMlDsa65 { signer, .. } | Signature::PqSlhDsaShake128s { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
                 && !xt.0.function.is_self_contained()
             {
                 let payload = (&xt.0.function, &extension.0, extension.0.implicit()?).encode();
                 let mut scheme = None;
                 let verified = match signature {
+                    Signature::PqMlDsa44 { signer, sig } => {
+                        scheme = Some(pallet_pq_keys::PqScheme::MlDsa44);
+                        crate::PqKeys::verify_account_signature(
+                            signer,
+                            pallet_pq_keys::PqScheme::MlDsa44,
+                            sig,
+                            &payload,
+                        )
+                    }
                     Signature::PqMlDsa65 { signer, sig } => {
                         scheme = Some(pallet_pq_keys::PqScheme::MlDsa65);
                         crate::PqKeys::verify_account_signature(
@@ -439,7 +449,8 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             }
             if matches!(
                 signature,
-                Signature::PqMlDsa65 { .. }
+                Signature::PqMlDsa44 { .. }
+                    | Signature::PqMlDsa65 { .. }
                     | Signature::PqSlhDsaShake128s { .. }
                     | Signature::PqMlDsa65Reveal { .. }
                     | Signature::P384RollingTransition { .. }
@@ -457,7 +468,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     .map_err(|_| InvalidTransaction::BadProof)?;
                 let account = authorization.account();
                 let pq_authorization = match &authorization {
-                    AccountAuthorization::V1(_) => pallet_pq_keys::PqAuthorization::Classical,
+                    AccountAuthorization::V1(_) => {
+                        if crate::PqKeys::is_migrated(&account) {
+                            pallet_pq_keys::PqAuthorization::HashedRotating
+                        } else {
+                            pallet_pq_keys::PqAuthorization::Classical
+                        }
+                    }
                     AccountAuthorization::Falcon(_) | AccountAuthorization::MlDsa(_) => {
                         pallet_pq_keys::PqAuthorization::HashedPq
                     }
@@ -526,13 +543,24 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                                 return Err(InvalidTransaction::BadProof.into());
                             }
                         }
+                        // Accounts migrated in place via PqKeys remain usable during EcFrozen
+                        // and even if HashedAccountsEnabled is false, without waiving fees or
+                        // enabling unregistered auto-registration.
+                        let v1_mode = if !is_unregistered
+                            && sudo_mode == pallet_hashed_accounts::SudoOverrideMode::None
+                            && crate::PqKeys::is_migrated(&account)
+                        {
+                            pallet_hashed_accounts::SudoOverrideMode::DisabledPauseOnly
+                        } else {
+                            sudo_mode
+                        };
                         crate::HashedAccounts::check_authorization_with_mode(
                             &account,
                             address.scheme,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
-                            sudo_mode,
+                            v1_mode,
                         )
                         .map_err(|_| InvalidTransaction::BadProof)?;
                         if !is_unregistered
@@ -684,6 +712,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
         if matches!(
             &xt.0.preamble,
             Preamble::Signed(Address::Raw(_), _, _)
+                | Preamble::Signed(_, Signature::PqMlDsa44 { .. }, _)
                 | Preamble::Signed(_, Signature::PqMlDsa65 { .. }, _)
                 | Preamble::Signed(_, Signature::PqSlhDsaShake128s { .. }, _)
                 | Preamble::Signed(_, Signature::PqMlDsa65Reveal { .. }, _)
@@ -730,6 +759,7 @@ impl GetDispatchInfo for CheckedExtrinsic {
                 }
                 let len = u32::try_from(self.inner.function.encoded_size()).unwrap_or(u32::MAX);
                 let verify_weight = match self.pq_scheme {
+                    Some(pallet_pq_keys::PqScheme::MlDsa44) => <Runtime as pallet_pq_keys::Config>::WeightInfo::ml_dsa_44_signature_verify(len),
                     Some(pallet_pq_keys::PqScheme::MlDsa65) => <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len),
                     Some(pallet_pq_keys::PqScheme::SlhDsaShake128s) => <Runtime as pallet_pq_keys::Config>::WeightInfo::slh_dsa_shake_128s_signature_verify(len),
                     None => Weight::zero(),

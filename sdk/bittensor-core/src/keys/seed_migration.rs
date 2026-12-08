@@ -11,6 +11,8 @@ use crate::error::CoreError;
 
 pub const LEDGER_PQ_DOMAIN: &[u8] = pq_seed_statement::LEDGER_PQ_DOMAIN;
 pub const EVM_PQ_DOMAIN: &[u8] = pq_seed_statement::EVM_PQ_DOMAIN;
+pub const LEDGER_HASHED_V1_DOMAIN: &[u8] = b"bittensor/hashed/v1/ledger-ed25519";
+pub const EVM_HASHED_V1_DOMAIN: &[u8] = b"bittensor/hashed/v1/evm-secp256k1";
 pub const HARDENED: u32 = 0x8000_0000;
 pub const LEDGER_COIN_TYPE: u32 = 354;
 
@@ -109,6 +111,27 @@ pub fn derive_ledger_pq_seed(
 
 pub fn derive_evm_pq_seed(seed: &[u8; 64], path: &[u32]) -> Result<Zeroizing<[u8; 32]>, CoreError> {
     try_pq_seed_from_bip39(seed, path, EVM_PQ_DOMAIN)
+        .map(Zeroizing::new)
+        .map_err(crypto_err)
+}
+
+/// Derive a deterministic 32-byte V1 rotating master seed for a Ledger Ed25519 account.
+pub fn derive_ledger_hashed_v1_seed(
+    seed: &[u8; 64],
+    path: &[u32],
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    try_validate_ledger_path(path).map_err(crypto_err)?;
+    try_pq_seed_from_bip39(seed, path, LEDGER_HASHED_V1_DOMAIN)
+        .map(Zeroizing::new)
+        .map_err(crypto_err)
+}
+
+/// Derive a deterministic 32-byte V1 rotating master seed for an EVM secp256k1 account.
+pub fn derive_evm_hashed_v1_seed(
+    seed: &[u8; 64],
+    path: &[u32],
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    try_pq_seed_from_bip39(seed, path, EVM_HASHED_V1_DOMAIN)
         .map(Zeroizing::new)
         .map_err(crypto_err)
 }

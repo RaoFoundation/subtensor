@@ -56,6 +56,7 @@ serde_json = { version = "1.0.132", features = ["arbitrary_precision"] }
 sha2 = "0.10.8"
 sha2-p384 = { package = "sha2", version = "0.11.3" }
 sha3 = { version = "0.10", default-features = false }
+fips204 = { path = "../../vendor/fips204", default-features = false, features = ["ml-dsa-44", "ml-dsa-65"] }
 fips205 = { path = "../../vendor/fips205", default-features = false, features = ["slh-dsa-shake-128s"] }
 sodiumoxide = { version = "0.2", default-features = false, features = ["std"], optional = true }
 # std is host-only: sp-core/std links the C secp256k1 for ecdsa, which can't

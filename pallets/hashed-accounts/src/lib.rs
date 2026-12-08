@@ -633,6 +633,32 @@ pub mod pallet {
             Accounts::<T>::contains_key(account)
         }
 
+        /// Bind an existing permanent `AccountId` in place to a V1 rotating Sr25519/Ed25519
+        /// authorization record during an EC-break migration (no registration deposit or
+        /// `EvmAliases` mutation; preserves existing account state and balances).
+        pub fn migrate_classical_in_place(
+            account: &AccountId32,
+            descriptor: Descriptor,
+        ) -> DispatchResult {
+            ensure!(descriptor.is_supported(), Error::<T>::UnsupportedDescriptor);
+            ensure!(
+                !Self::is_protected(account) && !StatelessPqAuthorities::<T>::contains_key(account),
+                Error::<T>::AuthenticationKindConflict
+            );
+            if frame_system::Pallet::<T>::sufficients(account) == 0 {
+                frame_system::Pallet::<T>::inc_sufficients(account);
+            }
+            Accounts::<T>::insert(
+                account,
+                AccountRecord {
+                    descriptor,
+                    generation: 0,
+                    commitment: descriptor.initial_commitment,
+                },
+            );
+            Ok(())
+        }
+
         /// Read-only transaction validation. This never advances the key.
         /// Check the already authenticated v4 signer against the hidden commitment.
         pub fn check_authorization(

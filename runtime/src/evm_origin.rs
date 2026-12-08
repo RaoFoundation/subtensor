@@ -80,8 +80,8 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
     }
 
     fn authority_check_weight() -> Weight {
-        // EvmAliases + PqKeyOfH160 + PqCommitmentOfH160 + PqKeyOf + PqCommitmentOf + EcFrozen
-        <crate::Runtime as frame_system::Config>::DbWeight::get().reads(6)
+        // EvmAliases + MigratedH160 + MigratedAccounts + PqKeyOfH160 + PqCommitmentOfH160 + PqKeyOf + PqCommitmentOf + EcFrozen
+        <crate::Runtime as frame_system::Config>::DbWeight::get().reads(8)
     }
 
     fn allow_contract_origin(address: H160) -> bool {
@@ -121,7 +121,8 @@ pub fn check_hashed_alias_available(account: &AccountId32) -> DispatchResult {
     );
     let backing = legacy_backing_account(address);
     ensure!(
-        !pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+        !pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
             && !pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address),
         DispatchError::Other("HashedEvmPqBound")
     );
@@ -220,7 +221,9 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
     // 220: this H160 now requires its bound or committed PQ authorization.
     // 221: all Ethereum ECDSA authorization is frozen by governance.
     let mapped = legacy_backing_account(*address);
-    if pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+    if pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
+        || pallet_pq_keys::MigratedAccounts::<crate::Runtime>::contains_key(&mapped)
+        || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
         || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
         || pallet_pq_keys::PqKeyOf::<crate::Runtime>::contains_key(&mapped)
         || pallet_pq_keys::PqCommitmentOf::<crate::Runtime>::contains_key(&mapped)
@@ -245,6 +248,7 @@ where
 
     fn try_address_origin(address: &H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
         if address.is_zero()
+            || pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
             || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
             || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
         {
@@ -260,7 +264,8 @@ where
                         AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20]
                             && (!frozen
                                 || pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(&who)
-                                || pallet_pq_keys::is_hashed_pq_authorized_account(&who))
+                                || pallet_pq_keys::is_hashed_pq_authorized_account(&who)
+                                || pallet_pq_keys::is_hashed_rotating_authorized_account(&who))
                     }
                 } =>
             {

@@ -8,4 +8,4 @@ mod hid;
 #[cfg(feature = "ledger")]
 pub mod ledger;
 mod pq_migration;
-pub use pq_migration::{PqMigrationSigner, SlhPqMigrationSigner};
+pub use pq_migration::{MlDsa44PqMigrationSigner, PqMigrationSigner, SlhPqMigrationSigner};

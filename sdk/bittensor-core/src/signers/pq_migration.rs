@@ -3,8 +3,9 @@
 use crate::{
     error::CoreError,
     keys::{
-        P384RollingKeypair, P384RollingSignature, P384TransitionSignature, PqMigrationKeypair,
-        PqMigrationSignature, SlhPqMigrationKeypair, SlhPqMigrationSignature,
+        MlDsa44PqMigrationKeypair, MlDsa44PqMigrationSignature, P384RollingKeypair,
+        P384RollingSignature, P384TransitionSignature, PqMigrationKeypair, PqMigrationSignature,
+        SlhPqMigrationKeypair, SlhPqMigrationSignature,
     },
 };
 
@@ -104,6 +105,34 @@ impl SlhPqMigrationSigner {
     }
 
     pub fn into_parts(self) -> (SlhPqMigrationKeypair, [u8; 32]) {
+        (self.key, self.address)
+    }
+}
+
+#[derive(Clone)]
+pub struct MlDsa44PqMigrationSigner {
+    key: MlDsa44PqMigrationKeypair,
+    address: [u8; 32],
+}
+
+impl MlDsa44PqMigrationSigner {
+    pub fn new(key: MlDsa44PqMigrationKeypair, address: [u8; 32]) -> Self {
+        Self { key, address }
+    }
+
+    pub fn address(&self) -> [u8; 32] {
+        self.address
+    }
+
+    pub fn public_key(&self) -> &[u8; 1312] {
+        self.key.public_key()
+    }
+
+    pub fn sign(&self, payload: &[u8]) -> Result<MlDsa44PqMigrationSignature, CoreError> {
+        self.key.sign_for_address(self.address, payload)
+    }
+
+    pub fn into_parts(self) -> (MlDsa44PqMigrationKeypair, [u8; 32]) {
         (self.key, self.address)
     }
 }

@@ -106,6 +106,7 @@ thread_local! {
 impl Config for Test {
     type EvmAddressMapping = pallet_evm::HashedAddressMapping<sp_runtime::traits::BlakeTwo256>;
     type BindGuard = Guard;
+    type RotatingAccountBinder = ();
     type MigrationAccountState = AccountState;
     type MigrationProofVerifier = CountingVerifier;
     type FreezeOrigin = frame_system::EnsureRoot<AccountId32>;
@@ -137,11 +138,18 @@ fn public(seed: [u8; 32]) -> BoundedVec<u8, ConstU32<{ ML_DSA_65_PUBLIC_KEY_LEN 
         .unwrap()
 }
 
+fn descriptor(byte: u8) -> subtensor_hashed::Descriptor {
+    subtensor_hashed::Descriptor {
+        version: subtensor_hashed::VERSION,
+        scheme: subtensor_hashed::Scheme::Sr25519,
+        initial_commitment: [byte; 32],
+    }
+}
+
 fn migration(byte: u8) -> Call<Test> {
     Call::migrate_with_proof {
         address: account(byte),
-        scheme: PqScheme::MlDsa65,
-        pq_public: public([byte; 32]),
+        descriptor: descriptor(byte),
         proof: b"valid".to_vec().try_into().unwrap(),
     }
 }
@@ -150,12 +158,12 @@ fn migration(byte: u8) -> Call<Test> {
 #[test]
 fn proof_migrations_bypass_classical_binding_preconditions_only() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         assert_noop!(
             PqKeys::migrate_with_proof(
                 RuntimeOrigin::none(),
                 account(7),
-                PqScheme::MlDsa65,
-                public([7; 32]),
+                descriptor(7),
                 b"valid".to_vec().try_into().unwrap(),
             ),
             Error::<Test>::AccountStateRequired
@@ -163,8 +171,7 @@ fn proof_migrations_bypass_classical_binding_preconditions_only() {
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             account(8),
-            PqScheme::MlDsa65,
-            public([8; 32]),
+            descriptor(8),
             b"valid".to_vec().try_into().unwrap(),
         ));
         System::set_block_number(2);
@@ -172,8 +179,7 @@ fn proof_migrations_bypass_classical_binding_preconditions_only() {
             PqKeys::migrate_with_proof(
                 RuntimeOrigin::none(),
                 account(9),
-                PqScheme::MlDsa65,
-                public([9; 32]),
+                descriptor(9),
                 b"valid".to_vec().try_into().unwrap(),
             ),
             Error::<Test>::BindingNotAllowed
@@ -185,6 +191,7 @@ fn proof_migrations_bypass_classical_binding_preconditions_only() {
 #[test]
 fn pre_dispatch_repeats_only_inexpensive_checks() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         let call = migration(1);
         assert_ok!(PqKeys::validate_unsigned(
             TransactionSource::External,
@@ -196,8 +203,7 @@ fn pre_dispatch_repeats_only_inexpensive_checks() {
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             account(1),
-            PqScheme::MlDsa65,
-            public([1; 32]),
+            descriptor(1),
             b"valid".to_vec().try_into().unwrap(),
         ));
         assert_eq!(PROOF_CALLS.with(|calls| calls.get()), 2);
@@ -264,6 +270,7 @@ fn only_identical_bindings_are_idempotent() {
 #[test]
 fn stale_migration_count_does_not_apply_to_a_later_block() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         MigrationsThisBlock::<Test>::put(u32::MAX);
         MigrationsBlockNumber::<Test>::kill();
         assert_ok!(PqKeys::validate_unsigned(
@@ -273,8 +280,7 @@ fn stale_migration_count_does_not_apply_to_a_later_block() {
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             account(1),
-            PqScheme::MlDsa65,
-            public([1; 32]),
+            descriptor(1),
             b"valid".to_vec().try_into().unwrap(),
         ));
         assert_eq!(MigrationsThisBlock::<Test>::get(), 1);

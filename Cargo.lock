@@ -11652,6 +11652,7 @@ dependencies = [
  "sp-runtime",
  "sp-std",
  "substrate-bip39",
+ "subtensor-hashed",
  "subtensor-macros",
  "subtensor-pq-consensus",
  "subtensor-runtime-common",

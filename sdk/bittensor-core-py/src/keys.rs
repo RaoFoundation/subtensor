@@ -182,6 +182,74 @@ impl Keypair {
         })
     }
 
+    /// Restore public metadata for a V1 rotating wallet bound in place on an existing permanent account.
+    #[staticmethod]
+    #[pyo3(signature = (descriptor, account, ss58_format=DEFAULT_SS58_FORMAT))]
+    fn from_hashed_descriptor_for_account(
+        descriptor: &[u8],
+        account: &[u8],
+        ss58_format: u16,
+    ) -> PyResult<Self> {
+        let account: [u8; 32] = account
+            .try_into()
+            .map_err(|_| value_err("migrated account ID must be exactly 32 bytes"))?;
+        Ok(Self {
+            inner: keys::Keypair::from_hashed_descriptor_for_account(
+                descriptor,
+                account,
+                ss58_format,
+            )
+            .map_err(to_py_err)?,
+        })
+    }
+
+    /// Construct a V1 rotating wallet from a 32-byte master seed bound in place to ``account``.
+    #[staticmethod]
+    #[pyo3(signature = (master_seed, account, crypto_type=keys::CRYPTO_HASHED, ss58_format=DEFAULT_SS58_FORMAT))]
+    fn from_migrated_seed(
+        master_seed: &[u8],
+        account: &[u8],
+        crypto_type: u8,
+        ss58_format: u16,
+    ) -> PyResult<Self> {
+        let master_seed: &[u8; 32] = master_seed
+            .try_into()
+            .map_err(|_| value_err("hashed master seed must be exactly 32 bytes"))?;
+        let account: [u8; 32] = account
+            .try_into()
+            .map_err(|_| value_err("migrated account ID must be exactly 32 bytes"))?;
+        Ok(Self {
+            inner: keys::Keypair::from_migrated_seed(
+                master_seed,
+                account,
+                crypto_type,
+                ss58_format,
+            )
+            .map_err(to_py_err)?,
+        })
+    }
+
+    /// Bind this V1 rotating keypair in place to an existing permanent 32-byte AccountId.
+    fn with_migrated_account(&self, account: &[u8]) -> PyResult<Self> {
+        let account: [u8; 32] = account
+            .try_into()
+            .map_err(|_| value_err("migrated account ID must be exactly 32 bytes"))?;
+        Ok(Self {
+            inner: self
+                .inner
+                .with_migrated_account(account)
+                .map_err(to_py_err)?,
+        })
+    }
+
+    /// Permanent migrated AccountId32 when this V1 rotating wallet was bound in place.
+    #[getter]
+    fn migrated_account_id<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.inner
+            .migrated_account_id()
+            .map(|account| PyBytes::new(py, &account))
+    }
+
     fn public_only(&self) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.public_only().map_err(to_py_err)?,
@@ -588,8 +656,45 @@ fn save_password_to_environment(env_var_name: &str, password: &str) -> PyResult<
     keyfiles::save_password_to_environment(env_var_name, password).map_err(to_py_err)
 }
 
+#[pyfunction]
+fn hashed_v1_alg_byte(crypto_type: u8) -> PyResult<u8> {
+    keys::hashed_v1_alg_byte(crypto_type).map_err(to_py_err)
+}
+
+#[pyfunction]
+fn derive_hashed_v1_migration_seed<'py>(
+    py: Python<'py>,
+    mini_secret: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let mini: &[u8; 32] = mini_secret
+        .try_into()
+        .map_err(|_| value_err("mini secret must be exactly 32 bytes"))?;
+    let seed = keys::derive_hashed_v1_migration_seed(mini);
+    Ok(PyBytes::new(py, seed.as_slice()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (mnemonic, password=None, suri_path="", classical_scheme=0))]
+fn derive_substrate_suri_hashed_v1_seed<'py>(
+    py: Python<'py>,
+    mnemonic: &str,
+    password: Option<&str>,
+    suri_path: &str,
+    classical_scheme: u8,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let seed =
+        keys::derive_substrate_suri_hashed_v1_seed(mnemonic, password, suri_path, classical_scheme)
+            .map_err(to_py_err)?;
+    Ok(PyBytes::new(py, seed.as_slice()))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Keypair>()?;
+    m.add_function(wrap_pyfunction!(hashed_v1_alg_byte, m)?)?;
+    m.add_function(wrap_pyfunction!(derive_hashed_v1_migration_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(derive_substrate_suri_hashed_v1_seed, m)?)?;
+    m.add("KEY_ALG_HASHED_V1_SR25519", keys::KEY_ALG_HASHED_V1_SR25519)?;
+    m.add("KEY_ALG_HASHED_V1_ED25519", keys::KEY_ALG_HASHED_V1_ED25519)?;
     m.add_function(wrap_pyfunction!(verify, m)?)?;
     m.add_function(wrap_pyfunction!(verify_strict, m)?)?;
     m.add_function(wrap_pyfunction!(ss58_decode, m)?)?;

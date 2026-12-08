@@ -25,6 +25,13 @@ pub const PQ_TRANSACTION_CONTEXT: &[u8] = b"bittensor/pq-keys/v1/transaction";
 pub const PQ_MIGRATION_SIGNATURE_VERSION: u8 = 3;
 /// Runtime `SubtensorSignature::PqSlhDsaShake128s` variant index.
 pub const PQ_SLH_MIGRATION_SIGNATURE_VERSION: u8 = 6;
+/// Runtime `SubtensorSignature::PqMlDsa44` variant index (Sudo/governance PQ key).
+pub const PQ_ML_DSA_44_SIGNATURE_VERSION: u8 = 8;
+pub const PQ_ML_DSA_44_PUBLIC_KEY_LEN: usize = 1312;
+pub const PQ_ML_DSA_44_SIGNATURE_LEN: usize = 2420;
+pub const PQ_ML_DSA_44_KEY_TYPE: &str = "ml-dsa-44";
+const ML_DSA_44_DERIVATION_DOMAIN: &[u8] = b"bittensor/ml-dsa-44";
+const ML_DSA_44_BINDING_CONTEXT: &[u8; 27] = b"bittensor/pq-bind/ml-dsa-44";
 pub const PQ_SLH_PUBLIC_KEY_LEN: usize = slh::PK_LEN;
 pub const PQ_SLH_SIGNATURE_LEN: usize = slh::SIG_LEN;
 pub const PQ_SLH_KEY_TYPE: &str = "slh-dsa-shake-128s";
@@ -632,6 +639,216 @@ pub fn slh_pq_keypair_from_keyfile_data(
     }
     seed.copy_from_slice(&raw_seed);
     let key = SlhPqMigrationKeypair::from_pq_seed_ref(&seed);
+    if key.public != public {
+        return Err(CoreError::Keyfile(
+            "PQ keyfile public key does not match its secret seed".into(),
+        ));
+    }
+    if let Some(stored) = keyfile.ss58_address.as_deref() {
+        if super::public_key_from_ss58(stored)? != address {
+            return Err(CoreError::Keyfile("PQ keyfile address mismatch".into()));
+        }
+    }
+    Ok((key, address))
+}
+
+/// Derive FIPS 204 ML-DSA-44 ξ from a Substrate mini secret or raw 32-byte seed.
+pub fn derive_ml_dsa_44_seed(mini_secret: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let mut hasher = Blake2b::<U32>::new();
+    Digest::update(&mut hasher, mini_secret);
+    Digest::update(&mut hasher, ML_DSA_44_DERIVATION_DOMAIN);
+    Zeroizing::new(hasher.finalize().into())
+}
+
+fn ml_dsa_44_public_from_seed(seed: &[u8; 32]) -> [u8; PQ_ML_DSA_44_PUBLIC_KEY_LEN] {
+    use fips204::traits::{KeyGen as _, SerDes as _};
+    let (public, _) = fips204::ml_dsa_44::KG::keygen_from_seed(seed);
+    public.into_bytes()
+}
+
+/// An ML-DSA-44 governance/Sudo key bound directly to `Sudo::Key` via `bind_sudo_pq_key`.
+#[derive(Clone)]
+pub struct MlDsa44PqMigrationKeypair {
+    seed: Zeroizing<[u8; 32]>,
+    public: [u8; PQ_ML_DSA_44_PUBLIC_KEY_LEN],
+}
+
+impl MlDsa44PqMigrationKeypair {
+    pub fn generate() -> Result<Self, CoreError> {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        OsRng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| crypto_err("PQ key generation randomness unavailable"))?;
+        Ok(Self::from_pq_seed_ref(&seed))
+    }
+
+    pub fn from_mini_secret(mini_secret: &[u8; 32]) -> Self {
+        let seed = derive_ml_dsa_44_seed(mini_secret);
+        Self::from_pq_seed_ref(&seed)
+    }
+
+    #[doc(hidden)]
+    pub fn from_pq_seed_ref(seed: &[u8; 32]) -> Self {
+        let seed = Zeroizing::new(*seed);
+        let public = ml_dsa_44_public_from_seed(&seed);
+        Self { seed, public }
+    }
+
+    pub fn from_mnemonic(mnemonic: &str, password: Option<&str>) -> Result<Self, CoreError> {
+        Ok(Self::from_mini_secret(&*mini_secret_from_mnemonic(
+            mnemonic, password,
+        )?))
+    }
+
+    pub fn public_key(&self) -> &[u8; PQ_ML_DSA_44_PUBLIC_KEY_LEN] {
+        &self.public
+    }
+
+    #[doc(hidden)]
+    pub fn pq_seed_bytes(&self) -> Zeroizing<[u8; 32]> {
+        self.seed.clone()
+    }
+
+    pub fn sign_sudo_binding(
+        &self,
+        genesis_hash: [u8; 32],
+        account: [u8; 32],
+    ) -> Result<[u8; PQ_ML_DSA_44_SIGNATURE_LEN], CoreError> {
+        let mut randomness = Zeroizing::new([0u8; 32]);
+        OsRng
+            .try_fill_bytes(randomness.as_mut())
+            .map_err(|_| crypto_err("PQ signing randomness unavailable"))?;
+        self.sign_message_with_randomness(
+            &ml_dsa_44_binding_payload(genesis_hash, account),
+            &randomness,
+        )
+    }
+
+    pub fn sign_for_address(
+        &self,
+        address: [u8; 32],
+        payload: &[u8],
+    ) -> Result<MlDsa44PqMigrationSignature, CoreError> {
+        let mut randomness = Zeroizing::new([0u8; 32]);
+        OsRng
+            .try_fill_bytes(randomness.as_mut())
+            .map_err(|_| crypto_err("PQ signing randomness unavailable"))?;
+        let sig = self.sign_message_with_randomness(payload, &randomness)?;
+        Ok(MlDsa44PqMigrationSignature {
+            signer: address,
+            sig,
+        })
+    }
+
+    pub fn sign_message_with_randomness(
+        &self,
+        message: &[u8],
+        randomness: &[u8; 32],
+    ) -> Result<[u8; PQ_ML_DSA_44_SIGNATURE_LEN], CoreError> {
+        use fips204::traits::{KeyGen as _, Signer as _};
+        let (_, private) = fips204::ml_dsa_44::KG::keygen_from_seed(&self.seed);
+        private
+            .try_sign_with_seed(randomness, message, PQ_TRANSACTION_CONTEXT)
+            .map_err(crypto_err)
+    }
+}
+
+#[derive(codec::Encode)]
+pub struct MlDsa44PqMigrationSignature {
+    pub signer: [u8; 32],
+    pub sig: [u8; PQ_ML_DSA_44_SIGNATURE_LEN],
+}
+
+fn ml_dsa_44_binding_payload(genesis_hash: [u8; 32], account: [u8; 32]) -> Vec<u8> {
+    use codec::Encode;
+    (
+        sp_core::H256(genesis_hash),
+        sp_core::crypto::AccountId32::new(account),
+        ML_DSA_44_BINDING_CONTEXT,
+    )
+        .encode()
+}
+
+pub fn verify_ml_dsa_44_pq_transaction(
+    public: &[u8; PQ_ML_DSA_44_PUBLIC_KEY_LEN],
+    payload: &[u8],
+    signature: &[u8; PQ_ML_DSA_44_SIGNATURE_LEN],
+) -> bool {
+    use fips204::traits::{SerDes as _, Verifier as _};
+    fips204::ml_dsa_44::PublicKey::try_from_bytes(*public)
+        .is_ok_and(|key| key.verify(payload, signature, PQ_TRANSACTION_CONTEXT))
+}
+
+pub fn verify_ml_dsa_44_sudo_binding(
+    public: &[u8; PQ_ML_DSA_44_PUBLIC_KEY_LEN],
+    genesis_hash: [u8; 32],
+    account: [u8; 32],
+    signature: &[u8; PQ_ML_DSA_44_SIGNATURE_LEN],
+) -> bool {
+    use fips204::traits::{SerDes as _, Verifier as _};
+    fips204::ml_dsa_44::PublicKey::try_from_bytes(*public).is_ok_and(|key| {
+        key.verify(
+            &ml_dsa_44_binding_payload(genesis_hash, account),
+            signature,
+            PQ_TRANSACTION_CONTEXT,
+        )
+    })
+}
+
+#[cfg(feature = "host")]
+pub fn ml_dsa_44_pq_keyfile_data(
+    key: &MlDsa44PqMigrationKeypair,
+    address: [u8; 32],
+    ss58_format: u16,
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    let keyfile = PqKeyfileJson {
+        account_id: format!("0x{}", hex::encode(address)),
+        ss58_address: Some(super::ss58_from_public(address, ss58_format)),
+        pq_public_key: format!("0x{}", hex::encode(key.public)),
+        secret_seed: encode_prefixed_hex(key.seed.as_slice()),
+        crypto_type: super::CRYPTO_SR25519,
+        key_type: "pqMigrationMlDsa44".into(),
+        version: 1,
+    };
+    serde_json::to_vec(&keyfile)
+        .map(Zeroizing::new)
+        .map_err(|error| CoreError::Keyfile(error.to_string()))
+}
+
+#[cfg(feature = "host")]
+pub fn ml_dsa_44_pq_keypair_from_keyfile_data(
+    data: &[u8],
+    expected_address: Option<[u8; 32]>,
+) -> Result<(MlDsa44PqMigrationKeypair, [u8; 32]), CoreError> {
+    let keyfile: PqKeyfileJson = serde_json::from_slice(data)
+        .map_err(|error| CoreError::Keyfile(format!("invalid PQ keyfile: {error}")))?;
+    let invalid = || CoreError::Keyfile("invalid ML-DSA-44 PQ keyfile".into());
+    if keyfile.key_type != "pqMigrationMlDsa44"
+        || keyfile.version != 1
+        || keyfile.crypto_type != super::CRYPTO_SR25519
+    {
+        return Err(invalid());
+    }
+    let address: [u8; 32] = decode_hex_field(&keyfile.account_id)?
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid())?;
+    if expected_address.is_some_and(|expected| expected != address) {
+        return Err(CoreError::Keyfile(
+            "PQ keyfile does not match the requested bound address".into(),
+        ));
+    }
+    let public: [u8; PQ_ML_DSA_44_PUBLIC_KEY_LEN] = decode_hex_field(&keyfile.pq_public_key)?
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid())?;
+    let raw_seed = decode_secret_hex_field(&keyfile.secret_seed)?;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if raw_seed.len() != 32 {
+        return Err(invalid());
+    }
+    seed.copy_from_slice(&raw_seed);
+    let key = MlDsa44PqMigrationKeypair::from_pq_seed_ref(&seed);
     if key.public != public {
         return Err(CoreError::Keyfile(
             "PQ keyfile public key does not match its secret seed".into(),

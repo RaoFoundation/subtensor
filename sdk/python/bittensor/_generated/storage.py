@@ -571,3 +571,5 @@ class PqKeys:
     EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
     MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')
     MigrationsBlockNumber = Item('PqKeys', 'MigrationsBlockNumber', 'u32')
+    MigratedAccounts = Item('PqKeys', 'MigratedAccounts', '()')
+    MigratedH160 = Item('PqKeys', 'MigratedH160', 'AccountId32')

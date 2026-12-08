@@ -26,7 +26,7 @@ unless you specifically need to force one path.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L127-L142), [`SubtensorModule.commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L2071-L2089), [`SubtensorModule.set_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3380-L3404), [`SubtensorModule.commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3445-L3465) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L127-L142), [`SubtensorModule.commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L2086-L2104), [`SubtensorModule.set_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3395-L3419), [`SubtensorModule.commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3460-L3480) |
 
 ## Parameters
 
@@ -84,8 +84,8 @@ result = sub.execute_tool("set_weights", {...}, wallet)
 | Chain call | Source |
 | --- | --- |
 | `SubtensorModule.set_mechanism_weights` | [`pallets/subtensor/src/macros/dispatches.rs#L129`](/code/pallets/subtensor/src/macros/dispatches.rs#L127-L142) |
-| `SubtensorModule.commit_timelocked_mechanism_weights` | [`pallets/subtensor/src/macros/dispatches.rs#L2073`](/code/pallets/subtensor/src/macros/dispatches.rs#L2071-L2089) |
-| `SubtensorModule.set_mechanism_weights_for` | [`pallets/subtensor/src/macros/dispatches.rs#L3382`](/code/pallets/subtensor/src/macros/dispatches.rs#L3380-L3404) |
-| `SubtensorModule.commit_timelocked_mechanism_weights_for` | [`pallets/subtensor/src/macros/dispatches.rs#L3447`](/code/pallets/subtensor/src/macros/dispatches.rs#L3445-L3465) |
+| `SubtensorModule.commit_timelocked_mechanism_weights` | [`pallets/subtensor/src/macros/dispatches.rs#L2088`](/code/pallets/subtensor/src/macros/dispatches.rs#L2086-L2104) |
+| `SubtensorModule.set_mechanism_weights_for` | [`pallets/subtensor/src/macros/dispatches.rs#L3397`](/code/pallets/subtensor/src/macros/dispatches.rs#L3395-L3419) |
+| `SubtensorModule.commit_timelocked_mechanism_weights_for` | [`pallets/subtensor/src/macros/dispatches.rs#L3462`](/code/pallets/subtensor/src/macros/dispatches.rs#L3460-L3480) |
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

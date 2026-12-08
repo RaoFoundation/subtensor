@@ -32,6 +32,8 @@ from ....pq_evm import (
 from ....pq_migration import (
     PqMigrationSigner,
     commitment,
+    encode_rotating_descriptor,
+    is_pq_wallet,
     save_wallet,
 )
 from ....pq_migration import (
@@ -44,7 +46,8 @@ from ....seed_migration import (
     normalize_account_value,
     reject_unsupported_tx_options,
 )
-from ....sp_core import Keypair
+from ....signing import WalletSigner
+from ....sp_core import Keypair, is_hashed_account_key
 from ...context import ctx_of
 from ...globals import with_globals, with_tx_globals
 from ...prompt import interactive
@@ -1170,7 +1173,6 @@ def _review_and_confirm_pq_evm_call(
 
 async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdin: bool):
     wallet, mapped, h160 = _public_pq_evm_wallet(app_ctx, name)
-    signer = _signer(wallet, _password(app_ctx, stdin=password_stdin))
     mapped_ss58 = _mapped_ss58(mapped)
     legacy_mapped = bytes(bittensor_core.evm_mapped_account(bytes.fromhex(h160[2:])))
     if mapped != legacy_mapped:
@@ -1179,6 +1181,22 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
             raise ValueError(
                 "on-chain HashedAccounts.EvmAliases owner does not match this PQ wallet"
             )
+    if not is_pq_wallet(wallet) and is_hashed_account_key(wallet.coldkeypub):
+        migrated_h160 = await client.query(("PqKeys", "MigratedH160"), [h160])
+        migrated_native = await client.query(("PqKeys", "MigratedAccounts"), [mapped_ss58])
+        hashed_account = await client.query(("HashedAccounts", "Accounts"), [mapped_ss58])
+        if migrated_h160 is None or migrated_native is None or not isinstance(hashed_account, dict):
+            raise ValueError(
+                "this H160 is not migrated to a HashedAccounts V1 rotating wallet on chain"
+            )
+        if normalize_account_value(migrated_h160) != normalize_account_value(mapped_ss58):
+            raise ValueError("on-chain MigratedH160 account does not match this wallet")
+        on_chain_desc = encode_rotating_descriptor(hashed_account.get("descriptor"))
+        if on_chain_desc != bytes(wallet.coldkeypub.hashed_descriptor):
+            raise ValueError("on-chain V1 rotating descriptor does not match this wallet")
+        signer = WalletSigner(wallet, "coldkey", password=_password(app_ctx, stdin=password_stdin))
+        return signer, mapped, h160
+    signer = _signer(wallet, _password(app_ctx, stdin=password_stdin))
     binding = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
     if isinstance(binding, dict):
         mirrored = await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58])

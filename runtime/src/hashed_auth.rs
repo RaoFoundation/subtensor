@@ -1079,13 +1079,21 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             } else {
                 match address {
                     AccountAuthorization::V1(address) => {
+                        let v1_mode = if sudo_mode == SudoOverrideMode::None
+                            && crate::HashedAccounts::is_registered(&account)
+                            && crate::PqKeys::is_migrated(&account)
+                        {
+                            SudoOverrideMode::DisabledPauseOnly
+                        } else {
+                            sudo_mode
+                        };
                         crate::HashedAccounts::check_authorization_with_mode(
                             &account,
                             address.scheme,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
-                            sudo_mode,
+                            v1_mode,
                         )
                         .map(ValidatedAuthorization::V1)
                     }
@@ -1207,7 +1215,17 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             }
             match ticket {
                 ValidatedAuthorization::V1(ticket) => {
-                    crate::HashedAccounts::advance_with_mode(&ticket, sudo_mode)
+                    let v1_mode = if sudo_mode == SudoOverrideMode::None
+                        && !ticket.is_auto_register()
+                        && frame_system::ensure_signed(origin.clone())
+                            .ok()
+                            .is_some_and(|who| crate::PqKeys::is_migrated(&who))
+                    {
+                        SudoOverrideMode::DisabledPauseOnly
+                    } else {
+                        sudo_mode
+                    };
+                    crate::HashedAccounts::advance_with_mode(&ticket, v1_mode)
                 }
                 ValidatedAuthorization::MlDsa(ticket) => {
                     crate::HashedAccounts::advance_mldsa_with_mode(&ticket, sudo_mode)
@@ -1289,6 +1307,10 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         Ok(())
     }
 
+    fn sudo_account() -> Option<AccountId> {
+        pallet_sudo::Key::<Runtime>::get()
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_freeze_benchmark() -> DispatchResult {
         use pallet_hashed_accounts::{
@@ -1329,6 +1351,19 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
             );
         }
         Ok(())
+    }
+}
+
+impl pallet_pq_keys::RotatingAccountBinder for PqBindingGuard {
+    fn is_rotating_bound(account: &AccountId) -> bool {
+        crate::HashedAccounts::is_registered(account)
+    }
+
+    fn bind_rotating_in_place(
+        account: &AccountId,
+        descriptor: subtensor_hashed::Descriptor,
+    ) -> DispatchResult {
+        crate::HashedAccounts::migrate_classical_in_place(account, descriptor)
     }
 }
 

@@ -294,8 +294,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 455,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L455",
+          "line": 402,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -519,8 +519,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 457,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L457",
+          "line": 404,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1894,8 +1894,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 461,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L461",
+          "line": 408,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1912,8 +1912,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 441,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L441",
+          "line": 388,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L388",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1930,8 +1930,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 437,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L437",
+          "line": 384,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L384",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2100,7 +2100,7 @@
     },
     "EcFrozen": {
       "code": "disabled",
-      "description": "Classical (sr25519/ed25519/ecdsa) signatures are frozen; bind a post-quantum key via migrate_with_proof.",
+      "description": "Classical (sr25519/ed25519/ecdsa) signatures are frozen; migrate to a V1 rotating wallet via migrate_with_proof.",
       "docs_url": "/docs/errors/chain/EcFrozen",
       "markdown_url": "/llms.mdx/docs/errors/chain/EcFrozen/content.md",
       "pallets": [
@@ -2668,8 +2668,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 451,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L451",
+          "line": 398,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3270,8 +3270,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 459,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L459",
+          "line": 406,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3459,8 +3459,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 449,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L449",
+          "line": 396,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3600,6 +3600,15 @@
         }
       ]
     },
+    "InvalidRotatingDescriptor": {
+      "code": "invalid_argument",
+      "description": "The V1 rotating wallet descriptor has an unsupported version or zero initial commitment.",
+      "docs_url": "/docs/errors/chain/InvalidRotatingDescriptor",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidRotatingDescriptor/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidRoundNumber": {
       "code": "invalid_argument",
       "description": "A submitted drand pulse has an unacceptable round: the first pulse ever stored must have a round greater than zero, and each later pulse must be exactly `LastStoredRound` plus one. Compare the pulse round against `LastStoredRound`.",
@@ -3676,8 +3685,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 453,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L453",
+          "line": 400,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -4314,6 +4323,15 @@
       "description": "The per-block limit on post-quantum migrations was reached; retry in a later block.",
       "docs_url": "/docs/errors/chain/MigrationLimitReached",
       "markdown_url": "/llms.mdx/docs/errors/chain/MigrationLimitReached/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "MigrationNotActive": {
+      "code": "disabled",
+      "description": "Emergency V1 rotating seed-proof migration is unavailable until EC freeze is enabled by Sudo.",
+      "docs_url": "/docs/errors/chain/MigrationNotActive",
+      "markdown_url": "/llms.mdx/docs/errors/chain/MigrationNotActive/content.md",
       "pallets": [
         "PqKeys"
       ]
@@ -5115,8 +5133,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 443,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L443",
+          "line": 390,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5663,8 +5681,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 463,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L463",
+          "line": 410,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -6523,9 +6541,18 @@
         }
       ]
     },
+    "SudoKeyUnset": {
+      "code": "not_found",
+      "description": "No active Sudo account is configured on chain.",
+      "docs_url": "/docs/errors/chain/SudoKeyUnset",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SudoKeyUnset/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "SudoNotPqProtected": {
       "code": "policy_violation",
-      "description": "Cannot freeze elliptic-curve signatures while the Sudo key relies on ECC; migrate the Sudo key to ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first.",
+      "description": "Cannot freeze elliptic-curve signatures while the Sudo key relies on ECC; bind Sudo to ML-DSA-44, ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first.",
       "docs_url": "/docs/errors/chain/SudoNotPqProtected",
       "markdown_url": "/llms.mdx/docs/errors/chain/SudoNotPqProtected/content.md",
       "pallets": [
@@ -7247,7 +7274,7 @@
     },
     "UnboundH160": {
       "code": "not_registered",
-      "description": "The source H160 has no post-quantum key binding.",
+      "description": "The source H160 has no migrated rotating wallet or PQ key binding.",
       "docs_url": "/docs/errors/chain/UnboundH160",
       "markdown_url": "/llms.mdx/docs/errors/chain/UnboundH160/content.md",
       "pallets": [
@@ -7374,8 +7401,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 439,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L439",
+          "line": 386,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L386",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7590,8 +7617,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 447,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L447",
+          "line": 394,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7608,8 +7635,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 445,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L445",
+          "line": 392,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]

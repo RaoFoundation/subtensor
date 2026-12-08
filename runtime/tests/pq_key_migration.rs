@@ -255,31 +255,111 @@ fn assert_ok_root_freeze(frozen: bool) {
 
 #[test]
 fn production_risc0_verifier_accepts_real_migration_through_runtime() {
-    let receipt =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-mini-secret-succinct.borsh");
-    let pq_public =
-        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-mini-secret-pq-public.bin");
-    let journal = include_bytes!("../../pallets/pq-keys/src/fixtures/r0-mini-secret-journal.bin");
+    use codec::Decode;
+    use subtensor_hashed::{Descriptor, Proof, Scheme, SignerAddress};
+
+    let receipt = include_bytes!(
+        "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-succinct.borsh"
+    );
+    let raw_desc = include_bytes!(
+        "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-descriptor.bin"
+    );
+    let journal =
+        include_bytes!("../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-journal.bin");
+    let descriptor = Descriptor::decode(&mut &raw_desc[..]).expect("fixture V1 descriptor");
     let address = AccountId::new(journal[..32].try_into().expect("fixture address"));
     let genesis = sp_core::H256::from_slice(&journal[66..]);
+    let mini: [u8; 32] =
+        hex::decode("fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e")
+            .expect("committed mini secret")
+            .try_into()
+            .expect("32-byte mini secret");
+    let rotating_seed = bittensor_core::keys::derive_hashed_v1_migration_seed(&mini);
+    let rotating_kp = bittensor_core::keys::Keypair::from_migrated_seed(
+        &rotating_seed,
+        *address.as_ref(),
+        bittensor_core::keys::CRYPTO_HASHED,
+        42,
+    )
+    .expect("migrated V1 keypair");
+    assert_eq!(
+        rotating_kp.authorization_descriptor().expect("descriptor"),
+        raw_desc
+    );
     new_test_ext().execute_with(|| {
         frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
-        let expected = pallet_pq_keys::MigrationProofJournal::new(
+        let expected = pallet_pq_keys::MigrationProofJournal::for_hashed_v1(
             address.clone().into(),
-            PqScheme::MlDsa65,
-            pq_public,
+            &descriptor,
             genesis.into(),
         );
         assert_eq!(&expected.to_bytes(), journal);
+        // Must reject before Sudo enables EcFrozen.
+        assert_eq!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                address.clone(),
+                descriptor,
+                receipt.to_vec().try_into().expect("bounded receipt"),
+            ),
+            Err(pallet_pq_keys::Error::<Runtime>::MigrationNotActive.into())
+        );
+        assert_ok_root_freeze(true);
+        // HashedAccountsEnabled stays false; migrated V1 accounts must still work during freeze.
+        assert!(!pallet_admin_utils::HashedAccountsEnabled::<Runtime>::get());
         frame_support::assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             address.clone(),
-            PqScheme::MlDsa65,
-            pq_public.to_vec().try_into().expect("bounded public key"),
+            descriptor,
             receipt.to_vec().try_into().expect("bounded receipt"),
         ));
-        assert!(pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(address));
+        assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+            &address
+        ));
+        assert_eq!(
+            pallet_hashed_accounts::Accounts::<Runtime>::get(&address)
+                .expect("migrated rotating record")
+                .descriptor,
+            descriptor
+        );
         assert_eq!(pallet_pq_keys::MigrationsThisBlock::<Runtime>::get(), 1);
+
+        // Execute a real V1 rotating transfer signed via bittensor-core while frozen.
+        let destination = AccountId::new([0xaa; 32]);
+        let call = transfer(&destination);
+        let ext = extension(0);
+        let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+        let proof_bytes = rotating_kp
+            .at_generation(0)
+            .expect("gen 0")
+            .sign_authorization(&payload)
+            .expect("sign_authorization");
+        let proof = Proof::decode(&mut &proof_bytes[..]).expect("proof");
+        let signer_addr = SignerAddress {
+            version: 1,
+            account: *address.as_ref(),
+            scheme: Scheme::Sr25519,
+            generation: proof.generation,
+            public_key: proof.public_key,
+            next_commitment: proof.next_commitment,
+        };
+        let xt = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Raw(signer_addr.encode()),
+            Signature::Sr25519(sr25519::Signature::from_raw(proof.signature)),
+            ext,
+        );
+        validate(xt.clone()).expect("migrated V1 transfer validates during freeze");
+        Executive::apply_extrinsic(xt)
+            .expect("migrated V1 transfer applies")
+            .expect("migrated V1 transfer dispatches");
+        assert_eq!(Balances::free_balance(&destination), TRANSFER);
+        assert_eq!(
+            pallet_hashed_accounts::Accounts::<Runtime>::get(&address)
+                .expect("rotated record")
+                .generation,
+            1
+        );
     });
 }
 

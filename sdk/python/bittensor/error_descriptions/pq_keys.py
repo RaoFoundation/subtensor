@@ -11,12 +11,12 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidPublicKey": "The post-quantum public key is malformed or has the wrong length.",
     "InvalidPqSignature": "The post-quantum signature proving key possession is invalid.",
     "EcFrozen": (
-        "Classical (sr25519/ed25519/ecdsa) signatures are frozen; bind a post-quantum key "
-        "via migrate_with_proof."
+        "Classical (sr25519/ed25519/ecdsa) signatures are frozen; migrate to a V1 rotating "
+        "wallet via migrate_with_proof."
     ),
     "InvalidEthereumSignature": "The ECDSA signature does not recover the claimed H160.",
     "IncompatibleEvmMapping": "The H160's native account mapping is incompatible with PQ binding.",
-    "UnboundH160": "The source H160 has no post-quantum key binding.",
+    "UnboundH160": "The source H160 has no migrated rotating wallet or PQ key binding.",
     "UnsupportedKeyAlgorithm": "The key commitment uses a reserved or unsupported algorithm.",
     "InvalidKeyCommitment": "The key commitment is invalid for this authorization transition.",
     "CommitmentMismatch": "The revealed public key does not match the stored key commitment.",
@@ -33,6 +33,14 @@ DESCRIPTIONS: dict[str, str] = {
     "AccountStateRequired": "A proof migration requires existing on-chain account state.",
     "SudoNotPqProtected": (
         "Cannot freeze elliptic-curve signatures while the Sudo key relies on ECC; "
-        "migrate the Sudo key to ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first."
+        "bind Sudo to ML-DSA-44, ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first."
     ),
+    "MigrationNotActive": (
+        "Emergency V1 rotating seed-proof migration is unavailable until EC freeze "
+        "is enabled by Sudo."
+    ),
+    "InvalidRotatingDescriptor": (
+        "The V1 rotating wallet descriptor has an unsupported version or zero initial commitment."
+    ),
+    "SudoKeyUnset": "No active Sudo account is configured on chain.",
 }

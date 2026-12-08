@@ -736,3 +736,288 @@ def test_wallet_migrate_rejects_unfinalized_best_block_binding(tmp_path, monkeyp
             overwrite=False,
         )
     assert "unfinalized" in output.error.call_args[0][0]
+
+
+def test_ml_dsa_44_wire_shape_attach_and_fee_placeholder(tmp_path, monkeypatch):
+    from bittensor._transport.interface import _fee_placeholder_signature
+    from bittensor.sp_core import is_hashed_account_key
+
+    address = bytes([7]) * 32
+    keypair = bittensor_core.MlDsa44PqMigrationKeypair.from_mini_secret(address)
+    assert len(bytes(keypair.public_key)) == 1312
+    signer = keypair.signer(address)
+    assert signer.signature_version == 8
+    assert bittensor_core.PQ_ML_DSA_44_SIGNATURE_VERSION == 8
+    payload = b"ml-dsa-44 wire test"
+    signature = bytes(signer.sign(payload))
+    assert signature[:32] == address
+    assert len(signature) == 32 + 2420
+    assert bittensor_core.verify_ml_dsa_44_pq_transaction(
+        bytes(keypair.public_key), payload, signature[32:]
+    )
+    assert not bittensor_core.verify_ml_dsa_44_pq_transaction(
+        bytes(keypair.public_key), b"tampered", signature[32:]
+    )
+
+    source = Wallet("sudo-src", path=str(tmp_path))
+    source.regenerate_coldkey(seed=address, use_password=False, suppress=True, overwrite=True)
+    dest = Wallet("sudo-pq44", path=str(tmp_path))
+    pq.save_wallet(keypair, source, dest, "local-pw", pq_key_type="ml-dsa-44")
+    pq_signer = pq.PqMigrationSigner(dest, password="local-pw")
+    assert pq_signer.scheme == "ml-dsa-44"
+    assert pq_signer.crypto_type == 8
+    assert not is_hashed_account_key(pq_signer)
+    assert not wallets.requires_registration(pq_signer)
+    placeholder = _fee_placeholder_signature(pq_signer)
+    assert len(placeholder) == 32 + 2420
+    assert placeholder[:32] == bytes(bittensor_core.ss58_decode(source.coldkeypub.ss58_address))
+
+    parts = (b"call", bytes([1]) * 16, bytes([2]) * 32)
+    codec = SimpleNamespace(
+        spec_version=1,
+        transaction_version=1,
+        extrinsic_version=4,
+        signature_payload_parts=lambda *a, **k: parts,
+        call_data=lambda value: value,
+        signed_extension_identifiers=lambda: [],
+    )
+    unsigned = ex.prepare_extrinsic(
+        codec,
+        b"call",
+        address=ss58_encode(address),
+        public_key=address,
+        crypto_type=8,
+        _pq_migration=True,
+        era="00",
+        nonce=0,
+        genesis_hash="0x" + "08" * 32,
+        era_block_hash="0x" + "08" * 32,
+    )
+    encoded = Mock(return_value=(b"signed-44", b"hash-44"))
+    monkeypatch.setattr(codec, "encode_ml_dsa_44_pq_migration_extrinsic", encoded, raising=False)
+    ex.attach_signature(codec, unsigned, signature)
+    assert encoded.call_args.kwargs["signature"] == signature[32:]
+    assert encoded.call_args.kwargs["public_key"] == address
+
+
+def test_migrated_v1_rotating_wallet_roundtrip_and_snapshot_bypass(tmp_path):
+    import asyncio
+
+    from bittensor._transport.interface import SubstrateConnection, SubstrateRequestException
+
+    classical = bytes([0x42]) * 32
+    classical_ss58 = ss58_encode(classical)
+    for cli_scheme, crypto_type in (
+        ("hashed-sr25519", wallets.CRYPTO_HASHED),
+        ("hashed-ed25519", wallets.CRYPTO_HASHED_ED25519),
+    ):
+        seed = bytes(bittensor_core.derive_hashed_v1_migration_seed(bytes([0x11]) * 32))
+        kp = bittensor_core.Keypair.from_migrated_seed(seed, classical, crypto_type)
+        assert kp.ss58_address == classical_ss58
+        assert bytes(kp.hashed_descriptor)[:2] == (
+            b"\x01\x01" if cli_scheme == "hashed-sr25519" else b"\x01\x03"
+        )
+        dest = Wallet(f"v1-{cli_scheme}", path=str(tmp_path))
+        pq.save_migrated_rotating_wallet(kp, dest, "pw123", overwrite=True)
+        reloaded = Wallet(f"v1-{cli_scheme}", path=str(tmp_path))
+        assert reloaded.coldkeypub.ss58_address == classical_ss58
+        assert reloaded.coldkeypub.crypto_type == crypto_type
+        assert bytes(reloaded.coldkeypub.hashed_descriptor) == bytes(kp.hashed_descriptor)
+        unlocked = reloaded.get_coldkey("pw123")
+        assert unlocked.ss58_address == classical_ss58
+        assert bytes(unlocked.hashed_descriptor) == bytes(kp.hashed_descriptor)
+
+    # _hashed_snapshot_at permits V1 rotating signing when HashedAccountsEnabled is False
+    # strictly if PqKeys.MigratedAccounts contains the account (not merely when EcFrozen is True).
+    kp = bittensor_core.Keypair.from_migrated_seed(
+        bytes([0x22]) * 32, classical, wallets.CRYPTO_HASHED
+    )
+    desc = bytes(kp.hashed_descriptor)
+
+    def make_conn(*, ec_frozen: bool, migrated: bool):
+        conn = object.__new__(SubstrateConnection)
+        fake_codec = SimpleNamespace(
+            constant=lambda p, c: 1 if (p, c) == ("HashedAccounts", "RegistrationDeposit") else None
+        )
+
+        async def codec_at(_bh):
+            return fake_codec
+
+        async def sudo_override(*a, **k):
+            return None
+
+        async def query(pallet, storage, params=None, block_hash=None):
+            if (pallet, storage) == ("AdminUtils", "HashedAccountsEnabled"):
+                return False
+            if (pallet, storage) == ("PqKeys", "EcFrozen"):
+                return ec_frozen
+            if (pallet, storage) == ("PqKeys", "MigratedAccounts"):
+                return () if migrated else None
+            if (pallet, storage) == ("HashedAccounts", "Accounts"):
+                return {
+                    "descriptor": {
+                        "version": 1,
+                        "scheme": "Sr25519",
+                        "initial_commitment": desc[2:],
+                    },
+                    "generation": 0,
+                    "commitment": desc[2:],
+                }
+            if (pallet, storage) == ("System", "Account"):
+                return {"nonce": 3}
+            return None
+
+        conn._runtimes = SimpleNamespace(codec_at=codec_at)
+        conn._sudo_override_mode_at = sudo_override
+        conn.query = query
+        return conn
+
+    snap_migrated = asyncio.run(
+        make_conn(ec_frozen=True, migrated=True)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
+    )
+    assert snap_migrated.nonce == 3 and snap_migrated.generation == 0
+    with pytest.raises(SubstrateRequestException, match="not enabled"):
+        asyncio.run(
+            make_conn(ec_frozen=True, migrated=False)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
+        )
+    with pytest.raises(SubstrateRequestException, match="not enabled"):
+        asyncio.run(
+            make_conn(ec_frozen=False, migrated=False)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
+        )
+
+
+def test_bind_sudo_pq_command_binds_ml_dsa_44_and_rejects_non_sudo(tmp_path, monkeypatch):
+    import asyncio
+
+    import typer
+
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    sudo_wallet = Wallet("sudo-src", path=str(tmp_path))
+    sudo_wallet.regenerate_coldkey(
+        seed=bytes([3]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    sudo_ss58 = sudo_wallet.coldkeypub.ss58_address
+    genesis_hex = "0x" + "44" * 32
+    submitted = []
+
+    class FakeClient:
+        def __init__(self, *, sudo_key: str):
+            self.sudo_key = sudo_key
+            self.bound_pub: bytes | None = None
+            self._substrate = SimpleNamespace(raw=SimpleNamespace(genesis_hash=self._genesis))
+
+        async def _genesis(self):
+            return genesis_hex
+
+        async def query(self, spec, args=None, *, block_hash=None):
+            name = spec.name if hasattr(spec, "name") else spec[1]
+            if name == "Key":
+                return self.sudo_key
+            if name == "PqKeyOf":
+                return {"scheme": "MlDsa44", "public": self.bound_pub} if self.bound_pub else None
+            return None
+
+        async def compose(self, call):
+            self.bound_pub = call.params["pq_public"]
+            return SimpleNamespace(call=call, data=b"\x22\x0f")
+
+        async def submit_call(self, call, signer, **kwargs):
+            submitted.append((call, kwargs))
+            return SimpleNamespace(block_hash="0x" + "ee" * 32, raise_for_failure=lambda: None)
+
+    output = SimpleNamespace(detail=Mock(), error=Mock(), alert=Mock(), json_mode=False)
+    wrong_client = FakeClient(sudo_key=ss58_encode(bytes([0x99]) * 32))
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: sudo_wallet,
+        dry_run=False,
+        wallet_password_file=None,
+        macos_password=False,
+        keychain_password=False,
+        confirm=Mock(),
+        output=output,
+        run=lambda cb: asyncio.run(cb(wrong_client)),
+    )
+    monkeypatch.setattr(wallet_commands, "ctx_of", lambda _ctx: app_ctx)
+    monkeypatch.setattr(wallet_commands, "confirm_wallet", lambda *a, **k: None)
+    monkeypatch.setattr(wallet_commands.wallets, "resolve_wallet_password", lambda *a, **k: "pw123")
+
+    with pytest.raises(typer.Exit) as exc:
+        wallet_commands.bind_sudo_pq(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="sudo-pq44-fail",
+            migration_type="ml-dsa-44",
+            generate_pq=True,
+            overwrite=False,
+        )
+    assert exc.value.exit_code == 1
+    assert "not the on-chain sudo key" in output.error.call_args.args[0]
+
+    client = FakeClient(sudo_key=sudo_ss58)
+    app_ctx.run = lambda cb: asyncio.run(cb(client))
+    wallet_commands.bind_sudo_pq(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="sudo-pq44",
+        migration_type="ml-dsa-44",
+        generate_pq=False,
+        overwrite=False,
+    )
+    assert len(submitted) == 1
+    sudo_outer, submit_kwargs = submitted[0]
+    assert (sudo_outer.module, sudo_outer.function) == ("Sudo", "sudo")
+    inner = sudo_outer.params["call"].call
+    assert (inner.module, inner.function) == ("PqKeys", "bind_sudo_pq_key")
+    assert inner.params["scheme"] == "MlDsa44"
+    assert len(inner.params["pq_public"]) == 1312
+    assert len(inner.params["pq_signature"]) == 2420
+    assert submit_kwargs["wait_for_finalization"] is True
+    assert output.detail.call_args.args[1]["bound"] is True
+    assert pq.wallet_scheme(Wallet("sudo-pq44", path=str(tmp_path))) == "ml-dsa-44"
+
+
+def test_evm_authorized_wallet_accepts_migrated_v1_rotating_wallet(tmp_path, monkeypatch):
+    import asyncio
+
+    from bittensor.cli.commands.evm import pq as evm_pq
+    from bittensor.signing import WalletSigner
+
+    h160_bytes = bytes([0x5A]) * 20
+    h160_hex = "0x" + h160_bytes.hex()
+    mapped = bytes(bittensor_core.evm_mapped_account(h160_bytes))
+    mapped_ss58 = ss58_encode(mapped)
+    rot_seed = bytes(bittensor_core.derive_hashed_v1_migration_seed(bytes([0x33]) * 32))
+    rot_kp = bittensor_core.Keypair.from_migrated_seed(rot_seed, mapped, wallets.CRYPTO_HASHED)
+    desc_bytes = bytes(rot_kp.hashed_descriptor)
+
+    dest = Wallet("evm-v1", path=str(tmp_path))
+    pq.save_migrated_rotating_wallet(
+        rot_kp,
+        dest,
+        "evm-pw",
+        overwrite=True,
+        extra_public_metadata={"h160": h160_hex, "evmEnforcement": True},
+    )
+
+    class FakeClient:
+        async def query(self, spec, args=None):
+            if spec == ("PqKeys", "MigratedH160"):
+                return mapped_ss58
+            if spec == ("PqKeys", "MigratedAccounts"):
+                return ()
+            if spec == ("HashedAccounts", "Accounts"):
+                return {
+                    "descriptor": pq.rotating_descriptor_dict(desc_bytes),
+                    "generation": 0,
+                    "commitment": desc_bytes[2:],
+                }
+            return None
+
+    monkeypatch.setattr(evm_pq, "_password", lambda *_a, **_k: "evm-pw")
+    app_ctx = SimpleNamespace(wallet_path=str(tmp_path))
+    signer, ret_mapped, ret_h160 = asyncio.run(
+        evm_pq._authorized_wallet(FakeClient(), app_ctx, "evm-v1", False)
+    )
+    assert isinstance(signer, WalletSigner)
+    assert ret_mapped == mapped
+    assert ret_h160 == h160_hex

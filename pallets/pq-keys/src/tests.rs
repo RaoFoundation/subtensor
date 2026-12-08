@@ -20,12 +20,23 @@ fn key(seed: u8) -> (Vec<u8>, [u8; 32]) {
     (ml_dsa_65_public_from_seed(&seed).to_vec(), seed)
 }
 
+fn descriptor(seed: u8, scheme: subtensor_hashed::Scheme) -> subtensor_hashed::Descriptor {
+    subtensor_hashed::Descriptor {
+        version: subtensor_hashed::VERSION,
+        scheme,
+        initial_commitment: [seed; 32],
+    }
+}
+
 #[cfg(not(feature = "runtime-benchmarks"))]
-fn migration(account: AccountId32, public: Vec<u8>, proof: &[u8]) -> RuntimeCall {
+fn migration(
+    account: AccountId32,
+    descriptor: subtensor_hashed::Descriptor,
+    proof: &[u8],
+) -> RuntimeCall {
     RuntimeCall::PqKeys(Call::migrate_with_proof {
         address: account,
-        scheme: PqScheme::MlDsa65,
-        pq_public: public.try_into().expect("bounded public key"),
+        descriptor,
         proof: proof.to_vec().try_into().expect("bounded proof"),
     })
 }
@@ -49,39 +60,63 @@ fn extension_validate(
 
 #[cfg(not(feature = "runtime-benchmarks"))]
 #[test]
-fn proof_binds_and_emits_event() {
+fn proof_migrates_in_place_and_emits_event() {
     new_test_ext().execute_with(|| {
         let who = account(1);
-        let (public, _) = key(1);
+        let desc = descriptor(1, subtensor_hashed::Scheme::Sr25519);
+        assert_noop!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                who.clone(),
+                desc,
+                b"valid mock migration proof".to_vec().try_into().unwrap()
+            ),
+            Error::<Test>::MigrationNotActive
+        );
+        EcFrozen::<Test>::put(true);
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             who.clone(),
-            PqScheme::MlDsa65,
-            public.clone().try_into().unwrap(),
+            desc,
             b"valid mock migration proof".to_vec().try_into().unwrap()
         ));
-        assert_eq!(PqKeyOf::<Test>::get(&who).unwrap().public, public);
-        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqKeyBound {
+        assert!(MigratedAccounts::<Test>::contains_key(&who));
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::AccountMigrated {
             account: who,
-            scheme: PqScheme::MlDsa65,
+            scheme: desc.scheme,
+            initial_commitment: desc.initial_commitment,
         }));
     });
 }
 
 #[test]
-fn invalid_public_key_and_bad_proof_are_rejected() {
+fn invalid_descriptor_and_bad_proof_are_rejected() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         let who = account(1);
-        let (public, _) = key(1);
+        let desc = descriptor(1, subtensor_hashed::Scheme::Sr25519);
         assert_noop!(
             PqKeys::migrate_with_proof(
                 RuntimeOrigin::none(),
                 who.clone(),
-                PqScheme::MlDsa65,
-                public.try_into().unwrap(),
+                desc,
                 b"bad".to_vec().try_into().unwrap()
             ),
             Error::<Test>::InvalidMigrationProof
+        );
+        let bad_version = subtensor_hashed::Descriptor {
+            version: 2,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: [1; 32],
+        };
+        assert_noop!(
+            PqKeys::migrate_with_proof(
+                RuntimeOrigin::none(),
+                who.clone(),
+                bad_version,
+                b"valid mock migration proof".to_vec().try_into().unwrap()
+            ),
+            Error::<Test>::InvalidRotatingDescriptor
         );
         // Every 1,952-byte string is a syntactically valid packed ML-DSA-65 public key:
         // the 1,920-byte t1 vector has no unused bits. Only the length can be malformed.
@@ -93,6 +128,14 @@ fn invalid_public_key_and_bad_proof_are_rejected() {
             PqScheme::MlDsa65,
             &[u8::MAX; ML_DSA_65_PUBLIC_KEY_LEN - 1]
         ));
+        assert!(valid_public_key(
+            PqScheme::MlDsa44,
+            &[u8::MAX; ML_DSA_44_PUBLIC_KEY_LEN]
+        ));
+        assert!(!valid_public_key(
+            PqScheme::MlDsa44,
+            &[u8::MAX; ML_DSA_44_PUBLIC_KEY_LEN - 1]
+        ));
     });
 }
 
@@ -101,8 +144,19 @@ fn invalid_public_key_and_bad_proof_are_rejected() {
 fn migration_replay_is_rejected_at_dispatch_and_validation() {
     new_test_ext().execute_with(|| {
         let who = account(1);
-        let (public, _) = key(1);
-        let call = migration(who.clone(), public, b"valid mock migration proof");
+        let desc = descriptor(1, subtensor_hashed::Scheme::Sr25519);
+        let call = migration(who.clone(), desc, b"valid mock migration proof");
+        assert_eq!(
+            PqKeys::validate_unsigned(
+                TransactionSource::External,
+                match &call {
+                    RuntimeCall::PqKeys(call) => call,
+                    _ => unreachable!(),
+                }
+            ),
+            Err(InvalidTransaction::Call.into())
+        );
+        EcFrozen::<Test>::put(true);
         assert_ok!(PqKeys::validate_unsigned(
             TransactionSource::External,
             match &call {
@@ -130,19 +184,19 @@ fn migration_replay_is_rejected_at_dispatch_and_validation() {
 #[test]
 fn migration_cap_rejects_fifth_and_resets_next_block() {
     new_test_ext().execute_with(|| {
+        EcFrozen::<Test>::put(true);
         for n in 1..=4 {
-            let (public, _) = key(n);
+            let desc = descriptor(n, subtensor_hashed::Scheme::Sr25519);
             assert_ok!(PqKeys::migrate_with_proof(
                 RuntimeOrigin::none(),
                 account(n),
-                PqScheme::MlDsa65,
-                public.try_into().unwrap(),
+                desc,
                 b"valid mock migration proof".to_vec().try_into().unwrap()
             ));
         }
         assert_eq!(MigrationsThisBlock::<Test>::get(), 4);
-        let (public, _) = key(5);
-        let fifth = migration(account(5), public.clone(), b"valid mock migration proof");
+        let desc5 = descriptor(5, subtensor_hashed::Scheme::Sr25519);
+        let fifth = migration(account(5), desc5, b"valid mock migration proof");
         let RuntimeCall::PqKeys(fifth_call) = &fifth else {
             unreachable!()
         };
@@ -154,7 +208,7 @@ fn migration_cap_rejects_fifth_and_resets_next_block() {
             fifth.clone().dispatch(RuntimeOrigin::none()),
             Error::<Test>::MigrationLimitReached
         );
-        assert!(!PqKeyOf::<Test>::contains_key(account(5)));
+        assert!(!MigratedAccounts::<Test>::contains_key(account(5)));
 
         System::set_block_number(2);
         PqKeys::on_initialize(2);
@@ -166,8 +220,7 @@ fn migration_cap_rejects_fifth_and_resets_next_block() {
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             account(5),
-            PqScheme::MlDsa65,
-            public.try_into().unwrap(),
+            desc5,
             b"valid mock migration proof".to_vec().try_into().unwrap()
         ));
         assert_eq!(MigrationsThisBlock::<Test>::get(), 1);
@@ -709,51 +762,39 @@ fn initial_binding_increments_sufficients_once_and_blocks_hashed_pq_authorizatio
 }
 
 #[test]
-fn proof_migrations_support_slh_scheme_and_ed25519_journal() {
+fn proof_migrations_support_rotating_descriptors_and_ed25519_journal() {
     new_test_ext().execute_with(|| {
-        let seed = derive_slh_dsa_shake_128s_seed(&[9; 32]);
-        let slh_public: frame_support::BoundedVec<u8, MaxPublicKeyLen> =
-            subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&seed)
-                .unwrap()
-                .try_into()
-                .unwrap();
+        EcFrozen::<Test>::put(true);
+        let sr_desc = descriptor(70, subtensor_hashed::Scheme::Sr25519);
+        let ed_desc = descriptor(71, subtensor_hashed::Scheme::Ed25519);
+        let evm_desc = descriptor(72, subtensor_hashed::Scheme::Sr25519);
         let proof: frame_support::BoundedVec<u8, MaxProofLen> =
             b"valid mock migration proof".to_vec().try_into().unwrap();
         assert_ok!(PqKeys::migrate_with_proof(
             RuntimeOrigin::none(),
             account(70),
-            PqScheme::SlhDsaShake128s,
-            slh_public.clone(),
+            sr_desc,
             proof.clone(),
         ));
-        assert_eq!(
-            PqKeyOf::<Test>::get(account(70)).map(|k| (k.scheme, k.public)),
-            Some((PqScheme::SlhDsaShake128s, slh_public.clone()))
-        );
+        assert!(MigratedAccounts::<Test>::contains_key(account(70)));
         assert_ok!(PqKeys::migrate_with_seed_proof(
             RuntimeOrigin::none(),
             account(71),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::SlhDsaShake128s,
-            slh_public.clone(),
+            ed_desc,
             proof.clone(),
         ));
-        assert_eq!(
-            PqKeyOf::<Test>::get(account(71)).map(|k| (k.scheme, k.public)),
-            Some((PqScheme::SlhDsaShake128s, slh_public.clone()))
-        );
+        assert!(MigratedAccounts::<Test>::contains_key(account(71)));
         let h160 = sp_core::H160::repeat_byte(72);
         assert_ok!(PqKeys::migrate_h160_with_proof(
             RuntimeOrigin::none(),
             h160,
-            PqScheme::SlhDsaShake128s,
-            slh_public.clone(),
+            evm_desc,
             proof,
         ));
-        assert_eq!(
-            PqKeyOfH160::<Test>::get(h160).map(|k| (k.scheme, k.public)),
-            Some((PqScheme::SlhDsaShake128s, slh_public))
-        );
+        let mapped = <Test as Config>::h160_binding_account(h160).unwrap();
+        assert_eq!(MigratedH160::<Test>::get(h160), Some(mapped.clone()));
+        assert!(MigratedAccounts::<Test>::contains_key(mapped));
     });
     let ed_journal = MigrationProofJournal::for_ed25519_commitment(
         [1; 32],
@@ -766,6 +807,15 @@ fn proof_migrations_support_slh_scheme_and_ed25519_journal() {
     .to_bytes();
     assert_eq!(ed_journal[32], CLASSICAL_ED25519);
     assert_eq!(ed_journal[33], KeyAlg::P384Rolling as u8);
+
+    let rotating_ed_journal = MigrationProofJournal::for_ed25519_hashed_v1(
+        [1; 32],
+        &descriptor(2, subtensor_hashed::Scheme::Ed25519),
+        [3; 32],
+    )
+    .to_bytes();
+    assert_eq!(rotating_ed_journal[32], CLASSICAL_ED25519);
+    assert_eq!(rotating_ed_journal[33], PQ_SCHEME_HASHED_V1_ED25519);
 }
 
 #[test]
@@ -994,5 +1044,58 @@ fn governance_recover_h160_preserves_contract_code_and_clears_eip7702_delegation
         assert!(!pallet_evm::AccountCodes::<Test>::contains_key(eoa));
         assert!(!pallet_evm::AccountCodesMetadata::<Test>::contains_key(eoa));
         assert!(PqKeyOfH160::<Test>::contains_key(eoa));
+    });
+}
+
+#[test]
+fn ml_dsa_44_ec_binding_and_sudo_root_guards_work() {
+    new_test_ext().execute_with(|| {
+        let who = account(90);
+        let seed = [90u8; 32];
+        let public = ml_dsa_44_public_from_seed(&seed);
+        let bounded: frame_support::BoundedVec<u8, MaxPublicKeyLen> =
+            public.to_vec().try_into().unwrap();
+        let genesis = frame_system::BlockHash::<Test>::get(0);
+        let payload = (genesis, &who, ML_DSA_44_BINDING_DOMAIN).encode();
+        let signature = sign_ml_dsa_44(&seed, &payload, PQ_TRANSACTION_CONTEXT, &[91u8; 32])
+            .expect("ML-DSA-44 sign");
+        assert_ok!(PqKeys::bind_with_ec_signature(
+            RuntimeOrigin::signed(who.clone()),
+            PqScheme::MlDsa44,
+            bounded.clone(),
+            signature.to_vec().try_into().unwrap(),
+        ));
+        assert!(PqKeys::is_non_ecc_pq_bound(&who));
+        assert!(PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa44,
+            &signature,
+            &payload
+        ));
+        assert!(!PqKeys::verify_account_signature(
+            &who,
+            PqScheme::MlDsa65,
+            &signature,
+            &payload
+        ));
+        // bind_sudo_pq_key requires root and an active sudo key.
+        assert_noop!(
+            PqKeys::bind_sudo_pq_key(
+                RuntimeOrigin::signed(who),
+                PqScheme::MlDsa44,
+                bounded.clone(),
+                signature.to_vec().try_into().unwrap(),
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_noop!(
+            PqKeys::bind_sudo_pq_key(
+                RuntimeOrigin::root(),
+                PqScheme::MlDsa44,
+                bounded,
+                signature.to_vec().try_into().unwrap(),
+            ),
+            Error::<Test>::SudoKeyUnset
+        );
     });
 }

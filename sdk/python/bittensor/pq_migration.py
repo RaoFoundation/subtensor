@@ -15,12 +15,19 @@ from . import wallets
 from .sp_core import Keypair, decrypt_keyfile_data, keyfile_data_is_encrypted, ss58_decode
 from .wallet import Wallet
 
-PQ_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "p384-rolling")
+PQ_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "ml-dsa-44", "p384-rolling")
+EC_BIND_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "ml-dsa-44")
+SUDO_PQ_SCHEMES = ("ml-dsa-44", "ml-dsa-65", "slh-dsa-shake-128s")
+ROTATING_MIGRATION_SCHEMES = ("hashed-sr25519", "hashed-ed25519")
 GOVERNANCE_RECOVERY_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s")
-_PQ_PUBLIC_KEY_LEN = {"ml-dsa-65": 1952, "slh-dsa-shake-128s": 32}
-_PQ_RUNTIME_SCHEME = {"ml-dsa-65": "MlDsa65", "slh-dsa-shake-128s": "SlhDsaShake128s"}
-_PQ_SIGNATURE_LEN = {"ml-dsa-65": 3309, "slh-dsa-shake-128s": 7856}
-_PQ_VERSION = {"ml-dsa-65": 3, "slh-dsa-shake-128s": 6, "p384-rolling": 4}
+_PQ_PUBLIC_KEY_LEN = {"ml-dsa-65": 1952, "slh-dsa-shake-128s": 32, "ml-dsa-44": 1312}
+_PQ_RUNTIME_SCHEME = {
+    "ml-dsa-65": "MlDsa65",
+    "slh-dsa-shake-128s": "SlhDsaShake128s",
+    "ml-dsa-44": "MlDsa44",
+}
+_PQ_SIGNATURE_LEN = {"ml-dsa-65": 3309, "slh-dsa-shake-128s": 7856, "ml-dsa-44": 2420}
+_PQ_VERSION = {"ml-dsa-65": 3, "slh-dsa-shake-128s": 6, "ml-dsa-44": 8, "p384-rolling": 4}
 DEFAULT_ROLLING_SCAN_LIMIT = 100_000
 _ROLLING_SCAN_CHUNK = 4_096
 _ROLLING_REORG_WINDOW = 64
@@ -37,6 +44,8 @@ _NO_ED25519_MINI_SECRET = (
 def normalize_scheme(scheme: str) -> str:
     """Convert a runtime SCALE enum variant name to its public metadata name."""
     return {
+        "MlDsa44": "ml-dsa-44",
+        "mlDsa44": "ml-dsa-44",
         "MlDsa65": "ml-dsa-65",
         "mlDsa65": "ml-dsa-65",
         "SlhDsaShake128s": "slh-dsa-shake-128s",
@@ -46,11 +55,89 @@ def normalize_scheme(scheme: str) -> str:
     }.get(scheme, scheme)
 
 
+def normalize_rotating_scheme(scheme: str) -> str:
+    """Normalize a V1 rotating scheme name to ``hashed-sr25519`` or ``hashed-ed25519``."""
+    normalized = {
+        "hashed-sr25519": "hashed-sr25519",
+        "sr25519": "hashed-sr25519",
+        "Sr25519": "hashed-sr25519",
+        "hashed-ed25519": "hashed-ed25519",
+        "ed25519": "hashed-ed25519",
+        "Ed25519": "hashed-ed25519",
+    }.get(scheme.strip() if isinstance(scheme, str) else "")
+    if normalized is None:
+        raise ValueError(
+            f"unsupported V1 rotating migration scheme: {scheme!r} "
+            "(expected hashed-sr25519 or hashed-ed25519)"
+        )
+    return normalized
+
+
+def rotating_crypto_type(scheme: str) -> int:
+    normalized = normalize_rotating_scheme(scheme)
+    return (
+        wallets.CRYPTO_HASHED if normalized == "hashed-sr25519" else wallets.CRYPTO_HASHED_ED25519
+    )
+
+
+def rotating_key_alg(scheme: str) -> int:
+    normalized = normalize_rotating_scheme(scheme)
+    return 3 if normalized == "hashed-sr25519" else 4
+
+
+def validate_rotating_descriptor(
+    descriptor: bytes | str | dict[str, Any],
+) -> tuple[str, dict[str, Any], bytes]:
+    """Validate a V1 ``subtensor_hashed::Descriptor`` from raw/hex bytes or a decoded dict.
+
+    Returns ``(cli_scheme, scale_dict, raw_34_bytes)``.
+    """
+    if isinstance(descriptor, dict):
+        version = int(descriptor.get("version", -1))
+        raw_scheme = descriptor.get("scheme")
+        if isinstance(raw_scheme, dict):
+            raw_scheme = next(iter(raw_scheme), None)
+        if version != 1 or not isinstance(raw_scheme, str):
+            raise ValueError("V1 rotating descriptor requires version=1 and Sr25519/Ed25519 scheme")
+        cli_scheme = normalize_rotating_scheme(raw_scheme)
+        scheme_byte = 1 if cli_scheme == "hashed-sr25519" else 3
+        scheme_name = "Sr25519" if scheme_byte == 1 else "Ed25519"
+        commit = public_bytes(descriptor.get("initial_commitment", b""))
+        if len(commit) != 32 or commit == bytes(32):
+            raise ValueError("V1 rotating descriptor initial_commitment must be 32 non-zero bytes")
+        raw = bytes([1, scheme_byte]) + commit
+        return cli_scheme, {"version": 1, "scheme": scheme_name, "initial_commitment": commit}, raw
+    try:
+        raw = public_bytes(descriptor)
+    except (ValueError, TypeError) as error:
+        raise ValueError(f"invalid V1 rotating descriptor encoding: {error}") from error
+    if len(raw) != 34:
+        raise ValueError(f"V1 rotating descriptor must be exactly 34 bytes (got {len(raw)})")
+    if raw[0] != 1 or raw[1] not in (1, 3):
+        raise ValueError("V1 rotating descriptor must use version 1 and Sr25519 (1) or Ed25519 (3)")
+    commit = raw[2:]
+    if commit == bytes(32):
+        raise ValueError("V1 rotating descriptor initial_commitment must not be all zeros")
+    cli_scheme = "hashed-sr25519" if raw[1] == 1 else "hashed-ed25519"
+    scheme_name = "Sr25519" if raw[1] == 1 else "Ed25519"
+    return cli_scheme, {"version": 1, "scheme": scheme_name, "initial_commitment": commit}, raw
+
+
+def rotating_descriptor_dict(descriptor: bytes | str | dict[str, Any]) -> dict[str, Any]:
+    return validate_rotating_descriptor(descriptor)[1]
+
+
+def encode_rotating_descriptor(descriptor: bytes | str | dict[str, Any]) -> bytes:
+    return validate_rotating_descriptor(descriptor)[2]
+
+
 def keypair_class(scheme: str):
     if scheme in ("ml-dsa-65", "p384-rolling"):
         return bittensor_core.PqMigrationKeypair
     if scheme == "slh-dsa-shake-128s":
         return bittensor_core.SlhPqMigrationKeypair
+    if scheme == "ml-dsa-44":
+        return bittensor_core.MlDsa44PqMigrationKeypair
     raise ValueError(f"unsupported PQ migration scheme: {scheme}")
 
 
@@ -340,11 +427,12 @@ def unlock_pq_signer(wallet: Wallet, role: str = "coldkey", **unlock_options):
     scheme = wallet_scheme(wallet) if role == "coldkey" else wallet_scheme(wallet, role)
     if scheme not in PQ_SCHEMES:
         raise ValueError("wallet has no supported PQ migration link")
-    signer_class = (
-        bittensor_core.SlhPqMigrationSigner
-        if scheme == "slh-dsa-shake-128s"
-        else bittensor_core.PqMigrationSigner
-    )
+    if scheme == "slh-dsa-shake-128s":
+        signer_class = bittensor_core.SlhPqMigrationSigner
+    elif scheme == "ml-dsa-44":
+        signer_class = bittensor_core.MlDsa44PqMigrationSigner
+    else:
+        signer_class = bittensor_core.PqMigrationSigner
     secret_file, _ = _role_files(wallet, role)
     pub = _role_pub(wallet, role)
     return signer_class.from_keyfile(secret_file.path, password, ss58_decode(pub.ss58_address))
@@ -652,8 +740,8 @@ async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
     is_transition = getattr(signer, "is_p384_transition", False) or (
         getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) == 7
     )
-    if getattr(signer, "scheme", None) == "slh-dsa-shake-128s" or (
-        getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) == 6
+    if getattr(signer, "scheme", None) in ("slh-dsa-shake-128s", "ml-dsa-44") or (
+        getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) in (6, 8)
     ):
         return signer, signer
     is_rolling = (
@@ -731,8 +819,8 @@ async def verify_binding(substrate, signer) -> None:
     is_transition = getattr(signer, "is_p384_transition", False)
     supports_rolling = signer.is_p384_rolling or getattr(signer, "_supports_p384_rolling", False)
     if isinstance(stored_commitment, dict):
-        if signer.scheme == "slh-dsa-shake-128s":
-            raise ValueError("SLH migration requires an account binding, not a commitment")
+        if signer.scheme in ("slh-dsa-shake-128s", "ml-dsa-44"):
+            raise ValueError(f"{signer.scheme} requires a direct account binding, not a commitment")
         algorithm = stored_commitment.get("alg")
         algorithm = algorithm if isinstance(algorithm, str) else next(iter(algorithm), None)
         if supports_rolling:
@@ -918,19 +1006,69 @@ def local_binding(wallet: Wallet, role: str = "coldkey") -> tuple[bool, bool, st
         return True, False, None
 
 
+def save_migrated_rotating_wallet(
+    rotating_keypair: Keypair,
+    destination: Wallet,
+    password: str,
+    *,
+    overwrite: bool = False,
+    extra_public_metadata: dict[str, Any] | None = None,
+    role: str = "coldkey",
+) -> None:
+    """Save a standard HashedAccounts V1 rotating wallet bound in place to a permanent account."""
+    from .keyfiles import Keyfile
+    from .sp_core import encrypt_keyfile_data, serialized_keypair_to_keyfile_data
+
+    if role not in ("coldkey", "hotkey"):
+        raise ValueError(f"role must be 'coldkey' or 'hotkey', got {role!r}")
+    if rotating_keypair.crypto_type not in (wallets.CRYPTO_HASHED, wallets.CRYPTO_HASHED_ED25519):
+        raise ValueError("migrated rotating wallet requires hashed-sr25519 or hashed-ed25519")
+    secret_file, public_file = _role_files(destination, role)
+    public_path = Path(public_file.path)
+    secret_path = Path(secret_file.path)
+    previous = {
+        path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
+    }
+    if not overwrite and (public_path.exists() or secret_path.exists()):
+        raise FileExistsError(f"refusing to overwrite existing wallet files at {secret_file.path}")
+    modified: set[Path] = set()
+    try:
+        public_path.parent.mkdir(parents=True, exist_ok=True)
+        secret_path.parent.mkdir(parents=True, exist_ok=True)
+        secret_plain = bytes(serialized_keypair_to_keyfile_data(rotating_keypair))
+        encrypted = bytes(encrypt_keyfile_data(secret_plain, password))
+        Keyfile(str(secret_path))._write_data(encrypted, overwrite=overwrite)
+        modified.add(secret_path)
+
+        pub_kp = rotating_keypair.public_only()
+        pub_data = json.loads(bytes(serialized_keypair_to_keyfile_data(pub_kp)).decode("utf-8"))
+        if extra_public_metadata:
+            pub_data.update(extra_public_metadata)
+        Keyfile(str(public_path))._write_data(json.dumps(pub_data).encode("utf-8"), overwrite=True)
+        modified.add(public_path)
+    except BaseException:
+        for path in modified:
+            contents = previous[path]
+            if contents is None:
+                path.unlink(missing_ok=True)
+            else:
+                Keyfile(str(path))._write_data(contents, overwrite=True)
+        raise
+
+
 def runtime_pq_scheme(scheme: str) -> str:
-    """Return the runtime ``PqScheme`` enum variant name for a governance-recoverable PQ scheme."""
+    """Return the runtime ``PqScheme`` enum variant name for direct PQ binding."""
     normalized = normalize_scheme(scheme)
     if normalized not in _PQ_RUNTIME_SCHEME:
         raise ValueError(
-            f"unsupported governance recovery PQ scheme: {scheme!r} "
-            "(expected ml-dsa-65 or slh-dsa-shake-128s)"
+            f"unsupported PQ scheme: {scheme!r} "
+            "(expected ml-dsa-44, ml-dsa-65, or slh-dsa-shake-128s)"
         )
     return _PQ_RUNTIME_SCHEME[normalized]
 
 
 def validate_pq_public_key(scheme: str, pq_public: bytes | str) -> tuple[str, str, bytes]:
-    """Validate a governance-recovery PQ scheme and public key bytes.
+    """Validate a direct PQ scheme and public key bytes.
 
     Returns ``(cli_scheme, runtime_scheme, public_key_bytes)``.
     """
@@ -983,7 +1121,12 @@ def build_governance_recover_call(target: str, scheme: str, pq_public: bytes | s
     from . import calls
 
     _, target_variant, _, _ = parse_recovery_target(target)
-    _, rt_scheme, raw_public = validate_pq_public_key(scheme, pq_public)
+    cli_scheme, rt_scheme, raw_public = validate_pq_public_key(scheme, pq_public)
+    if cli_scheme not in GOVERNANCE_RECOVERY_SCHEMES:
+        raise ValueError(
+            f"unsupported governance recovery PQ scheme: {scheme!r} "
+            "(expected ml-dsa-65 or slh-dsa-shake-128s)"
+        )
     return calls.PqKeys.governance_recover(
         target=target_variant,
         scheme=rt_scheme,
@@ -1034,7 +1177,11 @@ def save_recovered_wallet(
     from .evm.addresses import normalize_h160
 
     cli_scheme = normalize_scheme(pq_key_type)
-    runtime_pq_scheme(cli_scheme)
+    if cli_scheme not in GOVERNANCE_RECOVERY_SCHEMES:
+        raise ValueError(
+            f"unsupported governance recovery PQ scheme: {pq_key_type!r} "
+            "(expected ml-dsa-65 or slh-dsa-shake-128s)"
+        )
     pub = Keypair(ss58_address=target_ss58)
     linked = SimpleNamespace(coldkeypub=pub, hotkeypub=pub)
     extra: dict[str, Any] | None = None

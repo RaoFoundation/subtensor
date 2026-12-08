@@ -132,3 +132,41 @@ fn sdk_p384_extrinsic_applies_through_executive() {
             .expect("SDK transaction dispatches");
     });
 }
+
+#[test]
+fn sdk_ml_dsa_44_extrinsic_applies_through_executive() {
+    use bittensor_core::keys::MlDsa44PqMigrationKeypair;
+
+    let (mut ext, who) = setup();
+    ext.execute_with(|| {
+        let pair = MlDsa44PqMigrationKeypair::from_mini_secret(&[44; 32]);
+        pallet_pq_keys::PqKeyOf::<Runtime>::insert(
+            &who,
+            pallet_pq_keys::BoundPqKey {
+                scheme: pallet_pq_keys::PqScheme::MlDsa44,
+                public: pair.public_key().to_vec().try_into().unwrap(),
+            },
+        );
+        let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![44] });
+        let (core, params, payload) = core(&call);
+        let signature = pair
+            .sign_for_address(*who.as_ref(), &payload)
+            .expect("ML-DSA-44 signature");
+        assert_eq!(signature.sig.len(), 2420);
+        let (encoded, _) = core
+            .encode_ml_dsa_44_pq_migration_extrinsic(&call.encode(), &signature, &params)
+            .expect("SDK ML-DSA-44 encoding");
+        let xt = UncheckedExtrinsic::decode(&mut &encoded[..]).expect("runtime decoding");
+        let UncheckedExtrinsic::Legacy(inner) = &xt;
+        let Preamble::Signed(Address::Id(address), Signature::PqMlDsa44 { signer, .. }, _) =
+            &inner.0.preamble
+        else {
+            panic!("SDK must use MultiAddress::Id and Signature::PqMlDsa44 (variant 8)")
+        };
+        assert_eq!(address, &who);
+        assert_eq!(signer, &who);
+        Executive::apply_extrinsic(xt)
+            .expect("SDK ML-DSA-44 transaction applies")
+            .expect("SDK ML-DSA-44 transaction dispatches");
+    });
+}

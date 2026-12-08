@@ -42,8 +42,11 @@ pub trait WeightInfo {
 	fn bind_with_ec_signature() -> Weight;
 	fn bind_h160_with_ec_signature() -> Weight;
 	fn bind_with_slh_ec_signature() -> Weight;
+	fn bind_with_ml_dsa_44_ec_signature() -> Weight;
+	fn bind_sudo_pq_key() -> Weight;
 	fn set_ec_frozen() -> Weight;
 	fn pq_signature_verify(n: u32, ) -> Weight;
+	fn ml_dsa_44_signature_verify(n: u32, ) -> Weight;
 
 	fn slh_dsa_shake_128s_signature_verify(n: u32, ) -> Weight;
 	fn check_pq_binding() -> Weight;
@@ -194,6 +197,9 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Self::bind_h160_with_ec_signature()
 			.saturating_add(T::DbWeight::get().reads_writes(4_u64, 6_u64))
 	}
+	fn bind_with_ml_dsa_44_ec_signature() -> Weight { Self::bind_with_ec_signature() }
+	fn bind_sudo_pq_key() -> Weight { Self::bind_with_ec_signature() }
+	fn ml_dsa_44_signature_verify(n: u32, ) -> Weight { Self::pq_signature_verify(n) }
 }
 
 // For backwards compatibility and tests.
@@ -333,4 +339,7 @@ impl WeightInfo for () {
 		Self::bind_h160_with_ec_signature()
 			.saturating_add(RocksDbWeight::get().reads_writes(4_u64, 6_u64))
 	}
+	fn bind_with_ml_dsa_44_ec_signature() -> Weight { Self::bind_with_ec_signature() }
+	fn bind_sudo_pq_key() -> Weight { Self::bind_with_ec_signature() }
+	fn ml_dsa_44_signature_verify(n: u32, ) -> Weight { Self::pq_signature_verify(n) }
 }

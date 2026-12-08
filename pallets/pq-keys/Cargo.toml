@@ -23,8 +23,9 @@ sp-runtime.workspace = true
 sp-std.workspace = true
 subtensor-macros.workspace = true
 subtensor-runtime-common.workspace = true
+subtensor-hashed = { path = "../../primitives/hashed", default-features = false }
 environmental.workspace = true
-fips204 = { path = "../../vendor/fips204", default-features = false, features = ["ml-dsa-65"] }
+fips204 = { path = "../../vendor/fips204", default-features = false, features = ["ml-dsa-44", "ml-dsa-65"] }
 fips205 = { path = "../../vendor/fips205", default-features = false, features = ["slh-dsa-shake-128s"] }
 subtensor-pq-consensus = { workspace = true, optional = true }
 sha3 = { version = "0.10", default-features = false }
@@ -82,6 +83,7 @@ std = [
     "substrate-bip39?/std",
     "bip39?/std",
     "subtensor-runtime-common/std",
+    "subtensor-hashed/std",
 ]
 runtime-benchmarks = [
     "risc0-verifier",

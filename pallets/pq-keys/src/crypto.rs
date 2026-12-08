@@ -1,11 +1,14 @@
 use crate::{KeyAlg, KeyCommitment, PqScheme};
 use alloc::{string::ToString, vec::Vec};
 use fips204::{
-    ml_dsa_65,
+    ml_dsa_44, ml_dsa_65,
     traits::{KeyGen, SerDes, Signer, Verifier},
 };
 use fips205::traits::{KeyGen as _, SerDes as _, Signer as _, Verifier as _};
 
+pub const ML_DSA_44_PUBLIC_KEY_LEN: usize = 1312;
+pub const ML_DSA_44_SIGNATURE_LEN: u32 = 2420;
+pub const ML_DSA_44_BINDING_DOMAIN: &[u8; 27] = b"bittensor/pq-bind/ml-dsa-44";
 pub const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
 pub const ML_DSA_65_SIGNATURE_LEN: u32 = 3309;
 pub const PQ_TRANSACTION_CONTEXT: &[u8] = b"bittensor/pq-keys/v1/transaction";
@@ -15,6 +18,8 @@ pub const SLH_BINDING_DOMAIN: &[u8; 36] = b"bittensor/pq-bind/slh-dsa-shake-128s
 pub const H160_BIND_DOMAIN: &[u8; 22] = b"bittensor/pq-bind-h160";
 pub const H160_COMMITMENT_BIND_DOMAIN: &[u8] = b"bittensor/pq-bind-h160-commitment";
 pub const KEY_COMMITMENT_DOMAIN: &[u8] = b"bittensor/pq-keys/commitment/v1";
+pub const KEY_ALG_HASHED_V1_SR25519: u8 = 3;
+pub const KEY_ALG_HASHED_V1_ED25519: u8 = 4;
 pub const P384_TRANSACTION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1/transaction";
 pub const P384_TRANSITION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1/transition";
 pub const P384_DERIVATION_DOMAIN: &[u8] = b"bittensor/p384-rolling/v1";
@@ -179,6 +184,7 @@ pub fn key_alg_label(alg: KeyAlg) -> &'static str {
         KeyAlg::P384Rolling => "p384-rolling",
         KeyAlg::MlDsa65 => "ml-dsa-65",
         KeyAlg::SlhDsaShake128s => "slh-dsa-shake-128s",
+        KeyAlg::MlDsa44 => "ml-dsa-44",
     }
 }
 
@@ -271,6 +277,10 @@ pub fn h160_bind_pq_payload(genesis: &[u8; 32], address: &sp_core::H160) -> Vec<
 
 pub fn valid_public_key(scheme: PqScheme, public: &[u8]) -> bool {
     match scheme {
+        PqScheme::MlDsa44 => <[u8; ML_DSA_44_PUBLIC_KEY_LEN]>::try_from(public)
+            .ok()
+            .and_then(|bytes| ml_dsa_44::PublicKey::try_from_bytes(bytes).ok())
+            .is_some(),
         PqScheme::MlDsa65 => <[u8; ML_DSA_65_PUBLIC_KEY_LEN]>::try_from(public)
             .ok()
             .and_then(|bytes| ml_dsa_65::PublicKey::try_from_bytes(bytes).ok())
@@ -289,6 +299,18 @@ pub fn verify_pq_signature(
     payload: &[u8],
 ) -> bool {
     match scheme {
+        PqScheme::MlDsa44 => {
+            let Ok(public) = <[u8; ML_DSA_44_PUBLIC_KEY_LEN]>::try_from(public) else {
+                return false;
+            };
+            let Ok(signature) = <[u8; ML_DSA_44_SIGNATURE_LEN as usize]>::try_from(signature)
+            else {
+                return false;
+            };
+            ml_dsa_44::PublicKey::try_from_bytes(public)
+                .map(|key| key.verify(payload, &signature, PQ_TRANSACTION_CONTEXT))
+                .unwrap_or(false)
+        }
         PqScheme::MlDsa65 => {
             let Ok(public) = <[u8; ML_DSA_65_PUBLIC_KEY_LEN]>::try_from(public) else {
                 return false;
@@ -312,6 +334,35 @@ pub fn verify_pq_signature(
                 .unwrap_or(false)
         }
     }
+}
+
+/// Wallet-only signing. Uses the exact FIPS 204 ξ input to `KeyGen_internal`.
+#[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]
+pub fn ml_dsa_44_public_from_seed(seed: &[u8; 32]) -> [u8; ML_DSA_44_PUBLIC_KEY_LEN] {
+    let (public, _) = ml_dsa_44::KG::keygen_from_seed(seed);
+    public.into_bytes()
+}
+
+pub fn sign_ml_dsa_44(
+    seed: &[u8; 32],
+    message: &[u8],
+    context: &[u8],
+    randomness: &[u8; 32],
+) -> Option<[u8; ML_DSA_44_SIGNATURE_LEN as usize]> {
+    let (_, private) = ml_dsa_44::KG::keygen_from_seed(seed);
+    private
+        .try_sign_with_seed(randomness, message, context)
+        .ok()
+}
+
+/// Derive FIPS 204 ML-DSA-44 ξ from a Substrate mini secret or raw 32-byte seed.
+pub fn derive_ml_dsa_44_seed(mini_secret: &[u8; 32]) -> [u8; 32] {
+    use blake2::{Digest, digest::consts::U32};
+    type Blake2b256 = blake2::Blake2b<U32>;
+    let mut hasher = Blake2b256::new();
+    hasher.update(mini_secret);
+    hasher.update(b"bittensor/ml-dsa-44");
+    hasher.finalize().into()
 }
 
 /// Wallet-only signing. Uses the exact FIPS 204 ξ input to `KeyGen_internal`.

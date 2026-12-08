@@ -1232,6 +1232,7 @@ use sp_runtime::BoundedVec;
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
     type BindGuard = hashed_auth::PqBindingGuard;
+    type RotatingAccountBinder = hashed_auth::PqBindingGuard;
     type MigrationAccountState = hashed_auth::PqMigrationAccountState;
     type EvmAddressMapping = evm_origin::HashedAddressMapping;
     fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {

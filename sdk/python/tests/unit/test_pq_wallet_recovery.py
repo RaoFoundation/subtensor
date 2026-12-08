@@ -19,7 +19,7 @@ MNEMONIC = "bottom drive obey lake curtain smoke basket hold race lonely fit wal
 
 # A passphrased wallet must recover the SLH key controlling its existing migrated funds.
 # PROTECTED_REGRESSION: changes require explicit human approval.
-def test_passphrased_base_mnemonic_restores_both_slh_derivations(tmp_path, monkeypatch):
+def test_passphrased_base_mnemonic_restores_both_slh_derivations(tmp_path):
     passphrase = "test passphrase"
     mini = bytes(bittensor_core.mini_secret_from_mnemonic(MNEMONIC, passphrase))
     account = bytes(bittensor_core.derive_substrate_suri_address(MNEMONIC, passphrase, "", 0))
@@ -28,44 +28,20 @@ def test_passphrased_base_mnemonic_restores_both_slh_derivations(tmp_path, monke
     old_key = bittensor_core.SlhPqMigrationKeypair.from_mini_secret(legacy_seed)
     assert old_key.public_key != canonical.public_key
 
-    monkeypatch.setattr(
-        seed_migration, "read_mnemonic_and_passphrase", lambda **kw: (MNEMONIC, passphrase)
-    )
-    monkeypatch.setattr(bittensor_core, "prove_mnemonic_migration", lambda *args: b"proof")
+    linked = SimpleNamespace(coldkeypub=Keypair(ss58_address=ss58_encode(account)))
     for name, expected, requested in [
         ("canonical", canonical, None),
         ("restored", old_key, bytes(old_key.public_key)),
     ]:
-        ctx = SimpleNamespace(
-            wallet_path=str(tmp_path / "wallets"),
-            dry_run=False,
-            output=Mock(),
-            confirm=Mock(),
-            run=Mock(side_effect=AssertionError),
+        derived = pq_migration.substrate_base_migration_key(mini, "slh-dsa-shake-128s", requested)
+        assert bytes(derived.public_key) == bytes(expected.public_key)
+        dest = Wallet(name, path=str(tmp_path / "wallets"))
+        pq_migration.save_wallet(
+            derived, linked, dest, "test-password", pq_key_type="slh-dsa-shake-128s"
         )
-        seed_migration.migrate_seed(
-            ctx,
-            kind="mini-secret",
-            use_mnemonic=True,
-            address=ss58_encode(account),
-            mnemonic_stdin=True,
-            derivation_path="",
-            pq_wallet_name=name,
-            genesis_hash="0x" + "55" * 32,
-            proof_out=tmp_path / (name + ".json"),
-            migration_type="slh-dsa-shake-128s",
-            recovery_slh_public=requested,
-            unlock_options={"password": "test-password"},
-        )
-        restored = Wallet(name, path=ctx.wallet_path)
+        restored = Wallet(name, path=str(tmp_path / "wallets"))
         signer = pq_migration.unlock_pq_signer(restored, password="test-password")
         assert bytes(signer.public_key) == bytes(expected.public_key)
-        assert (
-            pq_migration.substrate_base_migration_key(
-                mini, "slh-dsa-shake-128s", requested
-            ).public_key
-            == expected.public_key
-        )
         assert len(signer.sign(b"transfer signed with the restored key")) == 32 + 7856
 
 

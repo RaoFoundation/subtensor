@@ -11,8 +11,28 @@ pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
 /// Journal identifier for SLH-DSA-SHAKE-128s. Unlike the pallet enum, the existing
 /// journal assigns 1 to ML-DSA-65; retaining that encoding prevents cross-scheme proofs.
 pub const PQ_SCHEME_SLH_DSA_SHAKE_128S: u8 = 2;
+/// Journal identifiers for `pallet-hashed-accounts` V1 rotating Sr25519/Ed25519 migration targets.
+pub const PQ_SCHEME_HASHED_V1_SR25519: u8 = 3;
+pub const PQ_SCHEME_HASHED_V1_ED25519: u8 = 4;
+/// Reserved non-colliding journal tag for ML-DSA-44 (never accepted by ZK migration).
+pub const PQ_SCHEME_ML_DSA_44: u8 = 5;
 pub const MIGRATION_PROOF_JOURNAL_LEN: usize = 98;
 pub const EVM_MIGRATION_PROOF_JOURNAL_LEN: usize = 86;
+
+pub fn hashed_v1_scheme_byte(scheme: subtensor_hashed::Scheme) -> u8 {
+    match scheme {
+        subtensor_hashed::Scheme::Sr25519 => PQ_SCHEME_HASHED_V1_SR25519,
+        subtensor_hashed::Scheme::Ed25519 => PQ_SCHEME_HASHED_V1_ED25519,
+    }
+}
+
+pub fn hashed_v1_commitment_hash(descriptor: &subtensor_hashed::Descriptor) -> [u8; 32] {
+    let mut preimage = [0u8; 31 + 1 + 32];
+    preimage[..31].copy_from_slice(crate::KEY_COMMITMENT_DOMAIN);
+    preimage[31] = hashed_v1_scheme_byte(descriptor.scheme);
+    preimage[32..].copy_from_slice(&descriptor.initial_commitment);
+    sp_core::hashing::blake2_256(&preimage)
+}
 
 /// Classical seed derivation committed to by a seed migration proof.
 #[derive(
@@ -48,6 +68,7 @@ fn pq_scheme_byte(scheme: PqScheme) -> u8 {
     match scheme {
         PqScheme::MlDsa65 => PQ_SCHEME_ML_DSA_65,
         PqScheme::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
+        PqScheme::MlDsa44 => PQ_SCHEME_ML_DSA_44,
     }
 }
 
@@ -65,6 +86,7 @@ pub struct MigrationProofJournal {
     pub pq_public_hash: [u8; 32],
     pub genesis_hash: [u8; 32],
     commitment: Option<KeyCommitment>,
+    alg_override: Option<u8>,
 }
 
 impl MigrationProofJournal {
@@ -76,6 +98,7 @@ impl MigrationProofJournal {
             pq_public_hash: sp_core::hashing::blake2_256(public),
             genesis_hash,
             commitment: None,
+            alg_override: None,
         }
     }
 
@@ -95,6 +118,22 @@ impl MigrationProofJournal {
         Self::with_classical_scheme(address, CLASSICAL_ED25519, commitment, genesis_hash)
     }
 
+    pub fn for_hashed_v1(
+        address: [u8; 32],
+        descriptor: &subtensor_hashed::Descriptor,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self::with_hashed_v1_scheme(address, CLASSICAL_SR25519, descriptor, genesis_hash)
+    }
+
+    pub fn for_ed25519_hashed_v1(
+        address: [u8; 32],
+        descriptor: &subtensor_hashed::Descriptor,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self::with_hashed_v1_scheme(address, CLASSICAL_ED25519, descriptor, genesis_hash)
+    }
+
     pub fn for_seed(
         address: [u8; 32],
         statement: SeedStatement,
@@ -111,6 +150,7 @@ impl MigrationProofJournal {
             pq_public_hash: sp_core::hashing::blake2_256(public),
             genesis_hash,
             commitment: None,
+            alg_override: None,
         }
     }
 
@@ -126,6 +166,18 @@ impl MigrationProofJournal {
         Self::with_classical_scheme(address, classical_scheme, commitment, genesis_hash)
     }
 
+    pub fn for_seed_hashed_v1(
+        address: [u8; 32],
+        statement: SeedStatement,
+        descriptor: &subtensor_hashed::Descriptor,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        let classical_scheme = match statement {
+            SeedStatement::LedgerEd25519Bip32 => CLASSICAL_LEDGER_ED25519_BIP32,
+        };
+        Self::with_hashed_v1_scheme(address, classical_scheme, descriptor, genesis_hash)
+    }
+
     fn with_classical_scheme(
         address: [u8; 32],
         classical_scheme: u8,
@@ -139,6 +191,24 @@ impl MigrationProofJournal {
             pq_public_hash: *commitment.hash.as_fixed_bytes(),
             genesis_hash,
             commitment: Some(commitment),
+            alg_override: None,
+        }
+    }
+
+    fn with_hashed_v1_scheme(
+        address: [u8; 32],
+        classical_scheme: u8,
+        descriptor: &subtensor_hashed::Descriptor,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self {
+            address,
+            classical_scheme,
+            pq_scheme: PqScheme::MlDsa65,
+            pq_public_hash: hashed_v1_commitment_hash(descriptor),
+            genesis_hash,
+            commitment: None,
+            alg_override: Some(hashed_v1_scheme_byte(descriptor.scheme)),
         }
     }
 
@@ -146,10 +216,12 @@ impl MigrationProofJournal {
         let mut journal = [0u8; MIGRATION_PROOF_JOURNAL_LEN];
         journal[..32].copy_from_slice(&self.address);
         journal[32] = self.classical_scheme;
-        journal[33] = self.commitment.map_or_else(
-            || pq_scheme_byte(self.pq_scheme),
-            |commitment| key_alg_byte(commitment.alg),
-        );
+        journal[33] = self.alg_override.unwrap_or_else(|| {
+            self.commitment.map_or_else(
+                || pq_scheme_byte(self.pq_scheme),
+                |commitment| key_alg_byte(commitment.alg),
+            )
+        });
         journal[34..66].copy_from_slice(&self.pq_public_hash);
         journal[66..].copy_from_slice(&self.genesis_hash);
         journal
@@ -168,6 +240,7 @@ pub struct EvmMigrationProofJournal {
     pub pq_public_hash: [u8; 32],
     pub genesis_hash: [u8; 32],
     commitment: Option<KeyCommitment>,
+    alg_override: Option<u8>,
 }
 
 impl EvmMigrationProofJournal {
@@ -183,6 +256,7 @@ impl EvmMigrationProofJournal {
             pq_public_hash: sp_core::hashing::blake2_256(public),
             genesis_hash,
             commitment: None,
+            alg_override: None,
         }
     }
 
@@ -197,6 +271,22 @@ impl EvmMigrationProofJournal {
             pq_public_hash: *commitment.hash.as_fixed_bytes(),
             genesis_hash,
             commitment: Some(commitment),
+            alg_override: None,
+        }
+    }
+
+    pub fn for_hashed_v1(
+        address: sp_core::H160,
+        descriptor: &subtensor_hashed::Descriptor,
+        genesis_hash: [u8; 32],
+    ) -> Self {
+        Self {
+            address,
+            pq_scheme: PqScheme::MlDsa65,
+            pq_public_hash: hashed_v1_commitment_hash(descriptor),
+            genesis_hash,
+            commitment: None,
+            alg_override: Some(hashed_v1_scheme_byte(descriptor.scheme)),
         }
     }
 
@@ -204,10 +294,12 @@ impl EvmMigrationProofJournal {
         let mut journal = [0u8; EVM_MIGRATION_PROOF_JOURNAL_LEN];
         journal[..20].copy_from_slice(self.address.as_bytes());
         journal[20] = CLASSICAL_EVM;
-        journal[21] = self.commitment.map_or_else(
-            || pq_scheme_byte(self.pq_scheme),
-            |commitment| key_alg_byte(commitment.alg),
-        );
+        journal[21] = self.alg_override.unwrap_or_else(|| {
+            self.commitment.map_or_else(
+                || pq_scheme_byte(self.pq_scheme),
+                |commitment| key_alg_byte(commitment.alg),
+            )
+        });
         journal[22..54].copy_from_slice(&self.pq_public_hash);
         journal[54..].copy_from_slice(&self.genesis_hash);
         journal
@@ -249,6 +341,15 @@ pub trait MigrationProofVerifier {
 
     /// Verify a receipt produced exclusively by the legacy raw-key guest image.
     fn verify_legacy_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        Self::verify_statement(statement, journal, proof)
+    }
+
+    /// Verify a receipt targeting a `HashedAccounts` V1 rotating wallet.
+    fn verify_rotating_statement(
         statement: MigrationProofStatement,
         journal: &[u8],
         proof: &[u8],
@@ -326,6 +427,14 @@ impl MigrationProofVerifier for Risc0Verifier {
             MigrationProofStatement::Evm => RISC0_LEGACY_EVM_SEED_IMAGE_ID,
         };
         crate::risc0::verify_image(journal, proof, legacy_image_id)
+    }
+
+    fn verify_rotating_statement(
+        _statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        crate::risc0::verify_image(journal, proof, RISC0_MNEMONIC_MIGRATION_IMAGE_ID)
     }
 }
 

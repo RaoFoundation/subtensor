@@ -6,7 +6,6 @@ use frame_support::{BoundedVec, assert_noop, assert_ok};
 use pallet_evm::AddressMapping;
 use sp_core::H256;
 use sp_runtime::AccountId32;
-use subtensor_pq_consensus::PqConsensusScheme;
 
 fn rolling(seed: &[u8; 32], index: u32) -> (p384::SecretKey, [u8; 49], KeyCommitment) {
     let secret = derive_p384_scalar(seed, index).expect("scalar");
@@ -491,52 +490,43 @@ fn frozen_commitment_accounts_block_p384_and_allow_zk_escape_to_pq() {
             Error::<Test>::EcFrozen
         );
 
-        // Escape hatch: frozen P384Rolling account re-binds to ML-DSA-65 via migrate_with_seed_proof.
-        let ml_bounded: BoundedVec<u8, _> = ml_pub.to_vec().try_into().unwrap();
+        // Escape hatch: frozen P384Rolling account re-binds to an ML-DSA-65 commitment via migrate_with_seed_commitment.
         let before_sufficients = frame_system::Account::<Test>::get(&owner).sufficients;
-        assert_ok!(PqKeys::migrate_with_seed_proof(
+        assert_ok!(PqKeys::migrate_with_seed_commitment(
             RuntimeOrigin::none(),
             owner.clone(),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::MlDsa65,
-            ml_bounded.clone(),
+            ml_commitment,
             valid_proof.clone(),
         ));
-        assert!(PqCommitmentOf::<Test>::get(&owner).is_none());
-        assert_eq!(
-            PqKeyOf::<Test>::get(&owner).map(|k| (k.scheme, k.public)),
-            Some((PqScheme::MlDsa65, ml_bounded))
-        );
+        assert_eq!(PqCommitmentOf::<Test>::get(&owner), Some(ml_commitment));
         assert_eq!(
             frame_system::Account::<Test>::get(&owner).sufficients,
             before_sufficients
         );
 
-        // Escape hatch: another frozen P384Rolling account re-binds to SLH-DSA-SHAKE-128s via migrate_with_seed_proof.
-        let slh_owner = AccountId32::new([21; 32]);
+        // Escape hatch: another frozen P384Rolling account migrates in place to a HashedAccounts V1 rotating wallet via migrate_with_seed_proof.
+        let rotating_owner = AccountId32::new([21; 32]);
         EcFrozen::<Test>::put(false);
         assert_ok!(PqKeys::bind_with_commitment(
-            RuntimeOrigin::signed(slh_owner.clone()),
+            RuntimeOrigin::signed(rotating_owner.clone()),
             commitment
         ));
         EcFrozen::<Test>::put(true);
-        let slh_seed = derive_slh_dsa_shake_128s_seed(&[22u8; 32]);
-        let slh_pub =
-            subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&slh_seed).expect("slh pub");
-        let slh_bounded: BoundedVec<u8, _> = slh_pub.try_into().unwrap();
+        let rotating_desc = subtensor_hashed::Descriptor {
+            version: subtensor_hashed::VERSION,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: [22u8; 32],
+        };
         assert_ok!(PqKeys::migrate_with_seed_proof(
             RuntimeOrigin::none(),
-            slh_owner.clone(),
+            rotating_owner.clone(),
             SeedStatement::LedgerEd25519Bip32,
-            PqScheme::SlhDsaShake128s,
-            slh_bounded.clone(),
+            rotating_desc,
             valid_proof,
         ));
-        assert!(PqCommitmentOf::<Test>::get(&slh_owner).is_none());
-        assert_eq!(
-            PqKeyOf::<Test>::get(&slh_owner).map(|k| (k.scheme, k.public)),
-            Some((PqScheme::SlhDsaShake128s, slh_bounded))
-        );
+        assert!(PqCommitmentOf::<Test>::get(&rotating_owner).is_none());
+        assert!(MigratedAccounts::<Test>::contains_key(&rotating_owner));
     });
 }
 

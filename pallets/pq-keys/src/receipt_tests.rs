@@ -169,3 +169,128 @@ fn legacy_raw_key_receipts_are_rejected_by_commitment_verification() {
         legacy_evm_receipt
     ));
 }
+
+#[test]
+fn hashed_v1_rotating_receipts_verify_and_reject_tampering_and_cross_domain() {
+    use crate::{
+        EvmMigrationProofJournal, MigrationProofJournal, MigrationProofStatement,
+        MigrationProofVerifier, Risc0Verifier, SeedStatement,
+    };
+    use codec::Decode;
+
+    // 1. Mini-secret (Sr25519) -> HashedV1 Sr25519
+    let mini_receipt = include_bytes!("fixtures/r0-hashed-v1-mini-secret-succinct.borsh");
+    let mini_journal = include_bytes!("fixtures/r0-hashed-v1-mini-secret-journal.bin");
+    let mini_desc = subtensor_hashed::Descriptor::decode(
+        &mut &include_bytes!("fixtures/r0-hashed-v1-mini-secret-descriptor.bin")[..],
+    )
+    .unwrap();
+    let expected_mini = MigrationProofJournal::for_hashed_v1(
+        mini_journal[..32].try_into().unwrap(),
+        &mini_desc,
+        mini_journal[66..].try_into().unwrap(),
+    )
+    .to_bytes();
+    assert_eq!(expected_mini, *mini_journal);
+    assert!(valid_proof_shape(mini_receipt));
+    assert!(Risc0Verifier::verify_rotating_statement(
+        MigrationProofStatement::MiniSecret,
+        mini_journal,
+        mini_receipt,
+    ));
+    // A commitment journal (alg = MlDsa65 or P384Rolling) cannot reuse a HashedV1 rotating receipt,
+    // because byte 33 commits to the distinct HashedV1 target tag (3/4 vs 0/1).
+    for alg in [crate::KeyAlg::MlDsa65, crate::KeyAlg::P384Rolling] {
+        let forged_commitment = MigrationProofJournal::for_commitment(
+            mini_journal[..32].try_into().unwrap(),
+            crate::KeyCommitment {
+                alg,
+                hash: sp_core::H256::from_slice(&mini_journal[34..66]),
+            },
+            mini_journal[66..].try_into().unwrap(),
+        )
+        .to_bytes();
+        assert!(!Risc0Verifier::verify_commitment_statement(
+            MigrationProofStatement::MiniSecret,
+            &forged_commitment,
+            mini_receipt,
+        ));
+    }
+    // Cross-domain: legacy C-guest commitment receipts cannot verify under verify_rotating_statement.
+    assert!(!Risc0Verifier::verify_rotating_statement(
+        MigrationProofStatement::MiniSecret,
+        include_bytes!("fixtures/r0-mini-secret-commitment-journal.bin"),
+        include_bytes!("fixtures/r0-mini-secret-commitment-succinct.borsh"),
+    ));
+    let mut tampered_mini = *mini_journal;
+    tampered_mini[66] ^= 1;
+    assert!(!Risc0Verifier::verify_rotating_statement(
+        MigrationProofStatement::MiniSecret,
+        &tampered_mini,
+        mini_receipt,
+    ));
+
+    // 2. Ed25519 -> HashedV1 Ed25519
+    let ed_receipt = include_bytes!("fixtures/r0-hashed-v1-ed25519-succinct.borsh");
+    let ed_journal = include_bytes!("fixtures/r0-hashed-v1-ed25519-journal.bin");
+    let ed_desc = subtensor_hashed::Descriptor::decode(
+        &mut &include_bytes!("fixtures/r0-hashed-v1-ed25519-descriptor.bin")[..],
+    )
+    .unwrap();
+    let expected_ed = MigrationProofJournal::for_ed25519_hashed_v1(
+        ed_journal[..32].try_into().unwrap(),
+        &ed_desc,
+        ed_journal[66..].try_into().unwrap(),
+    )
+    .to_bytes();
+    assert_eq!(expected_ed, *ed_journal);
+    assert!(valid_proof_shape(ed_receipt));
+    assert!(Risc0Verifier::verify_rotating_statement(
+        MigrationProofStatement::MiniSecret,
+        ed_journal,
+        ed_receipt,
+    ));
+
+    // 3. Ledger Ed25519 BIP32 -> HashedV1 Sr25519
+    let ledger_receipt = include_bytes!("fixtures/r0-hashed-v1-ledger-succinct.borsh");
+    let ledger_journal = include_bytes!("fixtures/r0-hashed-v1-ledger-journal.bin");
+    let ledger_desc = subtensor_hashed::Descriptor::decode(
+        &mut &include_bytes!("fixtures/r0-hashed-v1-ledger-descriptor.bin")[..],
+    )
+    .unwrap();
+    let expected_ledger = MigrationProofJournal::for_seed_hashed_v1(
+        ledger_journal[..32].try_into().unwrap(),
+        SeedStatement::LedgerEd25519Bip32,
+        &ledger_desc,
+        ledger_journal[66..].try_into().unwrap(),
+    )
+    .to_bytes();
+    assert_eq!(expected_ledger, *ledger_journal);
+    assert!(valid_proof_shape(ledger_receipt));
+    assert!(Risc0Verifier::verify_rotating_statement(
+        MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32),
+        ledger_journal,
+        ledger_receipt,
+    ));
+
+    // 4. EVM secp256k1 -> HashedV1 Sr25519
+    let evm_receipt = include_bytes!("fixtures/r0-hashed-v1-evm-succinct.borsh");
+    let evm_journal = include_bytes!("fixtures/r0-hashed-v1-evm-journal.bin");
+    let evm_desc = subtensor_hashed::Descriptor::decode(
+        &mut &include_bytes!("fixtures/r0-hashed-v1-evm-descriptor.bin")[..],
+    )
+    .unwrap();
+    let expected_evm = EvmMigrationProofJournal::for_hashed_v1(
+        sp_core::H160::from_slice(&evm_journal[..20]),
+        &evm_desc,
+        evm_journal[54..].try_into().unwrap(),
+    )
+    .to_bytes();
+    assert_eq!(expected_evm, *evm_journal);
+    assert!(valid_proof_shape(evm_receipt));
+    assert!(Risc0Verifier::verify_rotating_statement(
+        MigrationProofStatement::Evm,
+        evm_journal,
+        evm_receipt,
+    ));
+}

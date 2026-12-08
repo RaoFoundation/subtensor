@@ -413,12 +413,12 @@ def _commitment_matches(record: Any, expected_alg: str, expected_hash: bytes) ->
 
 
 def _is_frozen_p384_escape(bound: Any, committed: Any, frozen: Any, target_scheme: str) -> bool:
-    """True when EcFrozen lets a frozen P384Rolling commitment re-bind to a non-ECC PQ key."""
+    """True when EcFrozen lets a frozen P384Rolling commitment escape to a PQ or V1 rotating key."""
     return (
         bool(frozen)
         and bound is None
         and _commitment_alg_name(committed) in ("P384Rolling", "p384Rolling")
-        and target_scheme in ("ml-dsa-65", "slh-dsa-shake-128s")
+        and target_scheme in ("ml-dsa-65", "slh-dsa-shake-128s", "hashed-sr25519", "hashed-ed25519")
     )
 
 
@@ -429,6 +429,298 @@ def _parse_classical_scheme(name: str) -> int:
     if normalized == "ed25519":
         return 1
     raise ValueError("--classical-scheme must be sr25519 or ed25519")
+
+
+async def _optional_query(
+    substrate: Any,
+    module: str,
+    storage_function: str,
+    params: list[Any],
+    *,
+    block_hash: str | None = None,
+) -> Any:
+    try:
+        if block_hash is not None:
+            return await substrate.query(module, storage_function, params, block_hash=block_hash)
+        return await substrate.query(module, storage_function, params)
+    except Exception:
+        return None
+
+
+def _stored_rotating_descriptor_bytes(account_record: Any) -> bytes | None:
+    if not isinstance(account_record, dict):
+        return None
+    raw_desc = account_record.get("descriptor")
+    if raw_desc is None:
+        return None
+    try:
+        return pq.encode_rotating_descriptor(raw_desc)
+    except ValueError:
+        return None
+
+
+def _submit_rotating_proof_package(
+    app_ctx,
+    *,
+    package: dict[str, Any],
+    proof_path: Path,
+    expected_kind: str | None = None,
+) -> None:
+    """Submit a v2 offline V1 rotating migration proof package without secrets."""
+    try:
+        if package.get("version") not in (1, 2):
+            raise ValueError("unsupported proof package version")
+        kind = package.get("kind")
+        if kind not in {"ledger", "evm", "mini-secret"}:
+            raise ValueError("proof package has an invalid migration kind")
+        if expected_kind is not None and kind != expected_kind:
+            raise ValueError(
+                f"proof package kind {kind!r} does not match requested mode {expected_kind!r}"
+            )
+        target = str(package["address"])
+        if kind == "evm":
+            target = normalize_h160(target)
+            derived_h160 = bytes.fromhex(target[2:])
+            bound_address = hashlib.blake2b(b"evm:" + derived_h160, digest_size=32).digest()
+            public_ss58 = ss58_encode(bound_address, 42)
+        else:
+            ss58_decode(target)
+            public_ss58 = target
+        raw_descriptor = package.get("descriptor")
+        if raw_descriptor is None:
+            raise ValueError("proof package is missing V1 rotating descriptor")
+        scheme, descriptor_dict, descriptor_bytes = pq.validate_rotating_descriptor(raw_descriptor)
+        declared_scheme = package.get("scheme")
+        if (
+            declared_scheme is not None
+            and pq.normalize_rotating_scheme(str(declared_scheme)) != scheme
+        ):
+            raise ValueError("proof package scheme does not match its V1 rotating descriptor")
+        expected_genesis = _normalize_genesis_hash(str(package["genesis_hash"]))
+        receipt = bytes.fromhex(str(package["proof"]).removeprefix("0x"))
+        if not receipt:
+            raise ValueError("proof package contains an empty proof")
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        app_ctx.output.error(f"invalid proof package: {error}")
+        raise typer.Exit(1)
+
+    if getattr(app_ctx, "dry_run", False):
+        app_ctx.output.detail(
+            "PQ offline proof submission preview",
+            {
+                "dry_run": True,
+                "kind": kind,
+                "address": target,
+                "scheme": scheme,
+                "descriptor": "0x" + descriptor_bytes.hex(),
+                "genesis_hash": expected_genesis,
+                "proof_file": str(proof_path),
+            },
+        )
+        return
+
+    async def submit(client):
+        substrate = client._substrate.raw
+        chain_genesis = _normalize_genesis_hash(await substrate.genesis_hash())
+        if chain_genesis != expected_genesis:
+            raise ValueError(
+                f"proof package genesis hash {expected_genesis} does not match "
+                f"connected chain genesis hash {chain_genesis}"
+            )
+        finalized = (
+            await substrate.get_chain_finalised_head()
+            if hasattr(substrate, "get_chain_finalised_head")
+            else None
+        )
+
+        async def _query_state(block_hash):
+            frozen = bool(
+                await _optional_query(substrate, "PqKeys", "EcFrozen", [], block_hash=block_hash)
+            )
+            migrated_native = await _optional_query(
+                substrate, "PqKeys", "MigratedAccounts", [public_ss58], block_hash=block_hash
+            )
+            migrated_h160 = (
+                await _optional_query(
+                    substrate, "PqKeys", "MigratedH160", [target], block_hash=block_hash
+                )
+                if kind == "evm"
+                else None
+            )
+            hashed_account = await _optional_query(
+                substrate, "HashedAccounts", "Accounts", [public_ss58], block_hash=block_hash
+            )
+            bound_native = await _optional_query(
+                substrate, "PqKeys", "PqKeyOf", [public_ss58], block_hash=block_hash
+            )
+            bound_h160 = (
+                await _optional_query(
+                    substrate, "PqKeys", "PqKeyOfH160", [target], block_hash=block_hash
+                )
+                if kind == "evm"
+                else None
+            )
+            committed_native = await _optional_query(
+                substrate, "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=block_hash
+            )
+            committed_h160 = (
+                await _optional_query(
+                    substrate, "PqKeys", "PqCommitmentOfH160", [target], block_hash=block_hash
+                )
+                if kind == "evm"
+                else None
+            )
+            return (
+                frozen,
+                migrated_native,
+                migrated_h160,
+                hashed_account,
+                bound_native,
+                bound_h160,
+                committed_native,
+                committed_h160,
+            )
+
+        (
+            frozen,
+            migrated_native,
+            migrated_h160,
+            hashed_account,
+            bound_native,
+            bound_h160,
+            committed_native,
+            committed_h160,
+        ) = await _query_state(finalized)
+        if not frozen:
+            frozen = bool(await _optional_query(substrate, "PqKeys", "EcFrozen", []))
+        stored_desc = _stored_rotating_descriptor_bytes(hashed_account)
+        already_migrated = (
+            migrated_native is not None
+            and (kind != "evm" or migrated_h160 is not None)
+            and stored_desc == descriptor_bytes
+        )
+        if already_migrated:
+            return None
+        if migrated_native is not None or migrated_h160 is not None:
+            raise ValueError(
+                "on-chain migrated V1 rotating descriptor does not match this proof package"
+            )
+        if bound_native is not None or bound_h160 is not None:
+            raise ValueError("this address already has an on-chain PQ key binding")
+        has_commitment = committed_native is not None or committed_h160 is not None
+        if has_commitment:
+            p384_escape = (
+                _is_frozen_h160_p384_escape(
+                    bound_h160, committed_h160, bound_native, committed_native, frozen, scheme
+                )
+                if kind == "evm"
+                else _is_frozen_p384_escape(bound_native, committed_native, frozen, scheme)
+            )
+            if not p384_escape:
+                raise ValueError("this address already has an on-chain PQ commitment binding")
+        if finalized is not None and not has_commitment:
+            _, best_mn, best_mh, _, best_bn, best_bh, best_cn, best_ch = await _query_state(None)
+            if any(x is not None for x in (best_mn, best_mh, best_bn, best_bh, best_cn, best_ch)):
+                raise ValueError(
+                    "an unfinalized migration or PQ binding is present in the best block; "
+                    "wait for finalization before retrying"
+                )
+        if not frozen:
+            raise ValueError(
+                "emergency ZK migration is not active; PqKeys.EcFrozen must be enabled by Sudo "
+                "first"
+            )
+
+        if kind == "ledger":
+            function = "migrate_with_seed_proof"
+            params = {
+                "address": target,
+                "statement": "LedgerEd25519Bip32",
+                "descriptor": descriptor_dict,
+                "proof": receipt,
+            }
+        elif kind == "mini-secret":
+            function = "migrate_with_proof"
+            params = {
+                "address": target,
+                "descriptor": descriptor_dict,
+                "proof": receipt,
+            }
+        else:
+            function = "migrate_h160_with_proof"
+            params = {
+                "address": target,
+                "descriptor": descriptor_dict,
+                "proof": receipt,
+            }
+        call = await substrate.compose_call("PqKeys", function, params)
+        report = await substrate.submit_extrinsic(
+            unsigned_extrinsic(call.data),
+            wait_for_inclusion=True,
+            wait_for_finalization=True,
+        )
+        if not report.is_success:
+            raise ValueError(f"unsigned migration failed: {report.error_message}")
+        post_migrated_native = await _optional_query(
+            substrate, "PqKeys", "MigratedAccounts", [public_ss58], block_hash=report.block_hash
+        )
+        post_hashed = await _optional_query(
+            substrate, "HashedAccounts", "Accounts", [public_ss58], block_hash=report.block_hash
+        )
+        if (
+            post_migrated_native is None
+            or _stored_rotating_descriptor_bytes(post_hashed) != descriptor_bytes
+        ):
+            raise ValueError(
+                "on-chain migrated V1 rotating descriptor did not match the proof package"
+            )
+        if kind == "evm":
+            post_migrated_h160 = await _optional_query(
+                substrate, "PqKeys", "MigratedH160", [target], block_hash=report.block_hash
+            )
+            if post_migrated_h160 is None:
+                raise ValueError("on-chain H160 migration flag was not set")
+        return report
+
+    try:
+        report = app_ctx.run(submit)
+    except typer.Exit:
+        raise
+    except Exception as error:
+        app_ctx.output.error(f"proof submission failed: {error}")
+        raise typer.Exit(1)
+
+    if report is None:
+        app_ctx.output.detail(
+            "PQ migration already complete",
+            {
+                "address": target,
+                "kind": kind,
+                "scheme": scheme,
+                "descriptor": "0x" + descriptor_bytes.hex(),
+                "already_bound": True,
+                "proof_file": str(proof_path),
+            },
+        )
+        return
+
+    fields: dict[str, Any] = {
+        "address": target,
+        "kind": kind,
+        "scheme": scheme,
+        "descriptor": "0x" + descriptor_bytes.hex(),
+        "proof_file": str(proof_path),
+        "bound": True,
+        "migrated": True,
+        "unsigned": True,
+        "fee": report.total_fee_amount,
+        "block_hash": report.block_hash,
+        "stored_key_verified": True,
+    }
+    if kind == "evm":
+        fields["evm_enforcement"] = True
+        fields["mirrored_key_verified"] = True
+    app_ctx.output.detail("PQ seed migration complete", fields)
 
 
 def submit_proof_package(
@@ -444,6 +736,20 @@ def submit_proof_package(
     try:
         raw_text = Path(proof_path).read_text(encoding="utf-8")
         package = json.loads(raw_text)
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        app_ctx.output.error(f"invalid proof package: {error}")
+        raise typer.Exit(1)
+    if isinstance(package, dict) and (
+        package.get("descriptor") is not None or package.get("version") == 2
+    ):
+        _submit_rotating_proof_package(
+            app_ctx,
+            package=package,
+            proof_path=proof_path,
+            expected_kind=expected_kind,
+        )
+        return
+    try:
         if not isinstance(package, dict) or package.get("version") != 1:
             raise ValueError("unsupported proof package version")
         kind = package.get("kind")
@@ -463,6 +769,11 @@ def submit_proof_package(
             ss58_decode(target)
             public_ss58 = target
         scheme = str(package.get("scheme", "ml-dsa-65"))
+        if scheme == "slh-dsa-shake-128s":
+            raise ValueError(
+                "SLH-DSA unsigned proof migration is replaced by HashedAccounts V1 rotating "
+                "migration (hashed-sr25519 or hashed-ed25519); regenerate the proof package"
+            )
         if scheme not in {"ml-dsa-65", "p384-rolling", "slh-dsa-shake-128s"}:
             raise ValueError("proof package has an unsupported scheme")
         expected_genesis = _normalize_genesis_hash(str(package["genesis_hash"]))
@@ -821,6 +1132,656 @@ def submit_proof_package(
     app_ctx.output.detail("PQ seed migration complete", fields)
 
 
+def _migrate_seed_rotating(
+    app_ctx,
+    *,
+    kind: str,
+    address: str,
+    derivation_path: str,
+    pq_wallet_name: str,
+    mnemonic_stdin: bool,
+    passphrase: str = "",
+    passphrase_stdin: bool = False,
+    seed_stdin: bool = False,
+    unlock_options=None,
+    migration_type: str = "hashed-sr25519",
+    overwrite: bool = False,
+    genesis_hash: str | None = None,
+    proof_out: Path | None = None,
+    role: str = "coldkey",
+    use_mnemonic: bool = False,
+    classical_scheme_name: str = "sr25519",
+    recovery_slh_public: bytes | None = None,
+):
+    """Derive a V1 rotating wallet, prove locally, submit unsigned during EcFrozen, and verify."""
+    reject_unsupported_tx_options(app_ctx, f"{kind} migration")
+    unlock_options = unlock_options or {}
+    if recovery_slh_public is not None:
+        raise ValueError(
+            "emergency ZK migration targets HashedAccounts V1 rotating wallets "
+            "(hashed-sr25519 or hashed-ed25519), not SLH-DSA"
+        )
+    migration_type = pq.normalize_rotating_scheme(migration_type)
+    if kind not in {"ledger", "evm", "mini-secret"}:
+        raise ValueError("seed migration must be ledger, evm, or mini-secret")
+    if role not in {"coldkey", "hotkey"}:
+        raise ValueError("role must be coldkey or hotkey")
+    if role == "hotkey" and kind != "mini-secret":
+        raise ValueError("--hotkey migration is only supported for Substrate wallets")
+    substrate_mnemonic_mode = kind == "mini-secret" and (
+        use_mnemonic or mnemonic_stdin or passphrase_stdin or bool(derivation_path)
+    )
+    if proof_out is not None and genesis_hash is None:
+        app_ctx.output.error("--genesis-hash is required with --proof-out for offline proving")
+        raise typer.Exit(2)
+    if genesis_hash is not None and proof_out is None:
+        app_ctx.output.error("--genesis-hash is only used with --proof-out")
+        raise typer.Exit(2)
+    normalized_offline_genesis: str | None = None
+    if genesis_hash is not None:
+        try:
+            normalized_offline_genesis = _normalize_genesis_hash(genesis_hash)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+    if passphrase_stdin and not mnemonic_stdin:
+        app_ctx.output.error("--passphrase-stdin requires --mnemonic-stdin")
+        raise typer.Exit(2)
+    if substrate_mnemonic_mode and seed_stdin:
+        app_ctx.output.error("--seed-stdin cannot be combined with mnemonic/SURI proving")
+        raise typer.Exit(2)
+    if substrate_mnemonic_mode:
+        has_prover = hasattr(bittensor_core, "prove_mnemonic_migration")
+    elif kind == "mini-secret":
+        has_prover = hasattr(bittensor_core, "migrate_proof")
+    else:
+        has_prover = hasattr(bittensor_core, f"prove_{kind}_mnemonic_migration") or hasattr(
+            bittensor_core, f"prove_{kind}_migration"
+        )
+    if not has_prover:
+        app_ctx.output.error(
+            "this bittensor-core build has no local PQ prover",
+            help="build the matching core with the pq-prover feature and rebuilt RISC Zero guests",
+        )
+        raise typer.Exit(1)
+
+    source = None
+    path = None
+    classical_scheme = 0
+    try:
+        if kind == "evm":
+            address = normalize_h160(address)
+        elif kind == "ledger" or substrate_mnemonic_mode:
+            ss58_decode(address)
+        if substrate_mnemonic_mode:
+            classical_scheme = _parse_classical_scheme(classical_scheme_name)
+        elif kind != "mini-secret":
+            path = bittensor_core.parse_bip32_path(derivation_path)
+        else:
+            source = app_ctx.wallet()
+    except (ValueError, TypeError) as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(1)
+
+    destination = (
+        wallets.open_wallet(
+            name=pq_wallet_name,
+            hotkey=getattr(app_ctx, "hotkey_name", "default"),
+            path=app_ctx.wallet_path,
+        )
+        if role == "hotkey"
+        else wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+    )
+    if source is not None:
+        try:
+            if role == "coldkey":
+                pq.check_distinct_wallet_paths(source, destination)
+            else:
+                pq.check_distinct_wallet_paths(source, destination, role=role)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+    dest_secret_file, dest_pub_file = pq._role_files(destination, role)
+    dest_exists = Path(dest_secret_file.path).exists() or Path(dest_pub_file.path).exists()
+    if not overwrite and dest_exists:
+        app_ctx.output.error("the destination wallet already exists; choose a new wallet name")
+        raise typer.Exit(1)
+    if proof_out is not None:
+        proof_error = _validate_proof_out_path(
+            proof_out,
+            wallet_path=getattr(app_ctx, "wallet_path", None),
+            source=source,
+            destination=destination,
+            overwrite=overwrite,
+        )
+        if proof_error is not None:
+            message, exit_code = proof_error
+            app_ctx.output.error(message)
+            raise typer.Exit(exit_code)
+
+    if getattr(app_ctx, "dry_run", False):
+        preview = {
+            "dry_run": True,
+            "kind": kind,
+            "address": address,
+            "scheme": migration_type,
+            "pq_wallet": pq_wallet_name,
+        }
+        if role != "coldkey":
+            preview["role"] = role
+        if derivation_path:
+            preview["derivation_path"] = derivation_path
+        if proof_out is not None:
+            preview["proof_out"] = str(proof_out)
+            preview["genesis_hash"] = normalized_offline_genesis
+        app_ctx.output.detail("PQ seed migration preview", preview)
+        return
+
+    if kind != "mini-secret" or substrate_mnemonic_mode:
+        app_ctx.output.detail("Recovery-phrase security", {"warning": PHRASE_WARNING})
+        app_ctx.confirm(
+            f"Expose this recovery material to local proving and migrate {address} in place to "
+            f"{migration_type}? Use only offline after a crack."
+        )
+
+    derived = b""
+    mini = b""
+    seed = b""
+    phrase = ""
+    effective_passphrase = ""
+    try:
+        if substrate_mnemonic_mode:
+            if passphrase and not passphrase_stdin:
+                phrase = read_mnemonic(stdin=mnemonic_stdin)
+                effective_passphrase = passphrase
+            else:
+                phrase, effective_passphrase = read_mnemonic_and_passphrase(
+                    mnemonic_stdin=mnemonic_stdin,
+                    passphrase_stdin=passphrase_stdin,
+                    ask_passphrase=not mnemonic_stdin,
+                )
+            derived = bytes(
+                bittensor_core.derive_substrate_suri_address(
+                    phrase,
+                    effective_passphrase or None,
+                    derivation_path,
+                    classical_scheme,
+                )
+            )
+            target = ss58_encode(derived, 42)
+        elif kind == "mini-secret":
+            assert source is not None
+            source_password = wallets.resolve_wallet_password(source, **unlock_options)
+            keypair = (
+                source.get_hotkey(source_password)
+                if role == "hotkey"
+                else source.get_coldkey(source_password)
+            )
+            mini = pq.mini_secret(
+                source, keypair, seed_stdin=seed_stdin, role=role, password=source_password
+            )
+            classical_scheme = 1 if keypair.crypto_type == wallets.CRYPTO_ED25519 else 0
+            target = address
+        else:
+            assert path is not None
+            if passphrase and not passphrase_stdin:
+                phrase = read_mnemonic(stdin=mnemonic_stdin)
+                effective_passphrase = passphrase
+            else:
+                phrase, effective_passphrase = read_mnemonic_and_passphrase(
+                    mnemonic_stdin=mnemonic_stdin,
+                    passphrase_stdin=passphrase_stdin,
+                    ask_passphrase=not mnemonic_stdin,
+                )
+            seed = bytes(bittensor_core.bip39_seed_from_mnemonic(phrase, effective_passphrase))
+            if kind == "ledger":
+                derived = bytes(bittensor_core.derive_ledger_address(seed, path))
+                target = ss58_encode(derived, 42)
+            else:
+                derived = bytes(bittensor_core.derive_evm_address(seed, path))
+                target = normalize_h160("0x" + derived.hex())
+        if target != address:
+            raise ValueError(f"derived address {target} does not match supplied address {address}")
+    except (ValueError, TypeError) as error:
+        phrase = ""
+        effective_passphrase = ""
+        app_ctx.output.error(str(error))
+        raise typer.Exit(1)
+
+    bound_address = (
+        hashlib.blake2b(b"evm:" + derived, digest_size=32).digest()
+        if kind == "evm"
+        else bytes(ss58_decode(target))
+    )
+    public_ss58 = ss58_encode(bound_address, 42)
+
+    async def check(client):
+        substrate = client._substrate.raw
+        finalized = (
+            await substrate.get_chain_finalised_head()
+            if hasattr(substrate, "get_chain_finalised_head")
+            else None
+        )
+
+        async def _query_state(block_hash):
+            frozen_val = bool(
+                await _optional_query(substrate, "PqKeys", "EcFrozen", [], block_hash=block_hash)
+            )
+            migrated_native = await _optional_query(
+                substrate, "PqKeys", "MigratedAccounts", [public_ss58], block_hash=block_hash
+            )
+            migrated_h160 = (
+                await _optional_query(
+                    substrate, "PqKeys", "MigratedH160", [target], block_hash=block_hash
+                )
+                if kind == "evm"
+                else None
+            )
+            hashed_account = await _optional_query(
+                substrate, "HashedAccounts", "Accounts", [public_ss58], block_hash=block_hash
+            )
+            bound_native = await _optional_query(
+                substrate, "PqKeys", "PqKeyOf", [public_ss58], block_hash=block_hash
+            )
+            bound_h160 = (
+                await _optional_query(
+                    substrate, "PqKeys", "PqKeyOfH160", [target], block_hash=block_hash
+                )
+                if kind == "evm"
+                else None
+            )
+            committed_native = await _optional_query(
+                substrate, "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=block_hash
+            )
+            committed_h160 = (
+                await _optional_query(
+                    substrate, "PqKeys", "PqCommitmentOfH160", [target], block_hash=block_hash
+                )
+                if kind == "evm"
+                else None
+            )
+            return (
+                frozen_val,
+                migrated_native,
+                migrated_h160,
+                hashed_account,
+                bound_native,
+                bound_h160,
+                committed_native,
+                committed_h160,
+            )
+
+        (
+            frozen_val,
+            migrated_native,
+            migrated_h160,
+            hashed_account,
+            bound_native,
+            bound_h160,
+            committed_native,
+            committed_h160,
+        ) = await _query_state(finalized)
+        if not frozen_val:
+            frozen_val = bool(await _optional_query(substrate, "PqKeys", "EcFrozen", []))
+        if (
+            finalized is not None
+            and migrated_native is None
+            and migrated_h160 is None
+            and bound_native is None
+            and bound_h160 is None
+            and committed_native is None
+            and committed_h160 is None
+        ):
+            _, best_mn, best_mh, _, best_bn, best_bh, best_cn, best_ch = await _query_state(None)
+            if any(x is not None for x in (best_mn, best_mh, best_bn, best_bh, best_cn, best_ch)):
+                raise ValueError(
+                    "an unfinalized migration or PQ binding is present in the best block; "
+                    "wait for finalization before retrying"
+                )
+        genesis_val = await substrate.genesis_hash()
+        return (
+            genesis_val,
+            frozen_val,
+            migrated_native,
+            migrated_h160,
+            hashed_account,
+            bound_native,
+            bound_h160,
+            committed_native,
+            committed_h160,
+        )
+
+    migrated_native = None
+    migrated_h160 = None
+    hashed_account = None
+    bound_native = None
+    bound_h160 = None
+    committed_native = None
+    committed_h160 = None
+    if normalized_offline_genesis is not None:
+        genesis, frozen = normalized_offline_genesis, True
+    else:
+        try:
+            (
+                genesis,
+                frozen,
+                migrated_native,
+                migrated_h160,
+                hashed_account,
+                bound_native,
+                bound_h160,
+                committed_native,
+                committed_h160,
+            ) = app_ctx.run(check)
+        except ValueError as error:
+            phrase = ""
+            effective_passphrase = ""
+            app_ctx.output.error(str(error))
+            raise typer.Exit(1)
+
+    extra_metadata = (
+        {"evmAddress": target, "h160": target, "evmEnforcement": True} if kind == "evm" else None
+    )
+    save_role_kwargs = {"role": role} if role != "coldkey" else {}
+    crypto_type = pq.rotating_crypto_type(migration_type)
+    key_algorithm = pq.rotating_key_alg(migration_type)
+    try:
+        if kind == "mini-secret" and not derivation_path:
+            if substrate_mnemonic_mode:
+                mini = bytes(
+                    bittensor_core.mini_secret_from_mnemonic(phrase, effective_passphrase or None)
+                )
+            rotating_seed = bytes(bittensor_core.derive_hashed_v1_migration_seed(mini))
+        elif substrate_mnemonic_mode:
+            rotating_seed = bytes(
+                bittensor_core.derive_substrate_suri_hashed_v1_seed(
+                    phrase, effective_passphrase or None, derivation_path, classical_scheme
+                )
+            )
+        elif kind == "ledger":
+            rotating_seed = bytes(bittensor_core.derive_ledger_hashed_v1_seed(seed, path))
+        else:
+            rotating_seed = bytes(bittensor_core.derive_evm_hashed_v1_seed(seed, path))
+
+        rotating_kp = wallets.Keypair.from_migrated_seed(rotating_seed, bound_address, crypto_type)
+        descriptor_bytes = bytes(rotating_kp.hashed_descriptor)
+        descriptor_dict = pq.rotating_descriptor_dict(descriptor_bytes)
+        initial_commitment = bytes(rotating_kp.hashed_commitment(0))
+
+        stored_desc = _stored_rotating_descriptor_bytes(hashed_account)
+        if migrated_native is not None or migrated_h160 is not None:
+            if (
+                migrated_native is not None
+                and (kind != "evm" or migrated_h160 is not None)
+                and stored_desc == descriptor_bytes
+            ):
+                wallet_saved = False
+                if not dest_exists or overwrite:
+                    password = wallets.resolve_wallet_password(destination, **unlock_options)
+                    if password is None:
+                        password = resolve_key_password(
+                            prompt="Enter new migrated wallet password: ", confirm=True
+                        )
+                    if password is None:
+                        raise ValueError("a password is required for the encrypted wallet")
+                    pq.save_migrated_rotating_wallet(
+                        rotating_kp,
+                        destination,
+                        password,
+                        overwrite=overwrite,
+                        extra_public_metadata=extra_metadata,
+                        **save_role_kwargs,
+                    )
+                    wallet_saved = True
+                app_ctx.output.detail(
+                    "PQ migration already complete",
+                    {
+                        "address": target,
+                        "scheme": migration_type,
+                        "descriptor": "0x" + descriptor_bytes.hex(),
+                        "pq_wallet": pq_wallet_name,
+                        "already_bound": True,
+                        "migrated": True,
+                        "wallet_saved": wallet_saved,
+                    },
+                )
+                return
+            raise ValueError(
+                "on-chain migrated V1 rotating descriptor does not match the derived wallet"
+            )
+        if bound_native is not None or bound_h160 is not None:
+            raise ValueError("this address already has an on-chain PQ key binding")
+        if committed_native is not None or committed_h160 is not None:
+            p384_escape = (
+                _is_frozen_h160_p384_escape(
+                    bound_h160,
+                    committed_h160,
+                    bound_native,
+                    committed_native,
+                    frozen,
+                    migration_type,
+                )
+                if kind == "evm"
+                else _is_frozen_p384_escape(bound_native, committed_native, frozen, migration_type)
+            )
+            if not p384_escape:
+                raise ValueError("this address already has an on-chain PQ commitment binding")
+        if not frozen:
+            raise ValueError(
+                "emergency ZK migration is not active; PqKeys.EcFrozen must be enabled by Sudo "
+                "first"
+            )
+
+        app_ctx.output.detail(
+            "Derived V1 rotating migration",
+            {"address": target, "scheme": migration_type, "derivation_path": derivation_path},
+        )
+        if kind == "mini-secret" and not substrate_mnemonic_mode:
+            app_ctx.confirm(
+                f"Expose this recovery material to local proving and migrate {target} in place to "
+                f"{migration_type}? Use only offline after a crack."
+            )
+        password = wallets.resolve_wallet_password(destination, **unlock_options)
+        if password is None:
+            password = resolve_key_password(
+                prompt="Enter new migrated wallet password: ", confirm=True
+            )
+        if password is None:
+            raise ValueError("a password is required for the encrypted wallet")
+        pq.save_migrated_rotating_wallet(
+            rotating_kp,
+            destination,
+            password,
+            overwrite=overwrite,
+            extra_public_metadata=extra_metadata,
+            **save_role_kwargs,
+        )
+        fields = {
+            "address": target,
+            "scheme": migration_type,
+            "descriptor": "0x" + descriptor_bytes.hex(),
+            "derivation_path": derivation_path,
+            "pq_fingerprint": pq.fingerprint(initial_commitment),
+            "pq_wallet": pq_wallet_name,
+        }
+        if role != "coldkey":
+            fields["role"] = role
+        if kind == "evm":
+            fields["evm_enforcement"] = True
+        app_ctx.output.detail("Derived V1 rotating migration", fields)
+        genesis_bytes = bytes.fromhex(genesis.removeprefix("0x"))
+        app_ctx.output.detail(
+            "Local proving",
+            {"status": "running", "note": "CPU proving may take minutes; no remote prover is used"},
+        )
+        if substrate_mnemonic_mode:
+            receipt = bytes(
+                bittensor_core.prove_mnemonic_migration(
+                    phrase,
+                    initial_commitment,
+                    key_algorithm,
+                    genesis_bytes,
+                    effective_passphrase,
+                    derivation_path,
+                    derived,
+                    classical_scheme,
+                )
+            )
+        elif kind == "mini-secret":
+            if classical_scheme:
+                receipt = bytes(
+                    bittensor_core.migrate_proof(
+                        mini, initial_commitment, key_algorithm, genesis_bytes, classical_scheme
+                    )
+                )
+            else:
+                receipt = bytes(
+                    bittensor_core.migrate_proof(
+                        mini, initial_commitment, key_algorithm, genesis_bytes
+                    )
+                )
+        else:
+            mnemonic_prover = getattr(bittensor_core, f"prove_{kind}_mnemonic_migration", None)
+            if callable(mnemonic_prover):
+                receipt = bytes(
+                    mnemonic_prover(
+                        phrase,
+                        path,
+                        derived,
+                        initial_commitment,
+                        key_algorithm,
+                        genesis_bytes,
+                        effective_passphrase,
+                    )
+                )
+            else:
+                receipt = bytes(
+                    getattr(bittensor_core, f"prove_{kind}_migration")(
+                        seed, path, derived, initial_commitment, key_algorithm, genesis_bytes
+                    )
+                )
+        phrase = ""
+        effective_passphrase = ""
+        mini = b""
+        seed = b""
+        if proof_out is not None:
+            package: dict[str, Any] = {
+                "version": 2,
+                "kind": kind,
+                "address": target,
+                "scheme": migration_type,
+                "descriptor": "0x" + descriptor_bytes.hex(),
+                "genesis_hash": _normalize_genesis_hash(genesis),
+                "proof": "0x" + receipt.hex(),
+                "pq_fingerprint": pq.fingerprint(initial_commitment),
+            }
+            if kind == "evm":
+                package["mapped_ss58"] = public_ss58
+            _write_proof_package(proof_out, package, overwrite=overwrite)
+    except (ValueError, TypeError, OSError) as error:
+        phrase = ""
+        effective_passphrase = ""
+        mini = b""
+        seed = b""
+        app_ctx.output.error(f"seed migration preparation failed: {error}")
+        raise typer.Exit(1)
+
+    if proof_out is not None:
+        submit_cmd = (
+            f"btcli evm migrate --proof-in {proof_out}"
+            if kind == "evm"
+            else f"btcli wallet migrate --proof-in {proof_out}"
+        )
+        app_ctx.output.detail(
+            "PQ offline migration proof saved",
+            {
+                **fields,
+                "offline": True,
+                "submitted": False,
+                "genesis_hash": _normalize_genesis_hash(genesis),
+                "proof_file": str(proof_out),
+                "next_step": f"transfer {proof_out} to an online machine and run `{submit_cmd}`",
+            },
+        )
+        return
+
+    async def submit(client):
+        substrate = client._substrate.raw
+        if kind == "ledger":
+            function = "migrate_with_seed_proof"
+            params = {
+                "address": target,
+                "statement": "LedgerEd25519Bip32",
+                "descriptor": descriptor_dict,
+                "proof": receipt,
+            }
+        elif kind == "mini-secret":
+            function = "migrate_with_proof"
+            params = {
+                "address": target,
+                "descriptor": descriptor_dict,
+                "proof": receipt,
+            }
+        else:
+            function = "migrate_h160_with_proof"
+            params = {
+                "address": target,
+                "descriptor": descriptor_dict,
+                "proof": receipt,
+            }
+        call = await substrate.compose_call("PqKeys", function, params)
+        report = await substrate.submit_extrinsic(
+            unsigned_extrinsic(call.data),
+            wait_for_inclusion=True,
+            wait_for_finalization=True,
+        )
+        if not report.is_success:
+            raise ValueError(f"unsigned migration failed: {report.error_message}")
+        post_migrated_native = await _optional_query(
+            substrate, "PqKeys", "MigratedAccounts", [public_ss58], block_hash=report.block_hash
+        )
+        post_hashed = await _optional_query(
+            substrate, "HashedAccounts", "Accounts", [public_ss58], block_hash=report.block_hash
+        )
+        if (
+            post_migrated_native is None
+            or _stored_rotating_descriptor_bytes(post_hashed) != descriptor_bytes
+        ):
+            raise ValueError(
+                "on-chain migrated V1 rotating descriptor did not match the derived wallet"
+            )
+        if kind == "evm":
+            post_migrated_h160 = await _optional_query(
+                substrate, "PqKeys", "MigratedH160", [target], block_hash=report.block_hash
+            )
+            if post_migrated_h160 is None:
+                raise ValueError("on-chain H160 migration flag was not set")
+        return report
+
+    try:
+        report = app_ctx.run(submit)
+        if kind == "evm":
+            fields["mirrored_key_verified"] = True
+    except (ValueError, TypeError, OSError) as error:
+        app_ctx.output.error(
+            f"seed migration failed: {error}",
+            note="the encrypted migrated wallet was saved; check status before retrying",
+        )
+        raise typer.Exit(1)
+    app_ctx.output.detail(
+        "PQ seed migration complete",
+        {
+            **fields,
+            "bound": True,
+            "migrated": True,
+            "unsigned": True,
+            "fee": report.total_fee_amount,
+            "block_hash": report.block_hash,
+            "stored_key_verified": True,
+        },
+    )
+
+
 def migrate_seed(
     app_ctx,
     *,
@@ -833,7 +1794,7 @@ def migrate_seed(
     passphrase_stdin: bool = False,
     seed_stdin: bool = False,
     unlock_options=None,
-    migration_type: str = "ml-dsa-65",
+    migration_type: str = "hashed-sr25519",
     overwrite: bool = False,
     genesis_hash: str | None = None,
     proof_out: Path | None = None,
@@ -842,11 +1803,42 @@ def migrate_seed(
     classical_scheme_name: str = "sr25519",
     recovery_slh_public: bytes | None = None,
 ):
-    """Derive, save an encrypted PQ key, prove locally, submit unsigned, and verify."""
+    """Derive, save an encrypted migrated/PQ key, prove locally, submit unsigned, and verify."""
+    if migration_type in {
+        "hashed-sr25519",
+        "hashed-ed25519",
+        "sr25519",
+        "ed25519",
+        "Sr25519",
+        "Ed25519",
+    }:
+        _migrate_seed_rotating(
+            app_ctx,
+            kind=kind,
+            address=address,
+            derivation_path=derivation_path,
+            pq_wallet_name=pq_wallet_name,
+            mnemonic_stdin=mnemonic_stdin,
+            passphrase=passphrase,
+            passphrase_stdin=passphrase_stdin,
+            seed_stdin=seed_stdin,
+            unlock_options=unlock_options,
+            migration_type=migration_type,
+            overwrite=overwrite,
+            genesis_hash=genesis_hash,
+            proof_out=proof_out,
+            role=role,
+            use_mnemonic=use_mnemonic,
+            classical_scheme_name=classical_scheme_name,
+            recovery_slh_public=recovery_slh_public,
+        )
+        return
     reject_unsupported_tx_options(app_ctx, f"{kind} migration")
     unlock_options = unlock_options or {}
-    if migration_type not in {"ml-dsa-65", "p384-rolling", "slh-dsa-shake-128s"}:
-        raise ValueError("migration type must be ml-dsa-65, p384-rolling, or slh-dsa-shake-128s")
+    if migration_type not in {"ml-dsa-65", "p384-rolling"}:
+        raise ValueError(
+            "migration type must be hashed-sr25519, hashed-ed25519, ml-dsa-65, or p384-rolling"
+        )
     if kind not in {"ledger", "evm", "mini-secret"}:
         raise ValueError("seed migration must be ledger, evm, or mini-secret")
     if role not in {"coldkey", "hotkey"}:
@@ -1701,6 +2693,9 @@ def h160_status(app_ctx, address: str):
             link_h160,
             frozen,
             account_code,
+            migrated_h160,
+            migrated_native,
+            hashed_account,
         ) = await asyncio.gather(
             substrate.query("PqKeys", "PqKeyOfH160", [address]),
             substrate.query("PqKeys", "PqCommitmentOfH160", [address]),
@@ -1710,6 +2705,9 @@ def h160_status(app_ctx, address: str):
             substrate.query("PqKeys", "PqCommitmentH160OfAccount", [mapped_ss58]),
             substrate.query("PqKeys", "EcFrozen", []),
             substrate.query("EVM", "AccountCodes", [address]),
+            _optional_query(substrate, "PqKeys", "MigratedH160", [address]),
+            _optional_query(substrate, "PqKeys", "MigratedAccounts", [mapped_ss58]),
+            _optional_query(substrate, "HashedAccounts", "Accounts", [mapped_ss58]),
         )
         code_bytes = b""
         if isinstance(account_code, str):
@@ -1735,13 +2733,35 @@ def h160_status(app_ctx, address: str):
             mapped_ss58,
             is_evm_alias,
             has_contract_code,
+            migrated_h160 is not None,
+            migrated_native is not None,
+            hashed_account,
         )
 
     fetch_result = app_ctx.run(fetch)
     mapped_ss58 = legacy_mapped_ss58
     is_evm_alias = False
     has_contract_code = False
-    if len(fetch_result) == 10:
+    migrated_h160 = False
+    migrated_native = False
+    hashed_account = None
+    if len(fetch_result) == 13:
+        (
+            bound,
+            commitment,
+            mirrored,
+            mirrored_commitment,
+            link_account,
+            link_h160,
+            frozen,
+            mapped_ss58,
+            is_evm_alias,
+            has_contract_code,
+            migrated_h160,
+            migrated_native,
+            hashed_account,
+        ) = fetch_result
+    elif len(fetch_result) == 10:
         (
             bound,
             commitment,
@@ -1767,6 +2787,16 @@ def h160_status(app_ctx, address: str):
     else:
         bound, commitment, mirrored, mirrored_commitment, frozen = fetch_result
         link_account, link_h160 = None, None
+    rotating_desc = _stored_rotating_descriptor_bytes(hashed_account)
+    rotating_scheme = (
+        pq.validate_rotating_descriptor(rotating_desc)[0] if rotating_desc is not None else None
+    )
+    rotating_generation = (
+        int(hashed_account["generation"])
+        if isinstance(hashed_account, dict) and hashed_account.get("generation") is not None
+        else None
+    )
+    migrated_active = migrated_h160 and migrated_native and rotating_desc is not None
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
@@ -1784,7 +2814,9 @@ def h160_status(app_ctx, address: str):
         link_account, link_h160, mapped_ss58, address
     )
     commitment_mirror_matches = commitments_equal and commitment_links_match
-    active = (public is not None and mirrored_matches) or commitment_mirror_matches
+    active = (
+        migrated_active or (public is not None and mirrored_matches) or commitment_mirror_matches
+    )
     binding_fields = (
         {
             "scheme": bound.get("scheme"),
@@ -1810,7 +2842,12 @@ def h160_status(app_ctx, address: str):
         and commitments_equal
         and _commitment_alg_name(commitment) in ("P384Rolling", "p384Rolling")
     )
-    if frozen_rolling:
+    if migrated_active:
+        note = (
+            "Migrated in place to a HashedAccounts V1 rotating wallet; ordinary Ethereum ECDSA "
+            "transactions are refused; sign PqKeys::evm_call with the migrated rotating wallet."
+        )
+    elif frozen_rolling:
         note = (
             "EC freeze disables this P-384 signing key. If you have the original Ethereum "
             "mnemonic, its passphrase and derivation path, use a seed proof to recover to "
@@ -1874,8 +2911,18 @@ def h160_status(app_ctx, address: str):
             "mapped_ss58": mapped_ss58,
             "evm_alias": is_evm_alias,
             "is_contract": has_contract_code,
-            "bound": public is not None or committed,
-            "scheme": bound.get("scheme") if isinstance(bound, dict) else None,
+            "migrated": migrated_active,
+            "rotating_scheme": rotating_scheme,
+            "rotating_generation": rotating_generation,
+            "rotating_descriptor": "0x" + rotating_desc.hex()
+            if rotating_desc is not None
+            else None,
+            "bound": migrated_active or public is not None or committed,
+            "scheme": (
+                rotating_scheme
+                if migrated_active
+                else (bound.get("scheme") if isinstance(bound, dict) else None)
+            ),
             "algorithm": commitment.get("alg") if committed else None,
             "commitment": commitment.get("hash") if committed else None,
             "commitment_links_match": commitment_links_match,

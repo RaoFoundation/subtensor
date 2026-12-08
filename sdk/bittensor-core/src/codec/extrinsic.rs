@@ -371,6 +371,28 @@ impl Runtime {
         )
     }
 
+    /// Assemble an ML-DSA-44 migration/sudo signature (runtime variant 8).
+    pub fn encode_ml_dsa_44_pq_migration_extrinsic(
+        &self,
+        call_data: &[u8],
+        signature: &crate::keys::MlDsa44PqMigrationSignature,
+        params: &TxParams,
+    ) -> Result<(Vec<u8>, [u8; 32]), CoreError> {
+        if signature.sig.len() != crate::keys::PQ_ML_DSA_44_SIGNATURE_LEN {
+            return Err(CoreError::Codec(
+                "ML-DSA-44 migration signature must be 2420 bytes".into(),
+            ));
+        }
+        self.encode_signed_extrinsic_inner(
+            call_data,
+            signature.signer,
+            &signature.sig,
+            crate::keys::PQ_ML_DSA_44_SIGNATURE_VERSION,
+            false,
+            params,
+        )
+    }
+
     /// Assemble the full signed extrinsic; returns `(bytes, hash)`.
     ///
     /// The metadata-hash *mode* must match what the payload was signed with
@@ -528,6 +550,7 @@ impl Runtime {
                     signature_version,
                     crate::keys::PQ_MIGRATION_SIGNATURE_VERSION
                         | crate::keys::PQ_SLH_MIGRATION_SIGNATURE_VERSION
+                        | crate::keys::PQ_ML_DSA_44_SIGNATURE_VERSION
                 ) {
                     body.extend_from_slice(&public_key);
                     crate::codec::encode::compact(signature.len() as u128, &mut body)?;

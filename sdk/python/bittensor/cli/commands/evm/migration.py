@@ -21,7 +21,14 @@ def register(app: typer.Typer) -> None:
         address: Optional[str] = typer.Option(
             None, "--address", help="Expected 0x EVM address (omit when using --proof-in)."
         ),
-        migration_type: str = typer.Option("ml-dsa-65", "--type"),
+        migration_type: str = typer.Option(
+            "hashed-sr25519",
+            "--type",
+            help=(
+                "V1 rotating scheme (hashed-sr25519 [default], hashed-ed25519; active during "
+                "EC freeze) or commitment scheme (ml-dsa-65, p384-rolling)."
+            ),
+        ),
         derivation_path: str = typer.Option(
             "m/44'/60'/0'/0/0", "--derivation-path", help="BIP32 path (maximum depth 8)."
         ),
@@ -67,7 +74,7 @@ def register(app: typer.Typer) -> None:
         ),
         overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
     ):
-        """Bind a seed-derived PQ key; enforcement is ACTIVE when the native binding mirrors it."""
+        """Migrate an EVM H160 in place via ZK seed proof; enforcement is ACTIVE when mirrored."""
         app_ctx = ctx_of(ctx)
         if not isinstance(passphrase_stdin, bool):
             passphrase_stdin = bool(passphrase_stdin.default)

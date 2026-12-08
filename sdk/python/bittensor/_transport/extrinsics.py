@@ -262,7 +262,7 @@ def prepare_extrinsic(
         metadata_hash=metadata_hash,
     )
     payload = call_data + included_in_extrinsic + included_in_signed_data
-    if len(payload) > 256 and crypto_type not in (3, 4, 5, 6, 7):
+    if len(payload) > 256 and crypto_type not in (3, 4, 5, 6, 7, 8):
         # Substrate signing convention: oversized payloads are signed by hash.
         payload = blake2b(payload, digest_size=32).digest()
     return UnsignedExtrinsic(
@@ -331,12 +331,13 @@ def _normalize_signature(signature: bytes | str, default_version: int) -> tuple[
     return signature, default_version
 
 
-_PQ_VARIANTS = (3, 4, 5, 6, 7)
+_PQ_VARIANTS = (3, 4, 5, 6, 7, 8)
 _PQ_P384_ROLLING_LEN = 49 + 96 + 32
 _PQ_P384_TRANSITION_LEN = 49 + 96 + 1 + 32
 _PQ_MLDSA_RAW_LEN = 3309
 _PQ_MLDSA_REVEAL_BODY_LEN = 1953 + 3312
 _PQ_SLH_RAW_LEN = 7856
+_PQ_MLDSA_44_RAW_LEN = 2420
 
 
 def _strip_pq_variant_prefix(signature: bytes, default_version: int) -> tuple[bytes, int]:
@@ -353,6 +354,7 @@ def _strip_pq_variant_prefix(signature: bytes, default_version: int) -> tuple[by
         5: (_PQ_MLDSA_REVEAL_BODY_LEN, 32 + _PQ_MLDSA_REVEAL_BODY_LEN),
         6: (_PQ_SLH_RAW_LEN, 32 + _PQ_SLH_RAW_LEN),
         7: (_PQ_P384_TRANSITION_LEN,),
+        8: (_PQ_MLDSA_44_RAW_LEN, 32 + _PQ_MLDSA_44_RAW_LEN),
     }
     if body_len in expected_lengths[prefix]:
         return signature[1:], prefix
@@ -419,6 +421,19 @@ def attach_signature(
                     "SLH migration signature must contain the linked account and signature"
                 )
             encoder = codec.encode_slh_pq_migration_extrinsic
+        elif signature_version == 8:
+            if len(signature) == _PQ_MLDSA_44_RAW_LEN:
+                pass
+            elif (
+                len(signature) == 32 + _PQ_MLDSA_44_RAW_LEN
+                and signature[:32] == unsigned.public_key
+            ):
+                signature = signature[32:]
+            else:
+                raise ValueError(
+                    "ML-DSA-44 migration signature must contain the linked account and signature"
+                )
+            encoder = codec.encode_ml_dsa_44_pq_migration_extrinsic
         else:
             encoder = codec.encode_pq_commitment_extrinsic
     else:
@@ -508,13 +523,13 @@ async def create_signed_extrinsic(
         # estimation runs this path for every quote.
         signature, signature_version = _normalize_signature(signature, keypair.crypto_type)
         if not is_pq:
-            if signature_version in (3, 4, 5, 6, 7):
+            if signature_version in (3, 4, 5, 6, 7, 8):
                 raise ValueError(
                     "hashed accounts require the synchronized local wallet signing path"
                 )
             encoder = codec.encode_signed_extrinsic
         else:
-            if signature_version not in (3, 4, 5, 6, 7):
+            if signature_version not in (3, 4, 5, 6, 7, 8):
                 raise ValueError("PQ migration requires a supported signature variant")
             if signature_version == 4 and len(signature) != 49 + 96 + 32:
                 raise ValueError(
@@ -539,6 +554,13 @@ async def create_signed_extrinsic(
                     raise ValueError("invalid SLH migration signature placeholder")
                 signature = signature[32:]
                 encoder = codec.encode_slh_pq_migration_extrinsic
+            elif signature_version == 8:
+                if len(signature) != 32 + _PQ_MLDSA_44_RAW_LEN or signature[:32] != bytes(
+                    public_key
+                ):
+                    raise ValueError("invalid ML-DSA-44 migration signature placeholder")
+                signature = signature[32:]
+                encoder = codec.encode_ml_dsa_44_pq_migration_extrinsic
         data, extrinsic_hash = encoder(
             call,
             public_key=bytes(public_key),
