@@ -17,6 +17,7 @@ from .._generated import calls
 from .._pinned import compose_pinned_call
 from ._money import ALL, UNBOUNDED, Money, Spend, tao_amount
 from .base import Intent
+from .registration import has_burned_registration
 from .registry import build as build_intent
 from .registry import register
 from .staking import _stakeable_rao
@@ -84,6 +85,8 @@ class CreateCrowdloan(Intent):
     def __post_init__(self):
         if bool(self.target_ss58) == bool(self.call):
             raise ValueError("provide exactly one of target_ss58 or call")
+        if has_burned_registration(self.call or {}):
+            self.mev_shield_default = self.mev_shield_required = True
         self.deposit_tao = tao_amount(self.deposit_tao)
         self.min_contribution_tao = tao_amount(self.min_contribution_tao)
         self.cap_tao = tao_amount(self.cap_tao)

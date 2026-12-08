@@ -13,6 +13,7 @@ from bittensor.cli.protected import _submit_protected_announcement
 from bittensor.client import Client
 from bittensor.executor import Executor
 from bittensor.intents import UNBOUNDED, Batch, BurnedRegister, MultisigExecute
+from bittensor.intents.crowdloan import CreateCrowdloan
 from bittensor.intents.multisig import MultisigApprove
 from bittensor.result import BittensorError, ChainError
 from tests.harness.fake_substrate import FakeSubstrate, success_result
@@ -223,3 +224,20 @@ async def test_raw_crowdloan_validates_the_stored_registration(capped):
     else:
         with pytest.raises(ValueError, match="register_limit"):
             await burned_registration_requires_shield(chain, call)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+async def test_semantic_crowdloan_registration_uses_shield(monkeypatch, batched):
+    chain = FakeSubstrate()
+    chain.seed_default("System", "Account", {"data": {"free": 10**12, "frozen": 0}})
+    executor = Executor(chain)
+    submit = AsyncMock(return_value=success_result())
+    monkeypatch.setattr(executor, "_submit_encrypted_call", submit)
+    registration = BurnedRegister(1, BOB_HOT, max_burn_tao=2)
+    intent = CreateCrowdloan(1, 1, 2, 200, call=registration.to_dict())
+    if batched:
+        intent = Batch([intent])
+
+    assert (await executor.execute(intent, dev_wallet(), shielded=False)).success
+    submit.assert_awaited_once()
+    assert not chain.submissions

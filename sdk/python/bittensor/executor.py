@@ -302,15 +302,14 @@ async def _compose_intent_call(
         and intent.op
         in {
             "batch",
+            "create_crowdloan",
             "multisig_execute",
             "multisig_threshold_1",
             "multisig_approve",
         }
         and needs_explicit_burn_limit(intent)
     ):
-        raise ValueError(
-            "burned registration in a batch or multisig requires an explicit max_burn_tao"
-        )
+        raise ValueError("this burned registration requires an explicit max_burn_tao")
     proxy_for = await account_for_read(substrate, proxy_for)
     extras: dict = {"proxy_for": proxy_for} if proxy_for is not None else {}
     semantic = await _coerce_addresses(substrate, intent.semantic_intent())

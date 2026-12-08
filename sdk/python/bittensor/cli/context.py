@@ -1262,9 +1262,9 @@ class AppContext:
             intent.op != "burned_register" or cfg.get_multisig(self.wallet_name) is not None
         ):
             self.output.error(
-                "burned registration in a multisig or batch requires an explicit maximum cost",
+                "this burned registration requires an explicit maximum cost",
                 help="use --max-burn with subnets register, --max-burn-tao with "
-                "tx burned-register, or max_burn_tao on the batch item; all co-signers "
+                "tx burned-register, or max_burn_tao in the inner call; all co-signers "
                 "must use the same amount",
             )
             raise typer.Exit(2)
