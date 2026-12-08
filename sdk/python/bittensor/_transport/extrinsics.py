@@ -159,6 +159,7 @@ class NonceCache:
         self._next_inclusion_check: dict[str, int] = {}
         self._finalized_inclusions: dict[str, NonceInclusion] = {}
         self._last_reset_block: dict[str, int] = {}
+        self._reaped_immortal: dict[str, set[int]] = {}
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _account_lock(self, address: str) -> asyncio.Lock:
@@ -186,6 +187,16 @@ class NonceCache:
                 address, observed, range(first, first + count)
             )
             first = self._first_available(address, observed)
+            if first > observed and observed in self._reaped_immortal.get(address, ()):
+                owner, replacements = self.receipt_tokens(address, observed)
+                if (owner is not None and owner.deadline is None and owner.submission_finished) or (
+                    replacements is not None and replacements.immortal
+                ):
+                    raise ValueError(
+                        f"nonce {observed} is still reserved by an immortal transaction after "
+                        "the account was reaped; reconcile the old submission before retrying "
+                        "with an explicit nonce"
+                    )
             if any(
                 self._nonce_is_reserved(address, nonce) for nonce in range(first, first + count)
             ):
@@ -270,6 +281,12 @@ class NonceCache:
             if not finalized_nonce <= nonce <= inclusion.nonce:
                 continue
             deadline = self._reusable_after(address, nonce)
+            owner = owners.get(nonce)
+            replacement = replacements.get(nonce)
+            if (owner is not None and owner.deadline is None) or (
+                replacement is not None and replacement.immortal
+            ):
+                self._reaped_immortal.setdefault(address, set()).add(nonce)
             if deadline is not None and deadline <= finalized:
                 owners.pop(nonce, None)
                 replacements.pop(nonce, None)
@@ -298,6 +315,7 @@ class NonceCache:
         elif track_skipped and first > previous_max + 1:
             self._gaps.setdefault(address, []).append(range(previous_max + 1, first))
         self._nonces[address] = max(end - 1, previous_max)
+        self._reaped_immortal.get(address, set()).difference_update(range(first, end))
         self._tokens[address] = object()
         self._account_tokens.setdefault(address, object())
 
@@ -497,6 +515,7 @@ class NonceCache:
         self._next_inclusion_check.pop(address, None)
         self._finalized_inclusions.pop(address, None)
         self._last_reset_block.pop(address, None)
+        self._reaped_immortal.pop(address, None)
 
     def token(self, address: str) -> object | None:
         return self._tokens.get(address)

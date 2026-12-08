@@ -612,6 +612,29 @@ async def test_higher_reservation_can_prove_a_second_nonce_reset(late_receipt):
     assert await cache.next_for("account") == 3
 
 
+async def test_reaped_account_reports_immortal_nonce_block_instead_of_skipping_it():
+    request = AsyncMock(return_value=3)
+    finalized_state = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 105, 0)
+        )
+    )
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, None).finish()
+    await cache.included(
+        "account", 2, cache.token("account"), block_number=100, block_hash="0xoriginal"
+    )
+    request.return_value = 0
+    assert await cache.next_for("account") == 0
+    assert await cache.next_for("account") == 1
+
+    request.return_value = 2
+    with pytest.raises(ValueError, match="nonce 2 is still reserved by an immortal transaction"):
+        await cache.next_for("account")
+    assert not await cache.pin_if_unreserved("account", 2)
+
+
 async def test_nonce_evidence_reads_one_finalized_head_and_bounds_hash_checks():
     conn = SubstrateConnection("ws://unused.invalid")
     conn.get_chain_finalised_head = AsyncMock(return_value="0xfinal")
