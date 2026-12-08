@@ -269,6 +269,7 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
             ml_dsa_65_public_from_seed(&PQ_SEED).to_vec()
         );
         assert_ethereum_allowed(ethereum_call(&pair, 0), Some(220));
+        assert!(!evm_origin::HashedAddressMapping::is_ethereum_authority_allowed(address));
         assert!(
             EnsureAddressTruncatedNonZero::try_address_origin(
                 &address,
@@ -285,6 +286,7 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
         ));
         assert_ethereum_allowed(ethereum_call(&unbound, 0), Some(221));
         assert_ethereum_allowed(ethereum_call(&pair, 0), Some(220));
+        assert!(!evm_origin::HashedAddressMapping::is_ethereum_authority_allowed(address));
     });
 }
 

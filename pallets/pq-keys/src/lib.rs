@@ -868,7 +868,7 @@ pub mod pallet {
             else {
                 return false;
             };
-            T::MigrationProofVerifier::verify(
+            T::MigrationProofVerifier::verify_commitment(
                 &MigrationProofJournal::for_commitment(address, commitment, genesis).to_bytes(),
                 proof,
             )
@@ -889,7 +889,7 @@ pub mod pallet {
             else {
                 return false;
             };
-            T::MigrationProofVerifier::verify_statement(
+            T::MigrationProofVerifier::verify_commitment_statement(
                 MigrationProofStatement::Seed(statement),
                 &MigrationProofJournal::for_seed_commitment(
                     address, statement, commitment, genesis,
@@ -911,7 +911,7 @@ pub mod pallet {
             let Ok(genesis) = <[u8; 32]>::try_from(genesis) else {
                 return false;
             };
-            T::MigrationProofVerifier::verify_statement(
+            T::MigrationProofVerifier::verify_commitment_statement(
                 MigrationProofStatement::Evm,
                 &EvmMigrationProofJournal::for_commitment(address, commitment, genesis).to_bytes(),
                 proof,
@@ -994,6 +994,7 @@ pub mod pallet {
                 return false;
             };
             commitment.alg == KeyAlg::P384Rolling
+                && !next.is_zero()
                 && next != commitment.hash
                 && key_commitment(KeyAlg::P384Rolling, public).hash == commitment.hash
                 && verify_p384_rolling(public, signature, payload, &next)
@@ -1026,7 +1027,7 @@ pub mod pallet {
                 Error::<T>::InvalidKeyCommitment
             );
             ensure!(
-                next != commitment.hash,
+                !next.is_zero() && next != commitment.hash,
                 Error::<T>::RepeatedRollingCommitment
             );
             PqCommitmentOf::<T>::insert(
@@ -1074,6 +1075,8 @@ pub mod pallet {
             PqCommitmentOf::<T>::remove(account);
             if let Some(address) = Self::h160_commitment_account(account, commitment) {
                 PqCommitmentOfH160::<T>::remove(address);
+                PqCommitmentAccountOfH160::<T>::remove(address);
+                PqCommitmentH160OfAccount::<T>::remove(account);
                 PqKeyOfH160::<T>::insert(address, bound);
             }
             Ok(())
@@ -1262,7 +1265,7 @@ pub mod pallet {
                 | Call::migrate_with_commitment { address, .. }
                 | Call::migrate_with_seed_commitment { address, .. } => {
                     ensure!(!Self::is_bound(address), InvalidTransaction::Stale);
-                    address
+                    address.clone()
                 }
                 Call::migrate_h160_with_proof { address, .. }
                 | Call::migrate_h160_with_commitment { address, .. }
@@ -1273,11 +1276,15 @@ pub mod pallet {
                             && !PqCommitmentOfH160::<T>::contains_key(address),
                         InvalidTransaction::Stale
                     );
-                    &T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?
+                    let account =
+                        T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?;
+                    ensure!(!Self::is_bound(&account), InvalidTransaction::Stale);
+                    account
                 }
                 _ => return InvalidTransaction::Call.into(),
             };
-            Self::ensure_account_state(account).map_err(|_| InvalidTransaction::BadProof)?;
+            T::BindGuard::ensure_can_bind(&account).map_err(|_| InvalidTransaction::BadProof)?;
+            Self::ensure_account_state(&account).map_err(|_| InvalidTransaction::BadProof)?;
             match call {
                 Call::migrate_with_proof { proof, .. }
                 | Call::migrate_with_seed_proof { proof, .. }

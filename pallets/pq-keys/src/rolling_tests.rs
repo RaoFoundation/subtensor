@@ -212,10 +212,8 @@ fn h160_commitment_mirrors_rotation_and_reveal() {
             ml_public
         );
         assert!(!PqCommitmentOfH160::<Test>::contains_key(other));
-        assert_eq!(
-            PqCommitmentH160OfAccount::<Test>::get(&other_account),
-            Some(other)
-        );
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::get(&other_account), None);
+        assert_eq!(PqCommitmentAccountOfH160::<Test>::get(other), None);
     });
 }
 

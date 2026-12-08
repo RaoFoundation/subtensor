@@ -194,7 +194,10 @@ impl EvmMigrationProofJournal {
         journal[21] = self
             .commitment
             .map(|commitment| key_alg_byte(commitment.alg))
-            .unwrap_or(PQ_SCHEME_ML_DSA_65);
+            .unwrap_or(match self.pq_scheme {
+                PqScheme::MlDsa65 => PQ_SCHEME_ML_DSA_65,
+                PqScheme::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
+            });
         journal[22..54].copy_from_slice(&self.pq_public_hash);
         journal[54..].copy_from_slice(&self.genesis_hash);
         journal
@@ -223,6 +226,22 @@ pub trait MigrationProofVerifier {
             return false;
         };
         Self::verify(journal, proof)
+    }
+
+    /// Verify a commitment-mode migration proof. Implementations that retain legacy
+    /// raw-public-key image IDs MUST override this and reject legacy image IDs so a
+    /// raw-hash receipt cannot be replayed into `PqCommitmentOf` (which is unrevealable).
+    fn verify_commitment(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
+        Self::verify(journal, proof)
+    }
+
+    /// Verify a commitment-mode seed/EVM migration proof without accepting legacy image IDs.
+    fn verify_commitment_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        Self::verify_statement(statement, journal, proof)
     }
 }
 
@@ -271,6 +290,25 @@ impl MigrationProofVerifier for Risc0Verifier {
         };
         crate::risc0::verify_image(journal, proof, image_id)
             || crate::risc0::verify_image(journal, proof, legacy_image_id)
+    }
+
+    fn verify_commitment(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
+        crate::risc0::verify_image(journal, proof, RISC0_MIGRATION_IMAGE_ID)
+    }
+
+    fn verify_commitment_statement(
+        statement: MigrationProofStatement,
+        journal: &[u8],
+        proof: &[u8],
+    ) -> bool {
+        let image_id = match statement {
+            MigrationProofStatement::MiniSecret => RISC0_MIGRATION_IMAGE_ID,
+            MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => {
+                RISC0_LEDGER_SEED_IMAGE_ID
+            }
+            MigrationProofStatement::Evm => RISC0_EVM_SEED_IMAGE_ID,
+        };
+        crate::risc0::verify_image(journal, proof, image_id)
     }
 }
 

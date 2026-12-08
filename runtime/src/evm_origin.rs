@@ -72,7 +72,7 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
     }
 
     fn is_ethereum_authority_allowed(address: H160) -> bool {
-        hashed_owner(&address).is_none()
+        hashed_owner(&address).is_none() && crate::PqKeys::ethereum_tx_allowed(&address)
     }
 
     fn into_account_id(address: H160) -> AccountId32 {
@@ -248,6 +248,13 @@ impl crate::transaction_payment_wrapper::GasPaidExecution<crate::RuntimeCall> fo
                     | pallet_evm::Call::create { .. }
                     | pallet_evm::Call::create2 { .. }
             ) | crate::RuntimeCall::PqKeys(pallet_pq_keys::Call::evm_call { .. })
+        )
+    }
+
+    fn always_retains_native_fee(call: &crate::RuntimeCall) -> bool {
+        matches!(
+            call,
+            crate::RuntimeCall::PqKeys(pallet_pq_keys::Call::evm_call { .. })
         )
     }
 }

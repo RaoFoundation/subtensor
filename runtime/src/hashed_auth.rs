@@ -398,10 +398,11 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         Self::ensure_can_bind(account)?;
         ensure!(
             account == &crate::evm_origin::HashedAddressMapping::into_account_id(address)
-                && crate::evm_origin::hashed_owner(&address).is_none(),
+                && crate::evm_origin::hashed_owner(&address).is_none()
+                && pallet_evm::AccountCodes::<Runtime>::get(address).is_empty(),
             pallet_pq_keys::Error::<Runtime>::IncompatibleEvmMapping
         );
-        Ok(())
+        prepare_pq_authority_controls(account)
     }
 }
 
@@ -452,27 +453,19 @@ mod pq_migration_policy_tests {
 
 pub struct OnHashedRegistered;
 
-/// Reject, rather than silently erase, alternate control routes when installing
-/// a new PQ identity. Every existing delegate must already have a permanent floor.
-fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+fn prepare_pq_authority_controls(account: &AccountId) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
     ensure!(
         pallet_subtensor::Owner::<Runtime>::try_get(account)
             .ok()
-            .is_none_or(|owner| crate::HashedAccounts::authority_meets(
-                &owner,
-                SecurityFloor::PqRequired
-            )),
+            .is_none_or(|owner| authority_meets_floor(&owner, SecurityFloor::PqRequired)),
         DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
     );
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
         proxies
             .iter()
-            .all(|proxy| crate::HashedAccounts::authority_meets(
-                &proxy.delegate,
-                SecurityFloor::PqRequired
-            )),
+            .all(|proxy| authority_meets_floor(&proxy.delegate, SecurityFloor::PqRequired)),
         DispatchError::Other("MlDsaRequiresPqDelegates")
     );
     ensure!(
@@ -515,6 +508,13 @@ fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
         }),
         DispatchError::Other("MlDsaPendingOrderApproval")
     );
+    Ok(())
+}
+
+/// Reject, rather than silently erase, alternate control routes when installing
+/// a new PQ identity. Every existing delegate must already have a permanent floor.
+fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+    prepare_pq_authority_controls(account)?;
     crate::evm_origin::prepare_hashed_alias(account)
 }
 
@@ -1102,6 +1102,26 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
     ));
 }
 
+fn is_pq_keys_pq_authority(account: &AccountId) -> bool {
+    pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(account)
+        || pallet_pq_keys::PqCommitmentOf::<Runtime>::get(account)
+            .is_some_and(|commitment| commitment.alg != pallet_pq_keys::KeyAlg::P384Rolling)
+}
+
+fn authority_meets_floor(
+    authority: &AccountId,
+    floor: pallet_hashed_accounts::SecurityFloor,
+) -> bool {
+    use pallet_hashed_accounts::SecurityFloor;
+    if crate::HashedAccounts::authority_meets(authority, floor) {
+        return true;
+    }
+    match floor {
+        SecurityFloor::Unrestricted => true,
+        SecurityFloor::Committed | SecurityFloor::PqRequired => is_pq_keys_pq_authority(authority),
+    }
+}
+
 /// Alternative authorities must also use committed, rotating keys.
 /// Ordinary accounts retain their existing ownership and proxy behavior.
 pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -> bool {
@@ -1114,14 +1134,11 @@ pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -
         AuthenticationKind::HashedV1 => SecurityFloor::Committed,
         AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq => SecurityFloor::PqRequired,
     };
-    crate::HashedAccounts::authority_meets(authority, floor)
+    authority_meets_floor(authority, floor)
 }
 
 fn authority_satisfies_scheme(_: subtensor_hashed::Scheme, authority: &AccountId) -> bool {
-    crate::HashedAccounts::authority_meets(
-        authority,
-        pallet_hashed_accounts::SecurityFloor::Committed,
-    )
+    authority_meets_floor(authority, pallet_hashed_accounts::SecurityFloor::Committed)
 }
 
 /// Prevent weaker delegates from bypassing a protected account's policy.
@@ -1133,10 +1150,8 @@ impl frame_support::traits::Contains<(AccountId, AccountId)> for HashedProxyPoli
 }
 impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
     fn requires_protection(account: &AccountId) -> bool {
-        crate::HashedAccounts::authority_meets(
-            account,
-            pallet_hashed_accounts::SecurityFloor::PqRequired,
-        )
+        authority_meets_floor(account, pallet_hashed_accounts::SecurityFloor::PqRequired)
+            || crate::PqKeys::is_bound(account)
     }
     fn on_create_protected_pure(
         pure: &AccountId,
@@ -1210,10 +1225,8 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
 pub struct HashedDerivedPolicy;
 impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPolicy {
     fn requires_protection(account: &AccountId) -> bool {
-        crate::HashedAccounts::authority_meets(
-            account,
-            pallet_hashed_accounts::SecurityFloor::PqRequired,
-        )
+        authority_meets_floor(account, pallet_hashed_accounts::SecurityFloor::PqRequired)
+            || crate::PqKeys::is_bound(account)
     }
     fn weight() -> Weight {
         pallet_subtensor::staking::fee_preserving_additional_work(

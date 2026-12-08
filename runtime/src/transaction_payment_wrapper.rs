@@ -59,6 +59,11 @@ pub fn fee_dispatch_info(info: &DispatchInfo, discount: Weight) -> DispatchInfo 
 /// Calls whose execution fee is replaced by gas after dispatch.
 pub trait GasPaidExecution<Call> {
     fn gas_paid_execution(call: &Call) -> bool;
+    /// Calls that always carry native PQ authentication outside the `AUTHORIZED`
+    /// hashed-account extension and must still retain native envelope + extension fees.
+    fn always_retains_native_fee(_call: &Call) -> bool {
+        false
+    }
 }
 
 #[freeze_struct("84732a1b48b3e34f")]
@@ -338,7 +343,9 @@ where
         let discount = T::fee_weight_discount(call, info);
         let fee_info = fee_dispatch_info(info, discount);
         // EVM gas covers execution, not native account authorization.
-        let retained = (AUTHORIZED && T::gas_paid_execution(call)).then_some(info.extension_weight);
+        let retained = ((AUTHORIZED && T::gas_paid_execution(call))
+            || T::always_retains_native_fee(call))
+        .then_some(info.extension_weight);
         let pre = self.inner.prepare(val, origin, call, &fee_info, len)?;
         Ok((pre, discount, T::fee_refund_discount(call), retained))
     }

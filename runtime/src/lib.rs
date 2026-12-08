@@ -1222,9 +1222,7 @@ use sp_runtime::BoundedVec;
 pub struct AuraPalletIntrf;
 impl pallet_pq_keys::Config for Runtime {
     type BindGuard = hashed_auth::PqBindingGuard;
-    // Existing-state enforcement for proof migrations is not active in this release;
-    // `hashed_auth::PqMigrationAccountState` implements it for a later runtime.
-    type MigrationAccountState = ();
+    type MigrationAccountState = hashed_auth::PqMigrationAccountState;
     type EvmAddressMapping = evm_origin::HashedAddressMapping;
     fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {
         if evm_origin::hashed_owner(&address).is_some() {
@@ -1240,7 +1238,7 @@ impl pallet_pq_keys::Config for Runtime {
     type MaxMigrationProofLen = ConstU32<262144>;
     type MaxMigrationsPerBlock = ConstU32<4>;
     type MigrationLongevity = ConstU64<16>;
-    type MigrationPriority = ConstU64<1000>;
+    type MigrationPriority = ConstU64<{ NORMAL_DISPATCH_BASE_PRIORITY }>;
     type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
 }
 
@@ -1527,11 +1525,32 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 
     fn check_self_contained(&self) -> Option<Result<Self::SignedInfo, TransactionValidityError>> {
         match self {
-            RuntimeCall::Ethereum(call) => call.check_self_contained().map(|result| {
-                result.and_then(|info| {
-                    evm_origin::ensure_legacy_ethereum_allowed(&info).map(|()| info)
-                })
-            }),
+            RuntimeCall::Ethereum(call) => {
+                // Preserve stable Custom(220)/Custom(221) errors for PQ-bound or
+                // EC-frozen senders before Frontier's authority check returns BadSigner.
+                let result = call.check_self_contained()?;
+                let result = match result {
+                    Ok(info) => evm_origin::ensure_legacy_ethereum_allowed(&info).map(|()| info),
+                    Err(TransactionValidityError::Invalid(
+                        sp_runtime::transaction_validity::InvalidTransaction::BadSigner,
+                    )) => {
+                        if let pallet_ethereum::Call::transact { transaction } = call
+                            && let Some(signer) =
+                                pallet_ethereum::Pallet::<Runtime>::recover_signer(transaction)
+                            && let Err(err) = evm_origin::ensure_legacy_ethereum_allowed(&signer)
+                        {
+                            Err(err)
+                        } else {
+                            Err(
+                                sp_runtime::transaction_validity::InvalidTransaction::BadSigner
+                                    .into(),
+                            )
+                        }
+                    }
+                    Err(err) => Err(err),
+                };
+                Some(result)
+            }
             _ => None,
         }
     }

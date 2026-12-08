@@ -2,7 +2,8 @@
 //! the no_std Wasm benchmark. Keep this module independent of FRAME.
 use borsh::BorshDeserialize;
 use risc0_zkvm::{
-    Journal, MaybePruned, ReceiptClaim, ReceiptMetadata, SuccinctReceipt, sha::Digestible,
+    Journal, MaybePruned, ReceiptClaim, ReceiptMetadata, SuccinctReceipt,
+    SuccinctReceiptVerifierParameters, sha::Digestible,
 };
 
 /// SHA-256 image ID of the RISC Zero 3.1.0 mini-secret guest in
@@ -55,10 +56,13 @@ fn decode_envelope(proof: &[u8]) -> Option<(SuccinctReceipt<ReceiptClaim>, Journ
     ) else {
         return None;
     };
+    let expected_params = SuccinctReceiptVerifierParameters::default().digest();
     if !input.is_empty()
         || metadata.verifier_parameters != inner.verifier_parameters
+        || inner.verifier_parameters != expected_params
         || inner.hashfn != "poseidon2"
         || inner.control_inclusion_proof.digests.len() != 8
+        || inner.seal.len() < 32
     {
         return None;
     }

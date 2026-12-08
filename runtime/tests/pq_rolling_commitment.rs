@@ -419,6 +419,10 @@ fn committed_h160_rejects_classical_authorization_before_and_after_reveal() {
         );
         let hash = sp_io::hashing::keccak_256(point.as_bytes().get(1..).expect("uncompressed key"));
         let h160 = H160::from_slice(hash.get(12..).expect("H160 suffix"));
+        let backing = AccountId::new(sp_io::hashing::blake2_256(
+            &[b"evm:".as_slice(), h160.as_bytes()].concat(),
+        ));
+        Balances::make_free_balance_be(&backing, INITIAL_BALANCE);
         let pq_public = ml_dsa_65_public_from_seed(&[22; 32]);
         let commitment = key_commitment(KeyAlg::MlDsa65, &pq_public);
         let genesis = System::block_hash(0);
@@ -428,10 +432,6 @@ fn committed_h160_rejects_classical_authorization_before_and_after_reveal() {
             .expect("commitment binding");
         assert_classical_h160_rejected(h160);
 
-        let backing = AccountId::new(sp_io::hashing::blake2_256(
-            &[b"evm:".as_slice(), h160.as_bytes()].concat(),
-        ));
-        Balances::make_free_balance_be(&backing, INITIAL_BALANCE);
         let call = transfer(&AccountId::new([9; 32]), TRANSFER);
         let reveal_extension = extension(0);
         let payload = (

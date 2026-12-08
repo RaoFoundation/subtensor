@@ -60,3 +60,18 @@ fn receipt_shape_and_metadata_are_checked() {
     assert!(!verify_image(journal, &bad_depth, RISC0_MIGRATION_IMAGE_ID));
     assert!(!valid_proof_shape(&bad_depth));
 }
+
+#[test]
+fn legacy_receipt_is_rejected_on_commitment_verifier_path() {
+    use crate::proof::{MigrationProofVerifier, Risc0Verifier};
+    let legacy_journal: &[u8; 98] = include_bytes!("fixtures/r0-mini-secret-journal.bin")
+        .as_slice()
+        .try_into()
+        .unwrap();
+    let legacy_receipt = include_bytes!("fixtures/r0-mini-secret-succinct.borsh");
+    assert!(Risc0Verifier::verify(legacy_journal, legacy_receipt));
+    assert!(!Risc0Verifier::verify_commitment(
+        legacy_journal,
+        legacy_receipt
+    ));
+}

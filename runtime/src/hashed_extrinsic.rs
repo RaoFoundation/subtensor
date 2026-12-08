@@ -252,6 +252,16 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa65 { signer, .. } | Signature::PqSlhDsaShake128s { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
                 && !xt.0.function.is_self_contained()
             {
+                let call_len = u32::try_from(xt.0.function.encoded_size()).unwrap_or(u32::MAX);
+                let verify_cost = match signature {
+                    Signature::PqSlhDsaShake128s { .. } => {
+                        <Runtime as pallet_pq_keys::Config>::WeightInfo::slh_dsa_shake_128s_signature_verify(call_len)
+                    }
+                    _ => <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(call_len),
+                };
+                if verify_cost.any_gt(crate::BlockWeights::get().max_block) {
+                    return Err(InvalidTransaction::ExhaustsResources.into());
+                }
                 let payload = (&xt.0.function, &extension.0, extension.0.implicit()?).encode();
                 let mut scheme = None;
                 let verified = match signature {
@@ -309,7 +319,14 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             }
             if let Signature::P384Rolling { pubkey, sig, next } = signature {
                 if let Address::Id(account) = address {
+                    let call_len = u32::try_from(xt.0.function.encoded_size()).unwrap_or(u32::MAX);
+                    if <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(call_len)
+                        .any_gt(crate::BlockWeights::get().max_block)
+                    {
+                        return Err(InvalidTransaction::ExhaustsResources.into());
+                    }
                     if xt.0.function.is_self_contained()
+                        || next.is_zero()
                         || *next
                             == pallet_pq_keys::PqCommitmentOf::<Runtime>::get(&*account)
                                 .map(|commitment| commitment.hash)
@@ -346,7 +363,9 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             }
             if matches!(
                 signature,
-                Signature::PqMlDsa65 { .. } | Signature::PqMlDsa65Reveal { .. }
+                Signature::PqMlDsa65 { .. }
+                    | Signature::PqSlhDsaShake128s { .. }
+                    | Signature::PqMlDsa65Reveal { .. }
             ) {
                 return Err(InvalidTransaction::BadProof.into());
             }
@@ -501,24 +520,35 @@ impl GetDispatchInfo for CheckedExtrinsic {
         {
             info.extension_weight = extension.weight(&self.inner.function);
             if self.pq_signed == pallet_pq_keys::PqAuthorization::PqKeys {
+                let len = u32::try_from(self.inner.function.encoded_size()).unwrap_or(u32::MAX);
+                let len_weight =
+                    <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len)
+                        .saturating_sub(
+                            <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(0),
+                        );
                 if matches!(
                     self.pq_transition,
                     Some(pallet_pq_keys::PreparedPqAuthorization::Roll { .. })
                 ) {
-                    info.extension_weight = info.extension_weight.saturating_add(
-                        <Runtime as pallet_pq_keys::Config>::WeightInfo::p384_signature_verify(),
-                    );
+                    info.extension_weight = info
+                        .extension_weight
+                        .saturating_add(
+                            <Runtime as pallet_pq_keys::Config>::WeightInfo::p384_signature_verify(),
+                        )
+                        .saturating_add(len_weight);
                     return info;
                 }
                 if matches!(
                     self.pq_transition,
                     Some(pallet_pq_keys::PreparedPqAuthorization::Reveal { .. })
                 ) {
-                    info.extension_weight = info.extension_weight.saturating_add(
-                        <Runtime as pallet_pq_keys::Config>::WeightInfo::reveal_ml_dsa_commitment(),
-                    );
+                    info.extension_weight = info
+                        .extension_weight
+                        .saturating_add(
+                            <Runtime as pallet_pq_keys::Config>::WeightInfo::reveal_ml_dsa_commitment(),
+                        )
+                        .saturating_add(len_weight);
                 }
-                let len = u32::try_from(self.inner.function.encoded_size()).unwrap_or(u32::MAX);
                 let verify_weight = match self.pq_scheme {
                     Some(pallet_pq_keys::PqScheme::MlDsa65) => <Runtime as pallet_pq_keys::Config>::WeightInfo::pq_signature_verify(len),
                     Some(pallet_pq_keys::PqScheme::SlhDsaShake128s) => <Runtime as pallet_pq_keys::Config>::WeightInfo::slh_dsa_shake_128s_signature_verify(len),
