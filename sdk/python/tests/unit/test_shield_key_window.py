@@ -196,18 +196,28 @@ async def test_inner_expiry_waits_for_finality(monkeypatch):
 
 async def test_inner_found_after_a_reorg_is_not_reported_expired(monkeypatch):
     substrate = FakeSubstrate()
-    substrate.finalized = 12
-    hashes = iter(["0xa", "0xfork", "0xc", "0xa", "0xcanonical", "0xc", "0xcanonical", "0xc"])
-    monkeypatch.setattr(substrate, "block_hash", AsyncMock(side_effect=lambda _n: next(hashes)))
+    finalized = False
+    searched = []
+
+    async def finalized_block_number():
+        nonlocal finalized
+        finalized = True  # block 11 was replaced while the scan ran
+        return 12
+
+    async def block_hash(n):
+        return "0xcanonical" if finalized and n == 11 else f"0x{n}"
 
     async def find(_inner_hash, block_hash):
+        searched.append(block_hash)
         return success_result(11) if block_hash == "0xcanonical" else None
 
+    monkeypatch.setattr(substrate, "finalized_block_number", finalized_block_number)
+    monkeypatch.setattr(substrate, "block_hash", block_hash)
     monkeypatch.setattr(substrate, "find_extrinsic", find)
     monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
     result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 12)
     assert result.success
-    assert result.extrinsic_id.startswith("11-")
+    assert searched == ["0x10", "0x11", "0x12", "0xcanonical"]
 
 
 async def test_a_failed_reorg_check_scans_again(monkeypatch):

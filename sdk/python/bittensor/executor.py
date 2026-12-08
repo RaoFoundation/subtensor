@@ -1750,14 +1750,14 @@ class Executor:
                         if await self.substrate.block_hash(height) != scanned_hash:
                             break
                     except Exception:
-                        waits_left -= 1
-                        if waits_left <= 0:
-                            raise ChainError(
-                                "could not determine whether the shielded inner transaction expired"
-                            ) from None
                         break
                 else:
                     break
+                waits_left -= 1
+                if waits_left <= 0:
+                    raise ChainError(
+                        "could not determine whether the shielded inner transaction expired"
+                    )
                 block = height
             try:
                 block_hash = await self.substrate.block_hash(block)
