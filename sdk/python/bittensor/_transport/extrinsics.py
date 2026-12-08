@@ -145,6 +145,7 @@ class NonceCache:
         self._mortal: dict[str, dict[int, MortalNonce]] = {}
         self._replacements: dict[str, dict[int, NonceReplacements]] = {}
         self._tokens: dict[str, object] = {}
+        self._account_tokens: dict[str, object] = {}
         self._inclusions: dict[str, NonceInclusion] = {}
         self._lock = asyncio.Lock()
 
@@ -195,6 +196,7 @@ class NonceCache:
         # finalized account nonce means this account was reaped in the meantime.
         # Reopen only the old range and preserve signatures that can still land.
         self._inclusions.pop(address, None)
+        self._account_tokens[address] = object()
         owners = self._mortal.get(address, {})
         replacements = self._replacements.get(address, {})
         start = finalized_nonce
@@ -231,6 +233,7 @@ class NonceCache:
             self._gaps.setdefault(address, []).append(range(previous_max + 1, first))
         self._nonces[address] = max(end - 1, previous_max)
         self._tokens[address] = object()
+        self._account_tokens.setdefault(address, object())
 
     async def _prune_finalized_gaps(self, address: str, observed: int | None = None) -> None:
         if self._finalized_nonce is None:
@@ -423,10 +426,14 @@ class NonceCache:
         self._mortal.pop(address, None)
         self._replacements.pop(address, None)
         self._tokens.pop(address, None)
+        self._account_tokens.pop(address, None)
         self._inclusions.pop(address, None)
 
     def token(self, address: str) -> object | None:
         return self._tokens.get(address)
+
+    def account_token(self, address: str) -> object | None:
+        return self._account_tokens.get(address)
 
     async def included(
         self,
@@ -435,6 +442,7 @@ class NonceCache:
         token: object | None,
         *,
         finalized: bool = False,
+        account_token: object | None = None,
         block_number: int | None = None,
         block_hash: str | None = None,
     ) -> None:
@@ -449,15 +457,27 @@ class NonceCache:
         # Do not clear the high-water mark while reserve() is awaiting an RPC
         # nonce sampled before this inclusion; that response may now be stale.
         async with self._lock:
-            if token is None or self._tokens.get(address) is not token:
+            latest = token is not None and self._tokens.get(address) is token
+            if account_token is None:
+                if not latest:
+                    return
+            elif self.account_token(address) is not account_token:
+                return
+            tracked = self._mortal.get(address) or self._replacements.get(address)
+            if tracked and not finalized and block_number is not None and block_hash is not None:
+                previous = self._inclusions.get(address)
+                if previous is None or (block_number, nonce) > (
+                    previous.block_number,
+                    previous.nonce,
+                ):
+                    self._inclusions[address] = NonceInclusion(nonce, block_number, block_hash)
+            if not latest:
                 return
             if self._nonces.get(address, -1) <= nonce:
                 # A fork can retract this inclusion while the original or
                 # a replacement still has a valid signature.
-                if finalized or not (self._mortal.get(address) or self._replacements.get(address)):
+                if finalized or not tracked:
                     self.clear(address)
-                elif block_number is not None and block_hash is not None:
-                    self._inclusions[address] = NonceInclusion(nonce, block_number, block_hash)
             elif finalized:
                 self._remove_gaps(address, 0, nonce + 1)
                 self._forget_consumed_mortal_nonces(address, nonce + 1)

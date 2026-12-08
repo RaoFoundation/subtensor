@@ -467,6 +467,30 @@ async def test_shield_retry_reclaims_an_expired_pair_overlapping_the_first_avail
     assert await cache.next_for("account") == 65
 
 
+async def test_inclusion_evidence_survives_a_newer_nonce_reservation():
+    request = AsyncMock(return_value=3)
+    finalized_state = AsyncMock(return_value=(105, 0))
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    watch_token = cache.token("account")
+    account_token = cache.account_token("account")
+    assert await cache.next_for("account") == 3
+    assert await cache.next_for("account") == 4
+    cache.release("account", 3, 1)
+
+    await cache.included(
+        "account",
+        2,
+        watch_token,
+        account_token=account_token,
+        block_number=100,
+        block_hash="0xoriginal",
+    )
+    request.return_value = 0
+    assert [await cache.next_for("account") for _ in range(5)] == [0, 1, 2, 3, 5]
+
+
 async def test_finalized_inclusion_allows_nonce_reset_after_account_reaping():
     request = AsyncMock(return_value=3)
     finalized_height = AsyncMock(return_value=104)

@@ -1209,6 +1209,9 @@ class SubstrateConnection:
         data_hex, extrinsic_hash = extrinsic.data_hex, extrinsic.extrinsic_hash
         signer_address, nonce = extrinsic.signer_address, extrinsic.nonce
         nonce_token = self._nonces.token(signer_address) if signer_address is not None else None
+        account_token = (
+            self._nonces.account_token(signer_address) if signer_address is not None else None
+        )
         if not (wait_for_inclusion or wait_for_finalization):
             result = await _submit_once(
                 lambda: self._session.request("author_submitExtrinsic", [data_hex])
@@ -1248,6 +1251,7 @@ class SubstrateConnection:
                 nonce,
                 nonce_token,
                 finalized=finalized,
+                account_token=account_token,
                 block_number=report.block_number,
                 block_hash=block_hash,
             )
