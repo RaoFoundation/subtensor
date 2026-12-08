@@ -24,14 +24,14 @@ The quote and the close are the same numbers. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L711-L720) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_short`](/code/pallets/lending/src/lib.rs#L718-L727) |
 
 ## Parameters
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `netuid` | integer | yes | Subnet of the short to close. |
-| `rate_tolerance` | number | no | Most the buy-back may cost above the quote, as a fraction (0.05 = 5%). The close fails with `SlippageExceeded` instead of paying more. |
+| `rate_tolerance` | number | no | Maximum buy-back TAO is the quoted cost × (1 + this fraction). The default is 0.05: quoted cost × 1.05 (5% above the quote). Set --rate-tolerance to override the default. The close fails with `SlippageExceeded` instead of paying more. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.
@@ -74,7 +74,7 @@ result = sub.execute_tool("close_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_short` — [`pallets/lending/src/lib.rs#L713`](/code/pallets/lending/src/lib.rs#L711-L720):
+`Lending.close_short` — [`pallets/lending/src/lib.rs#L720`](/code/pallets/lending/src/lib.rs#L718-L727):
 
 ```rust
 #[pallet::call_index(1)]
@@ -89,6 +89,6 @@ pub fn close_short(
 }
 ```
 
-Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L587).
+Delegates to [`do_close_short`](/code/pallets/lending/src/positions.rs#L592).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

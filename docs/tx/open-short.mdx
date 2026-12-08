@@ -49,7 +49,7 @@ selling for less than the quote less `rate_tolerance`. A plan's
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L695-L706) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short`](/code/pallets/lending/src/lib.rs#L702-L713) |
 
 ## Parameters
 
@@ -103,7 +103,7 @@ result = sub.execute_tool("open_short", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short` — [`pallets/lending/src/lib.rs#L697`](/code/pallets/lending/src/lib.rs#L695-L706):
+`Lending.open_short` — [`pallets/lending/src/lib.rs#L704`](/code/pallets/lending/src/lib.rs#L702-L713):
 
 ```rust
 #[pallet::call_index(0)]
@@ -120,6 +120,6 @@ pub fn open_short(
 }
 ```
 
-Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L472).
+Delegates to [`do_open_short`](/code/pallets/lending/src/positions.rs#L477).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

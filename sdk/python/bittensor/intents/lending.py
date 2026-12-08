@@ -65,8 +65,9 @@ LONG_COLLATERAL_HELP = (
     "no cushion. Not with --alpha, which already names the alpha to lock."
 )
 CLOSE_TOLERANCE_HELP = (
-    "Most the buy-back may cost above the quote, as a fraction (0.05 = 5%). "
-    "The close fails with `SlippageExceeded` instead of paying more."
+    "Maximum buy-back TAO is the quoted cost × (1 + this fraction). The default is "
+    "0.05: quoted cost × 1.05 (5% above the quote). Set --rate-tolerance to override "
+    "the default. The close fails with `SlippageExceeded` instead of paying more."
 )
 
 
@@ -574,7 +575,16 @@ class CloseShort(Intent):
                 ),
                 ("interest", f"~{interest} (burned)"),
                 ("buy-back costs", f"~{cost}"),
-                ("most accepted", str(max_in)),
+                (
+                    "most accepted",
+                    f"{max_in} ({self.rate_tolerance:.2%} above the quote; "
+                    + (
+                        "set with --rate-tolerance"
+                        if getattr(self, "_rate_tolerance_set", False)
+                        else "the default; change with --rate-tolerance"
+                    )
+                    + ")",
+                ),
                 ("you get back", f"~{refund}"),
             ],
         )

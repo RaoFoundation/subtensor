@@ -416,7 +416,69 @@ def test_the_close_short_review_says_what_happens(substrate):
     assert "buys back the alpha the short owes" in result.output
 
 
+def test_the_close_short_review_shows_the_default_price_limit(substrate):
+    result = _invoke("lending", "short", "close", "--netuid", "1")
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
+    assert "most accepted" in plain
+    assert "τ1.050000000" in plain
+    assert "5.00% above the quote" in plain
+    assert "the default" in plain
+    assert "change with --rate-tolerance" in plain
+
+
+def test_the_close_short_review_labels_an_explicit_price_limit(substrate):
+    result = _invoke("lending", "short", "close", "--netuid", "1", "--rate-tolerance", "0.05")
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
+    assert "5.00% above the quote" in plain
+    assert "set with --rate-tolerance" in plain
+    assert "the default" not in plain
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_max_tao_in"),
+    [
+        ((), 1_050_000_002),
+        (("--rate-tolerance", "0.1"), 1_100_000_002),
+        (("--rate-tolerance", "0.02"), 1_020_000_002),
+    ],
+    ids=["default-5-percent", "override-10-percent", "override-2-percent"],
+)
+def test_close_short_submits_the_quoted_cost_plus_the_price_limit(
+    substrate, args, expected_max_tao_in
+):
+    substrate.seed_runtime(
+        "LendingRuntimeApi",
+        "quote_close_short",
+        {"Ok": {"interest": 0, "cost": 1_000_000_001, "refund": 3 * 10**9}},
+    )
+    result = _invoke(
+        "--yes", "--no-mev-shield", "lending", "short", "close", "--netuid", "1", *args
+    )
+    assert result.exit_code == 0, result.output
+    assert len(substrate.submissions) == 1
+    call, _signer, _options = substrate.submissions[0]
+    pallet, function, params = call
+    assert (pallet, function) == ("Lending", "close_short")
+    assert params["max_tao_in"] == expected_max_tao_in
+
+
 # -- help ----------------------------------------------------------------------------
+
+
+def test_close_short_help_states_the_default_and_how_to_override_it(substrate):
+    result = _invoke("lending", "short", "close", "--help")
+    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
+    # Drop the help-table borders and padding before matching across wrapped lines.
+    plain = "\n".join(line.strip().strip("│").strip() for line in plain.splitlines())
+    plain = re.sub(r"\s+", " ", plain)
+    assert result.exit_code == 0, plain
+    assert re.search(
+        r"--rate-tolerance\s+FLOAT\s+"
+        r"Maximum buy-back TAO is the quoted cost × \(1 \+ this fraction\)\.\s+"
+        r"The default is 0\.05: quoted cost × 1\.05 \(5% above the quote\)\.\s+"
+        r"Set --rate-tolerance to override the default\.",
+        plain,
+    ), plain
 
 
 LENDING_COMMANDS = [

@@ -21,7 +21,7 @@ strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_buy_long`](/code/pallets/lending/src/lib.rs#L827-L832) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_buy_long`](/code/pallets/lending/src/lib.rs#L834-L839) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("close_buy_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_buy_long` — [`pallets/lending/src/lib.rs#L829`](/code/pallets/lending/src/lib.rs#L827-L832):
+`Lending.close_buy_long` — [`pallets/lending/src/lib.rs#L836`](/code/pallets/lending/src/lib.rs#L834-L839):
 
 ```rust
 #[pallet::call_index(5)]
@@ -81,6 +81,6 @@ pub fn close_buy_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
 }
 ```
 
-Delegates to [`do_close_buy_long`](/code/pallets/lending/src/buy_longs.rs#L202).
+Delegates to [`do_close_buy_long`](/code/pallets/lending/src/buy_longs.rs#L199).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

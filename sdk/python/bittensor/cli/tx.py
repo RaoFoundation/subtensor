@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 import typer
+from typer._click.core import ParameterSource
 
 from ..intents import REGISTRY
 from ..intents.base import Intent, is_money
@@ -377,6 +378,13 @@ def _make_command(intent_cls: type[Intent]):
         except (BittensorError, ValueError) as error:
             app_ctx.output.error(str(error))
             raise typer.Exit(2)
+        if intent_cls.op == "close_short":
+            # The review distinguishes the default from an explicit flag, including
+            # an explicit --rate-tolerance 0.05. This is presentation-only metadata,
+            # not a dataclass field or part of the JSON schema.
+            intent._rate_tolerance_set = (
+                ctx.get_parameter_source("rate_tolerance") is ParameterSource.COMMANDLINE
+            )
         if any(pallet == "Lending" for pallet, _call in getattr(intent_cls, "wraps", ())):
             # A lending error names the next command with the failed call's subnet.
             app_ctx.output.error_context = {"op": intent_cls.op, "netuid": args.get("netuid")}
