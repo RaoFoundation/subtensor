@@ -214,7 +214,7 @@ def test_full_payload_pq_transport(monkeypatch):
     ordinary = ex.prepare_extrinsic(codec, call, crypto_type=1, **kwargs)
     unsigned = ex.prepare_extrinsic(codec, call, crypto_type=3, _pq_migration=True, **kwargs)
     assert len(ordinary.payload) == 32
-    assert unsigned.payload == b"".join(parts)
+    assert unsigned.payload == b"bittensor/pq-keys/account-tx/v2" + address + b"".join(parts)
     signature = address + bytes([4]) * 3309
     encoded = Mock(return_value=(b"signed", b"hash"))
     monkeypatch.setattr(codec, "encode_pq_commitment_extrinsic", encoded, raising=False)

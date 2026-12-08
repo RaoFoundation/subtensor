@@ -390,7 +390,8 @@ def test_multisig_prefers_migrated_pq_wallet_over_same_ss58_classical_wallet(tmp
     ]
 
 
-def test_multisig_accepts_h160_signatory_ref_and_picks_local_pq_evm_wallet(tmp_path):
+@pytest.mark.asyncio
+async def test_multisig_pins_unregistered_h160_and_picks_local_pq_evm_wallet(tmp_path):
     h160_bytes = bytes.fromhex(EVM[2:])
     mapped_bytes = bytes(bittensor_core.evm_mapped_account(h160_bytes))
     mapped_ss58 = ss58_encode(mapped_bytes, 42)
@@ -413,11 +414,17 @@ def test_multisig_accepts_h160_signatory_ref_and_picks_local_pq_evm_wallet(tmp_p
         signatory_wallet=EVM,
         output=SimpleNamespace(message=Mock()),
     )
-    assert ms_helpers._soft_resolve_coldkey(app_ctx, EVM) == mapped_ss58
-    assert ms_helpers.resolve_member_ref(app_ctx, EVM, [mapped_ss58, other_ss58]) == (
-        "pq_evm_member",
-        mapped_ss58,
+    from unittest.mock import AsyncMock
+
+    client = SimpleNamespace(
+        finalized_block=AsyncMock(return_value=17), query=AsyncMock(return_value=None)
     )
+    assert await ms_helpers.pin_h160_signatories(client, [EVM]) == [mapped_ss58]
+    client.query.assert_awaited_once_with(("HashedAccounts", "EvmAliases"), [EVM.lower()], block=17)
+    assert ms_helpers._soft_resolve_coldkey(app_ctx, EVM) is None
+    with pytest.raises(ValueError, match="SS58"):
+        ms_helpers.resolve_member_ref(app_ctx, EVM, [mapped_ss58, other_ss58])
+    app_ctx.signatory_wallet = mapped_ss58
     assert ms_helpers.pick_local_signatory(
         app_ctx, preset="evm_team", signatories=[mapped_ss58, other_ss58]
     ) == ("pq_evm_member", mapped_ss58)

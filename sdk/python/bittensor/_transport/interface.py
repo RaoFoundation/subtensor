@@ -1950,7 +1950,7 @@ class SubstrateConnection:
         ``metadata_hash`` enables the ``CheckMetadataHash`` extension with the
         given RFC-0078 digest, for devices that verify the runtime before
         signing. Pass ``pq_migration=True`` with ``crypto_type`` in
-        ``(3, 4, 5, 6, 7)`` to prepare a full-payload PQ migration extrinsic
+        ``(3, 4, 5, 6, 7, 8)`` to prepare an account-bound PQ migration extrinsic
         for an external PQ signer.
         """
         if pq_migration and crypto_type not in (3, 4, 5, 6, 7, 8):

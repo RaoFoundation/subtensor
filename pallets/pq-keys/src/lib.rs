@@ -680,6 +680,7 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            Self::ensure_commitment_supported(commitment)?;
             ensure!(
                 !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
                 Error::<T>::EcFrozen
@@ -739,6 +740,7 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            Self::ensure_commitment_supported(commitment)?;
             ensure!(
                 !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
                 Error::<T>::EcFrozen
@@ -780,6 +782,7 @@ pub mod pallet {
             proof: BoundedVec<u8, T::MaxMigrationProofLen>,
         ) -> DispatchResult {
             ensure_none(origin)?;
+            Self::ensure_commitment_supported(commitment)?;
             ensure!(
                 !(EcFrozen::<T>::get() && commitment.alg == KeyAlg::P384Rolling),
                 Error::<T>::EcFrozen
@@ -1278,7 +1281,7 @@ pub mod pallet {
         pub fn is_non_ecc_pq_bound(account: &T::AccountId) -> bool {
             PqKeyOf::<T>::contains_key(account)
                 || PqCommitmentOf::<T>::get(account)
-                    .is_some_and(|commitment| commitment.alg != KeyAlg::P384Rolling)
+                    .is_some_and(|commitment| commitment.alg == KeyAlg::MlDsa65)
         }
 
         pub fn is_migrated(account: &T::AccountId) -> bool {

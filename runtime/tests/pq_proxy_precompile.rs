@@ -61,7 +61,14 @@ fn extension(nonce: u32) -> TxExtension {
 
 fn pq_signed(signer: AccountId, call: RuntimeCall) -> UncheckedExtrinsic {
     let extension = extension(0);
-    let payload = (&call, &extension, extension.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &extension,
+        extension.implicit().expect("implicit"),
+    )
+        .encode();
     let signature = sign_ml_dsa_65(&PQ_SEED, &payload, PQ_TRANSACTION_CONTEXT, &[7; 32])
         .expect("real ML-DSA signature");
     UncheckedExtrinsic::new_signed(
@@ -178,6 +185,15 @@ fn frozen_ec_transact_is_rejected_while_pq_proxy_call_dispatches() {
         let source = h160(&pair);
         let mapped = evm_origin::HashedAddressMapping::into_account_id(source);
         System::set_block_number(1);
+        let sudo = AccountId::new([10; 32]);
+        pallet_sudo::Key::<Runtime>::put(&sudo);
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(
+            &sudo,
+            pallet_pq_keys::key_commitment(
+                pallet_pq_keys::KeyAlg::MlDsa65,
+                &ml_dsa_65_public_from_seed(&[12; 32]),
+            ),
+        );
         pallet_evm_chain_id::ChainId::<Runtime>::put(964);
         pallet_evm::DisableWhitelistCheck::<Runtime>::put(true);
         Executive::apply_extrinsic(bind_h160(&pair))

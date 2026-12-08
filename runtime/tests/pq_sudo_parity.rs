@@ -103,7 +103,14 @@ fn pq_mldsa_signed(
     nonce: u32,
 ) -> UncheckedExtrinsic {
     let ext = extension(nonce);
-    let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &ext,
+        ext.implicit().expect("implicit"),
+    )
+        .encode();
     let sig = sign_ml_dsa_65(seed, &payload, PQ_TRANSACTION_CONTEXT, &[nonce as u8; 32])
         .expect("ML-DSA signature");
     UncheckedExtrinsic::new_signed(
@@ -124,7 +131,14 @@ fn pq_slh_signed(
     nonce: u32,
 ) -> UncheckedExtrinsic {
     let ext = extension(nonce);
-    let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &ext,
+        ext.implicit().expect("implicit"),
+    )
+        .encode();
     let sig = sign_slh_dsa_shake_128s(seed48, &payload, PQ_TRANSACTION_CONTEXT)
         .expect("SLH-DSA signature");
     UncheckedExtrinsic::new_signed(
@@ -331,7 +345,14 @@ fn ml_dsa_44_sudo_binds_freezes_and_executes_unfunded_during_freeze() {
         // Helper to sign with ML-DSA-44 (Signature::PqMlDsa44, variant 8).
         let sign_ml44 = |call: RuntimeCall, nonce: u32| -> UncheckedExtrinsic {
             let ext = extension(nonce);
-            let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+            let payload = (
+                subtensor_hashed::MIGRATED_TX_DOMAIN,
+                &sudo,
+                &call,
+                &ext,
+                ext.implicit().expect("implicit"),
+            )
+                .encode();
             let sig = sign_ml_dsa_44(
                 &ml44_seed,
                 &payload,

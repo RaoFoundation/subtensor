@@ -85,6 +85,8 @@ btcli addresses list
 
 ## Mixing signing schemes
 
+When a member is an H160, `btcli multisig add` reads its native owner at a finalized block and saves the resulting SS58 address. For offline derivation, use that SS58 address. Existing presets that contain raw H160 members need their owner addresses pinned before use.
+
 Members can use Sr25519 or Ed25519 independently, with either
 standard accounts or hashed rotating accounts. For example:
 

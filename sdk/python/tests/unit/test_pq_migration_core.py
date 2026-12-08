@@ -38,6 +38,7 @@ def test_pq_payload_does_not_shorten_large_transactions():
     call = b"\x00\x00" + bytes(300)
     payload = runtime.pq_signature_payload(
         call,
+        account=bytes([9]) * 32,
         era="00",
         nonce=4,
         tip=0,
@@ -46,7 +47,7 @@ def test_pq_payload_does_not_shorten_large_transactions():
         era_block_hash=bytes([8]) * 32,
     )
     assert len(payload) > 256
-    assert payload.startswith(call)
+    assert payload.startswith(b"bittensor/pq-keys/account-tx/v2" + bytes([9]) * 32 + call)
     assert payload.endswith(bytes([8]) * 64 + b"\x00")
 
 

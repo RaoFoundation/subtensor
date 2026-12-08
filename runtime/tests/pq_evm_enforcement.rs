@@ -54,6 +54,15 @@ fn new_test_ext(pair: &ecdsa::Pair) -> sp_io::TestExternalities {
     .into();
     ext.execute_with(|| {
         System::set_block_number(1);
+        let sudo = AccountId::new([10; 32]);
+        pallet_sudo::Key::<Runtime>::put(&sudo);
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(
+            &sudo,
+            pallet_pq_keys::key_commitment(
+                pallet_pq_keys::KeyAlg::MlDsa65,
+                &ml_dsa_65_public_from_seed(&[12; 32]),
+            ),
+        );
         pallet_evm_chain_id::ChainId::<Runtime>::put(964);
         pallet_evm::DisableWhitelistCheck::<Runtime>::put(true);
     });
@@ -85,7 +94,14 @@ fn extension(nonce: u32) -> TxExtension {
 
 fn pq_signed(signer: AccountId, call: RuntimeCall, nonce: u32) -> UncheckedExtrinsic {
     let extension = extension(nonce);
-    let payload = (&call, &extension, extension.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &extension,
+        extension.implicit().expect("implicit"),
+    )
+        .encode();
     let signature = sign_ml_dsa_65(
         &PQ_SEED,
         &payload,

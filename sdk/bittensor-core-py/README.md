@@ -43,9 +43,10 @@ uvx maturin develop -m sdk/bittensor-core-py/Cargo.toml
 `from_mini_secret(bytes)` derive the runtime-compatible ML-DSA-65 key. `save`
 and `load` use the existing encrypted NaCl keyfile envelope; the file stores
 only the derived PQ seed, public key and original bound address. `signer(address)`
-returns a signer whose signature payload is the original `AccountId32` and whose
-wire signature version is 3. Use `Runtime.pq_signature_payload` for the complete
-unhashed `(call, extensions, implicit)` encoding.
+returns a signer for the original `AccountId32` using wire signature version 3.
+Pass that 32-byte account as `account=` to `Runtime.pq_signature_payload`. The
+signed bytes are the fixed domain `bittensor/pq-keys/account-tx/v2`, the account,
+and the full SCALE encoding of `(call, extensions, implicit)`, in that order.
 
 Local receipt generation is **opt-in** via the `pq-prover` Cargo feature; published
 and default wheels enable only `ledger` (`default = ["ledger"]`). Build with local

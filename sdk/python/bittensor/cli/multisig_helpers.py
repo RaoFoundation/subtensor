@@ -63,28 +63,56 @@ def hex_bytes(value: bytes | str) -> str:
     return text if text.startswith("0x") else "0x" + text
 
 
-def _h160_mapped_ss58(ref: str) -> Optional[str]:
-    """Map an Ethereum 0x H160 signatory ref to its Substrate mapped SS58 account."""
-    if not isinstance(ref, str) or len(ref) != 42 or not ref.startswith(("0x", "0X")):
-        return None
-    try:
-        import bittensor_core
+def h160_signatory(ref: str) -> Optional[str]:
+    """Return the H160 behind an explicit address or an address-book contact."""
+    from ..evm.addresses import is_h160
 
-        from .._transport.codec import ss58_encode
-        from ..evm.addresses import normalize_h160
-
-        normalized = normalize_h160(ref)
-        mapped = bytes(bittensor_core.evm_mapped_account(bytes.fromhex(normalized[2:])))
-        return ss58_encode(mapped, 42)
-    except Exception:
+    if is_receiving_address(ref) or is_bittensor_address(ref):
         return None
+    candidate = ref if is_h160(ref.lower()) else cfg.get_address(ref)
+    if candidate and is_h160(candidate.lower()):
+        return candidate.lower()
+    return None
+
+
+def require_native_signatory(ref: str) -> None:
+    if h160_signatory(ref) is not None:
+        raise ValueError(
+            f"Cannot derive a multisig offline from H160 signatory {ref!r}. "
+            "Use the owner's SS58 address or pin it online with btcli multisig add."
+        )
+
+
+async def pin_h160_signatories(client, refs: list[str]) -> list[str]:
+    """Replace H160 members with immutable AccountIds from one finalized block."""
+    from ..evm.addresses import h160_to_ss58, ss58_to_h160_truncated
+    from ..seed_migration import normalize_account_value
+
+    pinned = list(refs)
+    block = None
+    for index, ref in enumerate(refs):
+        h160 = h160_signatory(ref)
+        if h160 is None:
+            continue
+        if block is None:
+            block = await client.finalized_block()
+            if block is None:
+                raise ValueError("Cannot pin an H160 signatory without a finalized block")
+        owner = await client.query(("HashedAccounts", "EvmAliases"), [h160], block=block)
+        if owner is None:
+            pinned[index] = h160_to_ss58(h160)
+        else:
+            address = normalize_account_value(owner)
+            if address is None or ss58_to_h160_truncated(address) != h160:
+                raise ValueError(f"Invalid native AccountId for H160 signatory {ref!r}")
+            pinned[index] = address
+    return pinned
 
 
 def _soft_resolve_coldkey(app_ctx, ref: str) -> Optional[str]:
     """Resolve a coldkey ref without exiting the CLI."""
-    h160_ss58 = _h160_mapped_ss58(ref)
-    if h160_ss58 is not None:
-        return h160_ss58
+    if h160_signatory(ref) is not None:
+        return None
     if is_receiving_address(ref):
         try:
             return app_ctx.identity_address(ref)
@@ -302,16 +330,14 @@ def saved_account_mode(name: Optional[str]) -> str:
     return validate_account_mode((entry or {}).get("account_mode", "legacy"))
 
 
-def _resolve_stored_signatories(app_ctx, refs: list[str]) -> list[str]:
-    """Resolve a saved multisig signer list (ss58, 0x H160, book names, or wallets)."""
+def resolve_native_signatories(app_ctx, refs: list[str]) -> list[str]:
+    """Resolve native SS58 addresses, wallet names and native address-book contacts."""
     resolved: list[str] = []
     for ref in refs:
-        h160_ss58 = _h160_mapped_ss58(ref)
-        address = (
-            h160_ss58 if h160_ss58 is not None else app_ctx.resolve_account("coldkey_ss58", ref)
-        )
+        require_native_signatory(ref)
+        address = app_ctx.resolve_account("coldkey_ss58", ref)
         if not address:
-            raise ValueError(f"cannot resolve signatory {ref!r} in multisig preset")
+            raise ValueError(f"cannot resolve signatory {ref!r}")
         resolved.append(address)
     return list(dict.fromkeys(resolved))
 
@@ -347,7 +373,7 @@ def resolve_multisig(
         refs = list(entry["signatories"])
         return (
             int(entry["threshold"]),
-            _resolve_stored_signatories(app_ctx, refs),
+            resolve_native_signatories(app_ctx, refs),
             multisig_name,
             refs,
         )
@@ -384,7 +410,7 @@ def derive_saved_multisig_address(app_ctx, name: str) -> Optional[str]:
     entry = cfg.get_multisig(name)
     if entry is None:
         return None
-    signatories = _resolve_stored_signatories(app_ctx, list(entry["signatories"]))
+    signatories = resolve_native_signatories(app_ctx, list(entry["signatories"]))
     return multisig_account(
         signatories, int(entry["threshold"]), account_mode=entry.get("account_mode", "legacy")
     ).ss58_address
@@ -459,11 +485,7 @@ def _address_book_signer(ref: str) -> Optional[str]:
 
 def resolve_member_ref(app_ctx, ref: str, signatories: list[str]) -> Optional[tuple[str, str]]:
     """Resolve a ``--signatory`` value to ``(name, ss58)`` when it names a member."""
-    h160_ss58 = _h160_mapped_ss58(ref)
-    if h160_ss58 is not None:
-        if h160_ss58 in signatories:
-            return resolve_signatory_name(app_ctx, h160_ss58), h160_ss58
-        return None
+    require_native_signatory(ref)
     if is_receiving_address(ref) or is_bittensor_address(ref):
         account = parse_recipient(ref).account
         if account in signatories:
@@ -735,7 +757,7 @@ def pick_local_signatory(app_ctx, *, preset: str, signatories: list[str]) -> tup
         for name, ss58 in locals_:
             if chosen == name:
                 return name, ss58
-        # 2. Match by SS58, 0x H160 mapped account, or address-book alias using
+        # 2. Match by SS58 or address-book alias using
         #    the preferred local wallet (PQ+secret > classical+secret > pubkey-only).
         member = resolve_member_ref(app_ctx, chosen, signatories)
         target_ss58 = member[1] if member is not None else chosen
@@ -743,12 +765,6 @@ def pick_local_signatory(app_ctx, *, preset: str, signatories: list[str]) -> tup
             return preferred_by_ss58[target_ss58], target_ss58
         known = ", ".join(name for name, _ in locals_) or "none found under --wallet-path"
         if member is not None:
-            if _h160_mapped_ss58(chosen) is not None:
-                raise ValueError(
-                    f"--signatory {chosen!r} maps to member {member[1]} of {preset!r} "
-                    "but has no local PQ EVM wallet; bind or migrate it with "
-                    "`btcli evm bind` / `btcli evm migrate` to approve multisigs locally"
-                )
             raise ValueError(
                 f"--signatory {chosen!r} is a member of {preset!r} but has no "
                 "local wallet; pass `--signer vault` (or ledger/extension) to "
@@ -1614,9 +1630,7 @@ def _match_multisig_book(
         ):
             continue
         refs = list(entry.get("signatories") or [])
-        resolved = {
-            address for ref in refs if (address := _soft_resolve_coldkey(app_ctx, ref)) is not None
-        }
+        resolved = {_soft_resolve_coldkey(app_ctx, ref) for ref in refs}
         if resolved == wanted:
             return str(entry.get("name")), refs
     return None, None

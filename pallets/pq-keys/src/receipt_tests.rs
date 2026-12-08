@@ -294,3 +294,20 @@ fn hashed_v1_rotating_receipts_verify_and_reject_tampering_and_cross_domain() {
         evm_receipt,
     ));
 }
+
+// Only the rotating migration may consume its guest's authenticated Sr25519 wallet journal.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn rotating_wallet_receipt_is_exclusive_to_the_rotating_verifier() {
+    use crate::{MigrationProofStatement, MigrationProofVerifier, Risc0Verifier};
+
+    let journal = include_bytes!("fixtures/r0-hashed-v1-mini-secret-journal.bin");
+    let receipt = include_bytes!("fixtures/r0-hashed-v1-mini-secret-succinct.borsh");
+    let statement = MigrationProofStatement::MiniSecret;
+    assert!(Risc0Verifier::verify_rotating_statement(
+        statement, journal, receipt
+    ));
+    assert!(!Risc0Verifier::verify_commitment_statement(
+        statement, journal, receipt
+    ));
+}

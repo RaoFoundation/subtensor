@@ -78,7 +78,14 @@ fn ml_dsa_signed(
     nonce: u32,
 ) -> UncheckedExtrinsic {
     let ext = extension(nonce);
-    let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &ext,
+        ext.implicit().expect("implicit"),
+    )
+        .encode();
     let sig = sign_ml_dsa_65(seed, &payload, PQ_TRANSACTION_CONTEXT, &[nonce as u8; 32])
         .expect("ML-DSA signature");
     UncheckedExtrinsic::new_signed(
@@ -99,7 +106,14 @@ fn slh_signed(
     nonce: u32,
 ) -> UncheckedExtrinsic {
     let ext = extension(nonce);
-    let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &ext,
+        ext.implicit().expect("implicit"),
+    )
+        .encode();
     let slh_seed = derive_slh_dsa_shake_128s_seed(seed);
     let sig = sign_slh_dsa_shake_128s(&slh_seed, &payload, PQ_TRANSACTION_CONTEXT)
         .expect("SLH signature");

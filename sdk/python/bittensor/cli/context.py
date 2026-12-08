@@ -915,16 +915,7 @@ class AppContext:
         parts = ms_helpers.split_signatory_refs(raw)
         if not parts:
             raise ValueError("need at least one signatory")
-        resolved: list[str] = []
-        for part in parts:
-            h160_ss58 = ms_helpers._h160_mapped_ss58(part)
-            address = (
-                h160_ss58 if h160_ss58 is not None else self.resolve_account("coldkey_ss58", part)
-            )
-            if not address:
-                raise ValueError(f"cannot resolve {part!r}")
-            resolved.append(address)
-        return list(dict.fromkeys(resolved))
+        return ms_helpers.resolve_native_signatories(self, parts)
 
     def _register_local_names(self, wallet) -> None:
         """Teach the renderer the local names for addresses it may print: the

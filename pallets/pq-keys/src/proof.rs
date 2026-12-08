@@ -7,6 +7,7 @@ pub const CLASSICAL_SR25519: u8 = 0;
 pub const CLASSICAL_ED25519: u8 = 1;
 pub const CLASSICAL_LEDGER_ED25519_BIP32: u8 = 2;
 pub const CLASSICAL_EVM: u8 = 0x10;
+pub const PQ_SCHEME_P384_ROLLING: u8 = 0;
 pub const PQ_SCHEME_ML_DSA_65: u8 = 1;
 /// Journal identifier for SLH-DSA-SHAKE-128s. Unlike the pallet enum, the existing
 /// journal assigns 1 to ML-DSA-65; retaining that encoding prevents cross-scheme proofs.
@@ -61,7 +62,12 @@ pub enum MigrationProofStatement {
 }
 
 fn key_alg_byte(alg: KeyAlg) -> u8 {
-    alg as u8
+    match alg {
+        KeyAlg::P384Rolling => PQ_SCHEME_P384_ROLLING,
+        KeyAlg::MlDsa65 => PQ_SCHEME_ML_DSA_65,
+        KeyAlg::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
+        KeyAlg::MlDsa44 => PQ_SCHEME_ML_DSA_44,
+    }
 }
 
 fn pq_scheme_byte(scheme: PqScheme) -> u8 {
@@ -378,17 +384,33 @@ pub use crate::risc0::{
 };
 
 #[cfg(feature = "risc0-verifier")]
+fn journal_algorithm(statement: MigrationProofStatement, journal: &[u8]) -> Option<u8> {
+    match statement {
+        MigrationProofStatement::MiniSecret | MigrationProofStatement::Seed(_) => {
+            let journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN] = journal.try_into().ok()?;
+            let source_matches = match statement {
+                MigrationProofStatement::MiniSecret => {
+                    matches!(journal[32], CLASSICAL_SR25519 | CLASSICAL_ED25519)
+                }
+                _ => journal[32] == CLASSICAL_LEDGER_ED25519_BIP32,
+            };
+            source_matches.then_some(journal[33])
+        }
+        MigrationProofStatement::Evm => {
+            let journal: &[u8; EVM_MIGRATION_PROOF_JOURNAL_LEN] = journal.try_into().ok()?;
+            (journal[20] == CLASSICAL_EVM).then_some(journal[21])
+        }
+    }
+}
+
+#[cfg(feature = "risc0-verifier")]
 impl MigrationProofVerifier for Risc0Verifier {
     fn valid_proof_shape(proof: &[u8]) -> bool {
         crate::risc0::valid_proof_shape(proof)
     }
 
     fn verify(journal: &[u8; MIGRATION_PROOF_JOURNAL_LEN], proof: &[u8]) -> bool {
-        crate::risc0::verify_image_any(
-            journal,
-            proof,
-            &[RISC0_MIGRATION_IMAGE_ID, RISC0_MNEMONIC_MIGRATION_IMAGE_ID],
-        )
+        Self::verify_commitment_statement(MigrationProofStatement::MiniSecret, journal, proof)
     }
 
     fn verify_statement(statement: MigrationProofStatement, journal: &[u8], proof: &[u8]) -> bool {
@@ -400,6 +422,12 @@ impl MigrationProofVerifier for Risc0Verifier {
         journal: &[u8],
         proof: &[u8],
     ) -> bool {
+        if !matches!(
+            journal_algorithm(statement, journal),
+            Some(PQ_SCHEME_P384_ROLLING | PQ_SCHEME_ML_DSA_65)
+        ) {
+            return false;
+        }
         let image_id = match statement {
             MigrationProofStatement::MiniSecret => RISC0_MIGRATION_IMAGE_ID,
             MigrationProofStatement::Seed(SeedStatement::LedgerEd25519Bip32) => {
@@ -430,11 +458,14 @@ impl MigrationProofVerifier for Risc0Verifier {
     }
 
     fn verify_rotating_statement(
-        _statement: MigrationProofStatement,
+        statement: MigrationProofStatement,
         journal: &[u8],
         proof: &[u8],
     ) -> bool {
-        crate::risc0::verify_image(journal, proof, RISC0_MNEMONIC_MIGRATION_IMAGE_ID)
+        matches!(
+            journal_algorithm(statement, journal),
+            Some(PQ_SCHEME_HASHED_V1_SR25519 | PQ_SCHEME_HASHED_V1_ED25519)
+        ) && crate::risc0::verify_image(journal, proof, RISC0_MNEMONIC_MIGRATION_IMAGE_ID)
     }
 }
 

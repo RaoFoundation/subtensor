@@ -240,11 +240,14 @@ impl Runtime {
     /// legacy Substrate 256-byte shortening rule.
     pub fn pq_signature_payload(
         &self,
+        account: &[u8; 32],
         call_data: &[u8],
         params: &TxParams,
     ) -> Result<Vec<u8>, CoreError> {
         let (extra, additional) = self.signature_payload_parts(params)?;
-        let mut data = call_data.to_vec();
+        let mut data = subtensor_hashed::MIGRATED_TX_DOMAIN.to_vec();
+        data.extend_from_slice(account);
+        data.extend_from_slice(call_data);
         data.extend_from_slice(&extra);
         data.extend_from_slice(&additional);
         Ok(data)
@@ -1087,7 +1090,9 @@ pub(crate) mod hashed_tests {
             )
             .unwrap();
         let params = params();
-        let payload = runtime.pq_signature_payload(&call, &params).unwrap();
+        let payload = runtime
+            .pq_signature_payload(&[9; 32], &call, &params)
+            .unwrap();
         assert!(payload.len() > 256);
         assert_ne!(payload, runtime.signature_payload(&call, &params).unwrap());
         let key = crate::keys::PqMigrationKeypair::from_mini_secret(&[5; 32]).unwrap();
@@ -1135,7 +1140,9 @@ pub(crate) mod hashed_tests {
             .unwrap();
         let params = params();
         let rolling_key = crate::keys::P384RollingKeypair::from_seed(&[1; 32], 0);
-        let payload = runtime.pq_signature_payload(&call, &params).unwrap();
+        let payload = runtime
+            .pq_signature_payload(&[9; 32], &call, &params)
+            .unwrap();
         assert!(payload.len() > 256);
         let rolling = rolling_key.sign_next(&[1; 32], &payload).unwrap();
         let (encoded, _) = runtime
@@ -1291,7 +1298,9 @@ pub(crate) mod hashed_tests {
             )
             .unwrap();
         let params = params();
-        let payload = runtime.pq_signature_payload(&call, &params).unwrap();
+        let payload = runtime
+            .pq_signature_payload(&[9; 32], &call, &params)
+            .unwrap();
         let key = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&[5; 32]);
         let signed = key.sign_for_address([9; 32], &payload).unwrap();
         let (encoded, _) = runtime

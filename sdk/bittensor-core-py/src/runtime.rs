@@ -668,12 +668,13 @@ impl PyRuntime {
 
     /// Full PQ transaction payload; unlike legacy signatures this is never
     /// shortened with blake2_256, including payloads over 256 bytes.
-    #[pyo3(signature = (call_data, *, era, nonce, tip, tip_asset_id, genesis_hash, era_block_hash, metadata_hash=None))]
+    #[pyo3(signature = (call_data, *, account, era, nonce, tip, tip_asset_id, genesis_hash, era_block_hash, metadata_hash=None))]
     #[allow(clippy::too_many_arguments)]
     fn pq_signature_payload<'py>(
         &self,
         py: Python<'py>,
         call_data: &[u8],
+        account: &[u8],
         era: &Bound<'py, PyAny>,
         nonce: u64,
         tip: u128,
@@ -695,7 +696,7 @@ impl PyRuntime {
         };
         let payload = self
             .inner
-            .pq_signature_payload(call_data, &params)
+            .pq_signature_payload(&h256_arg("account", account)?, call_data, &params)
             .map_err(to_py_err)?;
         Ok(PyBytes::new(py, &payload))
     }

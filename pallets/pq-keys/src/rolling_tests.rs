@@ -131,7 +131,7 @@ fn reserved_commitments_fail_on_all_public_bind_paths() {
                 commitment,
                 b"valid mock migration proof".to_vec().try_into().unwrap()
             ),
-            Error::<Test>::InvalidMigrationProof
+            Error::<Test>::UnsupportedKeyAlgorithm
         );
         let h160 = sp_core::H160::repeat_byte(1);
         assert_noop!(
@@ -547,4 +547,52 @@ fn risc0_verifies_real_p384_commitment_receipt_and_rejects_tampering() {
     let mut tampered = *journal;
     tampered[66] ^= 1;
     assert!(!Risc0Verifier::verify(&tampered, receipt));
+}
+
+// PROTECTED_REGRESSION: an unsupported ML-DSA-44 commitment cannot lock out the owner's valid migration; changes require explicit human approval.
+#[test]
+fn unsupported_commitment_leaves_the_owner_free_to_migrate_and_reveal() {
+    new_test_ext().execute_with(|| {
+        let owner = account(4);
+        let unsupported = key_commitment(KeyAlg::MlDsa44, &ml_dsa_44_public_from_seed(&[41; 32]));
+        let proof: BoundedVec<_, _> = b"valid mock migration proof".to_vec().try_into().unwrap();
+        assert_noop!(
+            PqKeys::migrate_with_commitment(
+                RuntimeOrigin::none(),
+                owner.clone(),
+                unsupported,
+                proof.clone()
+            ),
+            Error::<Test>::UnsupportedKeyAlgorithm
+        );
+        assert!(!PqKeys::is_bound(&owner));
+        let descriptor = subtensor_hashed::Descriptor {
+            version: 1,
+            scheme: subtensor_hashed::Scheme::Sr25519,
+            initial_commitment: [8; 32],
+        };
+        let journal =
+            MigrationProofJournal::for_commitment(owner.clone().into(), unsupported, [0; 32])
+                .to_bytes();
+        let rotating =
+            MigrationProofJournal::for_hashed_v1(owner.clone().into(), &descriptor, [0; 32])
+                .to_bytes();
+        assert_eq!(journal[33], PQ_SCHEME_ML_DSA_44);
+        assert_ne!(journal[33], rotating[33]);
+        let public = ml_dsa_65_public_from_seed(&[42; 32]);
+        assert_ok!(PqKeys::migrate_with_commitment(
+            RuntimeOrigin::none(),
+            owner.clone(),
+            key_commitment(KeyAlg::MlDsa65, &public),
+            proof
+        ));
+        assert_ok!(PqKeys::reveal_committed_ml_dsa(
+            &owner,
+            public.to_vec().try_into().unwrap()
+        ));
+        assert_eq!(
+            PqKeyOf::<Test>::get(&owner).unwrap().public.as_slice(),
+            public
+        );
+    });
 }

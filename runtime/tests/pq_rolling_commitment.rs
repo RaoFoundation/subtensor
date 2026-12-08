@@ -86,7 +86,14 @@ fn rolling_signed(
     let next = key_commitment(KeyAlg::P384Rolling, &next_public).hash;
     let extension = extension(nonce);
     // PQ authorization signs the full payload without SignedPayload's hash shortening.
-    let payload = (&call, &extension, extension.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &account,
+        &call,
+        &extension,
+        extension.implicit().expect("implicit"),
+    )
+        .encode();
     let sig = sign_p384_rolling(&secret, &payload, &next).expect("P-384 signature");
     UncheckedExtrinsic::new_signed(
         call,
@@ -359,6 +366,8 @@ fn failed_first_reveal_still_binds_the_key() {
         let call = transfer(&destination, INITIAL_BALANCE * TaoBalance::new(2));
         let reveal_extension = extension(0);
         let payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &who,
             &call,
             &reveal_extension,
             reveal_extension.implicit().expect("implicit"),
@@ -389,6 +398,8 @@ fn failed_first_reveal_still_binds_the_key() {
         let retry_call = transfer(&destination, TRANSFER);
         let retry_extension = extension(1);
         let retry_payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &who,
             &retry_call,
             &retry_extension,
             retry_extension.implicit().expect("implicit"),
@@ -441,6 +452,8 @@ fn committed_h160_rejects_classical_authorization_before_and_after_reveal() {
         let call = transfer(&AccountId::new([9; 32]), TRANSFER);
         let reveal_extension = extension(0);
         let payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &backing,
             &call,
             &reveal_extension,
             reveal_extension.implicit().expect("implicit"),
@@ -619,7 +632,14 @@ fn validity_rejected_rolling_and_reveal_do_not_mutate_commitments() {
         ));
         let call = transfer(&destination, TRANSFER);
         let ext = extension(5);
-        let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+        let payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &ml_who,
+            &call,
+            &ext,
+            ext.implicit().expect("implicit"),
+        )
+            .encode();
         let sig = sign_ml_dsa_65(&[32; 32], &payload, PQ_TRANSACTION_CONTEXT, &[33; 32])
             .expect("ML-DSA signature");
         let future_reveal = UncheckedExtrinsic::new_signed(
@@ -660,7 +680,14 @@ fn p384_rolling_transition_upgrades_to_ml_dsa_and_reveals_through_executive() {
         let ml_commitment = key_commitment(KeyAlg::MlDsa65, &ml_public);
         let call = transfer(&destination, TRANSFER);
         let ext = extension(0);
-        let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+        let payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &who,
+            &call,
+            &ext,
+            ext.implicit().expect("implicit"),
+        )
+            .encode();
         let sig = sign_p384_rolling_transition(
             &secret,
             &payload,
@@ -688,6 +715,8 @@ fn p384_rolling_transition_upgrades_to_ml_dsa_and_reveals_through_executive() {
         let reveal_call = transfer(&destination, TRANSFER);
         let reveal_ext = extension(1);
         let reveal_payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &who,
             &reveal_call,
             &reveal_ext,
             reveal_ext.implicit().expect("implicit"),
@@ -784,6 +813,8 @@ fn p384_rolling_outer_and_inner_mev_shield_apply_sequentially_in_one_block() {
             frame_metadata_hash_extension::CheckMetadataHash::new(false),
         );
         let outer_payload = (
+            subtensor_hashed::MIGRATED_TX_DOMAIN,
+            &who,
             &outer_call,
             &outer_ext,
             outer_ext.implicit().expect("implicit"),

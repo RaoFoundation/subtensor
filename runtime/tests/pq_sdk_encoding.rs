@@ -37,7 +37,7 @@ fn setup() -> (sp_io::TestExternalities, AccountId) {
     (ext, who)
 }
 
-fn core(call: &RuntimeCall) -> (CoreRuntime, TxParams, Vec<u8>) {
+fn core(who: &AccountId, call: &RuntimeCall) -> (CoreRuntime, TxParams, Vec<u8>) {
     let metadata = Runtime::metadata_at_version(15).expect("metadata");
     let core = CoreRuntime::parse(
         metadata.as_ref(),
@@ -56,7 +56,7 @@ fn core(call: &RuntimeCall) -> (CoreRuntime, TxParams, Vec<u8>) {
         metadata_hash: None,
     };
     let payload = core
-        .pq_signature_payload(&call.encode(), &params)
+        .pq_signature_payload(who.as_ref(), &call.encode(), &params)
         .expect("payload");
     (core, params, payload)
 }
@@ -76,7 +76,7 @@ fn sdk_pq_extrinsic_applies_through_executive() {
             },
         );
         let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![42] });
-        let (core, params, payload) = core(&call);
+        let (core, params, payload) = core(&who, &call);
         let signature = pair
             .sign_for_address_with_randomness(*who.as_ref(), &payload, &[0; 32])
             .expect("PQ signature");
@@ -114,7 +114,7 @@ fn sdk_p384_extrinsic_applies_through_executive() {
             },
         );
         let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![43] });
-        let (core, params, payload) = core(&call);
+        let (core, params, payload) = core(&who, &call);
         let signature = pair.sign_next(&seed, &payload).expect("P-384 signature");
         let (encoded, _) = core
             .encode_p384_rolling_extrinsic(&call.encode(), *who.as_ref(), &signature, &params)
@@ -148,7 +148,7 @@ fn sdk_ml_dsa_44_extrinsic_applies_through_executive() {
             },
         );
         let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![44] });
-        let (core, params, payload) = core(&call);
+        let (core, params, payload) = core(&who, &call);
         let signature = pair
             .sign_for_address(*who.as_ref(), &payload)
             .expect("ML-DSA-44 signature");
@@ -168,5 +168,50 @@ fn sdk_ml_dsa_44_extrinsic_applies_through_executive() {
         Executive::apply_extrinsic(xt)
             .expect("SDK ML-DSA-44 transaction applies")
             .expect("SDK ML-DSA-44 transaction dispatches");
+    });
+}
+
+// PROTECTED_REGRESSION: funded accounts sharing an ML-DSA key have distinct transaction authorizations; changes require explicit human approval.
+#[test]
+fn shared_pq_key_signs_distinct_payloads_for_each_funded_account() {
+    use frame_support::traits::Currency;
+    use node_subtensor_runtime::Balances;
+    let (mut ext, first) = setup();
+    let second = AccountId::new([42; 32]);
+    let recipient = AccountId::new([43; 32]);
+    let amount = TaoBalance::new(1_000_000_000);
+    ext.execute_with(|| {
+        let _ = Balances::make_free_balance_be(&second, Balances::free_balance(&first));
+        let key = PqMigrationKeypair::from_pq_seed([2; 32]).unwrap();
+        let call = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: recipient.clone().into(),
+            value: amount,
+        });
+        let [first_payload, second_payload] = [&first, &second].map(|who| {
+            pallet_pq_keys::PqKeyOf::<Runtime>::insert(
+                who,
+                pallet_pq_keys::BoundPqKey {
+                    scheme: pallet_pq_keys::PqScheme::MlDsa65,
+                    public: key.public_key().to_vec().try_into().unwrap(),
+                },
+            );
+            let (sdk, params, payload) = core(who, &call);
+            let auth = key
+                .sign_for_address_with_randomness(*who.as_ref(), &payload, &[7; 32])
+                .unwrap();
+            let (bytes, _) = sdk
+                .encode_pq_migration_extrinsic(&call.encode(), &auth, &params)
+                .unwrap();
+            Executive::apply_extrinsic(UncheckedExtrinsic::decode(&mut &bytes[..]).unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(System::account_nonce(who), 1);
+            payload
+        });
+        assert_ne!(first_payload, second_payload);
+        assert_eq!(
+            Balances::free_balance(&recipient),
+            TaoBalance::new(2_000_000_000)
+        );
     });
 }

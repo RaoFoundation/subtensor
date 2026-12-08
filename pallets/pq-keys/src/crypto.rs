@@ -39,7 +39,7 @@ pub fn key_commitment(alg: KeyAlg, public: &[u8]) -> KeyCommitment {
 }
 
 pub fn supported_commitment(commitment: &KeyCommitment) -> bool {
-    commitment.alg != KeyAlg::SlhDsaShake128s
+    matches!(commitment.alg, KeyAlg::P384Rolling | KeyAlg::MlDsa65)
 }
 
 pub fn valid_p384_public_key(public: &[u8; P384_PUBLIC_KEY_LEN]) -> bool {

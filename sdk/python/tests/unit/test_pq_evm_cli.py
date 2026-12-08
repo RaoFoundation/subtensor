@@ -18,6 +18,7 @@ from bittensor.pq_evm import (
     evm_execution_succeeded,
 )
 from bittensor.pq_migration import PqMigrationSigner, unlock_pq_signer
+from bittensor.sp_core import ss58_encode
 from bittensor.wallet import Wallet
 
 MNEMONIC = (
@@ -211,18 +212,25 @@ def test_unsigned_v4_framing():
 
 def test_pq_adapter_uses_unshortened_payload():
     signer = PqMigrationSigner.__new__(PqMigrationSigner)
+    signer.ss58_address = ss58_encode(bytes([9]) * 32, 42)
     payloads = []
     signer._unlock = lambda: type(
         "Signer", (), {"sign": lambda self, payload: payloads.append(payload) or b"signature"}
     )()
 
     class Unsigned:
+        public_key = bytes([9]) * 32
         call_data = bytes(range(256))
         included_in_extrinsic = b"extensions"
         included_in_signed_data = b"implicit"
 
     assert signer.sign_unsigned_extrinsic(Unsigned()) == b"signature"
-    assert payloads == [Unsigned.call_data + b"extensionsimplicit"]
+    assert payloads == [
+        b"bittensor/pq-keys/account-tx/v2"
+        + bytes([9]) * 32
+        + Unsigned.call_data
+        + b"extensionsimplicit"
+    ]
 
 
 def test_pq_call_composes_u256_as_little_endian_limbs(monkeypatch):

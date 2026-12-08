@@ -11,8 +11,7 @@ from bittensor._transport import extrinsics as ex
 from bittensor.sp_core import ss58_encode
 
 
-def unsigned(crypto_type):
-    address = bytes([9]) * 32
+def unsigned(crypto_type, address=bytes([9]) * 32):
     call = bytes(range(200)) * 2
     parts = (call, bytes([1]) * 16, bytes([2]) * 32)
     codec = SimpleNamespace(spec_version=1, transaction_version=1, extrinsic_version=4)
@@ -31,7 +30,7 @@ def unsigned(crypto_type):
         era_block_hash="0x" + "08" * 32,
         _pq_migration=True,
     )
-    assert result.payload == b"".join(parts)
+    assert result.payload == b"bittensor/pq-keys/account-tx/v2" + address + b"".join(parts)
     return codec, result, address
 
 
@@ -267,7 +266,11 @@ def test_rolling_transition_variant_7_sign_attach_fee_and_mev_shield(tmp_path, m
     assert transition.crypto_type == 7
 
     # Variant 7 keeps full >256-byte payloads and attach_signature validates 178 bytes.
-    codec, request, address = unsigned(7)
+    _, wrong_request, _ = unsigned(7)
+    with pytest.raises(ValueError, match="different account"):
+        transition.sign_unsigned_extrinsic(wrong_request)
+    assert transition.cached_index == 2
+    codec, request, address = unsigned(7, transition.public_key)
     sig = transition.sign_unsigned_extrinsic(request)
     assert len(sig) == 49 + 96 + 1 + 32
     assert sig[:49] == bytes(active.public_key)

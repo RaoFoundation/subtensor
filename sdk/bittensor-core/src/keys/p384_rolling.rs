@@ -214,6 +214,9 @@ impl P384RollingKeypair {
         next_alg: u8,
         next_hash: [u8; 32],
     ) -> Result<P384TransitionSignature, CoreError> {
+        if !matches!(next_alg, KEY_ALG_P384_ROLLING | KEY_ALG_ML_DSA_65) {
+            return Err(error("unsupported P-384 transition commitment algorithm"));
+        }
         let mut message = Vec::with_capacity(P384_TRANSITION_DOMAIN.len() + payload.len() + 1 + 32);
         message.extend_from_slice(P384_TRANSITION_DOMAIN);
         message.extend_from_slice(payload);

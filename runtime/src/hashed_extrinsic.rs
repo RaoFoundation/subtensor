@@ -280,16 +280,25 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
     fn check(self, context: &ChainContext) -> Result<Self::Checked, TransactionValidityError> {
         let Self::Legacy(mut xt) = self;
         if let Preamble::Signed(address, signature, extension) = &mut xt.0.preamble {
-            if matches!(
-                signature,
-                Signature::PqMlDsa44 { .. }
-                    | Signature::PqMlDsa65 { .. }
-                    | Signature::PqSlhDsaShake128s { .. }
-                    | Signature::PqMlDsa65Reveal { .. }
-            ) && matches!(address, Address::Id(account) if matches!(signature, Signature::PqMlDsa44 { signer, .. } | Signature::PqMlDsa65 { signer, .. } | Signature::PqSlhDsaShake128s { signer, .. } | Signature::PqMlDsa65Reveal { signer, .. } if account == signer))
-                && !xt.0.function.is_self_contained()
+            if let (
+                Address::Id(account),
+                Signature::PqMlDsa44 { signer, .. }
+                | Signature::PqMlDsa65 { signer, .. }
+                | Signature::PqSlhDsaShake128s { signer, .. }
+                | Signature::PqMlDsa65Reveal { signer, .. },
+            ) = (&*address, &*signature)
             {
-                let payload = (&xt.0.function, &extension.0, extension.0.implicit()?).encode();
+                if account != signer || xt.0.function.is_self_contained() {
+                    return Err(InvalidTransaction::BadProof.into());
+                }
+                let payload = (
+                    subtensor_hashed::MIGRATED_TX_DOMAIN,
+                    account,
+                    &xt.0.function,
+                    &extension.0,
+                    extension.0.implicit()?,
+                )
+                    .encode();
                 let mut scheme = None;
                 let verified = match signature {
                     Signature::PqMlDsa44 { signer, sig } => {
@@ -329,10 +338,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 if !verified {
                     return Err(InvalidTransaction::BadProof.into());
                 }
-                let signer = match address {
-                    Address::Id(account) => account.clone(),
-                    _ => return Err(InvalidTransaction::BadProof.into()),
-                };
+                let signer = account.clone();
                 return Ok(CheckedExtrinsic {
                     inner: LegacyChecked {
                         signed: fp_self_contained::CheckedSignature::GenericDelegated(
@@ -368,7 +374,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     {
                         return Err(InvalidTransaction::BadProof.into());
                     }
-                    let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
+                    let payload = (
+                        subtensor_hashed::MIGRATED_TX_DOMAIN,
+                        &*account,
+                        &xt.0.function,
+                        &extension.0,
+                        extension.0.implicit()?,
+                    );
                     if !crate::PqKeys::verify_p384_signature(
                         account,
                         pubkey,
@@ -420,7 +432,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     {
                         return Err(InvalidTransaction::BadProof.into());
                     }
-                    let payload = (&xt.0.function, &extension.0, extension.0.implicit()?);
+                    let payload = (
+                        subtensor_hashed::MIGRATED_TX_DOMAIN,
+                        &*account,
+                        &xt.0.function,
+                        &extension.0,
+                        extension.0.implicit()?,
+                    );
                     if !crate::PqKeys::verify_p384_transition_signature(
                         account,
                         pubkey,

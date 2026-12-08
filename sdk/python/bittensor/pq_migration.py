@@ -514,10 +514,7 @@ class PqMigrationSigner:
 
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
         """Sign the full payload; never apply the legacy 256-byte hash shortening."""
-        payload = (
-            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
-        )
-        return self.sign(payload)
+        return self.sign(_migration_signing_payload(self.public_key, unsigned))
 
     def transition_signer(
         self,
@@ -601,10 +598,7 @@ class P384TransitionSigner:
         return signed
 
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
-        payload = (
-            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
-        )
-        return self.sign(payload)
+        return self.sign(_migration_signing_payload(self.public_key, unsigned))
 
 
 class _ScopedMldsaRevealSigner:
@@ -635,10 +629,7 @@ class _ScopedMldsaRevealSigner:
         return bytes(self._base._unlock().sign(payload))
 
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
-        payload = (
-            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
-        )
-        return self.sign(payload)
+        return self.sign(_migration_signing_payload(self.public_key, unsigned))
 
 
 class _ScopedP384RollingSigner:
@@ -669,10 +660,7 @@ class _ScopedP384RollingSigner:
         return signed
 
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
-        payload = (
-            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
-        )
-        return self.sign(payload)
+        return self.sign(_migration_signing_payload(self.public_key, unsigned))
 
 
 class _ScopedP384TransitionSigner:
@@ -719,10 +707,7 @@ class _ScopedP384TransitionSigner:
         return signed
 
     def sign_unsigned_extrinsic(self, unsigned) -> bytes:
-        payload = (
-            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
-        )
-        return self.sign(payload)
+        return self.sign(_migration_signing_payload(self.public_key, unsigned))
 
 
 async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
@@ -962,6 +947,20 @@ def save_wallet(
             else:
                 Keyfile(str(path))._write_data(contents, overwrite=True)
         raise
+
+
+def migration_transaction_payload(account: bytes, payload: bytes) -> bytes:
+    """Sign a PqKeys extrinsic for its permanent AccountId32."""
+    if len(account) != 32:
+        raise ValueError("PQ migration signer requires a 32-byte AccountId")
+    return b"bittensor/pq-keys/account-tx/v2" + bytes(account) + payload
+
+
+def _migration_signing_payload(account: bytes, unsigned) -> bytes:
+    if unsigned.public_key != account:
+        raise ValueError("Prepared PQ transaction belongs to a different account")
+    fields = unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
+    return migration_transaction_payload(account, fields)
 
 
 def migration_signature_length(scheme: str) -> int:

@@ -116,7 +116,14 @@ fn pq_signed(
 ) -> UncheckedExtrinsic {
     let extension = extension(nonce);
     // This deliberately does not use SignedPayload's legacy blake2_256 shortening rule.
-    let payload = (&call, &extension, extension.implicit().expect("implicit")).encode();
+    let payload = (
+        subtensor_hashed::MIGRATED_TX_DOMAIN,
+        &signer,
+        &call,
+        &extension,
+        extension.implicit().expect("implicit"),
+    )
+        .encode();
     let signature = sign_ml_dsa_65(seed, &payload, PQ_TRANSACTION_CONTEXT, &[nonce as u8; 32])
         .expect("real ML-DSA signature");
     UncheckedExtrinsic::new_signed(

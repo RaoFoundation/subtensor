@@ -28,7 +28,7 @@ import inspect
 from hashlib import blake2b
 from typing import Any, Optional
 
-from ..pq_migration import migration_signature_length
+from ..pq_migration import migration_signature_length, migration_transaction_payload
 from ..sp_core import (
     CRYPTO_ECDSA,
     CRYPTO_ED25519,
@@ -262,7 +262,9 @@ def prepare_extrinsic(
         metadata_hash=metadata_hash,
     )
     payload = call_data + included_in_extrinsic + included_in_signed_data
-    if len(payload) > 256 and crypto_type not in (3, 4, 5, 6, 7, 8):
+    if _pq_migration:
+        payload = migration_transaction_payload(public_key, payload)
+    elif len(payload) > 256 and crypto_type not in (3, 4, 5, 6, 7, 8):
         # Substrate signing convention: oversized payloads are signed by hash.
         payload = blake2b(payload, digest_size=32).digest()
     return UnsignedExtrinsic(

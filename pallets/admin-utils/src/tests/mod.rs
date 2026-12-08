@@ -5529,8 +5529,8 @@ fn existing_rotation_calls_enact_registered_batches_in_the_same_block() -> Resul
                     voter.clone(),
                     voter_pop
                 ));
-                aura[i] = author;
-                grandpa[i] = (voter, 1);
+                *aura.get_mut(i).ok_or(())? = author;
+                *grandpa.get_mut(i).ok_or(())? = (voter, 1);
             }
             assert_ok!(AdminUtils::swap_authorities(
                 RuntimeOrigin::root(),
