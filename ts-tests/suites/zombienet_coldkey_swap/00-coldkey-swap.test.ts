@@ -158,5 +158,33 @@ describeSuite({
                 );
             },
         });
+
+        it({
+            id: "T04",
+            title: "dispute without announcement: fails",
+            test: async () => {
+                const someKey = generateKeyringPair("sr25519");
+                await forceSetBalance(api, someKey.address);
+
+                const disputeTx = api.tx.SubtensorModule.dispute_coldkey_swap();
+                const result = await sendTransaction(disputeTx, someKey);
+                expect(result.success, "dispute should fail (no announcement)").toBe(false);
+                log("Dispute without announcement rejected");
+            },
+        });
+
+        it({
+            id: "T05",
+            title: "clear announcement without announcement: fails",
+            test: async () => {
+                const coldkey = generateKeyringPair("sr25519");
+                await forceSetBalance(api, coldkey.address);
+
+                const clearTx = api.tx.SubtensorModule.clear_coldkey_swap_announcement();
+                const result = await sendTransaction(clearTx, coldkey);
+                expect(result.success, "clear should fail (no announcement)").toBe(false);
+                log("Clear without announcement rejected");
+            },
+        });
     },
 });

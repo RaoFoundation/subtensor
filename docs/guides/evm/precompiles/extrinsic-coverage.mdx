@@ -16,7 +16,7 @@ interface or an explicit proposed typed replacement.
 
 | Pallet | Runtime extrinsics | Typed today | Proposed signed additions | Not exposed |
 |---|---:|---:|---:|---:|
-| `SubtensorModule` | 94 | 79 | 0 | 15 |
+| `SubtensorModule` | 93 | 79 | 0 | 14 |
 | `AdminUtils` | 91 | 42 | 0 | 49 |
 | `Balances` | 9 | 4 | 0 | 5 |
 | `Proxy` | 12 | 11 | 1 | 0 |
@@ -25,7 +25,7 @@ interface or an explicit proposed typed replacement.
 | `Crowdloan` | 10 | 10 | 0 | 0 |
 | `Timestamp` | 1 | 0 | 0 | 1 |
 | `Swap` | 6 | 0 | 0 | 6 |
-| **Total** | **236** | **146** | **1** | **89** |
+| **Total** | **235** | **146** | **1** | **88** |
 
 `Typed today` counts semantic coverage, not only direct dispatch to the same
 Rust call. For example, `registerNetwork(bytes32)` covers basic subnet
@@ -65,7 +65,6 @@ must not add another SCALE-encoded `RuntimeCall` interface.
 |---|---|
 | Root-only `SubtensorModule` extrinsics | `dissolve_network`, `root_dissolve_network`, `sudo_set_tx_childkey_take_rate_limit`, `sudo_set_min_childkey_take`, `sudo_set_max_childkey_take`, `set_pending_childkey_cooldown`, `reset_coldkey_swap`, `reset_coldkey_swap_keep_locked`, `sudo_set_num_root_claims`, and `sudo_set_voting_power_ema_alpha` require Root. |
 | `SubtensorModule.schedule_swap_coldkey` | Deprecated compatibility call that always returns `Deprecated`. |
-| `SubtensorModule.release_own_coldkey_swap_destination_reservation` | Releases a reservation that an announcement made before announcements closed holds on the signer. It goes with the remaining announcements. |
 | `SubtensorModule.feed_tao_usd_price` | Signed only by the TAO/USD price oracle account that Root sets. |
 | `SubtensorModule.faucet` | Build-feature-only development call; it is not part of the production runtime interface. |
 | `SubtensorModule.set_tempo` | Retained call-index compatibility entry point that succeeds without changing state. The real setting is exposed as `SubnetPrecompile.setTempo` through `AdminUtils.sudo_set_tempo`. |
