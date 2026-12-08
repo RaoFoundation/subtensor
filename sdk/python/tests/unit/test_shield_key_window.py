@@ -349,6 +349,24 @@ async def test_expired_inner_returns_only_the_inner_nonce(monkeypatch, stateless
 
 
 @pytest.mark.parametrize("finalized", [False, True])
+async def test_shield_scan_records_inner_inclusion_before_returning(finalized, monkeypatch):
+    substrate = FakeSubstrate()
+    executor = Executor(substrate)
+    observe = AsyncMock()
+    outer = replace(success_result(10), _record_shield_inner=observe)
+    substrate.block_hash = AsyncMock(return_value="0xinner-block")
+    substrate.find_extrinsic = AsyncMock(return_value=replace(success_result(10), success=False))
+    monkeypatch.setattr(executor, "_await_finalized", AsyncMock())
+
+    result = await executor._resolve_shielded_inner(
+        outer, "0xinner", 12, wait_for_finalization=finalized
+    )
+
+    assert not result.success
+    observe.assert_awaited_once_with(10, "0xinner-block", finalized)
+
+
+@pytest.mark.parametrize("finalized", [False, True])
 async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
     monkeypatch, finalized
 ):

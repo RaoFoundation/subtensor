@@ -1085,6 +1085,9 @@ class RpcSubstrate:
             replacement = self.raw.track_nonce_replacement(signer_address, nonce)
         rejected = False
         waited = wait_for_inclusion or wait_for_finalization
+        track_inner = None
+        if tracking is not None and reservation is not None and reservation[1] == 2 and waited:
+            track_inner = self.raw.shield_inner_observer(signer_address, reservation[0] + 1)
         handoff = False
         try:
             report = await self.raw.submit_extrinsic(
@@ -1102,14 +1105,12 @@ class RpcSubstrate:
             )
         else:
             result = self._result_from_report(report, waited)
-            if (
-                tracking is not None
-                and reservation is not None
-                and reservation[1] == 2
-                and waited
-                and result.success
-            ):
-                result = replace(result, _finish_shield_receipt=tracking.finish)
+            if tracking is not None and track_inner is not None and result.success:
+                result = replace(
+                    result,
+                    _finish_shield_receipt=tracking.finish,
+                    _record_shield_inner=track_inner,
+                )
                 handoff = True
             return result
         finally:

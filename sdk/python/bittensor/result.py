@@ -9,7 +9,7 @@ a human sentence.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -787,6 +787,9 @@ class ExtrinsicResult:
     error: Optional[ChainError] = None
     data: dict[str, Any] = field(default_factory=dict)
     _finish_shield_receipt: Callable[[], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _record_shield_inner: Callable[[int, str, bool], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False
     )
 

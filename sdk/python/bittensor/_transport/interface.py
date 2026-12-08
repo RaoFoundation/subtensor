@@ -1435,6 +1435,27 @@ class SubstrateConnection:
             return FinalizedNonceEvidence(tuple(orphaned), (inclusion, finalized, nonce))
         return FinalizedNonceEvidence(tuple(orphaned))
 
+    def shield_inner_observer(
+        self, address: str, nonce: int
+    ) -> Callable[[int, str, bool], Awaitable[None]]:
+        token = self._nonces.token(address)
+        account_token = self._nonces.account_token(address)
+        receipt_tokens = self._nonces.receipt_tokens(address, nonce)
+
+        async def included(block_number: int, block_hash: str, finalized: bool) -> None:
+            await self._nonces.included(
+                address,
+                nonce,
+                token,
+                finalized=finalized,
+                account_token=account_token,
+                receipt_tokens=receipt_tokens,
+                block_number=block_number,
+                block_hash=block_hash,
+            )
+
+        return included
+
     def track_mortal_nonces(self, address: str, first: int, count: int, deadline: int | None):
         return self._nonces.track_mortal_submission(address, first, count, deadline)
 

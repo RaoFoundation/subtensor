@@ -1721,6 +1721,8 @@ class Executor:
                 )
             if owns_pair and release_inner:
                 self.substrate.release_nonce_reservation(address, nonce + 1, 1)
+            if result._record_shield_inner is not None:
+                result = replace(result, _record_shield_inner=None)
             return result
         finally:
             if finish_receipt is not None:
@@ -1885,6 +1887,9 @@ class Executor:
                         if inner is None:
                             block += 1
                             continue
+                        block_hash = canonical_hash
+                if outer._record_shield_inner is not None:
+                    await outer._record_shield_inner(block, block_hash, wait_for_finalization)
                 return replace(
                     inner,
                     fee=(
