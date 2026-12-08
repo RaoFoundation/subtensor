@@ -31,7 +31,7 @@ refuses when free TAO cannot cover the reserve.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.claim_root`](/code/pallets/subtensor/src/macros/dispatches.rs#L2118-L2168) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.claim_root`](/code/pallets/subtensor/src/macros/dispatches.rs#L2133-L2183) |
 
 ## Parameters
 
@@ -78,7 +78,7 @@ result = sub.execute_tool("claim_root", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.claim_root` — [`pallets/subtensor/src/macros/dispatches.rs#L2122`](/code/pallets/subtensor/src/macros/dispatches.rs#L2118-L2168):
+`SubtensorModule.claim_root` — [`pallets/subtensor/src/macros/dispatches.rs#L2137`](/code/pallets/subtensor/src/macros/dispatches.rs#L2133-L2183):
 
 ```rust
 #[pallet::call_index(121)]
