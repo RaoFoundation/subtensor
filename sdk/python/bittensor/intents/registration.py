@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from functools import partial
+from typing import Any, Optional, cast
 
 from .._generated import calls
 from .._generated import storage as st
+from .._pinned import compose_staking_call
 from ..balance import Balance
-from ._money import UNBOUNDED, Spend
+from ._money import UNBOUNDED, Money, Spend, tao_amount
 from ._root_claim_fee import (
     quote_root_claim_fee,
     root_claim_admission,
@@ -17,6 +19,7 @@ from ._root_claim_fee import (
 )
 from .base import Intent, IntentPreflight
 from .registry import register
+from .staking import DEFAULT_RATE_TOLERANCE, _check_rate_tolerance
 
 # CollateralLockShare is u16 where 65535 = 100%. Matches the chain's
 # `get_collateral_lock_share_float` / `get_collateral_requirement_tao`.
@@ -41,6 +44,11 @@ async def neuron_registration_split(substrate, netuid: int) -> tuple[Balance, Ba
     cost_rao = int(cost_raw or 0)
     lock_rao = (cost_rao * int(share_raw or 0)) // _U16_MAX
     return Balance.from_rao(cost_rao - lock_rao), Balance.from_rao(lock_rao)
+
+
+async def _registration_limit_rao(substrate, netuid: int, multiplier: float) -> int:
+    cost_raw = await substrate.query(*st.SubtensorModule.Burn, [netuid])
+    return int(int(cost_raw or 0) * multiplier)
 
 
 def _registration_split_suffix(burn: Balance, lock: Balance) -> str:
@@ -120,8 +128,10 @@ class BurnedRegister(Intent):
     share (p) is zero, the full cost is burned/recycled. When p > 0, the
     ``(1 - p)`` share is burned and the ``p`` share is staked to the hotkey and
     locked as miner collateral (released only through earned emission). The
-    exact TAO charge is only known at execution time, so a configured spend
-    cap blocks this call until raised. Fails with
+    call fails with ``RegistrationPriceLimitExceeded`` instead of paying a cost
+    above ``max_burn_tao``; when that is omitted, the limit is the current cost
+    plus ``rate_tolerance`` (5% by default). A configured spend cap blocks the
+    call unless ``max_burn_tao`` bounds it. Fails with
     ``SubNetRegistrationDisabled`` while the subnet's ``registration_allowed``
     toggle is off. On a full subnet, registering evicts the non-immune neuron
     with the lowest emission (ties broken by older registration block, then
@@ -132,7 +142,7 @@ class BurnedRegister(Intent):
 
     op = "burned_register"
     signer = "coldkey"
-    wraps = (("SubtensorModule", "burned_register"),)
+    wraps = (("SubtensorModule", "register_limit"),)
     mev_shield_default = True
     # Registration can buy the collateral share through the AMM; keep the
     # mempool entry encrypted so a delayed inclusion cannot be sandwiched
@@ -144,12 +154,37 @@ class BurnedRegister(Intent):
         default=None,
         metadata={"help": "Hotkey that receives the UID; defaults to the wallet's hotkey."},
     )
+    max_burn_tao: Optional[Money] = field(
+        default=None,
+        metadata={
+            "help": "Maximum registration cost accepted, burn and lock together; the call "
+            "fails rather than paying more. Defaults to the current cost plus `rate_tolerance`."
+        },
+    )
+    rate_tolerance: float = field(
+        default=DEFAULT_RATE_TOLERANCE,
+        metadata={
+            "help": "Maximum cost rise accepted when `max_burn_tao` is omitted, as a "
+            "fraction (0.05 = 5%). Ignored when `max_burn_tao` is given."
+        },
+    )
+
+    def __post_init__(self):
+        if self.max_burn_tao is not None:
+            self.max_burn_tao = tao_amount(self.max_burn_tao)
+        _check_rate_tolerance(self.rate_tolerance, can_disable=False)
 
     async def build(self, substrate, wallet: Any):
         hotkey = self.hotkey_address(wallet, self.hotkey_ss58)
-        return await substrate.compose(
-            calls.SubtensorModule.burned_register(netuid=self.netuid, hotkey=hotkey)
-        )
+        params = dict(netuid=self.netuid, hotkey=hotkey)
+        derived = {}
+        if self.max_burn_tao is not None:
+            params["limit_price"] = cast(Balance, self.max_burn_tao).rao
+        else:
+            derived["limit_price"] = partial(
+                _registration_limit_rao, substrate, self.netuid, 1 + self.rate_tolerance
+            )
+        return await compose_staking_call(substrate, "register_limit", params, derived=derived)
 
     def summary(self) -> str:
         target = self.hotkey_ss58 or "wallet hotkey"
@@ -160,15 +195,23 @@ class BurnedRegister(Intent):
         lock_line = (
             f"lock {lock} as miner collateral" if lock.rao else "lock none (full cost is burned)"
         )
+        limit = (
+            cast(Balance, self.max_burn_tao)
+            if self.max_burn_tao is not None
+            else Balance.from_rao(int((burn.rao + lock.rao) * (1 + self.rate_tolerance)))
+        )
         return [
             self.summary(),
             f"burn {burn} (destroyed)",
             lock_line,
+            f"maximum accepted cost: {limit}",
         ]
 
     def spend(self) -> Spend:
-        # Pays the subnet's current registration cost from the coldkey. The exact
-        # amount isn't known without a read, so a spend cap must block until raised.
+        # The chain charges at most the limit. A derived limit isn't known
+        # without a read, so a spend cap must block until max_burn_tao is given.
+        if self.max_burn_tao is not None:
+            return cast(Balance, self.max_burn_tao)
         return UNBOUNDED
 
 

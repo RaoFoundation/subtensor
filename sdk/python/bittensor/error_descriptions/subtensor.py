@@ -732,9 +732,9 @@ DESCRIPTIONS: dict[str, str] = {
         "the netuid argument; use a regular subnet, or `root_register` for root membership."
     ),
     "RegistrationPriceLimitExceeded": (
-        "`burned_register` with a price limit failed because the subnet's current registration "
-        "burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` "
-        "storage or `btcli subnets list` and raise the limit or wait for the cost to decay."
+        "`register_limit` failed because the subnet's current registration cost exceeds the "
+        "supplied `limit_price`. Check the current cost with `btcli subnets burn-cost` and raise "
+        "the limit (`--max-burn`) or wait for the cost to decay."
     ),
     "RevealPeriodTooLarge": (
         "`set_reveal_period` was given a commit-reveal period above the compiled-in maximum "

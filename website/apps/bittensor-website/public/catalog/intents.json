@@ -573,14 +573,14 @@
   {
     "name": "burned_register",
     "summary": "Register a hotkey on a subnet by paying the registration cost.",
-    "description": "Register a hotkey on a subnet by paying the registration cost.\n\nPays the subnet's current floating registration cost from the signing\ncoldkey and assigns the hotkey a UID. When the subnet's collateral lock\nshare (p) is zero, the full cost is burned/recycled. When p > 0, the\n`(1 - p)` share is burned and the `p` share is staked to the hotkey and\nlocked as miner collateral (released only through earned emission). The\nexact TAO charge is only known at execution time, so a configured spend\ncap blocks this call until raised. Fails with\n`SubNetRegistrationDisabled` while the subnet's `registration_allowed`\ntoggle is off. On a full subnet, registering evicts the non-immune neuron\nwith the lowest emission (ties broken by older registration block, then\nlower UID), and the new UID can itself be evicted once its immunity\nperiod ends. Use `root_register` instead for the root network\n(netuid 0).",
+    "description": "Register a hotkey on a subnet by paying the registration cost.\n\nPays the subnet's current floating registration cost from the signing\ncoldkey and assigns the hotkey a UID. When the subnet's collateral lock\nshare (p) is zero, the full cost is burned/recycled. When p > 0, the\n`(1 - p)` share is burned and the `p` share is staked to the hotkey and\nlocked as miner collateral (released only through earned emission). The\ncall fails with `RegistrationPriceLimitExceeded` instead of paying a cost\nabove `max_burn_tao`; when that is omitted, the limit is the current cost\nplus `rate_tolerance` (5% by default). A configured spend cap blocks the\ncall unless `max_burn_tao` bounds it. Fails with\n`SubNetRegistrationDisabled` while the subnet's `registration_allowed`\ntoggle is off. On a full subnet, registering evicts the non-immune neuron\nwith the lowest emission (ties broken by older registration block, then\nlower UID), and the new UID can itself be evicted once its immunity\nperiod ends. Use `root_register` instead for the root network\n(netuid 0).",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
     "wraps": [
       [
         "SubtensorModule",
-        "burned_register"
+        "register_limit"
       ]
     ],
     "docs_url": "/docs/tx/burned-register",
@@ -594,6 +594,23 @@
         "hotkey_ss58": {
           "type": "string",
           "description": "Hotkey that receives the UID; defaults to the wallet's hotkey."
+        },
+        "max_burn_tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Maximum registration cost accepted, burn and lock together; the call fails rather than paying more. Defaults to the current cost plus `rate_tolerance`."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum cost rise accepted when `max_burn_tao` is omitted, as a fraction (0.05 = 5%). Ignored when `max_burn_tao` is given."
         }
       },
       "required": [
@@ -607,11 +624,11 @@
     "sources": [
       {
         "pallet": "SubtensorModule",
-        "call": "burned_register",
+        "call": "register_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 854,
-        "end_line": 860,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L852-L860",
+        "line": 2856,
+        "end_line": 2863,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2854-L2863",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
