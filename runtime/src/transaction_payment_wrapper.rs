@@ -655,6 +655,64 @@ mod tests {
         });
     }
 
+    /// A delegate carries a shielded transaction for its real with
+    /// `Proxy::proxy(real, submit_encrypted)`. With `RealPaysFee` the real pays the
+    /// carrier fee, the delegate pays nothing, and even a narrow proxy type
+    /// dispatches the carrier successfully as the real.
+    #[test]
+    fn proxied_shield_carrier_charges_real_and_dispatches_for_narrow_proxy() {
+        use frame_support::pallet_prelude::BoundedVec;
+
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let carrier = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                ciphertext: BoundedVec::truncate_from(vec![0xAA; 256]),
+            });
+            let call = proxy_call(real_a(), carrier);
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), real_a());
+
+            let info = call.get_dispatch_info();
+            let real_before = pallet_balances::Pallet::<Runtime>::free_balance(real_a());
+            let signer_before = pallet_balances::Pallet::<Runtime>::free_balance(signer());
+            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            let post_info = ext
+                .test_run(
+                    RuntimeOrigin::signed(signer()),
+                    &call,
+                    &info,
+                    100,
+                    0,
+                    |origin| call.clone().dispatch(origin),
+                )
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(
+                pallet_proxy::LastCallResult::<Runtime>::get(real_a()),
+                Some(Ok(()))
+            );
+            let fee = pallet_transaction_payment::Pallet::<Runtime>::compute_actual_fee(
+                100,
+                &info,
+                &post_info,
+                TaoBalance::new(0),
+            );
+            assert!(fee > TaoBalance::new(0));
+            assert_eq!(
+                real_before
+                    .saturating_sub(pallet_balances::Pallet::<Runtime>::free_balance(real_a())),
+                fee
+            );
+            assert_eq!(
+                pallet_balances::Pallet::<Runtime>::free_balance(signer()),
+                signer_before
+            );
+        });
+    }
+
     // ============================================================
     // Case 2: Nested proxy (2 levels)
     // ============================================================

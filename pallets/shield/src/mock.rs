@@ -103,6 +103,7 @@ impl pallet_shield::Config for Test {
     type FindAuthors = MockFindAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = MockDecryptor;
+    type CarrierLocator = ();
     type WeightInfo = ();
 }
 

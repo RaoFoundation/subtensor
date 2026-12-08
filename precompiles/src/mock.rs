@@ -245,6 +245,7 @@ impl pallet_shield::Config for Runtime {
     type FindAuthors = ();
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ();
     type WeightInfo = ();
 }
 
