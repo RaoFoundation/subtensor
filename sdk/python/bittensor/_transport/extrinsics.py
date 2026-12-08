@@ -135,7 +135,7 @@ class NonceCache:
     def __init__(
         self,
         session: RpcSession,
-        finalized_nonce: Callable[[str], Awaitable[int]] | None = None,
+        finalized_account: Callable[[str], Awaitable[tuple[int, int]]] | None = None,
         finalized_height: Callable[[], Awaitable[int]] | None = None,
         finalized_inclusion: Callable[
             [str, list[NonceInclusion]], Awaitable[FinalizedNonceEvidence]
@@ -143,7 +143,7 @@ class NonceCache:
         | None = None,
     ):
         self._session = session
-        self._finalized_nonce = finalized_nonce
+        self._finalized_account = finalized_account
         self._finalized_height = finalized_height
         self._finalized_inclusion = finalized_inclusion
         self._nonces: dict[str, int] = {}
@@ -159,6 +159,7 @@ class NonceCache:
         self._next_inclusion_check: dict[str, int] = {}
         self._finalized_inclusions: dict[str, NonceInclusion] = {}
         self._last_reset_block: dict[str, int] = {}
+        self._finalized_accounts: dict[str, tuple[int, int]] = {}
         self._reaped_immortal: dict[str, set[int]] = {}
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -181,7 +182,9 @@ class NonceCache:
         async with self._account_lock(address):
             observed = await self._session.request("account_nextIndex", [address])
             observed = await self._reconcile_inclusion(address, observed)
-            await self._prune_finalized_gaps(address, observed)
+            reconciled = await self._prune_finalized_gaps(address, observed)
+            if reconciled is not None:
+                observed = reconciled
             first = self._first_available(address, observed)
             observed = await self._release_expired_mortal_nonces(
                 address, observed, range(first, first + count)
@@ -239,10 +242,9 @@ class NonceCache:
             if receipt.block_number <= inclusion.block_number:
                 pending.pop(block_hash)
         self._next_inclusion_check[address] = len(pending) + self._GAP_CLEANUP_INTERVAL
-        observed = max(observed, finalized_nonce)
-        if observed > inclusion.nonce:
-            return observed
-        return self._reopen_reaped_account(address, observed, finalized, finalized_nonce, inclusion)
+        return self._reconcile_finalized_account(
+            address, observed, finalized, finalized_nonce, inclusion
+        )
 
     @staticmethod
     def _remember_inclusion(
@@ -255,30 +257,66 @@ class NonceCache:
         ):
             receipts[address] = inclusion
 
+    def _reconcile_finalized_account(
+        self,
+        address: str,
+        observed: int,
+        finalized: int,
+        finalized_nonce: int,
+        inclusion: NonceInclusion | None = None,
+    ) -> int:
+        previous = self._finalized_accounts.get(address)
+        if previous is not None and finalized < previous[0]:
+            return observed
+        self._finalized_accounts[address] = finalized, finalized_nonce
+        observed = max(observed, finalized_nonce)
+        consumed_through = inclusion.nonce if inclusion is not None else -1
+        consumed_at = inclusion.block_number if inclusion is not None else -1
+        if previous is not None:
+            previous_height, previous_nonce = previous
+            if (
+                finalized > previous_height
+                and finalized_nonce < previous_nonce
+                and previous_nonce - 1 > consumed_through
+            ):
+                consumed_through = previous_nonce - 1
+                consumed_at = previous_height
+        if observed > consumed_through:
+            return observed
+        return self._reopen_reaped_account(
+            address,
+            observed,
+            finalized,
+            finalized_nonce,
+            consumed_through,
+            consumed_at,
+        )
+
     def _reopen_reaped_account(
         self,
         address: str,
         observed: int,
         finalized: int,
         finalized_nonce: int,
-        inclusion: NonceInclusion,
+        consumed_through: int,
+        consumed_at: int,
     ) -> int:
         # The canonical finalized inclusion consumed the old nonce. A lower
         # finalized account nonce means this account was reaped in the meantime.
         # Reopen only the old range and preserve signatures that can still land.
         pending = self._inclusions.get(address, {})
         for block_hash, receipt in tuple(pending.items()):
-            if receipt.block_number <= inclusion.block_number:
+            if receipt.block_number <= consumed_at:
                 pending.pop(block_hash)
         self._next_inclusion_check.pop(address, None)
         self._finalized_inclusions.pop(address, None)
-        self._last_reset_block[address] = inclusion.block_number
+        self._last_reset_block[address] = consumed_at
         self._account_tokens[address] = object()
         owners = self._mortal.get(address, {})
         replacements = self._replacements.get(address, {})
         start = finalized_nonce
         for nonce in sorted(owners.keys() | replacements.keys()):
-            if not finalized_nonce <= nonce <= inclusion.nonce:
+            if not finalized_nonce <= nonce <= consumed_through:
                 continue
             deadline = self._reusable_after(address, nonce)
             owner = owners.get(nonce)
@@ -294,8 +332,8 @@ class NonceCache:
             if start < nonce:
                 self._record_gap(address, start, nonce)
             start = nonce + 1
-        if start <= inclusion.nonce:
-            self._record_gap(address, start, inclusion.nonce + 1)
+        if start <= consumed_through:
+            self._record_gap(address, start, consumed_through + 1)
         return observed
 
     def _first_available(self, address: str, observed: int) -> int:
@@ -319,20 +357,16 @@ class NonceCache:
         self._tokens[address] = object()
         self._account_tokens.setdefault(address, object())
 
-    async def _prune_finalized_gaps(self, address: str, observed: int | None = None) -> None:
-        if self._finalized_nonce is None:
-            return
+    async def _prune_finalized_gaps(self, address: str, observed: int | None = None) -> int | None:
+        if self._finalized_account is None:
+            return observed
+        prior = self._finalized_accounts.get(address)
+        may_have_reset = observed is not None and prior is not None and observed < prior[1]
         threshold = self._next_gap_cleanup.get(address, self._GAP_CLEANUP_INTERVAL)
-        if self._cleanup_size(address) < threshold:
-            return
+        if not may_have_reset and self._cleanup_size(address) < threshold:
+            return observed
         try:
-            finalized_height = (
-                await self._finalized_height()
-                if self._finalized_height is not None
-                and (self._mortal.get(address) or self._replacements.get(address))
-                else None
-            )
-            finalized = await self._finalized_nonce(address)
+            finalized_height, finalized_nonce = await self._finalized_account(address)
             if observed is None:
                 observed = await self._session.request("account_nextIndex", [address])
         except SubstrateRequestException:
@@ -340,10 +374,16 @@ class NonceCache:
             # be checked and try again after more ranges accumulate.
             pass
         else:
-            consumed_before = min(finalized, observed)
+            if prior is not None and finalized_height < prior[0]:
+                return observed
+            observed = self._reconcile_finalized_account(
+                address, observed, finalized_height, finalized_nonce
+            )
+            consumed_before = min(finalized_nonce, observed)
             self._remove_gaps(address, 0, consumed_before)
             self._forget_expired_consumed_nonces(address, consumed_before, finalized_height)
         self._next_gap_cleanup[address] = self._cleanup_size(address) + self._GAP_CLEANUP_INTERVAL
+        return observed
 
     def _cleanup_size(self, address: str) -> int:
         return (
@@ -443,10 +483,14 @@ class NonceCache:
             finalized = await self._finalized_height()
             if blocked_until > finalized:
                 return observed
-            if self._finalized_nonce is not None:
-                consumed_before = await self._finalized_nonce(address)
-                self._forget_expired_consumed_nonces(address, consumed_before, finalized)
-                observed = max(observed, consumed_before)
+            if self._finalized_account is not None:
+                account_height, consumed_before = await self._finalized_account(address)
+                prior = self._finalized_accounts.get(address)
+                if prior is None or account_height >= prior[0]:
+                    observed = self._reconcile_finalized_account(
+                        address, observed, account_height, consumed_before
+                    )
+                    self._forget_expired_consumed_nonces(address, consumed_before, account_height)
         except SubstrateRequestException:
             return observed
         owners = self._mortal.get(address, {})
@@ -530,6 +574,7 @@ class NonceCache:
         self._next_inclusion_check.pop(address, None)
         self._finalized_inclusions.pop(address, None)
         self._last_reset_block.pop(address, None)
+        self._finalized_accounts.pop(address, None)
         self._reaped_immortal.pop(address, None)
 
     def token(self, address: str) -> object | None:

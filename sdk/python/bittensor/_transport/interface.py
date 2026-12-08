@@ -203,7 +203,7 @@ class SubstrateConnection:
         self._runtimes = RuntimeManager(self._session, ss58_format=ss58_format)
         self._nonces = NonceCache(
             self._session,
-            self._finalized_account_nonce,
+            self._finalized_account_state,
             self.get_finalized_block_number,
             self._finalized_inclusion_nonce,
         )
@@ -1403,12 +1403,13 @@ class SubstrateConnection:
     async def reserve_nonces(self, address: str, count: int) -> int:
         return await self._nonces.reserve(address, count)
 
-    async def _finalized_account_nonce(self, address: str) -> int:
+    async def _finalized_account_state(self, address: str) -> tuple[int, int]:
         finalized = await self.get_chain_finalised_head()
         if not finalized:
             raise SubstrateRequestException("could not resolve finalized account nonce")
+        height = await self.get_block_number(finalized)
         account = await self.query("System", "Account", [address], block_hash=finalized)
-        return int((account or {}).get("nonce", 0))
+        return height, int((account or {}).get("nonce", 0))
 
     async def _finalized_inclusion_nonce(
         self, address: str, candidates: list[NonceInclusion]

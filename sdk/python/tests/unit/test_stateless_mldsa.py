@@ -372,11 +372,11 @@ async def test_unwatched_contiguous_reservations_use_one_high_water_mark():
 @pytest.mark.parametrize("explicit", [False, True])
 async def test_unwatched_submissions_prune_finalized_gaps_without_releasing_pins(explicit):
     request = AsyncMock(return_value=0)
-    finalized_nonce = AsyncMock(return_value=0)
+    finalized_nonce = AsyncMock(return_value=(0, 0))
     cache = NonceCache(SimpleNamespace(request=request), finalized_nonce)
     for observed in range(0, 512, 5):
         request.return_value = observed
-        finalized_nonce.return_value = max(0, observed - 10)
+        finalized_nonce.return_value = (observed, max(0, observed - 10))
         if explicit:
             assert await cache.pin_if_unreserved("account", observed + 4)
         else:
@@ -612,10 +612,33 @@ async def test_higher_reservation_can_prove_a_second_nonce_reset(late_receipt):
     assert await cache.next_for("account") == 3
 
 
+async def test_unwatched_finalized_progress_recovers_from_a_later_account_reset(monkeypatch):
+    request = AsyncMock(return_value=2)
+    account_state = AsyncMock(return_value=(100, 2))
+    cache = NonceCache(
+        SimpleNamespace(request=request),
+        account_state,
+        finalized_height=AsyncMock(return_value=105),
+    )
+    monkeypatch.setattr(cache, "_GAP_CLEANUP_INTERVAL", 1)
+    assert await cache.next_for("account") == 2
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    request.return_value = 3
+    account_state.return_value = (106, 3)
+    assert await cache.next_for("account") == 3
+    account_state.assert_awaited()
+    assert await cache.next_for("account") == 4
+    cache.track_mortal_submission("account", 4, 1, 118).finish()
+
+    request.return_value = 0
+    account_state.return_value = (110, 0)
+    assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 5]
+
+
 @pytest.mark.parametrize("deadline", [None, 110])
 async def test_finalized_nonce_cleanup_keeps_live_signatures_through_reaping(deadline, monkeypatch):
     request = AsyncMock(return_value=3)
-    account_nonce = AsyncMock(return_value=3)
+    account_nonce = AsyncMock(return_value=(104, 3))
     finalized_height = AsyncMock(return_value=104)
     finalized_state = AsyncMock(
         side_effect=lambda _address, receipts: FinalizedNonceEvidence(
@@ -640,7 +663,7 @@ async def test_finalized_nonce_cleanup_keeps_live_signatures_through_reaping(dea
     account_nonce.assert_awaited()
 
     request.return_value = 0
-    account_nonce.return_value = 0
+    account_nonce.return_value = (104, 0)
     assert await cache.next_for("account") == 0
     assert await cache.next_for("account") == 1
     request.return_value = 2
@@ -827,7 +850,7 @@ async def test_shield_pair_recovers_only_unused_nonces_after_finalized_expiry(co
     address = key.ss58_address
     conn, _ = connection(key, pending=63)
     finalized_height = AsyncMock(return_value=104)
-    finalized_nonce = AsyncMock(return_value=63)
+    finalized_nonce = AsyncMock(return_value=(104, 63))
     conn._nonces = NonceCache(conn._nonces._session, finalized_nonce, finalized_height)
     conn.sign_without_nonce_tracking = AsyncMock(
         return_value=SignedExtrinsic(b"carrier", "0x1", address, 63, mortal_era_deadline=105)
@@ -850,7 +873,7 @@ async def test_shield_pair_recovers_only_unused_nonces_after_finalized_expiry(co
     assert await conn.get_account_next_index(address) == 65
 
     finalized_height.return_value = 105
-    finalized_nonce.return_value = 63 + consumed
+    finalized_nonce.return_value = (105, 63 + consumed)
     assert await conn.get_account_next_index(address) == (66 if consumed == 2 else 63 + consumed)
 
 
