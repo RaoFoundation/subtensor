@@ -12,7 +12,7 @@ from .. import protected_account as pa
 from .. import proxy_announcements as ann
 from .._generated import constants
 from .._generated import storage as st
-from ..executor import _event_parts, _find_event
+from ..executor import _event_parts
 from ..intents import (
     AddProxy,
     AnnounceProxyCall,
@@ -505,14 +505,18 @@ def offer_post_migration_funding(
 ) -> None:
     from .prompt import interactive
 
-    swapped = _find_event(events, "SubtensorModule", "ColdkeySwapped")
-    if not isinstance(swapped, dict):
+    pairs = _coldkey_swapped_pairs(events)
+    if not pairs:
         return
     record = _get_protected_record(app_ctx, controller_wallet)
-    if record is None or (
-        _account_identity(str(swapped["old_coldkey"])),
-        _account_identity(str(swapped["new_coldkey"])),
-    ) != (_account_identity(record["controller_ss58"]), record["protected_ss58"]):
+    if (
+        record is None
+        or (
+            _account_identity(record["controller_ss58"]),
+            _account_identity(record["protected_ss58"]),
+        )
+        not in pairs
+    ):
         return
     # A swap run by hand settles the migration a paused setup still owes. Once the
     # controller is topped up, a resumed setup could no longer tell and would swap again.
@@ -671,25 +675,106 @@ def _hash_call_data(call_data: str) -> str:
     return "0x" + blake2b(raw, digest_size=32).hexdigest()
 
 
-def _controller_migrated(app_ctx: AppContext, controller_ss58: str) -> bool:
-    """Whether the coldkey swap into the pure account has run.
+_MAX_SWAP_EVENT_SCAN_BLOCKS = 1000
+
+
+def _coldkey_swapped_pairs(events: list[Any]) -> set[tuple[str, str]]:
+    """Successful ``(old_coldkey, new_coldkey)`` pairs from ``SubtensorModule.ColdkeySwapped``."""
+    failed_indices: set[int] = set()
+    matched: list[tuple[Optional[int], str, str]] = []
+    for entry in events:
+        module, event, attributes, index = _event_parts(entry)
+        if module == "System" and event == "ExtrinsicFailed" and index is not None:
+            failed_indices.add(index)
+            continue
+        if module != "SubtensorModule" or event != "ColdkeySwapped":
+            continue
+        if isinstance(attributes, (list, tuple)) and len(attributes) >= 2:
+            old_coldkey, new_coldkey = attributes[0], attributes[1]
+        elif isinstance(attributes, dict):
+            old_coldkey = attributes.get("old_coldkey")
+            new_coldkey = attributes.get("new_coldkey")
+        else:
+            continue
+        if not old_coldkey or not new_coldkey:
+            continue
+        matched.append(
+            (
+                index,
+                _account_identity(str(old_coldkey)),
+                _account_identity(str(new_coldkey)),
+            )
+        )
+    return {
+        (old_coldkey, new_coldkey)
+        for index, old_coldkey, new_coldkey in matched
+        if index is None or index not in failed_indices
+    }
+
+
+def _has_coldkey_swapped_event(events: list[Any], controller_ss58: str, pure_ss58: str) -> bool:
+    """Whether ``events`` contains a successful ``SubtensorModule.ColdkeySwapped`` for the pair."""
+    return (
+        _account_identity(controller_ss58),
+        _account_identity(pure_ss58),
+    ) in _coldkey_swapped_pairs(events)
+
+
+def _swap_event_start_block(record: dict[str, Any]) -> Optional[int]:
+    swap = record.get("coldkey_swap") or {}
+    timepoint = (swap.get("multisig_announcement") or {}).get("timepoint") or {}
+    for candidate in (
+        swap.get("submitted_at_block"),
+        timepoint.get("height"),
+        record.get("height"),
+    ):
+        if candidate is not None:
+            return int(candidate)
+    return None
+
+
+def _controller_migrated(
+    app_ctx: AppContext,
+    record: dict[str, Any],
+    controller_ss58: str,
+    pure_ss58: str,
+) -> Optional[bool]:
+    """Whether chain events prove ``controller_ss58`` swapped into ``pure_ss58``.
 
     A pure destination already holds proxy grants, so the runtime records no
-    ``ColdkeySuccessor`` for the swap. The swap leaves the controller without stake
-    and with only the existential deposit its reserved pure-proxy deposit keeps alive.
+    ``ColdkeySuccessor`` for the swap. Checking free balance and stake alone
+    cannot distinguish a completed swap from a controller that still holds
+    Gamma or other non-stake assets, so require a successful
+    ``SubtensorModule.ColdkeySwapped`` event for this source and destination.
+    Returns ``None`` if block history back to the start of the migration
+    cannot be verified.
     """
-    controller = _account_identity(controller_ss58)
+    start_block = _swap_event_start_block(record)
+    if start_block is None:
+        return None
 
-    async def _read(client):
-        view = await client.at()
-        existential = await view.constant(constants.Balances.ExistentialDeposit)
-        account = await view.query(st.System.Account, [controller])
-        staking = await view.query(st.SubtensorModule.StakingHotkeys, [controller])
-        owned = await view.query(st.SubtensorModule.OwnedHotkeys, [controller])
-        free = int((account or {}).get("data", {}).get("free", 0))
-        return free <= int(existential) and not staking and not owned
+    async def _scan(client):
+        try:
+            current = int(await client.block())
+        except Exception:
+            return None
+        floor = max(0, start_block)
+        if current < floor:
+            return None
+        stop = max(floor, current - _MAX_SWAP_EVENT_SCAN_BLOCKS + 1)
+        for height in range(current, stop - 1, -1):
+            try:
+                block_hash = await client._substrate.block_hash(height)
+                if not block_hash:
+                    return None
+                events = await client._substrate.events(block_hash)
+            except Exception:
+                return None
+            if _has_coldkey_swapped_event(events or [], controller_ss58, pure_ss58):
+                return True
+        return None if stop > floor else False
 
-    return app_ctx.run(_read)
+    return app_ctx.run(_scan)
 
 
 def _controller_can_pay_swap(app_ctx: AppContext, controller_ss58: str) -> bool:
@@ -1981,17 +2066,27 @@ def _protect_create(
                 f"`btcli proxy protect --wallet {wallet_name}`."
             )
             return
-    # A swap whose receipt was lost, an executed multisig approval, or a swap the
-    # owner ran by hand after announcing it leaves the controller empty.
-    # Otherwise the swap is still owed.
-    if swap_status in ("announced", "submitted", "awaiting_approval") and _controller_migrated(
-        app_ctx, controller_ss58
-    ):
-        swap_status = "swapped"
-    elif swap_status == "awaiting_approval":
-        swap_status = "pending"
-        record = {**record, "coldkey_swap": {"status": swap_status}}
-        pa.upsert_protected(record)
+    # Require a successful ColdkeySwapped event for this source and destination
+    # before treating a lost-receipt, multisig, or legacy-announced swap as done.
+    if swap_status in ("announced", "submitted", "awaiting_approval"):
+        migrated = _controller_migrated(app_ctx, record, controller_ss58, str(pure_ss58))
+        if migrated is None:
+            app_ctx.output.error(
+                "cannot verify whether the coldkey migration completed from chain events",
+                help=(
+                    f"retry against an archive endpoint, or if the migration did not run, "
+                    f"run `btcli wallet swap-coldkey --new-coldkey {pure_ss58} "
+                    f"--wallet {wallet_name}` and re-run "
+                    f"`btcli proxy protect --wallet {wallet_name}`"
+                ),
+            )
+            raise typer.Exit(2)
+        if migrated:
+            swap_status = "swapped"
+        elif swap_status == "awaiting_approval":
+            swap_status = "pending"
+            record = {**record, "coldkey_swap": {"status": swap_status}}
+            pa.upsert_protected(record)
 
     # A swap that fails for want of its cost can still leave the controller looking migrated,
     # so an owed swap starts only from a controller that can pay it.
@@ -2025,11 +2120,18 @@ def _protect_create(
                 return
             events = getattr(result, "events", None) or []
             awaiting = multisig_approval_only(events)
+            if not awaiting and not _has_coldkey_swapped_event(
+                events, controller_ss58, str(pure_ss58)
+            ):
+                return
             swap: dict[str, Any] = {
                 "status": "awaiting_approval" if awaiting else "swapped",
                 "new_coldkey_ss58": pure_ss58,
             }
             if awaiting:
+                submitted_at = (record.get("coldkey_swap") or {}).get("submitted_at_block")
+                if submitted_at is not None:
+                    swap["submitted_at_block"] = int(submitted_at)
                 for event in events:
                     identity = _multisig_announcement_event(event, controller_ss58)
                     if identity is not None:
@@ -2037,6 +2139,9 @@ def _protect_create(
                             "account_ss58": identity["account_ss58"],
                             "call_hash": identity["call_hash"],
                         }
+                        timepoint = identity.get("timepoint") or {}
+                        if timepoint.get("height") is not None:
+                            swap["submitted_at_block"] = int(timepoint["height"])
                         break
             record = {**record, "coldkey_swap": swap}
             pa.upsert_protected(record)
@@ -2048,10 +2153,15 @@ def _protect_create(
             # A later round approves the operation an earlier round opened.
             if owed_swap.get("status") == "awaiting_approval":
                 return
-            record = {
-                **record,
-                "coldkey_swap": {"status": "submitted", "new_coldkey_ss58": pure_ss58},
-            }
+            submitted_at: Optional[int] = None
+            try:
+                submitted_at = int(app_ctx.run(lambda c: c.block()))
+            except Exception:
+                submitted_at = None
+            swap: dict[str, Any] = {"status": "submitted", "new_coldkey_ss58": pure_ss58}
+            if submitted_at is not None:
+                swap["submitted_at_block"] = submitted_at
+            record = {**record, "coldkey_swap": swap}
             pa.upsert_protected(record)
 
         with _preserve_controller_context(app_ctx, record):
@@ -2074,6 +2184,15 @@ def _protect_create(
                 f"`btcli proxy protect --wallet {wallet_name}`."
             )
             return
+        if record["coldkey_swap"]["status"] != "swapped":
+            app_ctx.output.error(
+                "coldkey migration did not emit a matching ColdkeySwapped event",
+                help=(
+                    f"verify the swap on chain, then re-run "
+                    f"`btcli proxy protect --wallet {wallet_name}`"
+                ),
+            )
+            raise typer.Exit(1)
 
     record = {
         **record,

@@ -47,25 +47,37 @@ class _SetupChain:
         self.legacy_announcement = None
         self.fail_second_round = False
         self.free = 10**12
+        self.current_block = 100
+        self.block_events: dict[int, list[dict]] = {
+            100: [
+                {
+                    "extrinsic_idx": 0,
+                    "event": {
+                        "module_id": "Proxy",
+                        "event_id": "PureCreated",
+                        "attributes": {"pure": self.pure, "who": self.controller},
+                    },
+                }
+            ]
+        }
+        self.unreadable_blocks: set[int] = set()
         self._substrate = self
 
     async def block_hash(self, block=0):
-        return GENESIS if block == 0 else "0x" + "e2" * 32
+        if block == 0:
+            return GENESIS
+        if block in self.unreadable_blocks:
+            return None
+        return f"0x{int(block):064x}"
 
     async def block(self):
-        return 100
+        return self.current_block
 
-    async def events(self, _block_hash):
-        return [
-            {
-                "extrinsic_idx": 0,
-                "event": {
-                    "module_id": "Proxy",
-                    "event_id": "PureCreated",
-                    "attributes": {"pure": self.pure, "who": self.controller},
-                },
-            }
-        ]
+    async def events(self, block_hash):
+        height = int(str(block_hash), 16)
+        if height in self.unreadable_blocks:
+            raise OSError(f"block {height} unavailable")
+        return deepcopy(self.block_events.get(height, []))
 
     async def read(self, name, **_kwargs):
         if name == "proxies":
@@ -100,10 +112,38 @@ class _SetupChain:
         assert (item[0], item[1]) == ("Balances", "ExistentialDeposit")
         return EXISTENTIAL_DEPOSIT
 
-    def swap_coldkey(self):
+    def swap_coldkey(self, *, old=None, new=None, block=None, failed=False):
         # The pure proxy's reserved deposit keeps the controller alive.
         self.pending_multisig = False
         self.free = EXISTENTIAL_DEPOSIT
+        height = self.current_block if block is None else block
+        self.current_block = max(self.current_block, height)
+        events = [
+            {
+                "extrinsic_idx": 1,
+                "event": {
+                    "module_id": "SubtensorModule",
+                    "event_id": "ColdkeySwapped",
+                    "attributes": {
+                        "old_coldkey": old or self.controller,
+                        "new_coldkey": new or self.pure,
+                    },
+                },
+            }
+        ]
+        if failed:
+            events.append(
+                {
+                    "extrinsic_idx": 1,
+                    "event": {
+                        "module_id": "System",
+                        "event_id": "ExtrinsicFailed",
+                        "attributes": {},
+                    },
+                }
+            )
+        self.block_events.setdefault(height, []).extend(events)
+        return events
 
     def submit(self, intent, **kwargs):
         if isinstance(intent, SwapColdkey) and self.decline_swap:
@@ -175,7 +215,7 @@ class _SetupChain:
                     }
                 ]
             else:
-                self.swap_coldkey()
+                events = self.swap_coldkey()
                 if self.lose_swap_receipt == "unknown":
                     # The connection drops after broadcast.
                     self.lose_swap_receipt = False
@@ -675,3 +715,93 @@ def test_multisig_migration_whose_swap_failed_on_execution_is_owed_again(setup_c
     with pytest.raises(typer.Exit):
         _protect(ctx)
     assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+@pytest.mark.parametrize("status", ["announced", "submitted", "awaiting_approval"])
+def test_low_balance_without_coldkey_swapped_event_does_not_mark_migration_complete(
+    setup_context, status
+):
+    ctx, chain = setup_context
+    if status == "awaiting_approval":
+        chain.swap_approval_only = True
+        _protect(ctx)
+        chain.pending_multisig = False
+    else:
+        chain.fail_swap = True
+        with pytest.raises(typer.Exit):
+            _protect(ctx)
+        pa.upsert_protected(
+            {**_record(), "coldkey_swap": {"status": status, "new_coldkey_ss58": chain.pure}}
+        )
+    # Controller holds only ED (for example after clearing a legacy announcement while
+    # still holding Gamma), with no ColdkeySwapped event on chain.
+    chain.free = EXISTENTIAL_DEPOSIT
+    swaps_before = len(_submitted(chain, "swap_coldkey"))
+    with pytest.raises(typer.Exit) as err:
+        _protect(ctx)
+    assert err.value.exit_code == 2
+    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert len(_submitted(chain, "swap_coldkey")) == swaps_before
+    assert pa.protected_setup_pending(_record())
+    assert _record()["coldkey_swap"]["status"] != "swapped"
+
+
+@pytest.mark.parametrize("mismatch", ["wrong_source", "wrong_dest", "failed_extrinsic"])
+def test_mismatched_or_failed_coldkey_swapped_event_does_not_settle_migration(
+    setup_context, mismatch
+):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    pa.upsert_protected(
+        {**_record(), "coldkey_swap": {"status": "announced", "new_coldkey_ss58": chain.pure}}
+    )
+    other = Keypair.create_from_seed(bytes([112]) * 32, 1).ss58_address
+    if mismatch == "wrong_source":
+        chain.swap_coldkey(old=other, new=chain.pure, block=101)
+    elif mismatch == "wrong_dest":
+        chain.swap_coldkey(old=chain.controller, new=other, block=101)
+    else:
+        chain.swap_coldkey(old=chain.controller, new=chain.pure, block=101, failed=True)
+    with pytest.raises(typer.Exit) as err:
+        _protect(ctx)
+    assert err.value.exit_code == 2
+    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert pa.protected_setup_pending(_record())
+    assert _record()["coldkey_swap"]["status"] == "announced"
+
+
+def test_matching_coldkey_swapped_event_in_later_block_settles_even_after_top_up(setup_context):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.swap_coldkey(block=103)
+    chain.current_block = 105
+    # Controller was already topped up after the swap landed.
+    chain.free = 10**12
+    _protect(ctx)
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"]["status"] == "swapped"
+    assert not pa.protected_setup_pending(_record())
+
+
+def test_unreadable_block_history_fails_closed_without_marking_swapped_or_resubmitting(
+    setup_context,
+):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    pa.upsert_protected(
+        {**_record(), "coldkey_swap": {"status": "submitted", "new_coldkey_ss58": chain.pure}}
+    )
+    chain.current_block = 103
+    chain.unreadable_blocks.add(102)
+    with pytest.raises(typer.Exit) as err:
+        _protect(ctx)
+    assert err.value.exit_code == 2
+    assert "cannot verify whether the coldkey migration completed" in ctx.output.errors[-1]
+    assert not _submitted(chain, "swap_coldkey")
+    assert pa.protected_setup_pending(_record())
+    assert _record()["coldkey_swap"]["status"] == "submitted"
