@@ -5545,7 +5545,7 @@
     },
     "RegistrationPriceLimitExceeded": {
       "code": "limit_exceeded",
-      "description": "`burned_register` with a price limit failed because the subnet's current registration burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` storage or `btcli subnets list` and raise the limit or wait for the cost to decay.",
+      "description": "`register_limit` failed because the subnet's current registration cost exceeds the supplied `limit_price`. Check the current cost with `btcli subnets burn-cost` and raise the limit (`--max-burn`) or wait for the cost to decay.",
       "docs_url": "/docs/errors/chain/RegistrationPriceLimitExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationPriceLimitExceeded/content.md",
       "pallets": [
