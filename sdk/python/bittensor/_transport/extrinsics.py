@@ -28,6 +28,7 @@ import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import blake2b
+from itertools import chain
 from typing import Any, Optional
 
 from ..sp_core import (
@@ -148,12 +149,11 @@ class NonceCache:
         async with self._lock:
             observed = await self._session.request("account_nextIndex", [address])
             await self._prune_finalized_gaps(address, observed)
-            observed = await self._release_expired_mortal_nonces(address, observed)
-            first = max(observed, self._nonces.get(address, -1) + 1)
-            for gap in self._gaps.get(address, ()):
-                if gap.stop > observed:
-                    first = min(first, max(observed, gap.start))
-                    break
+            first = self._first_available(address, observed)
+            observed = await self._release_expired_mortal_nonces(
+                address, observed, range(first, first + count)
+            )
+            first = self._first_available(address, observed)
             if any(
                 self._nonce_is_reserved(address, nonce) for nonce in range(first, first + count)
             ):
@@ -163,6 +163,13 @@ class NonceCache:
                 )
             self._record_reservation(address, first, count)
             return first
+
+    def _first_available(self, address: str, observed: int) -> int:
+        first = max(observed, self._nonces.get(address, -1) + 1)
+        for gap in self._gaps.get(address, ()):
+            if gap.stop > observed:
+                return min(first, max(observed, gap.start))
+        return first
 
     def _record_reservation(
         self, address: str, first: int, count: int, *, track_skipped: bool = True
@@ -268,9 +275,18 @@ class NonceCache:
             deadline = max(deadline, replacements.deadline)
         return deadline or None
 
-    async def _release_expired_mortal_nonces(self, address: str, observed: int) -> int:
-        blocked_until = self._reusable_after(address, observed)
-        if self._finalized_height is None or blocked_until is None:
+    async def _release_expired_mortal_nonces(
+        self, address: str, observed: int, candidate: range
+    ) -> int:
+        if self._finalized_height is None:
+            return observed
+        deadlines = (
+            self._reusable_after(address, nonce) for nonce in chain((observed,), candidate)
+        )
+        blocked_until = min(
+            (deadline for deadline in deadlines if deadline is not None), default=None
+        )
+        if blocked_until is None:
             return observed
         try:
             finalized = await self._finalized_height()

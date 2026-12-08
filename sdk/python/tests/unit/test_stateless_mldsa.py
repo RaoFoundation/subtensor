@@ -451,6 +451,22 @@ async def test_explicit_replacement_keeps_nonce_until_all_broadcast_eras_expire(
         )
 
 
+async def test_shield_retry_reclaims_an_expired_pair_overlapping_the_first_available_nonce():
+    request = AsyncMock(return_value=63)
+    finalized_height = AsyncMock(return_value=104)
+    cache = NonceCache(SimpleNamespace(request=request), finalized_height=finalized_height)
+    assert await cache.next_for("account") == 63
+    assert await cache.reserve("account", 2) == 64
+    cache.track_mortal_submission("account", 64, 2, 105).finish()
+    cache.release("account", 63, 1)
+
+    with pytest.raises(ValueError, match="abandoned nonce gap"):
+        await cache.reserve("account", 2)
+    finalized_height.return_value = 105
+    assert await cache.reserve("account", 2) == 63
+    assert await cache.next_for("account") == 65
+
+
 async def test_unfinalized_inclusion_preserves_a_pending_nonce_replacement():
     request = AsyncMock(return_value=63)
     cache = NonceCache(
