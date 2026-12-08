@@ -1690,9 +1690,11 @@ class Executor:
         if finish_receipt is not None:
             result = replace(result, _finish_shield_receipt=None)
         try:
-            # Transport releases the pair on definite rejection. An included
-            # carrier consumed its own nonce even if dispatch failed.
-            release_inner = not result.success and result.block_hash is not None
+            # An inclusion-only failure can be retracted. Keep the signed
+            # inner nonce reserved until finality makes it safe to reuse.
+            release_inner = (
+                wait_for_finalization and not result.success and result.block_hash is not None
+            )
             if result.success:
                 result = replace(
                     result,

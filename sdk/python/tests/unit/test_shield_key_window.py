@@ -348,6 +348,35 @@ async def test_expired_inner_returns_only_the_inner_nonce(monkeypatch, stateless
     release.assert_called_once_with(signer.ss58_address, 64, 1)
 
 
+@pytest.mark.parametrize("finalized", [False, True])
+async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
+    monkeypatch, finalized
+):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    key = dev_wallet().coldkey
+    substrate._nonces[key.ss58_address] = 63
+    submit = AsyncMock(return_value=ExtrinsicResult(success=False, block_hash="0xcarrier"))
+    release = Mock()
+    monkeypatch.setattr(substrate, "submit", submit)
+    monkeypatch.setattr(substrate, "release_nonce_reservation", release)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+
+    receipt = await Executor(substrate)._submit_encrypted_call(
+        b"call",
+        key,
+        {},
+        period=8,
+        wait_for_inclusion=True,
+        wait_for_finalization=finalized,
+    )
+    assert not receipt.success
+    if finalized:
+        release.assert_called_once_with(key.ss58_address, 64, 1)
+    else:
+        release.assert_not_called()
+
+
 @pytest.mark.parametrize("error", [asyncio.CancelledError, RpcConnectionError])
 async def test_interrupted_shield_receipt_returns_nonce_cleanup_to_transport(monkeypatch, error):
     substrate = FakeSubstrate()

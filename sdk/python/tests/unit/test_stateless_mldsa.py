@@ -588,7 +588,11 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
             ),
         )
     )
-    options = dict(period=8, wait_for_inclusion=failure != "pending", wait_for_finalization=False)
+    options = dict(
+        period=8,
+        wait_for_inclusion=failure != "pending",
+        wait_for_finalization=failure == "carrier",
+    )
     if failure in ("sign", "oversize", "compose"):
         with pytest.raises(ValueError):
             await executor._submit_encrypted_call(b"call", key, {}, **options)
