@@ -1938,11 +1938,11 @@ class Executor:
         without public fallback, like :meth:`submit_shielded`.
         """
         self._enforce_raw_call(policy)
-        if await burned_registration_requires_shield(self.substrate, call):
+        composed = await self.substrate.compose(call)
+        if await burned_registration_requires_shield(self.substrate, composed):
             if shielded is False:
                 raise ValueError("burned registration must be submitted MEV-shielded")
             shielded = True
-        composed = await self.substrate.compose(call)
         if shielded is None:
             shielded = await registration_shield_default(self.substrate, composed)
         keypair = resolve_signer(wallet, signer)

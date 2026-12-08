@@ -329,11 +329,11 @@ class Multisig:
         from .shielding import burned_registration_requires_shield, registration_shield_default
 
         substrate = self._client._substrate
-        if await burned_registration_requires_shield(substrate, call):
+        composed = await self._client.compose(call)
+        if await burned_registration_requires_shield(substrate, composed):
             if shielded is False:
                 raise ValueError("burned registration must be submitted MEV-shielded")
             shielded = True
-        composed = await self._client.compose(call)
         if shielded is None:
             shielded = await registration_shield_default(substrate, composed)
         guard = {} if expected_timepoint is ... else {"expected_timepoint": expected_timepoint}

@@ -90,6 +90,28 @@ async def test_capped_raw_registration_cannot_opt_out_of_shield():
     assert chain.submissions == []
 
 
+@pytest.mark.parametrize("multisig", [False, True])
+@pytest.mark.parametrize(
+    ("function", "expected_error"),
+    [("burned_register", "register_limit"), ("register_limit", "MEV-shielded")],
+)
+async def test_raw_registration_tuple_checked_after_composition(multisig, function, expected_error):
+    chain = FakeSubstrate()
+    params = {"netuid": 1, "hotkey": BOB_HOT}
+    if function == "register_limit":
+        params["limit_price"] = 2
+    call = ("SubtensorModule", function, params)
+    client = Client("local", substrate=chain)
+    submit = client.submit_call
+    if multisig:
+        group = await client.multisig([ALICE, BOB], 2)
+        submit = group.approve
+
+    with pytest.raises(ValueError, match=expected_error):
+        await submit(call, dev_wallet(), shielded=False)
+    assert not chain.submissions
+
+
 async def test_typed_multisig_burned_registration_requires_fixed_ceiling():
     chain = FakeSubstrate()
     intent = MultisigExecute(
