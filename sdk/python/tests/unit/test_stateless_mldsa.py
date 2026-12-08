@@ -493,6 +493,41 @@ async def test_inclusion_evidence_survives_a_newer_nonce_reservation(finalized):
     assert [await cache.next_for("account") for _ in range(5)] == [0, 1, 2, 3, 5]
 
 
+async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion():
+    request = AsyncMock(return_value=3)
+
+    async def finalized_state(_address, inclusion):
+        assert inclusion.block_hash in ("0xfinal", "0xfork")
+        return (105, 0) if inclusion.block_hash == "0xfinal" else None
+
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    token = cache.token("account")
+    account_token = cache.account_token("account")
+    assert await cache.next_for("account") == 3
+    await cache.included(
+        "account",
+        2,
+        token,
+        account_token=account_token,
+        finalized=True,
+        block_number=100,
+        block_hash="0xfinal",
+    )
+    await cache.included(
+        "account",
+        3,
+        cache.token("account"),
+        account_token=account_token,
+        block_number=101,
+        block_hash="0xfork",
+    )
+
+    request.return_value = 0
+    assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 4]
+
+
 async def test_finalized_inclusion_allows_nonce_reset_after_account_reaping():
     request = AsyncMock(return_value=3)
     finalized_height = AsyncMock(return_value=104)

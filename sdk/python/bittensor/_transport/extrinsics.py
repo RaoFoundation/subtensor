@@ -147,6 +147,7 @@ class NonceCache:
         self._tokens: dict[str, object] = {}
         self._account_tokens: dict[str, object] = {}
         self._inclusions: dict[str, NonceInclusion] = {}
+        self._finalized_inclusions: dict[str, NonceInclusion] = {}
         self._lock = asyncio.Lock()
 
     async def next_for(self, address: str, *, use_cache: bool = True) -> int:
@@ -178,24 +179,55 @@ class NonceCache:
             return first
 
     async def _reconcile_inclusion(self, address: str, observed: int) -> int:
-        inclusion = self._inclusions.get(address)
-        if inclusion is None or observed > inclusion.nonce or self._finalized_inclusion is None:
+        if self._finalized_inclusion is None:
             return observed
-        try:
-            state = await self._finalized_inclusion(address, inclusion)
-        except SubstrateRequestException:
-            return observed
-        if state is None:
-            return observed
-        finalized, finalized_nonce = state
-        observed = max(observed, finalized_nonce)
-        if observed > inclusion.nonce:
-            return observed
+        provisional = self._inclusions.get(address)
+        confirmed = self._finalized_inclusions.get(address)
+        for inclusion in (provisional, confirmed):
+            if inclusion is None or observed > inclusion.nonce:
+                continue
+            try:
+                state = await self._finalized_inclusion(address, inclusion)
+            except SubstrateRequestException:
+                return observed
+            if state is None:
+                continue
+            finalized, finalized_nonce = state
+            observed = max(observed, finalized_nonce)
+            if inclusion is provisional:
+                self._remember_inclusion(self._finalized_inclusions, address, inclusion)
+                self._inclusions.pop(address, None)
+            if observed > inclusion.nonce:
+                return observed
+            return self._reopen_reaped_account(
+                address, observed, finalized, finalized_nonce, inclusion
+            )
+        return observed
 
+    @staticmethod
+    def _remember_inclusion(
+        receipts: dict[str, NonceInclusion], address: str, inclusion: NonceInclusion
+    ) -> None:
+        previous = receipts.get(address)
+        if previous is None or (inclusion.block_number, inclusion.nonce) > (
+            previous.block_number,
+            previous.nonce,
+        ):
+            receipts[address] = inclusion
+
+    def _reopen_reaped_account(
+        self,
+        address: str,
+        observed: int,
+        finalized: int,
+        finalized_nonce: int,
+        inclusion: NonceInclusion,
+    ) -> int:
         # The canonical finalized inclusion consumed the old nonce. A lower
         # finalized account nonce means this account was reaped in the meantime.
         # Reopen only the old range and preserve signatures that can still land.
         self._inclusions.pop(address, None)
+        self._finalized_inclusions.pop(address, None)
         self._account_tokens[address] = object()
         owners = self._mortal.get(address, {})
         replacements = self._replacements.get(address, {})
@@ -428,6 +460,7 @@ class NonceCache:
         self._tokens.pop(address, None)
         self._account_tokens.pop(address, None)
         self._inclusions.pop(address, None)
+        self._finalized_inclusions.pop(address, None)
 
     def token(self, address: str) -> object | None:
         return self._tokens.get(address)
@@ -465,12 +498,10 @@ class NonceCache:
                 return
             tracked = self._mortal.get(address) or self._replacements.get(address)
             if tracked and block_number is not None and block_hash is not None:
-                previous = self._inclusions.get(address)
-                if previous is None or (block_number, nonce) > (
-                    previous.block_number,
-                    previous.nonce,
-                ):
-                    self._inclusions[address] = NonceInclusion(nonce, block_number, block_hash)
+                receipts = self._finalized_inclusions if finalized else self._inclusions
+                self._remember_inclusion(
+                    receipts, address, NonceInclusion(nonce, block_number, block_hash)
+                )
             if not latest:
                 return
             if self._nonces.get(address, -1) <= nonce:
