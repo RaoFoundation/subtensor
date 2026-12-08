@@ -181,16 +181,42 @@ impl<T: Config> Pallet<T> {
             SecurityFloor::Committed => {
                 Self::is_protected(account)
                     || StatelessPqAuthorities::<T>::contains_key(account)
-                    || T::ExternalPqAuthority::contains(account)
+                    || T::ExternalPqAuthority::is_committed(account)
             }
             SecurityFloor::PqRequired => {
-                matches!(
-                    Self::authentication_kind(account),
-                    AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq
-                ) || StatelessPqAuthorities::<T>::contains_key(account)
+                VerifiedDerivedPq::<T>::contains_key(account)
+                    || MlDsaAccounts::<T>::contains_key(account)
+                    || StatelessPqAuthorities::<T>::contains_key(account)
                     || T::ExternalPqAuthority::contains(account)
             }
         }
+    }
+
+    /// Called by the depth-ordered upgrade or explicit idempotent registration.
+    /// Only direct, already verified dependencies count toward the old quorum.
+    pub(crate) fn verify_legacy_quorum(record: &DerivedAuthorityRecord) -> bool {
+        if record.depth == 0 || record.depth > MAX_DERIVED_DEPTH || record.nodes > MAX_DERIVED_NODES
+        {
+            return false;
+        }
+        let required = match &record.descriptor {
+            // More than n - threshold members must be PQ to intersect every quorum.
+            DerivedDescriptor::Multisig {
+                threshold,
+                signatories,
+            } => signatories
+                .len()
+                .saturating_sub(usize::from(*threshold))
+                .saturating_add(1),
+            DerivedDescriptor::Derivative { .. } | DerivedDescriptor::PureProxy { .. } => 1,
+        };
+        record
+            .pq_dependencies
+            .iter()
+            .filter(|dep| Self::authority_meets(dep, SecurityFloor::PqRequired))
+            .take(required)
+            .count()
+            == required
     }
 
     /// True if the parent's `AuthenticationKind` (`MlDsa`/`DerivedPq`) or external permanent PQ
@@ -298,7 +324,8 @@ impl<T: Config> Pallet<T> {
                 record.depth <= MAX_DERIVED_DEPTH && record.nodes <= MAX_DERIVED_NODES,
                 Error::<T>::DerivedAuthorityTooComplex
             );
-            return Ok(Some((record.depth, record.nodes)));
+            return Ok(Self::authority_meets(account, SecurityFloor::PqRequired)
+                .then_some((record.depth, record.nodes)));
         }
         Ok(None)
     }
@@ -451,6 +478,13 @@ impl<T: Config> Pallet<T> {
                 record.descriptor == descriptor,
                 Error::<T>::DescriptorMismatch
             );
+            // After a P384 dependency migrates, an explicit replay of the
+            // existing registration can restore its marker without a deposit.
+            if !VerifiedDerivedPq::<T>::contains_key(&account)
+                && Self::verify_legacy_quorum(&record)
+            {
+                VerifiedDerivedPq::<T>::insert(&account, ());
+            }
             return Ok(());
         }
         Self::check_new_kind(&account)?;
@@ -492,6 +526,7 @@ impl<T: Config> Pallet<T> {
                 nodes,
             },
         );
+        VerifiedDerivedPq::<T>::insert(&account, ());
         Self::deposit_event(Event::DerivedProtected {
             account,
             sponsor: deposit_payer.clone(),

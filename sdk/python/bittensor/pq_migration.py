@@ -179,7 +179,12 @@ def _read_stdin_secret() -> bytes:
 
 
 def mini_secret(
-    wallet: Wallet, coldkey: Any, *, seed_stdin: bool = False, role: str = "coldkey"
+    wallet: Wallet,
+    coldkey: Any,
+    *,
+    seed_stdin: bool = False,
+    role: str = "coldkey",
+    password: str | None = None,
 ) -> bytes:
     """Recover and authenticate a base sr25519 or ed25519 mini secret."""
     if coldkey.crypto_type not in (wallets.CRYPTO_SR25519, wallets.CRYPTO_ED25519):
@@ -195,7 +200,7 @@ def mini_secret(
         secret_file, _ = _role_files(wallet, role)
         raw = Path(secret_file.path).read_bytes()
         if keyfile_data_is_encrypted(raw):
-            password = wallets.resolve_wallet_password(wallet)
+            password = wallets.resolve_wallet_password(wallet, password=password)
             if password is None:
                 from .keyfiles import resolve_key_password
 
@@ -225,6 +230,22 @@ def mini_secret(
             else f"mini secret does not reproduce this wallet's {scheme_name} address"
         )
     return mini
+
+
+def substrate_base_migration_key(
+    mini: bytes, scheme: str, expected_slh_public: bytes | None = None
+):
+    """Restore a bound base SLH key or derive a new key from its canonical mini-secret."""
+    key = keypair_class(scheme).from_mini_secret(mini)
+    if expected_slh_public is None or bytes(key.public_key) == expected_slh_public:
+        return key
+    if scheme == "slh-dsa-shake-128s":
+        # Earlier versions used the ML-DSA-derived seed for passphrases without junctions.
+        previous_seed = hashlib.blake2b(mini + b"bittensor/ml-dsa-65", digest_size=32).digest()
+        previous = bittensor_core.SlhPqMigrationKeypair.from_mini_secret(previous_seed)
+        if bytes(previous.public_key) == expected_slh_public:
+            return previous
+    raise ValueError("neither SLH derivation matches the requested recovery public key")
 
 
 def _configured_rolling_scan_limit(max_scan: int | None) -> int:
@@ -829,10 +850,12 @@ def save_wallet(
             data.pop("pqPublicKey", None)
             data.update(
                 pqInitialCommitment="0x" + bytes(rolling.commitment).hex(),
+                pqTransitionCommitment=commitment(bytes(key.public_key), "MlDsa65"),
                 pqKeyType=pq_key_type,
             )
         else:
             data.pop("pqInitialCommitment", None)
+            data.pop("pqTransitionCommitment", None)
             data.update(
                 pqPublicKey="0x" + bytes(key.public_key).hex(),
                 pqKeyType=pq_key_type,

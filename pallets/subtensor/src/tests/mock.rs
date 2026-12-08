@@ -380,6 +380,14 @@ impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
     fn weight() -> Weight {
         Weight::zero()
     }
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_pq_evm_account(address: sp_core::H160) -> Option<U256> {
+        Some(U256::from_big_endian(address.as_bytes()))
+    }
+    #[cfg(feature = "runtime-benchmarks")]
+    fn allows_pq_evm_association(who: &U256, hotkey: &U256, address: sp_core::H160) -> bool {
+        who == hotkey && Some(*who) == Self::benchmark_pq_evm_account(address)
+    }
     fn allows_ethereum_authority(address: &sp_core::H160) -> bool {
         !BlockedEthereumAuthorities::get().contains(address)
     }

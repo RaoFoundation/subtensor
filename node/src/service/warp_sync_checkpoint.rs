@@ -1,4 +1,6 @@
-use crate::chain_spec::{GrandpaWarpSyncCheckpoint, GrandpaWarpSyncCheckpointExtension};
+use crate::chain_spec::{
+    GrandpaWarpSyncCheckpoint, GrandpaWarpSyncCheckpointExtension, TrustedGrandpaCheckpoint,
+};
 use crate::client::FullClient;
 use jsonrpsee::RpcModule;
 use jsonrpsee::types::ErrorObjectOwned;
@@ -33,10 +35,23 @@ pub(super) fn trusted_checkpoint(
         return Ok(None);
     };
 
-    let header = decode_finalized_header(checkpoint)?;
-    validate_transition_header(&header)?;
-    let (set_id, authorities) = decode_authority_set(checkpoint)?;
-    validate_authorities(&authorities)?;
+    let header = decode_finalized_header(&checkpoint.checkpoint)?;
+    let (set_id, authorities) = decode_authority_set(&checkpoint.checkpoint)?;
+    match &checkpoint.finalized_justification {
+        None => {
+            validate_authorities(&authorities)?;
+            validate_transition_header(&header)?;
+        }
+        Some(encoded) => {
+            let bytes = hex::decode(encoded.strip_prefix("0x").ok_or_else(|| {
+                ServiceError::Other("finalizedJustification must start with 0x".into())
+            })?)
+            .map_err(|err| {
+                ServiceError::Other(format!("invalid finalizedJustification hex: {err}"))
+            })?;
+            verify_recovery_justification(&header, set_id, &authorities, &bytes)?;
+        }
+    }
 
     Ok(Some(AuthoritySetHardFork {
         set_id,
@@ -54,10 +69,10 @@ struct WarpSyncCheckpointRpcContext {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GeneratedGrandpaWarpSyncCheckpoint {
+struct GeneratedGrandpaWarpSyncCheckpoint<C = GrandpaWarpSyncCheckpoint> {
     chain_spec_id: String,
     genesis_hash: sp_core::H256,
-    grandpa_warp_sync_checkpoint: GrandpaWarpSyncCheckpoint,
+    grandpa_warp_sync_checkpoint: C,
 }
 
 /// Expose a GRANDPA-only generator for a historical signing checkpoint.
@@ -75,6 +90,15 @@ pub(super) fn rpc_methods(
         .register_method("grandpa_genWarpSyncCheckpoint", |_, context, _| {
             generate_warp_sync_checkpoint(context).map_err(internal_rpc_error)
         })
+        .map_err(|error| ServiceError::Other(error.to_string()))?;
+    module
+        .register_method(
+            "grandpa_genRecoveryWarpSyncCheckpoint",
+            |params, context, _| {
+                let hash: sp_core::H256 = params.one()?;
+                generate_recovery_checkpoint(context, hash).map_err(internal_rpc_error)
+            },
+        )
         .map_err(|error| ServiceError::Other(error.to_string()))?;
     Ok(module.into())
 }
@@ -223,6 +247,104 @@ fn generate_warp_sync_checkpoint(
     })
 }
 
+/// A forced change has no certificate from the outgoing voters. Pin a later
+/// ordinary finalized header whose justification verifies with the independently
+/// trusted recovered set. An authority-change header would require different
+/// rules for the previous signing set and the next set used for importing state.
+fn verify_recovery_justification(
+    header: &Header,
+    set_id: SetId,
+    authorities: &AuthorityList,
+    bytes: &[u8],
+) -> Result<(), ServiceError> {
+    if find_transition_scheduled_change(header).is_some()
+        || sc_consensus_grandpa::find_forced_change::<Block>(header).is_some()
+        || sc_consensus_grandpa::find_legacy_change::<u32>(header, true).is_some()
+    {
+        return Err(ServiceError::Other(
+            "use an ordinary finalized block after the recovered authority transition".into(),
+        ));
+    }
+    validate_authorities(authorities)?;
+    let unique: std::collections::BTreeSet<_> = authorities.iter().map(|(key, _)| key).collect();
+    if unique.len() != authorities.len() {
+        return Err(ServiceError::Other(
+            "duplicate recovery checkpoint voter".into(),
+        ));
+    }
+    let pq = authorities.iter().all(|(key, _)| key.scheme().is_some());
+    if !pq && authorities.iter().any(|(key, _)| key.scheme().is_some()) {
+        return Err(ServiceError::Other(
+            "mixed recovery checkpoint voter schemes".into(),
+        ));
+    }
+    let proof = sc_consensus_grandpa::GrandpaJustification::<Block>::decode_with_legacy(bytes)
+        .map_err(|e| ServiceError::Other(format!("invalid recovery justification: {e}")))?;
+    if proof.target() != (*header.number(), header.hash()) {
+        return Err(ServiceError::Other(
+            "recovery justification does not finalize the checkpoint header".into(),
+        ));
+    }
+    proof
+        .verify_with_activation(set_id, authorities, pq.then_some(set_id))
+        .map_err(|e| ServiceError::Other(format!("invalid recovery quorum or signing set: {e}")))
+}
+
+fn generate_recovery_checkpoint(
+    context: &WarpSyncCheckpointRpcContext,
+    hash: sp_core::H256,
+) -> Result<GeneratedGrandpaWarpSyncCheckpoint<TrustedGrandpaCheckpoint>, ServiceError> {
+    let header = context
+        .client
+        .header(hash)
+        .map_err(|e| ServiceError::Other(e.to_string()))?
+        .ok_or_else(|| ServiceError::Other("unknown recovery checkpoint header".into()))?;
+    let number = *header.number();
+    if number > context.client.info().finalized_number
+        || context
+            .client
+            .block_hash(number)
+            .map_err(|e| ServiceError::Other(e.to_string()))?
+            != Some(hash)
+    {
+        return Err(ServiceError::Other(
+            "recovery checkpoint is outside the finalized canonical chain".into(),
+        ));
+    }
+    let proof = context
+        .client
+        .justifications(hash)
+        .map_err(|e| ServiceError::Other(e.to_string()))?
+        .and_then(|proofs| proofs.into_justification(GRANDPA_ENGINE_ID))
+        .ok_or_else(|| {
+            ServiceError::Other(
+                "select a finalized block with a retained GRANDPA justification".into(),
+            )
+        })?;
+    let (set_id, authorities) = context.authority_set.current_authority_list();
+    Ok(GeneratedGrandpaWarpSyncCheckpoint {
+        chain_spec_id: context.chain_spec.id().into(),
+        genesis_hash: context.client.info().genesis_hash,
+        grandpa_warp_sync_checkpoint: recovery_checkpoint(&header, set_id, &authorities, &proof)?,
+    })
+}
+
+fn recovery_checkpoint(
+    header: &Header,
+    set_id: SetId,
+    authorities: &AuthorityList,
+    proof: &[u8],
+) -> Result<TrustedGrandpaCheckpoint, ServiceError> {
+    verify_recovery_justification(header, set_id, authorities, proof)?;
+    Ok(TrustedGrandpaCheckpoint {
+        checkpoint: GrandpaWarpSyncCheckpoint {
+            finalized_block_header: format!("0x{}", hex::encode(header.encode())),
+            grandpa_authority_set: format!("0x{}", hex::encode((set_id, authorities).encode())),
+        },
+        finalized_justification: Some(format!("0x{}", hex::encode(proof))),
+    })
+}
+
 fn authority_change_records(
     changes: &AuthoritySetChanges<u32>,
 ) -> Result<Vec<(SetId, u32)>, ServiceError> {
@@ -353,6 +475,140 @@ mod tests {
             panic!("valid checkpoint header should decode");
         };
         assert_eq!(decoded_header, header);
+    }
+
+    #[test]
+    fn recovered_voters_can_checkpoint_an_ordinary_finalized_header() {
+        use sp_consensus_grandpa::{Message, Precommit};
+        use sp_core::Pair as _;
+
+        let header = Header::new(
+            42,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Default::default(),
+        );
+        let pair = sp_core::ed25519::Pair::from_seed(&[1; 32]);
+        let id = PqAuthorityId::Legacy(pair.public().0);
+        let voters = vec![(id.clone(), 1)];
+        let precommit = Precommit::<Header>::new(header.hash(), 42);
+        let signature = pair.sign(&sp_consensus_grandpa::localized_payload(
+            1,
+            7,
+            &Message::<Header>::Precommit(precommit.clone()),
+        ));
+        let proof = (
+            1u64,
+            (
+                header.hash(),
+                42u32,
+                vec![(precommit, signature, pair.public())],
+            ),
+            Vec::<Header>::new(),
+        )
+            .encode();
+        assert!(verify_recovery_justification(&header, 7, &voters, &proof).is_ok());
+        assert!(verify_recovery_justification(&header, 8, &voters, &proof).is_err());
+        let wrong_header = Header::new(
+            43,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            header.hash(),
+            Default::default(),
+        );
+        assert!(verify_recovery_justification(&wrong_header, 7, &voters, &proof).is_err());
+    }
+
+    // Fresh warp-sync clients need a usable, proven checkpoint after the forced PQ handoff.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn recovered_pq_set_exports_and_loads_an_ordinary_finalized_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::chain_spec::{ChainSpec, Extensions};
+        use sp_consensus_grandpa::{AuthoritySignature, Message, Precommit};
+        use subtensor_pq_consensus::{GRANDPA_CONTEXT, PqAuthoritySignature};
+
+        let set_id = 7u64;
+        let scheme = ConsensusSchemeId::MlDsa44;
+        let seed = [1u8; 32];
+        let key = PqAuthorityId::new(scheme, scheme.public_from_seed(&seed).ok_or("seed")?)
+            .ok_or("authority")?;
+        let voters = vec![(key.clone(), 1)];
+        let handoff = Header::new(
+            41,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Digest {
+                logs: vec![DigestItem::Consensus(
+                    GRANDPA_ENGINE_ID,
+                    ConsensusLog::<u32>::ForcedChange(
+                        40,
+                        ScheduledChange {
+                            next_authorities: voters.clone(),
+                            delay: 0,
+                        },
+                    )
+                    .encode(),
+                )],
+            },
+        );
+        let header = Header::new(
+            42,
+            H256::repeat_byte(4),
+            H256::repeat_byte(5),
+            handoff.hash(),
+            Default::default(),
+        );
+        let sign = |h: &Header| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let precommit = Precommit::<Header>::new(h.hash(), *h.number());
+            let payload = sp_consensus_grandpa::localized_payload(
+                1,
+                set_id,
+                &Message::<Header>::Precommit(precommit.clone()),
+            );
+            let signature = scheme
+                .sign(&seed, &payload, GRANDPA_CONTEXT, None)
+                .ok_or("signature")?;
+            let signature = AuthoritySignature::Ml(
+                PqAuthoritySignature::new(scheme, signature).ok_or("tagged signature")?,
+            );
+            Ok((
+                1u64,
+                (
+                    h.hash(),
+                    *h.number(),
+                    vec![(precommit, signature, key.clone())],
+                ),
+                Vec::<Header>::new(),
+            )
+                .encode())
+        };
+        let proof = sign(&header)?;
+        assert!(recovery_checkpoint(&handoff, set_id, &voters, &sign(&handoff)?).is_err());
+        assert!(recovery_checkpoint(&header, set_id + 1, &voters, &proof).is_err());
+
+        let checkpoint = recovery_checkpoint(&header, set_id, &voters, &proof)?;
+        let mut json = serde_json::to_value(checkpoint)?;
+        let load = |checkpoint: serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
+            let extensions: Extensions = serde_json::from_value(serde_json::json!({
+                "grandpaWarpSyncCheckpoint": checkpoint,
+            }))?;
+            let spec = ChainSpec::builder(&[], extensions).build();
+            Ok(trusted_checkpoint(&spec)?.ok_or("missing checkpoint")?)
+        };
+        let decoded = load(json.clone())?;
+        assert_eq!(decoded.block, (header.hash(), *header.number()));
+        assert_eq!(decoded.set_id, set_id);
+        assert_eq!(decoded.authorities, voters);
+        json["finalizedJustification"] = serde_json::json!("0x00");
+        assert!(load(json.clone()).is_err());
+        json.as_object_mut()
+            .ok_or("checkpoint object")?
+            .remove("finalizedJustification");
+        assert!(load(json).is_err());
+        Ok(())
     }
 
     #[test]

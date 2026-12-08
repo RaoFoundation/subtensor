@@ -175,6 +175,7 @@
     "HotKeySetTxRateLimitExceeded",
     "HotKeySwapOnSubnetIntervalNotPassed",
     "HotkeyOwnerPolicyViolation",
+    "HotkeyStillInUse",
     "IncompatibleEvmMapping",
     "IncompleteSlhAuthoritySet",
     "IncorrectCommitRevealVersion",

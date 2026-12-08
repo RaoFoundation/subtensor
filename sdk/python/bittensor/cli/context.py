@@ -47,6 +47,7 @@ from ..result import (
     RpcPolicyError,
 )
 from ..settings import error_docs_url
+from ..shielding import ensure_shield_fallback_allowed
 from ..signing import public_view, resolve_signer
 from ..vault import VaultSigner
 from ..wallets import is_bittensor_address
@@ -1890,6 +1891,7 @@ class AppContext:
                             else "pass --no-mev-shield to submit unshielded"
                         )
                     )
+                await ensure_shield_fallback_allowed(client._substrate)
                 self.output.message(
                     "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
                 )

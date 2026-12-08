@@ -30,6 +30,7 @@ mod tests;
 
 mod crypto;
 mod extension;
+mod migrations;
 mod proof;
 #[cfg(feature = "risc0-verifier")]
 pub mod risc0;
@@ -154,6 +155,12 @@ pub trait BindGuard {
     ) -> frame_support::dispatch::DispatchResult {
         Self::ensure_ec_bind(account)
     }
+    /// Install the runtime's maximum supported governance recovery graph outside
+    /// the measured freeze call. Runtimes without a governance guard need no setup.
+    #[cfg(feature = "runtime-benchmarks")]
+    fn setup_freeze_benchmark() -> frame_support::dispatch::DispatchResult {
+        Ok(())
+    }
     /// Guard checked before enabling the emergency EC freeze (`set_ec_frozen(true)`),
     /// ensuring governance/Sudo cannot lock itself out.
     fn ensure_can_freeze() -> frame_support::dispatch::DispatchResult {
@@ -196,7 +203,10 @@ pub mod pallet {
         TransactionValidity, ValidTransaction,
     };
 
+    use crate::migrations::STORAGE_VERSION;
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     #[pallet::config]
@@ -260,6 +270,11 @@ pub mod pallet {
     pub type PqCommitmentH160OfAccount<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, sp_core::H160, OptionQuery>;
 
+    /// Present while indexing pre-v1 H160 commitments. The stored address is
+    /// the last processed key, or None before the first page.
+    #[pallet::storage]
+    pub type CommitmentIndexRepair<T> = StorageValue<_, Option<sp_core::H160>, OptionQuery>;
+
     /// Freezes all sr25519, ed25519 and ECDSA account authentication.
     #[pallet::storage]
     pub type EcFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
@@ -274,9 +289,20 @@ pub mod pallet {
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        fn on_runtime_upgrade() -> Weight {
+            crate::migrations::install::<T>()
+        }
+
         fn on_initialize(_: BlockNumberFor<T>) -> Weight {
             MigrationsThisBlock::<T>::kill();
-            T::DbWeight::get().writes(1)
+            T::DbWeight::get()
+                .writes(1)
+                .saturating_add(crate::migrations::repair_next_page::<T>())
+        }
+
+        #[cfg(feature = "try-runtime")]
+        fn try_state(_: BlockNumberFor<T>) -> Result<(), sp_runtime::TryRuntimeError> {
+            crate::migrations::check_indices::<T>()
         }
     }
 
@@ -1014,11 +1040,11 @@ pub mod pallet {
                 Error::<T>::AlreadyBound
             );
             T::BindGuard::ensure_can_bind(&account)?;
-            PqCommitmentOf::<T>::remove(&account);
-            if let Some(address) = PqCommitmentH160OfAccount::<T>::take(&account) {
-                PqCommitmentOfH160::<T>::remove(address);
-                PqCommitmentAccountOfH160::<T>::remove(address);
+            let previous = PqCommitmentOf::<T>::get(&account).ok_or(Error::<T>::AlreadyBound)?;
+            if let Some(address) = Self::h160_commitment_account(&account, previous)? {
+                return Self::do_bind_h160(address, scheme, public);
             }
+            PqCommitmentOf::<T>::remove(&account);
             if frame_system::Account::<T>::get(&account).sufficients == 0 {
                 frame_system::Pallet::<T>::inc_sufficients(&account);
             }
@@ -1038,9 +1064,9 @@ pub mod pallet {
                 Error::<T>::AlreadyBound
             );
             T::BindGuard::ensure_can_bind(&account)?;
-            if let Some(address) = PqCommitmentH160OfAccount::<T>::take(&account) {
-                PqCommitmentOfH160::<T>::remove(address);
-                PqCommitmentAccountOfH160::<T>::remove(address);
+            let previous = PqCommitmentOf::<T>::get(&account).ok_or(Error::<T>::AlreadyBound)?;
+            if let Some(address) = Self::h160_commitment_account(&account, previous)? {
+                return Self::do_bind_h160_commitment(address, commitment);
             }
             if frame_system::Account::<T>::get(&account).sufficients == 0 {
                 frame_system::Pallet::<T>::inc_sufficients(&account);
@@ -1079,7 +1105,8 @@ pub mod pallet {
             Ok(())
         }
 
-        fn ensure_bound_h160_origin(
+        /// Require the mapped signer and matching native and H160 migration records.
+        pub fn ensure_bound_h160_origin(
             origin: OriginFor<T>,
             source: sp_core::H160,
         ) -> Result<T::AccountId, DispatchError> {
@@ -1098,6 +1125,7 @@ pub mod pallet {
                         mirrored == binding
                             && PqCommitmentAccountOfH160::<T>::get(source).as_ref()
                                 == Some(&account)
+                            && PqCommitmentH160OfAccount::<T>::get(&account) == Some(source)
                     })
                 }),
                 Error::<T>::UnboundH160
@@ -1114,9 +1142,22 @@ pub mod pallet {
             if Self::can_rebind_frozen_h160_p384(address, account) {
                 return Ok(());
             }
+            if let Some(old) = PqCommitmentOfH160::<T>::get(address) {
+                // A legacy native reveal could have left the original H160
+                // commitment behind. Complete the same authenticated reveal.
+                ensure!(
+                    old == key_commitment(KeyAlg::from_pq_scheme(scheme), public)
+                        && !PqCommitmentOf::<T>::contains_key(account)
+                        && !PqKeyOfH160::<T>::contains_key(address)
+                        && PqKeyOf::<T>::get(account)
+                            .is_some_and(|native| native.scheme == scheme
+                                && native.public.as_slice() == public),
+                    Error::<T>::AlreadyBound
+                );
+                return Ok(());
+            }
             ensure!(
-                !PqCommitmentOfH160::<T>::contains_key(address)
-                    && !PqCommitmentOf::<T>::contains_key(account),
+                !PqCommitmentOf::<T>::contains_key(account),
                 Error::<T>::AlreadyBound
             );
             match (PqKeyOfH160::<T>::get(address), PqKeyOf::<T>::get(account)) {
@@ -1192,6 +1233,8 @@ pub mod pallet {
             let rebinding_p384 = Self::can_rebind_frozen_h160_p384(address, &account);
             if rebinding_p384 {
                 PqCommitmentOf::<T>::remove(&account);
+            }
+            if rebinding_p384 || PqCommitmentOfH160::<T>::contains_key(address) {
                 PqCommitmentOfH160::<T>::remove(address);
                 PqCommitmentAccountOfH160::<T>::remove(address);
                 PqCommitmentH160OfAccount::<T>::remove(&account);
@@ -1495,6 +1538,7 @@ pub mod pallet {
                 return false;
             };
             commitment.alg == KeyAlg::P384Rolling
+                && Self::h160_commitment_account(account, commitment).is_ok()
                 && next != commitment.hash
                 && key_commitment(KeyAlg::P384Rolling, public).hash == commitment.hash
                 && verify_p384_rolling(public, signature, payload, &next)
@@ -1514,6 +1558,7 @@ pub mod pallet {
                 return false;
             };
             commitment.alg == KeyAlg::P384Rolling
+                && Self::h160_commitment_account(account, commitment).is_ok()
                 && supported_commitment(&next)
                 && next != commitment
                 && key_commitment(KeyAlg::P384Rolling, public).hash == commitment.hash
@@ -1536,6 +1581,7 @@ pub mod pallet {
                 return false;
             };
             if commitment.alg != KeyAlg::MlDsa65
+                || Self::h160_commitment_account(account, commitment).is_err()
                 || key_commitment(KeyAlg::MlDsa65, public).hash != commitment.hash
                 || !valid_public_key(PqScheme::MlDsa65, public)
             {
@@ -1555,8 +1601,9 @@ pub mod pallet {
             );
             Self::ensure_commitment_supported(next)?;
             ensure!(next != commitment, Error::<T>::RepeatedRollingCommitment);
+            let mirrored = Self::h160_commitment_account(account, commitment)?;
             PqCommitmentOf::<T>::insert(account, next);
-            if let Some(address) = Self::h160_commitment_account(account, commitment) {
+            if let Some(address) = mirrored {
                 PqCommitmentOfH160::<T>::insert(address, next);
             }
             Ok(())
@@ -1584,13 +1631,14 @@ pub mod pallet {
                     .try_into()
                     .map_err(|_| Error::<T>::InvalidPublicKey)?,
             };
+            let mirrored = Self::h160_commitment_account(account, commitment)?;
             PqKeyOf::<T>::insert(account, &bound);
             PqCommitmentOf::<T>::remove(account);
             Self::deposit_event(Event::PqKeyRevealed {
                 account: account.clone(),
                 scheme: PqScheme::MlDsa65,
             });
-            if let Some(address) = Self::h160_commitment_account(account, commitment) {
+            if let Some(address) = mirrored {
                 PqCommitmentOfH160::<T>::remove(address);
                 PqCommitmentAccountOfH160::<T>::remove(address);
                 PqCommitmentH160OfAccount::<T>::remove(account);
@@ -1715,11 +1763,23 @@ pub mod pallet {
         fn h160_commitment_account(
             account: &T::AccountId,
             commitment: KeyCommitment,
-        ) -> Option<sp_core::H160> {
-            let address = PqCommitmentH160OfAccount::<T>::get(account)?;
-            (PqCommitmentAccountOfH160::<T>::get(address).as_ref() == Some(account)
-                && PqCommitmentOfH160::<T>::get(address) == Some(commitment))
-            .then_some(address)
+        ) -> Result<Option<sp_core::H160>, DispatchError> {
+            let Some(address) = PqCommitmentH160OfAccount::<T>::get(account) else {
+                // During the upgrade the reverse index is incomplete. A native-only
+                // operation may resume when the forward map has been fully indexed.
+                ensure!(
+                    !CommitmentIndexRepair::<T>::exists(),
+                    Error::<T>::UnboundH160
+                );
+                return Ok(None);
+            };
+            ensure!(
+                T::h160_binding_account(address).as_ref() == Some(account)
+                    && PqCommitmentAccountOfH160::<T>::get(address).as_ref() == Some(account)
+                    && PqCommitmentOfH160::<T>::get(address) == Some(commitment),
+                Error::<T>::UnboundH160
+            );
+            Ok(Some(address))
         }
 
         fn ensure_account_state(account: &T::AccountId) -> DispatchResult {

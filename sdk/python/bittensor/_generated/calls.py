@@ -245,6 +245,11 @@ class SubtensorModule:
         return Call('SubtensorModule', 'associate_evm_key', {'netuid': netuid, 'evm_key': evm_key, 'block_number': block_number, 'signature': signature})
 
     @staticmethod
+    def associate_pq_evm_key(netuid: 'NetUid', hotkey: 'AccountId32', evm_key: 'H160') -> Call:
+        "Associate a migrated H160 with its registered validator hotkey. The hotkey and the H160's mapped account must approve a two-of-two multisig. A shared hotkey and mapped account may sign directly."
+        return Call('SubtensorModule', 'associate_pq_evm_key', {'netuid': netuid, 'hotkey': hotkey, 'evm_key': evm_key})
+
+    @staticmethod
     def batch_commit_weights(netuids: 'Any', commit_hashes: 'Any') -> Call:
         'Allows a hotkey to commit weight hashes for multiple netuids as a batch.  # Arguments * `origin`: The caller, a hotkey who wishes to set their weights.  * `netuids`: The network uids we are setting these weights on.  * `commit_hashes`: The commit hashes to commit.  # Events * `WeightsSet`: On successfully setting the weights on chain. * `BatchWeightsCompleted`: On success of the batch. * `BatchCompletedWithErrors`: On failure of any of the weights in the batch. * `BatchWeightItemFailed`: On failure for each failed item in the batch.'
         return Call('SubtensorModule', 'batch_commit_weights', {'netuids': netuids, 'commit_hashes': commit_hashes})

@@ -122,6 +122,64 @@ where
     pub approvals: BoundedVec<AccountId, MaxApprovals>,
 }
 
+/// Scoped evidence that the current inner call received both approvals.
+#[derive(Clone)]
+struct DualApproval<AccountId>(AccountId, AccountId, AccountId);
+
+struct DualApprovalGuard<AccountId: 'static>(Option<DualApproval<AccountId>>);
+
+impl<AccountId: 'static> Drop for DualApprovalGuard<AccountId> {
+    fn drop(&mut self) {
+        frame::deps::frame_support::dispatch_context::with_context::<DualApproval<AccountId>, _>(
+            |value| match self.0.take() {
+                Some(previous) => value.set(previous),
+                None => value.clear(),
+            },
+        );
+    }
+}
+
+/// True only during dispatch by a completed two-of-two multisig for these signatories.
+pub fn has_joint_approval<AccountId: Eq + 'static>(
+    origin: &AccountId,
+    first: &AccountId,
+    second: &AccountId,
+) -> bool {
+    frame::deps::frame_support::dispatch_context::with_context::<DualApproval<AccountId>, _>(
+        |value| {
+            value.get().is_some_and(|DualApproval(id, a, b)| {
+                id == origin && ((a == first && b == second) || (a == second && b == first))
+            })
+        },
+    )
+    .unwrap_or(false)
+}
+
+fn with_joint_approval<AccountId: Clone + 'static, R>(
+    id: &AccountId,
+    signatories: &[AccountId],
+    threshold: u16,
+    dispatch: impl FnOnce() -> R,
+) -> R {
+    use frame::deps::frame_support::dispatch_context::{run_in_context, with_context};
+    let [a, b] = signatories else {
+        return dispatch();
+    };
+    if threshold != 2 {
+        return dispatch();
+    }
+    run_in_context(|| {
+        let previous = with_context::<DualApproval<AccountId>, _>(|value| {
+            let previous = value.get().cloned();
+            value.set(DualApproval(id.clone(), a.clone(), b.clone()));
+            previous
+        })
+        .flatten();
+        let _guard = DualApprovalGuard(previous);
+        dispatch()
+    })
+}
+
 type CallHash = [u8; 32];
 
 enum CallOrHash<T: Config> {
@@ -863,9 +921,13 @@ impl<T: Config> Pallet<T> {
                     let remaining_unreserved = T::Currency::unreserve(&who, excess);
                     if !remaining_unreserved.is_zero() {
                         defensive!(
-								"Failed to unreserve for full amount for multisig. (Call Hash, Requested, Actual): ",
-								(call_hash, excess, excess.saturating_sub(remaining_unreserved))
-							);
+                            "Failed to unreserve for full amount for multisig. (Call Hash, Requested, Actual): ",
+                            (
+                                call_hash,
+                                excess,
+                                excess.saturating_sub(remaining_unreserved)
+                            )
+                        );
                     }
                 }
 
@@ -948,7 +1010,9 @@ impl<T: Config> Pallet<T> {
                 <Multisigs<T>>::remove(&id, call_hash);
                 T::Currency::unreserve(&m.depositor, m.deposit);
 
-                let result = call.dispatch(RawOrigin::Signed(id.clone()).into());
+                let result = with_joint_approval(&id, &signatories, threshold, || {
+                    call.dispatch(RawOrigin::Signed(id.clone()).into())
+                });
                 Self::deposit_event(Event::MultisigExecuted {
                     approving: who,
                     timepoint,

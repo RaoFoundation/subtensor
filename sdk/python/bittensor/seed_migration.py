@@ -78,7 +78,11 @@ def read_mnemonic_and_passphrase(
 
 
 def reject_unsupported_tx_options(
-    app_ctx: Any, command: str, *, allow_external_signer: bool = False
+    app_ctx: Any,
+    command: str,
+    *,
+    allow_external_signer: bool = False,
+    allow_mev_shield: bool = False,
 ) -> None:
     """Refuse tx-global flags that a specialized PQ migration/freeze command ignores."""
     if hasattr(app_ctx, "proxy_for"):
@@ -100,7 +104,7 @@ def reject_unsupported_tx_options(
     if getattr(app_ctx, "signatory_wallet", None) or getattr(app_ctx, "signatory_wallets", None):
         app_ctx.output.error(f"{command} does not support --signatory")
         raise typer.Exit(2)
-    if getattr(app_ctx, "mev_shield", None) is True:
+    if not allow_mev_shield and getattr(app_ctx, "mev_shield", None) is True:
         app_ctx.output.error(f"{command} does not support --mev-shield")
         raise typer.Exit(2)
     if allow_external_signer:
@@ -479,8 +483,8 @@ def submit_proof_package(
             if not isinstance(raw_commitment, dict):
                 raise ValueError("proof package is missing commitment")
             alg = str(raw_commitment.get("alg", ""))
-            if alg not in {"MlDsa65", "P384Rolling"}:
-                raise ValueError("proof package commitment has an unsupported algorithm")
+            if alg != {"ml-dsa-65": "MlDsa65", "p384-rolling": "P384Rolling"}[scheme]:
+                raise ValueError("proof package commitment algorithm does not match its scheme")
             commit_hash = bytes.fromhex(str(raw_commitment["hash"]).removeprefix("0x"))
             if len(commit_hash) != 32:
                 raise ValueError("proof package commitment hash must be 32 bytes")
@@ -599,10 +603,22 @@ def submit_proof_package(
                     "wait for finalization before retrying"
                 )
         frozen = await _query_frozen(substrate, finalized)
-        if is_slh:
-            assert pq_public_bytes is not None
+        direct_public = pq_public_bytes
+        direct_scheme = "SlhDsaShake128s"
+        if alg == "MlDsa65" and (bound is not None or mirrored_bound is not None):
+            # The first spend reveals this key and removes the original commitment.
+            # Older offline packages carry only its hash: recover the public key
+            # from the revealed side, including for one-sided H160 repairs.
+            record = bound if bound is not None else mirrored_bound
+            if not isinstance(record, dict) or record.get("public") is None:
+                raise ValueError("invalid revealed ML-DSA binding")
+            direct_public = pq.public_bytes(record["public"])
+            if len(direct_public) != 1952 or pq.commitment(direct_public) != commit_hash.hex():
+                raise ValueError("on-chain ML-DSA binding does not match this proof package")
+            direct_scheme = "MlDsa65"
+        if direct_public is not None:
             if kind != "evm":
-                if binding_matches(bound, None, pq_public_bytes, b"", "SlhDsaShake128s"):
+                if binding_matches(bound, existing_committed, direct_public, b"", direct_scheme):
                     return None
                 if (
                     bound is not None or existing_committed is not None
@@ -611,9 +627,11 @@ def submit_proof_package(
                         "on-chain PQ key or commitment does not match this proof package"
                     )
             else:
-                h160_ok = binding_matches(bound, None, pq_public_bytes, b"", "SlhDsaShake128s")
+                h160_ok = binding_matches(
+                    bound, existing_committed, direct_public, b"", direct_scheme
+                )
                 native_ok = binding_matches(
-                    mirrored_bound, None, pq_public_bytes, b"", "SlhDsaShake128s"
+                    mirrored_bound, mirrored_committed, direct_public, b"", direct_scheme
                 )
                 if h160_ok and native_ok:
                     return None
@@ -663,31 +681,30 @@ def submit_proof_package(
                     "migrate to ml-dsa-65 or slh-dsa-shake-128s"
                 )
 
-        if is_slh:
-            assert pq_public_bytes is not None
+        if direct_public is not None:
             if kind == "ledger":
                 function = "migrate_with_seed_proof"
                 params = {
                     "address": target,
                     "statement": "LedgerEd25519Bip32",
-                    "scheme": "SlhDsaShake128s",
-                    "pq_public": pq_public_bytes,
+                    "scheme": direct_scheme,
+                    "pq_public": direct_public,
                     "proof": receipt,
                 }
             elif kind == "mini-secret":
                 function = "migrate_with_proof"
                 params = {
                     "address": target,
-                    "scheme": "SlhDsaShake128s",
-                    "pq_public": pq_public_bytes,
+                    "scheme": direct_scheme,
+                    "pq_public": direct_public,
                     "proof": receipt,
                 }
             else:
                 function = "migrate_h160_with_proof"
                 params = {
                     "address": target,
-                    "scheme": "SlhDsaShake128s",
-                    "pq_public": pq_public_bytes,
+                    "scheme": direct_scheme,
+                    "pq_public": direct_public,
                     "proof": receipt,
                 }
         elif kind == "ledger":
@@ -720,18 +737,17 @@ def submit_proof_package(
         )
         if not report.is_success:
             raise ValueError(f"unsigned migration failed: {report.error_message}")
-        if is_slh:
-            assert pq_public_bytes is not None
+        if direct_public is not None:
             stored = await substrate.query(
                 "PqKeys", storage_item, [query_key], block_hash=report.block_hash
             )
-            if not binding_matches(stored, None, pq_public_bytes, b"", "SlhDsaShake128s"):
+            if not binding_matches(stored, None, direct_public, b"", direct_scheme):
                 raise ValueError("on-chain PQ key did not match the proof package")
             if kind == "evm":
                 mirrored = await substrate.query(
                     "PqKeys", "PqKeyOf", [public_ss58], block_hash=report.block_hash
                 )
-                if not binding_matches(mirrored, None, pq_public_bytes, b"", "SlhDsaShake128s"):
+                if not binding_matches(mirrored, None, direct_public, b"", direct_scheme):
                     raise ValueError("on-chain native PQ key mirror did not match the H160 PQ key")
         else:
             stored = await substrate.query(
@@ -824,6 +840,7 @@ def migrate_seed(
     role: str = "coldkey",
     use_mnemonic: bool = False,
     classical_scheme_name: str = "sr25519",
+    recovery_slh_public: bytes | None = None,
 ):
     """Derive, save an encrypted PQ key, prove locally, submit unsigned, and verify."""
     reject_unsupported_tx_options(app_ctx, f"{kind} migration")
@@ -985,10 +1002,8 @@ def migrate_seed(
                 if role == "hotkey"
                 else source.get_coldkey(source_password)
             )
-            mini = (
-                pq.mini_secret(source, keypair, seed_stdin=seed_stdin)
-                if role == "coldkey"
-                else pq.mini_secret(source, keypair, seed_stdin=seed_stdin, role=role)
+            mini = pq.mini_secret(
+                source, keypair, seed_stdin=seed_stdin, role=role, password=source_password
             )
             classical_scheme = 1 if keypair.crypto_type == wallets.CRYPTO_ED25519 else 0
             target = address
@@ -1166,33 +1181,32 @@ def migrate_seed(
     is_slh = migration_type == "slh-dsa-shake-128s"
     save_role_kwargs = {"role": role} if role != "coldkey" else {}
     try:
-        if substrate_mnemonic_mode:
-            if not derivation_path and not effective_passphrase:
-                base_mini = bytes(bittensor_core.mini_secret_from_mnemonic(phrase))
-                key = (
-                    bittensor_core.SlhPqMigrationKeypair.from_mini_secret(base_mini)
-                    if is_slh
-                    else bittensor_core.PqMigrationKeypair.from_mini_secret(base_mini)
+        if kind == "mini-secret" and not derivation_path:
+            if substrate_mnemonic_mode:
+                mini = bytes(
+                    bittensor_core.mini_secret_from_mnemonic(phrase, effective_passphrase or None)
                 )
-            else:
-                suri_pq_seed = bytes(
-                    bittensor_core.derive_substrate_suri_pq_seed(
-                        phrase,
-                        effective_passphrase or None,
-                        derivation_path,
-                        classical_scheme,
-                    )
+            expected_slh = recovery_slh_public
+            if (
+                is_slh
+                and isinstance(bound, dict)
+                and bound.get("scheme") in ("SlhDsaShake128s", "slhDsaShake128s")
+            ):
+                on_chain = pq.public_bytes(bound["public"])
+                if expected_slh is not None and on_chain != expected_slh:
+                    raise ValueError("requested SLH recovery key differs from the on-chain binding")
+                expected_slh = on_chain
+            key = pq.substrate_base_migration_key(mini, migration_type, expected_slh)
+        elif substrate_mnemonic_mode:
+            suri_pq_seed = bytes(
+                bittensor_core.derive_substrate_suri_pq_seed(
+                    phrase, effective_passphrase or None, derivation_path, classical_scheme
                 )
-                key = (
-                    bittensor_core.SlhPqMigrationKeypair.from_mini_secret(suri_pq_seed)
-                    if is_slh
-                    else bittensor_core.PqMigrationKeypair.from_pq_seed(suri_pq_seed)
-                )
-        elif kind == "mini-secret":
+            )
             key = (
-                bittensor_core.SlhPqMigrationKeypair.from_mini_secret(mini)
+                bittensor_core.SlhPqMigrationKeypair.from_mini_secret(suri_pq_seed)
                 if is_slh
-                else bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
+                else bittensor_core.PqMigrationKeypair.from_pq_seed(suri_pq_seed)
             )
         else:
             derived_pq_seed = bytes(getattr(bittensor_core, f"derive_{kind}_pq_seed")(seed, path))
@@ -1755,7 +1769,19 @@ def h160_status(app_ctx, address: str):
     native_present = (
         isinstance(mirrored, dict) and mirrored.get("public") is not None
     ) or isinstance(mirrored_commitment, dict)
-    if active:
+    frozen_rolling = (
+        frozen
+        and commitment_links_match
+        and commitments_equal
+        and _commitment_alg_name(commitment) in ("P384Rolling", "p384Rolling")
+    )
+    if frozen_rolling:
+        note = (
+            "EC freeze disables this P-384 signing key. If you have the original Ethereum "
+            "mnemonic, its passphrase and derivation path, use a seed proof to recover to "
+            "ML-DSA-65 or SLH-DSA-SHAKE-128s before submitting an EVM transaction."
+        )
+    elif active:
         note = "Ordinary Ethereum ECDSA transactions are refused; use PQ-signed evm_call."
     elif commitments_equal and not commitment_links_match:
         note = (
@@ -1795,6 +1821,7 @@ def h160_status(app_ctx, address: str):
             "commitment_mirror_matches": commitment_mirror_matches,
             "pq_fingerprint": pq.fingerprint(public) if public is not None else None,
             "evm_enforcement": active,
+            "pq_evm_call_available": active and not frozen_rolling,
             "frozen": frozen,
             "mirrored": mirrored_fields,
             "binding": binding_fields,

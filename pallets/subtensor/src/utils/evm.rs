@@ -88,6 +88,36 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InvalidRecoveredPublicKey
         );
 
+        Self::record_evm_key_association(netuid, uid, hotkey, evm_key)
+    }
+
+    pub(crate) fn do_associate_pq_evm_key(
+        origin: OriginFor<T>,
+        netuid: NetUid,
+        hotkey: T::AccountId,
+        evm_key: H160,
+    ) -> dispatch::DispatchResult {
+        let who = ensure_signed(origin)?;
+        ensure!(
+            T::HotkeyOwnerPolicy::allows_pq_evm_association(&who, &hotkey, evm_key),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
+        ensure!(
+            Self::get_owning_coldkey_for_hotkey(&hotkey) != DefaultAccount::<T>::get(),
+            Error::<T>::NonAssociatedColdKey
+        );
+        let uid = Self::get_uid_for_net_and_hotkey(netuid, &hotkey)?;
+        Self::ensure_evm_key_associate_rate_limit(netuid, uid)?;
+        Self::record_evm_key_association(netuid, uid, hotkey, evm_key)
+    }
+
+    fn record_evm_key_association(
+        netuid: NetUid,
+        uid: u16,
+        hotkey: T::AccountId,
+        evm_key: H160,
+    ) -> dispatch::DispatchResult {
         Self::ensure_evm_address_index_capacity(netuid, uid, evm_key)?;
 
         let current_block_number = Self::get_current_block_as_u64();

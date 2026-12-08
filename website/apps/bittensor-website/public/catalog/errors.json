@@ -294,8 +294,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 366,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L366",
+          "line": 455,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L455",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -519,8 +519,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 368,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L368",
+          "line": 457,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L457",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1894,8 +1894,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 372,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L372",
+          "line": 461,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L461",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1912,8 +1912,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 352,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L352",
+          "line": 441,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L441",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1930,8 +1930,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 348,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L348",
+          "line": 437,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L437",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2668,8 +2668,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 362,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L362",
+          "line": 451,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L451",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2832,6 +2832,24 @@
           "path": "pallets/subtensor/src/macros/errors.rs",
           "line": 471,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L471",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "HotkeyStillInUse": {
+      "code": "policy_violation",
+      "description": "Something still refers to the hotkey: stake, a registration, children, take, a root fund or claim, an auto-stake route, swap lineage, voting power, a lease payout, a gamma deposit, a service, collateral or a lock. Clear it before releasing the hotkey.",
+      "docs_url": "/docs/errors/chain/HotkeyStillInUse",
+      "markdown_url": "/llms.mdx/docs/errors/chain/HotkeyStillInUse/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 514,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L514",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3252,8 +3270,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 370,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L370",
+          "line": 459,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L459",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3441,8 +3459,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 360,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L360",
+          "line": 449,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L449",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3658,8 +3676,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 364,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L364",
+          "line": 453,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L453",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5097,8 +5115,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 354,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L354",
+          "line": 443,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L443",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5645,8 +5663,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 374,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L374",
+          "line": 463,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L463",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7356,8 +7374,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 350,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L350",
+          "line": 439,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L439",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7572,8 +7590,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 358,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L358",
+          "line": 447,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L447",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7590,8 +7608,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 356,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L356",
+          "line": 445,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L445",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]

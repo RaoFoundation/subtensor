@@ -17,6 +17,7 @@ version = "0.5.0"
 authors = ["Eric Schorn <eschorn@integritychain.com>"]
 build = false
 exclude = [
+    ".cargo_vcs_info.json",
     "tests/nist_vectors/*",
     "!tests/nist_vectors/SLH-DSA-keyGen-FIPS205/",
 ]

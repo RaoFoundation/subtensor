@@ -87,6 +87,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "check_derived",
     },
     "SubtensorModule": {
+        # Both the mapped H160 wallet and its hotkey approve this call via Multisig.
+        "associate_pq_evm_key",
         # sudo/admin/root-origin operations — deliberately not agent-executable
         "sudo_set_max_childkey_take",
         "sudo_set_min_childkey_take",

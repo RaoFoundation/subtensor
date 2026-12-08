@@ -58,6 +58,11 @@ export default function Page() {
             .
           </p>
           <p>
+            Pause confidential submissions two Aura slots before a roster rotation. Each new
+            authority must author and announce its ML-KEM key. Verify that every upcoming author
+            advertises a current <code>MevShield.NextKey</code> before resuming shielded traffic.
+          </p>
+          <p>
             Root governance controls a reversible <code>EcFrozen</code> switch so classical EC
             authorization can be suspended only after validator, wallet, and governance readiness
             checks are satisfied.

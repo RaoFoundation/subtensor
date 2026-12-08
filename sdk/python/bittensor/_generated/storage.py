@@ -556,6 +556,8 @@ class HashedAccounts:
     EvmAliases = Item('HashedAccounts', 'EvmAliases', 'AccountId32')
     MlDsaAccounts = Item('HashedAccounts', 'MlDsaAccounts', 'MlDsaAccountRecord')
     DerivedAuthorities = Item('HashedAccounts', 'DerivedAuthorities', 'DerivedAuthorityRecord')
+    VerifiedDerivedPq = Item('HashedAccounts', 'VerifiedDerivedPq', '()')
+    DerivedPqVerification = Item('HashedAccounts', 'DerivedPqVerification', '(u8, Option<AccountId32>, bool)')
     StatelessPqAuthorities = Item('HashedAccounts', 'StatelessPqAuthorities', '()')
 
 class PqKeys:
@@ -565,6 +567,7 @@ class PqKeys:
     PqCommitmentOfH160 = Item('PqKeys', 'PqCommitmentOfH160', 'KeyCommitment')
     PqCommitmentAccountOfH160 = Item('PqKeys', 'PqCommitmentAccountOfH160', 'AccountId32')
     PqCommitmentH160OfAccount = Item('PqKeys', 'PqCommitmentH160OfAccount', 'H160')
+    CommitmentIndexRepair = Item('PqKeys', 'CommitmentIndexRepair', 'Option<H160>')
     EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
     MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')
     MigrationsBlockNumber = Item('PqKeys', 'MigrationsBlockNumber', 'u32')

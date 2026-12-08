@@ -46,12 +46,17 @@ def pq_public(binding: Any) -> bytes:
 
 
 async def submit_pq_call(
-    client: Any, call: Any, signer: PqMigrationSigner, *, finalize: bool = True
+    client: Any,
+    call: Any,
+    signer: PqMigrationSigner,
+    *,
+    finalize: bool = True,
+    shielded: bool = False,
 ):
     return await client.submit_call(
         call,
         signer,
-        shielded=False,
+        shielded=shielded,
         wait_for_inclusion=True,
         wait_for_finalization=finalize,
     )

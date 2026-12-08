@@ -67,7 +67,8 @@ fn warp_sync_provider(
         backend,
         authority_set,
         warp_sync_config.into_hard_forks(trusted_checkpoint),
-    );
+    )
+    .with_verified_state_import();
     let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
         Some(initial_set_id) => Arc::new(grandpa_warp_sync::InitialSetIdProvider::new(
             inner,

@@ -55,7 +55,11 @@ import typer
 
 from .. import calls
 from ..executor import nest_origin_wrappers
-from ..shielding import ACCOUNT_REGISTRATION_CALLS, contains_account_registration
+from ..shielding import (
+    ACCOUNT_REGISTRATION_CALLS,
+    contains_account_registration,
+    ensure_shield_fallback_allowed,
+)
 from . import multisig_helpers as ms_helpers
 from .call_names import resolve_builder_params
 from .context import ctx_of
@@ -685,6 +689,7 @@ async def _honor_shield(
             ),
         )
         raise typer.Exit(2)
+    await ensure_shield_fallback_allowed(client._substrate)
     app_ctx.output.message(
         "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
     )

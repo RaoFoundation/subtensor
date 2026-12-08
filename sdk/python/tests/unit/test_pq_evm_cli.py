@@ -178,6 +178,8 @@ async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypat
                 return expected
             if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
                 return public.ss58_address
+            if storage == ("PqKeys", "PqCommitmentH160OfAccount"):
+                return "0x" + h160.hex()
             raise AssertionError(storage)
 
     monkeypatch.setattr(pq, "_password", lambda *args, **kwargs: "test-password")
@@ -191,6 +193,7 @@ async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypat
         (("PqKeys", "PqCommitmentOfH160"), ["0x" + h160.hex()]),
         (("PqKeys", "PqCommitmentOf"), [pq._mapped_ss58(mapped)]),
         (("PqKeys", "PqCommitmentAccountOfH160"), ["0x" + h160.hex()]),
+        (("PqKeys", "PqCommitmentH160OfAccount"), [pq._mapped_ss58(mapped)]),
     ]
     # Generic signing repeats the authority query. The first recovered migration
     # signer must retain its seed rather than expose only a rolling keypair.

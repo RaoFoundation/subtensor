@@ -442,6 +442,28 @@ mod tests {
     }
 
     #[test]
+    fn migrated_h160_association_requires_full_proxy_authority() {
+        let call = RuntimeCall::SubtensorModule(pallet_subtensor::Call::associate_pq_evm_key {
+            netuid: 1.into(),
+            hotkey: crate::AccountId::new([1; 32]),
+            evm_key: sp_core::H160::repeat_byte(2),
+        });
+        for proxy_type in all_proxy_types() {
+            let permitted = proxy_type == ProxyType::Any;
+            assert_eq!(
+                proxy_type_filter(&proxy_type, &call),
+                permitted,
+                "{proxy_type:?}"
+            );
+            assert_eq!(
+                allowed_calls(proxy_type).contains("SubtensorModule::associate_pq_evm_key"),
+                permitted,
+                "{proxy_type:?}",
+            );
+        }
+    }
+
+    #[test]
     fn any_allows_everything_and_deprecated_allow_nothing() {
         assert_eq!(
             allowed_calls(ProxyType::Any),

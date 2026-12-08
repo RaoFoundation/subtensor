@@ -14,6 +14,7 @@ pub use subtensor_hashed::{Descriptor, Proof, RegistrationDescriptor, Scheme};
 mod benchmarking;
 #[cfg(test)]
 mod falcon_tests;
+mod migrations;
 mod mldsa;
 #[cfg(test)]
 mod mldsa_tests;
@@ -21,6 +22,16 @@ mod mldsa_tests;
 mod tests;
 pub mod weights;
 pub use mldsa::*;
+
+/// Distinguishes committed classical keys from permanently PQ-only authorities.
+pub trait ExternalAuthority: frame_support::traits::Contains<sp_runtime::AccountId32> {
+    fn is_committed(account: &sp_runtime::AccountId32) -> bool {
+        Self::contains(account)
+    }
+
+    /// Upper bound for checking the external permanent PQ storage bindings.
+    fn pq_query_weight() -> frame_support::weights::Weight;
+}
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::{
@@ -241,12 +252,15 @@ pub mod pallet {
         type Enabled: Get<bool>;
         /// External permanent PQ bindings (for example `pallet-pq-keys`) treated
         /// as meeting `Committed`/`PqRequired` security floors with leaf dependency `(0, 1)`.
-        type ExternalPqAuthority: frame_support::traits::Contains<AccountId32>;
+        type ExternalPqAuthority: ExternalAuthority;
         type OnRegister: OnRegister;
         type WeightInfo: WeightInfo;
     }
 
+    use crate::migrations::STORAGE_VERSION;
+
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     /// Initial shared registration reserve, supplied by the stable metadata default.
@@ -281,6 +295,28 @@ pub mod pallet {
     #[pallet::getter(fn derived_authorities)]
     pub type DerivedAuthorities<T: Config> =
         StorageMap<_, Blake2_128Concat, AccountId32, DerivedAuthorityRecord>;
+
+    /// Immutable derived records whose quorum was verified with scheme-aware
+    /// external authority checks. Older records retain their original encoding.
+    #[pallet::storage]
+    pub type VerifiedDerivedPq<T: Config> = StorageMap<_, Blake2_128Concat, AccountId32, ()>;
+
+    /// Cursor for upgrading immutable, pre-version-1 derived quorum records.
+    /// The tuple stores the dependency depth, last visited account and whether
+    /// a later pass must visit deeper records.
+    #[pallet::storage]
+    pub type DerivedPqVerification<T> = StorageValue<_, (u8, Option<AccountId32>, bool)>;
+
+    #[pallet::hooks]
+    impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+        fn on_runtime_upgrade() -> Weight {
+            crate::migrations::install::<T>()
+        }
+
+        fn on_initialize(_: BlockNumberFor<T>) -> Weight {
+            crate::migrations::verify_next_record::<T>()
+        }
+    }
 
     /// Stateless fixed PQ keys (`FixedMlDsa65`, `FixedFalcon512`, `FixedFalcon1024`) that have
     /// opted into creating protected derived accounts, recording their PQ security floor on-chain

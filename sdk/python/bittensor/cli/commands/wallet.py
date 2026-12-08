@@ -2282,6 +2282,11 @@ def migrate_wallet(
             "(with --mnemonic-stdin)."
         ),
     ),
+    recovery_slh_public: Optional[str] = typer.Option(
+        None,
+        "--recover-slh-public",
+        help="Recover an existing SLH key by its 32-byte public key, including offline with --zk.",
+    ),
     classical_scheme: str = typer.Option(
         "sr25519",
         "--classical-scheme",
@@ -2340,6 +2345,28 @@ def migrate_wallet(
         proof_out = proof_out.default
     if isinstance(proof_in, typer.models.OptionInfo):
         proof_in = proof_in.default
+    if isinstance(recovery_slh_public, typer.models.OptionInfo):
+        recovery_slh_public = recovery_slh_public.default
+    expected_slh = None
+    if recovery_slh_public is not None:
+        if (
+            not zk
+            or ledger
+            or proof_in is not None
+            or migration_type != "slh-dsa-shake-128s"
+            or derivation_path not in ("", "m/44'/354'/0'/0'/0'")
+        ):
+            app_ctx.output.error(
+                "--recover-slh-public requires base --zk --type slh-dsa-shake-128s"
+            )
+            raise typer.Exit(2)
+        try:
+            expected_slh = pq.public_bytes(recovery_slh_public)
+            if len(expected_slh) != 32:
+                raise ValueError()
+        except ValueError:
+            app_ctx.output.error("--recover-slh-public requires 32 hex bytes")
+            raise typer.Exit(2)
     role = "hotkey" if hotkey else "coldkey"
     allow_external_signer = bool(generate_pq and not zk and not ledger and proof_in is None)
     reject_unsupported_tx_options(
@@ -2448,6 +2475,7 @@ def migrate_wallet(
                 role=role,
                 use_mnemonic=True,
                 classical_scheme_name=classical_scheme,
+                recovery_slh_public=expected_slh,
             )
             return
         try:
@@ -2479,6 +2507,7 @@ def migrate_wallet(
             genesis_hash=genesis_hash,
             proof_out=proof_out,
             role=role,
+            recovery_slh_public=expected_slh,
         )
         return
     uses_external = (
@@ -2658,12 +2687,17 @@ def migrate_wallet(
                 key = None
                 rolling = None
             else:
-                secret = (
-                    pq.mini_secret(source, signing_kp, seed_stdin=seed_stdin)
-                    if role == "coldkey"
-                    else pq.mini_secret(source, signing_kp, seed_stdin=seed_stdin, role=role)
+                secret = pq.mini_secret(
+                    source, signing_kp, seed_stdin=seed_stdin, role=role, password=source_password
                 )
-                key = pq.keypair_class(migration_type).from_mini_secret(secret)
+                expected_slh = None
+                if (
+                    migration_type == "slh-dsa-shake-128s"
+                    and isinstance(bound, dict)
+                    and bound.get("scheme") in ("SlhDsaShake128s", "slhDsaShake128s")
+                ):
+                    expected_slh = pq.public_bytes(bound["public"])
+                key = pq.substrate_base_migration_key(secret, migration_type, expected_slh)
                 rolling = key.p384_rolling_keypair(0) if migration_type == "p384-rolling" else None
     except (KeyfileError, ValueError, OSError) as error:
         _report_unlock_error(app_ctx, error)
@@ -2770,18 +2804,17 @@ def migrate_wallet(
     }
     if role != "coldkey":
         fields["role"] = role
-    app_ctx.output.detail("PQ migration binding", fields)
     if generate_pq:
         warning = (
-            "This PQ secret is independent of the source mnemonic/seed; back it up separately. "
-            "Losing it after an EC freeze permanently locks the account unless you can prove "
-            "the original seed or mnemonic."
+            "Back up the independently generated PQ secret before binding. Once binding succeeds, "
+            "losing this secret and its backups permanently locks this account. The original "
+            "seed or mnemonic cannot recover it, even before an EC freeze."
         )
         if app_ctx.output.json_mode:
             fields["warning"] = warning
-            app_ctx.output.detail("PQ migration binding", fields)
-        else:
-            app_ctx.output.alert(warning)
+    app_ctx.output.detail("PQ migration binding", fields)
+    if generate_pq and not app_ctx.output.json_mode:
+        app_ctx.output.alert(warning)
     app_ctx.confirm(f"Bind this PQ key to {address}?")
     password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
     if password is None:
@@ -3012,7 +3045,27 @@ def pq_status(
         if wallet is None
         else (pq.wallet_scheme(wallet) if role == "coldkey" else pq.wallet_scheme(wallet, role))
     )
-    if public is not None:
+    if local and linked and local_scheme == "p384-rolling" and scheme == "ml-dsa-65":
+        expected = (
+            pq.commitment(public)
+            if public is not None
+            else pq.public_bytes(commitment["hash"]).hex()
+        )
+        metadata = pq.wallet_public_metadata(wallet, role) or {}
+        transition_commitment = metadata.get("pqTransitionCommitment")
+        if transition_commitment is not None:
+            local_wallet_match = transition_commitment == expected
+        elif resolve_rolling_index:
+            try:
+                unlocked = pq.unlock_pq_signer(wallet, role=role, **_unlock_options(app_ctx))
+                local_wallet_match = pq.commitment(bytes(unlocked.public_key)) == expected
+            except (ValueError, TypeError, OSError) as error:
+                local_wallet_match = None
+                rolling_index_error = str(error)
+        else:
+            local_wallet_match = None
+            rolling_index_note = "Use --resolve-rolling-index to verify the ML-DSA key."
+    elif public is not None:
         local_wallet_match = bool(
             local
             and linked
@@ -3056,11 +3109,7 @@ def pq_status(
             local_wallet_match = True
         elif expected_hash is not None and resolve_rolling_index:
             try:
-                unlocked = (
-                    pq.unlock_pq_signer(wallet)
-                    if role == "coldkey"
-                    else pq.unlock_pq_signer(wallet, role=role)
-                )
+                unlocked = pq.unlock_pq_signer(wallet, role=role, **_unlock_options(app_ctx))
                 rolling_key = pq.recover_rolling_keypair(unlocked, expected_hash)
                 rolling_index = rolling_key.index
                 fp = pq.fingerprint(bytes(rolling_key.public_key))

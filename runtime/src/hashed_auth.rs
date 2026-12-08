@@ -1290,16 +1290,40 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         Ok(())
     }
 
+    #[cfg(feature = "runtime-benchmarks")]
+    fn setup_freeze_benchmark() -> DispatchResult {
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, MAX_DERIVED_DEPTH,
+            MAX_DERIVED_NODES,
+        };
+        // The shared benchmark graph is a 100-of-100 quorum with 1,023
+        // expanded nodes and depth 15. Its outer derivative reaches both limits.
+        let parent = setup_pq_benchmark_graph(&AccountId::new([0x53; 32]))?;
+        let descriptor = DerivedDescriptor::Derivative {
+            parent: parent.clone(),
+            index: 0,
+        };
+        let sudo_key = descriptor.account_id();
+        DerivedAuthorities::<Runtime>::insert(
+            &sudo_key,
+            DerivedAuthorityRecord {
+                descriptor,
+                pq_dependencies: alloc::vec![parent]
+                    .try_into()
+                    .map_err(|_| DispatchError::Other("BenchmarkProofBound"))?,
+                depth: MAX_DERIVED_DEPTH,
+                nodes: MAX_DERIVED_NODES,
+            },
+        );
+        pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&sudo_key, ());
+        pallet_sudo::Key::<Runtime>::put(sudo_key);
+        Ok(())
+    }
+
     fn ensure_can_freeze() -> DispatchResult {
         if let Some(sudo_key) = pallet_sudo::Key::<Runtime>::get() {
-            let is_pq_safe = crate::PqKeys::is_non_ecc_pq_bound(&sudo_key)
-                || matches!(
-                    crate::HashedAccounts::authentication_kind(&sudo_key),
-                    pallet_hashed_accounts::AuthenticationKind::MlDsa
-                        | pallet_hashed_accounts::AuthenticationKind::DerivedPq
-                )
-                || crate::HashedAccounts::is_stateless_pq_authority(&sudo_key)
-                || is_current_pq_outer_signer(&sudo_key);
+            let mut remaining = pallet_hashed_accounts::MAX_DERIVED_NODES;
+            let is_pq_safe = can_authorize_during_freeze(&sudo_key, 0, &mut remaining);
             ensure!(
                 is_pq_safe,
                 pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
@@ -1309,13 +1333,70 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
     }
 }
 
-/// Exposes permanent `pallet-pq-keys` bindings to `pallet-hashed-accounts`
-/// so directly PQ-bound accounts satisfy `Committed`/`PqRequired` authority
-/// floors and act as leaf PQ dependencies for derived accounts.
+/// A multisig must be able to collect its full threshold after freezing. A
+/// protected quorum only proves that at least one member is PQ-authenticated.
+fn can_authorize_during_freeze(account: &AccountId, depth: u8, remaining: &mut u32) -> bool {
+    use pallet_hashed_accounts::{DerivedAuthorities, DerivedDescriptor};
+    if depth > pallet_hashed_accounts::MAX_DERIVED_DEPTH || *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    if crate::PqKeys::is_non_ecc_pq_bound(account)
+        || crate::HashedAccounts::is_registered_mldsa(account)
+        || crate::HashedAccounts::is_stateless_pq_authority(account)
+        || is_current_pq_outer_signer(account)
+    {
+        return true;
+    }
+    let Some(record) = DerivedAuthorities::<Runtime>::get(account) else {
+        return false;
+    };
+    match record.descriptor {
+        DerivedDescriptor::Multisig {
+            threshold,
+            signatories,
+        } => {
+            signatories
+                .iter()
+                .filter(|signer| can_authorize_during_freeze(signer, depth + 1, remaining))
+                .take(usize::from(threshold))
+                .count()
+                == usize::from(threshold)
+        }
+        DerivedDescriptor::Derivative { parent, .. } => {
+            can_authorize_during_freeze(&parent, depth + 1, remaining)
+        }
+        DerivedDescriptor::PureProxy { .. } => {
+            // The original grant may have been removed or replaced. An active
+            // Any grant permits the nested Sudo call (including after a delay).
+            crate::pallet_proxy::Proxies::<Runtime>::get(account)
+                .0
+                .iter()
+                .any(|grant| {
+                    grant.proxy_type == crate::ProxyType::Any
+                        && compatible_authority(account, &grant.delegate)
+                        && can_authorize_during_freeze(&grant.delegate, depth + 1, remaining)
+                })
+        }
+    }
+}
+
+/// External committed accounts include rolling ECC signers. Only non-ECC
+/// bindings can serve as permanent PQ dependencies or PQ-required delegates.
 pub struct PqKeysExternalAuthority;
 impl frame_support::traits::Contains<AccountId> for PqKeysExternalAuthority {
     fn contains(account: &AccountId) -> bool {
+        crate::PqKeys::is_non_ecc_pq_bound(account)
+    }
+}
+impl pallet_hashed_accounts::ExternalAuthority for PqKeysExternalAuthority {
+    fn is_committed(account: &AccountId) -> bool {
         crate::PqKeys::is_bound(account)
+    }
+
+    fn pq_query_weight() -> Weight {
+        <<Runtime as pallet_pq_keys::Config>::WeightInfo as pallet_pq_keys::weights::WeightInfo>::check_pq_binding()
+            .saturating_mul(2)
     }
 }
 
@@ -1326,6 +1407,7 @@ impl pallet_pq_keys::MigrationAccountState for PqMigrationAccountState {
         frame_system::Pallet::<Runtime>::providers(account) > 0
             || frame_system::Pallet::<Runtime>::sufficients(account) > 0
             || !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
+            || pallet_subtensor::Owner::<Runtime>::contains_key(account)
             || !pallet_subtensor::StakingHotkeys::<Runtime>::get(account).is_empty()
             || !pallet_subtensor::OwnedHotkeys::<Runtime>::get(account).is_empty()
             || pallet_pq_keys::PqCommitmentOf::<Runtime>::contains_key(account)
@@ -1338,6 +1420,246 @@ mod pq_migration_policy_tests {
     use super::*;
     use frame_support::assert_ok;
     use pallet_pq_keys::{BindGuard, MigrationAccountState};
+
+    #[cfg(feature = "runtime-benchmarks")]
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn freeze_benchmark_reaches_both_governance_graph_bounds() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            assert_ok!(PqBindingGuard::setup_freeze_benchmark());
+            let sudo = pallet_sudo::Key::<Runtime>::get().expect("benchmark Sudo key");
+            let record = pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(&sudo)
+                .expect("benchmark authority graph");
+            assert_eq!(record.depth, pallet_hashed_accounts::MAX_DERIVED_DEPTH);
+            assert_eq!(record.nodes, pallet_hashed_accounts::MAX_DERIVED_NODES);
+            assert_ok!(crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        });
+    }
+
+    #[test]
+    fn registered_unfunded_hotkey_has_migration_state() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            let coldkey = AccountId::new([41; 32]);
+            let hotkey = AccountId::new([42; 32]);
+            assert!(!PqMigrationAccountState::has_state(&hotkey));
+            assert_ok!(crate::SubtensorModule::create_account_if_non_existent(
+                &coldkey, &hotkey
+            ));
+            assert!(PqMigrationAccountState::has_state(&hotkey));
+        });
+    }
+
+    #[cfg(feature = "try-runtime")]
+    #[test]
+    fn incremental_derived_and_h160_repairs_pass_immediate_upgrade_checks() {
+        use frame_support::traits::{OnRuntimeUpgrade, StorageVersion};
+        sp_io::TestExternalities::default().execute_with(|| {
+            StorageVersion::new(0).put::<crate::HashedAccounts>();
+            StorageVersion::new(0).put::<crate::PqKeys>();
+            assert_ok!(crate::HashedAccounts::try_on_runtime_upgrade(true));
+            assert_ok!(crate::PqKeys::try_on_runtime_upgrade(true));
+            assert!(pallet_hashed_accounts::DerivedPqVerification::<Runtime>::exists());
+            assert!(pallet_pq_keys::CommitmentIndexRepair::<Runtime>::exists());
+        });
+    }
+
+    // Existing PQ owners and delegates must regain use of eligible nested authorities after upgrade.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn upgrade_restores_valid_derived_authorities_one_record_per_block() {
+        use frame_support::traits::{GetStorageVersion, Hooks, StorageVersion};
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, DerivedPqVerification,
+            VerifiedDerivedPq,
+        };
+        use pallet_pq_keys::{KeyAlg, KeyCommitment, PqCommitmentOf};
+
+        sp_io::TestExternalities::default().execute_with(|| {
+            let pq = AccountId::new([60; 32]);
+            let p384 = AccountId::new([61; 32]);
+            let commitment = |alg| KeyCommitment {
+                alg,
+                hash: sp_core::H256::repeat_byte(5),
+            };
+            PqCommitmentOf::<Runtime>::insert(&pq, commitment(KeyAlg::MlDsa65));
+            PqCommitmentOf::<Runtime>::insert(&p384, commitment(KeyAlg::P384Rolling));
+            let insert_legacy = |parent: &AccountId, depth: u8| {
+                let descriptor = DerivedDescriptor::Derivative {
+                    parent: parent.clone(),
+                    index: 0,
+                };
+                let id = descriptor.account_id();
+                DerivedAuthorities::<Runtime>::insert(
+                    &id,
+                    DerivedAuthorityRecord {
+                        descriptor: descriptor.clone(),
+                        pq_dependencies: alloc::vec![parent.clone()]
+                            .try_into()
+                            .expect("one dependency"),
+                        depth,
+                        nodes: u32::from(depth).saturating_add(1),
+                    },
+                );
+                (id, descriptor)
+            };
+            let (child, _) = insert_legacy(&pq, 1);
+            let (root, _) = insert_legacy(&child, 2);
+            let (weak, weak_descriptor) = insert_legacy(&p384, 1);
+            StorageVersion::new(0).put::<crate::HashedAccounts>();
+            assert!(!compatible_authority(&pq, &root));
+            crate::HashedAccounts::on_runtime_upgrade();
+            for block in 1..=8 {
+                let before = VerifiedDerivedPq::<Runtime>::iter_keys().count();
+                crate::HashedAccounts::on_initialize(block);
+                let after = VerifiedDerivedPq::<Runtime>::iter_keys().count();
+                assert!(after <= before.saturating_add(1));
+                if block == 1 {
+                    let cursor = DerivedPqVerification::<Runtime>::get();
+                    assert!(matches!(cursor, Some((1, Some(_), _))));
+                    crate::HashedAccounts::on_runtime_upgrade();
+                    assert_eq!(DerivedPqVerification::<Runtime>::get(), cursor);
+                }
+                if block <= 4 {
+                    assert!(!compatible_authority(&pq, &root));
+                }
+            }
+            assert!(compatible_authority(&pq, &child));
+            assert!(compatible_authority(&pq, &root));
+            assert!(!compatible_authority(&pq, &weak));
+            assert!(!DerivedPqVerification::<Runtime>::exists());
+            assert_eq!(
+                crate::HashedAccounts::on_chain_storage_version(),
+                StorageVersion::new(1)
+            );
+            crate::HashedAccounts::on_runtime_upgrade();
+            assert!(!DerivedPqVerification::<Runtime>::exists());
+
+            // A formerly classical dependency can become usable after migration and replay.
+            PqCommitmentOf::<Runtime>::insert(&p384, commitment(KeyAlg::MlDsa65));
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+            assert_ok!(crate::HashedAccounts::register_derived(
+                RuntimeOrigin::signed(weak.clone()),
+                weak_descriptor
+            ));
+            assert!(compatible_authority(&pq, &weak));
+        });
+    }
+
+    #[test]
+    fn external_owner_requires_an_alternative_authority_of_its_own_floor() {
+        use pallet_pq_keys::{KeyAlg, KeyCommitment, PqCommitmentOf};
+        sp_io::TestExternalities::default().execute_with(|| {
+            let rolling = AccountId::new([50; 32]);
+            let alternative = AccountId::new([51; 32]);
+            let pq = AccountId::new([52; 32]);
+            for (account, alg) in [
+                (&rolling, KeyAlg::P384Rolling),
+                (&alternative, KeyAlg::P384Rolling),
+                (&pq, KeyAlg::MlDsa65),
+            ] {
+                PqCommitmentOf::<Runtime>::insert(
+                    account,
+                    KeyCommitment {
+                        alg,
+                        hash: sp_core::H256::repeat_byte(1),
+                    },
+                );
+            }
+            assert!(compatible_authority(&rolling, &alternative));
+            assert!(compatible_authority(&rolling, &pq));
+            assert!(!compatible_authority(&pq, &alternative));
+        });
+    }
+
+    // PROTECTED_REGRESSION: Sudo must preserve enough live PQ approvals to reverse the ECC freeze; changes require explicit human approval.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn nested_mixed_sudo_multisig_requires_a_post_freeze_quorum() {
+        use frame_support::assert_noop;
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, SecurityFloor,
+        };
+        use pallet_pq_keys::{KeyAlg, KeyCommitment, PqCommitmentOf};
+        sp_io::TestExternalities::default().execute_with(|| {
+            let first = AccountId::new([71; 32]);
+            let second = AccountId::new([72; 32]);
+            let commitment = |alg| KeyCommitment {
+                alg,
+                hash: sp_core::H256::repeat_byte(4),
+            };
+            PqCommitmentOf::<Runtime>::insert(&first, commitment(KeyAlg::MlDsa65));
+            PqCommitmentOf::<Runtime>::insert(&second, commitment(KeyAlg::P384Rolling));
+            assert!(crate::HashedAccounts::authority_meets(
+                &second,
+                SecurityFloor::Committed
+            ));
+            assert!(!crate::HashedAccounts::authority_meets(
+                &second,
+                SecurityFloor::PqRequired
+            ));
+            let multisig = DerivedDescriptor::Multisig {
+                threshold: 2,
+                signatories: alloc::vec![first.clone(), second.clone()]
+                    .try_into()
+                    .expect("two members"),
+            };
+            let multisig_id = multisig.account_id();
+            DerivedAuthorities::<Runtime>::insert(
+                &multisig_id,
+                DerivedAuthorityRecord {
+                    descriptor: multisig,
+                    pq_dependencies: alloc::vec![first].try_into().expect("one PQ member"),
+                    depth: 1,
+                    nodes: 3,
+                },
+            );
+            let outer = DerivedDescriptor::Derivative {
+                parent: multisig_id.clone(),
+                index: 0,
+            };
+            let sudo_key = outer.account_id();
+            DerivedAuthorities::<Runtime>::insert(
+                &sudo_key,
+                DerivedAuthorityRecord {
+                    descriptor: outer,
+                    pq_dependencies: alloc::vec![multisig_id].try_into().expect("one dependency"),
+                    depth: 2,
+                    nodes: 4,
+                },
+            );
+            // A pre-upgrade record may count its P-384 parent as a PQ leaf.
+            let rolling_descriptor = DerivedDescriptor::Derivative {
+                parent: second.clone(),
+                index: 1,
+            };
+            let legacy_parent = rolling_descriptor.account_id();
+            DerivedAuthorities::<Runtime>::insert(
+                &legacy_parent,
+                DerivedAuthorityRecord {
+                    descriptor: rolling_descriptor,
+                    pq_dependencies: alloc::vec![second.clone()]
+                        .try_into()
+                        .expect("one legacy dependency"),
+                    depth: 1,
+                    nodes: 2,
+                },
+            );
+            assert!(!crate::HashedAccounts::authority_meets(
+                &legacy_parent,
+                SecurityFloor::PqRequired
+            ));
+            pallet_sudo::Key::<Runtime>::put(sudo_key);
+            assert_noop!(
+                crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true),
+                pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+            );
+            assert!(!pallet_pq_keys::EcFrozen::<Runtime>::get());
+            PqCommitmentOf::<Runtime>::insert(&second, commitment(KeyAlg::MlDsa65));
+            assert_ok!(crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+            assert!(pallet_pq_keys::EcFrozen::<Runtime>::get());
+        });
+    }
 
     // PROTECTED_REGRESSION: account-state and classical binding policies stay distinct; changes require explicit human approval.
     #[test]
@@ -2103,10 +2425,13 @@ pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -
     use pallet_hashed_accounts::{AuthenticationKind, SecurityFloor};
     let floor = match crate::HashedAccounts::authentication_kind(account) {
         AuthenticationKind::Ordinary
-            if crate::PqKeys::is_bound(account)
+            if crate::PqKeys::is_non_ecc_pq_bound(account)
                 || crate::HashedAccounts::is_stateless_pq_authority(account) =>
         {
             SecurityFloor::PqRequired
+        }
+        AuthenticationKind::Ordinary if crate::PqKeys::is_bound(account) => {
+            SecurityFloor::Committed
         }
         AuthenticationKind::Ordinary => SecurityFloor::Unrestricted,
         AuthenticationKind::HashedV1 => SecurityFloor::Committed,
@@ -2316,6 +2641,7 @@ fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchErr
                     nodes: u32::from(depth).saturating_add(1),
                 },
             );
+            pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&account, ());
             parent = account;
         }
         members.push(parent);
@@ -2338,6 +2664,7 @@ fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchErr
             nodes: 1023,
         },
     );
+    pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&parent, ());
     let _ = crate::Balances::make_free_balance_be(
         &parent,
         crate::TaoBalance::new(1_000_000_000_000_000),
@@ -2368,6 +2695,7 @@ fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
         }
         let delegate = record.descriptor.account_id();
         DerivedAuthorities::<Runtime>::insert(&delegate, record);
+        pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&delegate, ());
         let _ = crate::Balances::make_free_balance_be(
             &delegate,
             crate::TaoBalance::new(1_000_000_000_000_000),

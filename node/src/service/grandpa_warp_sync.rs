@@ -68,8 +68,8 @@ impl Config {
                 checkpoints.extend(trusted_checkpoint);
                 HardForks::new_hard_forked_authorities(checkpoints)
             }
-            // Keep the provider in reinitialized-set mode so a completed proof does not replace
-            // its shared authority set. The outer provider supplies the actual one-time offset.
+            // The outer provider supplies Finney's one-time offset, including when the
+            // inner provider is configured with a historical checkpoint.
             Self::OneTimeInitialSetId(_) => trusted_checkpoint.map_or_else(
                 || HardForks::new_initial_set_id(0),
                 |checkpoint| HardForks::new_hard_forked_authorities(vec![checkpoint]),
@@ -113,9 +113,8 @@ where
         set_id: SetId,
         authorities: AuthorityList,
     ) -> Result<VerificationResult<Block>, Box<dyn std::error::Error + Send + Sync>> {
-        // Warp sync starts from set 0. Apply Finney's historical correction there, then trust the
-        // set ID returned by each proof. The SDK's `new_initial_set_id` applies its correction to
-        // every fragment, which over-counts as soon as a proof spans new rotations.
+        // Warp sync starts from set 0. Apply the configured historical correction there, then
+        // resume subsequent messages with the authenticated set ID returned by the last proof.
         let set_id = if set_id == 0 {
             self.initial_set_id
         } else {

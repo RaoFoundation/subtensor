@@ -454,6 +454,40 @@ pending = await client.read("multisig", account_ss58=ms.address, call_hash="0x..
 # → timepoint (when), approvals so far, depositor, reserved deposit
 ```
 
+### Associate a migrated Ethereum address with a validator hotkey
+
+Use the mapped native account of the migrated H160 and the registered validator hotkey as the two members. Both sign the same subnet, hotkey and H160 through their own wallets. The first signer needs free TAO for the multisig deposit and fee. The second signer pays the execution fee. Use the Python SDK against a runtime exposing `SubtensorModule.associate_pq_evm_key`.
+
+```python
+from bittensor import calls
+from bittensor.signing import public_view
+
+# client is a connected asynchronous client. mapped_wallet holds the H160
+# migration key. validator_wallet has the hotkey registered at (netuid, uid).
+mapped = public_view(mapped_wallet, "coldkey").ss58_address
+hotkey = public_view(validator_wallet, "hotkey").ss58_address
+call = calls.SubtensorModule.associate_pq_evm_key(
+    netuid=netuid, hotkey=hotkey, evm_key=h160,
+)
+
+if mapped == hotkey:
+    result = await client.submit_call(call, mapped_wallet, wait_for_finalization=True)
+    result.raise_for_failure()
+else:
+    quorum = await client.multisig([mapped, hotkey], 2, account_mode="safe")
+    opened = await quorum.approve(call, mapped_wallet, wait_for_finalization=True)
+    opened.raise_for_failure()
+    executed = await quorum.approve(
+        call, validator_wallet, signer="hotkey", wait_for_finalization=True,
+    )
+    executed.raise_for_failure()
+
+association = await client.read("associated_evm_key", netuid=netuid, uid=uid)
+assert association and association["evm_address"].lower() == h160.lower()
+```
+
+The two approvals can come from different devices. Each operator composes the identical inner call and derives the same safe multisig from the two public addresses. The subnet association rate limit and maximum number of UIDs per H160 apply to this call.
+
 ## Deposits and limits
 
 * Opening a pending operation reserves **0.132 TAO base + 0.032 TAO per unit

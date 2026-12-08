@@ -44,7 +44,18 @@ pub struct GrandpaWarpSyncCheckpoint {
     pub grandpa_authority_set: String,
 }
 
-pub type GrandpaWarpSyncCheckpointExtension = Option<GrandpaWarpSyncCheckpoint>;
+/// The scheduled-change format predates PQ consensus. For a forced handoff a
+/// trusted operator can instead checkpoint an ordinary block signed by the recovered voters.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedGrandpaCheckpoint {
+    #[serde(flatten)]
+    pub checkpoint: GrandpaWarpSyncCheckpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalized_justification: Option<String>,
+}
+
+pub type GrandpaWarpSyncCheckpointExtension = Option<TrustedGrandpaCheckpoint>;
 
 /// Specialized `ChainSpec`. This is a specialization of the general Substrate ChainSpec type.
 pub type ChainSpec = sc_service::GenericChainSpec<Extensions>;

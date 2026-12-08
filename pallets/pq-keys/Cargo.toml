@@ -31,7 +31,7 @@ sha3 = { version = "0.10", default-features = false }
 blake2 = { version = "0.10.6", default-features = false }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2.workspace = true
-substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "2d4a2c961b55a24d98a5c25b75365b0cc668a701", default-features = false, optional = true }
+substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "a3fa96dfd6cdc0a9d2149d4fff4104b4c998a3d2", default-features = false, optional = true }
 bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["std"], optional = true }
 risc0-zkvm = { version = "3.1.0", default-features = false, optional = true }
 risc0-zkp = { version = "3.0.6", default-features = false, optional = true }
@@ -84,6 +84,7 @@ std = [
     "subtensor-runtime-common/std",
 ]
 runtime-benchmarks = [
+    "risc0-verifier",
     "frame-benchmarking/runtime-benchmarks",
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",

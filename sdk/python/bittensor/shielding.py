@@ -5,7 +5,9 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
+from ._transport.errors import StorageFunctionNotFound
 from .fee_filters import _arg_value, _call_dict
+from .result import BittensorError
 
 ACCOUNT_REGISTRATION_CALLS = frozenset(
     {
@@ -74,12 +76,26 @@ async def contains_account_registration(substrate, call: Any) -> bool:
     return False
 
 
+async def ensure_shield_fallback_allowed(substrate) -> None:
+    """During and after a scheduled PQ Aura rotation, wait for a fresh announcement."""
+    try:
+        scheduled = await substrate.storage_exists("AdminUtils", "PqAuraFromSlot")
+    except StorageFunctionNotFound:
+        return  # Runtimes predating PQ Aura have no activation slot.
+    if scheduled:
+        raise BittensorError(
+            "MEV Shield has no announced key for the upcoming PQ Aura author. "
+            "Retry when MevShield.NextKey is available, or explicitly choose unshielded submission."
+        )
+
+
 async def registration_shield_default(substrate, call: Any) -> bool:
     """Use Shield for registration when available; report a default-only fallback."""
     if not await contains_account_registration(substrate, call):
         return False
     if await substrate.mev_next_key() is not None:
         return True
+    await ensure_shield_fallback_allowed(substrate)
     warnings.warn(
         "MEV Shield is not active on this network; submitting account registration "
         "unshielded. Pass shielded=True to require encrypted submission.",

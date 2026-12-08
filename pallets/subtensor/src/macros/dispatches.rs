@@ -1787,6 +1787,21 @@ mod dispatches {
             Self::do_associate_evm_key(origin, netuid, evm_key, block_number, signature)
         }
 
+        /// Associate a migrated H160 with its registered validator hotkey.
+        /// The hotkey and the H160's mapped account must approve a two-of-two multisig.
+        /// A shared hotkey and mapped account may sign directly.
+        #[pallet::call_index(179)]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::associate_pq_evm_key()
+            .saturating_add(<T::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<T::AccountId>>::pq_evm_association_weight()))]
+        pub fn associate_pq_evm_key(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            evm_key: H160,
+        ) -> DispatchResult {
+            Self::do_associate_pq_evm_key(origin, netuid, hotkey, evm_key)
+        }
+
         /// Recycles alpha from a cold/hot key pair, reducing AlphaOut on a subnet
         ///
         /// # Arguments

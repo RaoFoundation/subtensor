@@ -42,6 +42,7 @@ from ....seed_migration import (
     h160_status,
     match_existing_binding,
     normalize_account_value,
+    reject_unsupported_tx_options,
 )
 from ....sp_core import Keypair
 from ...context import ctx_of
@@ -404,6 +405,7 @@ def _read_saved_evm_pq_commitment(
     *,
     h160_hex: str,
     migration_type: str,
+    password: str | None,
 ) -> tuple[bytes, Optional[bytes]]:
     """Read and validate the saved local PQ wallet's commitment for external EIP-191 binding."""
     secret_path = Path(destination.coldkey_file.path)
@@ -424,6 +426,16 @@ def _read_saved_evm_pq_commitment(
         raise ValueError(
             f"PQ wallet {destination.name!r} has scheme {saved_type!r}, not {migration_type!r}"
         )
+    mapped = bytes(bittensor_core.evm_mapped_account(bytes.fromhex(h160_hex[2:])))
+    if bytes.fromhex(ss58_decode(destination.coldkeypub.ss58_address)) != mapped:
+        raise ValueError("public keyfile does not match the expected mapped account")
+    # A dry-run can preview public data without unlocking. Preparing a message
+    # for signing and submitting it both require an authenticated keyfile.
+    private_signer = (
+        bittensor_core.PqMigrationSigner.from_keyfile(str(secret_path), password, mapped)
+        if password is not None
+        else None
+    )
     if migration_type == "p384-rolling":
         raw_commit = meta.get("pqInitialCommitment")
         if not raw_commit:
@@ -431,11 +443,18 @@ def _read_saved_evm_pq_commitment(
         commit_bytes = bytes.fromhex(str(raw_commit).removeprefix("0x"))
         if len(commit_bytes) != 32:
             raise ValueError("PQ wallet pqInitialCommitment must be 32 bytes")
+        if (
+            private_signer is not None
+            and bytes(private_signer.p384_rolling_keypair(0).commitment) != commit_bytes
+        ):
+            raise ValueError("saved rolling commitment does not match the encrypted PQ keyfile")
         return commit_bytes, None
     raw_pub = meta.get("pqPublicKey")
     if not raw_pub:
         raise ValueError("PQ wallet is missing pqPublicKey metadata")
     pq_pub_bytes = bytes.fromhex(str(raw_pub).removeprefix("0x"))
+    if private_signer is not None and bytes(private_signer.public_key) != pq_pub_bytes:
+        raise ValueError("saved ML-DSA public key does not match the encrypted PQ keyfile")
     return bytes.fromhex(commitment(pq_pub_bytes, "MlDsa65")), pq_pub_bytes
 
 
@@ -500,6 +519,7 @@ def bind(
         app_ctx.output.error("--type must be ml-dsa-65 or p384-rolling")
         raise typer.Exit(2)
     external_eip191 = bool(address is not None or prepare_message or eth_signature is not None)
+    reject_unsupported_tx_options(app_ctx, "evm bind")
     if external_eip191:
         if private_key_stdin or mnemonic_stdin or passphrase_stdin:
             app_ctx.output.error(
@@ -558,7 +578,10 @@ def bind(
                 app_ctx.run(lambda client: _bind_precheck_for_bind(client, h160_hex, mapped))
                 if dest_exists:
                     commit_bytes, pq_pub_bytes = _read_saved_evm_pq_commitment(
-                        destination, h160_hex=h160_hex, migration_type=migration_type
+                        destination,
+                        h160_hex=h160_hex,
+                        migration_type=migration_type,
+                        password=_password(app_ctx, stdin=password_stdin),
                     )
                 else:
                     generated_mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
@@ -632,7 +655,12 @@ def bind(
             assert eth_signature is not None
             eth_sig_bytes = _hex(eth_signature, "--eth-signature", 65)
             commit_bytes, pq_pub_bytes = _read_saved_evm_pq_commitment(
-                destination, h160_hex=h160_hex, migration_type=migration_type
+                destination,
+                h160_hex=h160_hex,
+                migration_type=migration_type,
+                password=None
+                if getattr(app_ctx, "dry_run", False)
+                else _password(app_ctx, stdin=password_stdin),
             )
             if getattr(app_ctx, "dry_run", False):
                 app_ctx.output.detail(
@@ -1069,6 +1097,7 @@ def _review_and_confirm_pq_evm_call(
     summary: str,
 ) -> Optional[dict[str, Any]]:
     """Validate inputs, show review summary, honor --dry-run, and confirm BEFORE unlocking."""
+    reject_unsupported_tx_options(app_ctx, summary, allow_mev_shield=True)
     _u256_limbs(value_wei, "value")
     _u256_limbs(max_fee, "max_fee_per_gas")
     _validate_gas_limit(gas_limit)
@@ -1140,6 +1169,12 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
         if normalize_account_value(link_account) != normalize_account_value(mapped_ss58):
             raise ValueError(
                 "on-chain H160 commitment account link is missing; "
+                "complete the binding with `btcli evm bind` or `btcli evm migrate`"
+            )
+        link_h160 = await client.query(("PqKeys", "PqCommitmentH160OfAccount"), [mapped_ss58])
+        if not h160_commitment_links_match(link_account, link_h160, mapped_ss58, h160):
+            raise ValueError(
+                "on-chain H160 commitment reverse link is missing or inconsistent; "
                 "complete the binding with `btcli evm bind` or `btcli evm migrate`"
             )
         substrate = client._substrate.raw if hasattr(client, "_substrate") else client
@@ -1219,7 +1254,15 @@ async def _pq_evm_call(
             "access_list": [],
         },
     )
-    result = await submit_pq_call(client, call, signer)
+    shielded = (
+        app_ctx.resolve_mev_shield(default=False)[0]
+        if hasattr(app_ctx, "resolve_mev_shield")
+        else bool(getattr(app_ctx, "mev_shield", False))
+    )
+    if shielded:
+        result = await submit_pq_call(client, call, signer, shielded=True)
+    else:
+        result = await submit_pq_call(client, call, signer)
     if not result.success:
         detail = result.message or (
             str(result.error) if getattr(result, "error", None) is not None else "unknown error"

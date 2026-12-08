@@ -72,6 +72,21 @@ pub trait HotkeyOwnerPolicy<AccountId> {
         true
     }
 
+    /// Require a bound H160 account and hotkey to jointly authorize this origin.
+    fn allows_pq_evm_association(_: &AccountId, _: &AccountId, _: sp_core::H160) -> bool {
+        false
+    }
+
+    /// Cost of checking the H160 binding and its native mirror.
+    fn pq_evm_association_weight() -> Weight {
+        Weight::zero()
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_pq_evm_account(_: sp_core::H160) -> Option<AccountId> {
+        None
+    }
+
     /// Fee-preserving weight for checking Ethereum authority eligibility.
     fn ethereum_authority_weight() -> Weight {
         Weight::zero()

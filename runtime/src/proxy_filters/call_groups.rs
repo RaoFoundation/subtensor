@@ -125,6 +125,9 @@ call_filter_group!(
         RuntimeCall::EVM(EvmCall::create2),
         RuntimeCall::EVM(EvmCall::set_whitelist),
         RuntimeCall::EVM(EvmCall::disable_whitelist),
+        // For an identical hotkey and migrated H160 account, the signed origin authorizes
+        // both roles. Restricted hotkey delegates must not inherit the H160's approval.
+        RuntimeCall::SubtensorModule(SubtensorCall::associate_pq_evm_key),
     ]
 );
 
@@ -669,7 +672,6 @@ call_filter_group!(
 // authority that survives proxy revocation and bypasses `Proxy::add_proxy`'s
 // superset and delay checks. Keep it inventory-only (`ProxyType::Any` and direct
 // hotkey signing only).
-#[cfg(test)]
 call_filter_group!(
     MechWeightDelegateCalls,
     [RuntimeCall::SubtensorModule(

@@ -44,6 +44,12 @@ impl frame_support::traits::Contains<AccountId32> for TestExternalPqAuthority {
     }
 }
 
+impl ExternalAuthority for TestExternalPqAuthority {
+    fn pq_query_weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
+}
+
 pub struct RegistrationGuard;
 impl OnRegister for RegistrationGuard {
     fn on_sponsored_deposit(

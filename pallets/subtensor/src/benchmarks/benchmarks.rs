@@ -2969,6 +2969,49 @@ mod pallet_benchmarks {
     }
 
     #[benchmark]
+    fn associate_pq_evm_key() -> Result<(), BenchmarkError> {
+        let netuid = NetUid::from(1);
+        let evm_key = H160::repeat_byte(7);
+        let hotkey = T::HotkeyOwnerPolicy::benchmark_pq_evm_account(evm_key)
+            .ok_or(BenchmarkError::Stop("missing PQ H160 benchmark binding"))?;
+        let coldkey: T::AccountId = account("coldkey", 0, 0);
+        let uid = 0u16;
+        NetworksAdded::<T>::insert(netuid, true);
+        Owner::<T>::insert(&hotkey, coldkey);
+        Uids::<T>::insert(netuid, &hotkey, uid);
+        let now = T::EvmKeyAssociateRateLimit::get().saturating_add(1);
+        let block: BlockNumberFor<T> = now
+            .try_into()
+            .map_err(|_| BenchmarkError::Stop("block out of range"))?;
+        frame_system::Pallet::<T>::set_block_number(block);
+        // Exercise removal from the previous reverse index as well as insertion into the next.
+        let old_key = H160::repeat_byte(6);
+        Subtensor::<T>::set_associated_evm_address(netuid, uid, old_key, 0);
+        for other_uid in 1..MAX_ASSOCIATED_UIDS_PER_EVM_ADDRESS as u16 {
+            Subtensor::<T>::set_associated_evm_address(netuid, other_uid, old_key, 0);
+            AssociatedUidsByEvmAddress::<T>::mutate(netuid, evm_key, |bucket| {
+                bucket
+                    .try_push((other_uid, 0))
+                    .expect("bounded by the index limit");
+            });
+        }
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(hotkey.clone()),
+            netuid,
+            hotkey.clone(),
+            evm_key,
+        );
+
+        assert_eq!(
+            AssociatedEvmAddress::<T>::get(netuid, uid),
+            Some((evm_key, now))
+        );
+        Ok(())
+    }
+
+    #[benchmark]
     fn associate_evm_key() {
         let netuid = NetUid::from(1);
         let tempo: u16 = 1;

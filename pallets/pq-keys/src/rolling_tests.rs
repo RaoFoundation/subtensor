@@ -224,6 +224,142 @@ fn h160_commitment_mirrors_rotation_and_reveal() {
     });
 }
 
+fn send_from_recovered_h160(source: sp_core::H160) {
+    let mapped = <Test as Config>::EvmAddressMapping::into_account_id(source);
+    let target = sp_core::H160::repeat_byte(99);
+    let destination = <Test as Config>::EvmAddressMapping::into_account_id(target);
+    assert_ok!(Balances::force_set_balance(
+        RuntimeOrigin::root(),
+        mapped.clone(),
+        1_000_000_000_000
+    ));
+    let before = Balances::free_balance(&destination);
+    assert_ok!(PqKeys::evm_call(
+        RuntimeOrigin::signed(mapped),
+        source,
+        target,
+        vec![],
+        1_000_000_000u64.into(),
+        21_000,
+        1_000_000_000u64.into(),
+        None,
+        vec![]
+    ));
+    assert_eq!(
+        Balances::free_balance(&destination),
+        before.saturating_add(1)
+    );
+}
+
+// PROTECTED_REGRESSION: a missing H160 mirror link cannot strand EVM funds by consuming the native commitment alone; changes require explicit human approval.
+#[test]
+fn legacy_incomplete_h160_indexes_repair_before_reveal_and_rotation() {
+    use frame_support::traits::{Hooks, StorageVersion};
+    new_test_ext().execute_with(|| {
+        let h160 = sp_core::H160::repeat_byte(17);
+        let account = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+        let (_, _, initial) = rolling(&[17; 32], 0);
+        let public = ml_dsa_65_public_from_seed(&[18; 32]);
+        let final_commitment = key_commitment(KeyAlg::MlDsa65, &public);
+        assert_ok!(PqKeys::do_bind_h160_commitment(h160, initial));
+        PqCommitmentH160OfAccount::<Test>::remove(&account);
+        StorageVersion::new(0).put::<PqKeys>();
+        PqKeys::on_runtime_upgrade();
+        assert_noop!(
+            PqKeys::commit_p384_rotation(&account, final_commitment),
+            Error::<Test>::UnboundH160
+        );
+        assert_eq!(PqCommitmentOf::<Test>::get(&account), Some(initial));
+        assert_eq!(PqCommitmentOfH160::<Test>::get(h160), Some(initial));
+        PqKeys::on_initialize(1);
+        assert_eq!(StorageVersion::get::<PqKeys>(), StorageVersion::new(1));
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::get(&account), Some(h160));
+        assert_ok!(PqKeys::commit_p384_rotation(&account, final_commitment));
+        PqCommitmentAccountOfH160::<Test>::remove(h160);
+        assert_noop!(
+            PqKeys::reveal_committed_ml_dsa(&account, public.to_vec().try_into().unwrap()),
+            Error::<Test>::UnboundH160
+        );
+        assert_eq!(
+            PqCommitmentOf::<Test>::get(&account),
+            Some(final_commitment)
+        );
+        assert_eq!(
+            PqCommitmentOfH160::<Test>::get(h160),
+            Some(final_commitment)
+        );
+        assert_ok!(PqKeys::do_bind_h160_commitment(h160, final_commitment));
+        assert_ok!(PqKeys::reveal_committed_ml_dsa(
+            &account,
+            public.to_vec().try_into().unwrap()
+        ));
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(h160).unwrap().public.as_slice(),
+            public
+        );
+        assert_eq!(
+            PqKeyOf::<Test>::get(&account).unwrap().public.as_slice(),
+            public
+        );
+        send_from_recovered_h160(h160);
+    });
+}
+
+// PROTECTED_REGRESSION: a historic native-only ML-DSA reveal must restore the matching H160 signing key; changes require explicit human approval.
+#[test]
+fn migration_finishes_historic_one_sided_h160_reveal() {
+    use frame_support::traits::{Hooks, StorageVersion};
+    new_test_ext().execute_with(|| {
+        let address = sp_core::H160::repeat_byte(23);
+        let account = <Test as Config>::EvmAddressMapping::into_account_id(address);
+        let public = ml_dsa_65_public_from_seed(&[93; 32]);
+        let commitment = key_commitment(KeyAlg::MlDsa65, &public);
+        assert_ok!(PqKeys::do_bind_h160_commitment(address, commitment));
+        PqCommitmentH160OfAccount::<Test>::remove(&account);
+        PqCommitmentOf::<Test>::remove(&account);
+        let bound = PqPublicKey::<Test> {
+            scheme: PqScheme::MlDsa65,
+            public: public.to_vec().try_into().unwrap(),
+        };
+        PqKeyOf::<Test>::insert(&account, &bound);
+        StorageVersion::new(0).put::<PqKeys>();
+        PqKeys::on_runtime_upgrade();
+        PqKeys::on_initialize(1);
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(address).unwrap().public.as_slice(),
+            public
+        );
+        assert!(!PqCommitmentOfH160::<Test>::contains_key(address));
+        assert!(!PqCommitmentAccountOfH160::<Test>::contains_key(address));
+        assert!(!PqCommitmentH160OfAccount::<Test>::contains_key(&account));
+        send_from_recovered_h160(address);
+    });
+}
+
+#[test]
+fn legacy_commitment_indexes_resume_on_the_next_block() {
+    use frame_support::traits::{Hooks, StorageVersion};
+    new_test_ext().execute_with(|| {
+        let (_, _, initial) = rolling(&[9; 32], 0);
+        for n in 1..=18 {
+            let h160 = sp_core::H160::repeat_byte(n);
+            let account = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+            assert_ok!(PqKeys::do_bind_h160_commitment(h160, initial));
+            PqCommitmentH160OfAccount::<Test>::remove(&account);
+        }
+        StorageVersion::new(0).put::<PqKeys>();
+        PqKeys::on_runtime_upgrade();
+        PqKeys::on_initialize(1);
+        assert_eq!(StorageVersion::get::<PqKeys>(), StorageVersion::new(1));
+        assert!(CommitmentIndexRepair::<Test>::exists());
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::iter_keys().count(), 16);
+        PqKeys::on_runtime_upgrade();
+        PqKeys::on_initialize(2);
+        assert_eq!(StorageVersion::get::<PqKeys>(), StorageVersion::new(1));
+        assert_eq!(PqCommitmentH160OfAccount::<Test>::iter_keys().count(), 18);
+    });
+}
+
 #[test]
 fn p384_rolling_can_transition_to_ml_dsa_commitment_and_emit_distinct_events() {
     new_test_ext().execute_with(|| {
