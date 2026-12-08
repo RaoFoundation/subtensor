@@ -48,7 +48,7 @@ from .result import (
     chain_error_from_substrate_request,
 )
 from .settings import DEFAULT_ERA_PERIOD, SS58_FORMAT, explorer_extrinsic_url
-from .sp_core import is_stateless_pq
+from .sp_core import REGISTERED_CRYPTO_TYPES, is_stateless_pq
 
 T = TypeVar("T")
 
@@ -818,15 +818,16 @@ class RpcSubstrate:
 
         The nonce is fetched via ``get_account_next_index`` (unless one is passed
         explicitly, as for MEV-shielded submission where the outer/inner nonces must
-        be pinned) so the outer/inner nonces of a call are deterministic. Standard
-        MS releases only its own nonce reservation on a definite failure, preserving
+        be pinned) so the outer/inner nonces of a call are deterministic. Each attempt
+        releases only the nonces it reserved on a definite failure, preserving
         other pending submissions, including a Shield transaction's hidden inner.
         A Shield carrier passes ``shield_key_expires_at``; the height and slot
         checks must both leave time for admission before it is broadcast.
         """
         shielded = shield_key_expires_at is not None
         stateless = is_stateless_pq(keypair)
-        reset_nonce_cache = not (shielded or stateless)
+        classical = keypair.crypto_type not in REGISTERED_CRYPTO_TYPES
+        ordinary_classical = classical and not shielded and hashed_signing_snapshot is None
         reservation = None
         if hashed_signing_snapshot is not None and stateless:
             reservation = (hashed_signing_snapshot.nonce, 2)
@@ -835,12 +836,11 @@ class RpcSubstrate:
                 raise ValueError("a Shield nonce reservation requires the carrier nonce")
             reservation = (nonce, 2)
         try:
-            if stateless and reservation is None:
-                if nonce is None:
-                    nonce = await self.raw.get_account_next_index(keypair.ss58_address)
+            if reservation is None and nonce is None and (stateless or ordinary_classical):
+                nonce = await self.raw.get_account_next_index(keypair.ss58_address)
                 reservation = (nonce, 1)
             era = _era(period, era_start, era_start_hash) if period is not None else None
-            if shield_nonce_reserved:
+            if shield_nonce_reserved or ordinary_classical:
                 extrinsic = await self.raw.sign_without_nonce_tracking(
                     call, keypair, nonce=nonce, era=era
                 )
@@ -874,7 +874,6 @@ class RpcSubstrate:
                     error,
                     keypair.ss58_address,
                     reservation=reservation,
-                    reset_nonce_cache=reset_nonce_cache,
                 )
             except BittensorError as failure:
                 if shielded:
@@ -885,12 +884,12 @@ class RpcSubstrate:
             return result
         except BaseException as error:
             # Cancelled during signing or the pre-broadcast checks.
-            self._abandon_nonce(keypair.ss58_address, reservation, reset_nonce_cache)
+            self._abandon_nonce(keypair.ss58_address, reservation)
             if shielded:
                 error.submission_not_broadcast = True
             raise
         if expired or reorganized:
-            self._abandon_nonce(keypair.ss58_address, reservation, reset_nonce_cache)
+            self._abandon_nonce(keypair.ss58_address, reservation)
             if reorganized:
                 reason = "the block used to sign the Shield transaction was reorganized"
                 name = "ShieldEraReorged"
@@ -910,7 +909,6 @@ class RpcSubstrate:
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
             reservation=reservation,
-            reset_nonce_cache=reset_nonce_cache,
         )
 
     async def _shield_carrier_has_time(
@@ -1022,7 +1020,6 @@ class RpcSubstrate:
             signer_address=unsigned.address,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
-            reset_nonce_cache=not is_stateless_pq(getattr(unsigned, "unsigned", unsigned)),
         )
 
     async def submit_signed(
@@ -1035,16 +1032,14 @@ class RpcSubstrate:
     ) -> ExtrinsicResult:
         """Submit an already-signed extrinsic and return a typed result.
 
-        Used when the extrinsic is built elsewhere (e.g. a multisig approval), so
-        the same outcome decoding and nonce-cache hygiene as :meth:`submit`
-        apply without this layer re-signing the call.
+        This layer decodes the outcome without re-signing the call or assuming
+        ownership of a nonce reserved by its caller.
         """
         return await self._submit_and_report(
             extrinsic,
             signer_address=keypair.ss58_address,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
-            reset_nonce_cache=not is_stateless_pq(keypair),
         )
 
     async def _submit_and_report(
@@ -1055,7 +1050,6 @@ class RpcSubstrate:
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
         reservation: Optional[tuple[int, int]] = None,
-        reset_nonce_cache: bool = True,
     ) -> ExtrinsicResult:
         """Submit a signed extrinsic and decode the outcome."""
         try:
@@ -1070,17 +1064,13 @@ class RpcSubstrate:
                 signer_address,
                 reservation=reservation,
                 release_reservation=isinstance(error, ExtrinsicSubmissionRejected),
-                reset_nonce_cache=reset_nonce_cache
-                and isinstance(error, ExtrinsicSubmissionRejected),
             )
         return self._result_from_report(report, wait_for_inclusion or wait_for_finalization)
 
-    def _abandon_nonce(self, address: str, reservation, reset_nonce_cache: bool) -> None:
-        """Return the nonces of an extrinsic that was never broadcast."""
+    def _abandon_nonce(self, address: str, reservation: Optional[tuple[int, int]]) -> None:
+        """Return the nonces of an extrinsic known to be out of the pool."""
         if reservation is not None:
             self.release_nonce_reservation(address, *reservation)
-        elif reset_nonce_cache:
-            self.raw.clear_nonce_cache_for_account(address)
 
     def _failed_submit(
         self,
@@ -1089,20 +1079,15 @@ class RpcSubstrate:
         *,
         reservation=None,
         release_reservation=True,
-        reset_nonce_cache=True,
     ) -> ExtrinsicResult:
         """Translate a failure between signing and inclusion into the write contract.
 
-        Standard MS failures release only their own reservation. A disconnected
-        submission has an unknown outcome, so it cannot release a potentially
-        pending nonce. Fixed submissions with no owned reservation also leave
-        the cache intact: a failed nonce lookup or external extrinsic cannot
-        abandon another caller's Shield pair. Other flows retain their cache reset.
-        RPC failures become a failed result, marked when admission is unknown;
-        other failures raise. Only definite rejection releases reservations.
+        A disconnected submission keeps a potentially pending nonce reserved.
+        An external extrinsic has no owned reservation. RPC failures become
+        a failed result, with an explicit flag when admission is unknown.
         """
-        if reservation is None or release_reservation:
-            self._abandon_nonce(signer_address, reservation, reset_nonce_cache)
+        if release_reservation:
+            self._abandon_nonce(signer_address, reservation)
         if isinstance(error, (RpcPolicyRejection, MaxRetriesExceeded)):
             raise _public_rpc_error(error) from error
         if not isinstance(error, SubstrateRequestException):
@@ -1187,20 +1172,30 @@ class RpcSubstrate:
         timepoint when the operation is already open. ``call`` must be a
         composed call (see :meth:`compose`).
         """
+        address = keypair.ss58_address
+        reservation = None
         try:
             guard = {} if expected_timepoint is ... else {"expected_timepoint": expected_timepoint}
             if expected_spec_version is not None:
                 guard["expected_spec_version"] = expected_spec_version
+            if is_stateless_pq(keypair) or keypair.crypto_type not in REGISTERED_CRYPTO_TYPES:
+                nonce = await self.raw.get_account_next_index(address)
+                reservation = (nonce, 1)
+                guard["nonce"] = nonce
             extrinsic = await self.raw.create_multisig_extrinsic(
                 call, keypair, multisig_account, **guard
             )
-        except SubstrateRequestException as error:
-            raise _public_request_error(error) from error
-        return await self.submit_signed(
+        except BaseException as error:
+            self._abandon_nonce(address, reservation)
+            if isinstance(error, SubstrateRequestException):
+                raise _public_request_error(error) from error
+            raise
+        return await self._submit_and_report(
             extrinsic,
-            keypair,
+            signer_address=address,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
+            reservation=reservation,
         )
 
 

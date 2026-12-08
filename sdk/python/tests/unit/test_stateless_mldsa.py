@@ -261,6 +261,48 @@ async def test_ordinary_fixed_failure_preserves_concurrent_shield_pair(crypto_ty
     assert await conn._nonces.next_for(key.ss58_address) == (66 if failure == "disconnect" else 65)
 
 
+@pytest.mark.parametrize("multisig", [False, True])
+@pytest.mark.parametrize("failure", ["sign", "pool", "disconnect"])
+async def test_classical_failure_releases_only_its_nonce(multisig, failure):
+    key = Keypair.create_from_uri("//Alice")
+    conn, _ = connection(key, pending=63)
+    assert await conn.reserve_nonces(key.ss58_address, 2) == 63
+
+    async def sign(*_args, nonce, **_kwargs):
+        assert nonce == 65
+        assert await conn.get_account_next_index(key.ss58_address) == 66
+        if failure == "sign":
+            raise ChainError("signing refused")
+        return object()
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
+    conn.create_multisig_extrinsic = AsyncMock(side_effect=sign)
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=(
+            ExtrinsicSubmissionRejected("Invalid Transaction")
+            if failure == "pool"
+            else OSError("connection lost")
+        )
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    async def submit():
+        if multisig:
+            return await substrate.submit_multisig(b"call", key, object())
+        return await substrate.submit(b"call", key)
+
+    if failure == "pool":
+        assert not (await submit()).success
+    else:
+        with pytest.raises(ChainError):
+            await submit()
+
+    if failure != "disconnect":
+        assert await conn.get_account_next_index(key.ss58_address) == 65
+    assert await conn.get_account_next_index(key.ss58_address) == 67
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):
