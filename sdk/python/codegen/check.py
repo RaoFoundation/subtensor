@@ -106,6 +106,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "batch_reveal_weights",
         # PoW registration — out of scope by design
         "register",
+        # Uncapped registration; BurnedRegister sends register_limit.
+        "burned_register",
         # coldkey swap: swap/execute/clear/dispute/release are wrapped by
         # intents; these remain raw — the closed announce calls, deprecated
         # schedule, or root-only reset
@@ -121,7 +123,6 @@ RAW_ONLY: dict[str, set[str]] = {
         "burn_alpha",
         "recycle_alpha",
         "remove_stake_full_limit",
-        "register_limit",
         # identity / metadata / misc (set_identity / set_subnet_identity /
         # update_symbol are wrapped)
         "register_network_with_identity",

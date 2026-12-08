@@ -48,7 +48,7 @@ async def neuron_registration_split(substrate, netuid: int) -> tuple[Balance, Ba
 
 async def _registration_limit_rao(substrate, netuid: int, multiplier: float) -> int:
     cost_raw = await substrate.query(*st.SubtensorModule.Burn, [netuid])
-    return int(int(cost_raw or 0) * multiplier)
+    return int(int(cost_raw) * multiplier)
 
 
 def _registration_split_suffix(burn: Balance, lock: Balance) -> str:
@@ -157,8 +157,9 @@ class BurnedRegister(Intent):
     max_burn_tao: Optional[Money] = field(
         default=None,
         metadata={
-            "help": "Maximum registration cost accepted, burn and lock together; the call "
-            "fails rather than paying more. Defaults to the current cost plus `rate_tolerance`."
+            "help": "Maximum registration cost accepted, burn plus collateral requirement; "
+            "the call fails rather than paying more. Defaults to the current cost plus "
+            "`rate_tolerance`."
         },
     )
     rate_tolerance: float = field(
@@ -188,23 +189,22 @@ class BurnedRegister(Intent):
 
     def summary(self) -> str:
         target = self.hotkey_ss58 or "wallet hotkey"
-        return f"register {target} on netuid {self.netuid} (burned/collateral)"
+        note = (
+            f"fails above {self.max_burn_tao}"
+            if self.max_burn_tao is not None
+            else f"fails if cost rises >{self.rate_tolerance:.2%}"
+        )
+        return f"register {target} on netuid {self.netuid} (burned/collateral; {note})"
 
     async def effects(self, substrate, signer_address: str) -> list[str]:
         burn, lock = await neuron_registration_split(substrate, self.netuid)
         lock_line = (
             f"lock {lock} as miner collateral" if lock.rao else "lock none (full cost is burned)"
         )
-        limit = (
-            cast(Balance, self.max_burn_tao)
-            if self.max_burn_tao is not None
-            else Balance.from_rao(int((burn.rao + lock.rao) * (1 + self.rate_tolerance)))
-        )
         return [
             self.summary(),
             f"burn {burn} (destroyed)",
             lock_line,
-            f"maximum accepted cost: {limit}",
         ]
 
     def spend(self) -> Spend:

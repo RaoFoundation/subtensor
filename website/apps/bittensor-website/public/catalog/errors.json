@@ -5527,7 +5527,7 @@
     },
     "RegistrationNotPermittedOnRootSubnet": {
       "code": "invalid_argument",
-      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
+      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `register_limit`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
       "docs_url": "/docs/errors/chain/RegistrationNotPermittedOnRootSubnet",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationNotPermittedOnRootSubnet/content.md",
       "pallets": [
@@ -5545,7 +5545,7 @@
     },
     "RegistrationPriceLimitExceeded": {
       "code": "limit_exceeded",
-      "description": "`register_limit` failed because the subnet's current registration cost exceeds the supplied `limit_price`. Check the current cost with `btcli subnets burn-cost` and raise the limit (`--max-burn`) or wait for the cost to decay.",
+      "description": "`register_limit` failed because the subnet's current registration cost exceeds the supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay.",
       "docs_url": "/docs/errors/chain/RegistrationPriceLimitExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationPriceLimitExceeded/content.md",
       "pallets": [

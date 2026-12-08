@@ -735,13 +735,14 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "RegistrationNotPermittedOnRootSubnet": (
         "A neuron registration or child-hotkey operation (`register`, `burned_register`, "
-        "`set_children`) was called with the root netuid, where these calls are invalid. Check "
-        "the netuid argument; use a regular subnet, or `root_register` for root membership."
+        "`register_limit`, `set_children`) was called with the root netuid, where these calls "
+        "are invalid. Check the netuid argument; use a regular subnet, or `root_register` for "
+        "root membership."
     ),
     "RegistrationPriceLimitExceeded": (
         "`register_limit` failed because the subnet's current registration cost exceeds the "
-        "supplied `limit_price`. Check the current cost with `btcli subnets burn-cost` and raise "
-        "the limit (`--max-burn`) or wait for the cost to decay."
+        "supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and "
+        "raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay."
     ),
     "RevealPeriodTooLarge": (
         "`set_reveal_period` was given a commit-reveal period above the compiled-in maximum "

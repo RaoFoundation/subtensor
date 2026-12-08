@@ -64,6 +64,9 @@ from .prompt import replay_command
 
 _MAX_SHOWN = 80  # truncate long param values (e.g. a wasm blob) in dry-run output
 
+# Raw-only calls that share a shield-required intent's chain path.
+_SHIELD_REQUIRED_RAW_CALLS = frozenset({("SubtensorModule", "burned_register")})
+
 
 def _shield_policy_for_target(target: str) -> tuple[bool, bool]:
     """``(default, required)`` from the intent that wraps this Pallet.function.
@@ -78,6 +81,8 @@ def _shield_policy_for_target(target: str) -> tuple[bool, bool]:
     from ..intents import REGISTRY
 
     pair = (pallet, function)
+    if pair in _SHIELD_REQUIRED_RAW_CALLS:
+        return True, True
     default = pair in ACCOUNT_REGISTRATION_CALLS
     for cls in REGISTRY.values():
         if pair not in cls.wraps:
