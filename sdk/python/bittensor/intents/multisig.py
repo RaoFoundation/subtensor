@@ -544,6 +544,10 @@ class MultisigApprove(Intent):
     )
     timepoint: Optional[dict] = field(default=None, metadata={"help": TIMEPOINT_HELP})
 
+    def __post_init__(self):
+        if self.timepoint is None and has_burned_registration(self.call):
+            self.mev_shield_default = self.mev_shield_required = True
+
     async def build(self, substrate, wallet: Any):
         _validate_multisig(self.threshold, self.other_signatories, self.coldkey_address(wallet))
         # This intent records approval without dispatching the inner call.

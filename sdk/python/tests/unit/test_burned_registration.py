@@ -12,7 +12,8 @@ from bittensor.cli.call import _shield_policy_for_target
 from bittensor.cli.protected import _submit_protected_announcement
 from bittensor.client import Client
 from bittensor.executor import Executor
-from bittensor.intents import UNBOUNDED, Batch, BurnedRegister, MultisigExecute, MultisigThreshold1
+from bittensor.intents import UNBOUNDED, Batch, BurnedRegister, MultisigExecute
+from bittensor.intents.multisig import MultisigApprove
 from bittensor.result import BittensorError, ChainError
 from tests.harness.fake_substrate import FakeSubstrate, success_result
 from tests.harness.samples import ALICE, BOB, BOB_HOT, dev_wallet
@@ -98,10 +99,33 @@ async def test_typed_multisig_burned_registration_requires_fixed_ceiling():
         await Executor(chain).execute(intent, dev_wallet())
 
 
-def test_batch_retains_required_shield_from_nested_multisig():
-    registration = BurnedRegister(1, BOB_HOT, max_burn_tao=2)
-    child = MultisigThreshold1(other_signatories=[BOB], call=registration.to_dict())
-    assert Batch([child]).mev_shield_required
+@pytest.mark.parametrize(
+    "approval",
+    [
+        {"op": "multisig_threshold_1"},
+        {"op": "multisig_execute", "threshold": 2},
+        {"op": "multisig_approve", "threshold": 2},
+    ],
+)
+async def test_batch_retains_required_shield_and_requires_fixed_ceiling(approval):
+    registration = BurnedRegister(1, BOB_HOT)
+    child = {**approval, "other_signatories": [BOB], "call": registration.to_dict()}
+    batch = Batch([child])
+    assert batch.mev_shield_required
+    chain = FakeSubstrate()
+    with pytest.raises(ValueError, match="explicit max_burn_tao"):
+        await Executor(chain).execute(batch, dev_wallet())
+    assert chain.submissions == []
+
+
+def test_hash_only_registration_approval_keeps_its_existing_shield_policy():
+    approval = MultisigApprove(
+        threshold=2,
+        other_signatories=[BOB],
+        call=BurnedRegister(1, BOB_HOT, max_burn_tao=2).to_dict(),
+        timepoint={"height": 99, "index": 1},
+    )
+    assert not Batch([approval]).mev_shield_required
 
 
 @pytest.mark.parametrize("mismatch", [None, "timepoint", "version"])

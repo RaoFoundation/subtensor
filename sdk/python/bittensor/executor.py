@@ -275,7 +275,9 @@ async def _compose_nested_intent_call(substrate, intent, wallet, *, wrapper: str
     Dispatch wrappers must propagate the metadata: an outer atomic batch must
     reject an inner guarded batch before a proxy or multisig consumes approval.
     """
-    call, extras = await _compose_intent_call(substrate, intent, wallet, nested=True)
+    call, extras = await _compose_intent_call(
+        substrate, intent, wallet, announced=wrapper == "announced proxy"
+    )
     if extras.get("hashed_registration"):
         raise ValueError(
             "register the hashed recipient first using a direct sponsor wallet; "
@@ -291,21 +293,24 @@ async def _compose_intent_call(
     *,
     proxy_for: Optional[str] = None,
     proxy_type: Optional[str] = None,
-    nested: bool = False,
+    announced: bool = False,
 ) -> tuple[Any, dict]:
     """Compose semantic call -> sudo -> proxy -> execution adapter."""
     # Older announced payloads may still need to be reconstructed for replay.
     if (
-        not nested
+        not announced
         and intent.op
         in {
+            "batch",
             "multisig_execute",
             "multisig_threshold_1",
             "multisig_approve",
         }
         and needs_explicit_burn_limit(intent)
     ):
-        raise ValueError("multisig burned registration requires an explicit max_burn_tao")
+        raise ValueError(
+            "burned registration in a batch or multisig requires an explicit max_burn_tao"
+        )
     proxy_for = await account_for_read(substrate, proxy_for)
     extras: dict = {"proxy_for": proxy_for} if proxy_for is not None else {}
     semantic = await _coerce_addresses(substrate, intent.semantic_intent())
