@@ -1387,8 +1387,8 @@ class SubstrateConnection:
         account = await self.query("System", "Account", [address], block_hash=finalized)
         return int((account or {}).get("nonce", 0))
 
-    def track_mortal_nonce(self, address: str, nonce: int, deadline: int):
-        return self._nonces.track_mortal_submission(address, nonce, deadline)
+    def track_mortal_nonces(self, address: str, first: int, count: int, deadline: int):
+        return self._nonces.track_mortal_submission(address, first, count, deadline)
 
     async def pin_unreserved_nonce(self, address: str, nonce: int) -> bool:
         return await self._nonces.pin_if_unreserved(address, nonce)

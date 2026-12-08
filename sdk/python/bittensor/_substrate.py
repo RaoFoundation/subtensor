@@ -1061,8 +1061,10 @@ class RpcSubstrate:
         """Submit a signed extrinsic and decode the outcome."""
         tracking = None
         deadline = getattr(extrinsic, "mortal_era_deadline", None)
-        if reservation is not None and reservation[1] == 1 and deadline is not None:
-            tracking = self.raw.track_mortal_nonce(signer_address, reservation[0], deadline)
+        if reservation is not None and deadline is not None:
+            tracking = self.raw.track_mortal_nonces(signer_address, *reservation, deadline)
+        waited = wait_for_inclusion or wait_for_finalization
+        report = None
         try:
             report = await self.raw.submit_extrinsic(
                 extrinsic,
@@ -1077,9 +1079,11 @@ class RpcSubstrate:
                 release_reservation=isinstance(error, ExtrinsicSubmissionRejected),
             )
         finally:
-            if tracking is not None:
-                tracking.submission_finished = True
-        return self._result_from_report(report, wait_for_inclusion or wait_for_finalization)
+            if tracking is not None and reservation is not None:
+                # A watched Shield carrier hands the inner nonce to the
+                # executor's receipt scan, which owns its expiry cleanup.
+                tracking.submission_finished = reservation[1] == 1 or not waited or report is None
+        return self._result_from_report(report, waited)
 
     def _abandon_nonce(self, address: str, reservation: Optional[tuple[int, int]]) -> None:
         """Return the nonces of an extrinsic known to be out of the pool."""

@@ -438,6 +438,40 @@ async def test_unwatched_classical_submission_recovers_only_after_its_era_expire
     assert await conn.get_account_next_index(address) == 67
 
 
+@pytest.mark.parametrize("consumed", [0, 1, 2])
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_shield_pair_recovers_only_unused_nonces_after_finalized_expiry(consumed, disconnect):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    finalized_height = AsyncMock(return_value=104)
+    finalized_nonce = AsyncMock(return_value=63)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_nonce, finalized_height)
+    conn.sign_without_nonce_tracking = AsyncMock(
+        return_value=SignedExtrinsic(b"carrier", "0x1", address, 63, mortal_era_deadline=105)
+    )
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=SubstrateRequestException("connection lost") if disconnect else None
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    assert await substrate.reserve_nonce_pair(address) == 63
+    result = await substrate.submit(
+        b"carrier",
+        key,
+        nonce=63,
+        shield_nonce_reserved=True,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.success is not disconnect
+    assert await conn.get_account_next_index(address) == 65
+
+    finalized_height.return_value = 105
+    finalized_nonce.return_value = 63 + consumed
+    assert await conn.get_account_next_index(address) == (66 if consumed == 2 else 63 + consumed)
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):
