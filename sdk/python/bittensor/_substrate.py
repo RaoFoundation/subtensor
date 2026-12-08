@@ -840,7 +840,7 @@ class RpcSubstrate:
             self._abandon_nonce(keypair.ss58_address, reservation, not is_stateless_pq(keypair))
             message = (
                 "the MEV Shield key expired while the carrier was being signed; "
-                "submit again and approve the second signature within ~20 seconds"
+                "nothing was broadcast — submit again"
             )
             return ExtrinsicResult(
                 success=False,
