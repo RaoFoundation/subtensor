@@ -930,9 +930,7 @@ mod dispatches {
 
         /// Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.
         ///
-        /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call. While
-        /// either coldkey has a swap announcement or dispute, the swap is refused until that
-        /// swap finishes or root resets it.
+        /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.
         ///
         /// The `ColdkeySwapped` event is emitted on successful swap.
         #[pallet::call_index(71)]
@@ -948,25 +946,18 @@ mod dispatches {
                 old_coldkey != new_coldkey,
                 Self::fail_with_weight(Error::<T>::NewColdKeyIsSameWithOld, base)
             );
-            // `CheckColdkeySwap` refuses this for signers with swap state, but `sudo_as` skips it.
-            // Merged work could keep a destination's own swap from executing.
-            let checked = base.saturating_add(T::DbWeight::get().reads(4));
-            ensure!(
-                !ColdkeySwapDisputes::<T>::contains_key(&old_coldkey)
-                    && !ColdkeySwapDisputes::<T>::contains_key(&new_coldkey),
-                Self::fail_with_weight(Error::<T>::ColdkeySwapDisputed, checked)
-            );
-            ensure!(
-                !ColdkeySwapAnnouncements::<T>::contains_key(&old_coldkey)
-                    && !ColdkeySwapAnnouncements::<T>::contains_key(&new_coldkey),
-                Self::fail_with_weight(Error::<T>::ColdkeySwapAnnounced, checked)
-            );
             Self::charge_swap_cost(&old_coldkey, Self::get_key_swap_cost()).map_err(|error| {
-                Self::fail_with_weight(error, checked.saturating_add(T::DbWeight::get().reads(2)))
+                Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
             })?;
             let work = Self::do_swap_coldkey_tracked(&old_coldkey, &new_coldkey).map_err(
-                |(done, error)| Self::fail_with_weight(error, checked.saturating_add(done)),
+                |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
             )?;
+
+            // We also clear any announcement, destination reservation, or dispute.
+            Self::release_coldkey_swap_destination_reservation(&old_coldkey);
+            ColdkeySwapAnnouncements::<T>::remove(&old_coldkey);
+            Self::set_coldkey_swap_v2_policy_snapshot(&old_coldkey, None);
+            ColdkeySwapDisputes::<T>::remove(old_coldkey);
 
             Ok((Some(Self::swap_coldkey_actual_weight(work)), Pays::Yes).into())
         }

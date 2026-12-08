@@ -153,7 +153,7 @@ def test_spend_shape(op: str):
     assert isinstance(spend, (Balance, _Unbounded)) or spend is None
 
 
-@pytest.mark.parametrize("op", ["transfer_all", "swap_coldkey", "swap_coldkey_announced"])
+@pytest.mark.parametrize("op", ["transfer_all", "swap_coldkey"])
 def test_spend_of_whole_balance_moves_is_unbounded(op: str):
     assert build(op, INTENT_SAMPLES[op]).spend() is UNBOUNDED
 

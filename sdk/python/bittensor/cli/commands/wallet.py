@@ -2377,13 +2377,14 @@ def swap_coldkey(
         help_text="Wallet whose coldkey is swapped.",
         require_coldkey=True,
     )
+    controller_wallet = app_ctx.wallet_name
     result = app_ctx.submit(
         SwapColdkey(new_coldkey_ss58=new_coldkey, hashed_descriptor=hashed_descriptor)
     )
     if result is not None:
         from ..protected import offer_post_migration_funding
 
-        offer_post_migration_funding(app_ctx, result.events)
+        offer_post_migration_funding(app_ctx, result.events, controller_wallet=controller_wallet)
 
 
 @app.command("swap-check", rich_help_panel=PANEL_SECURITY)
@@ -2421,9 +2422,7 @@ def swap_check(
         return
 
     blocks_remaining = announcement["execute_block"] - current_block
-    if announcement["disputed"]:
-        executable = "no, disputed until root resets it"
-    elif blocks_remaining <= 0:
+    if blocks_remaining <= 0:
         executable = "now (waiting period elapsed)"
     else:
         wait = timedelta(seconds=blocks_remaining * BLOCKTIME)

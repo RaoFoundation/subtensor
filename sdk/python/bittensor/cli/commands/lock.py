@@ -295,7 +295,7 @@ def accept_locked_alpha(
         "--allow/--reject",
         help=(
             "Whether this coldkey accepts incoming locked alpha (transfers of "
-            "conviction-locked stake). "
+            "conviction-locked stake and coldkey swaps that carry locks). "
             "Coldkeys reject locked alpha by default."
         ),
     ),

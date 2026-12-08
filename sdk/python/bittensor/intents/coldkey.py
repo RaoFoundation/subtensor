@@ -24,12 +24,9 @@ class SwapColdkey(Intent):
     ownership, and hotkeys to ``new_coldkey_ss58``, merging with any assets
     the destination already holds. Reserved TAO, such as proxy deposits, and
     proxy grants stay with the old coldkey. The destination must differ from the
-    signing coldkey, must not be a hotkey, must not have a swap announcement or
-    dispute of its own, must not hold active locks or keep a different lock mode
-    on a subnet where the signing coldkey holds a lock, and the combined swap work
-    must fit one call. A merge into a coldkey outside the signer's own chain of swaps
-    grows its staking and owned hotkeys and its gamma deposits only as far as other
-    coldkeys can.
+    signing coldkey, must not be a hotkey, must not hold active locks or keep a
+    different lock mode on a subnet where the signing coldkey holds a lock, and
+    the combined swap work must fit one call.
     Only a completed swap is charged the key-swap cost (0.1 TAO, recycled).
     Irreversible once included. Before swapping, be certain you control the
     new coldkey and have its mnemonic backed up.
@@ -81,8 +78,8 @@ class SwapColdkeyAnnounced(Intent):
     once included. The revealed key must hash to exactly what
     the announcement committed to, and the call fails if the
     announcement delay has not elapsed, no announcement exists, or the swap
-    is frozen by a dispute. Reserved TAO, such as proxy deposits, and proxy
-    grants stay with the old coldkey.
+    is frozen by a dispute. After it succeeds, the old coldkey is empty; all
+    future operations sign with the new coldkey.
     """
 
     op = "swap_coldkey_announced"
@@ -103,10 +100,6 @@ class SwapColdkeyAnnounced(Intent):
 
     def summary(self) -> str:
         return f"SWAP coldkey to {self.new_coldkey_ss58} (moves all ownership)"
-
-    def spend(self) -> Spend:
-        # The whole transferable balance leaves, so a spend cap blocks the swap.
-        return UNBOUNDED
 
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         return [

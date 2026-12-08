@@ -883,7 +883,6 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             "swap_coldkey_announced",
             record([("new_coldkey", s(bob_cold.clone()))]),
         )
-        .spend(Spend::Unbounded)
         .affects_all_subnets(),
         "swap_hotkey" => make(
             SignerRole::Coldkey,

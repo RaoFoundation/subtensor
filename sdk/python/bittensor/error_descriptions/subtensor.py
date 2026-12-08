@@ -241,8 +241,7 @@ DESCRIPTIONS: dict[str, str] = {
         "extrinsics are blocked until the swap completes or is cleared. Check status with "
         "`btcli wallet swap-check`, then finish with `btcli tx swap-coldkey-announced` or clear "
         "via `btcli tx clear-coldkey-swap-announcement`. A gamma transfer that would open a "
-        "deposit for such a coldkey fails the same way; send to its balance or an open deposit. "
-        "`swap_coldkey` also refuses a destination with a pending announcement."
+        "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapAnnouncementNotFound": (
         "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` "
@@ -260,8 +259,7 @@ DESCRIPTIONS: dict[str, str] = {
         "All extrinsics from this coldkey are blocked because its pending coldkey swap is under "
         "dispute. Check the `ColdkeySwapDisputes` storage for the coldkey; the dispute must be "
         "resolved by root before the account can transact. A gamma transfer that would open a "
-        "deposit for such a coldkey fails the same way; send to its balance or an open deposit. "
-        "`swap_coldkey` also refuses a destination whose swap is disputed."
+        "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapReannouncedTooEarly": (
         "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` "

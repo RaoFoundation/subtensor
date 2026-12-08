@@ -303,7 +303,6 @@ fn test_swap_coldkey_bounded_and_priced_per_position() {
             SubtensorModule::swap_coldkey_actual_weight(
                 crate::swap::swap_coldkey::ColdkeySwapWork {
                     hotkeys: 1,
-                    owned_hotkeys: 1,
                     positions: 1,
                     pending_registrations: 0,
                     dest_locks: 0,
@@ -1746,6 +1745,34 @@ fn test_swap_coldkey_refused_for_a_coldkey_with_an_announcement_or_dispute() {
     }
 }
 
+/// `sudo_as` dispatches past `CheckColdkeySwap`, so root can still swap a coldkey with swap
+/// state, which the swap clears.
+#[test]
+fn test_swap_coldkey_past_the_guard_clears_the_coldkeys_swap_state() {
+    new_test_ext(1).execute_with(|| {
+        let who = U256::from(1);
+        let announced = U256::from(2);
+        let new_coldkey = U256::from(3);
+        add_balance_to_coldkey_account(
+            &who,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
+            &who, &announced
+        ));
+        ColdkeySwapDisputes::<Test>::insert(who, 1);
+
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(who),
+            new_coldkey
+        ));
+        assert!(!ColdkeySwapAnnouncements::<Test>::contains_key(who));
+        assert!(!ColdkeySwapDisputes::<Test>::contains_key(who));
+        assert!(!crate::ColdkeySwapDestinationReservations::<Test>::contains_key(announced));
+        assert!(!crate::ColdkeySwapReservedDestination::<Test>::contains_key(who));
+    });
+}
+
 #[test]
 fn test_swap_coldkey_to_itself_fails_without_charging() {
     new_test_ext(1).execute_with(|| {
@@ -1762,76 +1789,6 @@ fn test_swap_coldkey_to_itself_fails_without_charging() {
         );
         assert_eq!(SubtensorModule::get_coldkey_balance(&coldkey), balance);
     });
-}
-
-/// `sudo_as` dispatches past `CheckColdkeySwap`, so the call itself refuses swap state.
-#[test]
-fn test_swap_coldkey_refuses_announced_or_disputed_coldkey_without_charging() {
-    for (announced, dispute, error) in [
-        (true, None, Error::<Test>::ColdkeySwapAnnounced),
-        (true, Some(5u64), Error::<Test>::ColdkeySwapDisputed),
-        (false, Some(0u64), Error::<Test>::ColdkeySwapDisputed),
-    ] {
-        new_test_ext(1).execute_with(|| {
-            let coldkey = U256::from(1);
-            let new_coldkey = U256::from(2);
-            add_balance_to_coldkey_account(
-                &coldkey,
-                SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
-            );
-            if announced {
-                assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
-                    &coldkey,
-                    &new_coldkey
-                ));
-            }
-            if let Some(block) = dispute {
-                ColdkeySwapDisputes::<Test>::insert(coldkey, block);
-            }
-            let balance = SubtensorModule::get_coldkey_balance(&coldkey);
-
-            crate::assert_noop_ignore_postinfo!(
-                SubtensorModule::swap_coldkey(RuntimeOrigin::signed(coldkey), new_coldkey),
-                error
-            );
-            assert_eq!(SubtensorModule::get_coldkey_balance(&coldkey), balance);
-        });
-    }
-}
-
-/// A merge could otherwise move work into a destination whose own swap is still pending.
-#[test]
-fn test_swap_coldkey_refuses_an_announced_or_disputed_destination_without_charging() {
-    for (announced, dispute, error) in [
-        (true, None, Error::<Test>::ColdkeySwapAnnounced),
-        (true, Some(5u64), Error::<Test>::ColdkeySwapDisputed),
-        (false, Some(0u64), Error::<Test>::ColdkeySwapDisputed),
-    ] {
-        new_test_ext(1).execute_with(|| {
-            let coldkey = U256::from(1);
-            let new_coldkey = U256::from(2);
-            add_balance_to_coldkey_account(
-                &coldkey,
-                SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
-            );
-            if announced {
-                assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
-                    &new_coldkey,
-                    &U256::from(3)
-                ));
-            }
-            if let Some(block) = dispute {
-                ColdkeySwapDisputes::<Test>::insert(new_coldkey, block);
-            }
-            let balance = SubtensorModule::get_coldkey_balance(&coldkey);
-
-            crate::assert_noop_ignore_postinfo!(
-                SubtensorModule::swap_coldkey(RuntimeOrigin::signed(coldkey), new_coldkey),
-                error
-            );
-            assert_eq!(SubtensorModule::get_coldkey_balance(&coldkey), balance);
-        });
-    }
 }
 
 #[test]
@@ -2486,8 +2443,6 @@ fn test_do_swap_coldkey_merges_gamma_deposits() {
         let held = 200..200 + u64::from(MAX_GAMMA_DEPOSITS) - 1;
         seed_gamma_deposits(netuid, old_coldkey, 100..102);
         seed_gamma_deposits(netuid, new_coldkey, held.clone());
-        // A reversal within one lineage, which the third-party deposit cap does not limit.
-        ColdkeyRoot::<Test>::insert(new_coldkey, old_coldkey);
         GammaBalances::<Test>::insert(netuid, old_coldkey, GammaBalance::from(3u64));
         GammaBalances::<Test>::insert(netuid, new_coldkey, GammaBalance::from(4u64));
         assert_noop!(
@@ -3765,244 +3720,6 @@ fn test_merge_swap_keeps_later_hotkey_swap_cooldown() {
     });
 }
 
-// A running hotkey-swap cooldown follows its owner to a fresh coldkey, but merging it into
-// another account would block that account's next hotkey swap.
-#[test]
-fn test_unsolicited_merge_refuses_a_running_hotkey_swap_cooldown() {
-    new_test_ext(1).execute_with(|| {
-        let old = U256::from(1);
-        let dest = U256::from(2);
-        let fresh = U256::from(5);
-        let netuid = add_dynamic_network(&U256::from(3), &old);
-        assert_ok!(SubtensorModule::create_account_if_non_existent(
-            &dest,
-            &U256::from(11)
-        ));
-        System::set_block_number(100);
-        LastHotkeySwapOnNetuid::<Test>::insert(netuid, old, 90u64);
-
-        assert_err!(
-            SubtensorModule::do_swap_coldkey(&old, &dest),
-            Error::<Test>::HotKeySwapOnSubnetIntervalNotPassed
-        );
-        assert_eq!(LastHotkeySwapOnNetuid::<Test>::get(netuid, old), 90u64);
-        assert!(!LastHotkeySwapOnNetuid::<Test>::contains_key(netuid, dest));
-
-        assert_ok!(SubtensorModule::do_swap_coldkey(&old, &fresh));
-        assert_eq!(LastHotkeySwapOnNetuid::<Test>::get(netuid, fresh), 90u64);
-
-        System::set_block_number(106);
-        assert_ok!(SubtensorModule::do_swap_coldkey(&fresh, &dest));
-        assert_eq!(LastHotkeySwapOnNetuid::<Test>::get(netuid, dest), 90u64);
-    });
-}
-
-// Other coldkeys may open at most `MAX_THIRD_PARTY_GAMMA_DEPOSITS` deposits for a coldkey, and
-// an unsolicited merge is held to the same cap.
-#[test]
-fn test_unsolicited_merge_keeps_the_third_party_gamma_deposit_cap() {
-    new_test_ext(1).execute_with(|| {
-        let netuid = add_dynamic_network(&U256::from(1002), &U256::from(1001));
-        let (old, dest) = (U256::from(1), U256::from(2));
-        let held = 200..200 + u64::from(MAX_THIRD_PARTY_GAMMA_DEPOSITS) - 1;
-        seed_gamma_deposits(netuid, old, 100..102);
-        seed_gamma_deposits(netuid, dest, held.clone());
-        assert_err!(
-            SubtensorModule::do_swap_coldkey(&old, &dest),
-            Error::<Test>::TooManyGammaDeposits
-        );
-        assert_eq!(
-            GammaDeposits::<Test>::get(netuid, U256::from(100)).map(|deposit| deposit.coldkey),
-            Some(old)
-        );
-
-        let closed = U256::from(held.end - 1);
-        GammaDeposits::<Test>::remove(netuid, closed);
-        ColdkeyGammaHotkeys::<Test>::mutate(netuid, dest, |index| {
-            index.retain(|hotkey| *hotkey != closed)
-        });
-        assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
-        assert_eq!(
-            SubtensorModule::coldkey_gamma_deposit_count(&dest),
-            MAX_THIRD_PARTY_GAMMA_DEPOSITS
-        );
-    });
-}
-
-// Other coldkeys can grow a coldkey's staking list only to `MAX_THIRD_PARTY_STAKING_HOTKEYS`,
-// and an unsolicited merge is held to the same cap.
-#[test]
-fn test_unsolicited_merge_keeps_the_third_party_staking_hotkey_cap() {
-    let held: Vec<U256> = (1_000..1_000 + MAX_THIRD_PARTY_STAKING_HOTKEYS as u64)
-        .map(U256::from)
-        .collect();
-    for (hotkey, refused) in [(U256::from(10), true), (held[0], false)] {
-        new_test_ext(1).execute_with(|| {
-            let (old, dest) = (U256::from(1), U256::from(2));
-            let netuid = add_dynamic_network(&U256::from(1002), &U256::from(1001));
-            StakingHotkeys::<Test>::insert(dest, held.clone());
-            // A live position, which lists its hotkey on the destination as it moves.
-            mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
-                &hotkey,
-                &old,
-                netuid,
-                AlphaBalance::from(1_000_000_u64),
-            );
-            let swap = SubtensorModule::do_swap_coldkey(&old, &dest);
-            if refused {
-                assert_err!(swap, Error::<Test>::TooManyStakingHotkeys);
-            } else {
-                assert_ok!(swap);
-                assert_eq!(StakingHotkeys::<Test>::get(dest), held);
-            }
-        });
-    }
-}
-
-// A retired coldkey keeps its lineage root but no longer speaks for the lineage.
-#[test]
-fn test_retired_predecessor_merge_keeps_the_third_party_staking_hotkey_cap() {
-    new_test_ext(1).execute_with(|| {
-        let (old, dest) = (U256::from(1), U256::from(2));
-        StakingHotkeys::<Test>::insert(
-            dest,
-            (1_000..1_000 + MAX_THIRD_PARTY_STAKING_HOTKEYS as u64)
-                .map(U256::from)
-                .collect::<Vec<_>>(),
-        );
-        StakingHotkeys::<Test>::insert(old, vec![U256::from(10)]);
-        ColdkeyRoot::<Test>::insert(dest, old);
-        ColdkeySuccessor::<Test>::insert(old, dest);
-        assert_err!(
-            SubtensorModule::do_swap_coldkey(&old, &dest),
-            Error::<Test>::TooManyStakingHotkeys
-        );
-    });
-}
-
-// Delegated hotkeys cannot be disassociated, so an unsolicited merge could otherwise give a
-// destination more owned hotkeys than its own swap can admit.
-#[test]
-fn test_unsolicited_merge_keeps_owned_hotkeys_within_the_third_party_cap() {
-    new_test_ext(1).execute_with(|| {
-        let (old, dest) = (U256::from(1), U256::from(2));
-        let own = |coldkey: U256, hotkeys: core::ops::Range<u64>| {
-            let hotkeys: Vec<U256> = hotkeys.map(U256::from).collect();
-            for hotkey in &hotkeys {
-                Owner::<Test>::insert(hotkey, coldkey);
-            }
-            OwnedHotkeys::<Test>::insert(coldkey, hotkeys);
-        };
-        let cap = u64::from(MAX_THIRD_PARTY_STAKING_HOTKEYS);
-        own(dest, 1_000..1_001);
-        own(old, 2_000..2_000 + cap);
-        assert_err!(
-            SubtensorModule::do_swap_coldkey(&old, &dest),
-            Error::<Test>::TooManyStakingHotkeys
-        );
-        assert_eq!(Owner::<Test>::get(U256::from(2_000)), old);
-
-        own(old, 2_000..2_000 + cap - 1);
-        assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
-        assert_eq!(OwnedHotkeys::<Test>::get(dest).len() as u64, cap);
-    });
-}
-
-#[test]
-fn test_lineage_merge_is_not_held_to_the_third_party_staking_hotkey_cap() {
-    new_test_ext(1).execute_with(|| {
-        let (old, dest) = (U256::from(1), U256::from(2));
-        StakingHotkeys::<Test>::insert(
-            dest,
-            (1_000..1_000 + MAX_THIRD_PARTY_STAKING_HOTKEYS as u64)
-                .map(U256::from)
-                .collect::<Vec<_>>(),
-        );
-        StakingHotkeys::<Test>::insert(old, vec![U256::from(10)]);
-        ColdkeyRoot::<Test>::insert(dest, old);
-        assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
-        assert_eq!(
-            StakingHotkeys::<Test>::get(dest).len(),
-            MAX_THIRD_PARTY_STAKING_HOTKEYS as usize + 1
-        );
-    });
-}
-
-// Owning a hotkey lets anyone stake to the owner through it, so a destination that rejects
-// staking-hotkey growth also refuses the source's owned hotkeys.
-#[test]
-fn test_swap_coldkey_refuses_owned_hotkeys_into_a_destination_rejecting_growth() {
-    new_test_ext(1).execute_with(|| {
-        let old = U256::from(1);
-        let dest = U256::from(2);
-        let owned = U256::from(10);
-        Owner::<Test>::insert(owned, old);
-        OwnedHotkeys::<Test>::insert(old, vec![owned]);
-        assert_ok!(SubtensorModule::create_account_if_non_existent(
-            &dest,
-            &U256::from(11)
-        ));
-        assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
-            RuntimeOrigin::signed(dest),
-            true,
-        ));
-
-        assert_err!(
-            SubtensorModule::do_swap_coldkey(&old, &dest),
-            Error::<Test>::AccountRejectsStakingHotkeyGrowth
-        );
-        assert_eq!(Owner::<Test>::get(owned), old);
-    });
-}
-
-// `OwnedHotkeys` has no cap of its own, so the swap charges an owner write for every entry on
-// both sides and refuses lists the declared weight cannot pay for.
-#[test]
-fn test_swap_coldkey_charges_owned_hotkeys_within_the_declared_weight() {
-    new_test_ext(1).execute_with(|| {
-        let old = U256::from(1);
-        let dest = U256::from(2);
-        let own = |coldkey: U256, hotkeys: core::ops::Range<u64>| {
-            let hotkeys: Vec<U256> = hotkeys.map(U256::from).collect();
-            for hotkey in &hotkeys {
-                Owner::<Test>::insert(hotkey, coldkey);
-            }
-            OwnedHotkeys::<Test>::insert(coldkey, hotkeys);
-        };
-        let write = <Test as frame_system::Config>::DbWeight::get().writes(1);
-        let too_many =
-            SubtensorModule::swap_coldkey_declared_weight().ref_time() / write.ref_time();
-        own(old, 1_000_000..1_000_000 + too_many);
-        assert_err!(
-            SubtensorModule::do_swap_coldkey(&old, &dest),
-            Error::<Test>::ColdkeySwapTooHeavy
-        );
-
-        // The largest production list, merged into an earlier coldkey of the same chain that
-        // owns one hotkey.
-        own(old, 10_000..11_474);
-        own(dest, 20_000..20_001);
-        ColdkeyRoot::<Test>::insert(old, dest);
-        let work = SubtensorModule::coldkey_swap_work(&old, &dest);
-        assert_eq!(work.owned_hotkeys, 1_475);
-        let unowned = SubtensorModule::swap_coldkey_actual_weight(
-            crate::swap::swap_coldkey::ColdkeySwapWork {
-                owned_hotkeys: 0,
-                ..work
-            },
-        );
-        assert_eq!(
-            SubtensorModule::swap_coldkey_actual_weight(work).saturating_sub(unowned),
-            write.saturating_mul(1_475)
-        );
-
-        assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
-        assert_eq!(OwnedHotkeys::<Test>::get(dest).len(), 1_475);
-        assert_eq!(Owner::<Test>::get(U256::from(10_000)), dest);
-        assert!(!OwnedHotkeys::<Test>::contains_key(old));
-    });
-}
-
 #[test]
 fn test_merge_swap_root_stake_and_rate_limits() {
     new_test_ext(1).execute_with(|| {
@@ -4029,7 +3746,6 @@ fn test_merge_swap_root_stake_and_rate_limits() {
 
         LastRateLimitedBlock::<Test>::insert(RateLimitKey::LastTxBlock(old), 40u64);
         LastRateLimitedBlock::<Test>::insert(RateLimitKey::LastTxBlock(dest), 90u64);
-        LastRateLimitedBlock::<Test>::insert(RateLimitKey::LastTxBlockDelegateTake(old), 50u64);
 
         assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
 
@@ -4041,14 +3757,13 @@ fn test_merge_swap_root_stake_and_rate_limits() {
             SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &old, root)
                 .is_zero()
         );
-        // These stamps are keyed by hotkey, and a coldkey that is also a hotkey keeps them.
-        for (key, block) in [
-            (RateLimitKey::LastTxBlock(old), 40u64),
-            (RateLimitKey::LastTxBlock(dest), 90u64),
-            (RateLimitKey::LastTxBlockDelegateTake(old), 50u64),
-        ] {
-            assert_eq!(LastRateLimitedBlock::<Test>::get(key), block);
-        }
+        assert!(!LastRateLimitedBlock::<Test>::contains_key(
+            RateLimitKey::LastTxBlock(old)
+        ));
+        assert_eq!(
+            LastRateLimitedBlock::<Test>::get(RateLimitKey::LastTxBlock(dest)),
+            90u64
+        );
     });
 }
 

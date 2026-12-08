@@ -380,8 +380,7 @@ mod errors {
         /// The destination coldkey already stakes through the maximum number of hotkeys
         /// that third-party transfers may add, or the signer's own `StakingHotkeys` list is
         /// at its cap. Staking to a hotkey the coldkey already stakes through is still
-        /// accepted. A coldkey swap into an account outside the signer's chain of swaps
-        /// may grow its staking or owned hotkeys only to the same limit.
+        /// accepted.
         TooManyStakingHotkeys,
         /// The coldkey stakes through more hotkeys, holds more stake positions, or with the destination
         /// holds more gamma deposits, than a coldkey swap can move in one call. Consolidate first.

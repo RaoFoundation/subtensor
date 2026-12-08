@@ -313,9 +313,7 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "protection entirely (`--no-slippage-protection` / slippage_protection=False)"
     ),
     "ColdkeySwapAnnounced": (
-        "a coldkey swap into a destination with a pending swap announcement is refused: pick "
-        "another destination; otherwise this coldkey has a pending swap announcement that blocks "
-        "transfers "
+        "this coldkey has a pending swap announcement that blocks transfers "
         "and most other calls; check with `btcli wallet swap-check`, then "
         "finish with `btcli tx swap-coldkey-announced` or clear via "
         "`btcli tx clear-coldkey-swap-announcement`; a gamma transfer that would open a "
@@ -323,9 +321,7 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "open deposit"
     ),
     "ColdkeySwapDisputed": (
-        "a coldkey swap into a destination whose swap is disputed is refused: pick another "
-        "destination; otherwise this coldkey's pending swap is under dispute, so all calls are "
-        "frozen "
+        "this coldkey's pending swap is under dispute, so all calls are frozen "
         "until root resolves it; check with `btcli wallet swap-check`; a gamma transfer that "
         "would open a deposit for a receiver with such a swap fails the same way: send to its "
         "balance or an open deposit"
@@ -400,9 +396,8 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "move gamma into an existing deposit with `btcli gamma move`, or close an empty one "
         "with `btcli gamma close`; a gamma transfer that would open a deposit for a receiver at "
         "its limit fails the same way: send to its balance or an open deposit; so does a coldkey "
-        "swap whose two coldkeys hold more than 64 deposits on one subnet between them, or, "
-        "when it brings a deposit into a coldkey outside its chain of swaps, more than 32 in "
-        "all, until some are withdrawn or closed"
+        "swap whose two coldkeys hold more than 64 deposits on one subnet between them, until "
+        "some are withdrawn or closed"
     ),
     "InsufficientGammaBalance": (
         "lower the amount to what the gamma deposit or the coldkey's gamma balance holds; check "

@@ -12,7 +12,7 @@ from .. import protected_account as pa
 from .. import proxy_announcements as ann
 from .._generated import constants
 from .._generated import storage as st
-from ..executor import _event_parts
+from ..executor import _event_parts, _find_event
 from ..intents import (
     AddProxy,
     AnnounceProxyCall,
@@ -500,49 +500,28 @@ def run_fund(app_ctx: AppContext, *, from_wallet: str) -> None:
         raise typer.Exit(1)
 
 
-def record_coldkey_migration(app_ctx: AppContext, events: list) -> Optional[dict[str, Any]]:
-    """Settle the migration a paused setup owes when ``events`` swap its controller into its pure.
+def offer_post_migration_funding(
+    app_ctx: AppContext, events: list, *, controller_wallet: Optional[str] = None
+) -> None:
+    from .prompt import interactive
 
-    Once the controller is topped up, a resumed setup could no longer tell that a swap run
-    by hand already happened and would swap again.
-    """
-    settled = None
-    for entry in events:
-        module, event, swapped, _index = _event_parts(entry)
-        if (module, event) == ("SubtensorModule", "ColdkeySwapped") and isinstance(swapped, dict):
-            settled = _record_coldkey_swap(app_ctx, swapped) or settled
-    return settled
-
-
-def _record_coldkey_swap(app_ctx: AppContext, swapped: dict) -> Optional[dict[str, Any]]:
-    destination = str(swapped["new_coldkey"])
-    # Ordinary swaps need no extra connection to rule out a protected account.
-    if not any(
-        _account_identity(e.get("protected_ss58")) == _account_identity(destination)
-        for e in pa.load_protected()
-    ):
-        return None
-    record = pa.get_by_protected_ss58(destination, genesis_hash=_chain_genesis_hash(app_ctx))
-    if record is None:
-        return None
-    record = _normalize_record(record)
-    if _account_identity(str(swapped["old_coldkey"])) != record["controller_ss58"]:
-        return None
+    swapped = _find_event(events, "SubtensorModule", "ColdkeySwapped")
+    if not isinstance(swapped, dict):
+        return
+    record = _get_protected_record(app_ctx, controller_wallet)
+    if record is None or (
+        _account_identity(str(swapped["old_coldkey"])),
+        _account_identity(str(swapped["new_coldkey"])),
+    ) != (_account_identity(record["controller_ss58"]), record["protected_ss58"]):
+        return
+    # A swap run by hand settles the migration a paused setup still owes. Once the
+    # controller is topped up, a resumed setup could no longer tell and would swap again.
     if (record.get("coldkey_swap") or {}).get("status") != "swapped":
         record = {
             **record,
             "coldkey_swap": {"status": "swapped", "new_coldkey_ss58": record["protected_ss58"]},
         }
         pa.upsert_protected(record)
-    return record
-
-
-def offer_post_migration_funding(app_ctx: AppContext, events: list) -> None:
-    from .prompt import interactive
-
-    record = record_coldkey_migration(app_ctx, events)
-    if record is None:
-        return
     # Multisig submission may have replaced wallet_name with the member that
     # supplied the last approval. Follow-up lookup and funding must continue
     # in the protected controller's namespace.
@@ -702,11 +681,10 @@ def _controller_migrated(app_ctx: AppContext, controller_ss58: str) -> bool:
     controller = _account_identity(controller_ss58)
 
     async def _read(client):
-        view = await client.at()
-        existential = await view.constant(constants.Balances.ExistentialDeposit)
-        account = await view.query(st.System.Account, [controller])
-        staking = await view.query(st.SubtensorModule.StakingHotkeys, [controller])
-        owned = await view.query(st.SubtensorModule.OwnedHotkeys, [controller])
+        existential = await client.constant(constants.Balances.ExistentialDeposit)
+        account = await client.query(st.System.Account, [controller])
+        staking = await client.query(st.SubtensorModule.StakingHotkeys, [controller])
+        owned = await client.query(st.SubtensorModule.OwnedHotkeys, [controller])
         free = int((account or {}).get("data", {}).get("free", 0))
         return free <= int(existential) and not staking and not owned
 
@@ -1989,10 +1967,9 @@ def _protect_create(
                 f"`btcli proxy protect --wallet {wallet_name}`."
             )
             return
-    # An open announcement made before announcements closed can only finish as announced.
-    if swap_status == "announced" and app_ctx.run(
-        lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)
-    ):
+    # An announcement made before announcements closed can only finish as announced, whatever
+    # the local record says: an old multisig approval may have announced it.
+    if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)):
         app_ctx.output.error(
             "the controller's coldkey swap announcement is still open",
             help=(

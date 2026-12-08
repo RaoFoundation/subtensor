@@ -38,8 +38,6 @@ type ColdkeySwapPolicySnapshotV492<T: Config> = StorageMap<
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ColdkeySwapWork {
     pub hotkeys: u32,
-    /// `OwnedHotkeys` entries of source and destination, each rewritten by the swap.
-    pub owned_hotkeys: u32,
     pub positions: u32,
     pub pending_registrations: u32,
     /// Destination `Lock` rows scanned at admission (and purged when exhausted
@@ -96,18 +94,15 @@ impl<T: Config> Pallet<T> {
     /// root stake) for every admitted hotkey in the combined source∪destination set.
     fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork, subnets: u16) -> Weight {
         base.saturating_add(Self::hotkey_owner_policy_weight())
-            // Successor checks, reversal preferences, lock consent (including pre-v492 swaps),
-            // the source's retirement and the destination's staking-list length.
-            .saturating_add(T::DbWeight::get().reads(20))
+            // Successor checks, reversal preferences, and lock consent (including pre-v492 swaps).
+            .saturating_add(T::DbWeight::get().reads(18))
             .saturating_add(
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
                     .saturating_mul(u64::from(work.positions)),
             )
             .saturating_add(T::DbWeight::get().reads(u64::from(work.hotkeys).saturating_mul(3)))
-            // Both owned-hotkey list lengths, then one `Owner` write per listed hotkey.
-            .saturating_add(T::DbWeight::get().reads_writes(2, u64::from(work.owned_hotkeys)))
-            // Live reservation check (maps + TTL) and the dissolution snapshot at execution.
-            .saturating_add(T::DbWeight::get().reads(4))
+            // Live reservation check (maps + TTL) and dissolution snapshots at admission and execution.
+            .saturating_add(T::DbWeight::get().reads(5))
             // Destination lock path per exhausted row (Skeptic fid:bcf7b5a5):
             // admission walk, execute re-check in `swap_coldkey_locks`, and purge
             // scan each read Lock + SubnetOwnerHotkey + DecayingLock (3×3); cleanup
@@ -142,12 +137,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The largest swap one call admits, used as the pre-dispatch envelope. The subnet walk
-    /// and the uncapped owned-hotkey lists are paid out of it, so the declaration grows with
-    /// neither.
+    /// is paid out of it, so the declaration does not grow with the subnet count.
     fn coldkey_swap_max_work() -> ColdkeySwapWork {
         ColdkeySwapWork {
             hotkeys: crate::MAX_COLDKEY_SWAP_HOTKEYS,
-            owned_hotkeys: 0,
             positions: crate::MAX_COLDKEY_SWAP_POSITIONS,
             pending_registrations: crate::MAX_COLDKEY_SWAP_PENDING_REGISTRATIONS,
             dest_locks: crate::MAX_COLDKEY_SWAP_DEST_LOCKS,
@@ -268,8 +261,7 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_swap_max_work(),
             0,
         )
-        // The dispatch's announcement and dispute checks of both coldkeys.
-        .saturating_add(T::DbWeight::get().reads(4))
+        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Post-dispatch weight of `swap_coldkey`.
@@ -279,7 +271,7 @@ impl<T: Config> Pallet<T> {
             work,
             TotalNetworks::<T>::get(),
         )
-        .saturating_add(T::DbWeight::get().reads(4))
+        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Pre-dispatch weight of `swap_coldkey_announced`, refunded post-dispatch.
@@ -348,15 +340,8 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        let owned_hotkeys = |coldkey| OwnedHotkeys::<T>::decode_len(coldkey).unwrap_or(0);
-        let owned = owned_hotkeys(old_coldkey).saturating_add(if old_coldkey != new_coldkey {
-            owned_hotkeys(new_coldkey)
-        } else {
-            0
-        });
         let mut work = ColdkeySwapWork {
             hotkeys: combined.len() as u32,
-            owned_hotkeys: u32::try_from(owned).unwrap_or(u32::MAX),
             ..Default::default()
         };
 
@@ -433,7 +418,7 @@ impl<T: Config> Pallet<T> {
             || HotkeySwapBasketCredits::<T>::iter_key_prefix(coldkey)
                 .next()
                 .is_some()
-            || OwnedHotkeys::<T>::decode_len(coldkey).is_some_and(|owned| owned != 0)
+            || !OwnedHotkeys::<T>::get(coldkey).is_empty()
     }
 
     /// A retired original key can have an outgoing successor without a root row.
@@ -786,18 +771,9 @@ impl<T: Config> Pallet<T> {
                 .into_iter()
                 .take(hotkey_limit)
                 .collect();
-            let opt_out_reads = T::DbWeight::get().reads(
-                u64::from(work.hotkeys)
-                    .saturating_add(u64::from(work.owned_hotkeys))
-                    .saturating_add(1)
-                    .saturating_mul(2),
-            );
-            // Owning a hotkey lets anyone stake to the owner through it, so the source's owned
-            // hotkeys grow the destination's staking list as well.
-            for hotkey in Self::coldkey_swap_hotkeys_bounded(old_coldkey, hotkey_limit)
-                .into_iter()
-                .chain(OwnedHotkeys::<T>::get(old_coldkey))
-            {
+            let opt_out_reads = T::DbWeight::get()
+                .reads(u64::from(work.hotkeys).saturating_add(1).saturating_mul(2));
+            for hotkey in Self::coldkey_swap_hotkeys_bounded(old_coldkey, hotkey_limit) {
                 if dest_staking.contains(&hotkey) {
                     continue;
                 }
@@ -844,7 +820,7 @@ impl<T: Config> Pallet<T> {
                         .saturating_add(u64::from(work.positions))
                         .saturating_add(u64::from(work.dest_locks).saturating_mul(3))
                         .saturating_add(u64::from(work.registration_queue_scan))
-                        .saturating_add(4),
+                        .saturating_add(2),
                 ),
             ),
             Some(work) => precheck.saturating_add(Self::coldkey_swap_weight(
@@ -971,26 +947,8 @@ impl<T: Config> Pallet<T> {
                 // A reverse rename inside an already-established lineage may repoint its tip.
                 // Existing state must otherwise prevent an unsolicited source from asserting
                 // shared identity with the destination.
-                let same_lineage = Self::same_coldkey_lineage(old_coldkey, new_coldkey);
-                let record_lineage = !preserve_destination_flags || same_lineage;
-                // A direct merge into an occupied account is held to what other coldkeys can do
-                // to it, unless the source is that account's live predecessor. A retired key
-                // keeps its lineage root but no longer speaks for it. Announcements made before
-                // the close committed to their destination under the earlier rules.
-                let same_owner = !matches!(policy_import_mode, ColdkeySwapPolicyImportMode::Direct)
-                    || !preserve_destination_flags
-                    || (same_lineage && !ColdkeySuccessor::<T>::contains_key(old_coldkey));
-                // An unsolicited merge may not give the destination more gamma deposits than
-                // other coldkeys can open for it.
-                ensure!(
-                    same_owner
-                        || work.gamma_deposits == 0
-                        || work
-                            .gamma_deposits
-                            .saturating_add(work.destination_gamma_deposits)
-                            <= crate::MAX_THIRD_PARTY_GAMMA_DEPOSITS,
-                    Error::<T>::TooManyGammaDeposits
-                );
+                let record_lineage = !preserve_destination_flags
+                    || Self::same_coldkey_lineage(old_coldkey, new_coldkey);
 
                 // The destination keeps its identity. The source row is always cleared.
                 if let Some(identity) = IdentitiesV2::<T>::take(old_coldkey)
@@ -1005,8 +963,6 @@ impl<T: Config> Pallet<T> {
                     Self::transfer_coldkey_lease(lease_id, old_coldkey, new_coldkey)?;
                 }
 
-                // Moving positions already lists their hotkeys on the destination.
-                let listed_staking = StakingHotkeys::<T>::decode_len(new_coldkey).unwrap_or(0);
                 // Move stake by the coldkey's actual positions (not every subnet × every
                 // hotkey), then the per-subnet ownership, auto-stake, collateral and gamma
                 // state.
@@ -1022,21 +978,12 @@ impl<T: Config> Pallet<T> {
                     // Stake has moved; migrate the bond so unstake guards stay attached.
                     Self::transfer_coldkey_miner_collateral(netuid, old_coldkey, new_coldkey)?;
                     Self::transfer_coldkey_gamma_deposits(netuid, old_coldkey, new_coldkey)?;
-                    Self::transfer_last_hotkey_swap_on_netuid(
-                        netuid,
-                        old_coldkey,
-                        new_coldkey,
-                        same_owner,
-                    )?;
+                    Self::transfer_last_hotkey_swap_on_netuid(netuid, old_coldkey, new_coldkey);
                 }
                 Self::transfer_pending_network_registrations(old_coldkey, new_coldkey)?;
-                Self::transfer_staking_hotkeys(
-                    old_coldkey,
-                    new_coldkey,
-                    same_owner,
-                    listed_staking,
-                )?;
-                Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey, same_owner)?;
+                Self::transfer_coldkey_rate_limits(old_coldkey, new_coldkey);
+                Self::transfer_staking_hotkeys(old_coldkey, new_coldkey);
+                Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey)?;
 
                 Self::migrate_coldkey_locks(
                     old_coldkey,
@@ -1191,23 +1138,13 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
-        same_owner: bool,
-    ) -> DispatchResult {
+    ) {
         if !LastHotkeySwapOnNetuid::<T>::contains_key(netuid, old_coldkey) {
-            return Ok(());
+            return;
         }
         let old_block = LastHotkeySwapOnNetuid::<T>::take(netuid, old_coldkey);
-        // A running cooldown can only move with its owner: merging it into another
-        // account would block that account's next hotkey swap.
-        ensure!(
-            same_owner
-                || old_block.saturating_add(T::HotkeySwapOnSubnetInterval::get())
-                    < Self::get_current_block_as_u64(),
-            Error::<T>::HotKeySwapOnSubnetIntervalNotPassed
-        );
         let new_block = LastHotkeySwapOnNetuid::<T>::get(netuid, new_coldkey);
         LastHotkeySwapOnNetuid::<T>::insert(netuid, new_coldkey, old_block.max(new_block));
-        Ok(())
     }
 
     /// Rewrite pending network-registration queue / escrow rows so a queued subnet
@@ -1253,6 +1190,32 @@ impl<T: Config> Pallet<T> {
             }
             Ok(())
         })
+    }
+
+    /// Move per-coldkey rate-limit clocks to the destination, keeping the later stamp
+    /// so a merge cannot bypass a limit the destination already accrued.
+    fn transfer_coldkey_rate_limits(old_coldkey: &T::AccountId, new_coldkey: &T::AccountId) {
+        if old_coldkey == new_coldkey {
+            return;
+        }
+        let keys = [
+            RateLimitKey::LastTxBlock(old_coldkey.clone()),
+            RateLimitKey::LastTxBlockChildKeyTake(old_coldkey.clone()),
+            RateLimitKey::LastTxBlockDelegateTake(old_coldkey.clone()),
+        ];
+        let dest_keys = [
+            RateLimitKey::LastTxBlock(new_coldkey.clone()),
+            RateLimitKey::LastTxBlockChildKeyTake(new_coldkey.clone()),
+            RateLimitKey::LastTxBlockDelegateTake(new_coldkey.clone()),
+        ];
+        for (old_key, new_key) in keys.into_iter().zip(dest_keys.into_iter()) {
+            if !LastRateLimitedBlock::<T>::contains_key(&old_key) {
+                continue;
+            }
+            let old_block = LastRateLimitedBlock::<T>::take(&old_key);
+            let new_block = LastRateLimitedBlock::<T>::get(&new_key);
+            LastRateLimitedBlock::<T>::insert(new_key, old_block.max(new_block));
+        }
     }
 
     /// Move every stake position of `old_coldkey` to `new_coldkey`, one `(hotkey, netuid)`
@@ -1325,12 +1288,7 @@ impl<T: Config> Pallet<T> {
 
     /// Transfer staking hotkeys from the old coldkey to the new coldkey (union).
     /// Drop claim-only basket credits for any hotkey now present in the staking list.
-    fn transfer_staking_hotkeys(
-        old_coldkey: &T::AccountId,
-        new_coldkey: &T::AccountId,
-        same_owner: bool,
-        listed: usize,
-    ) -> DispatchResult {
+    fn transfer_staking_hotkeys(old_coldkey: &T::AccountId, new_coldkey: &T::AccountId) {
         let old_staking_hotkeys: Vec<T::AccountId> = StakingHotkeys::<T>::get(old_coldkey);
         let mut new_staking_hotkeys: Vec<T::AccountId> = StakingHotkeys::<T>::get(new_coldkey);
         for hotkey in old_staking_hotkeys {
@@ -1339,7 +1297,6 @@ impl<T: Config> Pallet<T> {
                 new_staking_hotkeys.push(hotkey);
             }
         }
-        Self::ensure_merge_growth(same_owner, listed, new_staking_hotkeys.len())?;
 
         StakingHotkeys::<T>::remove(old_coldkey);
         if new_staking_hotkeys.is_empty() {
@@ -1361,33 +1318,15 @@ impl<T: Config> Pallet<T> {
             HotkeySwapBasketCredits::<T>::remove(old_coldkey, &hotkey);
             HotkeySwapBasketCredits::<T>::insert(new_coldkey, hotkey, ());
         }
-        Ok(())
-    }
-
-    /// An unsolicited merge (not `same_owner`) grows a destination's staking or owned hotkeys
-    /// only as far as other coldkeys can grow its staking list. Owned hotkeys cannot be
-    /// disassociated once delegated, and enough of them would make the destination's own swap
-    /// too heavy to admit.
-    fn ensure_merge_growth(same_owner: bool, listed: usize, merged: usize) -> DispatchResult {
-        ensure!(
-            same_owner
-                || merged <= listed
-                || merged <= crate::MAX_THIRD_PARTY_STAKING_HOTKEYS as usize,
-            Error::<T>::TooManyStakingHotkeys
-        );
-        Ok(())
     }
 
     /// Transfer the ownership of the hotkeys owned by the old coldkey to the new coldkey.
     fn transfer_hotkeys_ownership(
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
-        same_owner: bool,
     ) -> DispatchResult {
         let old_owned_hotkeys: Vec<T::AccountId> = OwnedHotkeys::<T>::get(old_coldkey);
         let mut new_owned_hotkeys: Vec<T::AccountId> = OwnedHotkeys::<T>::get(new_coldkey);
-        let mut listed: BTreeSet<T::AccountId> = new_owned_hotkeys.iter().cloned().collect();
-        let held = listed.len();
         for owned_hotkey in old_owned_hotkeys.iter() {
             // Preserve the shared setter's existing system-account exclusion.
             ensure!(
@@ -1399,11 +1338,10 @@ impl<T: Config> Pallet<T> {
             // avoiding a new registry lookup for each hotkey in this loop.
             Owner::<T>::insert(owned_hotkey, new_coldkey);
             // Add the owned hotkey to the new set of owned hotkeys.
-            if listed.insert(owned_hotkey.clone()) {
+            if !new_owned_hotkeys.contains(owned_hotkey) {
                 new_owned_hotkeys.push(owned_hotkey.clone());
             }
         }
-        Self::ensure_merge_growth(same_owner, held, listed.len())?;
         OwnedHotkeys::<T>::remove(old_coldkey);
         OwnedHotkeys::<T>::insert(new_coldkey, new_owned_hotkeys);
         Ok(())
