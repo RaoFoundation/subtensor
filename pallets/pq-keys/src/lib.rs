@@ -71,6 +71,22 @@ pub struct BoundPqKey<MaxPublicKeyLen: frame_support::traits::Get<u32>> {
     pub public: sp_runtime::BoundedVec<u8, MaxPublicKeyLen>,
 }
 
+/// Target account for root-only governance PQ key recovery.
+#[derive(
+    Clone, Debug, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
+pub enum RecoveryTarget {
+    /// A native `AccountId32` (lost-seed ordinary account, custody/derived/multisig/proxy key,
+    /// lost PQ key/commitment, or `HashedAccounts` account).
+    #[codec(index = 0)]
+    Native(sp_runtime::AccountId32),
+    /// An Ethereum H160 address (lost-seed EOA, Safe / smart contract wallet, or `EvmAliases`
+    /// address). Resolves via `EvmAddressMapping::into_account_id` and binds both `PqKeyOfH160`
+    /// and the mapped native `PqKeyOf` atomically.
+    #[codec(index = 1)]
+    H160(sp_core::H160),
+}
+
 /// A versioned, algorithm-tagged commitment. Explicit indices make later schemes additive.
 #[derive(
     Clone,
@@ -360,6 +376,22 @@ pub mod pallet {
             /// The mapped native account.
             account: T::AccountId,
             /// The revealed key algorithm.
+            scheme: PqScheme,
+        },
+        /// Root governance bound or replaced a native account's PQ key without an owner proof.
+        PqKeyRecovered {
+            /// The account whose authorization policy changed.
+            account: T::AccountId,
+            /// The installed key algorithm.
+            scheme: PqScheme,
+        },
+        /// Root governance bound or replaced an Ethereum H160's PQ key without an owner proof.
+        PqH160Recovered {
+            /// The bound Ethereum address.
+            address: sp_core::H160,
+            /// The mapped native account.
+            account: T::AccountId,
+            /// The installed key algorithm.
             scheme: PqScheme,
         },
     }
@@ -988,6 +1020,144 @@ pub mod pallet {
                 pays_fee: Pays::No,
             })
         }
+
+        /// Root-only emergency recovery that binds or replaces a PQ key without an owner proof.
+        ///
+        /// Supports accounts that lost their seed after an EC freeze, Safes / EVM smart contracts
+        /// (preserving non-EIP-7702 contract bytecode while clearing any EIP-7702 delegation), and
+        /// `EvmAliases` / `HashedAccounts` accounts. Available regardless of `EcFrozen`.
+        #[pallet::call_index(14)]
+        #[pallet::weight(<T as Config>::WeightInfo::governance_recover())]
+        #[frame_support::transactional]
+        pub fn governance_recover(
+            origin: OriginFor<T>,
+            target: RecoveryTarget,
+            scheme: PqScheme,
+            pq_public: BoundedVec<u8, T::MaxPqPublicKeyLen>,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::ensure_supported_proof_scheme(scheme)?;
+            ensure!(
+                valid_public_key(scheme, &pq_public),
+                Error::<T>::InvalidPublicKey
+            );
+            let bound = BoundPqKey {
+                scheme,
+                public: pq_public,
+            };
+            match target {
+                RecoveryTarget::Native(account) => {
+                    ensure!(
+                        account != sp_runtime::AccountId32::new([0u8; 32]),
+                        Error::<T>::BindingNotAllowed
+                    );
+                    let had_native_binding = Self::is_bound(&account);
+                    PqCommitmentOf::<T>::remove(&account);
+                    let mut synced_h160 = None;
+                    if let Some(committed_h160) = PqCommitmentH160OfAccount::<T>::take(&account) {
+                        PqCommitmentOfH160::<T>::remove(committed_h160);
+                        PqCommitmentAccountOfH160::<T>::remove(committed_h160);
+                        if !committed_h160.is_zero()
+                            && !Self::is_evm_precompile(committed_h160)
+                            && T::EvmAddressMapping::into_account_id(committed_h160) == account
+                        {
+                            PqKeyOfH160::<T>::insert(committed_h160, &bound);
+                            synced_h160 = Some(committed_h160);
+                        }
+                    }
+                    let truncated =
+                        sp_core::H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&account)[..20]);
+                    let mut synced_alias = None;
+                    if !truncated.is_zero()
+                        && !Self::is_evm_precompile(truncated)
+                        && synced_h160 != Some(truncated)
+                        && T::EvmAddressMapping::into_account_id(truncated) == account
+                        && (PqKeyOfH160::<T>::contains_key(truncated)
+                            || PqCommitmentOfH160::<T>::contains_key(truncated))
+                    {
+                        PqCommitmentOfH160::<T>::remove(truncated);
+                        PqCommitmentAccountOfH160::<T>::remove(truncated);
+                        PqKeyOfH160::<T>::insert(truncated, &bound);
+                        synced_alias = Some(truncated);
+                    }
+                    if !had_native_binding
+                        || frame_system::Account::<T>::get(&account).sufficients == 0
+                    {
+                        frame_system::Pallet::<T>::inc_sufficients(&account);
+                    }
+                    PqKeyOf::<T>::insert(&account, bound);
+                    Self::deposit_event(Event::PqKeyRecovered {
+                        account: account.clone(),
+                        scheme,
+                    });
+                    if let Some(address) = synced_h160 {
+                        Self::deposit_event(Event::PqH160Recovered {
+                            address,
+                            account: account.clone(),
+                            scheme,
+                        });
+                    }
+                    if let Some(address) = synced_alias {
+                        Self::deposit_event(Event::PqH160Recovered {
+                            address,
+                            account,
+                            scheme,
+                        });
+                    }
+                    Ok(())
+                }
+                RecoveryTarget::H160(address) => {
+                    ensure!(
+                        !address.is_zero() && !Self::is_evm_precompile(address),
+                        Error::<T>::IncompatibleEvmMapping
+                    );
+                    let account = T::EvmAddressMapping::into_account_id(address);
+                    ensure!(
+                        account != sp_runtime::AccountId32::new([0u8; 32]),
+                        Error::<T>::IncompatibleEvmMapping
+                    );
+                    let code = pallet_evm::AccountCodes::<T>::get(address);
+                    if Self::is_eip7702_delegation(&code) {
+                        pallet_evm::AccountCodes::<T>::remove(address);
+                        pallet_evm::AccountCodesMetadata::<T>::remove(address);
+                    }
+                    let had_native_binding = Self::is_bound(&account);
+                    PqCommitmentOf::<T>::remove(&account);
+                    PqCommitmentOfH160::<T>::remove(address);
+                    if let Some(prev_account) = PqCommitmentAccountOfH160::<T>::take(address)
+                        && PqCommitmentH160OfAccount::<T>::get(&prev_account) == Some(address)
+                    {
+                        PqCommitmentH160OfAccount::<T>::remove(&prev_account);
+                    }
+                    if let Some(prev_h160) = PqCommitmentH160OfAccount::<T>::take(&account)
+                        && prev_h160 != address
+                    {
+                        PqCommitmentOfH160::<T>::remove(prev_h160);
+                        if PqCommitmentAccountOfH160::<T>::get(prev_h160).as_ref() == Some(&account)
+                        {
+                            PqCommitmentAccountOfH160::<T>::remove(prev_h160);
+                        }
+                    }
+                    if !had_native_binding
+                        || frame_system::Account::<T>::get(&account).sufficients == 0
+                    {
+                        frame_system::Pallet::<T>::inc_sufficients(&account);
+                    }
+                    PqKeyOf::<T>::insert(&account, &bound);
+                    PqKeyOfH160::<T>::insert(address, bound);
+                    Self::deposit_event(Event::PqKeyRecovered {
+                        account: account.clone(),
+                        scheme,
+                    });
+                    Self::deposit_event(Event::PqH160Recovered {
+                        address,
+                        account,
+                        scheme,
+                    });
+                    Ok(())
+                }
+            }
+        }
     }
 
     impl<T: Config> Pallet<T> {
@@ -1081,6 +1251,17 @@ pub mod pallet {
 
         fn is_eip7702_delegation(code: &[u8]) -> bool {
             code.len() == 23 && code.starts_with(&[0xef, 0x01, 0x00])
+        }
+
+        fn is_evm_precompile(address: sp_core::H160) -> bool {
+            use fp_evm::{IsPrecompileResult, PrecompileSet};
+            !matches!(
+                <T as pallet_evm::Config>::PrecompilesValue::get().is_precompile(address, u64::MAX),
+                IsPrecompileResult::Answer {
+                    is_precompile: false,
+                    ..
+                }
+            )
         }
 
         fn ensure_h160_eoa_or_delegation(address: sp_core::H160) -> DispatchResult {

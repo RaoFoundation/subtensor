@@ -56,6 +56,7 @@ pub trait WeightInfo {
 	fn reveal_ml_dsa_commitment() -> Weight;
 	fn evm_create() -> Weight;
 	fn evm_create2() -> Weight;
+	fn governance_recover() -> Weight;
 }
 
 /// Weights for `pallet_pq_keys` using the Substrate node and recommended hardware.
@@ -188,6 +189,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	fn reveal_ml_dsa_commitment() -> Weight { Self::pq_signature_verify(0).saturating_add(Weight::from_parts(0, 10_000)) }
 	fn evm_create() -> Weight { T::DbWeight::get().reads(6_u64) }
 	fn evm_create2() -> Weight { T::DbWeight::get().reads(6_u64) }
+	// LOCAL PROVISIONAL: must be replaced by targeted reference-hardware measurements.
+	fn governance_recover() -> Weight {
+		Self::bind_h160_with_ec_signature()
+			.saturating_add(T::DbWeight::get().reads_writes(4_u64, 6_u64))
+	}
 }
 
 // For backwards compatibility and tests.
@@ -322,4 +328,9 @@ impl WeightInfo for () {
 	fn reveal_ml_dsa_commitment() -> Weight { Self::pq_signature_verify(0).saturating_add(Weight::from_parts(0, 10_000)) }
 	fn evm_create() -> Weight { RocksDbWeight::get().reads(6_u64) }
 	fn evm_create2() -> Weight { RocksDbWeight::get().reads(6_u64) }
+	// LOCAL PROVISIONAL: must be replaced by targeted reference-hardware measurements.
+	fn governance_recover() -> Weight {
+		Self::bind_h160_with_ec_signature()
+			.saturating_add(RocksDbWeight::get().reads_writes(4_u64, 6_u64))
+	}
 }

@@ -477,6 +477,9 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 let mut validated_stateless = None;
                 match &authorization {
                     AccountAuthorization::V1(address) => {
+                        if crate::PqKeys::is_bound(&account) {
+                            return Err(InvalidTransaction::BadSigner.into());
+                        }
                         let matches = matches!(
                             (&*signature, address.scheme),
                             (Signature::Sr25519(_), subtensor_hashed::Scheme::Sr25519)

@@ -39,9 +39,8 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
     }
 
     fn allows_pq_evm_association(who: &AccountId, hotkey: &AccountId, h160: sp_core::H160) -> bool {
-        let Some(mapped) = <Runtime as pallet_pq_keys::Config>::h160_binding_account(h160) else {
-            return false;
-        };
+        use pallet_evm::AddressMapping;
+        let mapped = crate::evm_origin::HashedAddressMapping::into_account_id(h160);
         let jointly_signed = if &mapped == hotkey {
             who == hotkey
         } else {

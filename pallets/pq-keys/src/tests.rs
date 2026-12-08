@@ -767,3 +767,232 @@ fn proof_migrations_support_slh_scheme_and_ed25519_journal() {
     assert_eq!(ed_journal[32], CLASSICAL_ED25519);
     assert_eq!(ed_journal[33], KeyAlg::P384Rolling as u8);
 }
+
+#[test]
+fn governance_recover_requires_root_and_valid_target_and_key() {
+    use frame_support::pallet_prelude::ValidateUnsigned;
+    new_test_ext().execute_with(|| {
+        let who = account(80);
+        let h160 = sp_core::H160::repeat_byte(0x80);
+        let (ml_pub, _) = key(80);
+        let bounded: frame_support::BoundedVec<u8, MaxPublicKeyLen> = ml_pub.try_into().unwrap();
+
+        // Non-root origins (signed and unsigned) must fail with BadOrigin.
+        assert_noop!(
+            PqKeys::governance_recover(
+                RuntimeOrigin::signed(who.clone()),
+                RecoveryTarget::Native(who.clone()),
+                PqScheme::MlDsa65,
+                bounded.clone(),
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        assert_noop!(
+            PqKeys::governance_recover(
+                RuntimeOrigin::none(),
+                RecoveryTarget::H160(h160),
+                PqScheme::MlDsa65,
+                bounded.clone(),
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+        // ValidateUnsigned must never admit governance_recover.
+        assert_eq!(
+            PqKeys::validate_unsigned(
+                TransactionSource::External,
+                &Call::governance_recover {
+                    target: RecoveryTarget::Native(who.clone()),
+                    scheme: PqScheme::MlDsa65,
+                    pq_public: bounded.clone(),
+                },
+            ),
+            InvalidTransaction::Call.into()
+        );
+
+        // Zero targets must be rejected.
+        assert_noop!(
+            PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                RecoveryTarget::Native(AccountId32::new([0u8; 32])),
+                PqScheme::MlDsa65,
+                bounded.clone(),
+            ),
+            Error::<Test>::BindingNotAllowed
+        );
+        assert_noop!(
+            PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                RecoveryTarget::H160(sp_core::H160::zero()),
+                PqScheme::MlDsa65,
+                bounded,
+            ),
+            Error::<Test>::IncompatibleEvmMapping
+        );
+
+        // Malformed public keys for both schemes must be rejected.
+        assert_noop!(
+            PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                RecoveryTarget::Native(who.clone()),
+                PqScheme::MlDsa65,
+                vec![1u8; ML_DSA_65_PUBLIC_KEY_LEN - 1].try_into().unwrap(),
+            ),
+            Error::<Test>::InvalidPublicKey
+        );
+        assert_noop!(
+            PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                RecoveryTarget::Native(who),
+                PqScheme::SlhDsaShake128s,
+                vec![1u8; SLH_DSA_SHAKE_128S_PUBLIC_KEY_LEN - 1]
+                    .try_into()
+                    .unwrap(),
+            ),
+            Error::<Test>::InvalidPublicKey
+        );
+    });
+}
+
+#[test]
+fn governance_recover_native_binds_replaces_and_cleans_commitments_without_double_sufficients() {
+    use pallet_evm::AddressMapping;
+    new_test_ext().execute_with(|| {
+        let who = account(81);
+        let (ml_pub1, _) = key(81);
+        let ml_bounded1: frame_support::BoundedVec<u8, MaxPublicKeyLen> =
+            ml_pub1.clone().try_into().unwrap();
+        let slh_seed = derive_slh_dsa_shake_128s_seed(&[82; 32]);
+        let slh_pub: frame_support::BoundedVec<u8, MaxPublicKeyLen> =
+            subtensor_pq_consensus::SlhDsaShake128s::public_from_seed(&slh_seed)
+                .unwrap()
+                .try_into()
+                .unwrap();
+
+        // Works during EcFrozen = true and without prior account state.
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_eq!(frame_system::Account::<Test>::get(&who).sufficients, 0);
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(who.clone()),
+            PqScheme::MlDsa65,
+            ml_bounded1.clone(),
+        ));
+        assert_eq!(frame_system::Account::<Test>::get(&who).sufficients, 1);
+        assert_eq!(
+            PqKeyOf::<Test>::get(&who).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::MlDsa65, ml_bounded1))
+        );
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqKeyRecovered {
+            account: who.clone(),
+            scheme: PqScheme::MlDsa65,
+        }));
+
+        // Replacing an existing PQ key does NOT double-increment sufficients.
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(who.clone()),
+            PqScheme::SlhDsaShake128s,
+            slh_pub.clone(),
+        ));
+        assert_eq!(frame_system::Account::<Test>::get(&who).sufficients, 1);
+        assert_eq!(
+            PqKeyOf::<Test>::get(&who).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_pub.clone()))
+        );
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqKeyRecovered {
+            account: who,
+            scheme: PqScheme::SlhDsaShake128s,
+        }));
+
+        // Recovering a native account that had a mirrored H160 commitment clears
+        // all commitment maps and mirrors the new PQ key onto the linked H160.
+        let h160 = sp_core::H160::repeat_byte(0x83);
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id(h160);
+        let p384 = KeyCommitment {
+            alg: KeyAlg::P384Rolling,
+            hash: sp_core::H256::repeat_byte(0x44),
+        };
+        assert_ok!(PqKeys::do_bind_h160_commitment(h160, p384));
+        assert_eq!(frame_system::Account::<Test>::get(&mapped).sufficients, 1);
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(mapped.clone()),
+            PqScheme::SlhDsaShake128s,
+            slh_pub.clone(),
+        ));
+        assert_eq!(frame_system::Account::<Test>::get(&mapped).sufficients, 1);
+        assert!(!PqCommitmentOf::<Test>::contains_key(&mapped));
+        assert!(!PqCommitmentOfH160::<Test>::contains_key(h160));
+        assert!(!PqCommitmentAccountOfH160::<Test>::contains_key(h160));
+        assert!(!PqCommitmentH160OfAccount::<Test>::contains_key(&mapped));
+        assert_eq!(
+            PqKeyOf::<Test>::get(&mapped).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_pub.clone()))
+        );
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(h160).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::SlhDsaShake128s, slh_pub))
+        );
+    });
+}
+
+#[test]
+fn governance_recover_h160_preserves_contract_code_and_clears_eip7702_delegation() {
+    new_test_ext().execute_with(|| {
+        use pallet_evm::AddressMapping;
+        let (ml_pub, _) = key(84);
+        let bounded: frame_support::BoundedVec<u8, MaxPublicKeyLen> = ml_pub.try_into().unwrap();
+
+        // 1. Safe / smart contract: bytecode and metadata must stay intact.
+        let safe = sp_core::H160::repeat_byte(0x84);
+        let safe_code = vec![0x60, 0x00, 0x60, 0x00, 0xf3];
+        let safe_meta = pallet_evm::CodeMetadata::from_code(&safe_code);
+        pallet_evm::AccountCodes::<Test>::insert(safe, safe_code.clone());
+        pallet_evm::AccountCodesMetadata::<Test>::insert(safe, safe_meta);
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::H160(safe),
+            PqScheme::MlDsa65,
+            bounded.clone(),
+        ));
+        assert_eq!(pallet_evm::AccountCodes::<Test>::get(safe), safe_code);
+        assert_eq!(
+            pallet_evm::AccountCodesMetadata::<Test>::get(safe),
+            Some(safe_meta)
+        );
+        let safe_mapped = <Test as Config>::EvmAddressMapping::into_account_id(safe);
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(safe).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::MlDsa65, bounded.clone()))
+        );
+        assert_eq!(
+            PqKeyOf::<Test>::get(&safe_mapped).map(|k| (k.scheme, k.public)),
+            Some((PqScheme::MlDsa65, bounded.clone()))
+        );
+        System::assert_last_event(RuntimeEvent::PqKeys(Event::PqH160Recovered {
+            address: safe,
+            account: safe_mapped,
+            scheme: PqScheme::MlDsa65,
+        }));
+
+        // 2. Lost-seed EOA with an EIP-7702 delegation: delegation must be cleared.
+        let eoa = sp_core::H160::repeat_byte(0x85);
+        let mut delegation = vec![0xef, 0x01, 0x00];
+        delegation.extend_from_slice(&[0xaa; 20]);
+        pallet_evm::AccountCodes::<Test>::insert(eoa, delegation.clone());
+        pallet_evm::AccountCodesMetadata::<Test>::insert(
+            eoa,
+            pallet_evm::CodeMetadata::from_code(&delegation),
+        );
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::H160(eoa),
+            PqScheme::MlDsa65,
+            bounded.clone(),
+        ));
+        assert!(!pallet_evm::AccountCodes::<Test>::contains_key(eoa));
+        assert!(!pallet_evm::AccountCodesMetadata::<Test>::contains_key(eoa));
+        assert!(PqKeyOfH160::<Test>::contains_key(eoa));
+    });
+}

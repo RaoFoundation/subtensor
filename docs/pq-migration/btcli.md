@@ -22,6 +22,27 @@ btcli wallet migrate --wallet.name my_wallet --pq-wallet.name pq_wallet --type m
 3. Fetch the genesis hash and query `PqKeyOf[address]`; abort if a binding already exists. Build the C-only mini-secret proof for the 98-byte journal `(address, Sr25519, MlDsa65, BLAKE2b-256(pq_public), genesis_hash)` with the local RISC Zero prover. Mnemonic PBKDF2 happens on the host before proving; the guest receives only the mini secret. Raw-seed keys use the identical statement. The upgraded runtime unconditionally enables `Risc0Verifier` for real migration proofs. Unsigned migrations pay no fee, and only four succeed per block; retry in a later block if the cap is reached.
 4. Submit `PqKeys.migrate_with_proof` unsigned. Re-read the binding and verify its exact public key before recording locally `pq_wallet controls address X`.
 5. Custody and derived keys that cannot supply the base mini secret may use `bind_with_ec_signature` instead while unfrozen.
+6. Accounts that lost their seed after an EC freeze, Safes / EVM smart contracts, and `EvmAlias` / `HashedAccounts` accounts can be recovered through root governance (`PqKeys.governance_recover`) using `btcli wallet recover-pq`:
+
+```console
+# Step 1 (Account / Safe owner, no sudo required): generate a local encrypted PQ wallet
+# linked to the target SS58 or 0x H160 and print the public key for governance.
+btcli wallet recover-pq \
+  --target 0x1111111111111111111111111111111111111111 \
+  --pq-wallet.name safe_pq \
+  --type ml-dsa-65 \
+  --generate-pq \
+  --prepare-only
+
+# Step 2 (Root governance / Sudo): bind the owner-supplied PQ public key on-chain.
+btcli wallet recover-pq \
+  --wallet.name sudo_pq \
+  --target 0x1111111111111111111111111111111111111111 \
+  --type ml-dsa-65 \
+  --pq-public 0x<1952-byte-ml-dsa-65-or-32-byte-slh-public-key>
+```
+
+Both `--target <ss58>` (`RecoveryTarget::Native`) and `--target 0x<h160>` (`RecoveryTarget::H160`, resolving `HashedAccounts.EvmAliases` automatically and preserving Safe contract bytecode) are supported for `ml-dsa-65` and `slh-dsa-shake-128s`. After recovery, use `btcli wallet transfer --wallet.name <pq_wallet>` for native transactions and `btcli evm transfer --pq-wallet.name <pq_wallet>` / `btcli evm call --pq-wallet.name <pq_wallet>` for recovered EOAs, Safes, and `EvmAlias` H160s.
 
 Future transfer behavior:
 

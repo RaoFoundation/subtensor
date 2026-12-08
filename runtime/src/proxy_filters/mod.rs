@@ -482,7 +482,9 @@ mod tests {
 
     #[test]
     fn proxy_filter_api_matches_dispatch_filter_for_all_pq_keys_calls() {
-        use pallet_pq_keys::{Call as PqCall, KeyAlg, KeyCommitment, PqScheme, SeedStatement};
+        use pallet_pq_keys::{
+            Call as PqCall, KeyAlg, KeyCommitment, PqScheme, RecoveryTarget, SeedStatement,
+        };
         let account = subtensor_runtime_common::AccountId::new([0; 32]);
         let commitment = KeyCommitment {
             alg: KeyAlg::MlDsa65,
@@ -571,6 +573,11 @@ mod tests {
                 max_fee_per_gas: Default::default(),
                 max_priority_fee_per_gas: None,
                 access_list: Default::default(),
+            }),
+            RuntimeCall::PqKeys(PqCall::governance_recover {
+                target: RecoveryTarget::Native(subtensor_runtime_common::AccountId::new([0; 32])),
+                scheme: PqScheme::MlDsa65,
+                pq_public: Default::default(),
             }),
         ];
         for proxy_type in all_proxy_types() {

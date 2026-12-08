@@ -84,6 +84,10 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
         <crate::Runtime as frame_system::Config>::DbWeight::get().reads(6)
     }
 
+    fn allow_contract_origin(address: H160) -> bool {
+        pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
+    }
+
     fn into_account_id(address: H160) -> AccountId32 {
         hashed_owner(&address).unwrap_or_else(|| legacy_backing_account(address))
     }

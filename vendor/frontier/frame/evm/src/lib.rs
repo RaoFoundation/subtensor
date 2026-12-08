@@ -999,6 +999,13 @@ pub trait AddressMapping<A> {
 	fn authority_check_weight() -> Weight {
 		Self::extra_read_weight()
 	}
+
+	/// Whether a transactional EVM call may originate from an address that
+	/// already has contract bytecode deployed (explicit runtime exception to
+	/// EIP-3607, e.g. for governance-recovered contract wallets).
+	fn allow_contract_origin(_address: H160) -> bool {
+		false
+	}
 }
 
 /// Identity address mapping.

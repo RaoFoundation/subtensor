@@ -1059,12 +1059,10 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             let stateless = address.is_stateless_fixed();
             let pq_kind = address.pq_outer_signer_kind();
             let sudo_mode = classify_sudo_call_with_signer_kind(&account, call, pq_kind);
-            if address.is_pq_account() {
-                ensure!(
-                    !crate::PqKeys::is_bound(&account),
-                    InvalidTransaction::BadSigner
-                );
-            }
+            ensure!(
+                !crate::PqKeys::is_bound(&account),
+                InvalidTransaction::BadSigner
+            );
             let ticket = if stateless && let Some(cached) = &self.2 {
                 ensure!(
                     sudo_mode.allows_disabled_pause()
@@ -1175,8 +1173,9 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         } else {
             if let Ok(signer) = frame_system::ensure_signed(origin.clone()) {
                 ensure!(
-                    !crate::HashedAccounts::is_protected(&signer)
-                        && !crate::HashedAccounts::is_stateless_pq_authority(&signer),
+                    pallet_pq_keys::is_pq_keys_authorized_account(&signer)
+                        || (!crate::HashedAccounts::is_protected(&signer)
+                            && !crate::HashedAccounts::is_stateless_pq_authority(&signer)),
                     InvalidTransaction::BadSigner
                 );
             }
@@ -2428,7 +2427,7 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
 pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -> bool {
     use pallet_hashed_accounts::{AuthenticationKind, SecurityFloor};
     let floor = match crate::HashedAccounts::authentication_kind(account) {
-        AuthenticationKind::Ordinary
+        AuthenticationKind::Ordinary | AuthenticationKind::HashedV1
             if crate::PqKeys::is_non_ecc_pq_bound(account)
                 || crate::HashedAccounts::is_stateless_pq_authority(account) =>
         {

@@ -246,10 +246,16 @@ async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict
                 "wait for finalization before retrying"
             )
     if await client.query(("PqKeys", "EcFrozen")):
-        raise ValueError("PQ H160 binding is frozen")
+        raise ValueError(
+            "PQ H160 binding is frozen; use `btcli evm migrate` with a seed proof or request "
+            "root governance recovery (`btcli wallet recover-pq`)"
+        )
     recipient = await resolve_evm_recipient(client._substrate, h160)
     if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
-        raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
+        raise ValueError(
+            "an existing hashed alias makes this H160 ineligible for self-service binding; "
+            "use root governance recovery (`btcli wallet recover-pq`) if H160 PQ binding is needed"
+        )
     return None
 
 
@@ -275,7 +281,10 @@ async def _inspect_one_sided_binding(
         )
     recipient = await resolve_evm_recipient(client._substrate, h160)
     if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
-        raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
+        raise ValueError(
+            "an existing hashed alias makes this H160 ineligible for self-service binding; "
+            "use root governance recovery (`btcli wallet recover-pq`) if H160 PQ binding is needed"
+        )
     return {
         "bound": bound,
         "committed": committed,
@@ -1077,12 +1086,15 @@ def _public_pq_evm_wallet(app_ctx: Any, name: str) -> tuple[Any, bytes, str]:
     try:
         h160 = json.loads(Path(wallet.coldkeypub_file.path).read_text())["h160"]
     except (KeyError, OSError) as error:
-        raise ValueError("PQ wallet H160 link is missing; re-run `btcli evm bind`") from error
+        raise ValueError(
+            "PQ wallet H160 link is missing; re-run `btcli evm bind` or `btcli wallet recover-pq`"
+        ) from error
     h160, address = _h160(h160)
-    mapped = bittensor_core.evm_mapped_account(address)
-    if bytes.fromhex(ss58_decode(wallet.coldkeypub.ss58_address)) != mapped:
+    legacy_mapped = bytes(bittensor_core.evm_mapped_account(address))
+    account_bytes = bytes.fromhex(ss58_decode(wallet.coldkeypub.ss58_address))
+    if account_bytes != legacy_mapped and account_bytes[:20] != address:
         raise ValueError("PQ wallet account does not match its H160 link")
-    return wallet, mapped, h160
+    return wallet, account_bytes, h160
 
 
 def _review_and_confirm_pq_evm_call(
@@ -1160,6 +1172,13 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
     wallet, mapped, h160 = _public_pq_evm_wallet(app_ctx, name)
     signer = _signer(wallet, _password(app_ctx, stdin=password_stdin))
     mapped_ss58 = _mapped_ss58(mapped)
+    legacy_mapped = bytes(bittensor_core.evm_mapped_account(bytes.fromhex(h160[2:])))
+    if mapped != legacy_mapped:
+        alias_owner = await client.query(("HashedAccounts", "EvmAliases"), [h160])
+        if normalize_account_value(alias_owner) != normalize_account_value(mapped_ss58):
+            raise ValueError(
+                "on-chain HashedAccounts.EvmAliases owner does not match this PQ wallet"
+            )
     binding = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
     if isinstance(binding, dict):
         mirrored = await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58])

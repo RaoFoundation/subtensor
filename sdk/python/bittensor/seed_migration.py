@@ -1685,12 +1685,13 @@ def h160_status(app_ctx, address: str):
     except ValueError as error:
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
-    mapped_ss58 = ss58_encode(
+    legacy_mapped_ss58 = ss58_encode(
         hashlib.blake2b(b"evm:" + bytes.fromhex(address[2:]), digest_size=32).digest(), 42
     )
 
     async def fetch(client):
         substrate = client._substrate.raw
+        mapped_ss58, is_evm_alias = await pq.resolve_h160_mapped_account(substrate, address)
         (
             bound,
             commitment,
@@ -1699,6 +1700,7 @@ def h160_status(app_ctx, address: str):
             link_account,
             link_h160,
             frozen,
+            account_code,
         ) = await asyncio.gather(
             substrate.query("PqKeys", "PqKeyOfH160", [address]),
             substrate.query("PqKeys", "PqCommitmentOfH160", [address]),
@@ -1707,7 +1709,21 @@ def h160_status(app_ctx, address: str):
             substrate.query("PqKeys", "PqCommitmentAccountOfH160", [address]),
             substrate.query("PqKeys", "PqCommitmentH160OfAccount", [mapped_ss58]),
             substrate.query("PqKeys", "EcFrozen", []),
+            substrate.query("EVM", "AccountCodes", [address]),
         )
+        code_bytes = b""
+        if isinstance(account_code, str):
+            try:
+                code_bytes = bytes.fromhex(account_code.removeprefix("0x"))
+            except ValueError:
+                code_bytes = b""
+        elif isinstance(account_code, (bytes, bytearray, memoryview, list, tuple)):
+            try:
+                code_bytes = bytes(account_code)
+            except (TypeError, ValueError):
+                code_bytes = b""
+        is_eip7702 = len(code_bytes) == 23 and code_bytes.startswith(b"\xef\x01\x00")
+        has_contract_code = bool(code_bytes) and not is_eip7702
         return (
             bound,
             commitment,
@@ -1716,10 +1732,29 @@ def h160_status(app_ctx, address: str):
             link_account,
             link_h160,
             frozen,
+            mapped_ss58,
+            is_evm_alias,
+            has_contract_code,
         )
 
     fetch_result = app_ctx.run(fetch)
-    if len(fetch_result) == 7:
+    mapped_ss58 = legacy_mapped_ss58
+    is_evm_alias = False
+    has_contract_code = False
+    if len(fetch_result) == 10:
+        (
+            bound,
+            commitment,
+            mirrored,
+            mirrored_commitment,
+            link_account,
+            link_h160,
+            frozen,
+            mapped_ss58,
+            is_evm_alias,
+            has_contract_code,
+        ) = fetch_result
+    elif len(fetch_result) == 7:
         (
             bound,
             commitment,
@@ -1779,7 +1814,8 @@ def h160_status(app_ctx, address: str):
         note = (
             "EC freeze disables this P-384 signing key. If you have the original Ethereum "
             "mnemonic, its passphrase and derivation path, use a seed proof to recover to "
-            "ML-DSA-65 or SLH-DSA-SHAKE-128s before submitting an EVM transaction."
+            "ML-DSA-65 or SLH-DSA-SHAKE-128s before submitting an EVM transaction, or request "
+            "root governance recovery (`btcli wallet recover-pq`) if the seed is lost."
         )
     elif active:
         note = "Ordinary Ethereum ECDSA transactions are refused; use PQ-signed evm_call."
@@ -1802,9 +1838,32 @@ def h160_status(app_ctx, address: str):
             "Complete the binding with `btcli evm bind` or `btcli evm migrate`."
         )
     elif frozen:
+        if is_evm_alias:
+            note = (
+                "Chain-wide EC freeze is active and this H160 is a registered EvmAlias; "
+                "recover through root governance (`btcli wallet recover-pq`)."
+            )
+        elif has_contract_code:
+            note = (
+                "Chain-wide EC freeze is active and this H160 is a smart contract (e.g., Safe); "
+                "recover through root governance (`btcli wallet recover-pq`)."
+            )
+        else:
+            note = (
+                "Chain-wide EC freeze is active; ordinary Ethereum ECDSA transactions are refused. "
+                "Migrate with a seed proof before using PQ-signed evm_call, or request root "
+                "governance recovery (`btcli wallet recover-pq`) if the seed is lost."
+            )
+    elif is_evm_alias:
         note = (
-            "Chain-wide EC freeze is active; ordinary Ethereum ECDSA transactions are refused. "
-            "Migrate with a seed proof before using PQ-signed evm_call."
+            f"Registered EvmAlias owned by {mapped_ss58}; ordinary Ethereum ECDSA transactions are "
+            "refused. Use the owner account natively, or bind H160 PQ execution through root "
+            "governance (`btcli wallet recover-pq`)."
+        )
+    elif has_contract_code:
+        note = (
+            "Smart contract (e.g., Safe) without a PQ binding; bind through root governance "
+            "(`btcli wallet recover-pq`) if contract-origin PQ execution is needed."
         )
     else:
         note = "No active mirrored binding; ordinary Ethereum ECDSA transactions remain available."
@@ -1813,6 +1872,8 @@ def h160_status(app_ctx, address: str):
         {
             "address": address,
             "mapped_ss58": mapped_ss58,
+            "evm_alias": is_evm_alias,
+            "is_contract": has_contract_code,
             "bound": public is not None or committed,
             "scheme": bound.get("scheme") if isinstance(bound, dict) else None,
             "algorithm": commitment.get("alg") if committed else None,

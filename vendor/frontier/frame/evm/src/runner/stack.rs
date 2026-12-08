@@ -291,8 +291,13 @@ where
 		// we will skip the checks for the EIP-3607.
 		//
 		// EIP-3607: https://eips.ethereum.org/EIPS/eip-3607
-		// Do not allow transactions for which `tx.sender` has any code deployed.
-		if is_transactional && !<AccountCodes<T>>::get(source).is_empty() {
+		// Do not allow transactions for which `tx.sender` has any code deployed,
+		// unless the runtime explicitly authorizes contract-origin execution
+		// (e.g. a governance-recovered PQ-bound contract wallet).
+		if is_transactional
+			&& !<AccountCodes<T>>::get(source).is_empty()
+			&& !T::AddressMapping::allow_contract_origin(source)
+		{
 			return Err(RunnerError {
 				error: Error::<T>::TransactionMustComeFromEOA,
 				weight,

@@ -2581,7 +2581,8 @@ def migrate_wallet(
             return (
                 "P-384 rolling keys are frozen while EcFrozen is active; rerun with --zk "
                 "(local wallet or --mnemonic-stdin) or --ledger using --type ml-dsa-65 "
-                "or --type slh-dsa-shake-128s"
+                "or --type slh-dsa-shake-128s, or request root governance recovery "
+                "(`btcli wallet recover-pq`) if the original seed is lost"
             )
         if generate_pq:
             return (
@@ -2589,12 +2590,13 @@ def migrate_wallet(
                 "seed, mnemonic, or mini secret and cannot be combined with --generate-pq; "
                 "rerun without --generate-pq using --zk or --ledger (ml-dsa-65 or "
                 "slh-dsa-shake-128s). Accounts without recoverable seed/mnemonic material "
-                "cannot bind after an EC freeze"
+                "require root governance recovery (`btcli wallet recover-pq`)"
             )
         return (
             "rerun with --zk (local sr25519/ed25519 wallet or --mnemonic-stdin with "
             "optional --derivation-path) or --ledger using --type ml-dsa-65 or "
-            "--type slh-dsa-shake-128s"
+            "--type slh-dsa-shake-128s; if the original seed is lost, request root "
+            "governance recovery (`btcli wallet recover-pq`)"
         )
 
     async def check(client):
@@ -2807,8 +2809,9 @@ def migrate_wallet(
     if generate_pq:
         warning = (
             "Back up the independently generated PQ secret before binding. Once binding succeeds, "
-            "losing this secret and its backups permanently locks this account. The original "
-            "seed or mnemonic cannot recover it, even before an EC freeze."
+            "the original seed or mnemonic cannot recover it, even before an EC freeze; losing "
+            "this secret and its backups requires root governance recovery "
+            "(`btcli wallet recover-pq`)."
         )
         if app_ctx.output.json_mode:
             fields["warning"] = warning
@@ -2946,6 +2949,544 @@ def set_ec_frozen(
         "EC freeze updated",
         {"address": address, "ec_frozen": frozen, "block_hash": result.block_hash},
     )
+
+
+@app.command("recover-pq", rich_help_panel=PANEL_SECURITY)
+@with_tx_globals
+def recover_pq(
+    ctx: typer.Context,
+    target: str = typer.Option(
+        ...,
+        "--target",
+        "--address",
+        help=(
+            "Target account to recover: SS58 native address or 0x EVM H160 "
+            "(lost-seed EOA, Safe / smart contract, or EvmAlias)."
+        ),
+    ),
+    migration_type: Optional[str] = typer.Option(
+        None,
+        "--type",
+        help="PQ key scheme: ml-dsa-65 or slh-dsa-shake-128s (default ml-dsa-65).",
+    ),
+    pq_public: Optional[str] = typer.Option(
+        None,
+        "--pq-public",
+        help=(
+            "0x-hex PQ public key provided by the owner "
+            "(1,952 bytes for ml-dsa-65, 32 bytes for slh-dsa-shake-128s)."
+        ),
+    ),
+    pq_wallet_name: Optional[str] = typer.Option(
+        None,
+        "--pq-wallet-name",
+        "--pq-wallet.name",
+        help="Local encrypted PQ wallet to read from, or create when combined with --generate-pq.",
+    ),
+    generate_pq: bool = typer.Option(
+        False,
+        "--generate-pq",
+        help="Generate a fresh encrypted PQ wallet linked to --target (requires --pq-wallet-name).",
+    ),
+    prepare_only: bool = typer.Option(
+        False,
+        "--prepare-only",
+        help=(
+            "Generate and save the local PQ wallet without submitting on-chain "
+            "(for owners preparing a public key to submit to root governance)."
+        ),
+    ),
+    mapped_ss58_override: Optional[str] = typer.Option(
+        None,
+        "--mapped-ss58",
+        help="Explicit mapped SS58 for offline --prepare-only on an EvmAlias H160.",
+    ),
+):
+    """Bind or replace an account's PQ key through root governance without an owner proof.
+
+    Covers accounts that lost their seed after an EC freeze, Safes / EVM smart contracts,
+    and EvmAlias / HashedAccounts owners. Owners can run `--prepare-only --generate-pq`
+    to create a local encrypted PQ wallet and print the public key for governance; root
+    governance submits `Sudo.sudo(PqKeys.governance_recover(...))` with `--pq-public` or
+    a local `--pq-wallet-name`.
+    """
+    import contextlib
+
+    import bittensor_core
+
+    from ... import pq_migration as pq
+    from ...keyfiles import resolve_key_password
+    from ...seed_migration import reject_unsupported_tx_options
+    from ...signing import resolve_signer
+    from ...sp_core import ss58_decode, ss58_encode
+
+    app_ctx: AppContext = ctx_of(ctx)
+    if isinstance(migration_type, typer.models.OptionInfo):
+        migration_type = migration_type.default
+    if isinstance(pq_public, typer.models.OptionInfo):
+        pq_public = pq_public.default
+    if isinstance(pq_wallet_name, typer.models.OptionInfo):
+        pq_wallet_name = pq_wallet_name.default
+    if not isinstance(generate_pq, bool):
+        generate_pq = bool(generate_pq.default)
+    if not isinstance(prepare_only, bool):
+        prepare_only = bool(prepare_only.default)
+    if isinstance(mapped_ss58_override, typer.models.OptionInfo):
+        mapped_ss58_override = mapped_ss58_override.default
+
+    if not prepare_only:
+        reject_unsupported_tx_options(app_ctx, "wallet recover-pq")
+
+    try:
+        target_kind, _, target_raw, target_display = pq.parse_recovery_target(target)
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(2)
+
+    if prepare_only and not generate_pq:
+        app_ctx.output.error("--prepare-only requires --generate-pq and --pq-wallet-name")
+        raise typer.Exit(2)
+    if mapped_ss58_override is not None and (not prepare_only or target_kind != "H160"):
+        app_ctx.output.error(
+            "--mapped-ss58 is only supported with --prepare-only on an H160 target"
+        )
+        raise typer.Exit(2)
+    if pq_public is not None and pq_wallet_name is not None:
+        app_ctx.output.error("choose either --pq-public or --pq-wallet-name, not both")
+        raise typer.Exit(2)
+    if pq_public is None and pq_wallet_name is None:
+        app_ctx.output.error(
+            "provide --pq-public 0x... or --pq-wallet-name <name> (optionally with --generate-pq)"
+        )
+        raise typer.Exit(2)
+    if generate_pq and pq_wallet_name is None:
+        app_ctx.output.error("--generate-pq requires --pq-wallet-name")
+        raise typer.Exit(2)
+
+    destination = None
+    if pq_wallet_name is not None:
+        destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+        dest_secret, dest_pub = pq._role_files(destination, "coldkey")
+        dest_exists = Path(dest_secret.path).exists() or Path(dest_pub.path).exists()
+        if generate_pq and dest_exists:
+            app_ctx.output.error(
+                "refusing to overwrite an existing PQ wallet with --generate-pq",
+                note=(
+                    "generating a fresh key would destroy any previously saved recovery key "
+                    "if an earlier governance recovery transaction lands on-chain"
+                ),
+                help="choose a distinct --pq-wallet-name or inspect the existing wallet first",
+            )
+            raise typer.Exit(2)
+        if not generate_pq and not dest_exists:
+            app_ctx.output.error(
+                f"PQ wallet {pq_wallet_name!r} was not found",
+                help=(
+                    "pass --generate-pq to create a new recovery PQ wallet, or provide --pq-public"
+                ),
+            )
+            raise typer.Exit(1)
+
+    def _validate_offline_mapped_ss58(override: str) -> tuple[str, bool]:
+        try:
+            raw = bytes(ss58_decode(override.strip()))
+        except Exception as error:
+            raise ValueError(f"invalid --mapped-ss58 address: {override!r}") from error
+        if len(raw) != 32 or raw == bytes(32):
+            raise ValueError(f"invalid --mapped-ss58 address: {override!r}")
+        legacy = bytes(bittensor_core.evm_mapped_account(target_raw))
+        if raw == legacy:
+            return ss58_encode(raw, 42), False
+        if raw[:20] == target_raw:
+            return ss58_encode(raw, 42), True
+        raise ValueError(
+            f"--mapped-ss58 {override!r} does not match {target_display} "
+            "(must be its legacy mirror or an EvmAlias owner with matching 20-byte prefix)"
+        )
+
+    def _generate_recovery_key(cli_scheme: str):
+        mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
+        key = pq.keypair_class(cli_scheme).from_mnemonic(mnemonic)
+        return mnemonic, key
+
+    def _display_mnemonic(mnemonic: str) -> None:
+        if hasattr(app_ctx.output, "mnemonic"):
+            app_ctx.output.mnemonic("Recovered PQ wallet", mnemonic)
+        else:
+            app_ctx.output.alert("BACK UP THIS NEW PQ WALLET MNEMONIC NOW; it is shown only once.")
+            app_ctx.output.message(mnemonic)
+
+    if prepare_only:
+        assert destination is not None and pq_wallet_name is not None
+        cli_scheme = pq.normalize_scheme(migration_type or "ml-dsa-65")
+        try:
+            pq.runtime_pq_scheme(cli_scheme)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+
+        if target_kind == "Native":
+            mapped_ss58 = target_display
+            is_evm_alias = False
+        elif mapped_ss58_override is not None:
+            try:
+                mapped_ss58, is_evm_alias = _validate_offline_mapped_ss58(mapped_ss58_override)
+            except ValueError as error:
+                app_ctx.output.error(str(error))
+                raise typer.Exit(2)
+        else:
+
+            async def resolve_mapping(client):
+                return await pq.resolve_h160_mapped_account(client._substrate.raw, target_display)
+
+            mapped_ss58, is_evm_alias = app_ctx.run(resolve_mapping)
+
+        if getattr(app_ctx, "dry_run", False):
+            app_ctx.output.detail(
+                "PQ governance recovery key preview",
+                {
+                    "dry_run": True,
+                    "prepare_only": True,
+                    "target": target_display,
+                    "target_kind": target_kind,
+                    "mapped_ss58": mapped_ss58,
+                    "evm_alias": is_evm_alias,
+                    "scheme": cli_scheme,
+                    "pq_wallet": pq_wallet_name,
+                },
+            )
+            return
+
+        generated_mnemonic, key = _generate_recovery_key(cli_scheme)
+        pub_bytes = bytes(key.public_key)
+        _display_mnemonic(generated_mnemonic)
+        error_scope = (
+            app_ctx.output.with_error_data({"mnemonic": generated_mnemonic})
+            if hasattr(app_ctx.output, "with_error_data")
+            else contextlib.nullcontext()
+        )
+        with error_scope:
+            password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+            if password is None:
+                password = resolve_key_password(
+                    prompt="Enter new PQ wallet password: ", confirm=True
+                )
+            if password is None:
+                app_ctx.output.error("a password is required for the encrypted PQ wallet")
+                raise typer.Exit(1)
+            pq.save_recovered_wallet(
+                key,
+                mapped_ss58,
+                destination,
+                password,
+                pq_key_type=cli_scheme,
+                overwrite=False,
+                h160=target_display if target_kind == "H160" else None,
+                evm_alias=is_evm_alias,
+            )
+        pub_hex = "0x" + pub_bytes.hex()
+        gov_cmd = (
+            f"btcli wallet recover-pq --target {target_display} "
+            f"--type {cli_scheme} --pq-public {pub_hex}"
+        )
+        prep_fields: dict[str, Any] = {
+            "prepare_only": True,
+            "target": target_display,
+            "target_kind": target_kind,
+            "mapped_ss58": mapped_ss58,
+            "evm_alias": is_evm_alias,
+            "scheme": cli_scheme,
+            "pq_wallet": pq_wallet_name,
+            "pq_fingerprint": pq.fingerprint(pub_bytes),
+            "pq_public": pub_hex,
+            "governance_command": gov_cmd,
+        }
+        if getattr(app_ctx.output, "json_mode", False):
+            prep_fields["mnemonic"] = generated_mnemonic
+        app_ctx.output.detail("PQ governance recovery key prepared", prep_fields)
+        if hasattr(app_ctx.output, "mnemonic_clear_hint"):
+            app_ctx.output.mnemonic_clear_hint()
+        return
+
+    # Root governance submission path (Sudo.sudo(PqKeys.governance_recover(...))).
+    confirm_wallet(app_ctx, help_text="Sudo wallet to sign the governance PQ recovery.")
+    sudo_wallet = app_ctx.wallet()
+    sudo_address = sudo_wallet.coldkeypub.ss58_address
+
+    async def inspect_chain(client):
+        substrate = client._substrate.raw
+        sudo_key = await client.query(storage.Sudo.Key)
+        if target_kind == "H160":
+            mapped_ss58, is_evm_alias = await pq.resolve_h160_mapped_account(
+                substrate, target_display
+            )
+            (
+                h160_bound,
+                h160_committed,
+                native_bound,
+                native_committed,
+                frozen,
+                account_code,
+            ) = await asyncio.gather(
+                client.query(storage.PqKeys.PqKeyOfH160, [target_display]),
+                client.query(storage.PqKeys.PqCommitmentOfH160, [target_display]),
+                client.query(storage.PqKeys.PqKeyOf, [mapped_ss58]),
+                client.query(storage.PqKeys.PqCommitmentOf, [mapped_ss58]),
+                client.query(storage.PqKeys.EcFrozen),
+                substrate.query("EVM", "AccountCodes", [target_display]),
+            )
+            code_bytes = b""
+            if isinstance(account_code, str):
+                try:
+                    code_bytes = bytes.fromhex(account_code.removeprefix("0x"))
+                except ValueError:
+                    code_bytes = b""
+            elif isinstance(account_code, (bytes, bytearray, memoryview, list, tuple)):
+                try:
+                    code_bytes = bytes(account_code)
+                except (TypeError, ValueError):
+                    code_bytes = b""
+            is_eip7702 = len(code_bytes) == 23 and code_bytes.startswith(b"\xef\x01\x00")
+            has_contract_code = bool(code_bytes) and not is_eip7702
+        else:
+            mapped_ss58 = target_display
+            is_evm_alias = False
+            has_contract_code = False
+            h160_bound = None
+            h160_committed = None
+            native_bound, native_committed, frozen = await asyncio.gather(
+                client.query(storage.PqKeys.PqKeyOf, [mapped_ss58]),
+                client.query(storage.PqKeys.PqCommitmentOf, [mapped_ss58]),
+                client.query(storage.PqKeys.EcFrozen),
+            )
+        return (
+            sudo_key,
+            mapped_ss58,
+            is_evm_alias,
+            has_contract_code,
+            h160_bound,
+            h160_committed,
+            native_bound,
+            native_committed,
+            bool(frozen),
+        )
+
+    (
+        sudo_key,
+        mapped_ss58,
+        is_evm_alias,
+        has_contract_code,
+        h160_bound,
+        h160_committed,
+        native_bound,
+        native_committed,
+        ec_frozen,
+    ) = app_ctx.run(inspect_chain)
+
+    if sudo_key != sudo_address:
+        app_ctx.output.error("this wallet is not the on-chain sudo key")
+        raise typer.Exit(1)
+
+    raw_public: Optional[bytes] = None
+    if pq_public is not None:
+        try:
+            cli_scheme, _, raw_public = pq.validate_pq_public_key(
+                migration_type or "ml-dsa-65", pq_public
+            )
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+    elif generate_pq:
+        cli_scheme = pq.normalize_scheme(migration_type or "ml-dsa-65")
+        try:
+            pq.runtime_pq_scheme(cli_scheme)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+    else:
+        assert destination is not None
+        meta = pq.wallet_public_metadata(destination) or {}
+        saved_scheme = pq.wallet_scheme(destination)
+        saved_pub = pq.wallet_pq_public_key(destination)
+        if not saved_scheme or saved_pub is None:
+            app_ctx.output.error(
+                f"PQ wallet {pq_wallet_name!r} does not contain a direct PQ public key "
+                "(governance recovery requires ml-dsa-65 or slh-dsa-shake-128s)"
+            )
+            raise typer.Exit(2)
+        if migration_type is not None and pq.normalize_scheme(migration_type) != saved_scheme:
+            app_ctx.output.error(
+                f"--type {migration_type!r} does not match PQ wallet scheme {saved_scheme!r}"
+            )
+            raise typer.Exit(2)
+        try:
+            cli_scheme, _, raw_public = pq.validate_pq_public_key(saved_scheme, saved_pub)
+        except ValueError as error:
+            app_ctx.output.error(str(error))
+            raise typer.Exit(2)
+        linked_ss58 = destination.coldkeypub.ss58_address
+        if bytes(ss58_decode(linked_ss58)) != bytes(ss58_decode(mapped_ss58)):
+            app_ctx.output.error(
+                f"PQ wallet {pq_wallet_name!r} is linked to {linked_ss58}, not {mapped_ss58}"
+            )
+            raise typer.Exit(2)
+        if target_kind == "H160" and meta.get("h160"):
+            from ...evm.addresses import normalize_h160
+
+            if normalize_h160(str(meta["h160"])) != target_display:
+                app_ctx.output.error(
+                    f"PQ wallet {pq_wallet_name!r} is linked to H160 {meta['h160']!r}, "
+                    f"not {target_display}"
+                )
+                raise typer.Exit(2)
+
+    replacing_existing = any(
+        record is not None
+        for record in (native_bound, native_committed, h160_bound, h160_committed)
+    )
+    preview_fields: dict[str, Any] = {
+        "sudo": sudo_address,
+        "target": target_display,
+        "target_kind": target_kind,
+        "mapped_ss58": mapped_ss58,
+        "evm_alias": is_evm_alias,
+        "is_contract": has_contract_code,
+        "scheme": cli_scheme,
+        "ec_frozen": ec_frozen,
+        "replacing_existing": replacing_existing,
+    }
+    if raw_public is not None:
+        preview_fields["pq_fingerprint"] = pq.fingerprint(raw_public)
+    if pq_wallet_name is not None:
+        preview_fields["pq_wallet"] = pq_wallet_name
+
+    if getattr(app_ctx, "dry_run", False):
+        if raw_public is not None:
+
+            async def compose_preview(client):
+                composed = await client.compose(
+                    pq.build_governance_recover_call(target_display, cli_scheme, raw_public)
+                )
+                return "0x" + bytes(composed.data).hex()
+
+            with contextlib.suppress(Exception):
+                preview_fields["call_hex"] = app_ctx.run(compose_preview)
+        app_ctx.output.detail("PQ governance recovery preview", {"dry_run": True, **preview_fields})
+        return
+
+    app_ctx.output.detail("PQ governance recovery", preview_fields)
+    if replacing_existing:
+        app_ctx.output.alert(
+            "This target already has an on-chain PQ key or commitment; governance recovery "
+            "will permanently replace it."
+        )
+    app_ctx.confirm(f"Bind {cli_scheme} PQ key to {target_display} ({target_kind}) through sudo?")
+
+    generated_mnemonic: Optional[str] = None
+    if generate_pq:
+        assert destination is not None
+        generated_mnemonic, key = _generate_recovery_key(cli_scheme)
+        raw_public = bytes(key.public_key)
+        preview_fields["pq_fingerprint"] = pq.fingerprint(raw_public)
+        _display_mnemonic(generated_mnemonic)
+        error_scope = (
+            app_ctx.output.with_error_data({"mnemonic": generated_mnemonic})
+            if hasattr(app_ctx.output, "with_error_data")
+            else contextlib.nullcontext()
+        )
+        with error_scope:
+            dest_password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+            if dest_password is None:
+                dest_password = resolve_key_password(
+                    prompt="Enter new PQ wallet password: ", confirm=True
+                )
+            if dest_password is None:
+                app_ctx.output.error("a password is required for the encrypted PQ wallet")
+                raise typer.Exit(1)
+            pq.save_recovered_wallet(
+                key,
+                mapped_ss58,
+                destination,
+                dest_password,
+                pq_key_type=cli_scheme,
+                overwrite=False,
+                h160=target_display if target_kind == "H160" else None,
+                evm_alias=is_evm_alias,
+            )
+
+    assert raw_public is not None
+    recover_call = pq.build_governance_recover_call(target_display, cli_scheme, raw_public)
+    try:
+
+        async def submit(client):
+            inner = await client.compose(recover_call)
+            result = await client.submit_call(
+                calls.Sudo.sudo(call=inner),
+                resolve_signer(
+                    sudo_wallet,
+                    password=wallets.resolve_wallet_password(
+                        sudo_wallet, **_unlock_options(app_ctx)
+                    ),
+                ),
+                shielded=False,
+                wait_for_inclusion=True,
+                wait_for_finalization=True,
+            )
+            result.raise_for_failure()
+
+            def _binding_matches(record: Any) -> bool:
+                if not isinstance(record, dict):
+                    return False
+                raw_scheme = record.get("scheme")
+                if isinstance(raw_scheme, dict):
+                    raw_scheme = next(iter(raw_scheme), None)
+                return (
+                    isinstance(raw_scheme, str)
+                    and pq.normalize_scheme(raw_scheme) == cli_scheme
+                    and pq.public_bytes(record.get("public", b"")) == raw_public
+                )
+
+            stored_native = await client.query(
+                storage.PqKeys.PqKeyOf, [mapped_ss58], block_hash=result.block_hash
+            )
+            if not _binding_matches(stored_native):
+                raise ValueError("on-chain PqKeyOf binding did not match the recovered key")
+            if target_kind == "H160":
+                stored_h160 = await client.query(
+                    storage.PqKeys.PqKeyOfH160, [target_display], block_hash=result.block_hash
+                )
+                if not _binding_matches(stored_h160):
+                    raise ValueError("on-chain PqKeyOfH160 binding did not match the recovered key")
+            return result
+
+        result = app_ctx.run(submit)
+    except (ValueError, OSError) as error:
+        note = (
+            "the local PQ wallet was saved; check pq-status before retrying"
+            if generated_mnemonic is not None
+            else None
+        )
+        if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
+            app_ctx.output.error(
+                f"PQ governance recovery failed: {error}",
+                note=note,
+                data={"mnemonic": generated_mnemonic},
+            )
+        else:
+            app_ctx.output.error(f"PQ governance recovery failed: {error}", note=note)
+        raise typer.Exit(1)
+
+    done_fields: dict[str, Any] = {
+        **preview_fields,
+        "recovered": True,
+        "verified": True,
+        "block_hash": result.block_hash,
+    }
+    if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
+        done_fields["mnemonic"] = generated_mnemonic
+    app_ctx.output.detail("PQ governance recovery complete", done_fields)
+    if generated_mnemonic is not None and hasattr(app_ctx.output, "mnemonic_clear_hint"):
+        app_ctx.output.mnemonic_clear_hint()
 
 
 @app.command("pq-status", rich_help_panel=PANEL_INFO)
@@ -3140,6 +3681,12 @@ def pq_status(
         fields["rolling_index_error"] = rolling_index_error
     if rolling_index_note is not None:
         fields["rolling_index_note"] = rolling_index_note
+    if frozen and not fields["bound"]:
+        fields["note"] = (
+            "Chain-wide EC freeze is active; migrate with a ZK proof (`btcli wallet migrate --zk` "
+            "or `--ledger`) or request root governance recovery (`btcli wallet recover-pq`) "
+            "if the original seed is lost."
+        )
 
     app_ctx.output.detail("PQ migration status", fields)
 

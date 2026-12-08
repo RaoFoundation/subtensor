@@ -584,6 +584,60 @@ mod benchmarks {
         Ok(())
     }
 
+    #[benchmark]
+    fn governance_recover() -> Result<(), BenchmarkError> {
+        use pallet_evm::AddressMapping;
+        let address = sp_core::H160::repeat_byte(0x77);
+        let account = T::EvmAddressMapping::into_account_id(address);
+        let prior_h160 = sp_core::H160::repeat_byte(0x78);
+        let prior = KeyCommitment {
+            alg: KeyAlg::P384Rolling,
+            hash: sp_core::H256::repeat_byte(0x11),
+        };
+        // Worst-case H160 recovery path: clear EIP-7702 delegation, purge cross-linked
+        // commitments, validate a full 1,952-byte ML-DSA-65 key, increment sufficients,
+        // and write both PqKeyOf and PqKeyOfH160.
+        let mut delegation = alloc::vec![0xef, 0x01, 0x00];
+        delegation.extend_from_slice(&[0x55; 20]);
+        pallet_evm::AccountCodes::<T>::insert(address, delegation);
+        pallet_evm::AccountCodesMetadata::<T>::insert(
+            address,
+            pallet_evm::CodeMetadata::from_code(&[0xef, 0x01, 0x00]),
+        );
+        PqCommitmentOf::<T>::insert(&account, prior);
+        PqCommitmentOfH160::<T>::insert(address, prior);
+        PqCommitmentOfH160::<T>::insert(prior_h160, prior);
+        PqCommitmentAccountOfH160::<T>::insert(address, &account);
+        PqCommitmentAccountOfH160::<T>::insert(prior_h160, &account);
+        PqCommitmentH160OfAccount::<T>::insert(&account, prior_h160);
+
+        let public = ml_dsa_65_public_from_seed(&[0x79; 32]);
+        let bounded: BoundedVec<u8, T::MaxPqPublicKeyLen> = public
+            .to_vec()
+            .try_into()
+            .map_err(|_| BenchmarkError::Stop("ML-DSA public key"))?;
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Root,
+            RecoveryTarget::H160(address),
+            PqScheme::MlDsa65,
+            bounded.clone(),
+        );
+
+        let stored_native = PqKeyOf::<T>::get(&account).expect("native PQ binding must exist");
+        assert_eq!(stored_native.scheme, PqScheme::MlDsa65);
+        assert_eq!(stored_native.public.as_slice(), bounded.as_slice());
+        let stored_h160 = PqKeyOfH160::<T>::get(address).expect("H160 PQ binding must exist");
+        assert_eq!(stored_h160.scheme, PqScheme::MlDsa65);
+        assert_eq!(stored_h160.public.as_slice(), bounded.as_slice());
+        assert!(!pallet_evm::AccountCodes::<T>::contains_key(address));
+        assert!(!PqCommitmentOf::<T>::contains_key(&account));
+        assert!(!PqCommitmentOfH160::<T>::contains_key(address));
+        assert!(!PqCommitmentOfH160::<T>::contains_key(prior_h160));
+        Ok(())
+    }
+
     /// Full valid ML-DSA-65 verification, including the bound-key storage read.
     /// The payload covers the 10 MiB absolute block length, including the smaller
     /// normal-dispatch maximum. Production signs the encoded call/extensions/implicit

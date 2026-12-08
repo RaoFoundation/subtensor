@@ -16,6 +16,9 @@ from .sp_core import Keypair, decrypt_keyfile_data, keyfile_data_is_encrypted, s
 from .wallet import Wallet
 
 PQ_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "p384-rolling")
+GOVERNANCE_RECOVERY_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s")
+_PQ_PUBLIC_KEY_LEN = {"ml-dsa-65": 1952, "slh-dsa-shake-128s": 32}
+_PQ_RUNTIME_SCHEME = {"ml-dsa-65": "MlDsa65", "slh-dsa-shake-128s": "SlhDsaShake128s"}
 _PQ_SIGNATURE_LEN = {"ml-dsa-65": 3309, "slh-dsa-shake-128s": 7856}
 _PQ_VERSION = {"ml-dsa-65": 3, "slh-dsa-shake-128s": 6, "p384-rolling": 4}
 DEFAULT_ROLLING_SCAN_LIMIT = 100_000
@@ -913,3 +916,139 @@ def local_binding(wallet: Wallet, role: str = "coldkey") -> tuple[bool, bool, st
         return True, bool(pub), fingerprint(pub) if pub else None
     except (ValueError, TypeError):
         return True, False, None
+
+
+def runtime_pq_scheme(scheme: str) -> str:
+    """Return the runtime ``PqScheme`` enum variant name for a governance-recoverable PQ scheme."""
+    normalized = normalize_scheme(scheme)
+    if normalized not in _PQ_RUNTIME_SCHEME:
+        raise ValueError(
+            f"unsupported governance recovery PQ scheme: {scheme!r} "
+            "(expected ml-dsa-65 or slh-dsa-shake-128s)"
+        )
+    return _PQ_RUNTIME_SCHEME[normalized]
+
+
+def validate_pq_public_key(scheme: str, pq_public: bytes | str) -> tuple[str, str, bytes]:
+    """Validate a governance-recovery PQ scheme and public key bytes.
+
+    Returns ``(cli_scheme, runtime_scheme, public_key_bytes)``.
+    """
+    cli_scheme = normalize_scheme(scheme)
+    rt_scheme = runtime_pq_scheme(cli_scheme)
+    try:
+        raw = public_bytes(pq_public)
+    except (ValueError, TypeError) as error:
+        raise ValueError(f"invalid PQ public key encoding: {error}") from error
+    expected_len = _PQ_PUBLIC_KEY_LEN[cli_scheme]
+    if len(raw) != expected_len:
+        raise ValueError(
+            f"{cli_scheme} public key must be exactly {expected_len} bytes (got {len(raw)})"
+        )
+    return cli_scheme, rt_scheme, raw
+
+
+def parse_recovery_target(target: str) -> tuple[str, dict[str, bytes], bytes, str]:
+    """Parse an SS58 native address or 0x EVM H160 into a runtime ``RecoveryTarget`` value.
+
+    Returns ``(target_kind, scale_variant, raw_bytes, normalized_display)``.
+    """
+    from .evm.addresses import normalize_h160
+    from .sp_core import ss58_encode
+
+    text = target.strip()
+    if text.startswith("0X"):
+        text = "0x" + text[2:]
+    if text.startswith("0x") or (
+        len(text) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in text)
+    ):
+        h160_hex = normalize_h160(text)
+        raw = bytes.fromhex(h160_hex[2:])
+        if raw == bytes(20):
+            raise ValueError("zero H160 address cannot be recovered")
+        return "H160", {"H160": raw}, raw, h160_hex
+    try:
+        raw = bytes(ss58_decode(text))
+    except Exception as error:
+        raise ValueError(
+            f"target must be a valid SS58 address or 0x EVM H160 address: {target!r}"
+        ) from error
+    if len(raw) != 32 or raw == bytes(32):
+        raise ValueError("zero or invalid SS58 native account cannot be recovered")
+    return "Native", {"Native": raw}, raw, ss58_encode(raw, 42)
+
+
+def build_governance_recover_call(target: str, scheme: str, pq_public: bytes | str):
+    """Build a ``PqKeys.governance_recover`` runtime call for sudo/root dispatch."""
+    from . import calls
+
+    _, target_variant, _, _ = parse_recovery_target(target)
+    _, rt_scheme, raw_public = validate_pq_public_key(scheme, pq_public)
+    return calls.PqKeys.governance_recover(
+        target=target_variant,
+        scheme=rt_scheme,
+        pq_public=raw_public,
+    )
+
+
+async def resolve_h160_mapped_account(substrate: Any, address: str) -> tuple[str, bool]:
+    """Resolve an H160 to its active native account, honoring ``HashedAccounts.EvmAliases``.
+
+    Returns ``(mapped_ss58, is_evm_alias)``.
+    """
+    from .evm.addresses import normalize_h160
+    from .seed_migration import normalize_account_value
+    from .sp_core import ss58_encode
+
+    h160_hex = normalize_h160(address)
+    h160_bytes = bytes.fromhex(h160_hex[2:])
+    legacy = ss58_encode(hashlib.blake2b(b"evm:" + h160_bytes, digest_size=32).digest(), 42)
+    try:
+        if hasattr(substrate, "query"):
+            alias_owner = await substrate.query("HashedAccounts", "EvmAliases", [h160_hex])
+        else:
+            alias_owner = None
+    except Exception:
+        alias_owner = None
+    resolved_alias = normalize_account_value(alias_owner)
+    if resolved_alias is not None:
+        return resolved_alias, True
+    return legacy, False
+
+
+def save_recovered_wallet(
+    key,
+    target_ss58: str,
+    destination: Wallet,
+    password: str,
+    *,
+    pq_key_type: str = "ml-dsa-65",
+    overwrite: bool = False,
+    h160: str | None = None,
+    evm_alias: bool = False,
+    role: str = "coldkey",
+) -> None:
+    """Save an encrypted PQ wallet linked to a recovered SS58 / H160 / Safe / EvmAlias account."""
+    from types import SimpleNamespace
+
+    from .evm.addresses import normalize_h160
+
+    cli_scheme = normalize_scheme(pq_key_type)
+    runtime_pq_scheme(cli_scheme)
+    pub = Keypair(ss58_address=target_ss58)
+    linked = SimpleNamespace(coldkeypub=pub, hotkeypub=pub)
+    extra: dict[str, Any] | None = None
+    if h160 is not None:
+        extra = {"h160": normalize_h160(h160)}
+        if evm_alias:
+            extra["evmAlias"] = True
+    save_wallet(
+        key,
+        linked,
+        destination,
+        password,
+        pq_key_type=cli_scheme,
+        overwrite=overwrite,
+        extra_public_metadata=extra,
+        role=role,
+    )

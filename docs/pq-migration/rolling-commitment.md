@@ -47,7 +47,7 @@ The generic seed derivation is deterministic and recoverable. Wallets search ind
 
 ## Mirrors and freeze
 
-Native and H160 commitment maps use the same transition logic. H160 commitments also maintain their native mirrors and reverse lookup. Committed P-384 and ML-DSA accounts reject classical authorization before the EC freeze. Both PQ authorization modes remain usable during the freeze. Unbound accounts are unaffected except for the normal freeze rules.
+Native and H160 commitment maps use the same transition logic. H160 commitments also maintain their native mirrors and reverse lookup. Committed P-384 and ML-DSA accounts reject classical authorization before the EC freeze. Non-ECC PQ authorization modes remain usable during the freeze, while P-384 rolling accounts are frozen until upgraded via a ZK proof or root governance recovery (`PqKeys.governance_recover` / `btcli wallet recover-pq`) to ML-DSA-65 or SLH-DSA-SHAKE-128s. Unbound accounts are unaffected except for the normal freeze rules.
 
 ## Compatibility and weights
 

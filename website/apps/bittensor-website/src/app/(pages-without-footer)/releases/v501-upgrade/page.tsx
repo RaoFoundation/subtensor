@@ -65,7 +65,10 @@ export default function Page() {
           <p>
             Root governance controls a reversible <code>EcFrozen</code> switch so classical EC
             authorization can be suspended only after validator, wallet, and governance readiness
-            checks are satisfied.
+            checks are satisfied, alongside a root-only <code>PqKeys.governance_recover</code> call
+            for binding a replacement ML-DSA-65 or SLH-DSA-SHAKE-128s key to lost-seed accounts,
+            Safes / smart contract wallets, and <code>EvmAliases</code> / <code>HashedAccounts</code>{' '}
+            owners without an owner proof.
           </p>
         </section>
 

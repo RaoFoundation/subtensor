@@ -56,6 +56,13 @@ pub fn is_pq_keys_authorization() -> bool {
         .unwrap_or(false)
 }
 
+pub fn is_pq_keys_authorized_account(account: &sp_runtime::AccountId32) -> bool {
+    pq_authorization::with(|(authorized, signer)| {
+        *authorized == PqAuthorization::PqKeys && signer.as_ref() == Some(account)
+    })
+    .unwrap_or(false)
+}
+
 pub fn is_hashed_pq_authorization() -> bool {
     pq_authorization::with(|(authorized, _)| *authorized == PqAuthorization::HashedPq)
         .unwrap_or(false)
@@ -184,5 +191,25 @@ mod authorization_tests {
             assert_eq!(kind == PqAuthorization::PqKeys, needs_verification_weight);
         }
         assert_eq!(PqAuthorization::default(), PqAuthorization::Classical);
+    }
+
+    #[test]
+    fn pq_keys_authorized_account_matches_only_exact_outer_signer() {
+        let alice = sp_runtime::AccountId32::new([1u8; 32]);
+        let bob = sp_runtime::AccountId32::new([2u8; 32]);
+        assert!(!is_pq_keys_authorized_account(&alice));
+        with_pq_authorization_for(PqAuthorization::PqKeys, None, || {
+            assert!(!is_pq_keys_authorized_account(&alice));
+        });
+        with_pq_authorization_for(PqAuthorization::Classical, Some(alice.clone()), || {
+            assert!(!is_pq_keys_authorized_account(&alice));
+        });
+        with_pq_authorization_for(PqAuthorization::HashedPq, Some(alice.clone()), || {
+            assert!(!is_pq_keys_authorized_account(&alice));
+        });
+        with_pq_authorization_for(PqAuthorization::PqKeys, Some(alice.clone()), || {
+            assert!(is_pq_keys_authorized_account(&alice));
+            assert!(!is_pq_keys_authorized_account(&bob));
+        });
     }
 }

@@ -48,6 +48,7 @@ PqScheme = Any
 PrecompileEnum = Any
 ProxyType = Any
 PulsesPayload = Any
+RecoveryTarget = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
@@ -2076,6 +2077,11 @@ class PqKeys:
     def evm_create2(source: 'H160', init: 'Any', salt: 'H256', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
         'Deploy a contract via CREATE2 as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
         return Call('PqKeys', 'evm_create2', {'source': source, 'init': init, 'salt': salt, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
+
+    @staticmethod
+    def governance_recover(target: 'RecoveryTarget', scheme: 'PqScheme', pq_public: 'BoundedVec') -> Call:
+        'Root-only emergency recovery that binds or replaces a PQ key without an owner proof.  Supports accounts that lost their seed after an EC freeze, Safes / EVM smart contracts (preserving non-EIP-7702 contract bytecode while clearing any EIP-7702 delegation), and `EvmAliases` / `HashedAccounts` accounts. Available regardless of `EcFrozen`.'
+        return Call('PqKeys', 'governance_recover', {'target': target, 'scheme': scheme, 'pq_public': pq_public})
 
     @staticmethod
     def migrate_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
