@@ -663,6 +663,40 @@ async def test_rejected_replacement_for_consumed_nonce_does_not_create_an_owner(
     assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 4]
 
 
+@pytest.mark.parametrize("signing_fails", [False, True])
+async def test_standalone_native_signing_preserves_its_nonce_through_reaping(
+    signing_fails, monkeypatch
+):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=0)
+    request = conn._nonces._session.request
+    account_state = AsyncMock(return_value=(100, 2))
+    conn._nonces = NonceCache(conn._nonces._session, account_state)
+    monkeypatch.setattr(conn._nonces, "_GAP_CLEANUP_INTERVAL", 1)
+
+    async def sign(*_args, nonce, **_kwargs):
+        assert nonce == 0
+        request.return_value = 2
+        assert await conn.get_account_next_index(address) == 2
+        request.return_value = 0
+        account_state.return_value = (102, 0)
+        assert await conn.reserve_nonces(address, 1) == 1
+        if signing_fails:
+            raise ValueError("signer refused")
+        return SignedExtrinsic(b"standalone", "0x1", address, 0, mortal_era_deadline=128)
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
+    if signing_fails:
+        with pytest.raises(ValueError, match="signer refused"):
+            await conn.create_signed_extrinsic(b"call", key)
+        assert await conn.get_account_next_index(address) == 0
+    else:
+        signed = await conn.create_signed_extrinsic(b"call", key)
+        assert signed.nonce == 0
+        assert await conn.get_account_next_index(address) == 3
+
+
 async def test_unwatched_finalized_progress_recovers_from_a_later_account_reset(monkeypatch):
     request = AsyncMock(return_value=2)
     account_state = AsyncMock(return_value=(100, 2))
@@ -859,6 +893,7 @@ async def test_multisig_nonce_recovers_after_its_mortal_approval_expires():
     assert conn.create_multisig_extrinsic.call_args.kwargs == {
         "nonce": 63,
         "era": {"period": 128},
+        "nonce_reserved": True,
     }
     assert await conn.get_account_next_index(address) == 64
     finalized_height.return_value = 228

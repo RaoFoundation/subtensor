@@ -864,6 +864,7 @@ class RpcSubstrate:
                     keypair,
                     nonce=nonce,
                     era=era,
+                    **({"nonce_reserved": True} if reservation is not None and stateless else {}),
                     **(
                         {"hashed_signing_snapshot": hashed_signing_snapshot}
                         if hashed_signing_snapshot is not None
@@ -1237,6 +1238,7 @@ class RpcSubstrate:
                 reservation = (nonce, 1)
                 guard["nonce"] = nonce
                 guard["era"] = {"period": DEFAULT_ERA_PERIOD}
+                guard["nonce_reserved"] = True
             extrinsic = await self.raw.create_multisig_extrinsic(
                 call, keypair, multisig_account, **guard
             )

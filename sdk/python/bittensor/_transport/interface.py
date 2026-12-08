@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
+from functools import partial
 from hashlib import blake2b
 from itertools import islice
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
@@ -634,6 +635,7 @@ class SubstrateConnection:
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         expected_spec_version: Optional[int] = None,
+        nonce_reserved: bool = False,
     ) -> SignedExtrinsic:
         """Sign a composed call at the current runtime, for submission.
 
@@ -653,28 +655,27 @@ class SubstrateConnection:
             # An unsupported or disabled runtime must not consume a local nonce reservation.
             codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
             _require_spec_version(codec, expected_spec_version)
-            if hashed_signing_snapshot is not None:
-                expected = hashed_signing_snapshot.nonce + hashed_generation_offset
-                if nonce is not None and nonce != expected:
-                    raise ValueError("Shield nonce does not match its pinned signing snapshot")
-                nonce = expected
-            elif hashed_generation_offset:
-                raise ValueError("a Shield nonce offset requires a signing snapshot")
-            elif nonce is None:
-                nonce = await self._nonces.next_for(keypair.ss58_address)
-            else:
-                self._nonces.pin(keypair.ss58_address, nonce)
-            return await self._sign_stateless_mldsa(
+            sign = partial(
+                self._sign_stateless_mldsa,
                 call,
                 keypair,
                 era=era,
-                nonce=nonce,
                 tip=tip,
                 tip_asset_id=tip_asset_id,
                 signature=signature,
                 signing_snapshot=hashed_signing_snapshot,
                 block_hash=block_hash,
                 expected_spec_version=expected_spec_version,
+            )
+            if hashed_signing_snapshot is not None:
+                expected = hashed_signing_snapshot.nonce + hashed_generation_offset
+                if nonce is not None and nonce != expected:
+                    raise ValueError("Shield nonce does not match its pinned signing snapshot")
+                return await sign(nonce=expected)
+            if hashed_generation_offset:
+                raise ValueError("a Shield nonce offset requires a signing snapshot")
+            return await self._sign_with_reserved_nonce(
+                keypair.ss58_address, nonce, sign, nonce_reserved=nonce_reserved
             )
         if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
             return await self._sign_hashed(
@@ -691,25 +692,59 @@ class SubstrateConnection:
             )
         if hashed_generation_offset or hashed_signing_snapshot is not None:
             raise ValueError("a generation offset or snapshot is only valid for hashed accounts")
+        sign = partial(
+            self.sign_without_nonce_tracking,
+            call,
+            keypair,
+            era=era,
+            tip=tip,
+            tip_asset_id=tip_asset_id,
+            signature=signature,
+            expected_spec_version=expected_spec_version,
+        )
+        return await self._sign_with_reserved_nonce(
+            keypair.ss58_address, nonce, sign, nonce_reserved=nonce_reserved
+        )
+
+    async def _sign_with_reserved_nonce(
+        self,
+        address: str,
+        nonce: int | None,
+        sign: Callable[..., Awaitable[SignedExtrinsic]],
+        *,
+        nonce_reserved: bool,
+    ) -> SignedExtrinsic:
+        if nonce_reserved:
+            if nonce is None:
+                raise ValueError("a reserved nonce must be provided for signing")
+            return await sign(nonce=nonce)
+
+        replacement = None
         if nonce is None:
-            nonce = await self._nonces.next_for(keypair.ss58_address)
+            nonce = await self._nonces.reserve(address, managed=True)
+            owns_nonce = True
         else:
-            self._nonces.pin(keypair.ss58_address, nonce)
+            owns_nonce = await self._nonces.pin_if_unreserved(address, nonce)
+            if not owns_nonce:
+                replacement = self._nonces.track_nonce_replacement(address, nonce)
         try:
-            return await self.sign_without_nonce_tracking(
-                call,
-                keypair,
-                era=era,
-                nonce=nonce,
-                tip=tip,
-                tip_asset_id=tip_asset_id,
-                signature=signature,
-                expected_spec_version=expected_spec_version,
-            )
-        except _SigningRuntimeMismatch:
-            # No signature was created; don't leave a gap in the local nonce cache.
-            self._nonces.release(keypair.ss58_address, nonce, 1)
+            extrinsic = await sign(nonce=nonce)
+        except BaseException:
+            if owns_nonce:
+                self._nonces.release(address, nonce, 1)
+            elif replacement is not None:
+                self._nonces.finish_nonce_replacement(
+                    address, nonce, replacement, None, rejected=True
+                )
             raise
+        deadline = extrinsic.mortal_era_deadline
+        if owns_nonce:
+            self._nonces.track_mortal_submission(address, nonce, 1, deadline).finish()
+        elif replacement is not None:
+            self._nonces.finish_nonce_replacement(
+                address, nonce, replacement, deadline, rejected=False
+            )
+        return extrinsic
 
     async def sign_without_nonce_tracking(
         self,
@@ -1495,6 +1530,7 @@ class SubstrateConnection:
         nonce: Optional[int] = None,
         expected_timepoint=...,
         expected_spec_version: Optional[int] = None,
+        nonce_reserved: bool = False,
     ) -> SignedExtrinsic:
         """One signatory's approval of ``call`` for a multisig account.
 
@@ -1550,6 +1586,8 @@ class SubstrateConnection:
                 "expected_spec_version": expected_spec_version,
             }
         )
+        if nonce_reserved:
+            guard["nonce_reserved"] = True
         return await self.create_signed_extrinsic(as_multi, keypair, era=era, nonce=nonce, **guard)
 
     # -- addresses ---------------------------------------------------------------------------------
