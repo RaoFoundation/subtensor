@@ -115,14 +115,14 @@ def test_chained_round_keeps_vault_member_metadata(ctx, monkeypatch, code):
 
 
 @pytest.mark.parametrize(
-    "stage,label,more_coming,deadline",
+    "stage,label,deadline",
     [
-        (0, None, False, 96),
-        (1, "scan 1 of 2 — the shielded transaction", True, None),
-        (2, "scan 2 of 2 — the encrypted carrier", False, None),
+        (0, None, 96),
+        (1, "scan 1 of 2 — the shielded transaction", None),
+        (2, "scan 2 of 2 — the encrypted carrier", None),
     ],
 )
-async def test_summary_follows_the_shield_stage(monkeypatch, stage, label, more_coming, deadline):
+async def test_summary_follows_the_shield_stage(monkeypatch, stage, label, deadline):
     key = Keypair.create_from_seed(bytes([3]) * 32)
     signer = VaultSigner(key.ss58_address, open_browser=False)
     signer.shield_stage = stage
@@ -143,5 +143,5 @@ async def test_summary_follows_the_shield_stage(monkeypatch, stage, label, more_
     await signer.sign_unsigned_extrinsic(unsigned)
 
     assert summaries[0]["stage"] == label
-    assert summaries[0]["moreComing"] is more_coming
+    assert summaries[0]["shieldStage"] == stage
     assert summaries[0]["deadlineSeconds"] == deadline

@@ -442,7 +442,7 @@
     const BARE_SS58 = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
 
     let scanMode = "signature"; // or "text" (address import)
-    let moreComing = false; // a second signature (the Shield carrier) follows
+    let shieldStage = 0; // 1 or 2 while a Shield flow needs two scans
     let lastSignature = null; // the phone may still show it when the next request opens
 
     function finishScan(state, headline, detail, message) {
@@ -468,14 +468,14 @@
       if (scanMode === "signature") {
         if (!HEX_SIGNATURE.test(trimmed) || trimmed === lastSignature) return; // keep scanning
         lastSignature = trimmed;
-        if (moreComing) {
+        if (shieldStage === 1) {
           frames = []; // scan 1 of 2 is done; do not offer it to the phone again
           renderFrames();
         }
         finishScan(
           "scanned",
           "Signature captured",
-          moreComing
+          shieldStage === 1
             ? "Keep Vault's scanner open — scan 2 of 2 appears here within a block."
             : "Switch back to btcli — submitting the transaction.",
           { type: "signature", signature: trimmed }
@@ -561,8 +561,8 @@
         // signs an inner and an outer): reset the capture state each time.
         finished = false;
         scanMode = "signature";
-        if (!moreComing) lastSignature = null;
-        moreComing = Boolean(message.summary?.moreComing);
+        shieldStage = message.summary?.shieldStage ?? 0;
+        if (shieldStage !== 2) lastSignature = null;
         document.body.classList.remove("scan-only");
         frames = message.frames || [];
         frameIdx = 0;
@@ -576,12 +576,14 @@
         );
         startCamera();
       } else if (message.type === "warm-up") {
-        moreComing = false;
+        shieldStage = 0;
         lastSignature = null;
         setState("signing");
         show("Get ready", "Unlock Polkadot Vault and open its scanner — the transaction QR appears here in a moment.");
         startCamera();
       } else if (message.type === "scan-request") {
+        shieldStage = 0;
+        lastSignature = null;
         scanMode = "text";
         document.body.classList.add("scan-only");
         document.getElementById("page-name").textContent = "Vault address import";
@@ -592,7 +594,7 @@
         show("Show the QR", "Open the key in Polkadot Vault and hold its address QR up to the camera.");
         startCamera();
       } else if (message.type === "result") {
-        moreComing = false;
+        shieldStage = 0;
         lastSignature = null;
         finished = true;
         stopCamera();
@@ -631,7 +633,7 @@
         show("Connected", "Waiting for the transaction from btcli…");
       };
       ws.onclose = (event) => {
-        if (finished && !moreComing) return;
+        if (finished && shieldStage !== 1) return;
         if (event.code === 1008 || event.code === 1012) {
           // Stale or replaced session: this tab can do nothing further, so
           // try to get out of the way instead of piling up.

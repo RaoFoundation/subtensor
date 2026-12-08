@@ -97,9 +97,8 @@ class VaultSigner:
         # Display-only transaction context for the page (set by the CLI).
         self.summary: Optional[str] = None
         # MEV-shielded flows sign two extrinsics back to back (the shielded
-        # transaction, then its encrypted carrier); the CLI flips this so the
-        # page can label the stages and the user knows a second scan follows.
-        # The executor sets the stage: 1 or 2, and 0 outside such a flow.
+        # transaction, then its encrypted carrier). The executor sets the stage,
+        # 1 or 2, and 0 outside such a flow, so the page can label the scans.
         self.shield_stage = 0
 
     @property
@@ -201,7 +200,7 @@ class VaultSigner:
             "deadlineSeconds": None if stage else deadline,
             "text": self.summary,
             "stage": stage,
-            "moreComing": self.shield_stage == 1,
+            "shieldStage": self.shield_stage,
             "guideUrl": VAULT_GUIDE_URL,
         }
         try:
