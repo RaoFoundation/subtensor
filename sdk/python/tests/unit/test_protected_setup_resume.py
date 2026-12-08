@@ -73,6 +73,9 @@ class _SetupChain:
     async def block(self):
         return self.current_block
 
+    async def spec_version(self):
+        return 500
+
     async def events(self, block_hash):
         height = int(str(block_hash), 16)
         if height in self.unreadable_blocks:
@@ -851,3 +854,19 @@ def test_resume_rejects_unverified_swap_block(setup_context, monkeypatch, block,
     assert ctx.output.errors[-1] == error
     assert len(_submitted(chain, "swap_coldkey")) == 1
     assert _record() == before
+
+
+def test_protect_rejects_pre_v500_before_creating_a_pure_proxy(setup_context, monkeypatch):
+    ctx, chain = setup_context
+
+    async def spec_version():
+        return 498
+
+    monkeypatch.setattr(chain, "spec_version", spec_version)
+    with pytest.raises(typer.Exit) as exc:
+        _protect(ctx)
+
+    assert exc.value.exit_code == 2
+    assert "require runtime v500" in ctx.output.errors[-1]
+    assert not chain.submitted
+    assert not pa.load_protected()

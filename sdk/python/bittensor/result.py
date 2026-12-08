@@ -313,10 +313,9 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "protection entirely (`--no-slippage-protection` / slippage_protection=False)"
     ),
     "ColdkeySwapAnnounced": (
-        "this coldkey has a pending swap announcement that blocks transfers "
-        "and most other calls; check with `btcli wallet swap-check`, then "
-        "finish with `btcli tx swap-coldkey-announced` or clear via "
-        "`btcli tx clear-coldkey-swap-announcement`; a gamma transfer that would open a "
+        "check `btcli wallet swap-check` for a pending swap or a recovery lock. "
+        "A recovery lock without an announcement requires a root reset. "
+        "A gamma transfer that would open a "
         "deposit for a receiver with such a swap fails the same way: send to its balance or an "
         "open deposit"
     ),
@@ -339,8 +338,8 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "`btcli wallet swap-check` and retry `btcli tx swap-coldkey-announced` later"
     ),
     "ColdkeySwapAnnouncementNotFound": (
-        "this coldkey has no announced swap, and announcements are closed; swap in one call "
-        "with `btcli wallet swap-coldkey`"
+        "there is no pending announcement for this operation; use "
+        "`btcli wallet swap-check` to check the account's swap and recovery-lock status"
     ),
     "AnnouncedColdkeyHashDoesNotMatch": (
         "the new coldkey does not match the hash announced earlier; "

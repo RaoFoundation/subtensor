@@ -115,21 +115,21 @@ async def coldkey_swap_announcement(view, coldkey_ss58: str) -> Optional[dict]:
     """
     view = await view.at()
 
-    async def _policy_snapshot():
+    async def _optional_swap_storage(item):
         try:
-            return await view.query(st.SubtensorModule.ColdkeySwapV2PolicySnapshots, [coldkey_ss58])
+            return await view.query(item, [coldkey_ss58])
         except StorageFunctionNotFound:
-            # Older runtimes support only the legacy destination hash. Network
-            # and decoding failures must still propagate instead of implying it.
+            # The snapshot was added after announcements and all three items
+            # are absent once the announcement lifecycle has been retired.
             return None
 
     value, dispute, policy = await asyncio.gather(
-        view.query(st.SubtensorModule.ColdkeySwapAnnouncements, [coldkey_ss58]),
-        view.query(st.SubtensorModule.ColdkeySwapDisputes, [coldkey_ss58]),
-        _policy_snapshot(),
+        _optional_swap_storage(st.SubtensorModule.ColdkeySwapAnnouncements),
+        _optional_swap_storage(st.SubtensorModule.ColdkeySwapDisputes),
+        _optional_swap_storage(st.SubtensorModule.ColdkeySwapV2PolicySnapshots),
     )
     recovery_locked = dispute is not None and int(dispute) == 0
-    if not value and not recovery_locked:
+    if not value and dispute is None:
         return None
     execute_block, new_coldkey_hash = value if value else (None, None)
     return {

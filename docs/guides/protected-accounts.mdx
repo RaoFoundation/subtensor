@@ -152,6 +152,12 @@ btcli proxy protect --wallet main --swap-block <block-number>
 Use an archive RPC if that block is no longer available from your usual
 endpoint. The CLI verifies the event and resumes without submitting another swap.
 
+For a manual `btcli wallet swap-coldkey`, retype the complete destination
+address at the prompt. For scripts, supply the independently verified address
+with `--confirm-destination`. The swap takes effect immediately on V500 and
+the CLI shows the on-chain swap cost and the destination's free and reserved TAO
+before signing.
+
 ### Updating settings
 
 Re-run protect with a new `--delay`, `--allow`, or `--disallow` on an

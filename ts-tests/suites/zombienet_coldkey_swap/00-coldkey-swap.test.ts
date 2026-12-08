@@ -1,7 +1,10 @@
 import { expect, beforeAll } from "vitest";
 import { describeSuite } from "@moonwall/cli";
 import { subtensor } from "@polkadot-api/descriptors";
-import type { TypedApi } from "polkadot-api";
+import { u32 } from "@polkadot-api/substrate-bindings";
+import { Keyring } from "@polkadot/keyring";
+import { blake2AsU8a } from "@polkadot/util-crypto";
+import { Binary, type TypedApi } from "polkadot-api";
 import {
     addNewSubnetwork,
     addStake,
@@ -184,6 +187,97 @@ describeSuite({
                 const result = await sendTransaction(clearTx, coldkey);
                 expect(result.success, "clear should fail (no announcement)").toBe(false);
                 log("Clear without announcement rejected");
+            },
+        });
+
+        it({
+            id: "T06",
+            title: "announcements from before V500 can be executed, disputed, cleared, and reset",
+            test: async () => {
+                const sudo = new Keyring({ type: "sr25519" }).addFromUri("//Alice");
+                const executor = generateKeyringPair("sr25519");
+                const disputant = generateKeyringPair("sr25519");
+                const clearer = generateKeyringPair("sr25519");
+                const destination = generateKeyringPair("sr25519");
+                const announcements = api.query.SubtensorModule.ColdkeySwapAnnouncements;
+                const disputes = api.query.SubtensorModule.ColdkeySwapDisputes;
+                const clearDelay = await api.query.SubtensorModule.ColdkeySwapReannouncementDelay.getValue();
+                const delayCall = (duration: number) =>
+                    api.tx.AdminUtils.sudo_set_coldkey_swap_reannouncement_delay({ duration }).decodedCall;
+                const keys = [executor, disputant, clearer];
+                for (const key of keys) {
+                    await forceSetBalance(api, key.address);
+                }
+                // Seed the legacy SCALE values as though they survived the runtime upgrade.
+                const value = Binary.fromBytes(
+                    Uint8Array.from([...u32.enc(0), ...blake2AsU8a(destination.publicKey, 256)])
+                );
+                const items = await Promise.all(
+                    keys.map(
+                        async (key): Promise<[Binary, Binary]> => [
+                            Binary.fromHex(await announcements.getKey(key.address)),
+                            value,
+                        ]
+                    )
+                );
+                const rootCall = async (call: Parameters<typeof api.tx.Sudo.sudo>[0]["call"]) => {
+                    const result = await sendTransaction(api.tx.Sudo.sudo({ call }), sudo);
+                    expect(result.success).toBe(true);
+                    expect(api.event.Sudo.Sudid.filter(result.events)[0]?.sudo_result.success).toBe(true);
+                };
+                const invalid = (code: number) => ({ type: "Invalid", value: { type: "Custom", value: code } });
+                await rootCall(api.tx.System.set_storage({ items }).decodedCall);
+                try {
+                    await rootCall(delayCall(0));
+                    const blocked = await sendTransaction(
+                        api.tx.SubtensorModule.swap_coldkey({ new_coldkey: destination.address }),
+                        executor
+                    );
+                    expect(JSON.parse(blocked.errorMessage ?? "null")).toEqual(invalid(0));
+                    expect(
+                        (
+                            await sendTransaction(
+                                api.tx.SubtensorModule.swap_coldkey_announced({ new_coldkey: destination.address }),
+                                executor
+                            )
+                        ).success
+                    ).toBe(true);
+                    expect(await getBalance(api, destination.address)).toBeGreaterThan(0n);
+                    expect(await announcements.getValue(executor.address)).toBeUndefined();
+
+                    expect(
+                        (await sendTransaction(api.tx.SubtensorModule.dispute_coldkey_swap(), disputant)).success
+                    ).toBe(true);
+                    expect(await disputes.getValue(disputant.address)).toBeGreaterThan(0);
+                    const clearDisputed = await sendTransaction(
+                        api.tx.SubtensorModule.clear_coldkey_swap_announcement(),
+                        disputant
+                    );
+                    expect(JSON.parse(clearDisputed.errorMessage ?? "null")).toEqual(invalid(21));
+                    await rootCall(
+                        api.tx.SubtensorModule.reset_coldkey_swap_keep_locked({
+                            coldkey: disputant.address,
+                        }).decodedCall
+                    );
+                    expect(await announcements.getValue(disputant.address)).toBeUndefined();
+                    expect(await disputes.getValue(disputant.address)).toBe(0);
+                    const remark = api.tx.System.remark({ remark: Binary.fromHex("0x") });
+                    const locked = await sendTransaction(remark, disputant);
+                    expect(JSON.parse(locked.errorMessage ?? "null")).toEqual(invalid(0));
+                    await rootCall(
+                        api.tx.SubtensorModule.reset_coldkey_swap({ coldkey: disputant.address }).decodedCall
+                    );
+                    expect(await disputes.getValue(disputant.address)).toBeUndefined();
+                    expect((await sendTransaction(remark, disputant)).success).toBe(true);
+
+                    expect(
+                        (await sendTransaction(api.tx.SubtensorModule.clear_coldkey_swap_announcement(), clearer))
+                            .success
+                    ).toBe(true);
+                    expect(await announcements.getValue(clearer.address)).toBeUndefined();
+                } finally {
+                    await rootCall(delayCall(clearDelay));
+                }
             },
         });
     },

@@ -25,6 +25,7 @@ from ..intents import (
     SwapColdkey,
     Transfer,
 )
+from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
 from ..settings import BLOCKTIME
@@ -1876,6 +1877,13 @@ def _protect_create(
     name = existing["name"] if existing else pa.default_protected_name(wallet_name)
     genesis_hash = _chain_genesis_hash(app_ctx)
     controller_ss58 = _controller_ss58(app_ctx)
+    if (
+        swap_block is None
+        and ((existing or {}).get("coldkey_swap") or {}).get("status") != "swapped"
+        and app_ctx.run(lambda c: c._substrate.spec_version()) < 500
+    ):
+        app_ctx.output.error(SWAP_RUNTIME_UNAVAILABLE)
+        raise typer.Exit(2)
     controller_ctx = {
         "controller_wallet": wallet_name,
         "controller_ss58": controller_ss58,
@@ -2100,15 +2108,20 @@ def _protect_create(
 
     # An announcement made before announcements closed can only finish as announced, whatever
     # the local record says: an old multisig approval may have announced it.
-    if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)):
+    announcement = app_ctx.run(
+        lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)
+    )
+    if announcement is not None:
+        if announcement.get("disputed") or announcement.get("recovery_locked"):
+            help_text = "contact the runtime maintainers for root recovery, then resume setup"
+        else:
+            help_text = (
+                f"check `btcli wallet swap-check` and finish the existing announcement with "
+                f"`btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}` when executable"
+            )
         app_ctx.output.error(
             "the controller still has a coldkey swap announcement, dispute or recovery lock",
-            help=(
-                f"check it with `btcli wallet swap-check`: finish an executable announcement "
-                f"with `btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}`, or have "
-                f"root reset a dispute or lock, then re-run "
-                f"`btcli proxy protect --wallet {wallet_name}`"
-            ),
+            help=help_text,
         )
         raise typer.Exit(2)
     swap_status = record["coldkey_swap"].get("status")
@@ -2138,7 +2151,7 @@ def _protect_create(
                     f"if the swap completed, run `btcli proxy protect --wallet {wallet_name} "
                     "--swap-block BLOCK` against an archive endpoint. If the swap did not run, "
                     f"use `btcli wallet swap-coldkey --new-coldkey {pure_ss58} "
-                    f"--wallet {wallet_name}` and re-run "
+                    f"--confirm-destination {pure_ss58} --wallet {wallet_name}` and re-run "
                     f"`btcli proxy protect --wallet {wallet_name}`"
                 ),
             )
