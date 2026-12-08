@@ -628,7 +628,7 @@ async def test_slot_boundary_rechecks_key_and_rpc_sync(
     substrate.query = AsyncMock(side_effect=[1213000, pending])
     substrate.block_time = AsyncMock(return_value=12)
     sleep = AsyncMock()
-    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1223)
+    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1224.5)
     monkeypatch.setattr("bittensor._substrate.asyncio.sleep", sleep)
 
     assert await substrate._shield_carrier_has_time(103, b"key") is broadcast
@@ -636,6 +636,39 @@ async def test_slot_boundary_rechecks_key_and_rpc_sync(
     sleep.assert_awaited_once()
     if height == 101 and highest == 101:
         substrate.query.assert_awaited_with("MevShield", "PendingKey", block_hash="0xlatest")
+
+
+async def test_carrier_refreshes_and_broadcasts_before_the_final_slot(monkeypatch):
+    key = Keypair.create_from_seed(bytes([7]) * 32)
+    conn, _ = connection(key, pending=5)
+    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
+    conn.submit_extrinsic = AsyncMock()
+    conn.get_block_number = AsyncMock(side_effect=[101, 101])
+    conn.rpc_request = AsyncMock(return_value={"highestBlock": 101})
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    substrate.block_hash = AsyncMock(side_effect=["0xfirst", "0xlatest"])
+    substrate.query = AsyncMock(side_effect=[1213000, b"key"])
+    substrate.block_time = AsyncMock(return_value=12)
+    sleep = AsyncMock()
+    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1223)
+    monkeypatch.setattr("bittensor._substrate.asyncio.sleep", sleep)
+
+    nonce = await substrate.reserve_nonce_pair(key.ss58_address)
+    receipt = await substrate.submit(
+        b"carrier",
+        key,
+        nonce=nonce,
+        shield_key_expires_at=103,
+        shield_key=b"key",
+        shield_nonce_reserved=True,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert receipt.success
+    conn.submit_extrinsic.assert_awaited_once()
+    substrate.query.assert_awaited_with("MevShield", "PendingKey", block_hash="0xlatest")
+    sleep.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failed_read", ["reserve_nonce_pair", "block_number", "block_hash"])

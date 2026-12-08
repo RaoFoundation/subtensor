@@ -938,12 +938,11 @@ class RpcSubstrate:
         if shield_key is None:
             return False
 
-        # Let a producer at the expected boundary publish its block. A missed
-        # slot does not consume a key, so confirm eligibility against fresh
-        # state instead of treating the wall-clock estimate as expiry.
-        delay = min(2 * margin, max(0, deadline + margin / 2 - now))
-        if delay:
-            await asyncio.sleep(delay)
+        # Refresh immediately if the final slot is still ahead. Once its
+        # boundary has passed, allow a short propagation delay before deciding
+        # whether the slot was missed and the key remains eligible.
+        if deadline <= now < deadline + margin / 2:
+            await asyncio.sleep(deadline + margin / 2 - now)
         head = await self.block_hash()
         height = await self.raw.get_block_number(head)
         remaining = expires_at - 1 - height
