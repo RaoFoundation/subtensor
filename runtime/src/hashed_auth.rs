@@ -1430,6 +1430,10 @@ mod pq_migration_policy_tests {
             let sudo = pallet_sudo::Key::<Runtime>::get().expect("benchmark Sudo key");
             let record = pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(&sudo)
                 .expect("benchmark authority graph");
+            assert_eq!(
+                pallet_hashed_accounts::MlDsaAccounts::<Runtime>::iter_keys().count(),
+                100
+            );
             assert_eq!(record.depth, pallet_hashed_accounts::MAX_DERIVED_DEPTH);
             assert_eq!(record.nodes, pallet_hashed_accounts::MAX_DERIVED_NODES);
             assert_ok!(crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
@@ -2594,28 +2598,27 @@ impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPol
 fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchError> {
     use frame_support::traits::Currency;
     use pallet_hashed_accounts::{DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor};
-    let seed = sp_io::hashing::blake2_256(&(b"pq/benchmark/leaf", marker).encode());
-    let public =
-        subtensor_hashed::mldsa::public_key_from_seed(&seed).map_err(DispatchError::Other)?;
-    let descriptor = subtensor_hashed::mldsa::Descriptor {
-        version: 2,
-        algorithm: 4,
-        initial_commitment: subtensor_hashed::mldsa::commitment(&public),
-    };
-    let leaf = AccountId::new(subtensor_hashed::mldsa::account_id(&descriptor));
     pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-
-    pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
-        &leaf,
-        pallet_hashed_accounts::MlDsaAccountRecord {
-            descriptor,
-            generation: 0,
-            commitment: descriptor.initial_commitment,
-        },
-    );
     let mut members = Vec::new();
     for member in 0u16..100 {
-        let mut parent = leaf.clone();
+        let seed = sp_io::hashing::blake2_256(&(b"pq/benchmark/leaf", marker, member).encode());
+        let public =
+            subtensor_hashed::mldsa::public_key_from_seed(&seed).map_err(DispatchError::Other)?;
+        let descriptor = subtensor_hashed::mldsa::Descriptor {
+            version: 2,
+            algorithm: 4,
+            initial_commitment: subtensor_hashed::mldsa::commitment(&public),
+        };
+        let leaf = AccountId::new(subtensor_hashed::mldsa::account_id(&descriptor));
+        pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
+            &leaf,
+            pallet_hashed_accounts::MlDsaAccountRecord {
+                descriptor,
+                generation: 0,
+                commitment: descriptor.initial_commitment,
+            },
+        );
+        let mut parent = leaf;
         let length = if member == 99 {
             14u8
         } else if member < 17 {
