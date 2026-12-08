@@ -706,8 +706,11 @@ class RpcSubstrate:
         value = await self.query("MevShield", "NextKey", block_hash=head)
         if not value:
             return None
+        expires_at = await self.query("MevShield", "NextKeyExpiresAt", block_hash=head)
+        if expires_at is None:
+            return None
         key = bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
-        return key, int(await self.query("MevShield", "NextKeyExpiresAt", block_hash=head))
+        return key, int(expires_at)
 
     async def prepare_hashed_snapshot(
         self, keypair, *, reserve_nonces=False

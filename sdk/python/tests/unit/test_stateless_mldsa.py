@@ -632,7 +632,12 @@ async def test_carrier_quote_entry_points_retain_fixed_public_key(native_key, ro
         )
         assert (
             await context._shield_outer_fee_shortfall(
-                client, public.ss58_address, call=call, intent=Transfer(BOB, 1), wallet=native_key
+                client,
+                public.ss58_address,
+                call=call,
+                intent=Transfer(BOB, 1),
+                wallet=native_key,
+                account_registration=False,
             )
             is None
         )

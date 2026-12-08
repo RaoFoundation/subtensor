@@ -149,9 +149,12 @@ _ALPHA_FEE_OPS = frozenset(
 )
 
 
-def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str]) -> bool:
-    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee."""
-    if proxy_for not in (None, "self"):
+def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str], account_registration: bool) -> bool:
+    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee.
+
+    Registering an account batches the call, and a batch pays in TAO.
+    """
+    if proxy_for not in (None, "self") or account_registration:
         return False
     if getattr(intent, "claim", False):
         return False
@@ -1458,8 +1461,9 @@ class AppContext:
             async def _registration_default(client):
                 return await contains_account_registration(client._substrate, plan.call)
 
+            account_registration = self.run(_registration_default)
             shield, shield_forced = self.resolve_mev_shield(
-                default=semantic_intent.mev_shield_default or self.run(_registration_default),
+                default=semantic_intent.mev_shield_default or account_registration,
                 required=semantic_intent.mev_shield_required,
                 op=semantic_intent.op,
             )
@@ -1485,7 +1489,12 @@ class AppContext:
 
                 async def _shield_fee_warning(client):
                     return await self._shield_outer_fee_shortfall(
-                        client, plan.signer_address, call=plan.call, intent=intent, wallet=wallet
+                        client,
+                        plan.signer_address,
+                        call=plan.call,
+                        intent=intent,
+                        wallet=wallet,
+                        account_registration=account_registration,
                     )
 
                 shortfall = self.run(_shield_fee_warning)
@@ -1615,11 +1624,12 @@ class AppContext:
                         wallet=wallet,
                         proxy_for=proxy_for,
                         proxy_type=force_proxy_type,
+                        account_registration=account_registration,
                     )
 
                 shortfall = self.run(_shield_fee_preflight)
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for)
+                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for, account_registration)
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         self.output.error(
                             "MEV-shielded submission needs free TAO for the outer carrier fee",
@@ -1881,13 +1891,20 @@ class AppContext:
                     fee_payer = None
                 shortfall = (
                     await self._shield_outer_fee_shortfall(
-                        client, fee_payer, intent=intent, wallet=signer, **options
+                        client,
+                        fee_payer,
+                        intent=intent,
+                        wallet=signer,
+                        account_registration=account_registration,
+                        **options,
                     )
                     if fee_payer is not None
                     else None
                 )
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
+                    alpha_eligible = _can_pay_fee_in_alpha(
+                        intent, options.get("proxy_for"), account_registration
+                    )
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         raise BittensorError(
                             "MEV-shielded submission needs free TAO for the outer "
@@ -2079,7 +2096,7 @@ class AppContext:
                 and result.data.get("shielded") is not True
                 and result.error is not None
                 and result.error.name == "Payment"
-                and _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
+                and _can_pay_fee_in_alpha(intent, options.get("proxy_for"), account_registration)
             ):
                 # The encrypted pool submission could not pay its carrier fee.
                 # Outer carrier fees need free TAO; alpha fees only apply to the
@@ -2329,6 +2346,7 @@ class AppContext:
         wallet=None,
         proxy_for=None,
         proxy_type=None,
+        account_registration: bool,
     ) -> Optional[str]:
         """Warning text when free TAO cannot cover a MevShield carrier fee.
 
@@ -2336,7 +2354,9 @@ class AppContext:
         cannot run). The outer ``submit_encrypted`` call has no netuid, so the
         fee pallet cannot fall back to alpha — unlike bare ``remove_stake``.
         """
-        alpha_eligible = intent is None or _can_pay_fee_in_alpha(intent, proxy_for)
+        alpha_eligible = intent is None or _can_pay_fee_in_alpha(
+            intent, proxy_for, account_registration
+        )
         try:
             free = await client.balances.get(fee_payer_ss58)
             if call is None:

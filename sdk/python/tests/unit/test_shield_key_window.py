@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from bittensor._substrate import RpcSubstrate
 from bittensor._transport.errors import RpcPolicyRejection
+from bittensor.cli.context import _can_pay_fee_in_alpha
 from bittensor.cli.main import app
 from bittensor.executor import Executor
 from bittensor.ledger import LedgerSigner
@@ -67,8 +68,9 @@ async def test_key_is_read_after_the_inner_approval(
         wait_for_finalization=False,
     )
     if expires_at is None:
-        with pytest.raises(ChainError, match="expires before its carrier"):
-            await submit
+        result = await submit
+        assert result.error.name == "ShieldInnerExpired"
+        assert "nothing was broadcast" in result.message
         assert not substrate.submissions
     else:
         await submit
@@ -89,27 +91,17 @@ async def stalled_blocks(*, finalized=False):
     yield
 
 
-@pytest.mark.parametrize(
-    "ledger,blocks,missing",
-    [
-        (False, no_blocks, "NextKey not available"),
-        (True, no_blocks, "subscription ended"),
-        (True, stalled_blocks, "no new block"),
-    ],
-)
-async def test_missing_key_after_the_inner_approval_returns_both_nonces(
-    monkeypatch, ledger, blocks, missing
-):
+@pytest.mark.parametrize("ledger", [False, True])
+async def test_missing_key_fails_before_a_person_approves(monkeypatch, ledger):
     substrate = FakeSubstrate()
     released, cleared = [], []
     monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
     monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
-    monkeypatch.setattr(substrate, "blocks", blocks)
-    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
+    monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
     monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
     signer = LedgerSigner() if ledger else dev_wallet().coldkey
-    with pytest.raises(ChainError, match=missing):
+    with pytest.raises(ChainError, match="NextKey not available"):
         await Executor(substrate)._submit_encrypted_call(
             ("System", "remark", {"remark": b""}),
             signer,
@@ -118,8 +110,30 @@ async def test_missing_key_after_the_inner_approval_returns_both_nonces(
             wait_for_inclusion=False,
             wait_for_finalization=False,
         )
-    # The pair was never reserved, so the pinned nonce is forgotten instead.
-    assert (released, cleared) == ([], [signer.ss58_address])
+    # A local key signs first; the pair was never reserved, so its pinned
+    # nonce is forgotten. A person is not asked at all.
+    assert substrate.sign_extrinsic.await_count == int(not ledger)
+    assert (released, cleared) == ([], [] if ledger else [signer.ss58_address])
+
+
+@pytest.mark.parametrize("blocks", [no_blocks, stalled_blocks])
+async def test_no_new_block_still_submits_with_the_current_key(monkeypatch, blocks):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    monkeypatch.setattr(substrate, "blocks", blocks)
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        LedgerSigner(),
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    # The key was read at block 100, where signing left the chain.
+    assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
 
 
 async def test_expired_inner_forgets_the_pinned_nonce(monkeypatch):
@@ -156,6 +170,13 @@ async def test_key_and_expiry_are_read_at_one_block():
     assert await substrate.mev_next_key() == (bytes([0xAB]) * 1184, 103)
     substrate.block_hash.assert_awaited_once()
     assert {call.kwargs["block_hash"] for call in substrate.query.await_args_list} == {"0xhead"}
+
+
+async def test_key_without_an_expiry_is_no_key():
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate.block_hash = AsyncMock(return_value="0xhead")
+    substrate.query = AsyncMock(side_effect=["0x" + "00" * 1184, None])
+    assert await substrate.mev_next_key() is None
 
 
 @pytest.mark.parametrize(
@@ -251,6 +272,12 @@ async def test_failed_head_read_after_signing_returns_the_nonce(failure, raised)
 UNSTAKE = ["stake", "remove", "--netuid", "1", "--hotkey", ALICE, "--amount-alpha", "1"]
 REGISTER = ["subnets", "register", "--netuid", "1"]
 TRANSFER = ["wallet", "transfer", "--dest", ALICE, "--amount", "1", "--mev-shield"]
+
+
+def test_a_registering_batch_cannot_pay_in_alpha():
+    unstake = SimpleNamespace(op="remove_stake")
+    assert _can_pay_fee_in_alpha(unstake, None, False)
+    assert not _can_pay_fee_in_alpha(unstake, None, True)
 
 
 @pytest.mark.parametrize(

@@ -183,18 +183,19 @@ async def nest_origin_wrappers(
 
 
 async def _next_block(substrate: Substrate, after: int) -> None:
-    """Wait for a block above ``after``, failing when none comes in two block times."""
+    """Wait up to two block times for a block above ``after``.
+
+    The wait only lines the key read up with a block's arrival; a chain that
+    produces no block in time leaves the key read where it is.
+    """
 
     async def wait() -> None:
         async for update in substrate.blocks():
             if update["header"]["number"] > after:
                 return
-        raise ChainError("block subscription ended before the next block")
 
-    try:
+    with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(wait(), 2 * await substrate.block_time())
-    except asyncio.TimeoutError:
-        raise ChainError("no new block within two block times") from None
 
 
 async def _prepare_shielded_signer(keypair) -> None:
@@ -1558,6 +1559,9 @@ class Executor:
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
+        if hasattr(keypair, "shield_stage"):
+            # Find a missing Shield before a person approves anything.
+            await self._shield_key()
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
@@ -1593,21 +1597,17 @@ class Executor:
                 head = await self.substrate.block_number()
                 if head + 3 < inner_end:
                     await _next_block(self.substrate, head)
-            next_key = await self.substrate.mev_next_key()
-            for _ in range(2):
-                if next_key:
-                    break
-                await asyncio.sleep(await self.substrate.block_time())
-                next_key = await self.substrate.mev_next_key()
-            if not next_key:
-                raise ChainError(
-                    "MEV Shield NextKey not available; is the MevShield pallet active?"
-                )
-            pubkey, key_expires_at = next_key
+            pubkey, key_expires_at = await self._shield_key()
             if key_expires_at - 1 >= inner_end:
-                raise ChainError(
-                    "the shielded transaction expires before its carrier can land; submit again",
-                    code=ErrorCode.EXPIRED,
+                self._abandon_shielded_nonces(keypair, nonce)
+                message = (
+                    "the shielded transaction would expire before its carrier could land; "
+                    "nothing was broadcast — submit again"
+                )
+                return ExtrinsicResult(
+                    success=False,
+                    message=message,
+                    error=ChainError(message, "ShieldInnerExpired", ErrorCode.EXPIRED),
                 )
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
@@ -1663,6 +1663,18 @@ class Executor:
         if release_reservation:
             self._abandon_shielded_nonces(keypair, nonce)
         return result
+
+    async def _shield_key(self) -> tuple[bytes, int]:
+        """The Shield's ``NextKey`` and its expiry, waiting up to two blocks for one."""
+        next_key = await self.substrate.mev_next_key()
+        for _ in range(2):
+            if next_key:
+                break
+            await asyncio.sleep(await self.substrate.block_time())
+            next_key = await self.substrate.mev_next_key()
+        if not next_key:
+            raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
+        return next_key
 
     def _abandon_shielded_nonces(self, keypair, nonce: int) -> None:
         """Give back the carrier and inner nonces of a submission that left them unused.
