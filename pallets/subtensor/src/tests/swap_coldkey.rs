@@ -3833,22 +3833,50 @@ fn test_unsolicited_merge_keeps_the_third_party_gamma_deposit_cap() {
 // and an unsolicited merge is held to the same cap.
 #[test]
 fn test_unsolicited_merge_keeps_the_third_party_staking_hotkey_cap() {
+    let held: Vec<U256> = (1_000..1_000 + MAX_THIRD_PARTY_STAKING_HOTKEYS as u64)
+        .map(U256::from)
+        .collect();
+    for (hotkey, refused) in [(U256::from(10), true), (held[0], false)] {
+        new_test_ext(1).execute_with(|| {
+            let (old, dest) = (U256::from(1), U256::from(2));
+            let netuid = add_dynamic_network(&U256::from(1002), &U256::from(1001));
+            StakingHotkeys::<Test>::insert(dest, held.clone());
+            // A live position, which lists its hotkey on the destination as it moves.
+            mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hotkey,
+                &old,
+                netuid,
+                AlphaBalance::from(1_000_000_u64),
+            );
+            let swap = SubtensorModule::do_swap_coldkey(&old, &dest);
+            if refused {
+                assert_err!(swap, Error::<Test>::TooManyStakingHotkeys);
+            } else {
+                assert_ok!(swap);
+                assert_eq!(StakingHotkeys::<Test>::get(dest), held);
+            }
+        });
+    }
+}
+
+// A retired coldkey keeps its lineage root but no longer speaks for the lineage.
+#[test]
+fn test_retired_predecessor_merge_keeps_the_third_party_staking_hotkey_cap() {
     new_test_ext(1).execute_with(|| {
         let (old, dest) = (U256::from(1), U256::from(2));
-        let held: Vec<U256> = (1_000..1_000 + MAX_THIRD_PARTY_STAKING_HOTKEYS as u64)
-            .map(U256::from)
-            .collect();
-        StakingHotkeys::<Test>::insert(dest, held.clone());
+        StakingHotkeys::<Test>::insert(
+            dest,
+            (1_000..1_000 + MAX_THIRD_PARTY_STAKING_HOTKEYS as u64)
+                .map(U256::from)
+                .collect::<Vec<_>>(),
+        );
         StakingHotkeys::<Test>::insert(old, vec![U256::from(10)]);
+        ColdkeyRoot::<Test>::insert(dest, old);
+        ColdkeySuccessor::<Test>::insert(old, dest);
         assert_err!(
             SubtensorModule::do_swap_coldkey(&old, &dest),
             Error::<Test>::TooManyStakingHotkeys
         );
-
-        // A hotkey the destination already lists does not grow it.
-        StakingHotkeys::<Test>::insert(old, vec![held[0]]);
-        assert_ok!(SubtensorModule::do_swap_coldkey(&old, &dest));
-        assert_eq!(StakingHotkeys::<Test>::get(dest), held);
     });
 }
 

@@ -96,8 +96,9 @@ impl<T: Config> Pallet<T> {
     /// root stake) for every admitted hotkey in the combined source∪destination set.
     fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork, subnets: u16) -> Weight {
         base.saturating_add(Self::hotkey_owner_policy_weight())
-            // Successor checks, reversal preferences, and lock consent (including pre-v492 swaps).
-            .saturating_add(T::DbWeight::get().reads(18))
+            // Successor checks, reversal preferences, lock consent (including pre-v492 swaps),
+            // the source's retirement and the destination's staking-list length.
+            .saturating_add(T::DbWeight::get().reads(20))
             .saturating_add(
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
                     .saturating_mul(u64::from(work.positions)),
@@ -970,12 +971,19 @@ impl<T: Config> Pallet<T> {
                 // A reverse rename inside an already-established lineage may repoint its tip.
                 // Existing state must otherwise prevent an unsolicited source from asserting
                 // shared identity with the destination.
-                let record_lineage = !preserve_destination_flags
-                    || Self::same_coldkey_lineage(old_coldkey, new_coldkey);
+                let same_lineage = Self::same_coldkey_lineage(old_coldkey, new_coldkey);
+                let record_lineage = !preserve_destination_flags || same_lineage;
+                // A direct merge into an occupied account is held to what other coldkeys can do
+                // to it, unless the source is that account's live predecessor. A retired key
+                // keeps its lineage root but no longer speaks for it. Announcements made before
+                // the close committed to their destination under the earlier rules.
+                let same_owner = !matches!(policy_import_mode, ColdkeySwapPolicyImportMode::Direct)
+                    || !preserve_destination_flags
+                    || (same_lineage && !ColdkeySuccessor::<T>::contains_key(old_coldkey));
                 // An unsolicited merge may not give the destination more gamma deposits than
                 // other coldkeys can open for it.
                 ensure!(
-                    record_lineage
+                    same_owner
                         || work.gamma_deposits == 0
                         || work
                             .gamma_deposits
@@ -997,6 +1005,8 @@ impl<T: Config> Pallet<T> {
                     Self::transfer_coldkey_lease(lease_id, old_coldkey, new_coldkey)?;
                 }
 
+                // Moving positions already lists their hotkeys on the destination.
+                let listed_staking = StakingHotkeys::<T>::decode_len(new_coldkey).unwrap_or(0);
                 // Move stake by the coldkey's actual positions (not every subnet × every
                 // hotkey), then the per-subnet ownership, auto-stake, collateral and gamma
                 // state.
@@ -1016,12 +1026,17 @@ impl<T: Config> Pallet<T> {
                         netuid,
                         old_coldkey,
                         new_coldkey,
-                        record_lineage,
+                        same_owner,
                     )?;
                 }
                 Self::transfer_pending_network_registrations(old_coldkey, new_coldkey)?;
-                Self::transfer_staking_hotkeys(old_coldkey, new_coldkey, record_lineage)?;
-                Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey, record_lineage)?;
+                Self::transfer_staking_hotkeys(
+                    old_coldkey,
+                    new_coldkey,
+                    same_owner,
+                    listed_staking,
+                )?;
+                Self::transfer_hotkeys_ownership(old_coldkey, new_coldkey, same_owner)?;
 
                 Self::migrate_coldkey_locks(
                     old_coldkey,
@@ -1314,10 +1329,10 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
         same_owner: bool,
+        listed: usize,
     ) -> DispatchResult {
         let old_staking_hotkeys: Vec<T::AccountId> = StakingHotkeys::<T>::get(old_coldkey);
         let mut new_staking_hotkeys: Vec<T::AccountId> = StakingHotkeys::<T>::get(new_coldkey);
-        let listed = new_staking_hotkeys.len();
         for hotkey in old_staking_hotkeys {
             // If the hotkey is not already in the new coldkey, add it.
             if !new_staking_hotkeys.contains(&hotkey) {
