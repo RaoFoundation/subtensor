@@ -1,7 +1,8 @@
 """Coldkey swap: migrate everything a coldkey owns to a new coldkey in one call.
 
 New announcements are closed. A swap announced earlier is still finished with
-``swap_coldkey_announced``, and can be cleared, disputed or released.
+``swap_coldkey_announced``, and can be cleared or disputed; a V2 announcement's
+destination reservation can be released.
 """
 
 from __future__ import annotations
@@ -174,7 +175,7 @@ class DisputeColdkeySwap(Intent):
 class ReleaseOwnColdkeySwapDestinationReservation(Intent):
     """Free a coldkey-swap destination reservation that names this account.
 
-    An announcement exclusively reserves its destination so a third party cannot
+    Announce exclusively reserves its destination so a third party cannot
     register that address as a hotkey during the delay. If someone else
     announced a swap into your coldkey (or you no longer want the hold), sign
     this from the reserved destination to drop exclusivity. The announcer's

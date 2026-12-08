@@ -211,11 +211,11 @@ announced before the close still works. Check it with the
 [`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read, then
 finish it with [`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) after
 its delay, withdraw it with
-[`clear-coldkey-swap-announcement`](/docs/tx/clear-coldkey-swap-announcement),
-or freeze it with [`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) if you
-did not make it. While an announcement is pending the wallet is locked: no
-transfers or staking, and `swap-coldkey` is refused until it is executed or
-cleared.
+[`clear-coldkey-swap-announcement`](/docs/tx/clear-coldkey-swap-announcement)
+a further 7,200 blocks (~1 day) after that, or freeze it with
+[`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) if you did not make it.
+While an announcement is pending the wallet is locked: no transfers or staking,
+and `swap-coldkey` is refused until it is executed or cleared.
 
 ## Non-interactive unlock
 

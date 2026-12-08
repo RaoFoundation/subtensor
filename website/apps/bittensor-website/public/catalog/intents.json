@@ -2939,7 +2939,7 @@
   {
     "name": "release_own_coldkey_swap_destination_reservation",
     "summary": "Free a coldkey-swap destination reservation that names this account.",
-    "description": "Free a coldkey-swap destination reservation that names this account.\n\nAn announcement exclusively reserves its destination so a third party cannot\nregister that address as a hotkey during the delay. If someone else\nannounced a swap into your coldkey (or you no longer want the hold), sign\nthis from the reserved destination to drop exclusivity. The announcer's\nannouncement may still exist; reservations also expire after\n`when + reannouncement delay`.",
+    "description": "Free a coldkey-swap destination reservation that names this account.\n\nAnnounce exclusively reserves its destination so a third party cannot\nregister that address as a hotkey during the delay. If someone else\nannounced a swap into your coldkey (or you no longer want the hold), sign\nthis from the reserved destination to drop exclusivity. The announcer's\nannouncement may still exist; reservations also expire after\n`when + reannouncement delay`.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
