@@ -576,7 +576,12 @@ def test_evm_bind_external_eip191_prepare_and_submit(tmp_path, monkeypatch, sche
             if storage == ("PqKeys", "EcFrozen"):
                 return False
             if block_hash == "0x" + "ff" * 32:
-                return {"alg": alg, "hash": "0x" + expected_commit_holder["hash"].hex()}
+                if storage in (("PqKeys", "PqCommitmentOfH160"), ("PqKeys", "PqCommitmentOf")):
+                    return {"alg": alg, "hash": "0x" + expected_commit_holder["hash"].hex()}
+                if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                    return ss58_encode(mapped, 42)
+                if storage == ("PqKeys", "PqCommitmentH160OfAccount"):
+                    return EVM.lower()
             return None
 
     client = FakeClient()

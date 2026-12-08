@@ -92,8 +92,17 @@ async def test_commitment_binding_verifies_rpc_hex_hashes(monkeypatch):
         _substrate = SimpleNamespace(raw=Raw())
 
         async def query(self, storage, args=None, *, block_hash=None):
-            assert storage in (("PqKeys", "PqCommitmentOfH160"), ("PqKeys", "PqCommitmentOf"))
+            assert storage in (
+                ("PqKeys", "PqCommitmentOfH160"),
+                ("PqKeys", "PqCommitmentOf"),
+                ("PqKeys", "PqCommitmentAccountOfH160"),
+                ("PqKeys", "PqCommitmentH160OfAccount"),
+            )
             queried_blocks.append(block_hash)
+            if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                return pq._mapped_ss58(mapped)
+            if storage == ("PqKeys", "PqCommitmentH160OfAccount"):
+                return "0x" + h160.hex()
             return expected
 
     async def submitted(client, call):
@@ -124,7 +133,7 @@ async def test_commitment_binding_verifies_rpc_hex_hashes(monkeypatch):
     assert result["verified"]
     assert result["commitment"] == expected["hash"]
     assert "pq_key" not in result
-    assert queried_blocks == ["0x00", "0x00"]
+    assert queried_blocks == ["0x00", "0x00", "0x00", "0x00"]
 
 
 async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypatch):
@@ -167,6 +176,8 @@ async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypat
             queried.append((storage, args))
             if storage in (("PqKeys", "PqCommitmentOfH160"), ("PqKeys", "PqCommitmentOf")):
                 return expected
+            if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                return public.ss58_address
             raise AssertionError(storage)
 
     monkeypatch.setattr(pq, "_password", lambda *args, **kwargs: "test-password")
@@ -179,6 +190,7 @@ async def test_committed_h160_wallet_refreshes_rolling_state(tmp_path, monkeypat
     assert queried == [
         (("PqKeys", "PqCommitmentOfH160"), ["0x" + h160.hex()]),
         (("PqKeys", "PqCommitmentOf"), [pq._mapped_ss58(mapped)]),
+        (("PqKeys", "PqCommitmentAccountOfH160"), ["0x" + h160.hex()]),
     ]
     # Generic signing repeats the authority query. The first recovered migration
     # signer must retain its seed rather than expose only a rolling keypair.
@@ -631,11 +643,13 @@ def test_evm_bind_restores_wallet_during_freeze_and_requires_finality(tmp_path, 
         async def query(self, storage, args=None, block_hash=None):
             if storage == ("PqKeys", "EcFrozen"):
                 return True
-            if block_hash == "0x" + "bb" * 32 and storage[1] in (
-                "PqCommitmentOfH160",
-                "PqCommitmentOf",
-            ):
-                return expected_commit
+            if block_hash == "0x" + "bb" * 32:
+                if storage[1] in ("PqCommitmentOfH160", "PqCommitmentOf"):
+                    return expected_commit
+                if storage[1] == "PqCommitmentAccountOfH160":
+                    return pq._mapped_ss58(derived["mapped_account"])
+                if storage[1] == "PqCommitmentH160OfAccount":
+                    return h160_hex
             return None
 
     async def genesis(client):
@@ -865,6 +879,10 @@ def test_evm_bind_repairs_matching_one_sided_direct_and_commitment_bindings(tmp_
                 return commit_record
             if storage == ("PqKeys", "PqCommitmentOfH160"):
                 return commit_record if self.repaired else None
+            if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                return pq._mapped_ss58(derived["mapped_account"]) if self.repaired else None
+            if storage == ("PqKeys", "PqCommitmentH160OfAccount"):
+                return h160_hex if self.repaired else None
             return None
 
     commit_client = CommitRepairClient()
@@ -1085,5 +1103,177 @@ def test_pq_evm_call_requires_consent_honors_dry_run_and_separates_errors(tmp_pa
                 1,
                 False,
                 _reviewed=True,
+            )
+        )
+
+
+# `btcli evm bind` must preserve the matched rolling index (> 0) when repairing
+# one-sided or missing-link P-384 commitments, and must not report already_bound
+# or authorize calls when PqCommitmentAccountOfH160 / PqCommitmentH160OfAccount
+# links are missing (#37).
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_evm_bind_repairs_rotated_p384_and_missing_commitment_links(tmp_path, monkeypatch):
+    import pytest
+
+    genesis_bytes = bytes([7]) * 32
+    path = bittensor_core.EVM_DEFAULT_PATH
+    key = bittensor_core.evm_pq_key_from_mnemonic(MNEMONIC, path, None)
+    derived = bittensor_core.evm_bind_from_mnemonic(MNEMONIC, genesis_bytes, path, None)
+    h160_bytes = bytes(derived["h160"])
+    h160_hex = "0x" + h160_bytes.hex()
+    mapped = bytes(derived["mapped_account"])
+    mapped_ss58 = pq._mapped_ss58(mapped)
+    eth_priv = bytes(bittensor_core.evm_private_key_from_mnemonic(MNEMONIC, path, None))
+
+    rotated = key.p384_rolling_keypair(2)
+    rotated_commit_bytes = bytes(rotated.commitment)
+    rotated_commit_record = {"alg": "P384Rolling", "hash": "0x" + rotated_commit_bytes.hex()}
+    expected_rotated_sig = bytes(
+        bittensor_core.evm_commitment_signature_from_private_key(
+            eth_priv, genesis_bytes, h160_bytes, bytes(rotated.public_key), 0
+        )
+    )
+    index0_commit_bytes = bytes(key.p384_rolling_keypair(0).commitment)
+    assert rotated_commit_bytes != index0_commit_bytes
+
+    async def genesis(client):
+        return genesis_bytes
+
+    async def ok_submit(client, call):
+        return SimpleNamespace(success=True, block_hash="0x02", message="ok")
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(pq, "submit_unsigned", ok_submit)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: MNEMONIC if args[1] == "BIP39 mnemonic" else "local-test-password",
+    )
+    monkeypatch.setattr(
+        pq,
+        "resolve_evm_recipient",
+        lambda _sub, _h160: _async_recipient(mapped_ss58),
+    )
+
+    # 1. One-sided native P-384 rolling commitment rotated to index 2 -> must sign & submit
+    # index-2 commitment (not index-0).
+    seen_calls = []
+
+    class RotatedOneSidedClient:
+        def __init__(self):
+            self._substrate = SimpleNamespace(raw=SimpleNamespace(compose_call=self._compose))
+            self.repaired = False
+
+        async def _compose(self, pallet, function, params):
+            seen_calls.append((pallet, function, params))
+            self.repaired = True
+            return SimpleNamespace(data=b"\x01")
+
+        async def query(self, storage, args=None, block_hash=None):
+            if storage == ("PqKeys", "EcFrozen"):
+                return False
+            if storage == ("PqKeys", "PqCommitmentOf"):
+                return rotated_commit_record
+            if storage == ("PqKeys", "PqCommitmentOfH160"):
+                return rotated_commit_record if self.repaired else None
+            if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                return mapped_ss58 if self.repaired else None
+            if storage == ("PqKeys", "PqCommitmentH160OfAccount"):
+                return h160_hex if self.repaired else None
+            return None
+
+    details = []
+    client1 = RotatedOneSidedClient()
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda fn: asyncio.run(fn(client1)),
+        output=SimpleNamespace(
+            json_mode=False,
+            alert=lambda *a, **kw: None,
+            detail=lambda title, fields: details.append((title, fields)),
+            error=lambda *a, **kw: (_ for _ in ()).throw(AssertionError(a)),
+            message=lambda *a, **kw: None,
+        ),
+        confirm=lambda *a: True,
+    )
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="repaired_p384_idx2",
+        migration_type="p384-rolling",
+        index=None,
+        path=None,
+        private_key_stdin=False,
+        mnemonic_stdin=True,
+        passphrase_stdin=False,
+        password_stdin=True,
+        overwrite=False,
+    )
+    assert len(seen_calls) == 1
+    assert seen_calls[-1][1] == "bind_h160_with_commitment"
+    assert seen_calls[-1][2]["commitment"]["hash"] == rotated_commit_bytes
+    assert seen_calls[-1][2]["eth_signature"] == expected_rotated_sig
+    assert details[-1][1]["verified"] is True
+
+    # 2. Both PqCommitmentOfH160 and PqCommitmentOf exist at rotated index 2, but reverse
+    # account links are missing -> must NOT short-circuit as already_bound; must repair!
+    class MissingLinksClient:
+        def __init__(self):
+            self._substrate = SimpleNamespace(raw=SimpleNamespace(compose_call=self._compose))
+            self.repaired = False
+
+        async def _compose(self, pallet, function, params):
+            seen_calls.append((pallet, function, params))
+            self.repaired = True
+            return SimpleNamespace(data=b"\x01")
+
+        async def query(self, storage, args=None, block_hash=None):
+            if storage == ("PqKeys", "EcFrozen"):
+                return False
+            if storage in (("PqKeys", "PqCommitmentOfH160"), ("PqKeys", "PqCommitmentOf")):
+                return rotated_commit_record
+            if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                return mapped_ss58 if self.repaired else None
+            if storage == ("PqKeys", "PqCommitmentH160OfAccount"):
+                return h160_hex if self.repaired else None
+            return None
+
+    client2 = MissingLinksClient()
+    app_ctx.run = lambda fn: asyncio.run(fn(client2))
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="repaired_p384_links",
+        migration_type="p384-rolling",
+        index=None,
+        path=None,
+        private_key_stdin=False,
+        mnemonic_stdin=True,
+        passphrase_stdin=False,
+        password_stdin=True,
+        overwrite=False,
+    )
+    assert len(seen_calls) == 2
+    assert seen_calls[-1][1] == "bind_h160_with_commitment"
+    assert seen_calls[-1][2]["commitment"]["hash"] == rotated_commit_bytes
+    assert seen_calls[-1][2]["eth_signature"] == expected_rotated_sig
+    assert details[-1][1].get("already_bound") is not True
+
+    # 3. _authorized_wallet refuses commitment calls when PqCommitmentAccountOfH160 is missing.
+    class UnlinkedAuthorizedClient:
+        async def query(self, storage, args=None):
+            if storage in (("PqKeys", "PqCommitmentOfH160"), ("PqKeys", "PqCommitmentOf")):
+                return rotated_commit_record
+            if storage == ("PqKeys", "PqCommitmentAccountOfH160"):
+                return None
+            raise AssertionError(storage)
+
+    monkeypatch.setattr(pq, "_password", lambda *a, **kw: "local-test-password")
+    with pytest.raises(ValueError, match="account link is missing"):
+        asyncio.run(
+            pq._authorized_wallet(
+                UnlinkedAuthorizedClient(),
+                SimpleNamespace(wallet_path=str(tmp_path / "wallets")),
+                "repaired_p384_links",
+                False,
             )
         )

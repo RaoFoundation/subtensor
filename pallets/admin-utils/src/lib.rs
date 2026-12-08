@@ -3686,14 +3686,20 @@ pub mod pallet {
             grandpa_pop: BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
         ) -> DispatchResult {
             ensure_root(origin)?;
-            // Block staging while an Aura rotation is still pending (use
+            // Block staging while a cancellable rotation is pending (use
             // `cancel_slh_consensus_activation` first) or while GRANDPA already
-            // has an in-flight change. Once Aura has enacted but before GRANDPA
-            // signals, allow staging a replacement roster for `force_activate_slh_consensus` (#38).
+            // has an in-flight change. Once either Aura has enacted before GRANDPA
+            // signals (#38) or GRANDPA has signaled/enacted before Aura activates,
+            // normal cancellation is unavailable, so allow staging a replacement
+            // roster for `force_activate_slh_consensus`.
+            let cancellable_rotation_pending =
+                PendingGrandpaRotation::<T>::get().is_some_and(|(enact_at, _, _)| {
+                    frame_system::Pallet::<T>::block_number() < enact_at
+                }) && PendingAuraAccounts::<T>::get()
+                    .is_some_and(|(aura_slot, _)| T::Aura::current_slot() < aura_slot)
+                    && T::Aura::pending_authorities().is_some();
             ensure!(
-                !PendingAuraAccounts::<T>::exists()
-                    && T::Aura::pending_authorities().is_none()
-                    && !T::Grandpa::has_pending_change(),
+                !cancellable_rotation_pending && !T::Grandpa::has_pending_change(),
                 Error::<T>::SlhConsensusAlreadyActivated
             );
             // All four PQ consensus schemes (SLH-DSA-SHAKE-128s, ML-DSA-44/65/87) are supported.

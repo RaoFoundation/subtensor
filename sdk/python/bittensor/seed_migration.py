@@ -190,6 +190,91 @@ def match_existing_binding(
     return False, None
 
 
+def normalize_account_value(value: Any) -> str | None:
+    """Normalize an on-chain AccountId value (SS58 string or 32 bytes) to SS58-42."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw.startswith(("0x", "0X")):
+            try:
+                decoded = bytes.fromhex(raw[2:])
+            except ValueError:
+                return None
+            return ss58_encode(decoded, 42) if len(decoded) == 32 else None
+        try:
+            return ss58_encode(bytes(ss58_decode(raw)), 42)
+        except Exception:
+            return None
+    if isinstance(value, (bytes, bytearray, memoryview, list, tuple)):
+        try:
+            decoded = bytes(value)
+        except (TypeError, ValueError):
+            return None
+        return ss58_encode(decoded, 42) if len(decoded) == 32 else None
+    return None
+
+
+def normalize_h160_value(value: Any) -> str | None:
+    """Normalize an on-chain H160 value (0x-hex string or 20 bytes) to lowercase 0x-hex."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            return normalize_h160(value)
+        except ValueError:
+            return None
+    if isinstance(value, (bytes, bytearray, memoryview, list, tuple)):
+        try:
+            decoded = bytes(value)
+        except (TypeError, ValueError):
+            return None
+        return ("0x" + decoded.hex()) if len(decoded) == 20 else None
+    return None
+
+
+def h160_commitment_links_match(
+    link_account: Any,
+    link_h160: Any,
+    expected_account_ss58: str,
+    expected_h160: str,
+) -> bool:
+    """Return True iff both reverse H160 commitment links match the expected pair."""
+    expected_acc = normalize_account_value(expected_account_ss58)
+    expected_addr = normalize_h160_value(expected_h160)
+    return (
+        expected_acc is not None
+        and expected_addr is not None
+        and normalize_account_value(link_account) == expected_acc
+        and normalize_h160_value(link_h160) == expected_addr
+    )
+
+
+def _is_frozen_h160_p384_escape(
+    bound,
+    committed,
+    mirrored_bound,
+    mirrored_committed,
+    frozen: bool,
+    migration_type: str,
+) -> bool:
+    if (
+        not frozen
+        or migration_type == "p384-rolling"
+        or bound is not None
+        or mirrored_bound is not None
+    ):
+        return False
+    if committed is None and mirrored_committed is None:
+        return False
+    for rec in (committed, mirrored_committed):
+        if rec is None:
+            continue
+        if not isinstance(rec, dict) or rec.get("alg") not in ("P384Rolling", "p384Rolling"):
+            return False
+    return True
+
+
 def _normalize_genesis_hash(value: str) -> str:
     raw = value.strip()
     if raw.startswith(("0x", "0X")):
@@ -446,59 +531,132 @@ def submit_proof_package(
             if hasattr(substrate, "get_chain_finalised_head")
             else None
         )
-        if finalized is not None:
-            bound, existing_committed = await asyncio.gather(
-                substrate.query("PqKeys", storage_item, [query_key], block_hash=finalized),
-                substrate.query("PqKeys", commitment_item, [query_key], block_hash=finalized),
-            )
-            if bound is None and existing_committed is None:
-                best_bound, best_committed = await asyncio.gather(
+
+        async def _query_state(block_hash):
+            if kind == "evm":
+                if block_hash is not None:
+                    return await asyncio.gather(
+                        substrate.query("PqKeys", "PqKeyOfH160", [target], block_hash=block_hash),
+                        substrate.query(
+                            "PqKeys", "PqCommitmentOfH160", [target], block_hash=block_hash
+                        ),
+                        substrate.query("PqKeys", "PqKeyOf", [public_ss58], block_hash=block_hash),
+                        substrate.query(
+                            "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=block_hash
+                        ),
+                        substrate.query(
+                            "PqKeys",
+                            "PqCommitmentAccountOfH160",
+                            [target],
+                            block_hash=block_hash,
+                        ),
+                        substrate.query(
+                            "PqKeys",
+                            "PqCommitmentH160OfAccount",
+                            [public_ss58],
+                            block_hash=block_hash,
+                        ),
+                    )
+                return await asyncio.gather(
+                    substrate.query("PqKeys", "PqKeyOfH160", [target]),
+                    substrate.query("PqKeys", "PqCommitmentOfH160", [target]),
+                    substrate.query("PqKeys", "PqKeyOf", [public_ss58]),
+                    substrate.query("PqKeys", "PqCommitmentOf", [public_ss58]),
+                    substrate.query("PqKeys", "PqCommitmentAccountOfH160", [target]),
+                    substrate.query("PqKeys", "PqCommitmentH160OfAccount", [public_ss58]),
+                )
+            if block_hash is not None:
+                b, c = await asyncio.gather(
+                    substrate.query("PqKeys", storage_item, [query_key], block_hash=block_hash),
+                    substrate.query("PqKeys", commitment_item, [query_key], block_hash=block_hash),
+                )
+            else:
+                b, c = await asyncio.gather(
                     substrate.query("PqKeys", storage_item, [query_key]),
                     substrate.query("PqKeys", commitment_item, [query_key]),
                 )
-                if best_bound is not None or best_committed is not None:
-                    raise ValueError(
-                        "an unfinalized PQ binding is present in the best block; "
-                        "wait for finalization before retrying"
-                    )
-        else:
-            bound, existing_committed = await asyncio.gather(
-                substrate.query("PqKeys", storage_item, [query_key]),
-                substrate.query("PqKeys", commitment_item, [query_key]),
-            )
+            return b, c, None, None, None, None
+
+        (
+            bound,
+            existing_committed,
+            mirrored_bound,
+            mirrored_committed,
+            link_account,
+            link_h160,
+        ) = await _query_state(finalized)
+        if (
+            finalized is not None
+            and bound is None
+            and existing_committed is None
+            and mirrored_bound is None
+            and mirrored_committed is None
+        ):
+            best_b, best_c, best_mb, best_mc, _, _ = await _query_state(None)
+            if any(x is not None for x in (best_b, best_c, best_mb, best_mc)):
+                raise ValueError(
+                    "an unfinalized PQ binding is present in the best block; "
+                    "wait for finalization before retrying"
+                )
         frozen = await _query_frozen(substrate, finalized)
         if is_slh:
             assert pq_public_bytes is not None
-            already_matches = binding_matches(bound, None, pq_public_bytes, b"", "SlhDsaShake128s")
-            if already_matches:
-                if kind != "evm":
+            if kind != "evm":
+                if binding_matches(bound, None, pq_public_bytes, b"", "SlhDsaShake128s"):
                     return None
-                mirrored = await (
-                    substrate.query("PqKeys", "PqKeyOf", [public_ss58], block_hash=finalized)
-                    if finalized is not None
-                    else substrate.query("PqKeys", "PqKeyOf", [public_ss58])
+                if (
+                    bound is not None or existing_committed is not None
+                ) and not _is_frozen_p384_escape(bound, existing_committed, frozen, scheme):
+                    raise ValueError(
+                        "on-chain PQ key or commitment does not match this proof package"
+                    )
+            else:
+                h160_ok = binding_matches(bound, None, pq_public_bytes, b"", "SlhDsaShake128s")
+                native_ok = binding_matches(
+                    mirrored_bound, None, pq_public_bytes, b"", "SlhDsaShake128s"
                 )
-                if binding_matches(mirrored, None, pq_public_bytes, b"", "SlhDsaShake128s"):
+                if h160_ok and native_ok:
                     return None
-            elif (
-                bound is not None or existing_committed is not None
-            ) and not _is_frozen_p384_escape(bound, existing_committed, frozen, scheme):
-                raise ValueError("on-chain PQ key or commitment does not match this proof package")
+                h160_present = bound is not None or existing_committed is not None
+                native_present = mirrored_bound is not None or mirrored_committed is not None
+                if (
+                    (h160_present and not h160_ok) or (native_present and not native_ok)
+                ) and not _is_frozen_h160_p384_escape(
+                    bound, existing_committed, mirrored_bound, mirrored_committed, frozen, scheme
+                ):
+                    raise ValueError(
+                        "on-chain PQ key or commitment does not match this proof package"
+                    )
         else:
-            if _commitment_matches(existing_committed, alg, commit_hash):
-                if kind != "evm":
+            if kind != "evm":
+                if _commitment_matches(existing_committed, alg, commit_hash):
                     return None
-                mirrored = await (
-                    substrate.query("PqKeys", "PqCommitmentOf", [public_ss58], block_hash=finalized)
-                    if finalized is not None
-                    else substrate.query("PqKeys", "PqCommitmentOf", [public_ss58])
+                if (
+                    bound is not None or existing_committed is not None
+                ) and not _is_frozen_p384_escape(bound, existing_committed, frozen, scheme):
+                    raise ValueError(
+                        "on-chain PQ key or commitment does not match this proof package"
+                    )
+            else:
+                h160_ok = bound is None and _commitment_matches(
+                    existing_committed, alg, commit_hash
                 )
-                if _commitment_matches(mirrored, alg, commit_hash):
+                native_ok = mirrored_bound is None and _commitment_matches(
+                    mirrored_committed, alg, commit_hash
+                )
+                links_ok = h160_commitment_links_match(link_account, link_h160, public_ss58, target)
+                if h160_ok and native_ok and links_ok:
                     return None
-            elif (
-                bound is not None or existing_committed is not None
-            ) and not _is_frozen_p384_escape(bound, existing_committed, frozen, scheme):
-                raise ValueError("on-chain PQ key or commitment does not match this proof package")
+                h160_present = bound is not None or existing_committed is not None
+                native_present = mirrored_bound is not None or mirrored_committed is not None
+                if (
+                    (h160_present and not h160_ok) or (native_present and not native_ok)
+                ) and not _is_frozen_h160_p384_escape(
+                    bound, existing_committed, mirrored_bound, mirrored_committed, frozen, scheme
+                ):
+                    raise ValueError(
+                        "on-chain PQ key or commitment does not match this proof package"
+                    )
             if frozen and scheme == "p384-rolling":
                 raise ValueError(
                     "P-384 rolling migration is disabled while EcFrozen is active; "
@@ -582,13 +740,31 @@ def submit_proof_package(
             if not _commitment_matches(stored, alg, commit_hash):
                 raise ValueError("on-chain commitment did not match the proof package")
             if kind == "evm":
-                mirrored = await substrate.query(
-                    "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=report.block_hash
+                mirrored, post_link_account, post_link_h160 = await asyncio.gather(
+                    substrate.query(
+                        "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=report.block_hash
+                    ),
+                    substrate.query(
+                        "PqKeys",
+                        "PqCommitmentAccountOfH160",
+                        [target],
+                        block_hash=report.block_hash,
+                    ),
+                    substrate.query(
+                        "PqKeys",
+                        "PqCommitmentH160OfAccount",
+                        [public_ss58],
+                        block_hash=report.block_hash,
+                    ),
                 )
                 if not _commitment_matches(mirrored, alg, commit_hash):
                     raise ValueError(
                         "on-chain native commitment mirror did not match the H160 commitment"
                     )
+                if not h160_commitment_links_match(
+                    post_link_account, post_link_h160, public_ss58, target
+                ):
+                    raise ValueError("on-chain H160 commitment account links were not populated")
         return report
 
     try:
@@ -862,26 +1038,73 @@ def migrate_seed(
             if hasattr(substrate, "get_chain_finalised_head")
             else None
         )
-        if finalized is not None:
-            bound, committed = await asyncio.gather(
-                substrate.query("PqKeys", storage_item, [query_key], block_hash=finalized),
-                substrate.query("PqKeys", commitment_item, [query_key], block_hash=finalized),
-            )
-            if bound is None and committed is None:
-                best_bound, best_committed = await asyncio.gather(
+
+        async def _query_binding(block_hash):
+            if kind == "evm":
+                if block_hash is not None:
+                    return await asyncio.gather(
+                        substrate.query("PqKeys", "PqKeyOfH160", [target], block_hash=block_hash),
+                        substrate.query(
+                            "PqKeys", "PqCommitmentOfH160", [target], block_hash=block_hash
+                        ),
+                        substrate.query("PqKeys", "PqKeyOf", [public_ss58], block_hash=block_hash),
+                        substrate.query(
+                            "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=block_hash
+                        ),
+                        substrate.query(
+                            "PqKeys",
+                            "PqCommitmentAccountOfH160",
+                            [target],
+                            block_hash=block_hash,
+                        ),
+                        substrate.query(
+                            "PqKeys",
+                            "PqCommitmentH160OfAccount",
+                            [public_ss58],
+                            block_hash=block_hash,
+                        ),
+                    )
+                return await asyncio.gather(
+                    substrate.query("PqKeys", "PqKeyOfH160", [target]),
+                    substrate.query("PqKeys", "PqCommitmentOfH160", [target]),
+                    substrate.query("PqKeys", "PqKeyOf", [public_ss58]),
+                    substrate.query("PqKeys", "PqCommitmentOf", [public_ss58]),
+                    substrate.query("PqKeys", "PqCommitmentAccountOfH160", [target]),
+                    substrate.query("PqKeys", "PqCommitmentH160OfAccount", [public_ss58]),
+                )
+            if block_hash is not None:
+                b, c = await asyncio.gather(
+                    substrate.query("PqKeys", storage_item, [query_key], block_hash=block_hash),
+                    substrate.query("PqKeys", commitment_item, [query_key], block_hash=block_hash),
+                )
+            else:
+                b, c = await asyncio.gather(
                     substrate.query("PqKeys", storage_item, [query_key]),
                     substrate.query("PqKeys", commitment_item, [query_key]),
                 )
-                if best_bound is not None or best_committed is not None:
-                    raise ValueError(
-                        "an unfinalized PQ binding is present in the best block; "
-                        "wait for finalization before retrying"
-                    )
-        else:
-            bound, committed = await asyncio.gather(
-                substrate.query("PqKeys", storage_item, [query_key]),
-                substrate.query("PqKeys", commitment_item, [query_key]),
-            )
+            return b, c, None, None, None, None
+
+        (
+            bound,
+            committed,
+            mirrored_bound,
+            mirrored_committed,
+            link_account,
+            link_h160,
+        ) = await _query_binding(finalized)
+        if (
+            finalized is not None
+            and bound is None
+            and committed is None
+            and mirrored_bound is None
+            and mirrored_committed is None
+        ):
+            best_b, best_c, best_mb, best_mc, _, _ = await _query_binding(None)
+            if any(x is not None for x in (best_b, best_c, best_mb, best_mc)):
+                raise ValueError(
+                    "an unfinalized PQ binding is present in the best block; "
+                    "wait for finalization before retrying"
+                )
         try:
             frozen = bool(
                 await (
@@ -892,14 +1115,41 @@ def migrate_seed(
             )
         except Exception:
             frozen = False
-        return await substrate.genesis_hash(), bound, committed, frozen
+        genesis_val = await substrate.genesis_hash()
+        if kind == "evm":
+            return (
+                genesis_val,
+                bound,
+                committed,
+                frozen,
+                mirrored_bound,
+                mirrored_committed,
+                link_account,
+                link_h160,
+            )
+        return genesis_val, bound, committed, frozen
 
+    mirrored_bound = None
+    mirrored_committed = None
+    link_account = None
+    link_h160 = None
     if normalized_offline_genesis is not None:
         genesis, bound, committed, frozen = normalized_offline_genesis, None, None, False
     else:
         try:
             check_result = app_ctx.run(check)
-            if len(check_result) == 4:
+            if len(check_result) == 8:
+                (
+                    genesis,
+                    bound,
+                    committed,
+                    frozen,
+                    mirrored_bound,
+                    mirrored_committed,
+                    link_account,
+                    link_h160,
+                ) = check_result
+            elif len(check_result) == 4:
                 genesis, bound, committed, frozen = check_result
             else:
                 genesis, bound, committed = check_result
@@ -976,50 +1226,159 @@ def migrate_seed(
         if kind != "mini-secret" or substrate_mnemonic_mode:
             pub_kp = wallets.Keypair(ss58_address=public_ss58)
             source = SimpleNamespace(coldkeypub=pub_kp, hotkeypub=pub_kp)
-        if bound is not None or committed is not None:
-            matched, recovered_index = match_existing_binding(
-                bound,
-                committed,
-                key=key,
-                migration_type=migration_type,
-                public_key=migration_public,
-                commitment_hash=expected_hash,
-                algorithm=expected_alg,
-            )
-            if matched:
-                wallet_saved = False
-                if not dest_exists or overwrite:
-                    password = wallets.resolve_wallet_password(destination, **unlock_options)
-                    if password is None:
-                        password = resolve_key_password(
-                            prompt="Enter new PQ wallet password: ", confirm=True
-                        )
-                    if password is None:
-                        raise ValueError("a password is required for the encrypted PQ wallet")
-                    pq.save_wallet(
-                        key,
-                        source,
-                        destination,
-                        password,
-                        pq_key_type=migration_type,
-                        overwrite=overwrite,
-                        extra_public_metadata=extra_metadata,
-                        **save_role_kwargs,
+        repair_direct_mldsa = False
+
+        def _finish_already_complete(recovered_idx: int | None) -> None:
+            wallet_saved = False
+            if not dest_exists or overwrite:
+                password = wallets.resolve_wallet_password(destination, **unlock_options)
+                if password is None:
+                    password = resolve_key_password(
+                        prompt="Enter new PQ wallet password: ", confirm=True
                     )
-                    wallet_saved = True
-                done_fields: dict[str, Any] = {
-                    "address": target,
-                    "scheme": migration_type,
-                    "pq_wallet": pq_wallet_name,
-                    "already_bound": True,
-                    "wallet_saved": wallet_saved,
-                }
-                if recovered_index is not None:
-                    done_fields["rolling_index"] = recovered_index
-                app_ctx.output.detail("PQ migration already complete", done_fields)
-                return
-            if not _is_frozen_p384_escape(bound, committed, frozen, migration_type):
-                raise ValueError("on-chain PQ key or commitment does not match the derived key")
+                if password is None:
+                    raise ValueError("a password is required for the encrypted PQ wallet")
+                pq.save_wallet(
+                    key,
+                    source,
+                    destination,
+                    password,
+                    pq_key_type=migration_type,
+                    overwrite=overwrite,
+                    extra_public_metadata=extra_metadata,
+                    **save_role_kwargs,
+                )
+                wallet_saved = True
+            done_fields: dict[str, Any] = {
+                "address": target,
+                "scheme": migration_type,
+                "pq_wallet": pq_wallet_name,
+                "already_bound": True,
+                "wallet_saved": wallet_saved,
+            }
+            if recovered_idx is not None:
+                done_fields["rolling_index"] = recovered_idx
+            app_ctx.output.detail("PQ migration already complete", done_fields)
+
+        if kind != "evm":
+            if bound is not None or committed is not None:
+                matched, recovered_index = match_existing_binding(
+                    bound,
+                    committed,
+                    key=key,
+                    migration_type=migration_type,
+                    public_key=migration_public,
+                    commitment_hash=expected_hash,
+                    algorithm=expected_alg,
+                )
+                if matched:
+                    _finish_already_complete(recovered_index)
+                    return
+                if not _is_frozen_p384_escape(bound, committed, frozen, migration_type):
+                    raise ValueError("on-chain PQ key or commitment does not match the derived key")
+        else:
+            h160_present = bound is not None or committed is not None
+            native_present = mirrored_bound is not None or mirrored_committed is not None
+            if h160_present or native_present:
+                h160_matched, h160_index = (
+                    match_existing_binding(
+                        bound,
+                        committed,
+                        key=key,
+                        migration_type=migration_type,
+                        public_key=migration_public,
+                        commitment_hash=expected_hash,
+                        algorithm=expected_alg,
+                    )
+                    if h160_present
+                    else (False, None)
+                )
+                native_matched, native_index = (
+                    match_existing_binding(
+                        mirrored_bound,
+                        mirrored_committed,
+                        key=key,
+                        migration_type=migration_type,
+                        public_key=migration_public,
+                        commitment_hash=expected_hash,
+                        algorithm=expected_alg,
+                    )
+                    if native_present
+                    else (False, None)
+                )
+                if h160_present and native_present:
+                    same_kind = (bound is not None and mirrored_bound is not None) or (
+                        committed is not None and mirrored_committed is not None
+                    )
+                    if same_kind and h160_matched and native_matched and h160_index == native_index:
+                        if bound is not None:
+                            _finish_already_complete(h160_index)
+                            return
+                        if h160_commitment_links_match(
+                            link_account, link_h160, public_ss58, target
+                        ):
+                            _finish_already_complete(h160_index)
+                            return
+                        # Both commitments match, but reverse account links are missing (#37):
+                        # repair on-chain using the matching (possibly rotated) commitment.
+                        if (
+                            migration_type == "p384-rolling"
+                            and h160_index is not None
+                            and h160_index != 0
+                        ):
+                            rolling = key.p384_rolling_keypair(h160_index)
+                            migration_public = bytes(rolling.public_key)
+                            commitment = {
+                                "alg": "P384Rolling",
+                                "hash": bytes(rolling.commitment),
+                            }
+                            expected_hash = commitment["hash"]
+                    elif not _is_frozen_h160_p384_escape(
+                        bound,
+                        committed,
+                        mirrored_bound,
+                        mirrored_committed,
+                        frozen,
+                        migration_type,
+                    ):
+                        raise ValueError(
+                            "on-chain PQ key or commitment does not match the derived key"
+                        )
+                else:
+                    # Strictly one-sided H160 or native record (#37): repair the missing side
+                    # instead of short-circuiting.
+                    side_bound = bound if h160_present else mirrored_bound
+                    side_matched, side_index = (
+                        (h160_matched, h160_index)
+                        if h160_present
+                        else (native_matched, native_index)
+                    )
+                    if side_matched:
+                        if side_bound is not None and migration_type == "ml-dsa-65":
+                            repair_direct_mldsa = True
+                        elif (
+                            migration_type == "p384-rolling"
+                            and side_index is not None
+                            and side_index != 0
+                        ):
+                            rolling = key.p384_rolling_keypair(side_index)
+                            migration_public = bytes(rolling.public_key)
+                            commitment = {
+                                "alg": "P384Rolling",
+                                "hash": bytes(rolling.commitment),
+                            }
+                            expected_hash = commitment["hash"]
+                    elif not _is_frozen_h160_p384_escape(
+                        bound,
+                        committed,
+                        mirrored_bound,
+                        mirrored_committed,
+                        frozen,
+                        migration_type,
+                    ):
+                        raise ValueError(
+                            "on-chain PQ key or commitment does not match the derived key"
+                        )
         if frozen and migration_type == "p384-rolling":
             raise ValueError(
                 "P-384 rolling migration is disabled while EcFrozen is active; "
@@ -1165,7 +1524,15 @@ def migrate_seed(
 
     async def submit(client):
         substrate = client._substrate.raw
-        if is_slh:
+        if repair_direct_mldsa:
+            function = "migrate_h160_with_proof"
+            params = {
+                "address": target,
+                "scheme": "MlDsa65",
+                "pq_public": migration_public,
+                "proof": receipt,
+            }
+        elif is_slh:
             if kind == "ledger":
                 function = "migrate_with_seed_proof"
                 params = {
@@ -1221,17 +1588,18 @@ def migrate_seed(
         )
         if not report.is_success:
             raise ValueError(f"unsigned migration failed: {report.error_message}")
-        if is_slh:
+        if is_slh or repair_direct_mldsa:
+            direct_alg = "MlDsa65" if repair_direct_mldsa else "SlhDsaShake128s"
             stored = await substrate.query(
                 "PqKeys", storage_item, [query_key], block_hash=report.block_hash
             )
-            if not binding_matches(stored, None, migration_public, b"", "SlhDsaShake128s"):
+            if not binding_matches(stored, None, migration_public, b"", direct_alg):
                 raise ValueError("on-chain PQ key did not match the derived key")
             if kind == "evm":
                 mirrored = await substrate.query(
                     "PqKeys", "PqKeyOf", [public_ss58], block_hash=report.block_hash
                 )
-                if not binding_matches(mirrored, None, migration_public, b"", "SlhDsaShake128s"):
+                if not binding_matches(mirrored, None, migration_public, b"", direct_alg):
                     raise ValueError("on-chain native PQ key mirror did not match the H160 PQ key")
         else:
             assert commitment is not None
@@ -1247,13 +1615,31 @@ def migrate_seed(
             ):
                 raise ValueError("on-chain commitment did not match the derived key")
             if kind == "evm":
-                mirrored = await substrate.query(
-                    "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=report.block_hash
+                mirrored, post_link_account, post_link_h160 = await asyncio.gather(
+                    substrate.query(
+                        "PqKeys", "PqCommitmentOf", [public_ss58], block_hash=report.block_hash
+                    ),
+                    substrate.query(
+                        "PqKeys",
+                        "PqCommitmentAccountOfH160",
+                        [target],
+                        block_hash=report.block_hash,
+                    ),
+                    substrate.query(
+                        "PqKeys",
+                        "PqCommitmentH160OfAccount",
+                        [public_ss58],
+                        block_hash=report.block_hash,
+                    ),
                 )
                 if mirrored != stored:
                     raise ValueError(
                         "on-chain native commitment mirror did not match the H160 commitment"
                     )
+                if not h160_commitment_links_match(
+                    post_link_account, post_link_h160, public_ss58, target
+                ):
+                    raise ValueError("on-chain H160 commitment account links were not populated")
         return report
 
     try:
@@ -1291,16 +1677,47 @@ def h160_status(app_ctx, address: str):
 
     async def fetch(client):
         substrate = client._substrate.raw
-        bound, commitment, mirrored, mirrored_commitment, frozen = await asyncio.gather(
+        (
+            bound,
+            commitment,
+            mirrored,
+            mirrored_commitment,
+            link_account,
+            link_h160,
+            frozen,
+        ) = await asyncio.gather(
             substrate.query("PqKeys", "PqKeyOfH160", [address]),
             substrate.query("PqKeys", "PqCommitmentOfH160", [address]),
             substrate.query("PqKeys", "PqKeyOf", [mapped_ss58]),
             substrate.query("PqKeys", "PqCommitmentOf", [mapped_ss58]),
+            substrate.query("PqKeys", "PqCommitmentAccountOfH160", [address]),
+            substrate.query("PqKeys", "PqCommitmentH160OfAccount", [mapped_ss58]),
             substrate.query("PqKeys", "EcFrozen", []),
         )
-        return bound, commitment, mirrored, mirrored_commitment, frozen
+        return (
+            bound,
+            commitment,
+            mirrored,
+            mirrored_commitment,
+            link_account,
+            link_h160,
+            frozen,
+        )
 
-    bound, commitment, mirrored, mirrored_commitment, frozen = app_ctx.run(fetch)
+    fetch_result = app_ctx.run(fetch)
+    if len(fetch_result) == 7:
+        (
+            bound,
+            commitment,
+            mirrored,
+            mirrored_commitment,
+            link_account,
+            link_h160,
+            frozen,
+        ) = fetch_result
+    else:
+        bound, commitment, mirrored, mirrored_commitment, frozen = fetch_result
+        link_account, link_h160 = None, None
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
@@ -1313,7 +1730,11 @@ def h160_status(app_ctx, address: str):
         and pq.public_bytes(mirrored.get("public")) == public
     )
     committed = isinstance(commitment, dict)
-    commitment_mirror_matches = committed and commitment == mirrored_commitment
+    commitments_equal = committed and commitment == mirrored_commitment
+    commitment_links_match = committed and h160_commitment_links_match(
+        link_account, link_h160, mapped_ss58, address
+    )
+    commitment_mirror_matches = commitments_equal and commitment_links_match
     active = (public is not None and mirrored_matches) or commitment_mirror_matches
     binding_fields = (
         {
@@ -1336,6 +1757,12 @@ def h160_status(app_ctx, address: str):
     ) or isinstance(mirrored_commitment, dict)
     if active:
         note = "Ordinary Ethereum ECDSA transactions are refused; use PQ-signed evm_call."
+    elif commitments_equal and not commitment_links_match:
+        note = (
+            "H160 and native commitments match, but reverse account links are missing; "
+            "ordinary Ethereum ECDSA transactions are refused and PQ-signed evm_call is inactive. "
+            "Complete the binding with `btcli evm bind` or `btcli evm migrate`."
+        )
     elif public is not None or committed:
         note = (
             "H160 binding/commitment exists without a matching native mirror; "
@@ -1364,6 +1791,7 @@ def h160_status(app_ctx, address: str):
             "scheme": bound.get("scheme") if isinstance(bound, dict) else None,
             "algorithm": commitment.get("alg") if committed else None,
             "commitment": commitment.get("hash") if committed else None,
+            "commitment_links_match": commitment_links_match,
             "commitment_mirror_matches": commitment_mirror_matches,
             "pq_fingerprint": pq.fingerprint(public) if public is not None else None,
             "evm_enforcement": active,

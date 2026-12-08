@@ -391,3 +391,78 @@ def test_reopened_rolling_wallet_signs_after_same_seed_mldsa65_transition(tmp_pa
     transition = pq.PqMigrationSigner(wallet, password="test-password").transition_to_mldsa65()
     with pytest.raises(ValueError, match="not P384Rolling"):
         asyncio.run(pq.verify_binding(TransitionedCommittedSubstrate(), transition))
+
+
+# A reused PqMigrationSigner that observed an unfinalized P-384 -> ML-DSA-65
+# transition must recover cleanly back to P-384 rolling if that transition reorgs
+# out, for both direct signing and MEV Shield preparation (#52).
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_reused_rolling_signer_recovers_after_transition_reorg(tmp_path):
+    import asyncio
+
+    signer, key = rolling_wallet(tmp_path)
+    mldsa_pub = bytes(key.public_key)
+    mldsa_commit = {"alg": "MlDsa65", "hash": "0x" + pq.commitment(mldsa_pub, "MlDsa65")}
+    rolling_at_2 = key.p384_rolling_keypair(2)
+    rolling_commit = {"alg": "P384Rolling", "hash": "0x" + bytes(rolling_at_2.commitment).hex()}
+
+    class MutableChainSubstrate:
+        def __init__(self, commit, bound=None):
+            self.commit = commit
+            self.bound = bound
+
+        async def query(self, pallet, storage, args, block_hash=None):
+            if storage == "PqCommitmentOf":
+                return self.commit
+            if storage == "PqKeyOf":
+                return self.bound
+            return None
+
+    # 1. Signer observes unfinalized MlDsa65 commitment -> switches in memory to ml-dsa-65 reveal.
+    chain = MutableChainSubstrate(mldsa_commit)
+    asyncio.run(pq.verify_binding(chain, signer))
+    assert signer.scheme == "ml-dsa-65"
+    assert signer.is_p384_rolling is False
+    assert signer.crypto_type == 5
+
+    # 2. Transition reorgs out and chain returns to P384Rolling at index 2 -> same reused signer
+    # must restore p384-rolling and sign cleanly without reopening the wallet.
+    chain.commit = rolling_commit
+    asyncio.run(pq.verify_binding(chain, signer))
+    assert signer.scheme == "p384-rolling"
+    assert signer.is_p384_rolling is True
+    assert signer.is_pq_commitment_reveal is False
+    assert signer.crypto_type == 4
+    assert signer.cached_index == 2
+    rolling_sig = signer.sign(b"post-reorg rolling tx")
+    assert len(rolling_sig) == 49 + 96 + 32
+    assert rolling_sig[:49] == bytes(rolling_at_2.public_key)
+
+    # 3. Same recovery works even after observing an unfinalized revealed PqKeyOf and then
+    # reorging back to P384Rolling under MEV Shield preparation + transition builder.
+    chain.commit = None
+    chain.bound = {"scheme": "MlDsa65", "public": mldsa_pub}
+    asyncio.run(pq.verify_binding(chain, signer))
+    assert signer.scheme == "ml-dsa-65"
+    assert signer.crypto_type == 3
+
+    chain.commit = rolling_commit
+    chain.bound = None
+    inner, outer = asyncio.run(pq.prepare_shielded_pq_signers(chain, signer))
+    assert signer.scheme == "p384-rolling"
+    assert signer.is_p384_rolling is True
+    assert signer.crypto_type == 4
+    assert outer.crypto_type == 4
+    assert inner.crypto_type == 4
+    assert outer.sign(b"outer")[:49] == bytes(rolling_at_2.public_key)
+    assert inner.sign(b"inner")[:49] == bytes(key.p384_rolling_keypair(3).public_key)
+
+    # Re-building a transition signer on the recovered instance also works.
+    chain.commit = mldsa_commit
+    asyncio.run(pq.verify_binding(chain, signer))
+    chain.commit = rolling_commit
+    transition = signer.transition_to_mldsa65()
+    assert transition.crypto_type == 7
+    assert transition.scheme == "p384-rolling"
+    asyncio.run(pq.verify_binding(chain, transition))
+    assert transition.cached_index == 2

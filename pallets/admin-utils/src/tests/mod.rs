@@ -5736,3 +5736,89 @@ fn force_recovery_roster_can_be_staged_between_aura_activation_and_grandpa_signa
         Ok(())
     })
 }
+
+// Governance must be able to stage a replacement roster and invoke
+// `force_activate_slh_consensus` after GRANDPA signals/enacts first while Aura
+// is still waiting for its future activation slot (when cancellation is unavailable).
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn force_recovery_roster_can_be_staged_between_grandpa_signal_and_aura_activation() -> Result<(), ()>
+{
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        stage_slh_test_authority(1)?;
+        System::set_block_number(1);
+        MockAura::advance_slot(1);
+        // GRANDPA signals at block 3 (delay 2) while Aura waits until slot 20.
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            20.into(),
+            2,
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(20.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+
+        // Advance to block 3, slot 3: GRANDPA signals and enacts (delay 0) while
+        // PendingAuraAccounts and Aura::pending_authorities remain pending until slot 20.
+        System::set_block_number(3);
+        MockAura::advance_slot(3);
+        AdminUtils::on_initialize(3);
+        assert!(crate::PendingGrandpaRotation::<Test>::get().is_none());
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
+        // While GRANDPA still has an in-flight PendingChange, staging remains blocked.
+        let (acc_tmp, aura_tmp, aura_tmp_pop, grandpa_tmp, grandpa_tmp_pop) =
+            slh_test_authority(9, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_noop!(
+            AdminUtils::register_slh_authority(
+                RuntimeOrigin::root(),
+                acc_tmp,
+                aura_tmp,
+                aura_tmp_pop,
+                grandpa_tmp,
+                grandpa_tmp_pop,
+            ),
+            Error::<Test>::SlhConsensusAlreadyActivated
+        );
+        Grandpa::on_finalize(3);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+        assert!(crate::PendingAuraAccounts::<Test>::get().is_some());
+        assert!(MockAuraPendingAuthorities::get().is_some());
+
+        // Block 4, slot 4: cancellation and normal re-activation remain rejected.
+        System::set_block_number(4);
+        MockAura::advance_slot(4);
+        AdminUtils::on_initialize(4);
+        assert_noop!(
+            AdminUtils::cancel_slh_consensus_activation(RuntimeOrigin::root()),
+            Error::<Test>::SlhConsensusChangeAlreadySignaled
+        );
+        assert_noop!(
+            AdminUtils::activate_slh_consensus(RuntimeOrigin::root(), 15.into(), 2),
+            Error::<Test>::SlhConsensusChangeAlreadySignaled
+        );
+
+        // Governance must be able to stage a replacement roster and execute forced recovery.
+        stage_slh_test_authority(2)?;
+        let (acc2, aura2, _, grandpa2, _) =
+            slh_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_ok!(AdminUtils::force_activate_slh_consensus(
+            RuntimeOrigin::root(),
+            15.into(),
+            2,
+            2,
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(15.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
+
+        Grandpa::on_finalize(4);
+        System::set_block_number(6);
+        MockAura::advance_slot(15);
+        AdminUtils::on_initialize(6);
+        Grandpa::on_finalize(6);
+        assert_eq!(MockAuraAuthorities::get(), vec![aura2.clone()]);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&aura2), Some(acc2));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(grandpa2, 1)]);
+        Ok(())
+    })
+}

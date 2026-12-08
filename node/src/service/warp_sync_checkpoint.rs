@@ -9,7 +9,8 @@ use sc_service::error::Error as ServiceError;
 use serde::Serialize;
 use sp_api::{ApiExt as _, ProvideRuntimeApi};
 use sp_consensus_grandpa::{
-    AuthorityList, ConsensusLog, GRANDPA_ENGINE_ID, PqGrandpaConsensusApi, ScheduledChange, SetId,
+    AuthorityList, ConsensusLog, GRANDPA_ENGINE_ID, GrandpaApi, PqGrandpaConsensusApi,
+    ScheduledChange, SetId,
 };
 use sp_runtime::codec::{Decode, DecodeAll, Encode};
 use sp_runtime::traits::Header as _;
@@ -134,7 +135,13 @@ fn generate_warp_sync_checkpoint(
             let pq_from_set_id = runtime_api
                 .pq_grandpa_from_set_id(parent_hash)
                 .map_err(|error| ServiceError::Other(error.to_string()))?;
-            !sp_consensus_grandpa::slh_grandpa_enabled(set_id.saturating_add(1), pq_from_set_id)
+            let runtime_set_id = runtime_api
+                .current_set_id(parent_hash)
+                .map_err(|error| ServiceError::Other(error.to_string()))?;
+            !sp_consensus_grandpa::slh_grandpa_enabled(
+                runtime_set_id.saturating_add(1),
+                pq_from_set_id,
+            )
         }
     };
 

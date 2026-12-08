@@ -679,6 +679,10 @@ def test_submit_proof_package_completes_one_sided_evm_commitment(tmp_path):
     )
     submitted = []
 
+    mapped_ss58 = seed.ss58_encode(
+        seed.hashlib.blake2b(b"evm:" + bytes.fromhex(EVM[2:]), digest_size=32).digest(), 42
+    )
+
     class OneSidedEvmSubstrate:
         async def genesis_hash(self):
             return genesis_hex
@@ -693,7 +697,12 @@ def test_submit_proof_package_completes_one_sided_evm_commitment(tmp_path):
                     return {"alg": "MlDsa65", "hash": commit_hex}
                 return None
             if block_hash == "0x" + "dd" * 32:
-                return {"alg": "MlDsa65", "hash": commit_hex}
+                if storage in ("PqCommitmentOfH160", "PqCommitmentOf"):
+                    return {"alg": "MlDsa65", "hash": commit_hex}
+                if storage == "PqCommitmentAccountOfH160":
+                    return mapped_ss58
+                if storage == "PqCommitmentH160OfAccount":
+                    return EVM
             return None
 
         async def compose_call(self, pallet, function, params):
@@ -818,3 +827,252 @@ def test_h160_status_reports_refused_ecdsa_for_native_only_one_sided_record():
         assert fields["evm_enforcement"] is False
         assert "ordinary Ethereum ECDSA transactions are refused" in fields["note"]
         assert "PQ-signed evm_call is inactive" in fields["note"]
+
+
+# `h160_status` must require both reverse commitment links (`PqCommitmentAccountOfH160` and
+# `PqCommitmentH160OfAccount`) before reporting `evm_enforcement = True`, and online
+# `evm migrate` / `submit_proof_package` must repair missing native mirrors, missing
+# commitment links, one-sided direct ML-DSA bindings, and rotated P-384 commitments (#37).
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_evm_status_and_seed_migration_enforce_mirrors_links_and_rotated_p384(
+    tmp_path, monkeypatch
+):
+    import json
+
+    mapped_ss58 = seed.ss58_encode(
+        seed.hashlib.blake2b(b"evm:" + bytes.fromhex(EVM[2:]), digest_size=32).digest(), 42
+    )
+    genesis_hex = "0x" + "55" * 32
+    path = bittensor_core.parse_bip32_path("m/44'/60'/0'/0/0")
+    phrase_seed = bytes(bittensor_core.bip39_seed_from_mnemonic(ABANDON, ""))
+    derived_pq_seed = bytes(bittensor_core.derive_evm_pq_seed(phrase_seed, path))
+    pq_key = bittensor_core.PqMigrationKeypair.from_pq_seed(derived_pq_seed)
+    mldsa_pub = bytes(pq_key.public_key)
+    mldsa_commit = {
+        "alg": "MlDsa65",
+        "hash": "0x"
+        + seed.hashlib.blake2b(
+            b"bittensor/pq-keys/commitment/v1\x01" + mldsa_pub, digest_size=32
+        ).hexdigest(),
+    }
+    rotated_p384 = pq_key.p384_rolling_keypair(2)
+    rotated_commit = {
+        "alg": "P384Rolling",
+        "hash": "0x" + bytes(rotated_p384.commitment).hex(),
+    }
+
+    # 1. h160_status reports evm_enforcement=False when both commitments match but reverse links
+    # are missing, and True only when both PqCommitmentAccountOfH160 and PqCommitmentH160OfAccount
+    # match.
+    for link_account, link_h160, expected_active in [
+        (None, EVM, False),
+        (mapped_ss58, None, False),
+        (None, None, False),
+        (mapped_ss58, EVM, True),
+    ]:
+        output = SimpleNamespace(detail=Mock(), error=Mock())
+
+        class StatusSubstrate:
+            async def query(self, pallet, storage, args, la=link_account, lh=link_h160):
+                if storage in ("PqCommitmentOfH160", "PqCommitmentOf"):
+                    return mldsa_commit
+                if storage == "PqCommitmentAccountOfH160":
+                    return la
+                if storage == "PqCommitmentH160OfAccount":
+                    return lh
+                if storage == "EcFrozen":
+                    return False
+                return None
+
+        app_ctx = SimpleNamespace(
+            output=output,
+            run=lambda cb: asyncio.run(
+                cb(SimpleNamespace(_substrate=SimpleNamespace(raw=StatusSubstrate())))
+            ),
+        )
+        seed.h160_status(app_ctx, EVM)
+        fields = output.detail.call_args.args[1]
+        assert fields["evm_enforcement"] is expected_active
+        assert fields["commitment_links_match"] is expected_active
+        assert fields["commitment_mirror_matches"] is expected_active
+        if not expected_active:
+            assert "reverse account links are missing" in fields["note"]
+            assert "PQ-signed evm_call is inactive" in fields["note"]
+
+    # 2. Online `evm migrate` must NOT short-circuit when H160 commitment exists without native
+    # mirror, OR when both commitments match without reverse links; and must prove rotated P-384
+    # index > 0 and one-sided direct ML-DSA bindings accurately.
+    proven_publics = []
+
+    def fake_prove_evm(*args):
+        # prove_evm_mnemonic_migration(phrase, path, derived, migration_public, key_alg, ...)
+        # or prove_evm_migration(seed, path, derived, migration_public, key_alg, ...)
+        proven_publics.append(bytes(args[3]))
+        return b"\xaa\xbb"
+
+    monkeypatch.setattr(
+        bittensor_core, "prove_evm_mnemonic_migration", fake_prove_evm, raising=False
+    )
+    monkeypatch.setattr(bittensor_core, "prove_evm_migration", fake_prove_evm, raising=False)
+    monkeypatch.setattr(seed, "read_mnemonic_and_passphrase", lambda **kw: (ABANDON, ""))
+    monkeypatch.setattr(seed.wallets, "resolve_wallet_password", lambda *a, **kw: "pw-123")
+
+    for case_name, migration_type, initial_state, expected_fn, expected_pub in [
+        (
+            "missing_native_mirror",
+            "ml-dsa-65",
+            {"PqCommitmentOfH160": mldsa_commit},
+            "migrate_h160_with_commitment",
+            mldsa_pub,
+        ),
+        (
+            "missing_commitment_links",
+            "ml-dsa-65",
+            {"PqCommitmentOfH160": mldsa_commit, "PqCommitmentOf": mldsa_commit},
+            "migrate_h160_with_commitment",
+            mldsa_pub,
+        ),
+        (
+            "rotated_p384_one_sided",
+            "p384-rolling",
+            {"PqCommitmentOfH160": rotated_commit},
+            "migrate_h160_with_commitment",
+            bytes(rotated_p384.public_key),
+        ),
+        (
+            "one_sided_direct_mldsa",
+            "ml-dsa-65",
+            {"PqKeyOfH160": {"scheme": "MlDsa65", "public": mldsa_pub}},
+            "migrate_h160_with_proof",
+            mldsa_pub,
+        ),
+    ]:
+        submitted = []
+
+        class RepairSubstrate:
+            def __init__(self, state, exp_fn, mig_type, calls):
+                self.state = dict(state)
+                self.exp_fn = exp_fn
+                self.mig_type = mig_type
+                self.calls = calls
+                self.repaired = False
+
+            async def genesis_hash(self):
+                return genesis_hex
+
+            async def get_chain_finalised_head(self):
+                return "0x" + "11" * 32
+
+            async def query(self, pallet, storage, args, block_hash=None):
+                if storage == "EcFrozen":
+                    return False
+                if block_hash == "0x" + "ee" * 32:
+                    if self.exp_fn == "migrate_h160_with_proof":
+                        if storage in ("PqKeyOfH160", "PqKeyOf"):
+                            return {"scheme": "MlDsa65", "public": mldsa_pub}
+                    else:
+                        rec = rotated_commit if self.mig_type == "p384-rolling" else mldsa_commit
+                        if storage in ("PqCommitmentOfH160", "PqCommitmentOf"):
+                            return rec
+                        if storage == "PqCommitmentAccountOfH160":
+                            return mapped_ss58
+                        if storage == "PqCommitmentH160OfAccount":
+                            return EVM
+                    return None
+                return self.state.get(storage)
+
+            async def compose_call(self, pallet, function, params):
+                self.calls.append((pallet, function, params))
+                self.repaired = True
+                return SimpleNamespace(data=b"\x01")
+
+            async def submit_extrinsic(self, extrinsic, **kwargs):
+                return SimpleNamespace(
+                    is_success=True, total_fee_amount=0, block_hash="0x" + "ee" * 32
+                )
+
+        sub = RepairSubstrate(initial_state, expected_fn, migration_type, submitted)
+        out = SimpleNamespace(detail=Mock(), error=Mock())
+        ctx = SimpleNamespace(
+            output=out,
+            wallet_path=str(tmp_path / f"wallets_{case_name}"),
+            confirm=Mock(),
+            dry_run=False,
+            run=lambda cb, s=sub: asyncio.run(
+                cb(SimpleNamespace(_substrate=SimpleNamespace(raw=s)))
+            ),
+        )
+        seed.migrate_seed(
+            ctx,
+            kind="evm",
+            address=EVM,
+            derivation_path="m/44'/60'/0'/0/0",
+            pq_wallet_name=f"pq_{case_name}",
+            mnemonic_stdin=True,
+            migration_type=migration_type,
+        )
+        assert len(submitted) == 1, case_name
+        assert submitted[0][1] == expected_fn, case_name
+        assert proven_publics[-1] == expected_pub, case_name
+        if migration_type == "p384-rolling":
+            assert submitted[0][2]["commitment"]["hash"] == bytes(rotated_p384.commitment)
+        assert out.detail.call_args.args[0] == "PQ seed migration complete", case_name
+
+    # 3. Offline `submit_proof_package` must also repair missing commitment links instead of
+    # short-circuiting as already complete.
+    proof_file = tmp_path / "missing-links-proof.json"
+    proof_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "kind": "evm",
+                "address": EVM,
+                "scheme": "ml-dsa-65",
+                "genesis_hash": genesis_hex,
+                "commitment": mldsa_commit,
+                "proof": "0xabcd",
+            }
+        )
+    )
+    pkg_submitted = []
+
+    class MissingLinkProofSubstrate:
+        async def genesis_hash(self):
+            return genesis_hex
+
+        async def get_chain_finalised_head(self):
+            return "0x" + "aa" * 32
+
+        async def query(self, pallet, storage, args, block_hash=None):
+            if block_hash == "0x" + "aa" * 32:
+                if storage in ("PqCommitmentOfH160", "PqCommitmentOf"):
+                    return mldsa_commit
+                return None
+            if block_hash == "0x" + "dd" * 32:
+                if storage in ("PqCommitmentOfH160", "PqCommitmentOf"):
+                    return mldsa_commit
+                if storage == "PqCommitmentAccountOfH160":
+                    return mapped_ss58
+                if storage == "PqCommitmentH160OfAccount":
+                    return EVM
+            return None
+
+        async def compose_call(self, pallet, function, params):
+            pkg_submitted.append((pallet, function, params))
+            return SimpleNamespace(data=b"\x01")
+
+        async def submit_extrinsic(self, extrinsic, **kwargs):
+            return SimpleNamespace(is_success=True, total_fee_amount=0, block_hash="0x" + "dd" * 32)
+
+    pkg_out = SimpleNamespace(detail=Mock(), error=Mock())
+    pkg_ctx = SimpleNamespace(
+        output=pkg_out,
+        dry_run=False,
+        run=lambda cb: asyncio.run(
+            cb(SimpleNamespace(_substrate=SimpleNamespace(raw=MissingLinkProofSubstrate())))
+        ),
+    )
+    seed.submit_proof_package(pkg_ctx, proof_path=proof_file, expected_kind="evm")
+    assert len(pkg_submitted) == 1
+    assert pkg_submitted[0][1] == "migrate_h160_with_commitment"
+    assert pkg_out.detail.call_args.args[0] == "PQ seed migration complete"

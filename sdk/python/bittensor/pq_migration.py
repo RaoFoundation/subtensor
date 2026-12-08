@@ -341,6 +341,7 @@ class PqMigrationSigner:
             raise ValueError("wallet has no supported PQ migration link")
         self.crypto_type = _PQ_VERSION[self.scheme]
         self.is_p384_rolling = self.scheme == "p384-rolling"
+        self._supports_p384_rolling = self.is_p384_rolling
         self.ss58_address = _role_pub(wallet, role).ss58_address
         self._unlock_options = unlock_options
         self._wallet = wallet
@@ -413,7 +414,7 @@ class PqMigrationSigner:
         next_hash: bytes,
     ) -> "P384TransitionSigner":
         """Build a variant-7 signer transitioning to ``(next_alg, next_hash)``."""
-        if not self.is_p384_rolling:
+        if not (self.is_p384_rolling or getattr(self, "_supports_p384_rolling", False)):
             raise ValueError("rolling transition requires a p384-rolling wallet")
         return P384TransitionSigner(self, next_alg=next_alg, next_hash=bytes(next_hash))
 
@@ -426,7 +427,7 @@ class PqMigrationSigner:
 
         Defaults to the deterministic ML-DSA-65 key derived from the same PQ wallet seed.
         """
-        if not self.is_p384_rolling:
+        if not (self.is_p384_rolling or getattr(self, "_supports_p384_rolling", False)):
             raise ValueError("rolling transition requires a p384-rolling wallet")
         public = (
             bytes(target_public_key)
@@ -452,7 +453,7 @@ class P384TransitionSigner:
         if len(next_hash) != 32:
             raise ValueError("next_hash must be 32 bytes")
         self._base = base
-        self.scheme = base.scheme
+        self.scheme = "p384-rolling"
         self.ss58_address = base.ss58_address
         self.crypto_type = 7
         self.next_alg = next_alg
@@ -634,6 +635,7 @@ async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
     is_rolling = (
         is_transition
         or getattr(signer, "is_p384_rolling", False)
+        or getattr(signer, "_supports_p384_rolling", False)
         or (getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) == 4)
     )
     stored = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
@@ -650,6 +652,13 @@ async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
             )
             index = int(rolling_key.index)
             signer.cached_index = index
+            if not is_transition:
+                # Reorged back from an unfinalized P-384 -> ML-DSA transition (#52):
+                # restore rolling signer state cleanly.
+                signer.scheme = "p384-rolling"
+                signer.is_p384_rolling = True
+                signer.is_pq_commitment_reveal = False
+                signer.crypto_type = 4
             if is_transition:
                 base = getattr(signer, "_base", signer)
                 return _ScopedP384TransitionSigner(
@@ -696,18 +705,26 @@ async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
 async def verify_binding(substrate, signer) -> None:
     stored_commitment = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
     is_transition = getattr(signer, "is_p384_transition", False)
+    supports_rolling = signer.is_p384_rolling or getattr(signer, "_supports_p384_rolling", False)
     if isinstance(stored_commitment, dict):
         if signer.scheme == "slh-dsa-shake-128s":
             raise ValueError("SLH migration requires an account binding, not a commitment")
         algorithm = stored_commitment.get("alg")
         algorithm = algorithm if isinstance(algorithm, str) else next(iter(algorithm), None)
-        if signer.is_p384_rolling:
+        if supports_rolling:
             if algorithm in ("P384Rolling", "p384Rolling"):
                 expected = public_bytes(stored_commitment["hash"])
                 rolling_key = recover_rolling_keypair(
                     signer._unlock(), expected, start_hint=signer.cached_index
                 )
                 signer.cached_index = rolling_key.index
+                if not is_transition:
+                    # Restore rolling state if an earlier unfinalized P-384 -> ML-DSA
+                    # transition reorged back to P384Rolling (#52).
+                    signer.scheme = "p384-rolling"
+                    signer.is_p384_rolling = True
+                    signer.is_pq_commitment_reveal = False
+                    signer.crypto_type = 4
                 return
             if not is_transition and algorithm in ("MlDsa65", "mlDsa65"):
                 # Same-seed rolling wallet transitioned on-chain to ML-DSA-65 (#52):
@@ -736,7 +753,7 @@ async def verify_binding(substrate, signer) -> None:
     bound = await substrate.query("PqKeys", "PqKeyOf", [signer.ss58_address])
     if not isinstance(bound, dict) or bound.get("public") is None:
         raise ValueError("this address has no on-chain PQ key binding")
-    if signer.is_p384_rolling and not is_transition:
+    if supports_rolling and not is_transition:
         scheme = bound.get("scheme")
         if isinstance(scheme, dict):
             scheme = next(iter(scheme), None)

@@ -37,7 +37,12 @@ from ....pq_migration import (
 from ....pq_migration import (
     verify_binding as verify_pq_binding,
 )
-from ....seed_migration import h160_status, match_existing_binding
+from ....seed_migration import (
+    h160_commitment_links_match,
+    h160_status,
+    match_existing_binding,
+    normalize_account_value,
+)
 from ....sp_core import Keypair
 from ...context import ctx_of
 from ...globals import with_globals, with_tx_globals
@@ -185,6 +190,22 @@ async def _query_binding_pair(client: Any, h160: str, mapped_ss58: str, block_ha
     )
 
 
+async def _query_commitment_links(
+    client: Any, h160: str, mapped_ss58: str, block_hash: Optional[str]
+):
+    if block_hash is None:
+        return (
+            await client.query(("PqKeys", "PqCommitmentAccountOfH160"), [h160]),
+            await client.query(("PqKeys", "PqCommitmentH160OfAccount"), [mapped_ss58]),
+        )
+    return (
+        await client.query(("PqKeys", "PqCommitmentAccountOfH160"), [h160], block_hash=block_hash),
+        await client.query(
+            ("PqKeys", "PqCommitmentH160OfAccount"), [mapped_ss58], block_hash=block_hash
+        ),
+    )
+
+
 async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict[str, Any]]:
     mapped_ss58 = _mapped_ss58(mapped)
     raw = getattr(getattr(client, "_substrate", None), "raw", None)
@@ -231,7 +252,9 @@ async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict
     return None
 
 
-async def _inspect_one_sided_binding(client: Any, h160: str, mapped: bytes) -> dict[str, Any]:
+async def _inspect_one_sided_binding(
+    client: Any, h160: str, mapped: bytes, *, missing_commitment_links: bool = False
+) -> dict[str, Any]:
     mapped_ss58 = _mapped_ss58(mapped)
     raw = getattr(getattr(client, "_substrate", None), "raw", None)
     finalized_hash: Optional[str] = None
@@ -241,6 +264,11 @@ async def _inspect_one_sided_binding(client: Any, h160: str, mapped: bytes) -> d
         client, h160, mapped_ss58, finalized_hash
     )
     if await client.query(("PqKeys", "EcFrozen")):
+        if missing_commitment_links:
+            raise ValueError(
+                "PQ H160 binding is frozen; repair the incomplete commitment links using "
+                "`btcli evm migrate`"
+            )
         raise ValueError(
             "PQ H160 binding is frozen; repair the one-sided binding using `btcli evm migrate`"
         )
@@ -253,6 +281,7 @@ async def _inspect_one_sided_binding(client: Any, h160: str, mapped: bytes) -> d
         "mapped_bound": mapped_bound,
         "mapped_committed": mapped_committed,
         "one_sided": True,
+        "missing_commitment_links": missing_commitment_links,
     }
 
 
@@ -260,11 +289,27 @@ async def _bind_precheck_for_bind(
     client: Any, h160: str, mapped: bytes
 ) -> Optional[dict[str, Any]]:
     try:
-        return await _bind_precheck(client, h160, mapped)
+        existing = await _bind_precheck(client, h160, mapped)
     except ValueError as error:
         if "inconsistent" not in str(error):
             raise
         return await _inspect_one_sided_binding(client, h160, mapped)
+    if existing is None:
+        return None
+    if existing["committed"] is not None or existing["mapped_committed"] is not None:
+        mapped_ss58 = _mapped_ss58(mapped)
+        raw = getattr(getattr(client, "_substrate", None), "raw", None)
+        finalized_hash: Optional[str] = None
+        if raw is not None and hasattr(raw, "get_chain_finalised_head"):
+            finalized_hash = await raw.get_chain_finalised_head()
+        link_account, link_h160 = await _query_commitment_links(
+            client, h160, mapped_ss58, finalized_hash
+        )
+        if not h160_commitment_links_match(link_account, link_h160, mapped_ss58, h160):
+            return await _inspect_one_sided_binding(
+                client, h160, mapped, missing_commitment_links=True
+            )
+    return existing
 
 
 async def _bind_chain(
@@ -318,18 +363,24 @@ async def _bind_chain(
         raise ValueError(f"binding failed: {result.message}")
     storage = "PqCommitmentOfH160" if committed else "PqKeyOfH160"
     native_storage = "PqCommitmentOf" if committed else "PqKeyOf"
+    mapped_ss58 = _mapped_ss58(derivation["mapped_account"])
     h160_record = await client.query(("PqKeys", storage), [h160], block_hash=result.block_hash)
     mapped_record = await client.query(
         ("PqKeys", native_storage),
-        [_mapped_ss58(derivation["mapped_account"])],
+        [mapped_ss58],
         block_hash=result.block_hash,
     )
     if committed:
+        link_account, link_h160 = await _query_commitment_links(
+            client, h160, mapped_ss58, result.block_hash
+        )
         expected = {
             "alg": binding_commitment["alg"],
             "hash": "0x" + binding_commitment["hash"].hex(),
         }
-        valid = h160_record == mapped_record == expected
+        valid = h160_record == mapped_record == expected and h160_commitment_links_match(
+            link_account, link_h160, mapped_ss58, h160
+        )
     else:
         expected = derivation["pq_public"]
         valid = pq_public(h160_record) == expected and pq_public(mapped_record) == expected
@@ -627,12 +678,30 @@ def bind(
                     h160_present = (
                         existing["bound"] is not None or existing["committed"] is not None
                     )
-                    present_committed = (
-                        existing["committed"] if h160_present else existing["mapped_committed"]
+                    mapped_present = (
+                        existing["mapped_bound"] is not None
+                        or existing["mapped_committed"] is not None
                     )
-                    if not _matches_commit(present_committed):
+                    if h160_present and mapped_present:
+                        matches_existing = (
+                            existing["bound"] is None
+                            and existing["mapped_bound"] is None
+                            and _matches_commit(existing["committed"])
+                            and _matches_commit(existing["mapped_committed"])
+                        )
+                    else:
+                        present_bound = (
+                            existing["bound"] if h160_present else existing["mapped_bound"]
+                        )
+                        present_committed = (
+                            existing["committed"] if h160_present else existing["mapped_committed"]
+                        )
+                        matches_existing = present_bound is None and _matches_commit(
+                            present_committed
+                        )
+                    if not matches_existing:
                         raise ValueError(
-                            "existing one-sided on-chain binding does not match this PQ wallet's "
+                            "existing incomplete on-chain binding does not match this PQ wallet's "
                             "commitment"
                         )
                     repairing_one_sided = True
@@ -709,6 +778,7 @@ def bind(
         genesis = app_ctx.run(_chain_genesis)
         if private_key_stdin:
             private = _hex(_secret(True, "secp256k1 private key"), "private key", 32)
+            eth_private_key = private
             generated_mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
             key = bittensor_core.PqMigrationKeypair.from_mnemonic(generated_mnemonic)
             derived = bittensor_core.evm_bind_from_private_key(private, key, genesis)
@@ -717,7 +787,7 @@ def bind(
                 derived["pq_public"] = bytes(key.p384_rolling_keypair(0).public_key)
             derived["eth_signature"] = bytes(
                 bittensor_core.evm_commitment_signature_from_private_key(
-                    private,
+                    eth_private_key,
                     genesis,
                     bytes(derived["h160"]),
                     bytes(derived["pq_public"]),
@@ -738,11 +808,12 @@ def bind(
             derived["direct_eth_signature"] = bytes(derived["eth_signature"])
             if migration_type == "p384-rolling":
                 derived["pq_public"] = bytes(key.p384_rolling_keypair(0).public_key)
+            eth_private_key = bytes(
+                bittensor_core.evm_private_key_from_mnemonic(mnemonic, derivation_path, passphrase)
+            )
             derived["eth_signature"] = bytes(
                 bittensor_core.evm_commitment_signature_from_private_key(
-                    bittensor_core.evm_private_key_from_mnemonic(
-                        mnemonic, derivation_path, passphrase
-                    ),
+                    eth_private_key,
                     genesis,
                     bytes(derived["h160"]),
                     bytes(derived["pq_public"]),
@@ -759,23 +830,57 @@ def bind(
             algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
             expected_hash = bytes.fromhex(commitment(derived["pq_public"], algorithm))
             if existing.get("one_sided"):
-                # Pre-existing one-sided H160 or native record (#37): allow ordinary
-                # `btcli evm bind` to complete the missing mirror when the present record
-                # matches the derived key.
+                # Pre-existing one-sided H160/native record or missing commitment links (#37):
+                # allow ordinary `btcli evm bind` to complete the missing mirror/links using the
+                # exact matching (and possibly rotated) on-chain commitment.
                 h160_present = existing["bound"] is not None or existing["committed"] is not None
-                present_bound = existing["bound"] if h160_present else existing["mapped_bound"]
-                present_committed = (
-                    existing["committed"] if h160_present else existing["mapped_committed"]
+                mapped_present = (
+                    existing["mapped_bound"] is not None or existing["mapped_committed"] is not None
                 )
-                matched, _ = match_existing_binding(
-                    present_bound,
-                    present_committed,
-                    key=key,
-                    migration_type=migration_type,
-                    public_key=derived["pq_public"],
-                    commitment_hash=expected_hash,
-                    algorithm=algorithm,
-                )
+                if h160_present and mapped_present:
+                    h160_match, h160_index = match_existing_binding(
+                        existing["bound"],
+                        existing["committed"],
+                        key=key,
+                        migration_type=migration_type,
+                        public_key=derived["pq_public"],
+                        commitment_hash=expected_hash,
+                        algorithm=algorithm,
+                    )
+                    mapped_match, mapped_index = match_existing_binding(
+                        existing["mapped_bound"],
+                        existing["mapped_committed"],
+                        key=key,
+                        migration_type=migration_type,
+                        public_key=derived["pq_public"],
+                        commitment_hash=expected_hash,
+                        algorithm=algorithm,
+                    )
+                    same_kind = (
+                        existing["bound"] is not None and existing["mapped_bound"] is not None
+                    ) or (
+                        existing["committed"] is not None
+                        and existing["mapped_committed"] is not None
+                    )
+                    matched = (
+                        same_kind and h160_match and mapped_match and h160_index == mapped_index
+                    )
+                    matched_index = h160_index
+                    present_bound = existing["bound"] or existing["mapped_bound"]
+                else:
+                    present_bound = existing["bound"] if h160_present else existing["mapped_bound"]
+                    present_committed = (
+                        existing["committed"] if h160_present else existing["mapped_committed"]
+                    )
+                    matched, matched_index = match_existing_binding(
+                        present_bound,
+                        present_committed,
+                        key=key,
+                        migration_type=migration_type,
+                        public_key=derived["pq_public"],
+                        commitment_hash=expected_hash,
+                        algorithm=algorithm,
+                    )
                 if not matched:
                     raise ValueError("on-chain PQ key or commitment does not match the derived key")
                 if present_bound is not None:
@@ -786,6 +891,23 @@ def bind(
                         )
                     derived["migration_type"] = None
                     derived["eth_signature"] = derived["direct_eth_signature"]
+                elif (
+                    migration_type == "p384-rolling"
+                    and matched_index is not None
+                    and matched_index != 0
+                ):
+                    rotated = key.p384_rolling_keypair(matched_index)
+                    derived["pq_public"] = bytes(rotated.public_key)
+                    derived["commitment_hash"] = bytes(rotated.commitment)
+                    derived["eth_signature"] = bytes(
+                        bittensor_core.evm_commitment_signature_from_private_key(
+                            eth_private_key,
+                            genesis,
+                            bytes(derived["h160"]),
+                            derived["pq_public"],
+                            0,
+                        )
+                    )
                 repairing_one_sided = True
             else:
                 h160_match, h160_index = match_existing_binding(
@@ -1008,19 +1130,28 @@ def _review_and_confirm_pq_evm_call(
 async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdin: bool):
     wallet, mapped, h160 = _public_pq_evm_wallet(app_ctx, name)
     signer = _signer(wallet, _password(app_ctx, stdin=password_stdin))
+    mapped_ss58 = _mapped_ss58(mapped)
     binding = await client.query(("PqKeys", "PqCommitmentOfH160"), [h160])
     if isinstance(binding, dict):
-        mirrored = await client.query(("PqKeys", "PqCommitmentOf"), [_mapped_ss58(mapped)])
+        mirrored = await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58])
         if binding != mirrored:
             raise ValueError("on-chain native PQ commitment mirror does not match this H160")
+        link_account = await client.query(("PqKeys", "PqCommitmentAccountOfH160"), [h160])
+        if normalize_account_value(link_account) != normalize_account_value(mapped_ss58):
+            raise ValueError(
+                "on-chain H160 commitment account link is missing; "
+                "complete the binding with `btcli evm bind` or `btcli evm migrate`"
+            )
         substrate = client._substrate.raw if hasattr(client, "_substrate") else client
         await verify_pq_binding(substrate, signer)
         return signer, mapped, h160
     binding = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
-    mirrored = await client.query(("PqKeys", "PqKeyOf"), [_mapped_ss58(mapped)])
+    mirrored = await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58])
     if pq_public(mirrored) != pq_public(binding):
         raise ValueError("on-chain native PQ mirror does not match this H160")
-    if signer.is_p384_rolling and isinstance(binding, dict):
+    if (signer.is_p384_rolling or getattr(signer, "_supports_p384_rolling", False)) and isinstance(
+        binding, dict
+    ):
         scheme = binding.get("scheme")
         if isinstance(scheme, dict):
             scheme = next(iter(scheme), None)
