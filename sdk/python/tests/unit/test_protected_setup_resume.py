@@ -22,6 +22,7 @@ from bittensor.sp_core import Keypair
 
 GENESIS = "0x" + "e1" * 32
 EXISTENTIAL_DEPOSIT = 500
+KEY_SWAP_COST = 10**8
 
 
 class _SetupChain:
@@ -43,6 +44,7 @@ class _SetupChain:
         self.pending_multisig = False
         self.fail_multisig_read = False
         self.decline_swap = False
+        self.legacy_announcement = None
         self.fail_second_round = False
         self.free = 10**12
         self._substrate = self
@@ -70,6 +72,8 @@ class _SetupChain:
             return {"proxies": deepcopy(self.grants)}
         if name == "proxy_announcements":
             return {"announcements": deepcopy(self.announcements)}
+        if name == "coldkey_swap_announcement":
+            return deepcopy(self.legacy_announcement)
         if name == "multisig":
             assert _kwargs == {"account_ss58": self.controller, "call_hash": "0x" + "e3" * 32}
             if self.fail_multisig_read:
@@ -87,7 +91,12 @@ class _SetupChain:
         )
         return []
 
+    async def at(self, block=None):
+        return self
+
     async def constant(self, item):
+        if (item[0], item[1]) == ("SubtensorModule", "KeySwapCost"):
+            return KEY_SWAP_COST
         assert (item[0], item[1]) == ("Balances", "ExistentialDeposit")
         return EXISTENTIAL_DEPOSIT
 
@@ -420,6 +429,19 @@ def test_cancelled_multisig_migration_can_be_retried(setup_context):
     assert not pa.protected_setup_pending(_record())
 
 
+def test_cancelled_multisig_migration_needs_a_controller_that_can_pay(setup_context):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.pending_multisig = False
+    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST - 1
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
 def test_unreadable_multisig_migration_stays_pending_without_resubmission(setup_context):
     ctx, chain = setup_context
     chain.swap_approval_only = True
@@ -512,6 +534,23 @@ def test_setup_resumes_an_interrupted_announced_swap(setup_context, executed):
     assert not pa.protected_setup_pending(_record())
 
 
+def test_open_legacy_announcement_is_finished_as_announced(setup_context):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    pa.upsert_protected(
+        {**_record(), "coldkey_swap": {"status": "announced", "new_coldkey_ss58": chain.pure}}
+    )
+    chain.legacy_announcement = {"execute_block": 200, "new_coldkey_hash": "0x" + "e4" * 32}
+    chain.free = EXISTENTIAL_DEPOSIT
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert ctx.output.errors[-1] == "the controller's coldkey swap announcement is still open"
+    assert not _submitted(chain, "swap_coldkey")
+    assert _record()["coldkey_swap"]["status"] == "announced"
+
+
 def test_hand_run_swap_into_the_pure_settles_a_paused_setup(setup_context):
     ctx, chain = setup_context
     chain.fail_swap = True
@@ -519,9 +558,7 @@ def test_hand_run_swap_into_the_pure_settles_a_paused_setup(setup_context):
         _protect(ctx)
     # `btcli wallet swap-coldkey --new-coldkey <pure>`, then the controller is topped up.
     chain.swap_coldkey()
-    protected_cli.offer_post_migration_funding(
-        ctx, _swapped(chain.controller, chain.pure), controller_wallet="owner"
-    )
+    protected_cli.offer_post_migration_funding(ctx, _swapped(chain.controller, chain.pure))
     chain.free = 10**12
     _protect(ctx)
     assert not _submitted(chain, "swap_coldkey")
@@ -541,12 +578,37 @@ def test_controller_funding_waits_only_for_the_migration(setup_context, monkeypa
     with pytest.raises(typer.Exit):
         protected_cli.run_fund(ctx, from_wallet="reserve")
     chain.swap_coldkey()
-    protected_cli.offer_post_migration_funding(
-        ctx, _swapped(chain.controller, chain.pure), controller_wallet="owner"
-    )
+    protected_cli.offer_post_migration_funding(ctx, _swapped(chain.controller, chain.pure))
     assert pa.protected_setup_pending(_record())
     protected_cli.run_fund(ctx, from_wallet="reserve")
     assert ctx.output.messages[-1] == "Controller already has the recommended funding."
+
+
+@pytest.mark.parametrize("free", [EXISTENTIAL_DEPOSIT, EXISTENTIAL_DEPOSIT + KEY_SWAP_COST - 1])
+def test_unfunded_controller_is_not_mistaken_for_a_migrated_one(setup_context, free):
+    ctx, chain = setup_context
+    chain.free = free
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert not _submitted(chain, "swap_coldkey")
+    assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+def test_controller_funding_waits_for_a_legacy_announced_swap(setup_context, monkeypatch):
+    ctx, chain = setup_context
+    _protect(ctx)
+    assert not pa.protected_setup_pending(_record())
+    monkeypatch.setattr(protected_cli, "_live_controller_delay", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        protected_cli, "_controller_funding", lambda *_a: {"top_up_rao": 1, "low": True}
+    )
+    chain.legacy_announcement = {"execute_block": 200, "new_coldkey_hash": "0x" + "e4" * 32}
+    with pytest.raises(typer.Exit):
+        protected_cli.run_fund(ctx, from_wallet="reserve")
+    assert ctx.output.errors[-1] == (
+        "complete the coldkey migration before topping up its controller"
+    )
 
 
 @pytest.mark.parametrize("swap", ["approval", "another account"])
@@ -561,8 +623,19 @@ def test_only_the_controllers_own_swap_settles_a_paused_setup(setup_context, swa
         if swap == "approval"
         else _swapped(other, chain.pure)
     )
-    protected_cli.offer_post_migration_funding(ctx, events, controller_wallet="owner")
+    protected_cli.offer_post_migration_funding(ctx, events)
     assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+def test_a_controller_swap_after_another_swap_in_one_batch_settles_the_setup(setup_context):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    other = Keypair.create_from_seed(bytes([112]) * 32, 1).ss58_address
+    events = _swapped(other, chain.pure) + _swapped(chain.controller, chain.pure)
+    assert protected_cli.record_coldkey_migration(ctx, events) is not None
+    assert _record()["coldkey_swap"]["status"] == "swapped"
 
 
 def test_multisig_migration_whose_swap_failed_on_execution_is_owed_again(setup_context):

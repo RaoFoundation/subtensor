@@ -2367,8 +2367,8 @@ def swap_coldkey(
     """Swap the coldkey to a new coldkey.
 
     Moves the coldkey's balance, stake, and subnet ownership to the new
-    coldkey in one call and charges the key swap cost. This is irreversible:
-    after the swap the old coldkey no longer controls anything.
+    coldkey in one call and charges the key swap cost. This is irreversible.
+    Reserved TAO, such as proxy deposits, and proxy grants stay with the old coldkey.
     """
     app_ctx: AppContext = ctx_of(ctx)
     new_coldkey = app_ctx.resolve_address("coldkey_ss58", new_coldkey_ss58)
@@ -2377,14 +2377,13 @@ def swap_coldkey(
         help_text="Wallet whose coldkey is swapped.",
         require_coldkey=True,
     )
-    controller_wallet = app_ctx.wallet_name
     result = app_ctx.submit(
         SwapColdkey(new_coldkey_ss58=new_coldkey, hashed_descriptor=hashed_descriptor)
     )
     if result is not None:
         from ..protected import offer_post_migration_funding
 
-        offer_post_migration_funding(app_ctx, result.events, controller_wallet=controller_wallet)
+        offer_post_migration_funding(app_ctx, result.events)
 
 
 @app.command("swap-check", rich_help_panel=PANEL_SECURITY)
@@ -2415,13 +2414,16 @@ def swap_check(
             {
                 "status": "recovery locked (no announcement)",
                 "recovery_locked": True,
-                "allowed": "execute or dispute a coldkey swap; shielded submission",
+                "allowed": "shielded submission and removing its own proxy announcements, "
+                "until root fully resets the swap",
             },
         )
         return
 
     blocks_remaining = announcement["execute_block"] - current_block
-    if blocks_remaining <= 0:
+    if announcement["disputed"]:
+        executable = "no, disputed until root resets it"
+    elif blocks_remaining <= 0:
         executable = "now (waiting period elapsed)"
     else:
         wait = timedelta(seconds=blocks_remaining * BLOCKTIME)

@@ -125,3 +125,32 @@ def test_policy_snapshot_rpc_failure_is_not_treated_as_absent_metadata(v2_setup,
 
     with pytest.raises(OSError, match="policy snapshot RPC unavailable"):
         asyncio.run(chain.client.read("coldkey_swap_announcement", coldkey_ss58=chain.controller))
+
+
+def test_swap_check_does_not_offer_a_disputed_swap_as_executable(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from bittensor.cli import context
+    from bittensor.cli.main import app
+
+    monkeypatch.setenv("BTCLI_CONFIG", str(tmp_path / "config.json"))
+    chain = FakeSubstrate()
+    monkeypatch.setattr(context, "Client", lambda network, **kw: Client(network, substrate=chain))
+
+    async def read(self, name, **params):
+        assert name == "coldkey_swap_announcement"
+        return {
+            "execute_block": chain.block - 10,
+            "new_coldkey_hash": "0x" + "11" * 32,
+            "disputed": True,
+            "dispute_block": chain.block - 5,
+            "recovery_locked": False,
+        }
+
+    monkeypatch.setattr(Client, "read", read)
+    owner = Keypair.create_from_seed(bytes([142]) * 32, 1).ss58_address
+
+    result = CliRunner().invoke(app, ["--json", "wallet", "swap-check", "--coldkey", owner])
+
+    assert result.exit_code == 0, result.output
+    assert "no, disputed until root resets it" in result.output

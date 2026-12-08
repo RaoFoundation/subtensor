@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .._generated import calls
+from ._money import UNBOUNDED, Spend
 from .base import Intent
 from .registry import register
 
@@ -19,15 +20,19 @@ from .registry import register
 class SwapColdkey(Intent):
     """Swap this coldkey to a new coldkey, immediately.
 
-    Moves everything the signing coldkey owns — balance, stake, locks, subnet
-    ownership, and hotkeys — to ``new_coldkey_ss58``, merging with any assets
-    the destination already holds. The destination must differ from the
-    signing coldkey, must not be a hotkey, must not hold active locks, and the
-    combined swap work must fit one call. Only a completed swap is charged the
-    key-swap cost (0.1 TAO, recycled).
-    Irreversible once included: the old coldkey is empty afterwards and all
-    future operations sign with the new coldkey. Before swapping, be certain
-    you control the new coldkey and have its mnemonic backed up.
+    Moves the signing coldkey's transferable TAO, stake, locks, subnet
+    ownership, and hotkeys to ``new_coldkey_ss58``, merging with any assets
+    the destination already holds. Reserved TAO, such as proxy deposits, and
+    proxy grants stay with the old coldkey. The destination must differ from the
+    signing coldkey, must not be a hotkey, must not have a swap announcement or
+    dispute of its own, must not hold active locks or keep a different lock mode
+    on a subnet where the signing coldkey holds a lock, and the combined swap work
+    must fit one call. A merge into a coldkey outside the signer's own chain of swaps
+    grows its staking and owned hotkeys and its gamma deposits only as far as other
+    coldkeys can.
+    Only a completed swap is charged the key-swap cost (0.1 TAO, recycled).
+    Irreversible once included. Before swapping, be certain you control the
+    new coldkey and have its mnemonic backed up.
     """
 
     op = "swap_coldkey"
@@ -49,6 +54,10 @@ class SwapColdkey(Intent):
 
     def summary(self) -> str:
         return f"SWAP coldkey to {self.new_coldkey_ss58} (moves all ownership)"
+
+    def spend(self) -> Spend:
+        # The whole transferable balance leaves, so a spend cap blocks the swap.
+        return UNBOUNDED
 
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         return [
@@ -72,8 +81,8 @@ class SwapColdkeyAnnounced(Intent):
     once included. The revealed key must hash to exactly what
     the announcement committed to, and the call fails if the
     announcement delay has not elapsed, no announcement exists, or the swap
-    is frozen by a dispute. After it succeeds, the old coldkey is empty; all
-    future operations sign with the new coldkey.
+    is frozen by a dispute. Reserved TAO, such as proxy deposits, and proxy
+    grants stay with the old coldkey.
     """
 
     op = "swap_coldkey_announced"
@@ -94,6 +103,10 @@ class SwapColdkeyAnnounced(Intent):
 
     def summary(self) -> str:
         return f"SWAP coldkey to {self.new_coldkey_ss58} (moves all ownership)"
+
+    def spend(self) -> Spend:
+        # The whole transferable balance leaves, so a spend cap blocks the swap.
+        return UNBOUNDED
 
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         return [

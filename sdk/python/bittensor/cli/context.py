@@ -2057,6 +2057,10 @@ class AppContext:
                 result = self.run(_execute)
         if on_result is not None:
             on_result(result)
+        # A failed batch can still have committed the swap; its event is what counts.
+        from .protected import record_coldkey_migration
+
+        record_coldkey_migration(self, result.events)
         if result.success and self.rounds_intermediate():
             # Chained run, and another approval follows immediately: a one-line
             # acknowledgment is enough. The full receipt and the co-signer

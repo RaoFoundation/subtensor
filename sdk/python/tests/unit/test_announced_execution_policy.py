@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
 import typer
 
-from bittensor.cli import context
+from bittensor.cli import context, protected
 from bittensor.cli.output import Output
 from bittensor.client import Client
 from bittensor.executor import Executor
 from bittensor.fee_filters import _call_dict
-from bittensor.intents import AddCollateral, AddStake, Batch, BurnedRegister, Transfer
+from bittensor.intents import (
+    AddCollateral,
+    AddStake,
+    Batch,
+    BurnedRegister,
+    SwapColdkey,
+    SwapColdkeyAnnounced,
+    Transfer,
+)
 from bittensor.intents.multisig import (
     MultisigExecute,
     MultisigIntentAdapter,
@@ -205,3 +214,47 @@ def test_saved_payload_requires_known_inner_policy():
             inner_args={},
             announced_call_data="0x01020304",
         )
+
+
+@pytest.mark.parametrize("intent", [SwapColdkey, SwapColdkeyAnnounced])
+def test_every_cli_coldkey_swap_reports_its_receipt_to_protected_setup(
+    policy_context, monkeypatch, intent
+):
+    app_ctx, chain, _ = policy_context
+    swapped = {
+        "event": {
+            "module_id": "SubtensorModule",
+            "event_id": "ColdkeySwapped",
+            "attributes": {"old_coldkey": ALICE, "new_coldkey": BOB},
+        }
+    }
+    chain.queue_result(replace(success_result(), events=[swapped]))
+    seen = []
+    monkeypatch.setattr(
+        protected, "record_coldkey_migration", lambda ctx, events: seen.append(events)
+    )
+
+    assert app_ctx.submit(intent(new_coldkey_ss58=BOB)).success
+
+    assert seen == [[swapped]]
+
+
+def test_a_failed_batch_reports_the_coldkey_swap_it_committed(policy_context, monkeypatch):
+    app_ctx, chain, _ = policy_context
+    swapped = {
+        "event": {
+            "module_id": "SubtensorModule",
+            "event_id": "ColdkeySwapped",
+            "attributes": {"old_coldkey": ALICE, "new_coldkey": BOB},
+        }
+    }
+    chain.queue_result(replace(success_result(), success=False, events=[swapped]))
+    seen = []
+    monkeypatch.setattr(
+        protected, "record_coldkey_migration", lambda ctx, events: seen.append(events)
+    )
+
+    with pytest.raises(typer.Exit):
+        app_ctx.submit(SwapColdkey(new_coldkey_ss58=BOB))
+
+    assert seen == [[swapped]]

@@ -541,8 +541,8 @@ the upgrade. See the release notes for
   the signing coldkey immediately and recycles the 0.1 TAO key swap cost.
   `announce_coldkey_swap` and `announce_coldkey_swap_v2` always fail with
   `Deprecated`. A swap announced before the upgrade can still be executed with
-  `swap_coldkey_announced`, disputed, or cleared; while an announcement is
-  pending the coldkey cannot use `swap_coldkey`.
+  `swap_coldkey_announced`, disputed, or cleared; while an announcement or
+  dispute is open the coldkey cannot use `swap_coldkey`, even through root.
 - **Coldkey-swap and dissolve scope.** NonTransfer, NonFungible, and
   NonCritical proxies can no longer call `reset_coldkey_swap`, `swap_coldkey`,
   or `schedule_swap_coldkey`. NonCritical can no longer call

@@ -396,8 +396,9 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "move gamma into an existing deposit with `btcli gamma move`, or close an empty one "
         "with `btcli gamma close`; a gamma transfer that would open a deposit for a receiver at "
         "its limit fails the same way: send to its balance or an open deposit; so does a coldkey "
-        "swap whose two coldkeys hold more than 64 deposits on one subnet between them, until "
-        "some are withdrawn or closed"
+        "swap whose two coldkeys hold more than 64 deposits on one subnet between them, or more "
+        "than 32 in all when it merges into a coldkey outside its chain of swaps, until some "
+        "are withdrawn or closed"
     ),
     "InsufficientGammaBalance": (
         "lower the amount to what the gamma deposit or the coldkey's gamma balance holds; check "
