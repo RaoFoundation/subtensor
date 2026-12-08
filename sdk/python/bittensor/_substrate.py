@@ -1059,6 +1059,10 @@ class RpcSubstrate:
         reservation: Optional[tuple[int, int]] = None,
     ) -> ExtrinsicResult:
         """Submit a signed extrinsic and decode the outcome."""
+        tracking = None
+        deadline = getattr(extrinsic, "mortal_era_deadline", None)
+        if reservation is not None and reservation[1] == 1 and deadline is not None:
+            tracking = self.raw.track_mortal_nonce(signer_address, reservation[0], deadline)
         try:
             report = await self.raw.submit_extrinsic(
                 extrinsic,
@@ -1072,6 +1076,9 @@ class RpcSubstrate:
                 reservation=reservation,
                 release_reservation=isinstance(error, ExtrinsicSubmissionRejected),
             )
+        finally:
+            if tracking is not None:
+                tracking.submission_finished = True
         return self._result_from_report(report, wait_for_inclusion or wait_for_finalization)
 
     def _abandon_nonce(self, address: str, reservation: Optional[tuple[int, int]]) -> None:

@@ -410,6 +410,34 @@ async def test_automatic_submissions_fill_gaps_before_reusing_a_released_explici
     assert await cache.next_for("account") == 68
 
 
+async def test_unwatched_classical_submission_recovers_only_after_its_era_expires():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    observed = conn._nonces._session.request
+    finalized_height = AsyncMock(return_value=104)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=finalized_height)
+    conn.sign_without_nonce_tracking = AsyncMock(
+        return_value=SignedExtrinsic(b"envelope", "0x1", address, 63, mortal_era_deadline=105)
+    )
+    conn.submit_extrinsic = AsyncMock()
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    result = await substrate.submit(
+        b"call", key, wait_for_inclusion=False, wait_for_finalization=False
+    )
+    assert result.success
+    observed.return_value = 64
+    assert await substrate.reserve_nonce_pair(address) == 64
+
+    observed.return_value = 63
+    assert await conn.get_account_next_index(address) == 66
+    finalized_height.return_value = 105
+    assert await conn.get_account_next_index(address) == 63
+    assert await conn.get_account_next_index(address) == 67
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):

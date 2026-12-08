@@ -198,7 +198,9 @@ class SubstrateConnection:
             connect_factory=connect_factory,
         )
         self._runtimes = RuntimeManager(self._session, ss58_format=ss58_format)
-        self._nonces = NonceCache(self._session, self._finalized_account_nonce)
+        self._nonces = NonceCache(
+            self._session, self._finalized_account_nonce, self.get_finalized_block_number
+        )
         self._block_hash_by_number: LRUCache = LRUCache(max_size=512)
         self._block_number_by_hash: LRUCache = LRUCache(max_size=512)
         # Finalized height, re-probed at most every _FINALIZED_TTL seconds;
@@ -1384,6 +1386,9 @@ class SubstrateConnection:
             raise SubstrateRequestException("could not resolve finalized account nonce")
         account = await self.query("System", "Account", [address], block_hash=finalized)
         return int((account or {}).get("nonce", 0))
+
+    def track_mortal_nonce(self, address: str, nonce: int, deadline: int):
+        return self._nonces.track_mortal_submission(address, nonce, deadline)
 
     async def pin_unreserved_nonce(self, address: str, nonce: int) -> bool:
         return await self._nonces.pin_if_unreserved(address, nonce)

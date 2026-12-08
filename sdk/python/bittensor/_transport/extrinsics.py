@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from hashlib import blake2b
 from typing import Any, Optional
 
@@ -88,6 +89,12 @@ def hashed_proof_length(crypto_type: int) -> int:
     return HASHED_PROOF_LENGTH
 
 
+@dataclass
+class MortalNonce:
+    deadline: int
+    submission_finished: bool = False
+
+
 class NonceCache:
     """Per-account next-nonce cache for pipelined submissions.
 
@@ -104,14 +111,17 @@ class NonceCache:
         self,
         session: RpcSession,
         finalized_nonce: Callable[[str], Awaitable[int]] | None = None,
+        finalized_height: Callable[[], Awaitable[int]] | None = None,
     ):
         self._session = session
         self._finalized_nonce = finalized_nonce
+        self._finalized_height = finalized_height
         self._nonces: dict[str, int] = {}
         # A high-water mark covers consecutive reservations. Ranges record the
         # nonces we skipped or released so a retreating pool nonce can reopen them.
         self._gaps: dict[str, list[range]] = {}
         self._next_gap_cleanup: dict[str, int] = {}
+        self._mortal: dict[str, dict[int, MortalNonce]] = {}
         self._tokens: dict[str, object] = {}
         self._lock = asyncio.Lock()
 
@@ -127,6 +137,7 @@ class NonceCache:
         async with self._lock:
             observed = await self._session.request("account_nextIndex", [address])
             await self._prune_finalized_gaps(address, observed)
+            await self._release_expired_mortal_nonces(address, observed)
             first = max(observed, self._nonces.get(address, -1) + 1)
             for gap in self._gaps.get(address, ()):
                 if gap.stop > observed:
@@ -158,7 +169,7 @@ class NonceCache:
         if self._finalized_nonce is None:
             return
         threshold = self._next_gap_cleanup.get(address, self._GAP_CLEANUP_INTERVAL)
-        if len(self._gaps.get(address, ())) < threshold:
+        if self._cleanup_size(address) < threshold:
             return
         try:
             finalized = await self._finalized_nonce(address)
@@ -169,10 +180,37 @@ class NonceCache:
             # be checked and try again after more ranges accumulate.
             pass
         else:
-            self._remove_gaps(address, 0, min(finalized, observed))
-        self._next_gap_cleanup[address] = (
-            len(self._gaps.get(address, ())) + self._GAP_CLEANUP_INTERVAL
-        )
+            consumed_before = min(finalized, observed)
+            self._remove_gaps(address, 0, consumed_before)
+            self._forget_consumed_mortal_nonces(address, consumed_before)
+        self._next_gap_cleanup[address] = self._cleanup_size(address) + self._GAP_CLEANUP_INTERVAL
+
+    def _cleanup_size(self, address: str) -> int:
+        return len(self._gaps.get(address, ())) + len(self._mortal.get(address, {}))
+
+    def track_mortal_submission(self, address: str, nonce: int, deadline: int) -> MortalNonce:
+        tracked = MortalNonce(deadline)
+        self._mortal.setdefault(address, {})[nonce] = tracked
+        return tracked
+
+    def _forget_consumed_mortal_nonces(self, address: str, consumed_before: int) -> None:
+        tracked = self._mortal.get(address, {})
+        for nonce in tuple(tracked):
+            if nonce < consumed_before:
+                tracked.pop(nonce)
+
+    async def _release_expired_mortal_nonces(self, address: str, observed: int) -> None:
+        tracked = self._mortal.get(address, {})
+        blocked = tracked.get(observed)
+        if self._finalized_height is None or blocked is None or not blocked.submission_finished:
+            return
+        try:
+            finalized = await self._finalized_height()
+        except SubstrateRequestException:
+            return
+        for nonce, item in tuple(tracked.items()):
+            if nonce >= observed and item.submission_finished and item.deadline <= finalized:
+                self.release(address, nonce, 1)
 
     def _remove_gaps(self, address: str, first: int, end: int) -> None:
         gaps = self._gaps.get(address)
@@ -213,6 +251,9 @@ class NonceCache:
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
         end = first + count
+        tracked = self._mortal.get(address, {})
+        for nonce in range(first, end):
+            tracked.pop(nonce, None)
         gaps = self._gaps.get(address, ())
         merged = []
         for gap in gaps:
@@ -231,6 +272,7 @@ class NonceCache:
         self._nonces.pop(address, None)
         self._gaps.pop(address, None)
         self._next_gap_cleanup.pop(address, None)
+        self._mortal.pop(address, None)
         self._tokens.pop(address, None)
 
     def token(self, address: str) -> object | None:
@@ -256,6 +298,7 @@ class NonceCache:
                 self.clear(address)
             elif finalized:
                 self._remove_gaps(address, 0, nonce + 1)
+                self._forget_consumed_mortal_nonces(address, nonce + 1)
                 self._next_gap_cleanup.pop(address, None)
 
 
@@ -436,11 +479,19 @@ def attach_signature(
         tip_asset_id=unsigned.tip_asset_id,
         metadata_hash_enabled=unsigned.metadata_hash is not None,
     )
+    deadline = None
+    if isinstance(unsigned.era, dict) and "current" in unsigned.era and "phase" not in unsigned.era:
+        # The encoded era rounds the period to a power of two and may
+        # quantize the birth block down. Current + period is an upper bound.
+        period = int(unsigned.era["period"])
+        normalized_period = min(65536, max(4, 1 << max(0, period - 1).bit_length()))
+        deadline = int(unsigned.era["current"]) + normalized_period
     return SignedExtrinsic(
         data=data,
         extrinsic_hash=extrinsic_hash,
         signer_address=unsigned.address,
         nonce=unsigned.nonce,
+        mortal_era_deadline=deadline,
     )
 
 
