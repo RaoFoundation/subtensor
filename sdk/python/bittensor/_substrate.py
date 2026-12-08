@@ -709,7 +709,8 @@ class RpcSubstrate:
             return None
         expires_at = await self.query("MevShield", "NextKeyExpiresAt", block_hash=head)
         if expires_at is None:
-            return None
+            # The pallet sets both together; a key without one cannot be used safely.
+            raise ChainError("MEV Shield NextKey has no NextKeyExpiresAt")
         key = bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
         return key, int(expires_at)
 

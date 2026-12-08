@@ -187,18 +187,18 @@ async def _next_block(substrate: Substrate, after: int) -> None:
     """Wait up to two block times for a block above ``after``.
 
     The wait only lines the key read up with a block's arrival; a chain that
-    produces no block in time, or a head subscription that fails, leaves the
-    key read where it is.
+    produces no block in time, or a head read that fails, leaves the key read
+    where it is. Polling sees every new head, which a stalled subscription would not.
     """
 
-    async def wait() -> None:
-        async for update in substrate.blocks():
-            if update["header"]["number"] > after:
-                return
+    async def wait(interval: float) -> None:
+        while await substrate.block_number() <= after:
+            await asyncio.sleep(interval)
 
     with contextlib.suppress(asyncio.TimeoutError, ChainError, RpcConnectionError):
-        timeout = 2 * await substrate.block_time()
-        await asyncio.wait_for(wait(), timeout)
+        block_time = await substrate.block_time()
+        # About once a second on mainnet's 12-second blocks.
+        await asyncio.wait_for(wait(block_time / 12), 2 * block_time)
 
 
 async def _prepare_shielded_signer(keypair) -> None:
@@ -1563,7 +1563,7 @@ class Executor:
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
         # Find a missing Shield before anything is signed.
-        await self._shield_key()
+        _, key_expires_at = await self._shield_key()
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
@@ -1588,18 +1588,21 @@ class Executor:
             era_start = await self.substrate.finalized_block_number()
             # The chain rounds the era period up to a power of two, at least 4.
             inner_end = era_start + max(4, 1 << (period - 1).bit_length())
-            inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
-                call, keypair, era_start=era_start, **inner_options
-            )
-            # The key is accepted in one block only, so read it after the inner
-            # approval. A person approves the carrier next: reading the key as a
-            # block arrives gives that approval the whole window, when the inner
-            # extrinsic outlives a carrier landing three blocks on.
-            if hasattr(keypair, "shield_stage"):
-                head = await self.substrate.block_number()
-                if head + 3 < inner_end:
-                    await _next_block(self.substrate, head)
-            pubkey, key_expires_at = await self._shield_key()
+            # Key expiries only grow, so a carrier that could not land with the
+            # first key never asks anyone to approve the inner extrinsic.
+            if key_expires_at - 1 < inner_end:
+                inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
+                    call, keypair, era_start=era_start, **inner_options
+                )
+                # The key is accepted in one block only, so read it after the inner
+                # approval. A person approves the carrier next: reading the key as a
+                # block arrives gives that approval the whole window, when the inner
+                # extrinsic outlives a carrier landing three blocks on.
+                if hasattr(keypair, "shield_stage"):
+                    head = await self.substrate.block_number()
+                    if head + 3 < inner_end:
+                        await _next_block(self.substrate, head)
+                pubkey, key_expires_at = await self._shield_key()
             if key_expires_at - 1 >= inner_end:
                 self._abandon_shielded_nonces(keypair, nonce)
                 message = (

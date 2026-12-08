@@ -15,7 +15,7 @@ from bittensor.cli.context import _can_pay_fee_in_alpha
 from bittensor.cli.main import app
 from bittensor.cli.output import Output
 from bittensor.error_map import ErrorCode
-from bittensor.executor import Executor
+from bittensor.executor import Executor, _next_block
 from bittensor.ledger import LedgerSigner
 from bittensor.result import ChainError, ExtrinsicResult, RpcConnectionError, RpcPolicyError
 from bittensor.sp_core import Keypair
@@ -58,14 +58,12 @@ async def test_key_is_read_after_the_inner_approval(
         stages.append(getattr(signer, "shield_stage", None))
         return await submit_carrier(*args, **kwargs)
 
-    async def blocks(*, finalized=False):
-        while True:
-            yield {"header": {"number": substrate.block}}
-            substrate.block += 1
+    async def next_block(_seconds):
+        substrate.block += 1
 
     monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
     monkeypatch.setattr(substrate, "submit", record_submit)
-    monkeypatch.setattr(substrate, "blocks", blocks)
+    monkeypatch.setattr("bittensor.executor.asyncio.sleep", next_block)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
     signer = LedgerSigner() if ledger else dev_wallet().coldkey
@@ -91,19 +89,37 @@ async def test_key_is_read_after_the_inner_approval(
         assert signer.shield_stage == 0
 
 
-async def no_blocks(*, finalized=False):
-    return
-    yield
+async def same_head():
+    return 100
 
 
-async def stalled_blocks(*, finalized=False):
+async def stalled_head():
     await asyncio.Event().wait()
-    yield
 
 
-async def dropped_blocks(*, finalized=False):
-    raise RpcConnectionError("subscription dropped")
-    yield
+async def failed_head():
+    raise RpcConnectionError("connection dropped")
+
+
+@pytest.mark.parametrize("ledger", [False, True])
+async def test_lagging_finality_refuses_before_the_first_approval(monkeypatch, ledger):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    substrate.finalized = 94  # the inner era would end at 102, the first block a carrier could use
+    monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else dev_wallet().coldkey
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.error.name == "ShieldInnerExpired"
+    substrate.sign_extrinsic.assert_not_awaited()
+    assert not substrate.submissions
 
 
 @pytest.mark.parametrize("ledger", [False, True])
@@ -129,11 +145,15 @@ async def test_missing_key_fails_before_signing(monkeypatch, ledger):
     assert (released, cleared) == ([], [])
 
 
-@pytest.mark.parametrize("blocks", [no_blocks, stalled_blocks, dropped_blocks])
-async def test_no_new_block_still_submits_with_the_current_key(monkeypatch, blocks):
+@pytest.mark.parametrize("head", [same_head, stalled_head, failed_head])
+async def test_the_block_wait_gives_up_quietly(head):
+    substrate = SimpleNamespace(block_time=AsyncMock(return_value=0.01), block_number=head)
+    await _next_block(substrate, 100)
+
+
+async def test_no_new_block_still_submits_with_the_current_key(monkeypatch):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
-    monkeypatch.setattr(substrate, "blocks", blocks)
     monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
@@ -326,11 +346,12 @@ async def test_key_and_expiry_are_read_at_one_block():
     assert {call.kwargs["block_hash"] for call in substrate.query.await_args_list} == {"0xhead"}
 
 
-async def test_key_without_an_expiry_is_no_key():
+async def test_a_key_without_an_expiry_is_an_error():
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate.block_hash = AsyncMock(return_value="0xhead")
     substrate.query = AsyncMock(side_effect=["0x" + "00" * 1184, None])
-    assert await substrate.mev_next_key() is None
+    with pytest.raises(ChainError, match="no NextKeyExpiresAt"):
+        await substrate.mev_next_key()
 
 
 @pytest.mark.parametrize(
