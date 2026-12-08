@@ -576,6 +576,8 @@
         );
         startCamera();
       } else if (message.type === "warm-up") {
+        moreComing = false;
+        lastSignature = null;
         setState("signing");
         show("Get ready", "Unlock Polkadot Vault and open its scanner — the transaction QR appears here in a moment.");
         startCamera();
@@ -590,6 +592,8 @@
         show("Show the QR", "Open the key in Polkadot Vault and hold its address QR up to the camera.");
         startCamera();
       } else if (message.type === "result") {
+        moreComing = false;
+        lastSignature = null;
         finished = true;
         stopCamera();
         if (frameTimer) clearInterval(frameTimer);
