@@ -612,6 +612,47 @@ async def test_higher_reservation_can_prove_a_second_nonce_reset(late_receipt):
     assert await cache.next_for("account") == 3
 
 
+@pytest.mark.parametrize("deadline", [None, 110])
+async def test_finalized_nonce_cleanup_keeps_live_signatures_through_reaping(deadline, monkeypatch):
+    request = AsyncMock(return_value=3)
+    account_nonce = AsyncMock(return_value=3)
+    finalized_height = AsyncMock(return_value=104)
+    finalized_state = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 104, 0)
+        )
+    )
+    cache = NonceCache(
+        SimpleNamespace(request=request), account_nonce, finalized_height, finalized_state
+    )
+    monkeypatch.setattr(cache, "_GAP_CLEANUP_INTERVAL", 1)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, deadline).finish()
+    await cache.included(
+        "account",
+        2,
+        cache.token("account"),
+        finalized=True,
+        block_number=100,
+        block_hash="0xfinal",
+    )
+    assert await cache.next_for("account") == 3
+    account_nonce.assert_awaited()
+
+    request.return_value = 0
+    account_nonce.return_value = 0
+    assert await cache.next_for("account") == 0
+    assert await cache.next_for("account") == 1
+    request.return_value = 2
+    if deadline is None:
+        with pytest.raises(ValueError, match="nonce 2 is still reserved"):
+            await cache.next_for("account")
+    else:
+        assert await cache.next_for("account") == 4
+        finalized_height.return_value = 110
+        assert await cache.next_for("account") == 2
+
+
 async def test_reaped_account_reports_immortal_nonce_block_instead_of_skipping_it():
     request = AsyncMock(return_value=3)
     finalized_state = AsyncMock(

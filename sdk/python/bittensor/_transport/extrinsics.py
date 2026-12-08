@@ -326,6 +326,12 @@ class NonceCache:
         if self._cleanup_size(address) < threshold:
             return
         try:
+            finalized_height = (
+                await self._finalized_height()
+                if self._finalized_height is not None
+                and (self._mortal.get(address) or self._replacements.get(address))
+                else None
+            )
             finalized = await self._finalized_nonce(address)
             if observed is None:
                 observed = await self._session.request("account_nextIndex", [address])
@@ -336,7 +342,7 @@ class NonceCache:
         else:
             consumed_before = min(finalized, observed)
             self._remove_gaps(address, 0, consumed_before)
-            self._forget_consumed_mortal_nonces(address, consumed_before)
+            self._forget_expired_consumed_nonces(address, consumed_before, finalized_height)
         self._next_gap_cleanup[address] = self._cleanup_size(address) + self._GAP_CLEANUP_INTERVAL
 
     def _cleanup_size(self, address: str) -> int:
@@ -390,12 +396,21 @@ class NonceCache:
             if nonce not in self._mortal.get(address, {}):
                 self._record_gap(address, nonce, nonce + 1)
 
-    def _forget_consumed_mortal_nonces(self, address: str, consumed_before: int) -> None:
-        for table in (self._mortal, self._replacements):
-            tracked = table.get(address, {})
-            for nonce in tuple(tracked):
-                if nonce < consumed_before:
-                    tracked.pop(nonce)
+    def _forget_expired_consumed_nonces(
+        self, address: str, consumed_before: int, finalized_height: int | None
+    ) -> None:
+        if finalized_height is None:
+            return
+        owners = self._mortal.get(address, {})
+        replacements = self._replacements.get(address, {})
+        for nonce in owners.keys() | replacements.keys():
+            if nonce >= consumed_before:
+                continue
+            # The signature may be usable again if the account is reaped.
+            deadline = self._reusable_after(address, nonce)
+            if deadline is not None and deadline <= finalized_height:
+                owners.pop(nonce, None)
+                replacements.pop(nonce, None)
 
     def _reusable_after(self, address: str, nonce: int) -> int | None:
         owner = self._mortal.get(address, {}).get(nonce)
@@ -430,7 +445,7 @@ class NonceCache:
                 return observed
             if self._finalized_nonce is not None:
                 consumed_before = await self._finalized_nonce(address)
-                self._forget_consumed_mortal_nonces(address, consumed_before)
+                self._forget_expired_consumed_nonces(address, consumed_before, finalized)
                 observed = max(observed, consumed_before)
         except SubstrateRequestException:
             return observed
@@ -578,15 +593,16 @@ class NonceCache:
                     self._remember_inclusion(pending, block_hash, receipt)
             if not latest:
                 return
-            if self._nonces.get(address, -1) <= nonce:
-                # A fork can retract this inclusion while the original or
-                # a replacement still has a valid signature.
-                if finalized or not tracked:
-                    self.clear(address)
-            elif finalized:
+            if finalized:
                 self._remove_gaps(address, 0, nonce + 1)
-                self._forget_consumed_mortal_nonces(address, nonce + 1)
+                self._forget_expired_consumed_nonces(address, nonce + 1, block_number)
                 self._next_gap_cleanup.pop(address, None)
+            # With live signatures, retain evidence for a possible reaping
+            # even if this was the last nonce and the receipt is finalized.
+            if self._nonces.get(address, -1) <= nonce and not (
+                self._mortal.get(address) or self._replacements.get(address)
+            ):
+                self.clear(address)
 
 
 def signer_payload_json(
