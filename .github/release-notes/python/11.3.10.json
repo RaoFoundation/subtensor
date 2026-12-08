@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.10"},
+    {"name": "bittensor-core", "version": "0.1.17"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v500-upgrade/page.tsx",
+  "public_path": "/releases/v500-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.10 and bittensor-core 0.1.17 ship the paired Python SDK release for runtime spec 500, carrying forward the V499 SDK and native core changes on the V500 release train."
+}
