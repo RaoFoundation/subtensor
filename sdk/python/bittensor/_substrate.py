@@ -871,7 +871,7 @@ class RpcSubstrate:
         if expired:
             self._abandon_nonce(keypair.ss58_address, reservation, reset_nonce_cache)
             message = (
-                "the MEV Shield key no longer has enough time for the carrier to land; "
+                "the MEV Shield carrier missed its expected inclusion window; "
                 "nothing was broadcast — submit again"
             )
             return ExtrinsicResult(
@@ -892,6 +892,8 @@ class RpcSubstrate:
     async def _shield_carrier_has_time(self, expires_at: int) -> bool:
         # Use the timestamp and height of the same best block. An RPC can still
         # report that block while a producer is already building the last valid slot.
+        # The same observation can also mean a missed slot. Err on the side of a
+        # confirmed safe retry when the endpoint cannot distinguish the two.
         head = await self.block_hash()
         remaining = expires_at - 1 - await self.raw.get_block_number(head)
         if remaining <= 0:
