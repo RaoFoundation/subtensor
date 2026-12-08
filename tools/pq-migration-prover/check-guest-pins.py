@@ -28,8 +28,15 @@ def array_pin(source, constant):
     return bytes(int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})", match[1])).hex()
 
 
+EXPECTED_GUESTS = {"pq-guest-r0", "pq-ledger-guest-r0", "pq-evm-guest-r0"}
+
 with (TOOLS / "guests.toml").open("rb") as stream:
-    guests = tomllib.load(stream)["guest"]
+    guests = tomllib.load(stream).get("guest", [])
+seen_names = [guest.get("name") for guest in guests]
+if len(seen_names) != len(set(seen_names)) or set(seen_names) != EXPECTED_GUESTS:
+    errors.append(
+        f"unexpected guest roster in guests.toml: {seen_names!r} != {sorted(EXPECTED_GUESTS)!r}"
+    )
 proof_source = (ROOT / "pallets/pq-keys/src/proof.rs").read_text() + (
     ROOT / "pallets/pq-keys/src/risc0.rs"
 ).read_text()

@@ -1527,11 +1527,24 @@ class Executor:
             raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
 
         await _prepare_shielded_signer(keypair)
+        is_pq_mig = getattr(keypair, "is_pq_migration", False)
+        if is_pq_mig:
+            from . import pq_migration as _pq_migration
+
+            await _pq_migration.verify_binding(self.substrate, keypair)
+            if getattr(keypair, "is_p384_rolling", False) or getattr(
+                keypair, "is_pq_commitment_reveal", False
+            ):
+                raise ValueError(
+                    "MEV Shield is not supported for P-384 rolling or unrevealed ML-DSA "
+                    "commitment signers; submit an unshielded transaction first"
+                )
+        is_registered_hashed = not is_pq_mig and keypair.crypto_type in REGISTERED_CRYPTO_TYPES
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
                 keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
             )
-            if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
+            if is_registered_hashed
             else None
         )
         nonce = (
@@ -1540,7 +1553,7 @@ class Executor:
             else await self.substrate.account_next_index(keypair.ss58_address)
         )
         inner_options = {"nonce": nonce + 1, "period": period}
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+        if is_registered_hashed:
             # The inner call consumes n+1 after its carrier. Rotating accounts
             # also advance generation; standard MS always signs at generation zero.
             inner_options["hashed_generation_offset"] = 1

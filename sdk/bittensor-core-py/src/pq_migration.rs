@@ -494,12 +494,41 @@ impl SlhPqMigrationKeypairPy {
             ),
         })
     }
-    fn save(&self, path: &str, password: &str, bound_address: &[u8]) -> PyResult<()> {
-        let plain = keys::slh_pq_keyfile_data(&self.inner, address(bound_address)?, 42)
-            .map_err(to_py_err)?;
+    #[pyo3(signature = (path, password, bound_address, overwrite=false))]
+    fn save(
+        &self,
+        path: &str,
+        password: &str,
+        bound_address: &[u8],
+        overwrite: bool,
+    ) -> PyResult<()> {
+        let plain = Zeroizing::new(
+            keys::slh_pq_keyfile_data(&self.inner, address(bound_address)?, 42)
+                .map_err(to_py_err)?,
+        );
         let encrypted = encrypt_keyfile_data(&plain, password).map_err(to_py_err)?;
-        fs::write(Path::new(path), encrypted)
-            .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))
+        let path = Path::new(path);
+        if path.exists() && !overwrite {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
+            }
+            return Err(pyo3::exceptions::PyFileExistsError::new_err(format!(
+                "refusing to overwrite existing keyfile {}",
+                path.display()
+            )));
+        }
+        bittensor_core::keyfiles::write_keyfile_atomic(path, &encrypted, overwrite).map_err(
+            |error| {
+                if path.exists() && !overwrite {
+                    pyo3::exceptions::PyFileExistsError::new_err(error.to_string())
+                } else {
+                    pyo3::exceptions::PyIOError::new_err(error.to_string())
+                }
+            },
+        )
     }
     #[staticmethod]
     #[pyo3(signature = (path, password, bound_address=None))]

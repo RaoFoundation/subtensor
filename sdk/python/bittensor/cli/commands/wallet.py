@@ -2265,6 +2265,11 @@ def migrate_wallet(
     confirm_wallet(app_ctx, help_text="Existing sr25519 wallet to migrate.")
     source = app_ctx.wallet()
     destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+    if Path(destination.coldkey_file.path).resolve() == Path(source.coldkey_file.path).resolve():
+        app_ctx.output.error(
+            "destination PQ wallet must differ from the source EC wallet to preserve the signing key"
+        )
+        raise typer.Exit(1)
     if not overwrite and (
         Path(destination.coldkey_file.path).exists()
         or Path(destination.coldkeypub_file.path).exists()
@@ -2510,10 +2515,9 @@ def pq_status(
         == "p384-rolling"
     ):
         try:
-            rolling_key = bittensor_core.P384RollingKeypair.recover(
+            rolling_key = pq.recover_rolling_keypair(
                 bytes(pq.unlock_pq_signer(wallet).pq_seed),
                 pq.public_bytes(commitment["hash"]),
-                1024,
             )
             rolling_index = rolling_key.index
             fp = pq.fingerprint(bytes(rolling_key.public_key))

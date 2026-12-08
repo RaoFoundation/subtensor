@@ -5,13 +5,19 @@ on:
     paths:
       - tools/pq-migration-prover/**
       - sdk/bittensor-core/guests/**
+      - sdk/bittensor-core/src/pq_guest.rs
       - pallets/pq-keys/src/risc0.rs
+      - pallets/pq-keys/src/proof.rs
+      - vendor/**
   push:
     branches: [main]
     paths:
       - tools/pq-migration-prover/**
       - sdk/bittensor-core/guests/**
+      - sdk/bittensor-core/src/pq_guest.rs
       - pallets/pq-keys/src/risc0.rs
+      - pallets/pq-keys/src/proof.rs
+      - vendor/**
   workflow_dispatch:
 
 permissions:
@@ -24,5 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/rust-setup
+      - name: Verify guest pins against manifest and runtime constants
+        run: python3 tools/pq-migration-prover/check-guest-pins.py
       - name: Rebuild every guest in the pinned Docker builder
         run: tools/pq-migration-prover/reproducible-build.sh verify --all

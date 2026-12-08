@@ -38,6 +38,39 @@ fn succinct_receipt_bytes(receipt: Receipt) -> Result<Vec<u8>, CoreError> {
     borsh::to_vec(&receipt).map_err(prover_err)
 }
 
+struct PrivateSegmentDir(std::path::PathBuf);
+
+impl PrivateSegmentDir {
+    fn create() -> Result<Self, CoreError> {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(prover_err)?;
+        let mut name = String::from("bt-pq-segments-");
+        for byte in nonce {
+            use std::fmt::Write as _;
+            let _ = write!(&mut name, "{byte:02x}");
+        }
+        let path = std::env::temp_dir().join(name);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(prover_err)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateSegmentDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Produce the Borsh succinct receipt consumed by `pallet_pq_keys::Risc0Verifier`.
 /// The mini-secret statement binds the classical key and the domain-separated,
 /// algorithm-tagged commitment of the caller's public key. The proof does not
@@ -69,7 +102,9 @@ pub fn migrate_proof(
         pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
     };
+    let segment_dir = PrivateSegmentDir::create()?;
     let env = ExecutorEnv::builder()
+        .segment_path(segment_dir.path())
         .write(&input)
         .map_err(prover_err)?
         .write(mini_secret)
@@ -141,7 +176,9 @@ pub fn prove_ledger_migration(
         pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
     };
+    let segment_dir = PrivateSegmentDir::create()?;
     let env = ExecutorEnv::builder()
+        .segment_path(segment_dir.path())
         .write(&input)
         .map_err(prover_err)?
         .write(&seed.as_slice())
@@ -184,7 +221,9 @@ pub fn prove_evm_migration(
         pq_public_hash: key_commitment_hash(alg, pq_public),
         genesis_hash,
     };
+    let segment_dir = PrivateSegmentDir::create()?;
     let env = ExecutorEnv::builder()
+        .segment_path(segment_dir.path())
         .write(&input)
         .map_err(prover_err)?
         .write(&seed.as_slice())

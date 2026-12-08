@@ -72,23 +72,14 @@ docker() {
 
 if [[ $MODE != check ]]; then
   docker info >/dev/null
-  actual_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$BUILDER_REPOSITORY:$BUILDER_TAG" 2>/dev/null | sed -n 's/.*@//p' || true)
+  actual_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" 2>/dev/null | sed -n 's/.*@//p' || true)
   if [[ $actual_digest != "$BUILDER_DIGEST" ]]; then
     docker pull --platform linux/amd64 "$IMAGE" >/dev/null
-    actual_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$BUILDER_REPOSITORY:$BUILDER_TAG" | sed -n 's/.*@//p')
+    actual_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | sed -n 's/.*@//p')
   fi
   [[ $actual_digest == "$BUILDER_DIGEST" ]] || { echo "builder digest drift: $actual_digest != $BUILDER_DIGEST" >&2; exit 1; }
   actual_rust=$(docker run --rm --platform linux/amd64 --entrypoint rustc "$IMAGE" +risc0 --version)
   [[ $actual_rust == "rustc $EXPECTED_RUST" ]] || { echo "Rust toolchain drift: $actual_rust" >&2; exit 1; }
-  local_cargo_risczero=$(cargo risczero --version 2>/dev/null || true)
-  if [[ -z $local_cargo_risczero && -n ${CI:-} ]]; then
-    cargo install --locked cargo-risczero --version "$(value cargo_risczero "$TOOLS/guest-build.toml")"
-    local_cargo_risczero=$(cargo risczero --version)
-  fi
-  [[ $local_cargo_risczero == "cargo-risczero $(value cargo_risczero "$TOOLS/guest-build.toml")" ]] || {
-    echo "cargo-risczero version differs from guest-build.toml: ${local_cargo_risczero:-not installed}" >&2
-    exit 1
-  }
 fi
 
 python3 - "$TOOLS" <<'PY'

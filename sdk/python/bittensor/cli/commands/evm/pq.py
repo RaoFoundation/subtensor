@@ -358,22 +358,18 @@ def bind(
             app_ctx.output.message(generated_mnemonic)
             app_ctx.output.alert("Without this phrase the PQ wallet cannot be recovered.")
         password = _password(app_ctx, stdin=password_stdin, confirm=True)
-        try:
-            linked = SimpleNamespace(
-                coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
-            )
-            save_wallet(
-                key, linked, destination, password, pq_key_type=migration_type, overwrite=overwrite
-            )
-            metadata = json.loads(public_keyfile.read_text())
-            metadata["h160"] = "0x" + derived["h160"].hex()
-            from ....keyfiles import Keyfile
-
-            Keyfile(str(public_keyfile))._write_data(json.dumps(metadata).encode(), overwrite=True)
-        except BaseException:
-            keyfile.unlink(missing_ok=True)
-            public_keyfile.unlink(missing_ok=True)
-            raise
+        linked = SimpleNamespace(
+            coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+        )
+        save_wallet(
+            key,
+            linked,
+            destination,
+            password,
+            pq_key_type=migration_type,
+            overwrite=overwrite,
+            extra_public_fields={"h160": "0x" + derived["h160"].hex()},
+        )
         fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
         app_ctx.output.detail("PQ EVM binding", fields)
     except (ValueError, OSError, json.JSONDecodeError) as error:

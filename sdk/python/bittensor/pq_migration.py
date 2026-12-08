@@ -32,11 +32,24 @@ def normalize_scheme(scheme: str) -> str:
 
 
 def keypair_class(scheme: str):
-    if scheme == "ml-dsa-65":
+    if scheme in ("ml-dsa-65", "p384-rolling"):
         return bittensor_core.PqMigrationKeypair
     if scheme == "slh-dsa-shake-128s":
         return bittensor_core.SlhPqMigrationKeypair
     raise ValueError(f"unsupported PQ migration scheme: {scheme}")
+
+
+def recover_rolling_keypair(seed: bytes, expected: bytes, hint: int | None = None):
+    """Recover a P-384 rolling keypair with adaptive scan expansion beyond 1,024."""
+    limit = max(1024, (hint or 0) + 1024)
+    max_limit = 1_048_576
+    while True:
+        try:
+            return bittensor_core.P384RollingKeypair.recover(seed, expected, limit)
+        except ValueError:
+            if limit >= max_limit:
+                raise
+            limit = min(limit * 2, max_limit)
 
 
 def wallet_scheme(wallet: Wallet) -> str | None:
@@ -216,7 +229,7 @@ async def verify_binding(substrate, signer) -> None:
                 raise ValueError(f"on-chain commitment is {algorithm}, not P384Rolling")
             seed = signer._rolling_recovery_seed()
             expected = public_bytes(stored_commitment["hash"])
-            signer._signer = bittensor_core.P384RollingKeypair.recover(seed, expected, 1024)
+            signer._signer = recover_rolling_keypair(seed, expected, signer.cached_index)
             signer.cached_index = signer._signer.index
             return
         if algorithm not in ("MlDsa65", "mlDsa65"):
@@ -244,6 +257,7 @@ def save_wallet(
     *,
     pq_key_type: str = "ml-dsa-65",
     overwrite: bool = False,
+    extra_public_fields: dict[str, object] | None = None,
 ) -> None:
     """Save only the derived PQ seed; retain the ordinary linked public keyfile."""
     from .keyfiles import Keyfile
@@ -257,8 +271,8 @@ def save_wallet(
         path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
     }
     public_overwrite = source is destination or overwrite
-    destination._set_coldkeypub(source.coldkeypub, overwrite=public_overwrite)
     try:
+        destination._set_coldkeypub(source.coldkeypub, overwrite=public_overwrite)
         key.save(
             destination.coldkey_file.path,
             password,
@@ -270,6 +284,8 @@ def save_wallet(
             seed = bytes(key.pq_seed_bytes)
             key = bittensor_core.P384RollingKeypair.from_mini_secret(seed, 0)
         data.update(pqPublicKey="0x" + bytes(key.public_key).hex(), pqKeyType=pq_key_type)
+        if extra_public_fields:
+            data.update(extra_public_fields)
         Keyfile(str(public_path))._write_data(json.dumps(data).encode(), overwrite=True)
     except BaseException:
         for path, contents in previous.items():
