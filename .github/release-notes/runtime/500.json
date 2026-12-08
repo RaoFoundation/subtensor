@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 500,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v500-upgrade/page.tsx",
+  "public_path": "/releases/v500-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V500 raises the runtime spec version from 499 to 500 and keeps transaction version 2. Relative to V499 there are no new runtime calls, storage migrations, or parameter changes. Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
+}
