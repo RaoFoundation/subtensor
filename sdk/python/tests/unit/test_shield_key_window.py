@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from typer.testing import CliRunner
 
+import bittensor.executor
 from bittensor._substrate import RpcSubstrate
 from bittensor._transport.errors import RpcPolicyRejection
 from bittensor._transport.interface import SubstrateConnection
@@ -64,7 +65,17 @@ async def test_key_is_read_after_the_inner_approval(
     monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
     monkeypatch.setattr(substrate, "submit", record_submit)
     monkeypatch.setattr("bittensor.executor.asyncio.sleep", next_block)
-    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    encrypted_to = []
+
+    async def key_of_this_block():
+        return str(substrate.block).encode(), substrate.block + 3
+
+    def encrypt(pubkey, *_a, **_k):
+        encrypted_to.append(pubkey)
+        return b"sealed"
+
+    monkeypatch.setattr(substrate, "mev_next_key", key_of_this_block)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", encrypt)
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
     signer = LedgerSigner() if ledger else dev_wallet().coldkey
     submit = Executor(substrate)._submit_encrypted_call(
@@ -83,6 +94,7 @@ async def test_key_is_read_after_the_inner_approval(
     else:
         await submit
         assert substrate.submissions[-1][2]["shield_key_expires_at"] == expires_at
+        assert encrypted_to == [str(expires_at - 3).encode()]
     if ledger:
         assert stages == [1, 2]
         # A reused signer must not label its next request as part of this pair.
@@ -102,10 +114,21 @@ async def failed_head():
 
 
 @pytest.mark.parametrize("ledger", [False, True])
-async def test_lagging_finality_refuses_before_the_first_approval(monkeypatch, ledger):
+@pytest.mark.parametrize("warmup_blocks", [0, 6])
+async def test_lagging_finality_refuses_before_the_first_approval(
+    monkeypatch, ledger, warmup_blocks
+):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
-    substrate.finalized = 94  # the inner era would end at 102, the first block a carrier could use
+    # The inner era ends at the first block a carrier could use: 102, or 108 after the warm-up.
+    substrate.finalized = 94 + warmup_blocks
+    prepare = bittensor.executor._prepare_shielded_signer
+
+    async def slow_warmup(keypair):
+        substrate.block += warmup_blocks
+        await prepare(keypair)
+
+    monkeypatch.setattr("bittensor.executor._prepare_shielded_signer", slow_warmup)
     monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
     signer = LedgerSigner() if ledger else dev_wallet().coldkey

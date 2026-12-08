@@ -1563,7 +1563,7 @@ class Executor:
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
         # Find a missing Shield before anything is signed.
-        _, key_expires_at = await self._shield_key()
+        await self._shield_key()
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
@@ -1588,6 +1588,7 @@ class Executor:
             era_start = await self.substrate.finalized_block_number()
             # The chain rounds the era period up to a power of two, at least 4.
             inner_end = era_start + max(4, 1 << (period - 1).bit_length())
+            _, key_expires_at = await self._shield_key()
             # Key expiries only grow, so a carrier that could not land with the
             # first key never asks anyone to approve the inner extrinsic.
             if key_expires_at - 1 < inner_end:
