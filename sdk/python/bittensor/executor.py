@@ -1562,6 +1562,7 @@ class Executor:
         period: int,
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
+        expected_spec_version: Optional[int] = None,
     ) -> ExtrinsicResult:
         """Encrypt ``call`` as a shielded inner extrinsic and submit the carrier."""
         try:
@@ -1572,6 +1573,7 @@ class Executor:
                 period=period,
                 wait_for_inclusion=wait_for_inclusion,
                 wait_for_finalization=wait_for_finalization,
+                expected_spec_version=expected_spec_version,
             )
         finally:
             if hasattr(keypair, "shield_stage"):
@@ -1586,6 +1588,7 @@ class Executor:
         period: int,
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
+        expected_spec_version: Optional[int] = None,
     ) -> ExtrinsicResult:
         # Find a missing Shield before anything is signed.
         await self._shield_key()
@@ -1602,7 +1605,12 @@ class Executor:
             if snapshot is not None
             else await self.substrate.account_next_index(keypair.ss58_address)
         )
-        inner_options = {"nonce": nonce + 1, "period": period}
+        spec_guard = (
+            {}
+            if expected_spec_version is None
+            else {"expected_spec_version": expected_spec_version}
+        )
+        inner_options = {"nonce": nonce + 1, "period": period, **spec_guard}
         if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
             # The inner call consumes n+1 after its carrier. Rotating accounts
             # also advance generation; standard MS always signs at generation zero.
@@ -1649,6 +1657,11 @@ class Executor:
                     {"ciphertext": ciphertext},
                 )
             )
+            if expected_spec_version is not None and outer.spec_version != expected_spec_version:
+                raise ValueError(
+                    f"Carrier runtime specVersion {outer.spec_version} differs from reviewed "
+                    f"{expected_spec_version}; regenerate and review the proposal"
+                )
         except BaseException:
             self._abandon_shielded_nonces(keypair, nonce)
             raise
@@ -1664,6 +1677,7 @@ class Executor:
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
             shield_key_expires_at=key_expires_at,
+            **spec_guard,
             **({"hashed_signing_snapshot": snapshot} if snapshot is not None else {}),
         )
         release_reservation = not result.success and not result.data.get(

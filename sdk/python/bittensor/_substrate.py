@@ -277,6 +277,7 @@ class Substrate(Protocol):
         period: int,
         era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
+        expected_spec_version: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
         """A signed extrinsic's (raw bytes, 0x-hex hash), without submitting.
@@ -339,6 +340,7 @@ class Substrate(Protocol):
         era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
+        expected_spec_version: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
@@ -736,6 +738,7 @@ class RpcSubstrate:
         period: int,
         era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
+        expected_spec_version: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
         """Create a signed extrinsic and return its (raw bytes, 0x-hex hash) without submitting.
@@ -753,6 +756,11 @@ class RpcSubstrate:
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}
                     if hashed_signing_snapshot is not None
+                    else {}
+                ),
+                **(
+                    {"expected_spec_version": expected_spec_version}
+                    if expected_spec_version is not None
                     else {}
                 ),
             )
@@ -787,6 +795,7 @@ class RpcSubstrate:
         era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
+        expected_spec_version: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
@@ -818,6 +827,11 @@ class RpcSubstrate:
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}
                     if hashed_signing_snapshot is not None
+                    else {}
+                ),
+                **(
+                    {"expected_spec_version": expected_spec_version}
+                    if expected_spec_version is not None
                     else {}
                 ),
             )

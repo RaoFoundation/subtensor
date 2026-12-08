@@ -77,7 +77,7 @@ class Batch(Intent):
         self.signer = signers.pop()
         self.intents = [child.to_dict() for child in children]
         self._children = children
-        if any(child.op == "burned_register" for child in children):
+        if any(child.mev_shield_required for child in children):
             self.mev_shield_default = self.mev_shield_required = True
 
     async def build(self, substrate, wallet: Any):

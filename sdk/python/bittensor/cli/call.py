@@ -316,10 +316,10 @@ def call(
     ):
         raise typer.BadParameter("expected a 32-byte hex hash", param_hint="--expected-call-hash")
     if timepoint is not ... and (
-        not via_multisig or threshold < 2 or shield or len(app_ctx.signatory_wallets) > 1
+        not via_multisig or threshold < 2 or len(app_ctx.signatory_wallets) > 1
     ):
         raise typer.BadParameter(
-            "requires one unshielded approval of a multisig with threshold at least two",
+            "requires one approval of a multisig with threshold at least two",
             param_hint="--multisig-operation",
         )
     if expected_spec_version is not None and (timepoint is ... or expected_call_hash is None):

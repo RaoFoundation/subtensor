@@ -1,7 +1,7 @@
 """Burned registration always submits `register_limit` with a cost cap."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import typer
@@ -10,11 +10,12 @@ from bittensor import calls
 from bittensor.balance import Balance
 from bittensor.cli.call import _shield_policy_for_target
 from bittensor.cli.protected import _submit_protected_announcement
+from bittensor.client import Client
 from bittensor.executor import Executor
-from bittensor.intents import UNBOUNDED, Batch, BurnedRegister, MultisigExecute
+from bittensor.intents import UNBOUNDED, Batch, BurnedRegister, MultisigExecute, MultisigThreshold1
 from bittensor.result import BittensorError, ChainError
-from tests.harness.fake_substrate import FakeSubstrate
-from tests.harness.samples import BOB, BOB_HOT, dev_wallet
+from tests.harness.fake_substrate import FakeSubstrate, success_result
+from tests.harness.samples import ALICE, BOB, BOB_HOT, dev_wallet
 
 
 async def test_explicit_max_burn_is_the_limit():
@@ -95,3 +96,86 @@ async def test_typed_multisig_burned_registration_requires_fixed_ceiling():
     assert intent.mev_shield_required
     with pytest.raises(ValueError, match="explicit max_burn_tao"):
         await Executor(chain).execute(intent, dev_wallet())
+
+
+def test_batch_retains_required_shield_from_nested_multisig():
+    registration = BurnedRegister(1, BOB_HOT, max_burn_tao=2)
+    child = MultisigThreshold1(other_signatories=[BOB], call=registration.to_dict())
+    assert Batch([child]).mev_shield_required
+
+
+@pytest.mark.parametrize("mismatch", [None, "timepoint", "version"])
+async def test_shielded_multisig_registration_retains_review_guards(monkeypatch, mismatch):
+    chain = FakeSubstrate()
+    compose = chain.compose
+
+    async def versioned(call):
+        composed = await compose(call)
+        composed.spec_version = await chain.spec_version()
+        return composed
+
+    monkeypatch.setattr(chain, "compose", versioned)
+    chain.seed("System", "Account", [ALICE], {"data": {"free": 10**12}})
+    client = Client("local", substrate=chain)
+    group = await client.multisig([ALICE, BOB], 2)
+    call = calls.SubtensorModule.register_limit(netuid=1, hotkey=BOB_HOT, limit_price=2 * 10**9)
+    composed = await chain.compose(call)
+    call_hash = "0x" + composed.call_hash.hex()
+    when = {"height": 99, "index": 1}
+    chain.seed("Multisig", "Multisigs", [group.address, call_hash], {"when": when})
+    sign = AsyncMock(return_value=success_result())
+    monkeypatch.setattr(client._executor, "_submit_encrypted_call", sign)
+    expected_when = {**when, "index": 2} if mismatch == "timepoint" else when
+    expected_spec = await chain.spec_version() + int(mismatch == "version")
+
+    if mismatch:
+        error = ChainError if mismatch == "timepoint" else ValueError
+        with pytest.raises(error, match=mismatch if mismatch == "timepoint" else "specVersion"):
+            await group.approve(
+                call,
+                dev_wallet(),
+                expected_timepoint=expected_when,
+                expected_spec_version=expected_spec,
+            )
+        sign.assert_not_awaited()
+    else:
+        receipt = await group.approve(
+            call,
+            dev_wallet(),
+            expected_timepoint=expected_when,
+            expected_spec_version=expected_spec,
+        )
+        assert receipt.success
+        assert sign.await_args.args[0].params["maybe_timepoint"] == when
+        assert sign.await_args.kwargs["expected_spec_version"] == expected_spec
+
+
+async def test_shield_signs_both_envelopes_at_the_reviewed_runtime(monkeypatch):
+    chain = FakeSubstrate()
+    chain.mev_key = bytes(1184)
+    expected_spec = await chain.spec_version()
+    compose = chain.compose
+
+    async def versioned(call):
+        composed = await compose(call)
+        composed.spec_version = expected_spec
+        return composed
+
+    inner = AsyncMock(return_value=(b"inner", "0xinner"))
+    carrier = AsyncMock(return_value=success_result())
+    monkeypatch.setattr(chain, "compose", versioned)
+    monkeypatch.setattr(chain, "sign_extrinsic", inner)
+    monkeypatch.setattr(chain, "submit", carrier)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_kw: b"sealed")
+    result = await Executor(chain)._submit_encrypted_call(
+        b"registration",
+        dev_wallet().coldkey,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+        expected_spec_version=expected_spec,
+    )
+    assert result.success
+    assert inner.await_args.kwargs["expected_spec_version"] == expected_spec
+    assert carrier.await_args.kwargs["expected_spec_version"] == expected_spec
