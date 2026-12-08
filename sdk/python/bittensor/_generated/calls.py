@@ -656,7 +656,7 @@ class SubtensorModule:
 
     @staticmethod
     def swap_coldkey(new_coldkey: 'AccountId32') -> Call:
-        "Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.  Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call. While either coldkey has a swap announcement or dispute, the swap is refused until that swap finishes or root resets it.  The `ColdkeySwapped` event is emitted on successful swap."
+        "Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.  Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.  The `ColdkeySwapped` event is emitted on successful swap."
         return Call('SubtensorModule', 'swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod

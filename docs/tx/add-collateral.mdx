@@ -23,7 +23,7 @@ to clear unshielded at an unbounded AMM price.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_collateral`](/code/pallets/subtensor/src/macros/dispatches.rs#L3049-L3059) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_collateral`](/code/pallets/subtensor/src/macros/dispatches.rs#L3040-L3050) |
 
 ## Parameters
 
@@ -77,7 +77,7 @@ result = sub.execute_tool("add_collateral", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.add_collateral` — [`pallets/subtensor/src/macros/dispatches.rs#L3051`](/code/pallets/subtensor/src/macros/dispatches.rs#L3049-L3059):
+`SubtensorModule.add_collateral` — [`pallets/subtensor/src/macros/dispatches.rs#L3042`](/code/pallets/subtensor/src/macros/dispatches.rs#L3040-L3050):
 
 ```rust
 #[pallet::call_index(144)]

@@ -11,12 +11,12 @@ coldkey and moves everything the signing coldkey owns — balance, stake, and su
 once included. The revealed key must hash to exactly what
 the announcement committed to, and the call fails if the
 announcement delay has not elapsed, no announcement exists, or the swap
-is frozen by a dispute. Reserved TAO, such as proxy deposits, and proxy
-grants stay with the old coldkey.
+is frozen by a dispute. After it succeeds, the old coldkey is empty; all
+future operations sign with the new coldkey.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey_announced`](/code/pallets/subtensor/src/macros/dispatches.rs#L2479-L2552) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey_announced`](/code/pallets/subtensor/src/macros/dispatches.rs#L2470-L2543) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("swap_coldkey_announced", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.swap_coldkey_announced` — [`pallets/subtensor/src/macros/dispatches.rs#L2481`](/code/pallets/subtensor/src/macros/dispatches.rs#L2479-L2552):
+`SubtensorModule.swap_coldkey_announced` — [`pallets/subtensor/src/macros/dispatches.rs#L2472`](/code/pallets/subtensor/src/macros/dispatches.rs#L2470-L2543):
 
 ```rust
 #[pallet::call_index(126)]
@@ -144,6 +144,6 @@ pub fn swap_coldkey_announced(
 }
 ```
 
-Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1790), [`coldkey_swap_v2_policy_snapshot`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L579), [`do_announced_coldkey_swap`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L881).
+Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1790), [`coldkey_swap_v2_policy_snapshot`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L564), [`do_announced_coldkey_swap`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L857).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

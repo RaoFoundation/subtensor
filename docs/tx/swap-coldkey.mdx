@@ -9,19 +9,16 @@ Moves the signing coldkey's transferable TAO, stake, locks, subnet
 ownership, and hotkeys to `new_coldkey_ss58`, merging with any assets
 the destination already holds. Reserved TAO, such as proxy deposits, and
 proxy grants stay with the old coldkey. The destination must differ from the
-signing coldkey, must not be a hotkey, must not have a swap announcement or
-dispute of its own, must not hold active locks or keep a different lock mode
-on a subnet where the signing coldkey holds a lock, and the combined swap work
-must fit one call. A merge into a coldkey outside the signer's own chain of swaps
-grows its staking and owned hotkeys and its gamma deposits only as far as other
-coldkeys can.
+signing coldkey, must not be a hotkey, must not hold active locks or keep a
+different lock mode on a subnet where the signing coldkey holds a lock, and
+the combined swap work must fit one call.
 Only a completed swap is charged the key-swap cost (0.1 TAO, recycled).
 Irreversible once included. Before swapping, be certain you control the
 new coldkey and have its mnemonic backed up.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L938-L972) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_coldkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L936-L963) |
 
 ## Parameters
 
@@ -71,7 +68,7 @@ result = sub.execute_tool("swap_coldkey", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L940`](/code/pallets/subtensor/src/macros/dispatches.rs#L938-L972):
+`SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L938`](/code/pallets/subtensor/src/macros/dispatches.rs#L936-L963):
 
 ```rust
 #[pallet::call_index(71)]
@@ -87,30 +84,23 @@ pub fn swap_coldkey(
         old_coldkey != new_coldkey,
         Self::fail_with_weight(Error::<T>::NewColdKeyIsSameWithOld, base)
     );
-    // `CheckColdkeySwap` refuses this for signers with swap state, but `sudo_as` skips it.
-    // Merged work could keep a destination's own swap from executing.
-    let checked = base.saturating_add(T::DbWeight::get().reads(4));
-    ensure!(
-        !ColdkeySwapDisputes::<T>::contains_key(&old_coldkey)
-            && !ColdkeySwapDisputes::<T>::contains_key(&new_coldkey),
-        Self::fail_with_weight(Error::<T>::ColdkeySwapDisputed, checked)
-    );
-    ensure!(
-        !ColdkeySwapAnnouncements::<T>::contains_key(&old_coldkey)
-            && !ColdkeySwapAnnouncements::<T>::contains_key(&new_coldkey),
-        Self::fail_with_weight(Error::<T>::ColdkeySwapAnnounced, checked)
-    );
     Self::charge_swap_cost(&old_coldkey, Self::get_key_swap_cost()).map_err(|error| {
-        Self::fail_with_weight(error, checked.saturating_add(T::DbWeight::get().reads(2)))
+        Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
     })?;
     let work = Self::do_swap_coldkey_tracked(&old_coldkey, &new_coldkey).map_err(
-        |(done, error)| Self::fail_with_weight(error, checked.saturating_add(done)),
+        |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
     )?;
+
+    // We also clear any announcement, destination reservation, or dispute.
+    Self::release_coldkey_swap_destination_reservation(&old_coldkey);
+    ColdkeySwapAnnouncements::<T>::remove(&old_coldkey);
+    Self::set_coldkey_swap_v2_policy_snapshot(&old_coldkey, None);
+    ColdkeySwapDisputes::<T>::remove(old_coldkey);
 
     Ok((Some(Self::swap_coldkey_actual_weight(work)), Pays::Yes).into())
 }
 ```
 
-Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1790), [`charge_swap_cost`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L1130), [`get_key_swap_cost`](/code/pallets/subtensor/src/utils/misc.rs#L836).
+Delegates to [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1790), [`charge_swap_cost`](/code/pallets/subtensor/src/swap/swap_coldkey.rs#L1077), [`get_key_swap_cost`](/code/pallets/subtensor/src/utils/misc.rs#L836).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
