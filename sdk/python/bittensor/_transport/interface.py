@@ -1374,6 +1374,41 @@ class SubstrateConnection:
             alg = next(iter(alg), None)
         return alg in ("MlDsa65", "mlDsa65")
 
+    async def _resolve_transitioned_mldsa_variant(
+        self, keypair: Any, *, block_hash: Optional[str] = None
+    ) -> Optional[int]:
+        """Return 5 (committed) or 3 (revealed) if a rolling wallet transitioned to MlDsa65."""
+        if not getattr(keypair, "is_pq_migration", False) or getattr(
+            keypair, "is_p384_transition", False
+        ):
+            return None
+        try:
+            stored = await self.query(
+                "PqKeys", "PqCommitmentOf", [keypair.ss58_address], block_hash=block_hash
+            )
+        except AttributeError:
+            return None
+        if isinstance(stored, dict):
+            alg = stored.get("alg")
+            if isinstance(alg, dict):
+                alg = next(iter(alg), None)
+            if alg in ("MlDsa65", "mlDsa65"):
+                return 5
+            return None
+        try:
+            bound = await self.query(
+                "PqKeys", "PqKeyOf", [keypair.ss58_address], block_hash=block_hash
+            )
+        except AttributeError:
+            return None
+        if isinstance(bound, dict) and bound.get("public") is not None:
+            scheme = bound.get("scheme")
+            if isinstance(scheme, dict):
+                scheme = next(iter(scheme), None)
+            if scheme in ("MlDsa65", "mlDsa65"):
+                return 3
+        return None
+
     async def get_shielded_payment_info(self, call: Any, keypair: Keypair, *, period: int) -> dict:
         """Quote the real carrier tier without signing or disclosing the inner call.
 
@@ -1470,6 +1505,23 @@ class SubstrateConnection:
             block_hash = _block_hash
             effective_keypair: Any = keypair
             if (
+                getattr(keypair, "is_pq_migration", False)
+                and getattr(keypair, "is_p384_rolling", False)
+                and not getattr(keypair, "is_p384_transition", False)
+            ):
+                if _pq_reveal is not None:
+                    effective_keypair = _PqQuoteKeypair(
+                        keypair, crypto_type=5 if _pq_reveal else 3, reveal=_pq_reveal
+                    )
+                else:
+                    transitioned = await self._resolve_transitioned_mldsa_variant(
+                        keypair, block_hash=block_hash
+                    )
+                    if transitioned is not None:
+                        effective_keypair = _PqQuoteKeypair(
+                            keypair, crypto_type=transitioned, reveal=transitioned == 5
+                        )
+            elif (
                 getattr(keypair, "is_pq_migration", False)
                 and not getattr(keypair, "is_p384_rolling", False)
                 and getattr(keypair, "scheme", None) != "slh-dsa-shake-128s"

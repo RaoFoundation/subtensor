@@ -706,3 +706,106 @@ def test_submit_proof_package_completes_one_sided_evm_commitment(tmp_path):
     assert len(submitted) == 1
     assert submitted[0][1] == "migrate_h160_with_commitment"
     assert output.detail.call_args.args[1]["mirrored_key_verified"] is True
+
+
+# Offline --proof-out must never overwrite source/destination wallet keyfiles or existing files
+# silently (#82 follow-up).
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_offline_proof_out_refuses_to_overwrite_wallets_or_existing_files(tmp_path, monkeypatch):
+    genesis_hex = "0x" + "11" * 32
+    wallet_root = tmp_path / "wallets"
+    src_wallet = seed.wallets.open_wallet(name="source", path=str(wallet_root))
+    src_kp = pq.Keypair.create_from_seed(bytes([9]) * 32)
+    src_wallet._set_coldkey(
+        src_kp,
+        encrypt=False,
+        overwrite=True,
+        save_coldkey_to_env=False,
+        coldkey_password=None,
+    )
+    src_wallet._set_coldkeypub(src_kp, overwrite=True)
+    src_before = (wallet_root / "source" / "coldkey").read_bytes()
+
+    unrelated_wallet_file = tmp_path / "external_coldkey"
+    unrelated_wallet_file.write_text('{"ss58Address": "5abc", "secretSeed": "0x11"}')
+    existing_non_wallet = tmp_path / "existing.json"
+    existing_non_wallet.write_text('{"old": true}')
+
+    monkeypatch.setattr(bittensor_core, "migrate_proof", Mock(return_value=b"\xaa"), raising=False)
+    monkeypatch.setattr(
+        bittensor_core, "prove_ledger_migration", Mock(return_value=b"\xaa"), raising=False
+    )
+
+    def _ctx():
+        return SimpleNamespace(
+            output=SimpleNamespace(detail=Mock(), error=Mock()),
+            wallet_path=str(wallet_root),
+            wallet=lambda: src_wallet,
+            confirm=Mock(side_effect=AssertionError("must reject --proof-out before confirm")),
+            run=Mock(side_effect=AssertionError("must make zero RPC calls")),
+            dry_run=False,
+        )
+
+    # Refused even with overwrite=True: source coldkey, destination coldkey/coldkeypub,
+    # any path under wallet_path, or any existing wallet keyfile outside wallet_path.
+    for bad_target in (
+        wallet_root / "source" / "coldkey",
+        wallet_root / "pq_dest" / "coldkey",
+        wallet_root / "pq_dest" / "coldkeypub.txt",
+        wallet_root / "proof.json",
+        unrelated_wallet_file,
+    ):
+        ctx = _ctx()
+        with pytest.raises(typer.Exit) as exc:
+            seed.migrate_seed(
+                ctx,
+                kind="mini-secret",
+                address=src_kp.ss58_address,
+                derivation_path="",
+                pq_wallet_name="pq_dest",
+                mnemonic_stdin=False,
+                migration_type="ml-dsa-65",
+                overwrite=True,
+                genesis_hash=genesis_hex,
+                proof_out=bad_target,
+            )
+        assert exc.value.exit_code == 2
+        assert "refusing" in ctx.output.error.call_args.args[0]
+
+    # Existing non-wallet file refused without --overwrite.
+    ctx = _ctx()
+    with pytest.raises(typer.Exit) as exc:
+        seed.migrate_seed(
+            ctx,
+            kind="mini-secret",
+            address=src_kp.ss58_address,
+            derivation_path="",
+            pq_wallet_name="pq_dest",
+            mnemonic_stdin=False,
+            migration_type="ml-dsa-65",
+            overwrite=False,
+            genesis_hash=genesis_hex,
+            proof_out=existing_non_wallet,
+        )
+    assert exc.value.exit_code == 1
+    assert "already exists" in ctx.output.error.call_args.args[0]
+    assert (wallet_root / "source" / "coldkey").read_bytes() == src_before
+    assert unrelated_wallet_file.read_text() == '{"ss58Address": "5abc", "secretSeed": "0x11"}'
+    assert existing_non_wallet.read_text() == '{"old": true}'
+
+
+def test_h160_status_reports_refused_ecdsa_for_native_only_one_sided_record():
+    for mirrored, mirrored_commitment in [
+        ({"scheme": "MlDsa65", "public": bytes([1]) * 1952}, None),
+        (None, {"alg": "MlDsa65", "hash": "0x" + "22" * 32}),
+    ]:
+        output = SimpleNamespace(detail=Mock(), error=Mock())
+        app_ctx = SimpleNamespace(
+            output=output,
+            run=lambda _fn, m=mirrored, mc=mirrored_commitment: (None, None, m, mc, False),
+        )
+        seed.h160_status(app_ctx, EVM)
+        fields = output.detail.call_args.args[1]
+        assert fields["evm_enforcement"] is False
+        assert "ordinary Ethereum ECDSA transactions are refused" in fields["note"]
+        assert "PQ-signed evm_call is inactive" in fields["note"]

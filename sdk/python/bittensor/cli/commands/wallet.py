@@ -2448,6 +2448,15 @@ def migrate_wallet(
         _report_unlock_error(app_ctx, error)
 
     def _freeze_help() -> str:
+        if migration_type == "slh-dsa-shake-128s" and generate_pq:
+            return (
+                "proof migration (--zk / --ledger) derives keys deterministically from a "
+                "mini secret or recovery phrase using --type ml-dsa-65 or --type p384-rolling; "
+                "it does not support slh-dsa-shake-128s and cannot be combined with "
+                "--generate-pq. Rerun without --generate-pq using --zk or --ledger and "
+                "--type ml-dsa-65 or --type p384-rolling on a pq-prover build, or wait for "
+                "governance recovery if the wallet has no base mini secret"
+            )
         if migration_type == "slh-dsa-shake-128s":
             return (
                 "proof migration (--zk / --ledger) supports --type ml-dsa-65 or "

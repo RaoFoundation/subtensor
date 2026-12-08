@@ -639,6 +639,26 @@ def test_wallet_migrate_dry_run_and_frozen_error_message(tmp_path, monkeypatch):
     gen_help = output.error.call_args[1].get("help", "")
     assert "cannot be combined with --generate-pq" in gen_help
 
+    # Combined --type slh-dsa-shake-128s --generate-pq guidance must cover BOTH flags (#115).
+    with pytest.raises(typer.Exit):
+        wallet_commands.migrate_wallet(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="frozen-slh-gen",
+            migration_type="slh-dsa-shake-128s",
+            seed_stdin=False,
+            generate_pq=True,
+            zk=False,
+            ledger=False,
+            address=None,
+            derivation_path="m/44'/354'/0'/0'/0'",
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            overwrite=False,
+        )
+    slh_gen_help = output.error.call_args[1].get("help", "")
+    assert "not support slh-dsa-shake-128s" in slh_gen_help
+    assert "without --generate-pq" in slh_gen_help
+
 
 def test_wallet_migrate_rejects_unfinalized_best_block_binding(tmp_path, monkeypatch):
     import asyncio

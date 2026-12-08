@@ -6,6 +6,7 @@ reuse the shared PQ migration wallet and signer.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -168,6 +169,22 @@ def _evm_failure_reason(result: Any) -> Optional[str]:
     return None
 
 
+async def _query_binding_pair(client: Any, h160: str, mapped_ss58: str, block_hash: Optional[str]):
+    if block_hash is None:
+        return (
+            await client.query(("PqKeys", "PqKeyOfH160"), [h160]),
+            await client.query(("PqKeys", "PqCommitmentOfH160"), [h160]),
+            await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58]),
+            await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58]),
+        )
+    return (
+        await client.query(("PqKeys", "PqKeyOfH160"), [h160], block_hash=block_hash),
+        await client.query(("PqKeys", "PqCommitmentOfH160"), [h160], block_hash=block_hash),
+        await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58], block_hash=block_hash),
+        await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58], block_hash=block_hash),
+    )
+
+
 async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict[str, Any]]:
     mapped_ss58 = _mapped_ss58(mapped)
     raw = getattr(getattr(client, "_substrate", None), "raw", None)
@@ -175,26 +192,14 @@ async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict
     if raw is not None and hasattr(raw, "get_chain_finalised_head"):
         finalized_hash = await raw.get_chain_finalised_head()
 
-    async def _query_pair(block_hash: Optional[str]):
-        if block_hash is None:
-            return (
-                await client.query(("PqKeys", "PqKeyOfH160"), [h160]),
-                await client.query(("PqKeys", "PqCommitmentOfH160"), [h160]),
-                await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58]),
-                await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58]),
-            )
-        return (
-            await client.query(("PqKeys", "PqKeyOfH160"), [h160], block_hash=block_hash),
-            await client.query(("PqKeys", "PqCommitmentOfH160"), [h160], block_hash=block_hash),
-            await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58], block_hash=block_hash),
-            await client.query(("PqKeys", "PqCommitmentOf"), [mapped_ss58], block_hash=block_hash),
-        )
-
-    bound, committed, mapped_bound, mapped_committed = await _query_pair(finalized_hash)
-    existing = bound is not None or committed is not None
-    if existing != (mapped_bound is not None or mapped_committed is not None):
+    bound, committed, mapped_bound, mapped_committed = await _query_binding_pair(
+        client, h160, mapped_ss58, finalized_hash
+    )
+    h160_existing = bound is not None or committed is not None
+    mapped_existing = mapped_bound is not None or mapped_committed is not None
+    if h160_existing != mapped_existing:
         raise ValueError("the H160 and mapped-account PQ bindings are inconsistent")
-    if existing:
+    if h160_existing:
         # Allow deterministic wallet restoration even while EcFrozen is active (#32),
         # but only from finalized chain state (#83).
         return {
@@ -204,9 +209,12 @@ async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict
             "mapped_committed": mapped_committed,
         }
     if finalized_hash is not None:
-        best_bound, best_committed, best_mapped_bound, best_mapped_committed = await _query_pair(
-            None
-        )
+        (
+            best_bound,
+            best_committed,
+            best_mapped_bound,
+            best_mapped_committed,
+        ) = await _query_binding_pair(client, h160, mapped_ss58, None)
         if any(
             record is not None
             for record in (best_bound, best_committed, best_mapped_bound, best_mapped_committed)
@@ -223,9 +231,54 @@ async def _bind_precheck(client: Any, h160: str, mapped: bytes) -> Optional[dict
     return None
 
 
-async def _bind_chain(client: Any, app_ctx: Any, derivation: dict[str, Any]):
+async def _inspect_one_sided_binding(client: Any, h160: str, mapped: bytes) -> dict[str, Any]:
+    mapped_ss58 = _mapped_ss58(mapped)
+    raw = getattr(getattr(client, "_substrate", None), "raw", None)
+    finalized_hash: Optional[str] = None
+    if raw is not None and hasattr(raw, "get_chain_finalised_head"):
+        finalized_hash = await raw.get_chain_finalised_head()
+    bound, committed, mapped_bound, mapped_committed = await _query_binding_pair(
+        client, h160, mapped_ss58, finalized_hash
+    )
+    if await client.query(("PqKeys", "EcFrozen")):
+        raise ValueError(
+            "PQ H160 binding is frozen; repair the one-sided binding using `btcli evm migrate`"
+        )
+    recipient = await resolve_evm_recipient(client._substrate, h160)
+    if bytes.fromhex(ss58_decode(recipient.account)) != mapped:
+        raise ValueError("an existing hashed alias makes this H160 ineligible for binding")
+    return {
+        "bound": bound,
+        "committed": committed,
+        "mapped_bound": mapped_bound,
+        "mapped_committed": mapped_committed,
+        "one_sided": True,
+    }
+
+
+async def _bind_precheck_for_bind(
+    client: Any, h160: str, mapped: bytes
+) -> Optional[dict[str, Any]]:
+    try:
+        return await _bind_precheck(client, h160, mapped)
+    except ValueError as error:
+        if "inconsistent" not in str(error):
+            raise
+        return await _inspect_one_sided_binding(client, h160, mapped)
+
+
+async def _bind_chain(
+    client: Any,
+    app_ctx: Any,
+    derivation: dict[str, Any],
+    *,
+    allow_one_sided: bool = False,
+):
     h160 = "0x" + derivation["h160"].hex()
-    await _bind_precheck(client, h160, derivation["mapped_account"])
+    if allow_one_sided:
+        await _bind_precheck_for_bind(client, h160, derivation["mapped_account"])
+    else:
+        await _bind_precheck(client, h160, derivation["mapped_account"])
     if getattr(app_ctx, "dry_run", False):
         return {"dry_run": True, "address": h160}
     migration_type = derivation["migration_type"]
@@ -377,6 +430,7 @@ def bind(
             generated_mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
             key = bittensor_core.PqMigrationKeypair.from_mnemonic(generated_mnemonic)
             derived = bittensor_core.evm_bind_from_private_key(private, key, genesis)
+            derived["direct_eth_signature"] = bytes(derived["eth_signature"])
             if migration_type == "p384-rolling":
                 derived["pq_public"] = bytes(key.p384_rolling_keypair(0).public_key)
             derived["eth_signature"] = bytes(
@@ -399,6 +453,7 @@ def bind(
             derived = bittensor_core.evm_bind_from_mnemonic(
                 mnemonic, genesis, derivation_path, passphrase
             )
+            derived["direct_eth_signature"] = bytes(derived["eth_signature"])
             if migration_type == "p384-rolling":
                 derived["pq_public"] = bytes(key.p384_rolling_keypair(0).public_key)
             derived["eth_signature"] = bytes(
@@ -415,59 +470,90 @@ def bind(
         derived["migration_type"] = migration_type
         h160_hex = "0x" + derived["h160"].hex()
         existing = app_ctx.run(
-            lambda client: _bind_precheck(client, h160_hex, derived["mapped_account"])
+            lambda client: _bind_precheck_for_bind(client, h160_hex, derived["mapped_account"])
         )
+        repairing_one_sided = False
         if existing is not None:
             algorithm = "P384Rolling" if migration_type == "p384-rolling" else "MlDsa65"
             expected_hash = bytes.fromhex(commitment(derived["pq_public"], algorithm))
-            h160_match, h160_index = match_existing_binding(
-                existing["bound"],
-                existing["committed"],
-                key=key,
-                migration_type=migration_type,
-                public_key=derived["pq_public"],
-                commitment_hash=expected_hash,
-                algorithm=algorithm,
-            )
-            mapped_match, mapped_index = match_existing_binding(
-                existing["mapped_bound"],
-                existing["mapped_committed"],
-                key=key,
-                migration_type=migration_type,
-                public_key=derived["pq_public"],
-                commitment_hash=expected_hash,
-                algorithm=algorithm,
-            )
-            if not (h160_match and mapped_match and h160_index == mapped_index):
-                raise ValueError("on-chain PQ key or commitment does not match the derived key")
-            wallet_saved = False
-            if not dest_exists or overwrite:
-                password = _password(app_ctx, stdin=password_stdin, confirm=True)
-                linked = SimpleNamespace(
-                    coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+            if existing.get("one_sided"):
+                # Pre-existing one-sided H160 or native record (#37): allow ordinary
+                # `btcli evm bind` to complete the missing mirror when the present record
+                # matches the derived key.
+                h160_present = existing["bound"] is not None or existing["committed"] is not None
+                present_bound = existing["bound"] if h160_present else existing["mapped_bound"]
+                present_committed = (
+                    existing["committed"] if h160_present else existing["mapped_committed"]
                 )
-                save_wallet(
-                    key,
-                    linked,
-                    destination,
-                    password,
-                    pq_key_type=migration_type,
-                    overwrite=overwrite,
-                    extra_public_metadata={"h160": h160_hex},
+                matched, _ = match_existing_binding(
+                    present_bound,
+                    present_committed,
+                    key=key,
+                    migration_type=migration_type,
+                    public_key=derived["pq_public"],
+                    commitment_hash=expected_hash,
+                    algorithm=algorithm,
                 )
-                wallet_saved = True
-            already_fields: dict[str, Any] = {
-                "address": h160_hex,
-                "algorithm": algorithm,
-                "verified": True,
-                "already_bound": True,
-                "wallet_saved": wallet_saved,
-                "pq_wallet": pq_wallet_name,
-            }
-            if h160_index is not None:
-                already_fields["rolling_index"] = h160_index
-            app_ctx.output.detail("PQ EVM binding", already_fields)
-            return
+                if not matched:
+                    raise ValueError("on-chain PQ key or commitment does not match the derived key")
+                if present_bound is not None:
+                    if migration_type != "ml-dsa-65":
+                        raise ValueError(
+                            "existing one-sided direct PQ binding requires --type ml-dsa-65 "
+                            "to complete"
+                        )
+                    derived["migration_type"] = None
+                    derived["eth_signature"] = derived["direct_eth_signature"]
+                repairing_one_sided = True
+            else:
+                h160_match, h160_index = match_existing_binding(
+                    existing["bound"],
+                    existing["committed"],
+                    key=key,
+                    migration_type=migration_type,
+                    public_key=derived["pq_public"],
+                    commitment_hash=expected_hash,
+                    algorithm=algorithm,
+                )
+                mapped_match, mapped_index = match_existing_binding(
+                    existing["mapped_bound"],
+                    existing["mapped_committed"],
+                    key=key,
+                    migration_type=migration_type,
+                    public_key=derived["pq_public"],
+                    commitment_hash=expected_hash,
+                    algorithm=algorithm,
+                )
+                if not (h160_match and mapped_match and h160_index == mapped_index):
+                    raise ValueError("on-chain PQ key or commitment does not match the derived key")
+                wallet_saved = False
+                if not dest_exists or overwrite:
+                    password = _password(app_ctx, stdin=password_stdin, confirm=True)
+                    linked = SimpleNamespace(
+                        coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+                    )
+                    save_wallet(
+                        key,
+                        linked,
+                        destination,
+                        password,
+                        pq_key_type=migration_type,
+                        overwrite=overwrite,
+                        extra_public_metadata={"h160": h160_hex},
+                    )
+                    wallet_saved = True
+                already_fields: dict[str, Any] = {
+                    "address": h160_hex,
+                    "algorithm": algorithm,
+                    "verified": True,
+                    "already_bound": True,
+                    "wallet_saved": wallet_saved,
+                    "pq_wallet": pq_wallet_name,
+                }
+                if h160_index is not None:
+                    already_fields["rolling_index"] = h160_index
+                app_ctx.output.detail("PQ EVM binding", already_fields)
+                return
 
         app_ctx.output.alert(
             "After binding, ordinary Ethereum ECDSA transactions from this H160 will be refused."
@@ -484,36 +570,59 @@ def bind(
                     "BACK UP THIS NEW PQ WALLET MNEMONIC NOW; it is shown only once."
                 )
                 app_ctx.output.message(generated_mnemonic)
-        password = _password(app_ctx, stdin=password_stdin, confirm=True)
-        linked = SimpleNamespace(
-            coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+        error_scope = (
+            app_ctx.output.with_error_data({"mnemonic": generated_mnemonic})
+            if generated_mnemonic is not None and hasattr(app_ctx.output, "with_error_data")
+            else contextlib.nullcontext()
         )
-        if not dest_exists:
-            # New destination: persist before submission so a timeout after inclusion
-            # never strands a freshly created wallet.
-            save_wallet(
-                key,
-                linked,
-                destination,
-                password,
-                pq_key_type=migration_type,
-                overwrite=False,
-                extra_public_metadata={"h160": h160_hex},
-            )
-            fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
-        else:
-            # Existing destination with --overwrite (deterministic mnemonic mode only):
-            # submit first so a failed bind never destroys the existing wallet (#26).
-            fields = app_ctx.run(lambda client: _bind_chain(client, app_ctx, derived))
-            save_wallet(
-                key,
-                linked,
-                destination,
-                password,
-                pq_key_type=migration_type,
-                overwrite=True,
-                extra_public_metadata={"h160": h160_hex},
-            )
+        with error_scope:
+            try:
+                password = _password(app_ctx, stdin=password_stdin, confirm=True)
+                linked = SimpleNamespace(
+                    coldkeypub=Keypair(ss58_address=_mapped_ss58(derived["mapped_account"]))
+                )
+                submit_bind = (
+                    (lambda client: _bind_chain(client, app_ctx, derived, allow_one_sided=True))
+                    if repairing_one_sided
+                    else (lambda client: _bind_chain(client, app_ctx, derived))
+                )
+                if not dest_exists:
+                    # New destination: persist before submission so a timeout after inclusion
+                    # never strands a freshly created wallet.
+                    save_wallet(
+                        key,
+                        linked,
+                        destination,
+                        password,
+                        pq_key_type=migration_type,
+                        overwrite=False,
+                        extra_public_metadata={"h160": h160_hex},
+                    )
+                    fields = app_ctx.run(submit_bind)
+                else:
+                    # Existing destination with --overwrite (deterministic mnemonic mode only):
+                    # submit first so a failed bind never destroys the existing wallet (#26).
+                    fields = app_ctx.run(submit_bind)
+                    save_wallet(
+                        key,
+                        linked,
+                        destination,
+                        password,
+                        pq_key_type=migration_type,
+                        overwrite=True,
+                        extra_public_metadata={"h160": h160_hex},
+                    )
+            except typer.Exit:
+                if (
+                    generated_mnemonic is not None
+                    and getattr(app_ctx.output, "json_mode", False)
+                    and not getattr(app_ctx.output, "_extra_error_emitted", False)
+                ):
+                    app_ctx.output.error(
+                        "EVM PQ binding aborted after generating a PQ recovery phrase",
+                        data={"mnemonic": generated_mnemonic},
+                    )
+                raise
         if generated_mnemonic is not None and getattr(app_ctx.output, "json_mode", False):
             fields = {**fields, "mnemonic": generated_mnemonic}
         app_ctx.output.detail("PQ EVM binding", fields)
@@ -626,11 +735,24 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
         await verify_pq_binding(substrate, signer)
         return signer, mapped, h160
     binding = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
-    if pq_public(binding) != signer.pq_public_key:
-        raise ValueError("on-chain PQ binding does not match this wallet")
     mirrored = await client.query(("PqKeys", "PqKeyOf"), [_mapped_ss58(mapped)])
     if pq_public(mirrored) != pq_public(binding):
         raise ValueError("on-chain native PQ mirror does not match this H160")
+    if signer.is_p384_rolling and isinstance(binding, dict):
+        scheme = binding.get("scheme")
+        if isinstance(scheme, dict):
+            scheme = next(iter(scheme), None)
+        if scheme in ("MlDsa65", "mlDsa65"):
+            mldsa_public = bytes(signer._unlock().public_key)
+            if pq_public(binding) != mldsa_public:
+                raise ValueError("on-chain PQ binding does not match this wallet")
+            signer.scheme = "ml-dsa-65"
+            signer.is_p384_rolling = False
+            signer.is_pq_commitment_reveal = False
+            signer.crypto_type = 3
+            return signer, mapped, h160
+    if pq_public(binding) != signer.pq_public_key:
+        raise ValueError("on-chain PQ binding does not match this wallet")
     return signer, mapped, h160
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -198,12 +199,105 @@ def _normalize_genesis_hash(value: str) -> str:
     return "0x" + decoded.hex()
 
 
-def _write_proof_package(path: Path, package: dict[str, Any]) -> None:
+_WALLET_JSON_KEYS = frozenset(
+    {
+        "ss58Address",
+        "secretPhrase",
+        "secretSeed",
+        "privateKey",
+        "pqPublicKey",
+        "pqInitialCommitment",
+        "pqKeyType",
+    }
+)
+
+
+def _looks_like_wallet_file(path: Path) -> bool:
+    import json
+
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    try:
+        if bittensor_core.keyfile_data_is_encrypted(raw):
+            return True
+    except Exception:
+        pass
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and bool(_WALLET_JSON_KEYS.intersection(parsed.keys()))
+
+
+def _validate_proof_out_path(
+    proof_out: Path,
+    *,
+    wallet_path: str | os.PathLike[str] | None,
+    source: Any,
+    destination: Any,
+    overwrite: bool,
+) -> tuple[str, int] | None:
+    """Ensure ``--proof-out`` can never clobber a wallet or an existing file unexpectedly."""
+    target = Path(proof_out).expanduser().resolve()
+    if target.is_dir():
+        return f"--proof-out points to a directory, not a file: {proof_out}", 2
+
+    protected_files: list[Path] = []
+    protected_dirs: list[Path] = []
+    for wallet in (source, destination):
+        if wallet is None:
+            continue
+        for attr in ("coldkey_file", "coldkeypub_file"):
+            kf = getattr(wallet, attr, None)
+            kf_path = getattr(kf, "path", None)
+            if kf_path:
+                resolved = Path(kf_path).expanduser().resolve()
+                protected_files.append(resolved)
+                protected_dirs.append(resolved.parent)
+    if target in protected_files or target in protected_dirs:
+        return (
+            f"refusing to write --proof-out to a wallet path ({proof_out}); "
+            "choose a separate proof file path",
+            2,
+        )
+    if any(target.parent == wdir for wdir in protected_dirs):
+        return (
+            f"refusing to write --proof-out inside a wallet directory ({proof_out}); "
+            "choose a separate proof file path",
+            2,
+        )
+    if wallet_path:
+        wallet_root = Path(wallet_path).expanduser().resolve()
+        if target == wallet_root or wallet_root in target.parents:
+            return (
+                f"refusing to write --proof-out inside wallet directory {wallet_root}; "
+                "choose a separate proof file path",
+                2,
+            )
+    if target.exists():
+        if _looks_like_wallet_file(target):
+            return (
+                f"refusing to overwrite existing wallet keyfile at --proof-out ({proof_out}); "
+                "choose a separate proof file path",
+                2,
+            )
+        if not overwrite:
+            return (
+                f"proof output file already exists: {proof_out}; "
+                "choose a new path or pass --overwrite",
+                1,
+            )
+    return None
+
+
+def _write_proof_package(path: Path, package: dict[str, Any], *, overwrite: bool = False) -> None:
     import json
 
     path = Path(path)
     payload = (json.dumps(package, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    Keyfile(str(path))._write_data(payload, overwrite=True)
+    Keyfile(str(path))._write_data(payload, overwrite=overwrite)
 
 
 def _commitment_matches(record: Any, expected_alg: str, expected_hash: bytes) -> bool:
@@ -497,6 +591,18 @@ def migrate_seed(
     if not overwrite and dest_exists:
         app_ctx.output.error("the PQ wallet already exists; choose a new wallet name")
         raise typer.Exit(1)
+    if proof_out is not None:
+        proof_error = _validate_proof_out_path(
+            proof_out,
+            wallet_path=getattr(app_ctx, "wallet_path", None),
+            source=source,
+            destination=destination,
+            overwrite=overwrite,
+        )
+        if proof_error is not None:
+            message, exit_code = proof_error
+            app_ctx.output.error(message)
+            raise typer.Exit(exit_code)
 
     if getattr(app_ctx, "dry_run", False):
         preview = {
@@ -752,7 +858,7 @@ def migrate_seed(
             }
             if kind == "evm":
                 package["mapped_ss58"] = public_ss58
-            _write_proof_package(proof_out, package)
+            _write_proof_package(proof_out, package, overwrite=overwrite)
     except (ValueError, TypeError, OSError) as error:
         app_ctx.output.error(f"seed migration preparation failed: {error}")
         raise typer.Exit(1)
@@ -904,12 +1010,22 @@ def h160_status(app_ctx, address: str):
         if isinstance(mirrored, dict) and mirrored.get("public") is not None
         else None
     )
+    native_present = (
+        isinstance(mirrored, dict) and mirrored.get("public") is not None
+    ) or isinstance(mirrored_commitment, dict)
     if active:
         note = "Ordinary Ethereum ECDSA transactions are refused; use PQ-signed evm_call."
     elif public is not None or committed:
         note = (
             "H160 binding/commitment exists without a matching native mirror; "
-            "ordinary Ethereum ECDSA transactions are refused and PQ-signed evm_call is inactive."
+            "ordinary Ethereum ECDSA transactions are refused and PQ-signed evm_call is inactive. "
+            "Complete the binding with `btcli evm bind` or `btcli evm migrate`."
+        )
+    elif native_present:
+        note = (
+            "Mapped native PQ binding/commitment exists without a matching H160 record; "
+            "ordinary Ethereum ECDSA transactions are refused and PQ-signed evm_call is inactive. "
+            "Complete the binding with `btcli evm bind` or `btcli evm migrate`."
         )
     elif frozen:
         note = (

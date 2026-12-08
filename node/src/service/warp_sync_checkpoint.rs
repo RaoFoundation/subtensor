@@ -9,8 +9,7 @@ use sc_service::error::Error as ServiceError;
 use serde::Serialize;
 use sp_api::{ApiExt as _, ProvideRuntimeApi};
 use sp_consensus_grandpa::{
-    AuthorityList, ConsensusLog, GRANDPA_ENGINE_ID, GrandpaApi, PqGrandpaConsensusApi,
-    ScheduledChange, SetId,
+    AuthorityList, ConsensusLog, GRANDPA_ENGINE_ID, PqGrandpaConsensusApi, ScheduledChange, SetId,
 };
 use sp_runtime::codec::{Decode, DecodeAll, Encode};
 use sp_runtime::traits::Header as _;
@@ -126,12 +125,28 @@ fn generate_warp_sync_checkpoint(
 
     let parent_hash = *header.parent_hash();
     let runtime_api = context.client.runtime_api();
-    let has_pq_grandpa_api = runtime_api
-        .has_api::<dyn PqGrandpaConsensusApi<Block>>(parent_hash)
+    let pq_api_version = runtime_api
+        .api_version::<dyn PqGrandpaConsensusApi<Block>>(parent_hash)
         .map_err(|error| ServiceError::Other(error.to_string()))?;
+    let allow_legacy_digest = match pq_api_version {
+        None => true,
+        Some(_) => {
+            let pq_from_set_id = runtime_api
+                .pq_grandpa_from_set_id(parent_hash)
+                .map_err(|error| ServiceError::Other(error.to_string()))?;
+            !sp_consensus_grandpa::slh_grandpa_enabled(set_id.saturating_add(1), pq_from_set_id)
+        }
+    };
 
-    let scheduled_change = if has_pq_grandpa_api {
-        find_canonical_scheduled_change(&header)
+    let scheduled_change = if pq_api_version.is_some() {
+        find_canonical_scheduled_change(&header).or_else(|| {
+            allow_legacy_digest
+                .then(|| {
+                    sc_consensus_grandpa::find_legacy_change::<u32>(&header, false)
+                        .map(|(_, change)| change)
+                })
+                .flatten()
+        })
     } else {
         sc_consensus_grandpa::find_legacy_change::<u32>(&header, false).map(|(_, change)| change)
     };
@@ -159,9 +174,9 @@ fn generate_warp_sync_checkpoint(
         )));
     }
 
-    let authorities = if has_pq_grandpa_api {
+    let authorities = if pq_api_version.is_some_and(|version| version >= 3) {
         runtime_api
-            .grandpa_authorities(parent_hash)
+            .pq_grandpa_authorities(parent_hash)
             .map_err(|error| ServiceError::Other(error.to_string()))?
     } else {
         let raw = context

@@ -99,6 +99,24 @@ pub fn grandpa_authorities_before_migration() -> Option<Vec<(PqAuthorityId, u64)
     Vec::<(PqAuthorityId, u64)>::decode_all(&mut canonical.as_slice()).ok()
 }
 
+/// Current GRANDPA authorities in canonical `(PqAuthorityId, u64)` form, valid both
+/// before and after `MigrateAuthorityCodec` runs.
+pub fn current_grandpa_authorities() -> Vec<(PqAuthorityId, u64)> {
+    grandpa_authorities_before_migration()
+        .unwrap_or_else(pallet_grandpa::Pallet::<Runtime>::grandpa_authorities)
+}
+
+/// Raw 32-byte legacy GRANDPA authorities for `GrandpaApi::grandpa_authorities()`.
+///
+/// Keeps the runtime-first rollout wire-compatible with v498 nodes (which decode
+/// `GrandpaApi_grandpa_authorities` as `Vec<(sp_consensus_grandpa::AuthorityId, u64)>`
+/// with raw 32-byte Ed25519 keys) prior to PQ activation. Once any PQ authority is
+/// active, returns an empty list so un-upgraded v498 nodes fail closed instead of
+/// misdecoding tagged PQ keys.
+pub fn legacy_grandpa_authorities_for_v498() -> sp_consensus_grandpa::LegacyAuthorityList {
+    sp_consensus_grandpa::legacy_authority_list(&current_grandpa_authorities())
+}
+
 pub struct MigrateAuthorityCodec;
 impl OnRuntimeUpgrade for MigrateAuthorityCodec {
     fn on_runtime_upgrade() -> Weight {
@@ -739,6 +757,72 @@ mod tests {
             );
             assert!(legacy_aura_authorities_for_v498().is_empty());
             assert_eq!(current_aura_authorities(), vec![pq_ml]);
+        });
+    }
+
+    // Runtime-first rollout must preserve exact 32-byte untagged GrandpaApi::grandpa_authorities()
+    // wire compatibility for v498 nodes before PQ activation, fail closed once PQ activates,
+    // and expose canonical tagged authorities on PqGrandpaConsensusApi::pq_grandpa_authorities().
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn grandpa_api_authorities_stays_v498_compatible_pre_pq_and_fails_closed_post_pq() {
+        let mut state = sp_io::TestExternalities::new_empty();
+        state.execute_with(|| {
+            let key_a = [0x82u8; 32];
+            let key_b = [0x42u8; 32];
+            let legacy_wire = [
+                vec![8u8],
+                key_a.to_vec(),
+                1u64.to_le_bytes().to_vec(),
+                key_b.to_vec(),
+                2u64.to_le_bytes().to_vec(),
+            ]
+            .concat();
+            unhashed::put_raw(&grandpa_authorities_key(), &legacy_wire);
+
+            // Before MigrateAuthorityCodec runs: v498 GrandpaApi decodes exact 32-byte keys.
+            let pre_v498 = legacy_grandpa_authorities_for_v498();
+            assert_eq!(pre_v498.encode(), legacy_wire);
+            assert_eq!(
+                Vec::<(sp_consensus_grandpa::SessionAuthorityId, u64)>::decode_all(
+                    &mut pre_v498.encode().as_slice()
+                )
+                .unwrap(),
+                vec![
+                    (sp_core::ed25519::Public::from_raw(key_a).into(), 1u64),
+                    (sp_core::ed25519::Public::from_raw(key_b).into(), 2u64),
+                ]
+            );
+            assert_eq!(
+                current_grandpa_authorities(),
+                vec![
+                    (PqAuthorityId::Legacy(key_a), 1),
+                    (PqAuthorityId::Legacy(key_b), 2),
+                ]
+            );
+
+            // After MigrateAuthorityCodec runs: storage uses tagged PqAuthorityId, while
+            // GrandpaApi::grandpa_authorities() STILL returns exact 32-byte v498 wire format!
+            MigrateAuthorityCodec::on_runtime_upgrade();
+            let post_v498 = legacy_grandpa_authorities_for_v498();
+            assert_eq!(post_v498.encode(), legacy_wire);
+            assert_eq!(
+                current_grandpa_authorities(),
+                vec![
+                    (PqAuthorityId::Legacy(key_a), 1),
+                    (PqAuthorityId::Legacy(key_b), 2),
+                ]
+            );
+
+            // Once PQ authorities activate: GrandpaApi::grandpa_authorities() fails closed (empty),
+            // while PqGrandpaConsensusApi::pq_grandpa_authorities() returns the canonical PQ set.
+            let pq_ml = PqAuthorityId::new(ConsensusSchemeId::MlDsa44, vec![6; 1312]).unwrap();
+            pallet_grandpa::Authorities::<Runtime>::put(frame_support::WeakBoundedVec::force_from(
+                vec![(pq_ml.clone(), 1)],
+                None,
+            ));
+            assert!(legacy_grandpa_authorities_for_v498().is_empty());
+            assert_eq!(current_grandpa_authorities(), vec![(pq_ml, 1)]);
         });
     }
 }

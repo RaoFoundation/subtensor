@@ -684,6 +684,211 @@ def test_evm_bind_restores_wallet_during_freeze_and_requires_finality(tmp_path, 
     assert (tmp_path / "wallets" / "restored_frozen_evm" / "coldkey").is_file()
 
 
+# Real AppContext.run() timeouts during JSON-mode evm bind must still include the generated
+# recovery phrase in error output after the local wallet is saved (#76).
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_evm_bind_real_app_context_timeout_emits_mnemonic_in_json(tmp_path, monkeypatch):
+    import io
+
+    import pytest
+    import typer
+    from rich.console import Console
+
+    from bittensor.cli import context as cli_context
+    from bittensor.cli.output import Output
+
+    private = bytes(
+        bittensor_core.evm_private_key_from_mnemonic(MNEMONIC, bittensor_core.EVM_DEFAULT_PATH)
+    )
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            self.token_symbols = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def read(self, *args, **kwargs):
+            return {}
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    async def precheck(*args, **kwargs):
+        return None
+
+    async def timeout_submit(*args, **kwargs):
+        raise TimeoutError("rpc timed out waiting for inclusion")
+
+    monkeypatch.setattr(cli_context, "Client", FakeClient)
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(pq, "_bind_precheck", precheck)
+    monkeypatch.setattr(pq, "_bind_chain", timeout_submit)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: "0x" + private.hex() if "private" in args[1] else "local-test-password",
+    )
+
+    err_buf = io.StringIO()
+    out_buf = io.StringIO()
+    output = Output(json_mode=True)
+    output._err = Console(file=err_buf, force_terminal=False, color_system=None)
+    output._out = Console(file=out_buf, force_terminal=False, color_system=None)
+    app_ctx = cli_context.AppContext(
+        network="ws://127.0.0.1:9944",
+        wallet_name="default",
+        hotkey_name="default",
+        wallet_path=str(tmp_path / "wallets"),
+        assume_yes=True,
+        dry_run=False,
+        output=output,
+    )
+    with pytest.raises(typer.Exit) as exc:
+        pq.bind(
+            SimpleNamespace(obj=app_ctx),
+            pq_wallet_name="pq_evm_real_timeout",
+            migration_type="ml-dsa-65",
+            index=None,
+            path=None,
+            private_key_stdin=True,
+            mnemonic_stdin=False,
+            passphrase_stdin=False,
+            password_stdin=True,
+            overwrite=False,
+        )
+    assert exc.value.exit_code == 1
+    payload = json.loads(err_buf.getvalue())
+    assert "timed out" in payload["error"]
+    assert len(payload["mnemonic"].split()) == 24
+    assert (tmp_path / "wallets" / "pq_evm_real_timeout" / "coldkey").is_file()
+
+
+def test_evm_bind_repairs_matching_one_sided_direct_and_commitment_bindings(tmp_path, monkeypatch):
+    derived = bittensor_core.evm_bind_from_mnemonic(MNEMONIC, bytes([7]) * 32)
+    h160_hex = "0x" + derived["h160"].hex()
+    direct_record = {"scheme": "MlDsa65", "public": derived["pq_public"]}
+    commit_record = {
+        "alg": "MlDsa65",
+        "hash": "0x" + pq.commitment(derived["pq_public"], "MlDsa65"),
+    }
+
+    async def genesis(client):
+        return bytes([7]) * 32
+
+    monkeypatch.setattr(pq, "_chain_genesis", genesis)
+    monkeypatch.setattr(
+        pq,
+        "_secret",
+        lambda *args: MNEMONIC if args[1] == "BIP39 mnemonic" else "local-test-password",
+    )
+    monkeypatch.setattr(
+        pq,
+        "resolve_evm_recipient",
+        lambda _sub, _h160: _async_recipient(pq._mapped_ss58(derived["mapped_account"])),
+    )
+
+    # 1. Pre-existing one-sided H160 direct binding -> repairs using bind_h160_with_ec_signature.
+    seen_calls = []
+
+    class DirectRepairClient:
+        def __init__(self):
+            self._substrate = SimpleNamespace(raw=SimpleNamespace(compose_call=self._compose))
+            self.repaired = False
+
+        async def _compose(self, pallet, function, params):
+            seen_calls.append((pallet, function, params))
+            self.repaired = True
+            return SimpleNamespace(data=b"\x01")
+
+        async def query(self, storage, args=None, block_hash=None):
+            if storage == ("PqKeys", "EcFrozen"):
+                return False
+            if storage == ("PqKeys", "PqKeyOfH160"):
+                return direct_record
+            if storage == ("PqKeys", "PqKeyOf"):
+                return direct_record if self.repaired else None
+            return None
+
+    async def ok_submit(client, call):
+        return SimpleNamespace(success=True, block_hash="0x01", message="ok")
+
+    monkeypatch.setattr(pq, "submit_unsigned", ok_submit)
+    direct_client = DirectRepairClient()
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path / "wallets"),
+        dry_run=False,
+        run=lambda fn: asyncio.run(fn(direct_client)),
+        output=SimpleNamespace(
+            json_mode=False,
+            alert=lambda *a, **kw: None,
+            detail=lambda *a, **kw: None,
+            error=lambda *a, **kw: (_ for _ in ()).throw(AssertionError(a)),
+            message=lambda *a, **kw: None,
+        ),
+        confirm=lambda *a: True,
+    )
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="repaired_direct",
+        migration_type="ml-dsa-65",
+        index=None,
+        path=None,
+        private_key_stdin=False,
+        mnemonic_stdin=True,
+        passphrase_stdin=False,
+        password_stdin=True,
+        overwrite=False,
+    )
+    assert seen_calls[-1][1] == "bind_h160_with_ec_signature"
+    assert seen_calls[-1][2]["eth_signature"] == bytes(derived["eth_signature"])
+    assert seen_calls[-1][2]["pq_public"] == bytes(derived["pq_public"])
+
+    # 2. Pre-existing one-sided native commitment -> repairs using bind_h160_with_commitment.
+    class CommitRepairClient:
+        def __init__(self):
+            self._substrate = SimpleNamespace(raw=SimpleNamespace(compose_call=self._compose))
+            self.repaired = False
+
+        async def _compose(self, pallet, function, params):
+            seen_calls.append((pallet, function, params))
+            self.repaired = True
+            return SimpleNamespace(data=b"\x01")
+
+        async def query(self, storage, args=None, block_hash=None):
+            if storage == ("PqKeys", "EcFrozen"):
+                return False
+            if storage == ("PqKeys", "PqCommitmentOf"):
+                return commit_record
+            if storage == ("PqKeys", "PqCommitmentOfH160"):
+                return commit_record if self.repaired else None
+            return None
+
+    commit_client = CommitRepairClient()
+    app_ctx.run = lambda fn: asyncio.run(fn(commit_client))
+    pq.bind(
+        SimpleNamespace(obj=app_ctx),
+        pq_wallet_name="repaired_commit",
+        migration_type="ml-dsa-65",
+        index=None,
+        path=None,
+        private_key_stdin=False,
+        mnemonic_stdin=True,
+        passphrase_stdin=False,
+        password_stdin=True,
+        overwrite=False,
+    )
+    assert seen_calls[-1][1] == "bind_h160_with_commitment"
+    assert h160_hex == "0x" + seen_calls[-1][2]["address"].hex()
+
+
+async def _async_recipient(account: str):
+    return SimpleNamespace(account=account)
+
+
 def test_evm_bind_private_key_emits_mnemonic_in_quiet_and_json_modes(tmp_path, monkeypatch):
     private = bytes(
         bittensor_core.evm_private_key_from_mnemonic(MNEMONIC, bittensor_core.EVM_DEFAULT_PATH)

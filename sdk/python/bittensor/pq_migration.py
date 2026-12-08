@@ -483,55 +483,96 @@ async def prepare_shielded_pq_signers(substrate, signer) -> tuple[Any, Any]:
       ``inner`` as post-reveal standard v3 (nonce + 1).
     - Already-revealed ``ml-dsa-65`` and ``slh-dsa-shake-128s`` return ``(signer, signer)``.
     """
-    if (
-        getattr(signer, "is_p384_rolling", False)
-        or getattr(signer, "is_p384_transition", False)
-        or (
-            getattr(signer, "is_pq_migration", False)
-            and getattr(signer, "crypto_type", None) in (4, 7)
-        )
+    if getattr(signer, "is_p384_transition", False) or (
+        getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) == 7
     ):
         raise ValueError(
             "MEV Shield is not supported for p384-rolling accounts; "
             "submit without shielding (--no-mev-shield)"
         )
-    if (
-        getattr(signer, "scheme", None) == "slh-dsa-shake-128s"
-        or getattr(signer, "crypto_type", None) == 6
+    if getattr(signer, "scheme", None) == "slh-dsa-shake-128s" or (
+        getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) == 6
     ):
         return signer, signer
-    stored = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
-    if not isinstance(stored, dict):
-        return signer, signer
-    algorithm = stored.get("alg")
-    if isinstance(algorithm, dict):
-        algorithm = next(iter(algorithm), None)
-    if algorithm not in ("MlDsa65", "mlDsa65"):
-        raise ValueError(f"on-chain commitment uses unsupported algorithm {algorithm}")
-    expected = public_bytes(stored["hash"])
-    if commitment(signer.pq_public_key, "MlDsa65") != expected.hex():
-        raise ValueError("local PQ key does not match the on-chain ML-DSA commitment")
-    return _ScopedMldsaRevealSigner(signer, reveal=False), _ScopedMldsaRevealSigner(
-        signer, reveal=True
+    is_rolling = getattr(signer, "is_p384_rolling", False) or (
+        getattr(signer, "is_pq_migration", False) and getattr(signer, "crypto_type", None) == 4
     )
+    stored = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
+    if isinstance(stored, dict):
+        algorithm = stored.get("alg")
+        if isinstance(algorithm, dict):
+            algorithm = next(iter(algorithm), None)
+        if algorithm in ("P384Rolling", "p384Rolling"):
+            raise ValueError(
+                "MEV Shield is not supported for p384-rolling accounts; "
+                "submit without shielding (--no-mev-shield)"
+            )
+        if algorithm not in ("MlDsa65", "mlDsa65"):
+            raise ValueError(f"on-chain commitment uses unsupported algorithm {algorithm}")
+        expected = public_bytes(stored["hash"])
+        mldsa_public = bytes(signer._unlock().public_key) if is_rolling else signer.pq_public_key
+        if commitment(mldsa_public, "MlDsa65") != expected.hex():
+            raise ValueError("local PQ key does not match the on-chain ML-DSA commitment")
+        if is_rolling:
+            signer.scheme = "ml-dsa-65"
+            signer.is_p384_rolling = False
+        return _ScopedMldsaRevealSigner(signer, reveal=False), _ScopedMldsaRevealSigner(
+            signer, reveal=True
+        )
+    if is_rolling:
+        bound = await substrate.query("PqKeys", "PqKeyOf", [signer.ss58_address])
+        if isinstance(bound, dict) and bound.get("public") is not None:
+            scheme = bound.get("scheme")
+            if isinstance(scheme, dict):
+                scheme = next(iter(scheme), None)
+            if scheme in ("MlDsa65", "mlDsa65"):
+                mldsa_public = bytes(signer._unlock().public_key)
+                if public_bytes(bound["public"]) != mldsa_public:
+                    raise ValueError("local PQ key does not match the on-chain binding")
+                signer.scheme = "ml-dsa-65"
+                signer.is_p384_rolling = False
+                signer.is_pq_commitment_reveal = False
+                signer.crypto_type = 3
+                return signer, signer
+        raise ValueError(
+            "MEV Shield is not supported for p384-rolling accounts; "
+            "submit without shielding (--no-mev-shield)"
+        )
+    return signer, signer
 
 
 async def verify_binding(substrate, signer) -> None:
     stored_commitment = await substrate.query("PqKeys", "PqCommitmentOf", [signer.ss58_address])
+    is_transition = getattr(signer, "is_p384_transition", False)
     if isinstance(stored_commitment, dict):
         if signer.scheme == "slh-dsa-shake-128s":
             raise ValueError("SLH migration requires an account binding, not a commitment")
         algorithm = stored_commitment.get("alg")
         algorithm = algorithm if isinstance(algorithm, str) else next(iter(algorithm), None)
         if signer.is_p384_rolling:
-            if algorithm not in ("P384Rolling", "p384Rolling"):
-                raise ValueError(f"on-chain commitment is {algorithm}, not P384Rolling")
-            expected = public_bytes(stored_commitment["hash"])
-            rolling_key = recover_rolling_keypair(
-                signer._unlock(), expected, start_hint=signer.cached_index
-            )
-            signer.cached_index = rolling_key.index
-            return
+            if algorithm in ("P384Rolling", "p384Rolling"):
+                expected = public_bytes(stored_commitment["hash"])
+                rolling_key = recover_rolling_keypair(
+                    signer._unlock(), expected, start_hint=signer.cached_index
+                )
+                signer.cached_index = rolling_key.index
+                return
+            if not is_transition and algorithm in ("MlDsa65", "mlDsa65"):
+                # Same-seed rolling wallet transitioned on-chain to ML-DSA-65 (#52):
+                # adopt ML-DSA-65 reveal mode automatically without manual metadata repair.
+                expected = public_bytes(stored_commitment["hash"])
+                mldsa_public = bytes(signer._unlock().public_key)
+                if commitment(mldsa_public, "MlDsa65") != expected.hex():
+                    raise ValueError(
+                        "on-chain commitment is MlDsa65, not P384Rolling, and does not match "
+                        "this wallet's ML-DSA-65 key"
+                    )
+                signer.scheme = "ml-dsa-65"
+                signer.is_p384_rolling = False
+                signer.is_pq_commitment_reveal = True
+                signer.crypto_type = 5
+                return
+            raise ValueError(f"on-chain commitment is {algorithm}, not P384Rolling")
         if algorithm not in ("MlDsa65", "mlDsa65"):
             raise ValueError(f"on-chain commitment uses unsupported algorithm {algorithm}")
         expected = public_bytes(stored_commitment["hash"])
@@ -543,6 +584,19 @@ async def verify_binding(substrate, signer) -> None:
     bound = await substrate.query("PqKeys", "PqKeyOf", [signer.ss58_address])
     if not isinstance(bound, dict) or bound.get("public") is None:
         raise ValueError("this address has no on-chain PQ key binding")
+    if signer.is_p384_rolling and not is_transition:
+        scheme = bound.get("scheme")
+        if isinstance(scheme, dict):
+            scheme = next(iter(scheme), None)
+        if scheme in ("MlDsa65", "mlDsa65"):
+            mldsa_public = bytes(signer._unlock().public_key)
+            if public_bytes(bound["public"]) != mldsa_public:
+                raise ValueError("local PQ key does not match the on-chain binding")
+            signer.scheme = "ml-dsa-65"
+            signer.is_p384_rolling = False
+            signer.is_pq_commitment_reveal = False
+            signer.crypto_type = 3
+            return
     if public_bytes(bound["public"]) != signer.pq_public_key:
         raise ValueError("local PQ key does not match the on-chain binding")
     signer.is_pq_commitment_reveal = False

@@ -305,3 +305,77 @@ def test_rolling_transition_variant_7_sign_attach_fee_and_mev_shield(tmp_path, m
     assert encoded.call_args.kwargs["signature_version"] == 7
     with pytest.raises(ValueError, match="MEV Shield is not supported"):
         asyncio.run(pq.prepare_shielded_pq_signers(Substrate(), transition))
+
+
+# Reopening a same-seed p384-rolling wallet after a #52 P-384 -> ML-DSA-65 transition must
+# keep verifying and signing with the transitioned MlDsa65 commitment/key instead of bricking.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_reopened_rolling_wallet_signs_after_same_seed_mldsa65_transition(tmp_path):
+    import asyncio
+
+    import pytest
+
+    signer, key = rolling_wallet(tmp_path)
+    wallet = signer._wallet
+    mldsa_pub = bytes(key.public_key)
+    mldsa_commit = {"alg": "MlDsa65", "hash": "0x" + pq.commitment(mldsa_pub, "MlDsa65")}
+
+    # 1. Reopened wallet (coldkeypub.txt still says p384-rolling) with on-chain MlDsa65 commitment.
+    reopened_unrevealed = pq.PqMigrationSigner(wallet, password="test-password")
+    assert reopened_unrevealed.scheme == "p384-rolling"
+    assert reopened_unrevealed.is_p384_rolling is True
+    assert reopened_unrevealed.crypto_type == 4
+
+    class TransitionedCommittedSubstrate:
+        async def query(self, pallet, storage, args, block_hash=None):
+            return mldsa_commit if storage == "PqCommitmentOf" else None
+
+    asyncio.run(pq.verify_binding(TransitionedCommittedSubstrate(), reopened_unrevealed))
+    assert reopened_unrevealed.scheme == "ml-dsa-65"
+    assert reopened_unrevealed.is_p384_rolling is False
+    assert reopened_unrevealed.is_pq_commitment_reveal is True
+    assert reopened_unrevealed.crypto_type == 5
+    reveal_sig = reopened_unrevealed.sign(b"post-transition reveal")
+    assert len(reveal_sig) == 32 + 1953 + 3312
+
+    # Shielded signer preparation also adapts for transitioned rolling wallets.
+    reopened_for_shield = pq.PqMigrationSigner(wallet, password="test-password")
+    inner, outer = asyncio.run(
+        pq.prepare_shielded_pq_signers(TransitionedCommittedSubstrate(), reopened_for_shield)
+    )
+    assert inner.crypto_type == 3
+    assert outer.crypto_type == 5
+
+    # 2. Reopened wallet after ML-DSA-65 reveal (PqKeyOf present, PqCommitmentOf None).
+    reopened_revealed = pq.PqMigrationSigner(wallet, password="test-password")
+
+    class TransitionedRevealedSubstrate:
+        async def query(self, pallet, storage, args, block_hash=None):
+            if storage == "PqKeyOf":
+                return {"scheme": "MlDsa65", "public": mldsa_pub}
+            return None
+
+    asyncio.run(pq.verify_binding(TransitionedRevealedSubstrate(), reopened_revealed))
+    assert reopened_revealed.scheme == "ml-dsa-65"
+    assert reopened_revealed.is_p384_rolling is False
+    assert reopened_revealed.is_pq_commitment_reveal is False
+    assert reopened_revealed.crypto_type == 3
+    std_sig = reopened_revealed.sign(b"post-reveal tx")
+    assert len(std_sig) == 32 + 3309
+
+    # 3. Mismatched MlDsa65 commitment is still rejected.
+    reopened_bad = pq.PqMigrationSigner(wallet, password="test-password")
+
+    class WrongMldsaSubstrate:
+        async def query(self, pallet, storage, args, block_hash=None):
+            if storage == "PqCommitmentOf":
+                return {"alg": "MlDsa65", "hash": "0x" + "99" * 32}
+            return None
+
+    with pytest.raises(ValueError, match="does not match"):
+        asyncio.run(pq.verify_binding(WrongMldsaSubstrate(), reopened_bad))
+
+    # 4. P384TransitionSigner still refuses an already-transitioned MlDsa65 account.
+    transition = pq.PqMigrationSigner(wallet, password="test-password").transition_to_mldsa65()
+    with pytest.raises(ValueError, match="not P384Rolling"):
+        asyncio.run(pq.verify_binding(TransitionedCommittedSubstrate(), transition))

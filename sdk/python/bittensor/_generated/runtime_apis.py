@@ -133,6 +133,7 @@ class PqConsensusApi:
 class PqGrandpaConsensusApi:
     pq_aura_from_slot = Method('PqGrandpaConsensusApi', 'pq_aura_from_slot')
     pq_grandpa_from_set_id = Method('PqGrandpaConsensusApi', 'pq_grandpa_from_set_id')
+    pq_grandpa_authorities = Method('PqGrandpaConsensusApi', 'pq_grandpa_authorities')
 
 class ProxyFilterRuntimeApi:
     get_proxy_types = Method('ProxyFilterRuntimeApi', 'get_proxy_types')
