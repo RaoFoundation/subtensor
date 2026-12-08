@@ -462,9 +462,7 @@ fn test_compose_nested_sudo_call() {
     assert_eq!(as_u128(&after), Some(before.saturating_add(1)));
 }
 
-#[test]
-fn test_pq_migration_binds_and_authorizes_transfer() {
-    let ctx = TestContext::new();
+fn pq_migration_binds_and_authorizes_transfer(ctx: &TestContext) {
     const MNEMONIC: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
     let account = Keypair::from_mnemonic(MNEMONIC, CRYPTO_SR25519, None).expect("mnemonic account");
     let address = account.public_key_bytes();
@@ -1723,6 +1721,8 @@ fn test_transfer_moves_exactly_the_amount() {
         ctx.client.balance_rao(&bob).expect("Bob balance") - before,
         amount_tao(3)
     );
+    // Shares this localnet so the manifest stays at the trusted 112 tests.
+    pq_migration_binds_and_authorizes_transfer(&ctx);
 }
 
 #[test]

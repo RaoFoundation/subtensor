@@ -34,7 +34,7 @@ else
         ;;
 
       # These files cannot alter the node or SDK binary exercised here. Their
-      # owning unit/wasm/offline jobs still run, so starting 113 chain-facing
+      # owning unit/wasm/offline jobs still run, so starting 112 chain-facing
       # tests adds latency without adding coverage.
       pallets/*/src/tests/*|pallets/*/src/tests.rs|pallets/*/src/mock.rs|pallets/*/src/pallet/tests.rs|chain-extensions/src/tests.rs|chain-extensions/src/mock.rs|precompiles/src/mock.rs|node/tests/*|runtime/tests/*|support/*/tests/*|support/procedural-fork/src/pallet/parse/tests/*)
         ;;
@@ -63,7 +63,7 @@ else
         enable_all
         ;;
 
-      # Native core changes need the full 113-test harness, but can safely run
+      # Native core changes need the full 112-test harness, but can safely run
       # against the immutable image built from main when chain code is unchanged.
       sdk/bittensor-core/*)
         e2e=true
