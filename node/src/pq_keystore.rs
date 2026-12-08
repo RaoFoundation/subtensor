@@ -94,6 +94,53 @@ impl PqKeystore {
         &self.inner
     }
 
+    /// Install a disposable local key only when its public ID occurs in this role's roster.
+    pub(crate) fn provision_development_role(
+        &self,
+        name: &str,
+        key_type: KeyTypeId,
+        roster: &[PqAuthorityId],
+    ) -> Result<(), Error> {
+        let role = match key_type {
+            sp_application_crypto::key_types::AURA => "aura",
+            sp_application_crypto::key_types::GRANDPA => "grandpa",
+            _ => {
+                return Err(Error::ValidationError(
+                    "unsupported development consensus role".into(),
+                ));
+            }
+        };
+        let schemes: std::collections::BTreeSet<_> =
+            roster.iter().filter_map(PqAuthorityId::scheme).collect();
+        for scheme in schemes {
+            let suri = crate::pq_author_rpc::derive_role_suri(
+                &format!("//{name}"),
+                crate::pq_author_rpc::scheme_label(scheme),
+                role,
+            )
+            .map_err(|_| Error::ValidationError("invalid development role URI".into()))?;
+            // Genesis uses the fixed development phrase without a password. Store the
+            // derived mini-secret as a raw URI so a keystore password cannot alter it.
+            let (_, seed) = sp_core::sr25519::Pair::from_string_with_seed(&suri, None)
+                .map_err(|_| Error::ValidationError("invalid development key seed".into()))?;
+            let seed = seed
+                .ok_or_else(|| Error::ValidationError("missing development mini-secret".into()))?;
+            let raw = format!("0x{}", hex::encode(seed));
+            let secret = Self::derive_pq_secret(scheme, &raw, None)?;
+            let public = scheme
+                .public_from_seed(&secret)
+                .and_then(|key| PqAuthorityId::new(scheme, key))
+                .ok_or_else(|| Error::ValidationError("invalid development public key".into()))?;
+            if roster.contains(&public) && self.pq_signing_key(key_type, &public)?.is_none() {
+                let storage_type = ml_storage_key_type(key_type).ok_or_else(|| {
+                    Error::ValidationError("unsupported development key namespace".into())
+                })?;
+                self.insert_secret(storage_type, &raw, &public.encode())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn generate_ml(
         &self,
         key_type: KeyTypeId,
@@ -642,6 +689,49 @@ mod tests {
         ConsensusSchemeId::MlDsa65,
         ConsensusSchemeId::MlDsa87,
     ];
+
+    #[test]
+    fn empty_named_validator_keystore_provisions_only_its_active_roles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for scheme in [
+            ConsensusSchemeId::MlDsa44,
+            ConsensusSchemeId::SlhDsaShake128s,
+        ] {
+            let (author, voter) = crate::chain_spec::pq_authority_keys_from_seed("One", scheme);
+            let (other_author, other_voter) =
+                crate::chain_spec::pq_authority_keys_from_seed("Two", scheme);
+            let dir = tempfile::tempdir()?;
+            let password = Some(SecretString::from("development-keystore".to_owned()));
+            let open = || {
+                LocalKeystore::open(dir.path(), password.clone())
+                    .map(|inner| PqKeystore::new(Arc::new(inner)))
+            };
+            let store = open()?;
+            let keys = [(author.encode(), AURA), (voter.encode(), GRANDPA)];
+            assert!(!store.has_keys(&keys));
+            let authors = [author.clone(), other_author.clone()];
+            let voters = [voter.clone(), other_voter.clone()];
+            store.provision_development_role("One", AURA, &authors)?;
+            store.provision_development_role("One", GRANDPA, &voters)?;
+            drop(store);
+            let store = open()?;
+            store.provision_development_role("One", AURA, &authors)?;
+            store.provision_development_role("One", GRANDPA, &voters)?;
+            assert!(store.has_keys(&keys));
+            for (key, role, context) in [
+                (author, AURA, AURA_CONTEXT),
+                (voter, GRANDPA, GRANDPA_CONTEXT),
+            ] {
+                let signature = store
+                    .sign_with(role, PQ_CRYPTO_ID, &key.encode(), b"fresh validator")?
+                    .ok_or("missing consensus signing key")?;
+                assert!(scheme.verify(key.as_ref(), b"fresh validator", context, &signature));
+            }
+            assert!(!store.has_keys(&[(other_author.encode(), AURA)]));
+            assert!(!store.has_keys(&[(other_voter.encode(), GRANDPA)]));
+        }
+        Ok(())
+    }
 
     fn pair(n: u8) -> (Pair, String) {
         let pair = Pair::from_seed_slice(&subtensor_pq_consensus::derive_seed(&[n; 32])).unwrap();

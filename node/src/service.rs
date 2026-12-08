@@ -289,6 +289,67 @@ pub fn build_manual_seal_import_queue(
     ))
 }
 
+/// Provision only the announced keys of a named validator on a local chain.
+fn provision_local_pq_validator(
+    config: &Configuration,
+    client: &FullClient,
+    store: &crate::pq_keystore::PqKeystore,
+) -> Result<(), ServiceError> {
+    use codec::DecodeAll;
+    use sp_api::{ApiExt, ProvideRuntimeApi};
+    use sp_blockchain::HeaderBackend;
+    use sp_consensus_aura::PqConsensusApi;
+    use sp_consensus_grandpa::PqGrandpaConsensusApi;
+    use subtensor_pq_consensus::PqAuthorityId;
+
+    if !config.role.is_authority() || config.chain_spec.chain_type() != ChainType::Local {
+        return Ok(());
+    }
+    // --one/--two set dev_key_seed. The remaining preset members can use
+    // --validator --name Three/Four. Never turn an arbitrary node name into a seed.
+    let name = match config.dev_key_seed.as_deref() {
+        Some(seed) => seed.strip_prefix("//"),
+        None => Some(config.network.node_name.as_str()),
+    };
+    let Some(name @ ("One" | "Two" | "Three" | "Four")) = name else {
+        return Ok(());
+    };
+    let at = client.info().best_hash;
+    let api = client.runtime_api();
+    let api_error = |error| ServiceError::Application(Box::new(error));
+    if api
+        .has_api_with::<dyn PqConsensusApi<Block>, _>(at, |v| v >= 3)
+        .map_err(api_error)?
+    {
+        let encoded = api.aura_authorities(at).map_err(api_error)?;
+        let authors = encoded
+            .iter()
+            .map(|bytes| PqAuthorityId::decode_all(&mut bytes.as_slice()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ServiceError::Other(format!("Invalid Aura roster: {error}")))?;
+        store
+            .provision_development_role(name, key_types::AURA, &authors)
+            .map_err(|error| ServiceError::Other(format!("Provision local Aura key: {error}")))?;
+    }
+    if api
+        .has_api_with::<dyn PqGrandpaConsensusApi<Block>, _>(at, |v| v >= 3)
+        .map_err(api_error)?
+    {
+        let voters = api
+            .pq_grandpa_authorities(at)
+            .map_err(api_error)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        store
+            .provision_development_role(name, key_types::GRANDPA, &voters)
+            .map_err(|error| {
+                ServiceError::Other(format!("Provision local GRANDPA key: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
 /// Builds a new service for a full client.
 #[allow(clippy::expect_used)]
 pub async fn new_full<NB, CM>(
@@ -329,6 +390,7 @@ where
     let pq_keystore = Arc::new(crate::pq_keystore::PqKeystore::new(
         keystore_container.local_keystore(),
     ));
+    provision_local_pq_validator(&config, &client, &pq_keystore)?;
     let keystore_ptr: sp_keystore::KeystorePtr = pq_keystore.clone();
 
     let FrontierPartialComponents {

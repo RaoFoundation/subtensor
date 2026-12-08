@@ -18,8 +18,8 @@ targets = ["x86_64-unknown-linux-gnu"]
 futures = "0.3.31"
 futures-timer = "3.0.2"
 log = "0.4.22"
-sc-client-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "e0b63fa1fc333611ebfa4c9941db29a3107bb969" }
-sc-network = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "e0b63fa1fc333611ebfa4c9941db29a3107bb969" }
-sc-network-sync = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "e0b63fa1fc333611ebfa4c9941db29a3107bb969" }
-sp-blockchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "e0b63fa1fc333611ebfa4c9941db29a3107bb969" }
-sp-runtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "e0b63fa1fc333611ebfa4c9941db29a3107bb969" }
+sc-client-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "f87ce93d9dfa8f56dd5baf932a0e569c856d6077" }
+sc-network = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "f87ce93d9dfa8f56dd5baf932a0e569c856d6077" }
+sc-network-sync = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "f87ce93d9dfa8f56dd5baf932a0e569c856d6077" }
+sp-blockchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "f87ce93d9dfa8f56dd5baf932a0e569c856d6077" }
+sp-runtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "f87ce93d9dfa8f56dd5baf932a0e569c856d6077" }
