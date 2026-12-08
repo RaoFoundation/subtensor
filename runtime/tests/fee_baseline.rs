@@ -184,7 +184,7 @@ fn legacy_position_id() -> pallet_subtensor_swap::PositionId {
 #[case::subtensor_module_burned_register(RuntimeCall::SubtensorModule(pallet_subtensor::Call::burned_register { netuid: NetUid::from(1u16), hotkey: [1u8; 32].into() }))]
 #[case::subtensor_module_swap_hotkey(RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_hotkey { hotkey: [1u8; 32].into(), new_hotkey: [1u8; 32].into(), netuid: None }))]
 #[case::subtensor_module_swap_hotkey_v2(RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_hotkey_v2 { hotkey: [1u8; 32].into(), new_hotkey: [1u8; 32].into(), netuid: None, keep_stake: false }))]
-#[case::subtensor_module_swap_coldkey(RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey { old_coldkey: [1u8; 32].into(), new_coldkey: [1u8; 32].into(), swap_cost: TaoBalance::new(1) }))]
+#[case::subtensor_module_swap_coldkey(RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey { new_coldkey: [1u8; 32].into() }))]
 #[case::subtensor_module_set_childkey_take(RuntimeCall::SubtensorModule(pallet_subtensor::Call::set_childkey_take { hotkey: [1u8; 32].into(), netuid: NetUid::from(1u16), take: sp_runtime::PerU16::from_parts(1) }))]
 #[case::subtensor_module_sudo_set_tx_childkey_take_rate_limit(RuntimeCall::SubtensorModule(pallet_subtensor::Call::sudo_set_tx_childkey_take_rate_limit { tx_rate_limit: 1 }))]
 #[case::subtensor_module_sudo_set_min_childkey_take(RuntimeCall::SubtensorModule(pallet_subtensor::Call::sudo_set_min_childkey_take { take: sp_runtime::PerU16::from_parts(1) }))]

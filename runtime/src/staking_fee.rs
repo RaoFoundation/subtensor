@@ -1156,9 +1156,7 @@ mod tests {
                 netuid: None,
             }),
             RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey {
-                old_coldkey: other.clone(),
-                new_coldkey: signer(),
-                swap_cost: Balance::new(1),
+                new_coldkey: other.clone(),
             }),
             RuntimeCall::SubtensorModule(SubtensorCall::stake_into_basket {
                 hotkey: other.clone(),

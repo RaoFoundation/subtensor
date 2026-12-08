@@ -1643,24 +1643,15 @@ fn batch_of_a_hotkey_swap_and_a_claim_on_the_new_hotkey_stops_at_the_claim() {
     });
 }
 
-/// Announces the swap of `coldkey` into the escrow account of the funds, waits for the
-/// announcement delay, and returns the call that runs the swap.
-fn announced_swap_into_the_escrow(coldkey: U256) -> RuntimeCall {
-    let escrow = SubtensorModule::get_beta_escrow_account_id();
-    let hash =
-        <<Test as frame_system::Config>::Hashing as sp_runtime::traits::Hash>::hash_of(&escrow);
+/// Funds the swap of `coldkey` into the escrow account of the funds and returns the call
+/// that runs it.
+fn swap_into_the_escrow(coldkey: U256) -> RuntimeCall {
     add_balance_to_coldkey_account(
         &coldkey,
         SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
     );
-    assert_ok!(SubtensorModule::announce_coldkey_swap(
-        RuntimeOrigin::signed(coldkey),
-        hash
-    ));
-    let delay = crate::ColdkeySwapAnnouncementDelay::<Test>::get();
-    System::set_block_number(System::block_number() + delay + 1);
-    RuntimeCall::SubtensorModule(crate::Call::swap_coldkey_announced {
-        new_coldkey: escrow,
+    RuntimeCall::SubtensorModule(crate::Call::swap_coldkey {
+        new_coldkey: SubtensorModule::get_beta_escrow_account_id(),
     })
 }
 
@@ -1670,8 +1661,7 @@ fn announced_swap_into_the_escrow(coldkey: U256) -> RuntimeCall {
 /// later in the same transaction was sized before that, so it is refused. The next
 /// transaction can claim.
 ///
-/// A coldkey with an announced swap can send no batch itself. Its proxy can: the proxy
-/// runs the swap for the coldkey and then claims for itself, in one batch.
+/// A proxy of the coldkey runs the swap for it and then claims for itself, in one batch.
 #[test]
 fn claim_is_refused_after_a_coldkey_swap_into_the_escrow_in_the_same_transaction() {
     new_test_ext(1).execute_with(|| {
@@ -1697,7 +1687,7 @@ fn claim_is_refused_after_a_coldkey_swap_into_the_escrow_in_the_same_transaction
             ProxyType::Any,
             0
         ));
-        let swap = announced_swap_into_the_escrow(donor);
+        let swap = swap_into_the_escrow(donor);
 
         // One transaction of the claimant: the swap for the donor, and then a claim.
         enter_transaction(2);
@@ -1758,7 +1748,7 @@ fn coldkey_swap_into_a_held_row_or_into_root_cash_does_not_refuse_a_claim() {
                 (5 * TAO).into(),
             );
         }
-        let swap = announced_swap_into_the_escrow(donor);
+        let swap = swap_into_the_escrow(donor);
 
         enter_transaction(2);
         let before = declared(fund.hotkey);

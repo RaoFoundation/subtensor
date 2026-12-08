@@ -19,10 +19,9 @@ from ... import config as cfg
 from ... import macos_password, wallets
 from ...balance import Balance
 from ...intents import (
-    AnnounceColdkeySwap,
     AssociateHotkey,
     SetIdentity,
-    SwapColdkeyAnnounced,
+    SwapColdkey,
     SwapHotkey,
     Transfer,
 )
@@ -2358,27 +2357,34 @@ def swap_coldkey(
     new_coldkey_ss58: str = typer.Option(
         ..., address_cli_name("new_coldkey_ss58"), help=ss58_param_help("new_coldkey_ss58")
     ),
+    hashed_descriptor: Optional[str] = typer.Option(
+        None,
+        "--hashed-descriptor",
+        help="Compatibility option for an old hashed SS58 destination; complete receiving "
+        "addresses include this information automatically.",
+    ),
 ):
-    """Execute an announced coldkey swap.
+    """Swap the coldkey to a new coldkey.
 
     Moves the coldkey's balance, stake, and subnet ownership to the new
-    coldkey. The swap must have been announced beforehand with
-    `announce-coldkey-swap` and the announcement delay elapsed. This is
-    irreversible: after the swap the old coldkey no longer controls anything.
+    coldkey in one call and charges the key swap cost. This is irreversible:
+    after the swap the old coldkey no longer controls anything.
     """
     app_ctx: AppContext = ctx_of(ctx)
     new_coldkey = app_ctx.resolve_address("coldkey_ss58", new_coldkey_ss58)
     confirm_wallet(
         app_ctx,
-        help_text="Wallet whose coldkey completes this announced swap.",
+        help_text="Wallet whose coldkey is swapped.",
         require_coldkey=True,
     )
     controller_wallet = app_ctx.wallet_name
-    result = app_ctx.submit(SwapColdkeyAnnounced(new_coldkey_ss58=new_coldkey))
-    if result is not None and result.success and not app_ctx.dry_run:
+    result = app_ctx.submit(
+        SwapColdkey(new_coldkey_ss58=new_coldkey, hashed_descriptor=hashed_descriptor)
+    )
+    if result is not None:
         from ..protected import offer_post_migration_funding
 
-        offer_post_migration_funding(app_ctx, new_coldkey, controller_wallet=controller_wallet)
+        offer_post_migration_funding(app_ctx, result.events, controller_wallet=controller_wallet)
 
 
 @app.command("swap-check", rich_help_panel=PANEL_SECURITY)
@@ -2389,7 +2395,7 @@ def swap_check(
         None, address_cli_name("coldkey_ss58"), help=ss58_param_help("coldkey_ss58")
     ),
 ):
-    """Check pending coldkey swap announcement and recovery lock."""
+    """Check a coldkey swap announced before announcements closed, and the recovery lock."""
     app_ctx: AppContext = ctx_of(ctx)
     owner = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
 
@@ -2409,7 +2415,7 @@ def swap_check(
             {
                 "status": "recovery locked (no announcement)",
                 "recovery_locked": True,
-                "allowed": "announce, execute, or dispute a coldkey swap; shielded submission",
+                "allowed": "execute or dispute a coldkey swap; shielded submission",
             },
         )
         return
@@ -2438,33 +2444,6 @@ def swap_check(
             "dispute_block": announcement["dispute_block"],
             "recovery_locked": announcement["recovery_locked"],
         },
-    )
-
-
-@app.command("announce-coldkey-swap", rich_help_panel=PANEL_SECURITY)
-@with_tx_globals
-def announce_coldkey_swap(
-    ctx: typer.Context,
-    new_coldkey_ss58: str = typer.Option(
-        ..., address_cli_name("new_coldkey_ss58"), help=ss58_param_help("new_coldkey_ss58")
-    ),
-    hashed_descriptor: Optional[str] = typer.Option(
-        None,
-        "--hashed-descriptor",
-        help="Compatibility option for an old hashed SS58 destination; complete receiving "
-        "addresses include this information automatically.",
-    ),
-):
-    """Announce intent to swap coldkey.
-
-    Publishes the intended new coldkey on chain and starts the mandatory
-    waiting period; the swap itself happens later via `swap-coldkey`. Check
-    progress with `swap-check`.
-    """
-    app_ctx: AppContext = ctx_of(ctx)
-    new_coldkey = app_ctx.resolve_address("coldkey_ss58", new_coldkey_ss58)
-    app_ctx.submit(
-        AnnounceColdkeySwap(new_coldkey_ss58=new_coldkey, hashed_descriptor=hashed_descriptor)
     )
 
 

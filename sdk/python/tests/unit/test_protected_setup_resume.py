@@ -17,10 +17,11 @@ from bittensor import proxy_announcements as ann
 from bittensor.cli import prompt
 from bittensor.cli import protected as protected_cli
 from bittensor.cli.context import AppContext
-from bittensor.intents import AnnounceColdkeySwap, AnnounceProxyCall, CreatePureProxy, Transfer
-from bittensor.sp_core import Keypair, ss58_decode
+from bittensor.intents import AnnounceProxyCall, CreatePureProxy, SwapColdkey, Transfer
+from bittensor.sp_core import Keypair
 
 GENESIS = "0x" + "e1" * 32
+EXISTENTIAL_DEPOSIT = 500
 
 
 class _SetupChain:
@@ -31,19 +32,19 @@ class _SetupChain:
         )
         self.grants = []
         self.announcements = []
-        self.swap = None
         self.payloads = {}
         self.submitted = []
         self.fail_allow = None
         self.lose_allow_receipt = None
         self.fail_swap = False
-        self.lose_swap_status = False
         self.lose_swap_receipt = False
         self.fail_render = None
-        self._status_failure_due = False
         self.swap_approval_only = False
         self.pending_multisig = False
         self.fail_multisig_read = False
+        self.decline_swap = False
+        self.fail_second_round = False
+        self.free = 10**12
         self._substrate = self
 
     async def block_hash(self, block=0):
@@ -69,11 +70,6 @@ class _SetupChain:
             return {"proxies": deepcopy(self.grants)}
         if name == "proxy_announcements":
             return {"announcements": deepcopy(self.announcements)}
-        if name == "coldkey_swap_announcement":
-            if self._status_failure_due:
-                self._status_failure_due = False
-                raise OSError("migration status RPC interrupted")
-            return deepcopy(self.swap)
         if name == "multisig":
             assert _kwargs == {"account_ss58": self.controller, "call_hash": "0x" + "e3" * 32}
             if self.fail_multisig_read:
@@ -81,17 +77,47 @@ class _SetupChain:
             return {"timepoint": {"height": 100, "index": 0}} if self.pending_multisig else None
         raise AssertionError(f"unexpected read {name}")
 
-    def announce_swap(self):
+    async def query(self, item, params=None):
+        assert params == [self.controller]
+        if (item[0], item[1]) == ("System", "Account"):
+            return {"data": {"free": self.free}}
+        assert (item[0], item[1]) in (
+            ("SubtensorModule", "StakingHotkeys"),
+            ("SubtensorModule", "OwnedHotkeys"),
+        )
+        return []
+
+    async def constant(self, item):
+        assert (item[0], item[1]) == ("Balances", "ExistentialDeposit")
+        return EXISTENTIAL_DEPOSIT
+
+    def swap_coldkey(self):
+        # The pure proxy's reserved deposit keeps the controller alive.
         self.pending_multisig = False
-        self.swap = {
-            "execute_block": 200,
-            "new_coldkey_hash": "0x"
-            + blake2b(bytes(ss58_decode(self.pure)), digest_size=32).hexdigest(),
-            "disputed": False,
-            "recovery_locked": False,
-        }
+        self.free = EXISTENTIAL_DEPOSIT
 
     def submit(self, intent, **kwargs):
+        if isinstance(intent, SwapColdkey) and self.decline_swap:
+            self.decline_swap = False
+            raise typer.Exit(1)
+        if kwargs.get("before_submit"):
+            kwargs["before_submit"]()
+        result = self._submit(intent, **kwargs)
+        if isinstance(intent, SwapColdkey) and self.fail_second_round:
+            # A second multisig signatory's round fails on chain, or reaches the
+            # threshold and the swap itself fails.
+            executed = self.fail_second_round == "executed"
+            self.fail_second_round = False
+            self.pending_multisig = not executed
+            events = [_event("Multisig", "MultisigExecuted", {})] if executed else []
+            kwargs["before_submit"]()
+            kwargs["on_result"](
+                SimpleNamespace(success=False, events=events, data={}, extrinsic_id=None)
+            )
+            raise typer.Exit(1)
+        return result
+
+    def _submit(self, intent, **kwargs):
         data = {}
         events = []
         if isinstance(intent, CreatePureProxy):
@@ -118,10 +144,13 @@ class _SetupChain:
                 self.lose_allow_receipt = None
                 self.submitted.append(intent)
                 raise OSError("allow receipt interrupted")
-        elif isinstance(intent, AnnounceColdkeySwap):
+        elif isinstance(intent, SwapColdkey):
             if self.fail_swap:
                 self.fail_swap = False
-                return SimpleNamespace(success=False, events=[], data={}, extrinsic_id=None)
+                result = SimpleNamespace(success=False, events=[], data={}, extrinsic_id=None)
+                if kwargs.get("on_result"):
+                    kwargs["on_result"](result)
+                return result
             if self.swap_approval_only:
                 self.pending_multisig = True
                 events = [
@@ -137,9 +166,19 @@ class _SetupChain:
                     }
                 ]
             else:
-                self.announce_swap()
-                self._status_failure_due = self.lose_swap_status
-                self.lose_swap_status = False
+                self.swap_coldkey()
+                if self.lose_swap_receipt == "unknown":
+                    # The connection drops after broadcast.
+                    self.lose_swap_receipt = False
+                    self.submitted.append(intent)
+                    result = SimpleNamespace(
+                        success=False,
+                        events=[],
+                        data={"submission_outcome_unknown": True},
+                        extrinsic_id=None,
+                    )
+                    kwargs["on_result"](result)
+                    return result
                 if self.lose_swap_receipt:
                     self.lose_swap_receipt = False
                     self.submitted.append(intent)
@@ -192,6 +231,14 @@ def setup_context(tmp_path, monkeypatch):
     return ctx, chain
 
 
+def _event(module_id, event_id, attributes):
+    return {"event": {"module_id": module_id, "event_id": event_id, "attributes": attributes}}
+
+
+def _swapped(old, new):
+    return [_event("SubtensorModule", "ColdkeySwapped", {"old_coldkey": old, "new_coldkey": new})]
+
+
 def _protect(ctx, *, allow=(), delay=None):
     protected_cli.run_protect(ctx, delay_raw=delay, allow=list(allow), disallow=[], allow_key=None)
 
@@ -229,7 +276,6 @@ def test_omitted_delay_preserves_live_seven_day_window(setup_context):
         "allow_receipt",
         "swap",
         "swap_receipt",
-        "swap_status",
         "book",
         "create_render",
         "swap_render",
@@ -245,14 +291,12 @@ def test_setup_resumes_missing_steps_without_duplicate_chain_calls(
         chain.lose_allow_receipt = "Staking"
     elif failure == "swap":
         chain.fail_swap = True
-    elif failure == "swap_status":
-        chain.lose_swap_status = True
     elif failure == "swap_receipt":
         chain.lose_swap_receipt = True
     elif failure == "create_render":
         chain.fail_render = "create_pure_proxy"
     elif failure == "swap_render":
-        chain.fail_render = "announce_coldkey_swap"
+        chain.fail_render = "swap_coldkey"
     else:
         original_add = cfg.add_proxy
 
@@ -279,12 +323,46 @@ def test_setup_resumes_missing_steps_without_duplicate_chain_calls(
     _protect(ctx)
     assert len(_submitted(chain, "create_pure_proxy")) == 1
     assert len(_submitted(chain, "announce_proxy_call")) == 2
-    assert len(_submitted(chain, "announce_coldkey_swap")) == 1
+    assert len(_submitted(chain, "swap_coldkey")) == 1
     assert len(chain.announcements) == 2
     assert not pa.protected_setup_pending(_record())
     assert _record()["pending_allows"] == ["Weights", "Staking"]
-    assert _record()["coldkey_swap"]["execute_block"] == 200
+    assert _record()["coldkey_swap"]["status"] == "swapped"
     assert _record()["delay_blocks"] == pa.parse_delay_to_blocks("7d")
+
+
+@pytest.mark.parametrize("outcome", ["declined", "failed"])
+def test_swap_that_moved_nothing_stays_owed(setup_context, outcome):
+    ctx, chain = setup_context
+    if outcome == "declined":
+        chain.decline_swap = True
+    else:
+        chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+def test_swap_with_unknown_outcome_is_not_resubmitted(setup_context):
+    ctx, chain = setup_context
+    chain.lose_swap_receipt = "unknown"
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"]["status"] == "submitted"
+    _protect(ctx)
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"]["status"] == "swapped"
+
+
+def test_pending_multisig_migration_waits_on_an_emptied_controller(setup_context):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.free = EXISTENTIAL_DEPOSIT
+    _protect(ctx)
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
+    assert pa.protected_setup_pending(_record())
 
 
 def test_setup_reuses_book_pure_and_its_original_delay(setup_context):
@@ -306,7 +384,7 @@ def test_setup_reuses_book_pure_and_its_original_delay(setup_context):
     )
     _protect(ctx)
     assert not _submitted(chain, "create_pure_proxy")
-    assert len(_submitted(chain, "announce_coldkey_swap")) == 1
+    assert len(_submitted(chain, "swap_coldkey")) == 1
     assert _record()["delay_blocks"] == delay
     assert not pa.protected_setup_pending(_record())
 
@@ -318,11 +396,11 @@ def test_setup_waits_for_multisig_migration_without_duplicate_approval(setup_con
     assert pa.protected_setup_pending(_record())
     assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
     _protect(ctx)
-    assert len(_submitted(chain, "announce_coldkey_swap")) == 1
+    assert len(_submitted(chain, "swap_coldkey")) == 1
     assert pa.protected_setup_pending(_record())
-    chain.announce_swap()
+    chain.swap_coldkey()
     _protect(ctx)
-    assert len(_submitted(chain, "announce_coldkey_swap")) == 1
+    assert len(_submitted(chain, "swap_coldkey")) == 1
     assert not pa.protected_setup_pending(_record())
 
 
@@ -338,7 +416,7 @@ def test_cancelled_multisig_migration_can_be_retried(setup_context):
     chain.swap_approval_only = False
     _protect(ctx)
     assert len(_submitted(chain, "create_pure_proxy")) == 1
-    assert len(_submitted(chain, "announce_coldkey_swap")) == 2
+    assert len(_submitted(chain, "swap_coldkey")) == 2
     assert not pa.protected_setup_pending(_record())
 
 
@@ -348,7 +426,7 @@ def test_unreadable_multisig_migration_stays_pending_without_resubmission(setup_
     _protect(ctx)
     chain.fail_multisig_read = True
     _protect(ctx)
-    assert len(_submitted(chain, "announce_coldkey_swap")) == 1
+    assert len(_submitted(chain, "swap_coldkey")) == 1
     assert pa.protected_setup_pending(_record())
     assert "approval state is unknown" in ctx.output.messages[-1]
 
@@ -389,3 +467,108 @@ def test_setup_dry_run_does_not_write_or_submit(setup_context, existing):
         chain.submitted,
     ) == before
     assert "Dry run:" in ctx.output.messages[-1]
+
+
+def test_failed_later_multisig_round_keeps_the_open_approval(setup_context):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    chain.fail_second_round = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
+    assert _record()["coldkey_swap"]["multisig_announcement"]["call_hash"] == "0x" + "e3" * 32
+    _protect(ctx)
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert "waiting for approval" in ctx.output.messages[-1]
+
+
+def test_cancelled_multisig_migration_whose_retry_fails_stays_owed(setup_context):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.pending_multisig = False
+    chain.swap_approval_only = False
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+@pytest.mark.parametrize("executed", [False, True])
+def test_setup_resumes_an_interrupted_announced_swap(setup_context, executed):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    # Saved by a setup interrupted after announcing, before swaps became immediate.
+    pa.upsert_protected(
+        {**_record(), "coldkey_swap": {"status": "announced", "new_coldkey_ss58": chain.pure}}
+    )
+    if executed:
+        chain.swap_coldkey()
+    _protect(ctx)
+    assert len(_submitted(chain, "swap_coldkey")) == (0 if executed else 1)
+    assert _record()["coldkey_swap"]["status"] == "swapped"
+    assert not pa.protected_setup_pending(_record())
+
+
+def test_hand_run_swap_into_the_pure_settles_a_paused_setup(setup_context):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    # `btcli wallet swap-coldkey --new-coldkey <pure>`, then the controller is topped up.
+    chain.swap_coldkey()
+    protected_cli.offer_post_migration_funding(
+        ctx, _swapped(chain.controller, chain.pure), controller_wallet="owner"
+    )
+    chain.free = 10**12
+    _protect(ctx)
+    assert not _submitted(chain, "swap_coldkey")
+    assert _record()["coldkey_swap"]["status"] == "swapped"
+    assert not pa.protected_setup_pending(_record())
+
+
+def test_controller_funding_waits_only_for_the_migration(setup_context, monkeypatch):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    monkeypatch.setattr(protected_cli, "_live_controller_delay", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        protected_cli, "_controller_funding", lambda *_a: {"top_up_rao": 0, "low": False}
+    )
+    with pytest.raises(typer.Exit):
+        protected_cli.run_fund(ctx, from_wallet="reserve")
+    chain.swap_coldkey()
+    protected_cli.offer_post_migration_funding(
+        ctx, _swapped(chain.controller, chain.pure), controller_wallet="owner"
+    )
+    assert pa.protected_setup_pending(_record())
+    protected_cli.run_fund(ctx, from_wallet="reserve")
+    assert ctx.output.messages[-1] == "Controller already has the recommended funding."
+
+
+@pytest.mark.parametrize("swap", ["approval", "another account"])
+def test_only_the_controllers_own_swap_settles_a_paused_setup(setup_context, swap):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    other = Keypair.create_from_seed(bytes([112]) * 32, 1).ss58_address
+    events = (
+        [_event("Multisig", "NewMultisig", {})]
+        if swap == "approval"
+        else _swapped(other, chain.pure)
+    )
+    protected_cli.offer_post_migration_funding(ctx, events, controller_wallet="owner")
+    assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+def test_multisig_migration_whose_swap_failed_on_execution_is_owed_again(setup_context):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    chain.fail_second_round = "executed"
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"] == {"status": "pending"}

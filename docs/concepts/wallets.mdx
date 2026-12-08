@@ -194,32 +194,27 @@ plain holder or staker should simply transfer their TAO, stake and
 [gamma](/docs/guides/gamma) to a fresh coldkey instead. A gamma transfer sends
 at least 0.1 gamma, so withdraw smaller deposits on a subnet to its balance and
 send them together; a balance still under 0.1 gamma moves to another coldkey
-only with a coldkey swap. The swap is a two-step, delayed process:
+only with a coldkey swap.
 
-1. [`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap) declares the
-   destination and starts a 36,000-block (~5-day) waiting period. The first
-   announcement costs 0.1 TAO, which must be in the coldkey at announcement
-   time (reannouncing later is free). During the
-   window the wallet is locked — no transfers or staking; the coldkey can only
-   execute or dispute.
-2. [`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) executes after
-   the delay, moving the coldkey's Subtensor-managed state — transferable TAO,
-   stake, conviction locks (including accrued conviction), hotkeys,
-   registrations, subnet ownership, and gamma deposits and balances — to the
-   destination.
-   Proxy grants and reserved balances do not move. Before announcing,
-   remove proxies whose deposits you need to recover and leave enough
-   transferable TAO to recreate the proxies you still need. Use a verified
-   destination that is not a hotkey and has no stake or active locked mass;
-   recreate required proxies after the swap.
+[`swap-coldkey`](/docs/tx/swap-coldkey) recycles 0.1 TAO from the coldkey and
+immediately moves its Subtensor-managed state — transferable TAO, stake,
+conviction locks (including accrued conviction), hotkeys, registrations, subnet
+ownership, and gamma deposits and balances — to the destination. Proxy grants
+and reserved balances do not move. Before swapping, remove proxies whose
+deposits you need to recover and leave enough transferable TAO to recreate the
+proxies you still need. Use a verified destination that is not a hotkey and has
+no stake or active locked mass; recreate required proxies after the swap.
 
-Check a pending announcement with the
-[`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read. An
-announcement can be reannounced (overwriting it and restarting the clock) or
-cleared only after a further 7,200 blocks (~1 day). The delay exists so the
-real owner can catch a thief's announcement:
-[`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) freezes the key until
-the dispute is manually resolved.
+New announcements are closed: `announce-coldkey-swap` always fails. A swap
+announced before the close still works. Check it with the
+[`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read, then
+finish it with [`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) after
+its delay, withdraw it with
+[`clear-coldkey-swap-announcement`](/docs/tx/clear-coldkey-swap-announcement),
+or freeze it with [`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) if you
+did not make it. While an announcement is pending the wallet is locked: no
+transfers or staking, and `swap-coldkey` is refused until it is executed or
+cleared.
 
 ## Non-interactive unlock
 
