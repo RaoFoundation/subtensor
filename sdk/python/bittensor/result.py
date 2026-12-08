@@ -308,11 +308,17 @@ _SUBSTRING_FALLBACK: tuple[tuple[str, ErrorCode], ...] = (
 # Remediation overrides keyed by the exact chain error name; more specific
 # than the per-code defaults above.
 SHIELD_TIMING_ERRORS = frozenset(
-    {"ShieldKeyExpired", "ShieldInnerExpiredBeforeBroadcast", "ShieldInnerExpired"}
+    {
+        "ShieldKeyExpired",
+        "ShieldEraReorged",
+        "ShieldInnerExpiredBeforeBroadcast",
+        "ShieldInnerExpired",
+    }
 )
 
 _NAME_HELP_OVERRIDES: dict[str, str] = {
     "ShieldKeyExpired": "submit again and approve the encrypted carrier sooner",
+    "ShieldEraReorged": "submit again to sign against the current chain",
     "ShieldInnerExpiredBeforeBroadcast": "submit again and approve both Shield requests promptly",
     "ShieldInnerExpired": ("the carrier paid its fee; submit again to retry the inner transaction"),
     "SlippageTooHigh": (

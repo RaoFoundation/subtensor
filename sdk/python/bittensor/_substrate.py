@@ -859,6 +859,13 @@ class RpcSubstrate:
             expired = shield_key_expires_at is not None and not await self._shield_carrier_has_time(
                 shield_key_expires_at, shield_key
             )
+            reorganized = (
+                shielded
+                and not expired
+                and era_start is not None
+                and era_start_hash is not None
+                and await self.block_hash(era_start) != era_start_hash
+            )
         except Exception as error:
             # This includes timing RPC failures after signing. The author RPC
             # has not been called, so the caller can safely release its queue entry.
@@ -882,16 +889,19 @@ class RpcSubstrate:
             if shielded:
                 error.submission_not_broadcast = True
             raise
-        if expired:
+        if expired or reorganized:
             self._abandon_nonce(keypair.ss58_address, reservation, reset_nonce_cache)
-            message = (
-                "the MEV Shield carrier missed its expected inclusion window; "
-                "nothing was broadcast — submit again"
-            )
+            if reorganized:
+                reason = "the block used to sign the Shield transaction was reorganized"
+                name = "ShieldEraReorged"
+            else:
+                reason = "the MEV Shield carrier missed its expected inclusion window"
+                name = "ShieldKeyExpired"
+            message = f"{reason}; nothing was broadcast — submit again"
             return ExtrinsicResult(
                 success=False,
                 message=message,
-                error=ChainError(message, "ShieldKeyExpired", ErrorCode.EXPIRED),
+                error=ChainError(message, name, ErrorCode.EXPIRED),
                 data={"submission_not_broadcast": True},
             )
         return await self._submit_and_report(

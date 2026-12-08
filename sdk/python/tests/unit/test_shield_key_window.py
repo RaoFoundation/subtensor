@@ -719,3 +719,31 @@ def test_real_shielded_announcement_retries_after_preflight_rpc_failure(
     assert failure.value.exit_code == 1
     assert ann.list_for_wallet("controller", genesis_hash=genesis) == []
     assert fake.submissions == []
+
+
+async def test_reorganized_shield_era_aborts_before_broadcast():
+    signer = Keypair.create_from_seed(bytes([7]) * 32)
+    conn, _ = connection(signer, pending=5)
+    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
+    conn.submit_extrinsic = AsyncMock()
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    substrate._shield_carrier_has_time = AsyncMock(return_value=True)
+    substrate.block_hash = AsyncMock(return_value="0xnew")
+
+    nonce = await substrate.reserve_nonce_pair(signer.ss58_address)
+    result = await substrate.submit(
+        b"carrier",
+        signer,
+        nonce=nonce,
+        era_start=100,
+        era_start_hash="0xold",
+        shield_nonce_reserved=True,
+        shield_key_expires_at=103,
+    )
+
+    substrate.block_hash.assert_awaited_once_with(100)
+    conn.submit_extrinsic.assert_not_awaited()
+    assert result.error.name == "ShieldEraReorged"
+    assert result.data["submission_not_broadcast"]
+    assert await substrate.reserve_nonce_pair(signer.ss58_address) == nonce
