@@ -90,29 +90,45 @@ pub fn authority_keys_from_seed(s: &str) -> (AuraId, GrandpaId) {
     )
 }
 
-/// Disposable development SURIs matching the ML-DSA-44 authority IDs below.
+/// Disposable role-specific SURIs for the ML-DSA-44 development authorities.
 pub fn pq_authority_suris(s: &str) -> (String, String) {
-    (
-        format!("//{s}//ml-dsa-44//aura"),
-        format!("//{s}//ml-dsa-44//grandpa"),
-    )
+    development_authority_suris(s, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)
 }
 
+fn development_authority_suris(
+    s: &str,
+    scheme: subtensor_pq_consensus::ConsensusSchemeId,
+) -> (String, String) {
+    let base = format!("//{s}");
+    let label = crate::pq_author_rpc::scheme_label(scheme);
+    let suri = |role| {
+        crate::pq_author_rpc::derive_role_suri(&base, label, role)
+            .expect("valid development authority URI")
+    };
+    (suri("aura"), suri("grandpa"))
+}
+
+/// Disposable role-specific development keys derived by the same path as the node keystore.
 pub fn pq_authority_keys_from_seed(
     s: &str,
     scheme: subtensor_pq_consensus::ConsensusSchemeId,
 ) -> (AuraId, GrandpaId) {
-    use sp_core::Pair as _;
-    let (aura_suri, grandpa_suri) = pq_authority_suris(s);
-    let seed = |suri: String| {
-        let (pair, seed) = sp_core::sr25519::Pair::from_string_with_seed(&suri, None).unwrap();
-        seed.map_or_else(|| pair.to_raw_vec(), |seed| seed.to_vec())
+    let (aura_suri, grandpa_suri) = match scheme {
+        subtensor_pq_consensus::ConsensusSchemeId::MlDsa44 => pq_authority_suris(s),
+        scheme => development_authority_suris(s, scheme),
     };
-    let aura = scheme.public_from_seed(&seed(aura_suri)).unwrap();
-    let grandpa = scheme.public_from_seed(&seed(grandpa_suri)).unwrap();
+    let public = |suri: &str| {
+        let secret = crate::pq_keystore::PqKeystore::derive_pq_secret(scheme, suri, None)
+            .expect("valid disposable consensus seed");
+        scheme
+            .public_from_seed(&secret)
+            .expect("valid consensus key length")
+    };
+    let aura = public(&aura_suri);
+    let grandpa = public(&grandpa_suri);
     (
-        AuraId::new(scheme, aura).expect("ML public key matches scheme"),
-        GrandpaId::new(scheme, grandpa).expect("ML public key matches scheme"),
+        AuraId::new(scheme, aura).expect("PQ public key matches scheme"),
+        GrandpaId::new(scheme, grandpa).expect("PQ public key matches scheme"),
     )
 }
 

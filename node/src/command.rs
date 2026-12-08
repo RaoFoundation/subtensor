@@ -49,7 +49,7 @@ impl SubstrateCli for Cli {
             "local" => Box::new(chain_spec::localnet::localnet_config(false)?),
             "slh-dev" => Box::new(chain_spec::localnet::slh_localnet_config(true)?),
             "slh-local" => Box::new(chain_spec::localnet::slh_localnet_config(false)?),
-            "ml-local" => Box::new(chain_spec::localnet::slh_localnet_config(true)?),
+            "ml-local" => Box::new(chain_spec::localnet::ml_localnet_config(true)?),
             "finney" => Box::new(chain_spec::finney::finney_mainnet_config()?),
             "devnet" => Box::new(chain_spec::devnet::devnet_config()?),
             "" | "test_finney" => Box::new(chain_spec::testnet::finney_testnet_config()?),

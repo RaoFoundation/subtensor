@@ -25,7 +25,16 @@ fn scheme_id(
     }
 }
 
-fn derive_role_suri(
+pub(crate) fn scheme_label(scheme: ConsensusSchemeId) -> &'static str {
+    match scheme {
+        ConsensusSchemeId::MlDsa44 => "ml-dsa-44",
+        ConsensusSchemeId::MlDsa65 => "ml-dsa-65",
+        ConsensusSchemeId::MlDsa87 => "ml-dsa-87",
+        ConsensusSchemeId::SlhDsaShake128s => "slh-dsa-shake-128s",
+    }
+}
+
+pub(crate) fn derive_role_suri(
     suri: &str,
     label: &str,
     role: &str,
@@ -67,12 +76,7 @@ impl PqAuthor {
         scheme: Option<&str>,
     ) -> jsonrpsee::core::RpcResult<Bytes> {
         let scheme = scheme_id(scheme)?;
-        let label = match scheme {
-            ConsensusSchemeId::MlDsa44 => "ml-dsa-44",
-            ConsensusSchemeId::MlDsa65 => "ml-dsa-65",
-            ConsensusSchemeId::MlDsa87 => "ml-dsa-87",
-            ConsensusSchemeId::SlhDsaShake128s => "slh-dsa-shake-128s",
-        };
+        let label = scheme_label(scheme);
         let aura_suri = suri
             .map(|suri| derive_role_suri(suri, label, "aura"))
             .transpose()?;

@@ -5908,3 +5908,102 @@ fn force_recovery_roster_can_be_staged_between_grandpa_signal_and_aura_activatio
         Ok(())
     })
 }
+
+// Cancelling after GRANDPA rotates independently must leave classical Aura able to author.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn cancellation_restores_classical_aura_when_grandpa_is_already_pq() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let old_author = AuraId::from([99; 32]);
+        MockAuraAuthorities::set(&vec![old_author.clone()]);
+        MockAura::advance_slot(1);
+        System::set_block_number(1);
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (_, _, _, voter, _) = slh_test_authority(1, scheme)?;
+        stage_slh_test_authority(1)?;
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(voter.clone(), 1)],
+            0,
+            None
+        ));
+        Grandpa::on_finalize(1);
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(voter.clone(), 1)]);
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+
+        System::set_block_number(2);
+        MockAura::advance_slot(2);
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            3
+        ));
+        assert!(AdminUtils::pq_aura_required(5.into()));
+        assert_ok!(AdminUtils::cancel_slh_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+
+        System::set_block_number(5);
+        MockAura::advance_slot(5);
+        AdminUtils::on_initialize(5);
+        Grandpa::on_finalize(5);
+        assert!(!AdminUtils::pq_aura_required(5.into()));
+        assert_eq!(MockAuraAuthorities::get(), vec![old_author]);
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(voter, 1)]);
+        Ok(())
+    })
+}
+
+#[test]
+fn completed_batch_keys_cannot_be_reused_in_the_other_live_role() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        MockAura::advance_slot(1);
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (_, author, author_pop, voter, voter_pop) = slh_test_authority(1, scheme)?;
+        stage_slh_test_authority(1)?;
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            BoundedVec::truncate_from(vec![author.clone()])
+        ));
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(voter.clone(), 1)],
+            0,
+            None
+        ));
+        Grandpa::on_finalize(1);
+        assert!(crate::SlhAuthorityRegistrations::<Test>::get().is_empty());
+
+        System::set_block_number(2);
+        MockAura::advance_slot(2);
+        assert_ok!(AdminUtils::register_slh_authority(
+            RuntimeOrigin::root(),
+            U256::from(2),
+            voter.clone(),
+            voter_pop,
+            author.clone(),
+            author_pop
+        ));
+        assert_noop!(
+            AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                BoundedVec::truncate_from(vec![author.clone(), voter.clone()])
+            ),
+            Error::<Test>::DuplicateSlhAuthority
+        );
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(voter.clone(), 1), (author.clone(), 1)],
+                0,
+                None
+            ),
+            Error::<Test>::DuplicateSlhAuthority
+        );
+        assert_eq!(MockAuraAuthorities::get(), vec![author]);
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(voter, 1)]);
+        Ok(())
+    })
+}

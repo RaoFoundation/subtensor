@@ -2925,3 +2925,96 @@ fn execute_batched_orders_readable_signature_executes() {
         );
     });
 }
+
+#[test]
+fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
+    use frame_support::traits::FindAuthor;
+    use node_subtensor_runtime::{AdminUtils, Aura, FindAuthorTruncated};
+    use sp_consensus_aura::AURA_ENGINE_ID;
+    use sp_runtime::{Digest, DigestItem};
+    use subtensor_pq_consensus::{ConsensusSchemeId, POP_CONTEXT, PqAuthorityId};
+
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        setup_dynamic_subnet(netuid);
+        let buyer = Sr25519Keyring::Alice.to_account_id();
+        let hotkey = Sr25519Keyring::Bob.to_account_id();
+        fund_account(&buyer);
+        SubtensorModule::create_account_if_non_existent(&buyer, &hotkey).unwrap();
+        let outgoing = AccountId::new([7; 32]);
+        let incoming = AccountId::new([8; 32]);
+        fund_account(&outgoing);
+        fund_account(&incoming);
+        let old_balance = SubtensorModule::get_coldkey_balance(&outgoing);
+        let new_balance = SubtensorModule::get_coldkey_balance(&incoming);
+        let old_author = PqAuthorityId::Legacy([1; 32]);
+        pallet_admin_utils::AuthorityAccount::<Runtime>::insert(&old_author, &outgoing);
+        Aura::change_authorities(vec![old_author].try_into().unwrap());
+
+        let initialize = |number: u32| {
+            let slot = u64::from(number);
+            System::initialize(
+                &number,
+                &Default::default(),
+                &Digest {
+                    logs: vec![DigestItem::PreRuntime(AURA_ENGINE_ID, slot.encode())],
+                },
+            );
+            Aura::on_initialize(number);
+        };
+        initialize(1);
+        let key_with_pop = |seed: [u8; 32]| {
+            let scheme = ConsensusSchemeId::MlDsa44;
+            let public = scheme.public_from_seed(&seed).unwrap();
+            let pop = scheme.sign(&seed, &public, POP_CONTEXT, None).unwrap();
+            (
+                PqAuthorityId::new(scheme, public).unwrap(),
+                pop.try_into().unwrap(),
+            )
+        };
+        let (new_author, author_pop) = key_with_pop([2; 32]);
+        let (voter, voter_pop) = key_with_pop([4; 32]);
+        assert_ok!(AdminUtils::register_slh_authority(
+            RuntimeOrigin::root(),
+            incoming.clone(),
+            new_author.clone(),
+            author_pop,
+            voter,
+            voter_pop
+        ));
+        for roster in [
+            vec![new_author.clone(), PqAuthorityId::Legacy([3; 32])],
+            vec![new_author],
+        ] {
+            assert_ok!(AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                roster.try_into().unwrap()
+            ));
+        }
+        let stake = || {
+            SubtensorModule::add_stake(
+                RuntimeOrigin::signed(buyer.clone()),
+                hotkey.clone(),
+                netuid,
+                min_default_stake() * 3u64.into(),
+            )
+        };
+        assert_ok!(stake());
+        assert!(SubtensorModule::get_coldkey_balance(&outgoing) > old_balance);
+        assert_eq!(SubtensorModule::get_coldkey_balance(&incoming), new_balance);
+        assert_eq!(
+            FindAuthorTruncated::<Aura>::find_author([]),
+            Some(sp_core::H160::repeat_byte(7))
+        );
+        let paid = SubtensorModule::get_coldkey_balance(&outgoing);
+        System::finalize();
+        initialize(2);
+        assert_ok!(stake());
+        assert_eq!(SubtensorModule::get_coldkey_balance(&outgoing), paid);
+        assert!(SubtensorModule::get_coldkey_balance(&incoming) > new_balance);
+        assert_eq!(
+            FindAuthorTruncated::<Aura>::find_author([]),
+            Some(sp_core::H160::repeat_byte(8))
+        );
+    });
+}

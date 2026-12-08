@@ -58,7 +58,7 @@ impl PqKeystore {
         f(password_ref)
     }
 
-    fn derive_pq_secret(
+    pub(crate) fn derive_pq_secret(
         scheme: ConsensusSchemeId,
         suri: &str,
         password: Option<&str>,

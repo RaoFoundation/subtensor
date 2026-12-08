@@ -559,28 +559,51 @@ fn aura_authority_account(
     AdminUtils::resolve_authority_account(authority_id, slot)
 }
 
+parameter_types! {
+    // A replacement made during execution is effective for child slots. Remember the
+    // sealing account (including an unmapped author) before the first replacement.
+    storage AuraRotationBlockAuthor: Option<(BlockNumber, sp_consensus_aura::Slot, Option<AccountId32>)> = None;
+}
+
+fn rotation_block_author(slot: sp_consensus_aura::Slot) -> Option<Option<AccountId32>> {
+    let (number, saved_slot, account) = AuraRotationBlockAuthor::get()?;
+    (saved_slot == slot && System::block_number() == number).then_some(account)
+}
+
+fn roster_author_account(slot: sp_consensus_aura::Slot) -> Option<AccountId32> {
+    let authorities = Aura::authorities_for_slot(slot);
+    let index = *slot % NonZeroU64::new(authorities.len() as u64)?;
+    aura_authority_account(authorities.get(index as usize)?, Some(slot))
+}
+
+fn block_author_account(slot: sp_consensus_aura::Slot) -> Option<AccountId32> {
+    rotation_block_author(slot).unwrap_or_else(|| roster_author_account(slot))
+}
+
+fn fallback_author_account<'a, F: FindAuthor<u32>>(
+    digests: impl IntoIterator<Item = (ConsensusEngineId, &'a [u8])> + 'a,
+) -> Option<AccountId32> {
+    let index = F::find_author(digests)?;
+    aura_authority_account(
+        pallet_aura::Authorities::<Runtime>::get().get(index as usize)?,
+        None,
+    )
+}
+
 pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
     pub fn get_block_author() -> Option<AccountId32> {
-        let slot = Aura::current_slot_from_digests();
-        let authorities = match slot {
-            Some(slot) => Aura::authorities_for_slot(slot),
-            None => pallet_aura::Authorities::<Runtime>::get(),
-        };
-        let author_index = match slot {
-            Some(slot) => {
-                let len = NonZeroU64::new(authorities.len() as u64)?;
-                (*slot % len) as u32
-            }
-            None => {
-                let binding = frame_system::Pallet::<Runtime>::digest();
-                let digest_logs = binding.logs();
-                F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?
-            }
-        };
-        let authority_id = authorities.get(author_index as usize)?.clone();
-        aura_authority_account(&authority_id, slot)
+        if let Some(slot) = Aura::current_slot_from_digests() {
+            return block_author_account(slot);
+        }
+        let digest = System::digest();
+        fallback_author_account::<F>(
+            digest
+                .logs()
+                .iter()
+                .filter_map(|item| item.as_pre_runtime()),
+        )
     }
 }
 
@@ -1265,6 +1288,15 @@ impl pallet_pq_keys::Config for Runtime {
 
 impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf {
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
+        if let Some(slot) = Aura::current_slot_from_digests()
+            && rotation_block_author(slot).is_none()
+        {
+            AuraRotationBlockAuthor::set(&Some((
+                System::block_number(),
+                slot,
+                roster_author_account(slot),
+            )));
+        }
         Aura::change_authorities(new);
     }
 
@@ -1364,25 +1396,13 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
                     .flatten()
             })
             .or_else(Aura::current_slot_from_digests);
-        let authorities = match slot {
-            Some(slot) => Aura::authorities_for_slot(slot),
-            None => pallet_aura::Authorities::<Runtime>::get(),
-        };
-        let author_index = match slot {
-            Some(slot) => {
-                let len = NonZeroU64::new(authorities.len() as u64)?;
-                (*slot % len) as u32
-            }
-            None => F::find_author(digests)?,
-        };
-        authorities
-            .get(author_index as usize)
-            .and_then(|authority_id| {
-                let account = aura_authority_account(authority_id, slot)?;
-                AsRef::<[u8]>::as_ref(&account)
-                    .get(4..24)
-                    .map(H160::from_slice)
-            })
+        let account = match slot {
+            Some(slot) => block_author_account(slot),
+            None => fallback_author_account::<F>(digests),
+        }?;
+        AsRef::<[u8]>::as_ref(&account)
+            .get(4..24)
+            .map(H160::from_slice)
     }
 }
 

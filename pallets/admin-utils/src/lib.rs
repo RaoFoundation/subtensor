@@ -159,7 +159,7 @@ pub mod pallet {
     pub type SlhAuthorityRegistrations<T: Config> =
         StorageValue<_, BoundedVec<SlhAuthorityRegistration<T>, T::MaxAuthorities>, ValueQuery>;
 
-    /// Activation boundaries before the pending rotation, restored on cancellation of initial PQ activation.
+    /// Activation boundaries before the pending rotation, restored independently on cancellation.
     #[pallet::storage]
     pub type PqPreviousActivation<T: Config> =
         StorageValue<_, (Option<Slot>, Option<SetId>), OptionQuery>;
@@ -250,6 +250,22 @@ pub mod pallet {
                 || T::Grandpa::has_pending_change()
         }
 
+        fn ensure_distinct_consensus_roles(
+            aura: &[<T as Config>::AuthorityId],
+            grandpa: &AuthorityList,
+        ) -> DispatchResult {
+            for author in aura.iter().filter(|key| key.scheme().is_some()) {
+                ensure!(
+                    !grandpa.iter().any(|(voter, _)| {
+                        author.scheme() == voter.scheme()
+                            && author.raw_public_bytes() == voter.raw_public_bytes()
+                    }),
+                    Error::<T>::DuplicateSlhAuthority
+                );
+            }
+            Ok(())
+        }
+
         fn verify_slh_pop(authority: &impl PqAuthority, proof: &[u8]) -> bool {
             let Some(scheme) = authority.scheme() else {
                 return false;
@@ -319,6 +335,9 @@ pub mod pallet {
                 .iter()
                 .map(|entry| (entry.grandpa.clone(), 1))
                 .collect();
+            // The two consensus engines may enact their handoffs at different times.
+            Self::ensure_distinct_consensus_roles(&next_aura, &T::Grandpa::authorities())?;
+            Self::ensure_distinct_consensus_roles(&T::Aura::authorities(), &grandpa)?;
             Ok((next_aura, staged_accounts, grandpa))
         }
 
@@ -768,6 +787,12 @@ pub mod pallet {
                     new_authorities.iter().all(|id| id.scheme().is_some()),
                     Error::<T>::SlhConsensusAuthorityChangeForbidden
                 );
+            }
+            if uses_pq {
+                Self::ensure_distinct_consensus_roles(
+                    &new_authorities,
+                    &T::Grandpa::authorities(),
+                )?;
             }
             for (i, authority) in new_authorities.iter().enumerate() {
                 ensure!(
@@ -2204,6 +2229,10 @@ pub mod pallet {
             }
             if uses_pq {
                 let active_aura = T::Aura::authorities();
+                Self::ensure_distinct_consensus_roles(&active_aura, &next_authorities)?;
+                if let Some((_, pending_aura)) = T::Aura::pending_authorities() {
+                    Self::ensure_distinct_consensus_roles(&pending_aura, &next_authorities)?;
+                }
                 let mut remaining = registrations;
                 remaining.retain(|entry| {
                     !(active_aura.contains(&entry.aura)
@@ -3906,10 +3935,8 @@ pub mod pallet {
             PendingAuraAccounts::<T>::kill();
             PendingGrandpaRotation::<T>::kill();
             if let Some((prev_aura, prev_grandpa)) = PqPreviousActivation::<T>::take() {
-                if is_initial_pq {
-                    PqAuraFromSlot::<T>::set(prev_aura);
-                    PqGrandpaFromSetId::<T>::set(prev_grandpa);
-                }
+                PqAuraFromSlot::<T>::set(prev_aura);
+                PqGrandpaFromSetId::<T>::set(prev_grandpa);
             } else if is_initial_pq {
                 PqAuraFromSlot::<T>::kill();
                 PqGrandpaFromSetId::<T>::kill();
