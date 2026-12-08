@@ -21,6 +21,9 @@ class Remark(Intent):
     account when sent through a proxy) and the blake2-256 hash of the text, so
     anyone can check that the account sent that text at that block. This works
     for every key type the wallet signs with, including post-quantum coldkeys.
+    A proxy needs an ``Any``, ``NonCritical``, ``NonTransfer`` or
+    ``NonFungible`` grant to send it; narrower proxy types such as ``Owner``
+    do not allow remarks.
     """
 
     op = "remark"
