@@ -16,7 +16,7 @@ from bittensor.cli.output import Output
 from bittensor.error_map import ErrorCode
 from bittensor.executor import Executor
 from bittensor.ledger import LedgerSigner
-from bittensor.result import ChainError, ExtrinsicResult, RpcPolicyError
+from bittensor.result import ChainError, ExtrinsicResult, RpcConnectionError, RpcPolicyError
 from bittensor.sp_core import Keypair
 from tests.harness.fake_substrate import FakeSubstrate, success_result
 from tests.harness.samples import ALICE, dev_wallet
@@ -100,6 +100,11 @@ async def stalled_blocks(*, finalized=False):
     yield
 
 
+async def dropped_blocks(*, finalized=False):
+    raise RpcConnectionError("subscription dropped")
+    yield
+
+
 @pytest.mark.parametrize("ledger", [False, True])
 async def test_missing_key_fails_before_signing(monkeypatch, ledger):
     substrate = FakeSubstrate()
@@ -123,7 +128,7 @@ async def test_missing_key_fails_before_signing(monkeypatch, ledger):
     assert (released, cleared) == ([], [])
 
 
-@pytest.mark.parametrize("blocks", [no_blocks, stalled_blocks])
+@pytest.mark.parametrize("blocks", [no_blocks, stalled_blocks, dropped_blocks])
 async def test_no_new_block_still_submits_with_the_current_key(monkeypatch, blocks):
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)

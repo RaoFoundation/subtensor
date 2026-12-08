@@ -53,6 +53,7 @@ from .result import (
     ChainError,
     ExtrinsicResult,
     PolicyError,
+    RpcConnectionError,
     chain_error_from_dispatch,
 )
 from .settings import DEFAULT_ERA_PERIOD, MEV_SHIELD_ERA_PERIOD
@@ -186,7 +187,8 @@ async def _next_block(substrate: Substrate, after: int) -> None:
     """Wait up to two block times for a block above ``after``.
 
     The wait only lines the key read up with a block's arrival; a chain that
-    produces no block in time leaves the key read where it is.
+    produces no block in time, or a head subscription that fails, leaves the
+    key read where it is.
     """
 
     async def wait() -> None:
@@ -194,7 +196,7 @@ async def _next_block(substrate: Substrate, after: int) -> None:
             if update["header"]["number"] > after:
                 return
 
-    with contextlib.suppress(asyncio.TimeoutError):
+    with contextlib.suppress(asyncio.TimeoutError, ChainError, RpcConnectionError):
         await asyncio.wait_for(wait(), 2 * await substrate.block_time())
 
 
