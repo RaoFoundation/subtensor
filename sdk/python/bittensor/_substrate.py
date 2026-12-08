@@ -836,11 +836,17 @@ class RpcSubstrate:
                 raise ValueError("a Shield nonce reservation requires the carrier nonce")
             reservation = (nonce, 2)
         try:
-            if reservation is None and nonce is None and (stateless or ordinary_classical):
-                nonce = await self.raw.get_account_next_index(keypair.ss58_address)
-                reservation = (nonce, 1)
+            tracks_native_nonce = stateless or ordinary_classical
+            explicit_nonce = tracks_native_nonce and reservation is None and nonce is not None
+            if tracks_native_nonce and reservation is None:
+                address = keypair.ss58_address
+                if nonce is None:
+                    nonce = await self.raw.get_account_next_index(address)
+                    reservation = (nonce, 1)
+                elif self.raw.pin_unreserved_nonce(address, nonce):
+                    reservation = (nonce, 1)
             era = _era(period, era_start, era_start_hash) if period is not None else None
-            if shield_nonce_reserved or (ordinary_classical and reservation is not None):
+            if shield_nonce_reserved or ordinary_classical or explicit_nonce:
                 extrinsic = await self.raw.sign_without_nonce_tracking(
                     call, keypair, nonce=nonce, era=era
                 )

@@ -1378,6 +1378,9 @@ class SubstrateConnection:
     async def reserve_nonces(self, address: str, count: int) -> int:
         return await self._nonces.reserve(address, count)
 
+    def pin_unreserved_nonce(self, address: str, nonce: int) -> bool:
+        return self._nonces.pin_if_unreserved(address, nonce)
+
     def clear_nonce_cache_for_account(self, address: str) -> None:
         self._nonces.clear(address)
 

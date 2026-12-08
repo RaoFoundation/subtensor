@@ -142,6 +142,13 @@ class NonceCache:
         self._tokens[address] = object()
         self._released.get(address, set()).discard(nonce)
 
+    def pin_if_unreserved(self, address: str, nonce: int) -> bool:
+        """Pin an explicit nonce and report whether the caller owns the pin."""
+        if nonce <= self._nonces.get(address, -1) and nonce not in self._released.get(address, ()):
+            return False
+        self.pin(address, nonce)
+        return True
+
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
         self._released.setdefault(address, set()).update(range(first, first + count))

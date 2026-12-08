@@ -303,23 +303,42 @@ async def test_classical_failure_releases_only_its_nonce(multisig, failure):
     assert await conn.get_account_next_index(key.ss58_address) == 67
 
 
-async def test_explicit_classical_nonce_stays_pinned_during_signing():
-    key = Keypair.create_from_uri("//Alice")
+@pytest.mark.parametrize("stateless", [False, True])
+@pytest.mark.parametrize("existing_pin", [False, True])
+@pytest.mark.parametrize("failure", ["sign", "pool", "disconnect"])
+async def test_explicit_nonce_releases_only_a_new_pin(stateless, existing_pin, failure):
+    key = mock_key() if stateless else Keypair.create_from_uri("//Alice")
     conn, _ = connection(key, pending=63)
+    if existing_pin:
+        assert await conn.reserve_nonces(key.ss58_address, 2) == 63
 
     async def sign(*_args, nonce, **_kwargs):
         assert nonce == 63
-        assert await conn.get_account_next_index(key.ss58_address) == 64
+        assert await conn.get_account_next_index(key.ss58_address) == (65 if existing_pin else 64)
+        if failure == "sign":
+            raise ValueError("signing refused")
         return object()
 
     conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
-    conn.submit_extrinsic = AsyncMock(side_effect=OSError("connection lost"))
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=(
+            ExtrinsicSubmissionRejected("Invalid Transaction")
+            if failure == "pool"
+            else OSError("connection lost")
+        )
+    )
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
 
-    with pytest.raises(ChainError, match="connection lost"):
-        await substrate.submit(b"call", key, nonce=63)
-    assert await conn.get_account_next_index(key.ss58_address) == 65
+    if failure == "pool":
+        assert not (await substrate.submit(b"call", key, nonce=63)).success
+    else:
+        with pytest.raises(ChainError):
+            await substrate.submit(b"call", key, nonce=63)
+
+    next_free = 66 if existing_pin else 65
+    expected_nonce = next_free if existing_pin or failure == "disconnect" else 63
+    assert await conn.get_account_next_index(key.ss58_address) == expected_nonce
 
 
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
