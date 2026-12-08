@@ -602,7 +602,9 @@ mod tests {
         assert_eq!(decoded.block, (header.hash(), *header.number()));
         assert_eq!(decoded.set_id, set_id);
         assert_eq!(decoded.authorities, voters);
-        json["finalizedJustification"] = serde_json::json!("0x00");
+        json.as_object_mut()
+            .ok_or("checkpoint object")?
+            .insert("finalizedJustification".into(), serde_json::json!("0x00"));
         assert!(load(json.clone()).is_err());
         json.as_object_mut()
             .ok_or("checkpoint object")?

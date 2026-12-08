@@ -2248,9 +2248,9 @@ def migrate_wallet(
         None,
         "--type",
         help=(
-            "Pre-freeze EC bind: ml-dsa-65 (default), p384-rolling, slh-dsa-shake-128s, "
-            "or ml-dsa-44. Emergency --zk / --ledger migration: hashed-sr25519 (default), "
-            "hashed-ed25519, ml-dsa-65, or p384-rolling."
+            "Default (implies --zk unless --ledger): hashed-sr25519, or hashed-ed25519. "
+            "--zk / --ledger migration also accepts ml-dsa-65 or p384-rolling. "
+            "Pre-freeze EC bind: ml-dsa-65, p384-rolling, slh-dsa-shake-128s, or ml-dsa-44."
         ),
     ),
     seed_stdin: bool = typer.Option(
@@ -2402,6 +2402,12 @@ def migrate_wallet(
         expected_kind = "ledger" if ledger else ("mini-secret" if zk else None)
         submit_proof_package(app_ctx, proof_path=proof_in, expected_kind=expected_kind)
         return
+    if (
+        not (zk or ledger or generate_pq)
+        and (migration_type is None or migration_type.lower().startswith("hashed-"))
+    ):
+        # Default `wallet migrate` is the in-place hashed rotating wallet migration.
+        zk = True
     if (proof_out is not None or genesis_hash is not None) and not (ledger or zk):
         app_ctx.output.error("--proof-out and --genesis-hash require --ledger or --zk")
         raise typer.Exit(2)
