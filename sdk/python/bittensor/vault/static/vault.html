@@ -443,6 +443,7 @@
 
     let scanMode = "signature"; // or "text" (address import)
     let moreComing = false; // a second signature (the Shield carrier) follows
+    let lastSignature = null; // the phone may still show it when the next request opens
 
     function finishScan(state, headline, detail, message) {
       finished = true;
@@ -465,7 +466,12 @@
         return;
       }
       if (scanMode === "signature") {
-        if (!HEX_SIGNATURE.test(trimmed)) return; // not a signature QR; keep scanning
+        if (!HEX_SIGNATURE.test(trimmed) || trimmed === lastSignature) return; // keep scanning
+        lastSignature = trimmed;
+        if (moreComing) {
+          frames = []; // scan 1 of 2 is done; do not offer it to the phone again
+          renderFrames();
+        }
         finishScan(
           "scanned",
           "Signature captured",
