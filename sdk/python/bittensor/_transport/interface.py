@@ -603,9 +603,11 @@ class SubstrateConnection:
         if era == IMMORTAL:
             return era, await self.genesis_hash()
         if isinstance(era, dict):
+            era = dict(era)
             if "current" not in era and "phase" not in era:
-                era = dict(era)
                 era["current"] = await self.get_finalized_block_number()
+            if birth_hash := era.pop("birth_hash", None):
+                return era, birth_hash
             codec = await self._runtimes.codec_at(None)
             birth = codec.era_birth(era, era.get("current"))
             return era, await self.get_block_hash(birth)
@@ -786,6 +788,8 @@ class SubstrateConnection:
         era = dict(era)
         if "current" not in era and "phase" not in era:
             era["current"] = await self.get_block_number(block_hash)
+        if birth_hash := era.pop("birth_hash", None):
+            return era, birth_hash
         birth = codec.era_birth(era, era.get("current"))
         return era, await self.get_block_hash(birth)
 
@@ -1370,6 +1374,9 @@ class SubstrateConnection:
 
     async def get_account_next_index(self, address: str, *, use_cache: bool = True) -> int:
         return await self._nonces.next_for(address, use_cache=use_cache)
+
+    async def reserve_nonces(self, address: str, count: int) -> int:
+        return await self._nonces.reserve(address, count)
 
     def clear_nonce_cache_for_account(self, address: str) -> None:
         self._nonces.clear(address)

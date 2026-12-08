@@ -963,20 +963,28 @@ def _submit_reserved_announcement(
 ):
     """Submit a locally reserved announcement without stranding pre-broadcast exits.
 
-    The row is intentionally reserved before the confirmation prompt so another
-    process cannot queue the same payload. ``before_submit`` is the exact boundary
-    after confirmation/signing and immediately before handing the transaction to
-    the client. A local exit before that boundary is safe to retry; after it, an
-    exception has an unknown broadcast outcome and must keep blocking duplicates.
-    ``OSError`` remains conservative only for test doubles and custom submitters
-    that cannot expose the boundary.
+    Reserve the row before confirmation to prevent duplicates. Once confirmation
+    hands off to the client, keep the row reserved unless the client confirms
+    nothing was broadcast.
     """
-    broadcast_started = False
+    submission_started = False
     boundary_supported = getattr(app_ctx.submit, "__func__", None) is AppContext.submit
 
-    def _mark_broadcast_started() -> None:
-        nonlocal broadcast_started
-        broadcast_started = True
+    def _mark_submission_started() -> None:
+        nonlocal submission_started
+        submission_started = True
+
+    def _release_reservation() -> None:
+        ann.mark_status(
+            record["controller_wallet"],
+            int(row["index"]),
+            "failed",
+            genesis_hash=record["genesis_hash"],
+        )
+
+    def _release_if_not_broadcast(result) -> None:
+        if result.data.get("submission_not_broadcast") is True:
+            _release_reservation()
 
     try:
         with _preserve_controller_context(app_ctx, record) as controller_ss58:
@@ -984,19 +992,14 @@ def _submit_reserved_announcement(
                 AnnounceProxyCall(real_ss58=record["protected_ss58"], call_hash=row["call_hash"]),
                 proxy_for="self",
                 summary=summary,
-                before_submit=_mark_broadcast_started,
+                before_submit=_mark_submission_started,
+                **({"on_result": _release_if_not_broadcast} if boundary_supported else {}),
             )
     except BaseException as error:  # Ctrl-C must release a pre-broadcast row.
-        # For the real AppContext the callback makes every earlier failure safe
-        # to retry. Old/custom submitters may not call it, so retain their
-        # historical conservative treatment of an ambiguous transport error.
-        if not broadcast_started and (boundary_supported or not isinstance(error, OSError)):
-            ann.mark_status(
-                record["controller_wallet"],
-                int(row["index"]),
-                "failed",
-                genesis_hash=record["genesis_hash"],
-            )
+        # Old/custom submitters may not signal the handoff, so treat their
+        # transport errors as ambiguous.
+        if not submission_started and (boundary_supported or not isinstance(error, OSError)):
+            _release_reservation()
         raise
     return controller_ss58, result
 

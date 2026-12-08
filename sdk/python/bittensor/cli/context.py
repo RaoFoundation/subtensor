@@ -38,6 +38,7 @@ from ..ledger import LedgerError, LedgerSigner
 from ..receiving import is_receiving_address, parse_recipient, receiving_address
 from ..result import (
     REMEDIATION,
+    SHIELD_TIMING_ERRORS,
     BittensorError,
     ChainError,
     ErrorCode,
@@ -2110,6 +2111,13 @@ class AppContext:
                     "free TAO (alpha fees only work unshielded) — retry with "
                     "--no-mev-shield[/dim]"
                 )
+            if (
+                use_shield
+                and result.error is not None
+                and result.error.name in SHIELD_TIMING_ERRORS
+                and not semantic_intent.mev_shield_required
+            ):
+                self.output.message("[dim]retry with --no-mev-shield to submit in the clear[/dim]")
             raise typer.Exit(1)
         if intent.verify:
             # The paired read that confirms the effect actually landed.

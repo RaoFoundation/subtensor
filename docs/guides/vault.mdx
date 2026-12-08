@@ -145,15 +145,12 @@ within about 20 seconds of its QR**. The second QR can take up to one block
 
 The CLI sets you up to make the window: it opens the signing page and waits
 for your webcam *before* starting the clock, tells you to have Vault's
-scanner ready, and labels each QR ("scan 1 of 2", "scan 2 of 2"). If either
-scan is too slow, nothing is broadcast and the CLI reports it; re-run the
-command and scan faster. With the phone unlocked and in hand, 20 seconds per
-scan is comfortable; fumbling for the phone after confirming is what misses
-it.
+scanner ready, and labels each QR ("scan 1 of 2", "scan 2 of 2"). If the
+CLI reports that nothing was broadcast, no fee was charged. Retry with the
+phone unlocked and scan both requests promptly.
 
-To skip the shield (and the time pressure) on a stake command, pass
-`--no-mev-shield` — the transaction then submits like any other, visible in
-the mempool.
+When the operation allows it, pass `--no-mev-shield` to submit in the clear
+with one scan. The transaction is then visible in the mempool.
 
 ## Limitations
 

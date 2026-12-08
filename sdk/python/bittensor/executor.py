@@ -1579,28 +1579,42 @@ class Executor:
             if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
             else None
         )
+        owns_pair = snapshot is None or is_stateless_pq(keypair)
+        address = keypair.ss58_address
         nonce = (
             snapshot.nonce
             if snapshot is not None
-            else await self.substrate.account_next_index(keypair.ss58_address)
+            else await self.substrate.reserve_nonce_pair(address)
         )
-        inner_options = {"nonce": nonce + 1, "period": period}
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
-            # The inner call consumes n+1 after its carrier. Rotating accounts
-            # also advance generation; standard MS always signs at generation zero.
-            inner_options["hashed_generation_offset"] = 1
-            inner_options["hashed_signing_snapshot"] = snapshot
+        signing_options = (
+            {"hashed_signing_snapshot": snapshot}
+            if snapshot is not None
+            else {"shield_nonce_reserved": True}
+        )
         try:
             # The inner extrinsic must still be valid in its carrier's block.
-            era_start = await self.substrate.finalized_block_number()
-            # The chain rounds the era period up to a power of two, at least 4.
-            inner_end = era_start + max(4, 1 << (period - 1).bit_length())
+            # Pin one best-chain era for both approvals, including across a reorg.
+            best = await self.substrate.block_number()
+            era_period = min(65536, max(4, 1 << (period - 1).bit_length()))
+            quantum = max(1, era_period >> 12)
+            era_start = best - best % quantum
+            era_start_hash = await self.substrate.block_hash(era_start)
+            inner_end = era_start + era_period
             _, key_expires_at = await self._shield_key()
             # Key expiries only grow, so a carrier that could not land with the
             # first key never asks anyone to approve the inner extrinsic.
             if key_expires_at - 1 < inner_end:
                 inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
-                    call, keypair, era_start=era_start, **inner_options
+                    call,
+                    keypair,
+                    nonce=nonce + 1,
+                    period=period,
+                    era_start=era_start,
+                    era_start_hash=era_start_hash,
+                    # The inner call follows the carrier's nonce and, for
+                    # rotating accounts, its key generation.
+                    hashed_generation_offset=int(snapshot is not None),
+                    **signing_options,
                 )
                 # The key is accepted in one block only, so read it after the inner
                 # approval. A person approves the carrier next: reading the key as a
@@ -1610,7 +1624,8 @@ class Executor:
                     await _next_block(self.substrate, inner_end)
                 pubkey, key_expires_at = await self._shield_key()
             if key_expires_at - 1 >= inner_end:
-                self._abandon_shielded_nonces(keypair, nonce)
+                if owns_pair:
+                    self.substrate.release_nonce_reservation(address, nonce, 2)
                 message = (
                     "the shielded transaction would expire before its carrier could land; "
                     "nothing was broadcast — submit again"
@@ -1618,7 +1633,10 @@ class Executor:
                 return ExtrinsicResult(
                     success=False,
                     message=message,
-                    error=ChainError(message, "ShieldInnerExpired", ErrorCode.EXPIRED),
+                    error=ChainError(
+                        message, "ShieldInnerExpiredBeforeBroadcast", ErrorCode.EXPIRED
+                    ),
+                    data={"submission_not_broadcast": True},
                 )
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
@@ -1632,7 +1650,8 @@ class Executor:
                 )
             )
         except BaseException:
-            self._abandon_shielded_nonces(keypair, nonce)
+            if owns_pair:
+                self.substrate.release_nonce_reservation(address, nonce, 2)
             raise
         if hasattr(keypair, "shield_stage"):
             keypair.shield_stage = 2
@@ -1646,11 +1665,12 @@ class Executor:
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
             shield_key_expires_at=key_expires_at,
-            **({"hashed_signing_snapshot": snapshot} if snapshot is not None else {}),
+            era_start_hash=era_start_hash,
+            **signing_options,
         )
-        release_reservation = not result.success and not result.data.get(
-            "submission_outcome_unknown", False
-        )
+        # Transport releases the pair on definite rejection. An included
+        # carrier consumed its own nonce even if dispatch failed.
+        release_inner = not result.success and result.block_hash is not None
         if result.success:
             result = replace(
                 result,
@@ -1670,11 +1690,9 @@ class Executor:
                 wait_for_finalization=wait_for_finalization,
             )
             result = _with_nested_dispatch_failure(result)
-            release_reservation = (
-                result.error is not None and result.error.name == "ShieldInnerExpired"
-            )
-        if release_reservation:
-            self._abandon_shielded_nonces(keypair, nonce)
+            release_inner = result.error is not None and result.error.name == "ShieldInnerExpired"
+        if owns_pair and release_inner:
+            self.substrate.release_nonce_reservation(address, nonce + 1, 1)
         return result
 
     async def _shield_key(self) -> tuple[bytes, int]:
@@ -1688,17 +1706,6 @@ class Executor:
         if not next_key:
             raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
         return next_key
-
-    def _abandon_shielded_nonces(self, keypair, nonce: int) -> None:
-        """Give back the carrier and inner nonces of a submission that left them unused.
-
-        Stateless PQ keys reserved the pair, so only it is released; other
-        accounts track a pinned nonce, so their cache is cleared as ``submit`` does.
-        """
-        if is_stateless_pq(keypair):
-            self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
-        else:
-            self.substrate.clear_nonce_cache(keypair.ss58_address)
 
     async def _await_finalized(self, height: int, subject: str, poll_interval: float) -> None:
         """Poll until ``height`` is finalized; ``subject`` names it in errors."""

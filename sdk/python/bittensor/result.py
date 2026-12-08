@@ -305,7 +305,14 @@ _SUBSTRING_FALLBACK: tuple[tuple[str, ErrorCode], ...] = (
 
 # Remediation overrides keyed by the exact chain error name; more specific
 # than the per-code defaults above.
+SHIELD_TIMING_ERRORS = frozenset(
+    {"ShieldKeyExpired", "ShieldInnerExpiredBeforeBroadcast", "ShieldInnerExpired"}
+)
+
 _NAME_HELP_OVERRIDES: dict[str, str] = {
+    "ShieldKeyExpired": "submit again and approve the encrypted carrier sooner",
+    "ShieldInnerExpiredBeforeBroadcast": "submit again and approve both Shield requests promptly",
+    "ShieldInnerExpired": ("the carrier paid its fee; submit again to retry the inner transaction"),
     "SlippageTooHigh": (
         "the price moved past the slippage-protection limit (stake trades and gamma "
         "mints are protected by default with a 5% tolerance); retry, raise the tolerance "
@@ -600,6 +607,8 @@ class ChainError(BittensorError):
         """The most specific docs page for this failure: the exact chain
         error's page when the name is classified, the semantic code's page
         otherwise, None when nothing more specific than unknown is known."""
+        if self.name in SHIELD_TIMING_ERRORS:
+            return None
         if self.name and self.name in _NAME_TO_CODE:
             return chain_error_docs_url(self.name)
         if self.code is not ErrorCode.UNKNOWN:

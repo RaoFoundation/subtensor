@@ -33,7 +33,7 @@ from .._live import guard_rich_input, pause_live_display, reset_live_pause, set_
 from ..balance import Balance
 from ..error_map import DISPATCH_ERRORS, NAME_TO_CODE
 from ..intents import Plan
-from ..result import ChainError, ErrorCode, ExtrinsicResult
+from ..result import SHIELD_TIMING_ERRORS, ChainError, ErrorCode, ExtrinsicResult
 from ..settings import (
     error_docs_url,
     explorer_account_url,
@@ -2712,7 +2712,7 @@ class Output:
             self._sub_diag("see", explorer_url)
         if known_name:
             explain_target = error.name
-        elif error.code is not ErrorCode.UNKNOWN:
+        elif error.code is not ErrorCode.UNKNOWN and error.name not in SHIELD_TIMING_ERRORS:
             explain_target = error.code.value
         else:
             explain_target = None

@@ -216,8 +216,9 @@ async def test_shield_unknown_rpc_result_keeps_hidden_inner_nonce(
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
     substrate.mev_next_key = AsyncMock(return_value=(bytes(1184), 3))
-    substrate.finalized_block_number = AsyncMock(return_value=0)
+    substrate._shield_carrier_has_time = AsyncMock(return_value=True)
     conn.get_block_number = AsyncMock(return_value=0)
+    substrate.block_hash = AsyncMock(return_value=GENESIS)
     substrate.sign_extrinsic = AsyncMock(return_value=(b"inner", "0xinner"))
     substrate.compose = AsyncMock(return_value=b"outer")
     monkeypatch.setattr(
@@ -347,13 +348,16 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
 
     substrate = SimpleNamespace(
         mev_next_key=AsyncMock(return_value=(bytes(1184), 3)),
-        finalized_block_number=AsyncMock(return_value=0),
+        block_number=AsyncMock(return_value=0),
+        block_hash=AsyncMock(return_value=GENESIS),
         prepare_hashed_snapshot=conn.prepare_hashed_snapshot,
         release_nonce_reservation=conn.release_nonce_reservation,
         sign_extrinsic=sign,
         compose=AsyncMock(return_value=b"outer"),
         submit=AsyncMock(
-            return_value=ExtrinsicResult(success=failure != "carrier", message="carrier")
+            return_value=ExtrinsicResult(
+                success=failure != "carrier", message="carrier", block_hash="0xincluded"
+            )
         ),
     )
     if failure == "compose":

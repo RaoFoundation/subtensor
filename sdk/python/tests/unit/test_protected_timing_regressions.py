@@ -18,6 +18,7 @@ from bittensor.cli import protected as protected_cli
 from bittensor.cli.context import AppContext
 from bittensor.intents import AnnounceProxyCall, ExecuteProxyAnnounced, Transfer
 from bittensor.intents.registry import build as build_intent
+from bittensor.result import ExtrinsicResult
 from bittensor.sp_core import Keypair
 
 GENESIS = "0x" + "c1" * 32
@@ -320,3 +321,37 @@ def test_announcement_receipt_refreshes_delay_changed_while_signing(
     assert row["delay_blocks"] == 24
     assert row["executable_at_block"] == 124
     assert "executes after block 124" in messages[-1]
+
+
+@pytest.mark.parametrize(
+    "outcome,can_retry",
+    [
+        ({"submission_not_broadcast": True}, True),
+        ({"submission_outcome_unknown": True}, False),
+    ],
+)
+def test_shield_outcome_controls_announcement_retry(timing_setup, monkeypatch, outcome, can_retry):
+    ctx, chain, record, destination, _shown, _messages = timing_setup
+    transfer = Transfer(dest_ss58=destination, amount_tao=1)
+
+    def fail_after_confirmation(self, _intent, *, before_submit, on_result, **_kwargs):
+        before_submit()
+        on_result(ExtrinsicResult(success=False, message="Shield failed", data=outcome))
+        # AppContext renders the failed result and exits before returning it.
+        raise typer.Exit(1)
+
+    monkeypatch.delattr(ctx, "submit")
+    monkeypatch.setattr(AppContext, "submit", fail_after_confirmation)
+    with pytest.raises(typer.Exit) as failed:
+        protected_cli._submit_protected_announcement(ctx, transfer, record)
+    assert failed.value.exit_code == 1
+    monkeypatch.setattr(ctx, "submit", chain.submit)
+    if can_retry:
+        assert ann.list_for_wallet("controller", genesis_hash=GENESIS) == []
+        protected_cli._submit_protected_announcement(ctx, transfer, record)
+        assert len(chain.announcements) == 1
+    else:
+        with pytest.raises(typer.Exit) as blocked:
+            protected_cli._submit_protected_announcement(ctx, transfer, record)
+        assert blocked.value.exit_code == 2
+        assert chain.announcements == []
