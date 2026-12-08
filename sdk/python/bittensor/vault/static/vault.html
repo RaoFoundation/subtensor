@@ -631,7 +631,7 @@
         show("Connected", "Waiting for the transaction from btcli…");
       };
       ws.onclose = (event) => {
-        if (finished) return;
+        if (finished && !moreComing) return;
         if (event.code === 1008 || event.code === 1012) {
           // Stale or replaced session: this tab can do nothing further, so
           // try to get out of the way instead of piling up.
