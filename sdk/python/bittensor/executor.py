@@ -183,8 +183,9 @@ async def nest_origin_wrappers(
     return call
 
 
-async def _next_block(substrate: Substrate, after: int) -> None:
-    """Wait up to two block times for a block above ``after``.
+async def _next_block(substrate: Substrate, inner_end: int) -> None:
+    """Wait up to two block times for the next block, unless a carrier landing
+    three blocks after it would miss the inner era ending at ``inner_end``.
 
     The wait only lines the key read up with a block's arrival; a chain that
     produces no block in time, or a head read that fails, leaves the key read
@@ -192,8 +193,13 @@ async def _next_block(substrate: Substrate, after: int) -> None:
     """
 
     async def wait(interval: float) -> None:
-        while await substrate.block_number() <= after:
+        head = await substrate.block_number()
+        if head + 3 >= inner_end:
+            return
+        while True:
             await asyncio.sleep(interval)
+            if await substrate.block_number() > head:
+                return
 
     with contextlib.suppress(asyncio.TimeoutError, ChainError, RpcConnectionError):
         block_time = await substrate.block_time()
@@ -1600,9 +1606,7 @@ class Executor:
                 # block arrives gives that approval the whole window, when the inner
                 # extrinsic outlives a carrier landing three blocks on.
                 if hasattr(keypair, "shield_stage"):
-                    head = await self.substrate.block_number()
-                    if head + 3 < inner_end:
-                        await _next_block(self.substrate, head)
+                    await _next_block(self.substrate, inner_end)
                 pubkey, key_expires_at = await self._shield_key()
             if key_expires_at - 1 >= inner_end:
                 self._abandon_shielded_nonces(keypair, nonce)

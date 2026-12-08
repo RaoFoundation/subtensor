@@ -16,7 +16,7 @@ from bittensor.cli.context import _can_pay_fee_in_alpha
 from bittensor.cli.main import app
 from bittensor.cli.output import Output
 from bittensor.error_map import ErrorCode
-from bittensor.executor import Executor, _next_block
+from bittensor.executor import Executor
 from bittensor.ledger import LedgerSigner
 from bittensor.result import ChainError, ExtrinsicResult, RpcConnectionError, RpcPolicyError
 from bittensor.sp_core import Keypair
@@ -169,9 +169,23 @@ async def test_missing_key_fails_before_signing(monkeypatch, ledger):
 
 
 @pytest.mark.parametrize("head", [same_head, stalled_head, failed_head])
-async def test_the_block_wait_gives_up_quietly(head):
-    substrate = SimpleNamespace(block_time=AsyncMock(return_value=0.01), block_number=head)
-    await _next_block(substrate, 100)
+async def test_the_block_wait_gives_up_quietly(monkeypatch, head):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
+    monkeypatch.setattr(substrate, "block_number", head)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        LedgerSigner(),
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.success
+    assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
 
 
 async def test_no_new_block_still_submits_with_the_current_key(monkeypatch):
