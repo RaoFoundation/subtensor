@@ -5361,3 +5361,56 @@ fn test_e2e_happy_path_subnet_owner_swap_to_fresh_destination() {
         );
     });
 }
+
+#[test]
+fn test_swap_coldkey_rejects_beta_escrow_destination() {
+    new_test_ext(1).execute_with(|| {
+        let old = U256::from(1);
+        let hotkey = U256::from(2);
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        let netuid = add_dynamic_network(&hotkey, &old);
+        let stake = AlphaBalance::from(1_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &old, netuid, stake,
+        );
+        add_balance_to_coldkey_account(
+            &old,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get() + 500.into(),
+        );
+        let balance_before = Balances::free_balance(old);
+
+        assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old), escrow),
+            Error::<Test>::CannotUseSystemAccount
+        );
+        assert_eq!(Balances::free_balance(old), balance_before);
+        assert_eq!(Balances::free_balance(escrow), TaoBalance::ZERO);
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &old, netuid),
+            stake
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &escrow, netuid),
+            AlphaBalance::ZERO
+        );
+
+        let hash =
+            <<Test as frame_system::Config>::Hashing as sp_runtime::traits::Hash>::hash_of(&escrow);
+        let when = System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get();
+        ColdkeySwapAnnouncements::<Test>::insert(old, (when, hash));
+        run_to_block(when + 1);
+        assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(old), escrow),
+            Error::<Test>::CannotUseSystemAccount
+        );
+        assert_eq!(Balances::free_balance(old), balance_before);
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &old, netuid),
+            stake
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &escrow, netuid),
+            AlphaBalance::ZERO
+        );
+    });
+}

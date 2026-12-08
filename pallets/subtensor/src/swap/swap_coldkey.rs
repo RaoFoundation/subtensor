@@ -656,10 +656,10 @@ impl<T: Config> Pallet<T> {
 
     /// Destination checks for executing a swap.
     ///
-    /// Still rejects: destination is itself a hotkey; destination has an active lock;
-    /// combined work exceeds the one-call bound; destination that
-    /// rejects staking-hotkey growth while the source would introduce new hotkeys.
-    /// Destination may already hold stake, owned hotkeys, basket credits, identity,
+    /// Still rejects: destination is the beta escrow system account; destination is itself
+    /// a hotkey; destination has an active lock; combined work exceeds the one-call bound;
+    /// destination that rejects staking-hotkey growth while the source would introduce new
+    /// hotkeys. Destination may already hold stake, owned hotkeys, basket credits, identity,
     /// or subnet ownership — those merge when the opt-outs allow.
     ///
     /// On failure, also returns the weight of the admission / opt-out scans already
@@ -675,6 +675,12 @@ impl<T: Config> Pallet<T> {
         // Reservation lookup (maps + TTL) charged on every admission path.
         let reservation_weight = T::DbWeight::get().reads(3);
         Self::ensure_beta_basket_seed_idle().map_err(|e| (precheck(), e))?;
+        // The beta escrow is protocol-owned custody for basket holdings. Swapping a
+        // coldkey into it would create holdings without matching basket shares and
+        // leave the user without control of the moved assets.
+        if *new_coldkey == Self::get_beta_escrow_account_id() {
+            return Err((precheck(), Error::<T>::CannotUseSystemAccount));
+        }
         if Self::hotkey_account_exists(new_coldkey) {
             return Err((precheck(), Error::<T>::NewColdKeyIsHotkey));
         }
@@ -1232,27 +1238,15 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
     ) -> DispatchResult {
-        // No check refuses the basket escrow as the destination. A position that moves
-        // there becomes a holding of the fund of its hotkey. On a subnet where that fund
-        // had no row, this opens a row that a single-hotkey claim declared earlier in this
-        // transaction did not count. Record it, as a `swap_basket` buy and a hotkey swap
-        // do, so that such a claim is refused. The root cash slot is exempt: every claim
-        // reserves it. The record is one write for a hotkey that moved a position, and
-        // the weight of that position (`transfer_stake`) covers it.
-        let into_escrow = *new_coldkey == Self::get_beta_escrow_account_id();
         for hotkey in Self::coldkey_swap_hotkeys(old_coldkey) {
             let netuids: BTreeSet<NetUid> = Self::alpha_iter_prefix((&hotkey, old_coldkey))
                 .map(|(netuid, _)| netuid)
                 .collect();
-            let mut fund_row_opened = false;
             for netuid in netuids {
                 let alpha_old =
                     Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, old_coldkey, netuid);
                 if alpha_old.is_zero() {
                     continue;
-                }
-                if into_escrow && !netuid.is_root() && !Self::basket_row_stored(&hotkey, netuid) {
-                    fund_row_opened = true;
                 }
                 // Credit the new coldkey with exactly what left the old one.
                 let alpha_moved = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
@@ -1267,9 +1261,6 @@ impl<T: Config> Pallet<T> {
                     netuid,
                     alpha_moved,
                 );
-            }
-            if fund_row_opened {
-                Self::note_basket_rows_opened(&hotkey);
             }
 
             Self::transfer_basket_claimed_for_new_coldkey(&hotkey, old_coldkey, new_coldkey)?;
