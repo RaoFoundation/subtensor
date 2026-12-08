@@ -372,6 +372,17 @@ async def test_unwatched_reservations_track_only_explicit_gaps():
     assert cache._gaps["account"] == [range(511, 512), range(513, 514)]
 
 
+async def test_rpc_nonce_progress_retires_explicit_gaps_without_releasing_pins():
+    request = AsyncMock(return_value=0)
+    cache = NonceCache(SimpleNamespace(request=request))
+    for observed in range(0, 512, 5):
+        assert cache.pin_if_unreserved("account", observed + 4)
+        request.return_value = observed + 3
+        assert await cache.next_for("account") == observed + 5
+        assert cache._gaps["account"] == [range(observed + 3, observed + 4)]
+        assert not cache.pin_if_unreserved("account", observed + 4)
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):

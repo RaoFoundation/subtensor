@@ -118,6 +118,11 @@ class NonceCache:
             raise ValueError("nonce reservation must contain at least one transaction")
         async with self._lock:
             observed = await self._session.request("account_nextIndex", [address])
+            gaps = self._gaps.get(address)
+            if gaps and gaps[0].start < observed:
+                # Gaps contain only unreserved nonces. Trimming them never
+                # releases an outstanding transaction's nonce.
+                self._remove_gaps(address, 0, observed)
             released = self._released.get(address, set())
             released.difference_update(nonce for nonce in tuple(released) if nonce < observed)
             if released:
