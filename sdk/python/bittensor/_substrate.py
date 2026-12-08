@@ -37,6 +37,7 @@ from ._transport.errors import (
     StateDiscardedError,
     SubstrateRequestException,
 )
+from ._transport.extrinsics import NonceReplacements
 from .balance import Balance
 from .error_map import ErrorCode
 from .result import (
@@ -825,11 +826,14 @@ class RpcSubstrate:
         A Shield carrier passes ``shield_key_expires_at``; the height and slot
         checks must both leave time for admission before it is broadcast.
         """
+        address = keypair.ss58_address
         shielded = shield_key_expires_at is not None
         stateless = is_stateless_pq(keypair)
         classical = keypair.crypto_type not in REGISTERED_CRYPTO_TYPES
         ordinary_classical = classical and not shielded and hashed_signing_snapshot is None
         reservation = None
+        replacement = None
+        will_broadcast = False
         if hashed_signing_snapshot is not None and stateless:
             reservation = (hashed_signing_snapshot.nonce, 2)
         elif shield_nonce_reserved:
@@ -840,12 +844,13 @@ class RpcSubstrate:
             tracks_native_nonce = stateless or ordinary_classical
             explicit_nonce = tracks_native_nonce and reservation is None and nonce is not None
             if tracks_native_nonce and reservation is None:
-                address = keypair.ss58_address
                 if nonce is None:
                     nonce = await self.raw.get_account_next_index(address)
                     reservation = (nonce, 1)
                 elif await self.raw.pin_unreserved_nonce(address, nonce):
                     reservation = (nonce, 1)
+                else:
+                    replacement = self.raw.track_nonce_replacement(address, nonce)
             era = _era(period, era_start, era_start_hash) if period is not None else None
             if nonce is not None and (
                 shield_nonce_reserved or ordinary_classical or explicit_nonce
@@ -875,13 +880,14 @@ class RpcSubstrate:
                 and era_start_hash is not None
                 and await self.block_hash(era_start) != era_start_hash
             )
+            will_broadcast = not (expired or reorganized)
         except Exception as error:
             # This includes timing RPC failures after signing. The author RPC
             # has not been called, so the caller can safely release its queue entry.
             try:
                 result = self._failed_submit(
                     error,
-                    keypair.ss58_address,
+                    address,
                     reservation=reservation,
                 )
             except BittensorError as failure:
@@ -893,12 +899,15 @@ class RpcSubstrate:
             return result
         except BaseException as error:
             # Cancelled during signing or the pre-broadcast checks.
-            self._abandon_nonce(keypair.ss58_address, reservation)
+            self._abandon_nonce(address, reservation)
             if shielded:
                 error.submission_not_broadcast = True
             raise
+        finally:
+            if not will_broadcast and replacement is not None and nonce is not None:
+                self.raw.finish_nonce_replacement(address, nonce, replacement, None, rejected=True)
         if expired or reorganized:
-            self._abandon_nonce(keypair.ss58_address, reservation)
+            self._abandon_nonce(address, reservation)
             if reorganized:
                 reason = "the block used to sign the Shield transaction was reorganized"
                 name = "ShieldEraReorged"
@@ -914,10 +923,13 @@ class RpcSubstrate:
             )
         return await self._submit_and_report(
             extrinsic,
-            signer_address=keypair.ss58_address,
+            signer_address=address,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
             reservation=reservation,
+            pending_replacement=(nonce, replacement)
+            if nonce is not None and replacement is not None
+            else None,
         )
 
     async def _shield_carrier_has_time(
@@ -1058,6 +1070,7 @@ class RpcSubstrate:
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
         reservation: Optional[tuple[int, int]] = None,
+        pending_replacement: tuple[int, NonceReplacements] | None = None,
     ) -> ExtrinsicResult:
         """Submit a signed extrinsic and decode the outcome."""
         tracking = None
@@ -1066,6 +1079,8 @@ class RpcSubstrate:
         deadline = getattr(extrinsic, "mortal_era_deadline", None)
         if reservation is not None and isinstance(extrinsic, SignedExtrinsic):
             tracking = self.raw.track_mortal_nonces(signer_address, *reservation, deadline)
+        elif pending_replacement is not None:
+            nonce, replacement = pending_replacement
         elif isinstance(nonce, int):
             replacement = self.raw.track_nonce_replacement(signer_address, nonce)
         rejected = False

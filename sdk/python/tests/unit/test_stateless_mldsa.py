@@ -451,6 +451,29 @@ async def test_explicit_replacement_keeps_nonce_until_all_broadcast_eras_expire(
         )
 
 
+async def test_explicit_replacement_holds_nonce_while_awaiting_signature():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=AsyncMock(return_value=105))
+    assert await conn.get_account_next_index(address) == 63
+    conn.track_mortal_nonces(address, 63, 1, 105).finish()
+
+    async def refuse_signature(*_args, **_kwargs):
+        assert await conn.get_account_next_index(address) == 64
+        raise ValueError("signing refused")
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=refuse_signature)
+    conn.submit_extrinsic = AsyncMock()
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="signing refused"):
+        await substrate.submit(b"replacement", key, nonce=63)
+    conn.submit_extrinsic.assert_not_awaited()
+    assert await conn.get_account_next_index(address) == 63
+
+
 async def test_multisig_nonce_recovers_after_its_mortal_approval_expires():
     key = Keypair.create_from_uri("//Alice")
     address = key.ss58_address
