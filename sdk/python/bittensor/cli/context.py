@@ -2571,31 +2571,31 @@ class AppContext:
                 )
             else:
                 self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except BridgeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except LedgerError as error:
             self.output.error(
                 str(error),
                 help="check the device is connected, unlocked, and the Polkadot app is open",
             )
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except RuntimeError as error:
             if "different loop" in str(error).lower():
                 self.output.error("extension bridge connection lost", help="retry the command")
-                raise typer.Exit(1)
+                raise typer.Exit(1) from error
             raise
         except TypeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except (ConnectionError, TimeoutError, OSError) as error:
             detail = str(error).strip() or "the connection timed out without a response"
             self.output.error(f"could not reach {self.network}: {detail}")
-            raise typer.Exit(1)
-        except KeyboardInterrupt:
+            raise typer.Exit(1) from error
+        except KeyboardInterrupt as error:
             self.output.message("aborted.")
-            raise typer.Exit(130)
+            raise typer.Exit(130) from error
 
     def confirm(self, prompt: str, *, indent: int = 2) -> None:
         """Gate a state-changing action. ``--yes`` skips it; a non-interactive

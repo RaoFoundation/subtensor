@@ -663,3 +663,59 @@ async def test_shield_preparation_failure_proves_nothing_was_broadcast(monkeypat
         release.assert_not_called()
     else:
         release.assert_called_once_with(signer.ss58_address, 0, 2)
+
+
+def test_real_shielded_announcement_retries_after_preflight_rpc_failure(
+    fake, monkeypatch, tmp_path
+):
+    import typer
+
+    from bittensor import proxy_announcements as ann
+    from bittensor.cli.context import AppContext
+    from bittensor.cli.protected import _submit_reserved_announcement
+    from bittensor.client import Client
+
+    monkeypatch.setenv("BTCLI_PROXY_ANNOUNCEMENTS_PATH", str(tmp_path / "announcements.json"))
+    actor = dev_wallet()
+    monkeypatch.setattr(AppContext, "wallet", lambda self: actor)
+    monkeypatch.setattr(AppContext, "resolve_signing_wallet", AsyncMock(return_value=actor))
+    fake.seed_default("System", "Account", {"data": {"free": 10**13, "frozen": 0}})
+    fake.mev_key = bytes(1184)
+    fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    ctx = AppContext("local", "controller", "default", None, True, False, Output(json_mode=True))
+    ctx.mev_shield = True
+    ctx.wallet_given = True
+    genesis = "0x" + "ab" * 32
+    controller = actor.coldkey.ss58_address
+    record = {
+        "controller_wallet": "controller",
+        "controller_ss58": controller,
+        "protected_ss58": ALICE,
+        "genesis_hash": genesis,
+    }
+    row = ann.add_announcement(
+        controller_wallet="controller",
+        delegate_ss58=controller,
+        real_ss58=ALICE,
+        call_hash="0x" + "01" * 32,
+        inner_op="transfer",
+        inner_args={},
+        category="transfer",
+        delay_blocks=4,
+        announced_at_block=0,
+        genesis_hash=genesis,
+        status="submitting",
+    )
+    submit_shielded = Client.submit_shielded
+
+    async def read_fails_after_handoff(client, *args, **kwargs):
+        fault = AsyncMock(side_effect=RpcConnectionError("preflight unavailable"))
+        monkeypatch.setattr(client._executor, "_preflight", fault)
+        return await submit_shielded(client, *args, **kwargs)
+
+    monkeypatch.setattr(Client, "submit_shielded", read_fails_after_handoff)
+    with pytest.raises(typer.Exit) as failure:
+        _submit_reserved_announcement(ctx, record, row, summary="announce transfer")
+    assert failure.value.exit_code == 1
+    assert ann.list_for_wallet("controller", genesis_hash=genesis) == []
+    assert fake.submissions == []

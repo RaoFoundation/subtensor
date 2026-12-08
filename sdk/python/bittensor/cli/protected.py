@@ -998,7 +998,8 @@ def _submit_reserved_announcement(
     except BaseException as error:  # Ctrl-C must release a pre-broadcast row.
         # Old/custom submitters may not signal the handoff, so treat their
         # transport errors as ambiguous.
-        if getattr(error, "submission_not_broadcast", False) or (
+        cause = error.__cause__ if isinstance(error, typer.Exit) else error
+        if getattr(cause, "submission_not_broadcast", False) or (
             not submission_started and (boundary_supported or not isinstance(error, OSError))
         ):
             _release_reservation()

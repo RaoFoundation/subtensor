@@ -208,6 +208,16 @@ async def _next_block(substrate: Substrate, inner_end: int) -> None:
         await asyncio.wait_for(wait(block_time / 12), 2 * block_time)
 
 
+@contextlib.contextmanager
+def _confirm_no_broadcast_on_failure():
+    """The enclosed preparation must not call the author RPC."""
+    try:
+        yield
+    except BaseException as error:
+        error.submission_not_broadcast = True
+        raise
+
+
 async def _prepare_shielded_signer(keypair) -> None:
     """Label two-stage signers and warm up Vault before the 8-block era starts.
 
@@ -1430,13 +1440,14 @@ class Executor:
         ``on_registration_sponsorship`` consent as :meth:`execute`, before
         signing either the inner transaction or its carrier.
         """
-        validate_registration_deposit_limit(max_registration_deposit)
-        wallet = as_wallet(wallet)
-        proxy_for = await account_for_read(self.substrate, proxy_for)
-        intent = await _coerce_addresses(self.substrate, intent)
-        call, extras = await _compose_intent_call(
-            self.substrate, intent, wallet, proxy_for=proxy_for, proxy_type=proxy_type
-        )
+        with _confirm_no_broadcast_on_failure():
+            validate_registration_deposit_limit(max_registration_deposit)
+            wallet = as_wallet(wallet)
+            proxy_for = await account_for_read(self.substrate, proxy_for)
+            intent = await _coerce_addresses(self.substrate, intent)
+            call, extras = await _compose_intent_call(
+                self.substrate, intent, wallet, proxy_for=proxy_for, proxy_type=proxy_type
+            )
         return await self._submit_shielded_prepared(
             intent,
             wallet,
@@ -1474,28 +1485,31 @@ class Executor:
         expected_signer_address=None,
     ) -> ExtrinsicResult:
         """Submit the already selected call; never rebuild after selecting its route."""
-        semantic_intent = await _coerce_addresses(self.substrate, intent.semantic_intent())
-        dispatch_origin, fee_payer = _intent_accounts(self.substrate, intent, wallet, proxy_for)
-        preflight = await self._preflight(
-            intent,
-            wallet,
-            proxy_for=proxy_for,
-            call=call,
-            extras=extras,
-            period=period,
-        )
-        await self._quote_submission(preflight, intent, wallet, call, shielded=True, period=period)
-        self._enforce(intent, preflight.estimated_fee, policy, preflight.blocks, extras)
+        with _confirm_no_broadcast_on_failure():
+            semantic_intent = await _coerce_addresses(self.substrate, intent.semantic_intent())
+            dispatch_origin, fee_payer = _intent_accounts(self.substrate, intent, wallet, proxy_for)
+            preflight = await self._preflight(
+                intent,
+                wallet,
+                proxy_for=proxy_for,
+                call=call,
+                extras=extras,
+                period=period,
+            )
+            await self._quote_submission(
+                preflight, intent, wallet, call, shielded=True, period=period
+            )
+            self._enforce(intent, preflight.estimated_fee, policy, preflight.blocks, extras)
 
-        await authorize_registration_sponsorship(
-            extras,
-            fee_payer,
-            max_registration_deposit=max_registration_deposit,
-            on_registration_sponsorship=on_registration_sponsorship,
-        )
+            await authorize_registration_sponsorship(
+                extras,
+                fee_payer,
+                max_registration_deposit=max_registration_deposit,
+                on_registration_sponsorship=on_registration_sponsorship,
+            )
 
-        keypair = resolve_signer(wallet, intent.signer)
-        _require_planned_signer(keypair, expected_signer_address or fee_payer)
+            keypair = resolve_signer(wallet, intent.signer)
+            _require_planned_signer(keypair, expected_signer_address or fee_payer)
         result = await self._submit_encrypted_call(
             call,
             keypair,
