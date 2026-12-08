@@ -577,13 +577,11 @@
         startCamera();
       } else if (message.type === "warm-up") {
         shieldStage = 0;
-        lastSignature = null;
         setState("signing");
         show("Get ready", "Unlock Polkadot Vault and open its scanner — the transaction QR appears here in a moment.");
         startCamera();
       } else if (message.type === "scan-request") {
         shieldStage = 0;
-        lastSignature = null;
         scanMode = "text";
         document.body.classList.add("scan-only");
         document.getElementById("page-name").textContent = "Vault address import";
@@ -595,7 +593,6 @@
         startCamera();
       } else if (message.type === "result") {
         shieldStage = 0;
-        lastSignature = null;
         finished = true;
         stopCamera();
         if (frameTimer) clearInterval(frameTimer);

@@ -407,7 +407,7 @@ async def test_shield_expiration_requires_observed_finalized_era_end(outcome):
         result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
         assert not result.success and result.error.name == "ShieldInnerExpired"
     else:
-        with pytest.raises(ChainError, match=r"expired|finalized"):
+        with pytest.raises(ChainError, match=r"expir|finaliz"):
             await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
 
 

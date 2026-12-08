@@ -104,14 +104,13 @@ class ExtensionSigner:
         body = dict(payload)
         body["address"] = self.ss58_address
         stage = None
-        more_coming = self.shield_stage == 1
         if self.shield_stage == 1:
             stage = "approve 1 of 2 — the shielded transaction"
         elif self.shield_stage == 2:
             stage = "approve 2 of 2 — the encrypted carrier"
         try:
             return await self._bridge.sign_extrinsic_payload(
-                body, stage=stage, more_coming=more_coming
+                body, stage=stage, more_coming=self.shield_stage == 1
             )
         except BridgeError as error:
             message = str(error).lower()

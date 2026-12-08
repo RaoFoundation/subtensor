@@ -113,7 +113,7 @@ async def failed_head():
     raise RpcConnectionError("connection dropped")
 
 
-@pytest.mark.parametrize("ledger", [False, True])
+@pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "stateless-pq"])
 @pytest.mark.parametrize("warmup_blocks", [0, 6])
 async def test_lagging_finality_refuses_before_the_first_approval(
     monkeypatch, ledger, warmup_blocks
@@ -130,8 +130,12 @@ async def test_lagging_finality_refuses_before_the_first_approval(
 
     monkeypatch.setattr("bittensor.executor._prepare_shielded_signer", slow_warmup)
     monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
+    clear, release = Mock(), Mock()
+    monkeypatch.setattr(substrate, "clear_nonce_cache", clear)
+    monkeypatch.setattr(substrate, "release_nonce_reservation", release)
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
-    signer = LedgerSigner() if ledger else dev_wallet().coldkey
+    signer = LedgerSigner() if ledger else mock_key()
+    substrate._nonces[signer.ss58_address] = 63
     result = await Executor(substrate)._submit_encrypted_call(
         ("System", "remark", {"remark": b""}),
         signer,
@@ -141,8 +145,16 @@ async def test_lagging_finality_refuses_before_the_first_approval(
         wait_for_finalization=False,
     )
     assert result.error.name == "ShieldInnerExpired"
+    assert result.error.code is ErrorCode.EXPIRED
     substrate.sign_extrinsic.assert_not_awaited()
     assert not substrate.submissions
+    # The nonces go back: a pinned nonce is forgotten, a reservation released.
+    if ledger:
+        clear.assert_called_once_with(signer.ss58_address)
+        release.assert_not_called()
+    else:
+        release.assert_called_once_with(signer.ss58_address, 63, 2)
+        clear.assert_not_called()
 
 
 @pytest.mark.parametrize("ledger", [False, True])
@@ -185,57 +197,9 @@ async def test_the_block_wait_gives_up_quietly(monkeypatch, head):
         wait_for_finalization=False,
     )
     assert result.success
-    assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
-
-
-async def test_no_new_block_still_submits_with_the_current_key(monkeypatch):
-    substrate = FakeSubstrate()
-    substrate.mev_key = bytes(1184)
-    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
-    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
-    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
-    await Executor(substrate)._submit_encrypted_call(
-        ("System", "remark", {"remark": b""}),
-        LedgerSigner(),
-        {},
-        period=8,
-        wait_for_inclusion=False,
-        wait_for_finalization=False,
-    )
     # The key was read at block 100, where signing left the chain.
     assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
     assert substrate.submissions[-1][2]["era_start"] == substrate.finalized
-
-
-@pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "stateless-pq"])
-async def test_expired_inner_returns_unused_nonces_before_broadcast(monkeypatch, ledger):
-    substrate = FakeSubstrate()
-    substrate.mev_key = bytes(1184)
-    substrate.finalized = 94  # The inner era ends at 102, the first possible carrier block.
-    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
-    signer = LedgerSigner() if ledger else mock_key()
-    substrate._nonces[signer.ss58_address] = 63
-    clear = Mock()
-    release = Mock()
-    monkeypatch.setattr(substrate, "clear_nonce_cache", clear)
-    monkeypatch.setattr(substrate, "release_nonce_reservation", release)
-    result = await Executor(substrate)._submit_encrypted_call(
-        ("System", "remark", {"remark": b""}),
-        signer,
-        {},
-        period=8,
-        wait_for_inclusion=False,
-        wait_for_finalization=False,
-    )
-    assert result.error.name == "ShieldInnerExpired"
-    assert result.error.code is ErrorCode.EXPIRED
-    assert not substrate.submissions
-    if ledger:
-        clear.assert_called_once_with(signer.ss58_address)
-        release.assert_not_called()
-    else:
-        release.assert_called_once_with(signer.ss58_address, 63, 2)
-        clear.assert_not_called()
 
 
 async def test_inner_expiry_waits_for_finality(monkeypatch):

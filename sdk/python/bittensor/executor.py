@@ -77,8 +77,9 @@ _TRANSIENT_SUBSTRINGS = (
 )
 
 # Allow transient RPC/head lag while keeping both shielded-receipt polling
-# phases bounded by the inner extrinsic's mortal era.
-_SHIELDED_POLL_ATTEMPTS_PER_BLOCK = 4
+# phases bounded: ~4 block-times of slack per block of a shield era, which
+# also covers finality lagging the head.
+_SHIELDED_MAX_POLLS = 4 * (MEV_SHIELD_ERA_PERIOD + 1)
 _SHIELDED_FINALITY_RPC_RETRIES = 4
 
 
@@ -1699,6 +1700,31 @@ class Executor:
         else:
             self.substrate.clear_nonce_cache(keypair.ss58_address)
 
+    async def _await_finalized(self, height: int, subject: str, poll_interval: float) -> None:
+        """Poll until ``height`` is finalized; ``subject`` names it in errors."""
+        rpc_failures = 0
+        for attempt in range(_SHIELDED_MAX_POLLS):
+            if attempt:
+                await asyncio.sleep(poll_interval)
+            try:
+                finalized = await asyncio.wait_for(
+                    self.substrate.finalized_block_number(), timeout=max(1.0, poll_interval)
+                )
+            except Exception as error:
+                rpc_failures += 1
+                if rpc_failures >= _SHIELDED_FINALITY_RPC_RETRIES:
+                    message = (
+                        f"could not verify {subject} finalization after "
+                        f"{_SHIELDED_FINALITY_RPC_RETRIES} consecutive finalized-head "
+                        f"RPC attempts ({error})"
+                    )
+                    raise ChainError(message) from error
+            else:
+                if finalized >= height:
+                    return
+                rpc_failures = 0
+        raise ChainError(f"{subject} did not finalize after {_SHIELDED_MAX_POLLS} polls")
+
     async def _resolve_shielded_inner(
         self,
         outer: ExtrinsicResult,
@@ -1723,33 +1749,13 @@ class Executor:
         block = included_at
         scanned: dict[int, str] = {}
         # Bounded so a wedged node (block_hash never resolving) cannot hang the
-        # follow-up forever: ~4 block-times of slack per block of a shield era,
-        # which also covers finality lagging the head.
-        max_polls = _SHIELDED_POLL_ATTEMPTS_PER_BLOCK * (MEV_SHIELD_ERA_PERIOD + 1)
-        waits_left = max_polls
+        # follow-up forever.
+        waits_left = _SHIELDED_MAX_POLLS
         while True:
             if block > deadline:
-                poll_interval = await self.substrate.block_time()
-                rpc_failures = 0
-                for attempt in range(max_polls):
-                    if attempt:
-                        await asyncio.sleep(poll_interval)
-                    try:
-                        finalized = await asyncio.wait_for(
-                            self.substrate.finalized_block_number(), timeout=max(1.0, poll_interval)
-                        )
-                    except Exception as error:
-                        rpc_failures += 1
-                        if rpc_failures >= _SHIELDED_FINALITY_RPC_RETRIES:
-                            raise ChainError(
-                                "could not verify shielded inner expiration against finalized state"
-                            ) from error
-                    else:
-                        if finalized >= deadline:
-                            break
-                        rpc_failures = 0
-                else:
-                    raise ChainError("shielded inner expiration is not yet finalized")
+                await self._await_finalized(
+                    deadline, "shielded inner expiration", await self.substrate.block_time()
+                )
                 # A block scanned on a fork may have been replaced by one that
                 # includes the inner extrinsic; scan again from the first such
                 # height, or from one that cannot be checked now.
@@ -1783,36 +1789,10 @@ class Executor:
             inner = await self.substrate.find_extrinsic(inner_hash, block_hash)
             if inner is not None:
                 if wait_for_finalization:
-                    finalization_polls_left = max_polls
-                    finalization_rpc_failures = 0
                     poll_interval = await self.substrate.block_time()
-                    while finalization_polls_left > 0:
-                        try:
-                            finalized = await asyncio.wait_for(
-                                self.substrate.finalized_block_number(),
-                                timeout=max(1.0, poll_interval),
-                            )
-                        except Exception as error:
-                            finalization_rpc_failures += 1
-                            if finalization_rpc_failures >= _SHIELDED_FINALITY_RPC_RETRIES:
-                                message = (
-                                    "could not verify shielded inner extrinsic finalization "
-                                    f"after {_SHIELDED_FINALITY_RPC_RETRIES} consecutive "
-                                    f"finalized-head RPC attempts ({error})"
-                                )
-                                raise ChainError(message) from error
-                        else:
-                            finalization_rpc_failures = 0
-                            if finalized >= block:
-                                break
-                        finalization_polls_left -= 1
-                        if finalization_polls_left <= 0:
-                            message = (
-                                f"shielded inner extrinsic at block {block} did not finalize "
-                                f"after {max_polls} polls"
-                            )
-                            raise ChainError(message)
-                        await asyncio.sleep(poll_interval)
+                    await self._await_finalized(
+                        block, f"shielded inner extrinsic at block {block}", poll_interval
+                    )
 
                     # Finality applies to the canonical block at this height.
                     # Re-resolve after a reorg instead of returning a receipt
