@@ -451,6 +451,22 @@ async def test_explicit_replacement_keeps_nonce_until_all_broadcast_eras_expire(
         )
 
 
+async def test_unfinalized_inclusion_preserves_a_pending_nonce_replacement():
+    request = AsyncMock(return_value=63)
+    cache = NonceCache(
+        SimpleNamespace(request=request), finalized_height=AsyncMock(return_value=105)
+    )
+    assert await cache.next_for("account") == 63
+    cache.track_mortal_submission("account", 63, 1, 105).finish()
+    replacement = cache.track_nonce_replacement("account", 63)
+    assert replacement is not None
+
+    await cache.included("account", 63, cache.token("account"), finalized=False)
+    assert await cache.next_for("account") == 64
+    cache.finish_nonce_replacement("account", 63, replacement, None, rejected=True)
+    assert await cache.next_for("account") == 63
+
+
 async def test_explicit_replacement_holds_nonce_while_awaiting_signature():
     key = Keypair.create_from_uri("//Alice")
     address = key.ss58_address
