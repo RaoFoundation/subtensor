@@ -197,7 +197,8 @@ async def _next_block(substrate: Substrate, after: int) -> None:
                 return
 
     with contextlib.suppress(asyncio.TimeoutError, ChainError, RpcConnectionError):
-        await asyncio.wait_for(wait(), 2 * await substrate.block_time())
+        timeout = 2 * await substrate.block_time()
+        await asyncio.wait_for(wait(), timeout)
 
 
 async def _prepare_shielded_signer(keypair) -> None:
@@ -1749,6 +1750,11 @@ class Executor:
                         if await self.substrate.block_hash(height) != scanned_hash:
                             break
                     except Exception:
+                        waits_left -= 1
+                        if waits_left <= 0:
+                            raise ChainError(
+                                "could not determine whether the shielded inner transaction expired"
+                            ) from None
                         break
                 else:
                     break

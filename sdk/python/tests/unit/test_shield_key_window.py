@@ -232,6 +232,25 @@ async def test_a_failed_reorg_check_scans_again(monkeypatch):
     assert substrate.find_extrinsic.await_count == 5
 
 
+async def test_a_reorg_check_that_keeps_failing_gives_up(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.finalized = 10
+    checking = False
+
+    async def block_hash(_n):
+        nonlocal checking
+        checking = not checking
+        if not checking:
+            raise ConnectionError("blip")
+        return "0xa"
+
+    monkeypatch.setattr(substrate, "block_hash", block_hash)
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    with pytest.raises(ChainError, match="could not determine"):
+        await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 10)
+
+
 def fork_aware_connection():
     """A connection whose block 10 is finalized just after its hash is looked up."""
     conn = SubstrateConnection("ws://unused.invalid")
