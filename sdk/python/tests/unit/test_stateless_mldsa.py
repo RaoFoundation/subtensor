@@ -215,7 +215,9 @@ async def test_shield_unknown_rpc_result_keeps_hidden_inner_nonce(
         conn._session.subscribe.side_effect = error
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
-    substrate.mev_next_key = AsyncMock(return_value=bytes(1184))
+    substrate.mev_next_key = AsyncMock(return_value=(bytes(1184), 3))
+    substrate.finalized_block_number = AsyncMock(return_value=0)
+    conn.get_block_number = AsyncMock(return_value=0)
     substrate.sign_extrinsic = AsyncMock(return_value=(b"inner", "0xinner"))
     substrate.compose = AsyncMock(return_value=b"outer")
     monkeypatch.setattr(
@@ -344,7 +346,8 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
         return b"inner", "0xinner"
 
     substrate = SimpleNamespace(
-        mev_next_key=AsyncMock(return_value=bytes(1184)),
+        mev_next_key=AsyncMock(return_value=(bytes(1184), 3)),
+        finalized_block_number=AsyncMock(return_value=0),
         prepare_hashed_snapshot=conn.prepare_hashed_snapshot,
         release_nonce_reservation=conn.release_nonce_reservation,
         sign_extrinsic=sign,
@@ -401,11 +404,11 @@ async def test_shield_expiration_requires_observed_finalized_era_end(outcome):
     )
     executor = Executor(substrate)
     if outcome == "expired":
-        result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 1)
+        result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
         assert not result.success and result.error.name == "ShieldInnerExpired"
     else:
-        with pytest.raises(ChainError, match=r"expired|finalized"):
-            await executor._resolve_shielded_inner(success_result(10), "0xinner", 1)
+        with pytest.raises(ChainError, match=r"expir|finaliz"):
+            await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
 
 
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
@@ -629,7 +632,12 @@ async def test_carrier_quote_entry_points_retain_fixed_public_key(native_key, ro
         )
         assert (
             await context._shield_outer_fee_shortfall(
-                client, public.ss58_address, call=call, intent=Transfer(BOB, 1), wallet=native_key
+                client,
+                public.ss58_address,
+                call=call,
+                intent=Transfer(BOB, 1),
+                wallet=native_key,
+                account_registration=False,
             )
             is None
         )

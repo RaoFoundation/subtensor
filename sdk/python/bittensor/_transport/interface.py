@@ -269,12 +269,14 @@ class SubstrateConnection:
         cached = self._block_hash_by_number.get(block_id)
         if cached is not None:
             return cached
+        # Only finalized number->hash mappings are cached: a hash above the
+        # finalized head can still be reorged away. Finality is read first so a
+        # block finalized after the lookup cannot cache the fork it replaced.
+        finalized = await self._known_finalized_height()
         block_hash = await self._session.request("chain_getBlockHash", [block_id])
         if block_hash is None:
             raise BlockNotFound(f"no block at height {block_id}")
-        # Only finalized number->hash mappings are cached: a hash above the
-        # finalized head can still be reorged away.
-        if block_id <= await self._known_finalized_height():
+        if block_id <= finalized:
             self._block_hash_by_number.set(block_id, block_hash)
             self._block_number_by_hash.set(block_hash, block_id)
         return block_hash
@@ -304,8 +306,8 @@ class SubstrateConnection:
             raise BlockNotFound(f"no header for {block_hash}")
         number = int(header["number"], 16)
         if block_hash is not None:
+            # Not number->hash: the hash may be on a fork.
             self._block_number_by_hash.set(block_hash, number)
-            self._block_hash_by_number.set(number, block_hash)
         return number
 
     # -- storage reads -----------------------------------------------------------------

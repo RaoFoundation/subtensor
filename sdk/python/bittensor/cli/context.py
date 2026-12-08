@@ -149,9 +149,12 @@ _ALPHA_FEE_OPS = frozenset(
 )
 
 
-def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str]) -> bool:
-    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee."""
-    if proxy_for not in (None, "self"):
+def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str], account_registration: bool) -> bool:
+    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee.
+
+    Registering an account batches the call, and a batch pays in TAO.
+    """
+    if proxy_for not in (None, "self") or account_registration:
         return False
     if getattr(intent, "claim", False):
         return False
@@ -460,16 +463,16 @@ class AppContext:
         return bool(default), False
 
     async def _prepare_two_stage_signer(self, signer) -> None:
-        """Tell the user a shielded submit needs two approvals (~90 seconds).
+        """Tell the user a shielded submit needs two approvals, each within ~20 s.
 
-        The executor sets ``two_stage`` and calls Vault ``warm_up`` as a
+        The executor sets ``shield_stage`` and calls Vault ``warm_up`` as a
         fallback. Warming Vault here too starts the camera before compose,
         so the 8-block era does not begin while the page is still opening.
         """
         if self.uses_vault_signer():
             self.output.message(
-                "MEV-shielded vault signing: two scans, ~90 seconds total — "
-                "have the phone unlocked with Vault's scanner open"
+                "MEV-shielded vault signing: two scans, each within ~20 seconds of "
+                "its QR — have the phone unlocked with Vault's scanner open"
             )
             warm_up = getattr(signer, "warm_up", None)
             if callable(warm_up):
@@ -477,14 +480,15 @@ class AppContext:
             return
         if self.uses_extension_signer():
             self.output.message(
-                "MEV-shielded extension signing: two approvals, ~90 seconds total — "
-                "have the extension unlocked"
+                "MEV-shielded extension signing: two approvals, each within "
+                "~20 seconds — have the extension unlocked"
             )
             return
         if self.uses_ledger_signer():
             self.output.message(
-                "MEV-shielded Ledger signing: two approvals on the device, "
-                "~90 seconds total — keep the Polkadot app open"
+                "MEV-shielded Ledger signing: two approvals on the device, each "
+                "within ~20 seconds; the second follows shortly — keep the "
+                "Polkadot app open"
             )
 
     def ledger_signer(self):
@@ -1485,7 +1489,16 @@ class AppContext:
 
                 async def _shield_fee_warning(client):
                     return await self._shield_outer_fee_shortfall(
-                        client, plan.signer_address, call=plan.call, intent=intent, wallet=wallet
+                        client,
+                        plan.signer_address,
+                        call=plan.call,
+                        intent=intent,
+                        wallet=wallet,
+                        proxy_for=proxy_for,
+                        proxy_type=force_proxy_type,
+                        account_registration=await contains_account_registration(
+                            client._substrate, plan.call
+                        ),
                     )
 
                 shortfall = self.run(_shield_fee_warning)
@@ -1615,11 +1628,12 @@ class AppContext:
                         wallet=wallet,
                         proxy_for=proxy_for,
                         proxy_type=force_proxy_type,
+                        account_registration=account_registration,
                     )
 
                 shortfall = self.run(_shield_fee_preflight)
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for)
+                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for, account_registration)
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         self.output.error(
                             "MEV-shielded submission needs free TAO for the outer carrier fee",
@@ -1842,8 +1856,10 @@ class AppContext:
                     False,
                 )
 
+        use_shield = shield
+
         async def _execute(client):
-            use_shield = shield
+            nonlocal use_shield
             if use_shield and await client.read("mev_shield_next_key") is None:
                 # The MevShield pallet isn't active here (e.g. localnet). A
                 # forced / required shield must fail loudly; the built-in
@@ -1879,13 +1895,20 @@ class AppContext:
                     fee_payer = None
                 shortfall = (
                     await self._shield_outer_fee_shortfall(
-                        client, fee_payer, intent=intent, wallet=signer, **options
+                        client,
+                        fee_payer,
+                        intent=intent,
+                        wallet=signer,
+                        account_registration=account_registration,
+                        **options,
                     )
                     if fee_payer is not None
                     else None
                 )
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
+                    alpha_eligible = _can_pay_fee_in_alpha(
+                        intent, options.get("proxy_for"), account_registration
+                    )
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         raise BittensorError(
                             "MEV-shielded submission needs free TAO for the outer "
@@ -2072,10 +2095,16 @@ class AppContext:
             else self.output.result(result, summary)
         )
         if not rendered:
-            if shield and result.data.get("shielded") is not True:
-                # The failure happened at (or before) the encrypted pool
-                # submission. Outer carrier fees need free TAO; alpha fees only
-                # apply to the bare call.
+            if (
+                use_shield
+                and result.data.get("shielded") is not True
+                and result.error is not None
+                and result.error.name == "Payment"
+                and _can_pay_fee_in_alpha(intent, options.get("proxy_for"), account_registration)
+            ):
+                # The encrypted pool submission could not pay its carrier fee.
+                # Outer carrier fees need free TAO; alpha fees only apply to the
+                # bare call.
                 self.output.message(
                     "[dim]the submission was MEV-shielded; the outer carrier needs "
                     "free TAO (alpha fees only work unshielded) — retry with "
@@ -2321,6 +2350,7 @@ class AppContext:
         wallet=None,
         proxy_for=None,
         proxy_type=None,
+        account_registration: bool,
     ) -> Optional[str]:
         """Warning text when free TAO cannot cover a MevShield carrier fee.
 
@@ -2328,7 +2358,9 @@ class AppContext:
         cannot run). The outer ``submit_encrypted`` call has no netuid, so the
         fee pallet cannot fall back to alpha — unlike bare ``remove_stake``.
         """
-        alpha_eligible = intent is None or _can_pay_fee_in_alpha(intent, proxy_for)
+        alpha_eligible = intent is None or _can_pay_fee_in_alpha(
+            intent, proxy_for, account_registration
+        )
         try:
             free = await client.balances.get(fee_payer_ss58)
             if call is None:

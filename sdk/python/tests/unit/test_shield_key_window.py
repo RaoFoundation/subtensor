@@ -1,0 +1,515 @@
+"""A shielded carrier is only broadcast while its key can still be accepted."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from typer.testing import CliRunner
+
+import bittensor.executor
+from bittensor._substrate import RpcSubstrate
+from bittensor._transport.errors import RpcPolicyRejection
+from bittensor._transport.interface import SubstrateConnection
+from bittensor.cli.context import _can_pay_fee_in_alpha
+from bittensor.cli.main import app
+from bittensor.cli.output import Output
+from bittensor.error_map import ErrorCode
+from bittensor.executor import Executor
+from bittensor.ledger import LedgerSigner
+from bittensor.result import ChainError, ExtrinsicResult, RpcConnectionError, RpcPolicyError
+from bittensor.sp_core import Keypair
+from tests.harness.fake_substrate import FakeSubstrate, success_result
+from tests.harness.samples import ALICE, dev_wallet
+from tests.unit import test_cli
+from tests.unit.test_ledger_signer import FakeDevice
+from tests.unit.test_stateless_mldsa import connection, mock_key
+
+fake = test_cli.fake
+wallet_dir = test_cli.wallet_dir
+runner = CliRunner()
+
+
+@pytest.mark.parametrize(
+    "ledger,signing_blocks,period,expires_at",
+    [
+        (False, 2, 8, 105),  # a local key reads the key at once
+        (True, 2, 8, 106),  # a person gets it as the next block arrives
+        (True, 5, 8, 108),  # no wait: the inner extrinsic ends at 108
+        (False, 6, 8, None),  # the carrier would land when the inner has ended
+        (False, 1, 3, 104),  # the chain rounds a 3-block era up to 4
+    ],
+)
+async def test_key_is_read_after_the_inner_approval(
+    monkeypatch, ledger, signing_blocks, period, expires_at
+):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    sign = substrate.sign_extrinsic
+    submit_carrier = substrate.submit
+    stages = []
+
+    async def slow_sign(*args, **kwargs):
+        stages.append(getattr(signer, "shield_stage", None))
+        substrate.block += signing_blocks
+        return await sign(*args, **kwargs)
+
+    async def record_submit(*args, **kwargs):
+        stages.append(getattr(signer, "shield_stage", None))
+        return await submit_carrier(*args, **kwargs)
+
+    async def next_block(_seconds):
+        substrate.block += 1
+
+    monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
+    monkeypatch.setattr(substrate, "submit", record_submit)
+    monkeypatch.setattr("bittensor.executor.asyncio.sleep", next_block)
+    encrypted_to = []
+
+    async def key_of_this_block():
+        return str(substrate.block).encode(), substrate.block + 3
+
+    def encrypt(pubkey, *_a, **_k):
+        encrypted_to.append(pubkey)
+        return b"sealed"
+
+    monkeypatch.setattr(substrate, "mev_next_key", key_of_this_block)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", encrypt)
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else dev_wallet().coldkey
+    submit = Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        signer,
+        {},
+        period=period,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    if expires_at is None:
+        result = await submit
+        assert result.error.name == "ShieldInnerExpired"
+        assert "nothing was broadcast" in result.message
+        assert not substrate.submissions
+    else:
+        await submit
+        assert substrate.submissions[-1][2]["shield_key_expires_at"] == expires_at
+        assert encrypted_to == [str(expires_at - 3).encode()]
+    if ledger:
+        assert stages == [1, 2]
+        # A reused signer must not label its next request as part of this pair.
+        assert signer.shield_stage == 0
+
+
+async def same_head():
+    return 100
+
+
+async def stalled_head():
+    await asyncio.Event().wait()
+
+
+async def failed_head():
+    raise RpcConnectionError("connection dropped")
+
+
+@pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "stateless-pq"])
+@pytest.mark.parametrize("warmup_blocks", [0, 6])
+async def test_lagging_finality_refuses_before_the_first_approval(
+    monkeypatch, ledger, warmup_blocks
+):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    # The inner era ends at the first block a carrier could use: 102, or 108 after the warm-up.
+    substrate.finalized = 94 + warmup_blocks
+    prepare = bittensor.executor._prepare_shielded_signer
+
+    async def slow_warmup(keypair):
+        substrate.block += warmup_blocks
+        await prepare(keypair)
+
+    monkeypatch.setattr("bittensor.executor._prepare_shielded_signer", slow_warmup)
+    monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
+    clear, release = Mock(), Mock()
+    monkeypatch.setattr(substrate, "clear_nonce_cache", clear)
+    monkeypatch.setattr(substrate, "release_nonce_reservation", release)
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else mock_key()
+    substrate._nonces[signer.ss58_address] = 63
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.error.name == "ShieldInnerExpired"
+    assert result.error.code is ErrorCode.EXPIRED
+    substrate.sign_extrinsic.assert_not_awaited()
+    assert not substrate.submissions
+    # The nonces go back: a pinned nonce is forgotten, a reservation released.
+    if ledger:
+        clear.assert_called_once_with(signer.ss58_address)
+        release.assert_not_called()
+    else:
+        release.assert_called_once_with(signer.ss58_address, 63, 2)
+        clear.assert_not_called()
+
+
+@pytest.mark.parametrize("ledger", [False, True])
+async def test_missing_key_fails_before_signing(monkeypatch, ledger):
+    substrate = FakeSubstrate()
+    released, cleared = [], []
+    monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
+    monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
+    monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
+    monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else dev_wallet().coldkey
+    with pytest.raises(ChainError, match="NextKey not available"):
+        await Executor(substrate)._submit_encrypted_call(
+            ("System", "remark", {"remark": b""}),
+            signer,
+            {},
+            period=8,
+            wait_for_inclusion=False,
+            wait_for_finalization=False,
+        )
+    substrate.sign_extrinsic.assert_not_awaited()
+    assert (released, cleared) == ([], [])
+
+
+@pytest.mark.parametrize("head", [same_head, stalled_head, failed_head])
+async def test_the_block_wait_gives_up_quietly(monkeypatch, head):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0.01))
+    monkeypatch.setattr(substrate, "block_number", head)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        LedgerSigner(),
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.success
+    # The key was read at block 100, where signing left the chain.
+    assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
+    assert substrate.submissions[-1][2]["era_start"] == substrate.finalized
+
+
+async def test_inner_expiry_waits_for_finality(monkeypatch):
+    substrate = FakeSubstrate()
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    finalized = AsyncMock(side_effect=[16, ConnectionError("finality unavailable"), 17, 18])
+    monkeypatch.setattr(substrate, "finalized_block_number", finalized)
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 18)
+    assert not result.success
+    assert result.error.name == "ShieldInnerExpired"
+    assert result.error.code is ErrorCode.EXPIRED
+    assert finalized.await_count == 4
+
+
+async def test_inner_found_after_a_reorg_is_not_reported_expired(monkeypatch):
+    substrate = FakeSubstrate()
+    finalized = False
+    searched = []
+
+    async def finalized_block_number():
+        nonlocal finalized
+        finalized = True  # block 11 was replaced while the scan ran
+        return 12
+
+    async def block_hash(n):
+        return "0xcanonical" if finalized and n == 11 else f"0x{n}"
+
+    async def find(_inner_hash, block_hash):
+        searched.append(block_hash)
+        return success_result(11) if block_hash == "0xcanonical" else None
+
+    monkeypatch.setattr(substrate, "finalized_block_number", finalized_block_number)
+    monkeypatch.setattr(substrate, "block_hash", block_hash)
+    monkeypatch.setattr(substrate, "find_extrinsic", find)
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 12)
+    assert result.success
+    assert searched == ["0x10", "0x11", "0x12", "0xcanonical"]
+
+
+async def test_a_failed_reorg_check_scans_again(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.finalized = 12
+    # Scan 10-12, fail checking 11, scan 11-12 again, then find all three canonical.
+    answers = iter(
+        ["0xa", "0xb", "0xc", "0xa", ConnectionError("blip"), "0xb", "0xc", "0xa", "0xb", "0xc"]
+    )
+
+    async def block_hash(_n):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(substrate, "block_hash", block_hash)
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 12)
+    assert result.error.name == "ShieldInnerExpired"
+    assert substrate.find_extrinsic.await_count == 5
+
+
+async def test_a_reorg_check_that_keeps_failing_gives_up(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.finalized = 10
+    checking = False
+
+    async def block_hash(_n):
+        nonlocal checking
+        checking = not checking
+        if not checking:
+            raise ConnectionError("blip")
+        return "0xa"
+
+    monkeypatch.setattr(substrate, "block_hash", block_hash)
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    with pytest.raises(ChainError, match="could not determine"):
+        await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 10)
+
+
+def fork_aware_connection():
+    """A connection whose block 10 is finalized just after its hash is looked up."""
+    conn = SubstrateConnection("ws://unused.invalid")
+    chain = {"finalized": 9}
+
+    async def request(method, params):
+        if method == "chain_getBlockHash":
+            chain["finalized"] = 10
+            return "0xfork"
+        if method == "chain_getFinalizedHead":
+            return "0xfinal"
+        return {"number": hex(10 if params == ["0xfork"] else chain["finalized"])}
+
+    conn._session.request = request
+    return conn
+
+
+async def test_a_hash_finalized_after_its_lookup_is_not_cached():
+    conn = fork_aware_connection()
+    assert await conn.get_block_hash(10) == "0xfork"
+    assert conn._block_hash_by_number.get(10) is None
+
+
+async def test_a_header_looked_up_by_hash_does_not_cache_its_height():
+    conn = fork_aware_connection()
+    assert await conn.get_block_number("0xfork") == 10
+    assert conn._block_hash_by_number.get(10) is None
+
+
+async def test_expired_inner_forgets_the_pinned_nonce(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    cleared = []
+    monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+    signer = dev_wallet().coldkey
+    # Finalized at 100 when signing, long past the inner era when resolving.
+    finalized = iter([100])
+    monkeypatch.setattr(
+        substrate, "finalized_block_number", AsyncMock(side_effect=lambda: next(finalized, 200))
+    )
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=True,
+        wait_for_finalization=False,
+    )
+    # The carrier used its nonce; the inner one is free again.
+    assert result.error.name == "ShieldInnerExpired"
+    assert cleared == [signer.ss58_address]
+
+
+async def test_key_and_expiry_are_read_at_one_block():
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate.block_hash = AsyncMock(return_value="0xhead")
+    reads = {"NextKey": "0x" + "ab" * 1184, "NextKeyExpiresAt": 103}
+    substrate.query = AsyncMock(side_effect=lambda _m, item, block_hash: reads[item])
+    assert await substrate.mev_next_key() == (bytes([0xAB]) * 1184, 103)
+    substrate.block_hash.assert_awaited_once()
+    assert {call.kwargs["block_hash"] for call in substrate.query.await_args_list} == {"0xhead"}
+
+
+async def test_a_key_without_an_expiry_is_an_error():
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate.block_hash = AsyncMock(return_value="0xhead")
+    substrate.query = AsyncMock(side_effect=["0x" + "00" * 1184, None])
+    with pytest.raises(ChainError, match="no NextKeyExpiresAt"):
+        await substrate.mev_next_key()
+
+
+@pytest.mark.parametrize(
+    "era_start,era", [(None, {"period": 8}), (100, {"period": 8, "current": 100})]
+)
+async def test_inner_era_counts_from_the_given_block(era_start, era):
+    conn = SimpleNamespace(create_signed_extrinsic=AsyncMock())
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    await substrate.sign_extrinsic(b"call", object(), nonce=5, period=8, era_start=era_start)
+    assert conn.create_signed_extrinsic.await_args.kwargs["era"] == era
+
+
+@pytest.mark.parametrize("head,broadcast", [(100, True), (101, True), (102, False)])
+async def test_carrier_is_not_broadcast_once_the_key_expired(head, broadcast):
+    # NextKey read at block 100 expires at 103 and is accepted only in block 102.
+    conn = SimpleNamespace(
+        create_signed_extrinsic=AsyncMock(return_value=object()),
+        submit_extrinsic=AsyncMock(),
+        clear_nonce_cache_for_account=Mock(),
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    conn.get_block_number = AsyncMock(return_value=head)
+    result = await substrate.submit(
+        b"carrier",
+        Keypair.create_from_seed(bytes([7]) * 32),
+        nonce=5,
+        period=8,
+        era_start=99,
+        shield_key_expires_at=103,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert conn.create_signed_extrinsic.await_args.kwargs["era"] == {"period": 8, "current": 99}
+    assert result.success is broadcast
+    assert conn.submit_extrinsic.await_count == int(broadcast)
+    # Nothing reached the pool, so the next submission must not skip the nonce.
+    assert conn.clear_nonce_cache_for_account.call_count == int(not broadcast)
+    if not broadcast:
+        assert result.error.name == "ShieldKeyExpired"
+
+
+@pytest.mark.parametrize("head", [102, asyncio.CancelledError()])
+async def test_expired_carrier_returns_only_its_own_reservation(head):
+    key = mock_key()
+    conn, _ = connection(key, pending=63)
+    snapshot = await conn.prepare_hashed_snapshot(key, reserve_nonces=True)
+    assert await conn._nonces.next_for(key.ss58_address) == 65
+    conn.create_signed_extrinsic = AsyncMock(return_value=object())
+    conn.submit_extrinsic = AsyncMock()
+    conn.get_block_number = AsyncMock(side_effect=[head])
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    submit = substrate.submit(
+        b"carrier", key, hashed_signing_snapshot=snapshot, shield_key_expires_at=103
+    )
+    if isinstance(head, BaseException):
+        with pytest.raises(asyncio.CancelledError):
+            await submit
+    else:
+        assert (await submit).error.name == "ShieldKeyExpired"
+    conn.submit_extrinsic.assert_not_awaited()
+    # 65 is still pending from the concurrent submission.
+    assert [await conn._nonces.next_for(key.ss58_address) for _ in range(3)] == [63, 64, 66]
+
+
+@pytest.mark.parametrize(
+    "failure,raised",
+    [
+        (OSError("connection lost"), ChainError),
+        (RpcPolicyRejection("rate limited", status_code=429), RpcPolicyError),
+        (asyncio.CancelledError(), asyncio.CancelledError),
+    ],
+)
+async def test_failed_head_read_after_signing_returns_the_nonce(failure, raised):
+    conn = SimpleNamespace(
+        create_signed_extrinsic=AsyncMock(return_value=object()),
+        submit_extrinsic=AsyncMock(),
+        clear_nonce_cache_for_account=Mock(),
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    conn.get_block_number = AsyncMock(side_effect=failure)
+    with pytest.raises(raised):
+        await substrate.submit(
+            b"carrier",
+            Keypair.create_from_seed(bytes([7]) * 32),
+            nonce=5,
+            shield_key_expires_at=103,
+        )
+    conn.submit_extrinsic.assert_not_awaited()
+    conn.clear_nonce_cache_for_account.assert_called_once()
+
+
+UNSTAKE = ["stake", "remove", "--netuid", "1", "--hotkey", ALICE, "--amount-alpha", "1"]
+REGISTER = ["subnets", "register", "--netuid", "1"]
+TRANSFER = ["wallet", "transfer", "--dest", ALICE, "--amount", "1", "--mev-shield"]
+
+
+def test_a_registering_batch_cannot_pay_in_alpha():
+    unstake = SimpleNamespace(op="remove_stake")
+    assert _can_pay_fee_in_alpha(unstake, None, False)
+    assert not _can_pay_fee_in_alpha(unstake, None, True)
+
+
+@pytest.mark.parametrize(
+    "command,error,active,hint",
+    [
+        (UNSTAKE, "Payment", True, True),
+        ([*UNSTAKE, "--mev-shield"], "Payment", True, True),
+        (UNSTAKE, "Invalid", True, False),
+        (UNSTAKE, "Payment", False, False),
+        (REGISTER, "Payment", True, False),
+        (TRANSFER, "Payment", True, False),
+    ],
+)
+def test_unshielded_retry_is_suggested_only_where_the_bare_call_pays_in_alpha(
+    fake, monkeypatch, command, error, active, hint
+):
+    if active:
+        fake.mev_key = bytes(1184)
+        fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    fake.seed_default("System", "Account", {"data": {"free": 10**13, "frozen": 0}})
+    failed = ExtrinsicResult(success=False, message=error, error=ChainError(error, error))
+    monkeypatch.setattr(Executor, "_submit_encrypted_call", AsyncMock(return_value=failed))
+    monkeypatch.setattr(fake, "submit", AsyncMock(return_value=failed))
+    result = runner.invoke(app, ["--yes", "--network", "local", *command])
+    assert result.exit_code == 1, result.output
+    assert ("--no-mev-shield" in result.output) is hint
+
+
+@pytest.mark.parametrize(
+    "name,code,note,explain",
+    [
+        ("BadOrigin", ErrorCode.UNKNOWN, "the chain rejected the call with BadOrigin", "BadOrigin"),
+        ("NewRuntimeError", ErrorCode.UNKNOWN, "error NewRuntimeError", None),
+        ("ShieldKeyExpired", ErrorCode.EXPIRED, "error ShieldKeyExpired", "expired"),
+    ],
+)
+def test_chain_error_displays_named_errors(capsys, name, code, note, explain):
+    Output(json_mode=False).chain_error(ChainError("submission failed", name, code))
+    rendered = capsys.readouterr().err
+    assert note in rendered
+    if explain:
+        assert f"btcli explain {explain}" in rendered
+    else:
+        assert "btcli explain" not in rendered
+
+
+def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
+    fake.mev_key = bytes(1184)
+    fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    result = runner.invoke(
+        app, ["--json", "--dry-run", "--network", "local", *UNSTAKE, "--proxy-for", ALICE]
+    )
+    assert result.exit_code == 0, result.output
+    warnings = " ".join(json.loads(result.output)["warnings"])
+    assert "cannot pay transaction fees in alpha" in warnings
+    assert "--no-mev-shield" not in warnings

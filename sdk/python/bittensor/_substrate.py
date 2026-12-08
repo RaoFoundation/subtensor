@@ -36,6 +36,7 @@ from ._transport.errors import (
     SubstrateRequestException,
 )
 from .balance import Balance
+from .error_map import ErrorCode
 from .result import (
     ChainError,
     ConnectionNotReady,
@@ -249,8 +250,8 @@ class Substrate(Protocol):
 
     # Writes ---------------------------------------------------------------------
 
-    async def mev_next_key(self) -> Optional[bytes]:
-        """The MEV Shield ML-KEM-768 public key from ``NextKey`` storage, if active."""
+    async def mev_next_key(self) -> Optional[tuple[bytes, int]]:
+        """The MEV Shield ML-KEM-768 ``NextKey`` and the block it expires at, if active."""
         ...
 
     async def prepare_hashed_snapshot(
@@ -263,6 +264,10 @@ class Substrate(Protocol):
         """Release a known abandoned local reservation without clearing other signers."""
         ...
 
+    def clear_nonce_cache(self, address: str) -> None:
+        """Forget an account's locally tracked nonces; the next one comes from the chain."""
+        ...
+
     async def sign_extrinsic(
         self,
         call,
@@ -270,10 +275,14 @@ class Substrate(Protocol):
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
-        """A signed extrinsic's (raw bytes, 0x-hex hash), without submitting."""
+        """A signed extrinsic's (raw bytes, 0x-hex hash), without submitting.
+
+        ``era_start`` is the block the mortal era counts from (default: the
+        finalized head)."""
         ...
 
     async def find_extrinsic(
@@ -327,7 +336,9 @@ class Substrate(Protocol):
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
+        shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
@@ -689,14 +700,19 @@ class RpcSubstrate:
 
     # Writes -----------------------------------------------------------------
 
-    async def mev_next_key(self) -> Optional[bytes]:
-        """The MEV Shield ML-KEM-768 public key from ``NextKey`` storage (rotates per block)."""
-        value = await self.query("MevShield", "NextKey")
+    async def mev_next_key(self) -> Optional[tuple[bytes, int]]:
+        """The MEV Shield ML-KEM-768 ``NextKey`` and its ``NextKeyExpiresAt`` (exclusive),
+        read at one block. The key rotates every block."""
+        head = await self.block_hash()
+        value = await self.query("MevShield", "NextKey", block_hash=head)
         if not value:
             return None
-        if isinstance(value, str):
-            return bytes.fromhex(value.removeprefix("0x"))
-        return bytes(value)
+        expires_at = await self.query("MevShield", "NextKeyExpiresAt", block_hash=head)
+        if expires_at is None:
+            # The pallet sets both together; a key without one cannot be used safely.
+            raise ChainError("MEV Shield NextKey has no NextKeyExpiresAt")
+        key = bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
+        return key, int(expires_at)
 
     async def prepare_hashed_snapshot(
         self, keypair, *, reserve_nonces=False
@@ -708,6 +724,9 @@ class RpcSubstrate:
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         self.raw.release_nonce_reservation(address, first, count)
 
+    def clear_nonce_cache(self, address: str) -> None:
+        self.raw.clear_nonce_cache_for_account(address)
+
     async def sign_extrinsic(
         self,
         call,
@@ -715,6 +734,7 @@ class RpcSubstrate:
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
@@ -728,7 +748,7 @@ class RpcSubstrate:
                 call,
                 keypair,
                 nonce=nonce,
-                era={"period": period},
+                era=_era(period, era_start),
                 hashed_generation_offset=hashed_generation_offset,
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}
@@ -764,7 +784,9 @@ class RpcSubstrate:
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
+        shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
@@ -775,6 +797,8 @@ class RpcSubstrate:
         be pinned) so the outer/inner nonces of a call are deterministic. Standard
         MS releases only its own nonce reservation on a definite failure, preserving
         other pending submissions, including a Shield transaction's hidden inner.
+        A Shield carrier passes ``shield_key_expires_at`` and is not broadcast once
+        the next block can no longer accept its key.
         """
         reservation = (
             (hashed_signing_snapshot.nonce, 2)
@@ -790,12 +814,16 @@ class RpcSubstrate:
                 call,
                 keypair,
                 nonce=nonce,
-                era={"period": period} if period is not None else None,
+                era=_era(period, era_start) if period is not None else None,
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}
                     if hashed_signing_snapshot is not None
                     else {}
                 ),
+            )
+            expired = (
+                shield_key_expires_at is not None
+                and await self.raw.get_block_number(None) + 1 >= shield_key_expires_at
             )
         except Exception as error:
             # Signing may already have consumed a cached nonce; see _failed_submit.
@@ -804,6 +832,21 @@ class RpcSubstrate:
                 keypair.ss58_address,
                 reservation=reservation,
                 reset_nonce_cache=not is_stateless_pq(keypair),
+            )
+        except BaseException:
+            # Cancelled during signing: nothing was broadcast.
+            self._abandon_nonce(keypair.ss58_address, reservation, not is_stateless_pq(keypair))
+            raise
+        if expired:
+            self._abandon_nonce(keypair.ss58_address, reservation, not is_stateless_pq(keypair))
+            message = (
+                "the MEV Shield key expired while the carrier was being signed; "
+                "nothing was broadcast — submit again"
+            )
+            return ExtrinsicResult(
+                success=False,
+                message=message,
+                error=ChainError(message, "ShieldKeyExpired", ErrorCode.EXPIRED),
             )
         return await self._submit_and_report(
             extrinsic,
@@ -933,6 +976,13 @@ class RpcSubstrate:
             )
         return self._result_from_report(report, wait_for_inclusion or wait_for_finalization)
 
+    def _abandon_nonce(self, address: str, reservation, reset_nonce_cache: bool) -> None:
+        """Return the nonces of an extrinsic that was never broadcast."""
+        if reservation is not None:
+            self.release_nonce_reservation(address, *reservation)
+        elif reset_nonce_cache:
+            self.raw.clear_nonce_cache_for_account(address)
+
     def _failed_submit(
         self,
         error: Exception,
@@ -952,11 +1002,8 @@ class RpcSubstrate:
         RPC failures become a failed result, marked when admission is unknown;
         other failures raise. Only definite rejection releases reservations.
         """
-        if reservation is None:
-            if reset_nonce_cache:
-                self.raw.clear_nonce_cache_for_account(signer_address)
-        elif release_reservation:
-            self.release_nonce_reservation(signer_address, *reservation)
+        if reservation is None or release_reservation:
+            self._abandon_nonce(signer_address, reservation, reset_nonce_cache)
         if isinstance(error, (RpcPolicyRejection, MaxRetriesExceeded)):
             raise _public_rpc_error(error) from error
         if not isinstance(error, SubstrateRequestException):
@@ -1056,6 +1103,11 @@ class RpcSubstrate:
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
         )
+
+
+def _era(period: int, era_start: Optional[int]) -> dict:
+    """A mortal era of ``period`` blocks, counted from ``era_start`` if given."""
+    return {"period": period} if era_start is None else {"period": period, "current": era_start}
 
 
 def _unwrap_key(key):

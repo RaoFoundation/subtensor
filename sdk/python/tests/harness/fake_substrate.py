@@ -409,8 +409,8 @@ class FakeSubstrate:
 
     # -- writes -------------------------------------------------------------------
 
-    async def mev_next_key(self) -> Optional[bytes]:
-        return self.mev_key
+    async def mev_next_key(self) -> Optional[tuple[bytes, int]]:
+        return None if self.mev_key is None else (self.mev_key, self.block + 3)
 
     async def prepare_hashed_snapshot(
         self, keypair, *, reserve_nonces=False
@@ -445,6 +445,9 @@ class FakeSubstrate:
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         pass
 
+    def clear_nonce_cache(self, address: str) -> None:
+        pass
+
     async def sign_extrinsic(
         self,
         call,
@@ -452,6 +455,7 @@ class FakeSubstrate:
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
@@ -482,11 +486,17 @@ class FakeSubstrate:
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = None,
+        era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
+        shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
         options = {"nonce": nonce, "period": period}
+        if era_start is not None:
+            options["era_start"] = era_start
+        if shield_key_expires_at is not None:
+            options["shield_key_expires_at"] = shield_key_expires_at
         if hashed_signing_snapshot is not None:
             if (
                 self._nonces[keypair.ss58_address] != hashed_signing_snapshot.nonce
