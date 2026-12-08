@@ -154,6 +154,9 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
 
     #[cfg(feature = "try-runtime")]
     fn pre_upgrade() -> Result<Vec<u8>, sp_runtime::TryRuntimeError> {
+        if unhashed::exists(FLAG) {
+            return Ok(Vec::new());
+        }
         let aura = unhashed::get_raw(&aura_authorities_key());
         let grandpa = unhashed::get_raw(&grandpa_authorities_key());
         let versioned = unhashed::get_raw(GRANDPA_WELL_KNOWN);
@@ -163,6 +166,13 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
     #[cfg(feature = "try-runtime")]
     fn post_upgrade(state: Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
         use frame_support::ensure;
+        if state.is_empty() {
+            ensure!(
+                unhashed::get_raw(FLAG) == Some(vec![1]),
+                "migration flag not set"
+            );
+            return Ok(());
+        }
         let (aura, grandpa, versioned): (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) =
             Decode::decode(&mut &state[..]).map_err(|_| "invalid authority pre-upgrade state")?;
         for (before, key, weighted) in [

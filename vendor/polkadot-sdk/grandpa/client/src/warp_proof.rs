@@ -346,9 +346,12 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 				false
 			};
 			{
+				let activation = (!current_authorities.is_empty()
+					&& current_authorities.iter().all(|(id, _)| id.scheme().is_some()))
+				.then_some(current_set_id);
 				proof
 					.justification
-					.verify(current_set_id, &current_authorities)
+					.verify_with_activation(current_set_id, &current_authorities, activation)
 					.map_err(|err| Error::InvalidProof(err.to_string()))?;
 
 				if proof.justification.target().1 != hash {
@@ -357,12 +360,16 @@ impl<Block: BlockT> WarpSyncProof<Block> {
 					))
 				}
 
-				if let Some(scheduled_change) = if legacy(&proof.header)? {
-					find_legacy_change::<NumberFor<Block>>(&proof.header, false)
-						.map(|(_, change)| change)
-				} else {
-					find_scheduled_change::<Block>(&proof.header)
-				} {
+				let scheduled_change = match legacy(&proof.header) {
+					Ok(true) => find_legacy_change::<NumberFor<Block>>(&proof.header, false)
+						.map(|(_, change)| change),
+					Ok(false) => find_scheduled_change::<Block>(&proof.header),
+					Err(_) => find_scheduled_change::<Block>(&proof.header).or_else(|| {
+						find_legacy_change::<NumberFor<Block>>(&proof.header, false)
+							.map(|(_, change)| change)
+					}),
+				};
+				if let Some(scheduled_change) = scheduled_change {
 					current_authorities = scheduled_change.next_authorities;
 					current_set_id += 1;
 				} else if !is_checkpoint &&

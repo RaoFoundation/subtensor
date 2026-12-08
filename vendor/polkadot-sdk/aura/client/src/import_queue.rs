@@ -224,7 +224,11 @@ where
 			crate::find_pre_digest::<B, <P as AuraConsensusPair>::Signature>(&block.header).map_err(|e| e.to_string())?;
 		let from_slot =
 			aura_scheme_at(self.client.as_ref(), parent_hash, slot).map_err(|e| e.to_string())?;
-		let public = authorities.get((*slot % authorities.len() as u64) as usize);
+		let public = if authorities.is_empty() {
+			None
+		} else {
+			authorities.get((*slot % authorities.len() as u64) as usize)
+		};
 		let scheme = public.map_or(crate::AuraScheme::Legacy, |public| {
 			P::scheme(public, from_slot, slot)
 		});

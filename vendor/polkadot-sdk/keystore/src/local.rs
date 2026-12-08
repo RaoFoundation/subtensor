@@ -516,7 +516,8 @@ impl KeystoreInner {
 	/// supports crypto implementations whose public key has no stock typed pair.
 	fn insert(&mut self, key_type: KeyTypeId, suri: &str, public: &[u8]) -> Result<()> {
 		if let Some(path) = self.key_file_path(public, key_type) {
-			Self::write_to_file(path, suri, Some(public))?;
+			let store_public = (public.len() > 110).then_some(public);
+			Self::write_to_file(path, suri, store_public)?;
 		} else {
 			self.additional.insert((key_type, public.to_vec()), suri.into());
 		}
@@ -544,13 +545,20 @@ impl KeystoreInner {
 		if let Some(parent) = file.parent() {
 			fs::create_dir_all(parent)?;
 		}
-		let mut file = File::create(file)?;
-
 		#[cfg(target_family = "unix")]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			file.set_permissions(fs::Permissions::from_mode(0o600))?;
-		}
+		let mut file = {
+			use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+			let f = fs::OpenOptions::new()
+				.write(true)
+				.create(true)
+				.truncate(true)
+				.mode(0o600)
+				.open(&file)?;
+			f.set_permissions(fs::Permissions::from_mode(0o600))?;
+			f
+		};
+		#[cfg(not(target_family = "unix"))]
+		let mut file = File::create(file)?;
 
 		if let Some(public) = public {
 			serde_json::to_writer(&file, &(data, array_bytes::bytes2hex("0x", public)))?;

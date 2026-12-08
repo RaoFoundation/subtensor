@@ -40,7 +40,7 @@ use std::{
 	time::Duration,
 };
 
-use codec::{Decode, DecodeAll, Encode};
+use codec::{Decode, Encode};
 use finality_grandpa::{
 	voter,
 	voter_set::VoterSet,
@@ -355,7 +355,8 @@ impl<B: BlockT, N: Network<B>, S: Syncing<B>> NetworkBridge<B, N, S> {
 		let telemetry = self.telemetry.clone();
 		let incoming =
 			self.gossip_engine.lock().messages_for(topic).filter_map(move |notification| {
-				let decoded = GossipMessage::<B>::decode_all(&mut &notification.message[..]);
+				let decoded =
+					GossipMessage::<B>::decode_with_legacy(&notification.message, pq_grandpa_from_set_id);
 
 				match decoded {
 					Err(ref e) => {

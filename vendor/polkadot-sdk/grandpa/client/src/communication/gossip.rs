@@ -359,12 +359,12 @@ impl<Block: BlockT> GossipMessage<Block> {
 		let mut input = bytes;
 		let variant = u8::decode(&mut input)?;
 		let (round, set_id) = match variant {
-			1 => {
+			0 | 1 => {
 				let round = Round::decode(&mut input)?;
 				(round, SetId::decode(&mut input)?)
 			},
 			4 => (Round(0), SetId::decode(&mut input)?),
-			_ => return Err("not a legacy Commit or CatchUp gossip message".into()),
+			_ => return Err("not a legacy Vote, Commit or CatchUp gossip message".into()),
 		};
 
 		let PqGrandpaActivation::Legacy(activation) = pq_grandpa_from_set_id else {
@@ -374,6 +374,12 @@ impl<Block: BlockT> GossipMessage<Block> {
 			return Err("PQ-set gossip must use the current authority codec".into())
 		}
 
+		#[derive(Decode)]
+		struct LegacySignedMessage<Header: sp_runtime::traits::Header> {
+			message: finality_grandpa::Message<Header::Hash, Header::Number>,
+			signature: [u8; 64],
+			id: AuthorityId,
+		}
 		#[derive(Decode)]
 		struct LegacySignedPrevote<Header: sp_runtime::traits::Header> {
 			prevote: crate::Prevote<Header>,
@@ -403,6 +409,21 @@ impl<Block: BlockT> GossipMessage<Block> {
 		}
 
 		let message = match variant {
+			0 => {
+				let signed = LegacySignedMessage::<Block::Header>::decode(&mut input)?;
+				if signed.id.scheme().is_some() {
+					return Err("legacy Vote fallback cannot decode PQ authority id".into())
+				}
+				GossipMessage::Vote(VoteMessage {
+					round,
+					set_id,
+					message: finality_grandpa::SignedMessage {
+						message: signed.message,
+						signature: sp_core::ed25519::Signature::from_raw(signed.signature).into(),
+						id: signed.id,
+					},
+				})
+			},
 			1 => {
 				let commit = LegacyCommit::<Block::Header>::decode(&mut input)?;
 				GossipMessage::Commit(FullCommitMessage {

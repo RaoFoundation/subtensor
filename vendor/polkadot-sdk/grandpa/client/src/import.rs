@@ -300,7 +300,42 @@ where
 		}
 
 		// check for forced change.
-		let legacy = !self.inner.runtime_api().has_api::<dyn sp_consensus_grandpa::PqGrandpaConsensusApi<Block>>(hash).ok()?;
+		// Query parent state because `hash` is not yet imported when `check_new_change` runs.
+		// If parent state is unavailable (e.g. gap sync after warp), fall back to state-free
+		// digest decoding (PQ codec first, then legacy).
+		let legacy = match self
+			.inner
+			.runtime_api()
+			.has_api::<dyn sp_consensus_grandpa::PqGrandpaConsensusApi<Block>>(
+				*header.parent_hash(),
+			) {
+			Ok(has_api) => !has_api,
+			Err(_) => {
+				if let Some((median_last_finalized, change)) = find_forced_change::<Block>(header)
+					.or_else(|| {
+						find_legacy_change::<NumberFor<Block>>(header, true)
+							.and_then(|(median, change)| median.map(|m| (m, change)))
+					}) {
+					return Some(PendingChange {
+						next_authorities: change.next_authorities,
+						delay: change.delay,
+						canon_height: *header.number(),
+						canon_hash: hash,
+						delay_kind: DelayKind::Best { median_last_finalized },
+					})
+				}
+				let change = find_scheduled_change::<Block>(header).or_else(|| {
+					find_legacy_change::<NumberFor<Block>>(header, false).map(|(_, change)| change)
+				})?;
+				return Some(PendingChange {
+					next_authorities: change.next_authorities,
+					delay: change.delay,
+					canon_height: *header.number(),
+					canon_hash: hash,
+					delay_kind: DelayKind::Finalized,
+				})
+			},
+		};
 		if let Some((median_last_finalized, change)) = if legacy {
 			find_legacy_change::<NumberFor<Block>>(header, true).and_then(|(median, change)| median.map(|m| (m, change)))
 		} else {
@@ -910,8 +945,6 @@ where
 			if number.is_zero() { hash } else { *header.parent_hash() },
 		)
 		.map_err(|e| ConsensusError::ClientImport(e.to_string()))?;
-		self.authority_set.set_pq_grandpa_from_set_id(activation);
-
 		let justification = GrandpaJustification::decode_and_verify_finalizes_with_activation(
 			&justification.1,
 			(hash, number),
@@ -924,6 +957,8 @@ where
 			Err(e) => return Err(ConsensusError::ClientImport(e.to_string())),
 			Ok(justification) => justification,
 		};
+
+		self.authority_set.set_pq_grandpa_from_set_id(activation);
 
 		let result = environment::finalize_block(
 			self.inner.clone(),

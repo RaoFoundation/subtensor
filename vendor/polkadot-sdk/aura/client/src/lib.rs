@@ -398,6 +398,9 @@ where
 		slot: Slot,
 		authorities: &Self::AuxData,
 	) -> Option<Self::Claim> {
+		if authorities.is_empty() {
+			return None
+		}
 		let public = authorities.get((*slot % authorities.len() as u64) as usize)?;
 		let from_slot = match aura_scheme_at(self.client.as_ref(), _header.hash(), slot) {
 			Ok(from_slot) => from_slot,

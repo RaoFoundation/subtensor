@@ -729,8 +729,16 @@ where
         ConsensusSchemeId::SlhDsaShake128s => slh_dsa::CRYPTO_ID,
         _ => subtensor_pq_consensus::PQ_CRYPTO_ID,
     });
+    let raw_public = if scheme.is_none() {
+        public
+            .legacy_bytes()
+            .map(|bytes| bytes.to_vec())
+            .unwrap_or_else(|| public.to_raw_vec())
+    } else {
+        public.to_raw_vec()
+    };
     let bytes = keystore
-        .sign_with(KEY_TYPE, crypto_id, &public.to_raw_vec(), &encoded[..])
+        .sign_with(KEY_TYPE, crypto_id, &raw_public, &encoded[..])
         .ok()
         .flatten()?;
     let signature = match scheme {

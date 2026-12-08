@@ -351,7 +351,7 @@ impl TryFrom<&[u8]> for PqAuthorityId {
         if bytes.len() == 32 {
             Ok(Self::Legacy(bytes.try_into().map_err(|_| ())?))
         } else {
-            Self::decode(&mut &bytes[..]).map_err(|_| ())
+            <Self as codec::DecodeAll>::decode_all(&mut &bytes[..]).map_err(|_| ())
         }
     }
 }
@@ -388,6 +388,9 @@ impl Decode for PqAuthorityId {
         if tag == 0x80 {
             let mut bytes = [0; 32];
             input.read(&mut bytes)?;
+            if !(0x80..=0x84).contains(&bytes[0]) {
+                return Err("non-canonical escaped legacy authority key".into());
+            }
             return Ok(Self::Legacy(bytes));
         }
         let Some(scheme) = (match tag {

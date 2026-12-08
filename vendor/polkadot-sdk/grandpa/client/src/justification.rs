@@ -251,10 +251,7 @@ impl<Block: BlockT> GrandpaJustification<Block> {
 	where
 		NumberFor<Block>: finality_grandpa::BlockNumberOps,
 	{
-		let voters = VoterSet::new(authorities.iter().cloned())
-			.ok_or(ClientError::Consensus(sp_consensus::Error::InvalidAuthoritiesSet))?;
-
-		self.verify_with_voter_set(set_id, &voters)
+		self.verify_with_activation(set_id, authorities, None)
 	}
 
 	/// Validate the commit and the votes' ancestry proofs.

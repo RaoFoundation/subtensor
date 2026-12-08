@@ -431,8 +431,12 @@ fn good_commit_leads_to_relay() {
 		})
 		.then(move |(tester, id)| {
 			// start round, dispatch commit, and wait for broadcast.
-			let (commits_in, _) =
-				tester.net_handle.global_communication(SetId(1), voter_set, false);
+			let (commits_in, _) = tester.net_handle.global_communication(
+				SetId(1),
+				voter_set,
+				false,
+				crate::PqGrandpaActivation::Legacy(None),
+			);
 
 			{
 				let (action, ..) = tester.gossip_validator.do_validate(&id, &encoded_commit[..]);
@@ -582,8 +586,12 @@ fn bad_commit_leads_to_report() {
 		})
 		.then(move |(tester, id)| {
 			// start round, dispatch commit, and wait for broadcast.
-			let (commits_in, _) =
-				tester.net_handle.global_communication(SetId(1), voter_set, false);
+			let (commits_in, _) = tester.net_handle.global_communication(
+				SetId(1),
+				voter_set,
+				false,
+				crate::PqGrandpaActivation::Legacy(None),
+			);
 
 			{
 				let (action, ..) = tester.gossip_validator.do_validate(&id, &encoded_commit[..]);
