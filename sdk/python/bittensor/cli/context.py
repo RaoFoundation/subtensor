@@ -1461,9 +1461,8 @@ class AppContext:
             async def _registration_default(client):
                 return await contains_account_registration(client._substrate, plan.call)
 
-            account_registration = self.run(_registration_default)
             shield, shield_forced = self.resolve_mev_shield(
-                default=semantic_intent.mev_shield_default or account_registration,
+                default=semantic_intent.mev_shield_default or self.run(_registration_default),
                 required=semantic_intent.mev_shield_required,
                 op=semantic_intent.op,
             )
@@ -1496,7 +1495,9 @@ class AppContext:
                         wallet=wallet,
                         proxy_for=proxy_for,
                         proxy_type=force_proxy_type,
-                        account_registration=account_registration,
+                        account_registration=await contains_account_registration(
+                            client._substrate, plan.call
+                        ),
                     )
 
                 shortfall = self.run(_shield_fee_warning)
