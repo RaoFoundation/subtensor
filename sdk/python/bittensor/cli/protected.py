@@ -681,10 +681,11 @@ def _controller_migrated(app_ctx: AppContext, controller_ss58: str) -> bool:
     controller = _account_identity(controller_ss58)
 
     async def _read(client):
-        existential = await client.constant(constants.Balances.ExistentialDeposit)
-        account = await client.query(st.System.Account, [controller])
-        staking = await client.query(st.SubtensorModule.StakingHotkeys, [controller])
-        owned = await client.query(st.SubtensorModule.OwnedHotkeys, [controller])
+        view = await client.at()
+        existential = await view.constant(constants.Balances.ExistentialDeposit)
+        account = await view.query(st.System.Account, [controller])
+        staking = await view.query(st.SubtensorModule.StakingHotkeys, [controller])
+        owned = await view.query(st.SubtensorModule.OwnedHotkeys, [controller])
         free = int((account or {}).get("data", {}).get("free", 0))
         return free <= int(existential) and not staking and not owned
 
@@ -1971,10 +1972,11 @@ def _protect_create(
     # the local record says: an old multisig approval may have announced it.
     if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)):
         app_ctx.output.error(
-            "the controller's coldkey swap announcement is still open",
+            "the controller still has a coldkey swap announcement, dispute or recovery lock",
             help=(
-                f"once `btcli wallet swap-check` shows it executable, run `btcli tx "
-                f"swap-coldkey-announced --new-coldkey {pure_ss58}`, then re-run "
+                f"check it with `btcli wallet swap-check`: finish an executable announcement "
+                f"with `btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}`, or have "
+                f"root reset a dispute or lock, then re-run "
                 f"`btcli proxy protect --wallet {wallet_name}`"
             ),
         )
@@ -1993,7 +1995,7 @@ def _protect_create(
 
     # A swap that fails for want of its cost can still leave the controller looking migrated,
     # so an owed swap starts only from a controller that can pay it.
-    if swap_status == "pending" and not _controller_can_pay_swap(app_ctx, controller_ss58):
+    if swap_status != "swapped" and not _controller_can_pay_swap(app_ctx, controller_ss58):
         app_ctx.output.error(
             "the controller cannot pay the coldkey swap cost",
             help=f"fund it, then re-run `btcli proxy protect --wallet {wallet_name}`",

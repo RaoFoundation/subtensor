@@ -734,6 +734,7 @@ mod pallet_benchmarks {
         let new_coldkey: T::AccountId = account("new_coldkey", 0, 0);
         let hotkey1: T::AccountId = account("hotkey1", 0, 0);
         let netuid = NetUid::from(1);
+        ColdkeySwapDisputes::<T>::insert(&old_coldkey, BlockNumberFor::<T>::zero());
 
         let swap_cost = Subtensor::<T>::get_key_swap_cost();
         let free_balance_old = swap_cost + TaoBalance::from(12_345_u64);
@@ -780,6 +781,8 @@ mod pallet_benchmarks {
 
         #[extrinsic_call]
         _(RawOrigin::Signed(old_coldkey.clone()), new_coldkey);
+
+        assert!(!ColdkeySwapDisputes::<T>::contains_key(&old_coldkey));
     }
 
     #[benchmark]

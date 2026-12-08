@@ -22,9 +22,9 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "AccountRejectsLockedAlpha": (
         "Locked alpha was being transferred to a coldkey whose `AccountFlags` do not have the "
-        "accept-locked-alpha bit set, e.g. during a lock transfer or the execution of an "
-        "announced coldkey swap, or a coldkey swap would merge a lock into a destination whose "
-        "`DecayingLock` mode on that subnet differs from the source's. For a transfer, have the "
+        "accept-locked-alpha bit set, e.g. during a lock transfer, or a coldkey swap would merge "
+        "a lock into a destination whose `DecayingLock` mode on that subnet differs from the "
+        "source's. For a transfer, have the "
         "recipient opt in to receiving locked alpha; for a swap, pick a destination without a "
         "conflicting lock mode. Then retry."
     ),

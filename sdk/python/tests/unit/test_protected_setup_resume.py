@@ -546,7 +546,10 @@ def test_open_legacy_announcement_is_finished_as_announced(setup_context):
     chain.free = EXISTENTIAL_DEPOSIT
     with pytest.raises(typer.Exit):
         _protect(ctx)
-    assert ctx.output.errors[-1] == "the controller's coldkey swap announcement is still open"
+    assert (
+        ctx.output.errors[-1]
+        == "the controller still has a coldkey swap announcement, dispute or recovery lock"
+    )
     assert not _submitted(chain, "swap_coldkey")
     assert _record()["coldkey_swap"]["status"] == "announced"
 
@@ -561,7 +564,10 @@ def test_open_announcement_blocks_a_setup_still_awaiting_approval(setup_context)
     chain.free = EXISTENTIAL_DEPOSIT
     with pytest.raises(typer.Exit):
         _protect(ctx)
-    assert ctx.output.errors[-1] == "the controller's coldkey swap announcement is still open"
+    assert (
+        ctx.output.errors[-1]
+        == "the controller still has a coldkey swap announcement, dispute or recovery lock"
+    )
     assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
     assert len(_submitted(chain, "swap_coldkey")) == 1
 
@@ -612,6 +618,23 @@ def test_unfunded_controller_is_not_mistaken_for_a_migrated_one(setup_context, f
     assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
     assert not _submitted(chain, "swap_coldkey")
     assert _record()["coldkey_swap"] == {"status": "pending"}
+
+
+@pytest.mark.parametrize("status", ["announced", "submitted"])
+def test_unfunded_controller_is_not_sent_a_swap_it_still_owes(setup_context, status):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    pa.upsert_protected(
+        {**_record(), "coldkey_swap": {"status": status, "new_coldkey_ss58": chain.pure}}
+    )
+    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST - 1
+    swaps = len(_submitted(chain, "swap_coldkey"))
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert len(_submitted(chain, "swap_coldkey")) == swaps
 
 
 def test_controller_funding_waits_for_a_legacy_announced_swap(setup_context, monkeypatch):

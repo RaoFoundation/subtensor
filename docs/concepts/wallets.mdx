@@ -205,7 +205,8 @@ deposits you need to recover and leave enough transferable TAO to recreate the
 proxies you still need. Use a verified destination that is not a hotkey and has
 no stake or active locked mass; recreate required proxies after the swap.
 
-New announcements are closed: `announce-coldkey-swap` always fails. A swap
+New announcements are closed: `announce_coldkey_swap` and
+`announce_coldkey_swap_v2` fail with `Deprecated`. A swap
 announced before the close still works. Check it with the
 [`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read, then
 finish it with [`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) after
