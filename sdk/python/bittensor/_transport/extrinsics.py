@@ -395,9 +395,9 @@ class NonceCache:
             if token is None or self._tokens.get(address) is not token:
                 return
             if self._nonces.get(address, -1) <= nonce:
-                # A fork can retract this inclusion while a replacement is
-                # still signing or pending. Keep its nonce until finality.
-                if finalized or not self._replacements.get(address):
+                # A fork can retract this inclusion while the original or
+                # a replacement still has a valid signature.
+                if finalized or not (self._mortal.get(address) or self._replacements.get(address)):
                     self.clear(address)
             elif finalized:
                 self._remove_gaps(address, 0, nonce + 1)
