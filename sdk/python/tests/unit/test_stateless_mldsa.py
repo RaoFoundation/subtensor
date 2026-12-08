@@ -564,6 +564,54 @@ async def test_finalized_inclusion_allows_nonce_reset_after_account_reaping():
     assert await cache.next_for("account") == 4
 
 
+@pytest.mark.parametrize("late_receipt", [False, True])
+async def test_higher_reservation_can_prove_a_second_nonce_reset(late_receipt):
+    request = AsyncMock(return_value=3)
+    finalized_height = 105
+
+    async def finalized_state(_address, receipts):
+        for receipt in receipts:
+            if receipt.block_number <= finalized_height:
+                return FinalizedNonceEvidence(canonical=(receipt, finalized_height, 0))
+        return FinalizedNonceEvidence()
+
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    token = cache.token("account")
+    account_token = cache.account_token("account")
+    assert await cache.next_for("account") == 3
+    cache.track_mortal_submission("account", 3, 1, 110).finish()
+    second_token = cache.token("account")
+    second_tracking = cache.receipt_tokens("account", 3)
+    await cache.included(
+        "account", 2, token, account_token=account_token, block_number=100, block_hash="0xfirst"
+    )
+
+    async def receive_second():
+        await cache.included(
+            "account",
+            3,
+            second_token,
+            account_token=account_token,
+            receipt_tokens=second_tracking,
+            block_number=106,
+            block_hash="0xsecond",
+        )
+
+    if not late_receipt:
+        await receive_second()
+    request.return_value = 0
+    assert await cache.next_for("account") == 0
+    cache.track_mortal_submission("account", 0, 1, 120).finish()
+    if late_receipt:
+        await receive_second()
+    finalized_height = 115
+    assert await cache.next_for("account") == 1
+    assert await cache.next_for("account") == 2
+    assert await cache.next_for("account") == 3
+
+
 async def test_nonce_evidence_reads_one_finalized_head_and_bounds_hash_checks():
     conn = SubstrateConnection("ws://unused.invalid")
     conn.get_chain_finalised_head = AsyncMock(return_value="0xfinal")

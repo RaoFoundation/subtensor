@@ -1214,6 +1214,11 @@ class SubstrateConnection:
         account_token = (
             self._nonces.account_token(signer_address) if signer_address is not None else None
         )
+        receipt_tokens = (
+            self._nonces.receipt_tokens(signer_address, nonce)
+            if signer_address is not None and nonce is not None
+            else (None, None)
+        )
         if not (wait_for_inclusion or wait_for_finalization):
             result = await _submit_once(
                 lambda: self._session.request("author_submitExtrinsic", [data_hex])
@@ -1254,6 +1259,7 @@ class SubstrateConnection:
                 nonce_token,
                 finalized=finalized,
                 account_token=account_token,
+                receipt_tokens=receipt_tokens,
                 block_number=report.block_number,
                 block_hash=block_hash,
             )

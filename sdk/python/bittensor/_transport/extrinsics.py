@@ -158,6 +158,7 @@ class NonceCache:
         self._inclusions: dict[str, dict[str, NonceInclusion]] = {}
         self._next_inclusion_check: dict[str, int] = {}
         self._finalized_inclusions: dict[str, NonceInclusion] = {}
+        self._last_reset_block: dict[str, int] = {}
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _account_lock(self, address: str) -> asyncio.Lock:
@@ -254,9 +255,13 @@ class NonceCache:
         # The canonical finalized inclusion consumed the old nonce. A lower
         # finalized account nonce means this account was reaped in the meantime.
         # Reopen only the old range and preserve signatures that can still land.
-        self._inclusions.pop(address, None)
+        pending = self._inclusions.get(address, {})
+        for block_hash, receipt in tuple(pending.items()):
+            if receipt.block_number <= inclusion.block_number:
+                pending.pop(block_hash)
         self._next_inclusion_check.pop(address, None)
         self._finalized_inclusions.pop(address, None)
+        self._last_reset_block[address] = inclusion.block_number
         self._account_tokens[address] = object()
         owners = self._mortal.get(address, {})
         replacements = self._replacements.get(address, {})
@@ -491,12 +496,21 @@ class NonceCache:
         self._inclusions.pop(address, None)
         self._next_inclusion_check.pop(address, None)
         self._finalized_inclusions.pop(address, None)
+        self._last_reset_block.pop(address, None)
 
     def token(self, address: str) -> object | None:
         return self._tokens.get(address)
 
     def account_token(self, address: str) -> object | None:
         return self._account_tokens.get(address)
+
+    def receipt_tokens(
+        self, address: str, nonce: int
+    ) -> tuple[MortalNonce | None, NonceReplacements | None]:
+        return (
+            self._mortal.get(address, {}).get(nonce),
+            self._replacements.get(address, {}).get(nonce),
+        )
 
     async def included(
         self,
@@ -506,6 +520,7 @@ class NonceCache:
         *,
         finalized: bool = False,
         account_token: object | None = None,
+        receipt_tokens: tuple[MortalNonce | None, NonceReplacements | None] = (None, None),
         block_number: int | None = None,
         block_hash: str | None = None,
     ) -> None:
@@ -521,11 +536,19 @@ class NonceCache:
         # nonce sampled before this inclusion; that response may now be stale.
         async with self._account_lock(address):
             latest = token is not None and self._tokens.get(address) is token
+            if block_number is not None and block_number <= self._last_reset_block.get(address, -1):
+                return
             if account_token is None:
                 if not latest:
                     return
             elif self.account_token(address) is not account_token:
-                return
+                surviving = self.receipt_tokens(address, nonce)
+                if not any(
+                    sent is not None and sent is current
+                    for sent, current in zip(receipt_tokens, surviving, strict=True)
+                ):
+                    return
+                latest = False
             tracked = self._mortal.get(address) or self._replacements.get(address)
             if tracked and block_number is not None and block_hash is not None:
                 receipt = NonceInclusion(nonce, block_number, block_hash)
