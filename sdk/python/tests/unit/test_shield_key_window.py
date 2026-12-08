@@ -180,11 +180,27 @@ async def test_inner_expiry_waits_for_finality(monkeypatch):
     monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
     finalized = AsyncMock(side_effect=[16, ConnectionError("finality unavailable"), 17, 18])
     monkeypatch.setattr(substrate, "finalized_block_number", finalized)
-    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 8)
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 18)
     assert not result.success
     assert result.error.name == "ShieldInnerExpired"
     assert result.error.code is ErrorCode.EXPIRED
     assert finalized.await_count == 4
+
+
+async def test_inner_found_after_a_reorg_is_not_reported_expired(monkeypatch):
+    substrate = FakeSubstrate()
+    substrate.finalized = 12
+    hashes = iter(["0xa", "0xfork", "0xc", "0xa", "0xcanonical", "0xc", "0xcanonical", "0xc"])
+    monkeypatch.setattr(substrate, "block_hash", AsyncMock(side_effect=lambda _n: next(hashes)))
+
+    async def find(_inner_hash, block_hash):
+        return success_result(11) if block_hash == "0xcanonical" else None
+
+    monkeypatch.setattr(substrate, "find_extrinsic", find)
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 12)
+    assert result.success
+    assert result.extrinsic_id.startswith("11-")
 
 
 async def test_expired_inner_forgets_the_pinned_nonce(monkeypatch):
