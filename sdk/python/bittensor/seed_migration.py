@@ -1438,6 +1438,8 @@ def _migrate_seed_rotating(
                     "an unfinalized migration or PQ binding is present in the best block; "
                     "wait for finalization before retrying"
                 )
+        if (migrated_native is not None or migrated_h160 is not None) and not finalized:
+            raise ValueError("a finalized block is required to restore a migrated rotating wallet")
         genesis_val = await substrate.genesis_hash()
         return (
             genesis_val,
@@ -1503,12 +1505,26 @@ def _migrate_seed_rotating(
         else:
             rotating_seed = bytes(bittensor_core.derive_evm_hashed_v1_seed(seed, path))
 
+        legacy_seed = rotating_seed
+        rotating_seed = bytes(
+            bittensor_core.scope_hashed_v1_migration_seed(
+                legacy_seed, bound_address, bytes.fromhex(genesis.removeprefix("0x")), key_algorithm
+            )
+        )
         rotating_kp = wallets.Keypair.from_migrated_seed(rotating_seed, bound_address, crypto_type)
+        stored_desc = _stored_rotating_descriptor_bytes(hashed_account)
+        if (migrated_native is not None or migrated_h160 is not None) and stored_desc != bytes(
+            rotating_kp.hashed_descriptor
+        ):
+            # Restore a wallet migrated by an earlier release only when its
+            # finalized on-chain descriptor identifies the original derivation.
+            previous = wallets.Keypair.from_migrated_seed(legacy_seed, bound_address, crypto_type)
+            if stored_desc == bytes(previous.hashed_descriptor):
+                rotating_seed, rotating_kp = legacy_seed, previous
         descriptor_bytes = bytes(rotating_kp.hashed_descriptor)
         descriptor_dict = pq.rotating_descriptor_dict(descriptor_bytes)
         initial_commitment = bytes(rotating_kp.hashed_commitment(0))
 
-        stored_desc = _stored_rotating_descriptor_bytes(hashed_account)
         if migrated_native is not None or migrated_h160 is not None:
             if (
                 migrated_native is not None

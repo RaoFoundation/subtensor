@@ -467,18 +467,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 let authorization = AccountAuthorization::from_bytes(bytes)
                     .map_err(|_| InvalidTransaction::BadProof)?;
                 let account = authorization.account();
-                let pq_authorization = match &authorization {
-                    AccountAuthorization::V1(_) => {
-                        if crate::PqKeys::is_migrated(&account) {
-                            pallet_pq_keys::PqAuthorization::HashedRotating
-                        } else {
-                            pallet_pq_keys::PqAuthorization::Classical
-                        }
-                    }
-                    AccountAuthorization::Falcon(_) | AccountAuthorization::MlDsa(_) => {
-                        pallet_pq_keys::PqAuthorization::HashedPq
-                    }
-                };
+                let mut pq_authorization = pallet_pq_keys::PqAuthorization::HashedPq;
                 let call_len = xt.0.function.encoded_size();
                 ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
                 let len =
@@ -514,6 +503,13 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             return Err(InvalidTransaction::ExhaustsResources.into());
                         }
                         let is_unregistered = !crate::HashedAccounts::is_registered(&account);
+                        let pause_exception =
+                            !is_unregistered && crate::hashed_auth::v1_pause_exception(&account);
+                        pq_authorization = if !pause_exception {
+                            pallet_pq_keys::PqAuthorization::Classical
+                        } else {
+                            pallet_pq_keys::PqAuthorization::HashedRotating
+                        };
                         if is_unregistered {
                             if !full_sudo
                                 && !<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
@@ -543,12 +539,9 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                                 return Err(InvalidTransaction::BadProof.into());
                             }
                         }
-                        // Accounts migrated in place via PqKeys remain usable during EcFrozen
-                        // and even if HashedAccountsEnabled is false, without waiving fees or
-                        // enabling unregistered auto-registration.
-                        let v1_mode = if !is_unregistered
+                        // The pause exception requires an existing commitment and valid signature.
+                        let v1_mode = if pause_exception
                             && sudo_mode == pallet_hashed_accounts::SudoOverrideMode::None
-                            && crate::PqKeys::is_migrated(&account)
                         {
                             pallet_hashed_accounts::SudoOverrideMode::DisabledPauseOnly
                         } else {

@@ -57,7 +57,18 @@ fn new_test_ext() -> sp_io::TestExternalities {
     .build_storage()
     .expect("runtime genesis")
     .into();
-    ext.execute_with(|| System::set_block_number(1));
+    ext.execute_with(|| {
+        System::set_block_number(1);
+        let sudo = AccountId::new([10; 32]);
+        pallet_sudo::Key::<Runtime>::put(&sudo);
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(
+            &sudo,
+            pallet_pq_keys::key_commitment(
+                pallet_pq_keys::KeyAlg::MlDsa65,
+                &ml_dsa_65_public_from_seed(&[12; 32]),
+            ),
+        );
+    });
     ext
 }
 

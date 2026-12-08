@@ -260,10 +260,13 @@ pub mod opaque {
     // Opaque block identifier type.
     pub type BlockId = generic::BlockId<Block>;
 
-    // This runtime has no pallet-session. PQ authority keys are provisioned through
-    // author_generatePqConsensusKeys instead of the stock session-key API.
+    // Keep the v498 session bundle for classical validator provisioning.
+    // Tagged PQ keys are provisioned through author_generatePqConsensusKeys.
     impl_opaque_keys! {
-        pub struct SessionKeys {}
+        pub struct SessionKeys {
+            pub aura: sp_consensus_aura::sr25519::AuthorityId,
+            pub grandpa: fg_primitives::SessionAuthorityId,
+        }
     }
 }
 
@@ -614,6 +617,13 @@ impl pallet_sudo::Config for Runtime {
     type RuntimeCall = RuntimeCall;
 
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Runtime>;
+
+    fn ensure_key_change(successor: Option<&AccountId>) -> sp_runtime::DispatchResult {
+        if pallet_pq_keys::EcFrozen::<Runtime>::get() {
+            hashed_auth::ensure_freeze_sudo(successor)?;
+        }
+        Ok(())
+    }
 }
 
 impl check_nonce::SudoFeeBypass<AccountId, RuntimeCall> for Runtime {
@@ -1285,6 +1295,10 @@ impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf
 
 pub struct GrandpaInterfaceImpl;
 impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
+    fn authorities() -> sp_consensus_grandpa::AuthorityList {
+        Grandpa::grandpa_authorities()
+    }
+
     fn current_set_id() -> u64 {
         Grandpa::current_set_id()
     }
@@ -2260,14 +2274,14 @@ impl_runtime_apis! {
     }
 
     impl sp_session::SessionKeys<Block> for Runtime {
-        fn generate_session_keys(_seed: Option<Vec<u8>>) -> Vec<u8> {
-            Vec::new()
+        fn generate_session_keys(seed: Option<Vec<u8>>) -> Vec<u8> {
+            opaque::SessionKeys::generate(seed)
         }
 
         fn decode_session_keys(
-            _encoded: Vec<u8>,
+            encoded: Vec<u8>,
         ) -> Option<Vec<(Vec<u8>, KeyTypeId)>> {
-            None
+            opaque::SessionKeys::decode_into_raw_public_keys(&encoded)
         }
     }
 

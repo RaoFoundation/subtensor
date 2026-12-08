@@ -54,7 +54,11 @@ def receiving_address(keypair: Any) -> str:
     """
     if not sp_core.requires_registration(keypair):
         return keypair.ss58_address
-    return sp_core.encode_hashed_receiving_address(bytes(keypair.hashed_descriptor))
+    descriptor = bytes(keypair.hashed_descriptor)
+    derived = sp_core.Keypair.from_hashed_descriptor(descriptor)
+    if bytes(derived.public_key) != bytes(sp_core.ss58_decode(keypair.ss58_address)):
+        return keypair.ss58_address
+    return sp_core.encode_hashed_receiving_address(descriptor)
 
 
 async def account_for_read(substrate: Any, value: Any) -> Any:

@@ -187,6 +187,7 @@ pub mod pallet {
             let mut reads = 2u64;
             let mut writes = 0u64;
             let mut enacted = false;
+            let mut aura_waiting = false;
 
             if let Some((enact_slot, accounts)) = PendingAuraAccounts::<T>::get() {
                 reads = reads.saturating_add(1);
@@ -198,14 +199,15 @@ pub mod pallet {
                     PendingAuraAccounts::<T>::kill();
                     writes = writes.saturating_add(1);
                     enacted = true;
+                } else {
+                    aura_waiting = true;
                 }
             }
 
             if let Some((enact_at, grandpa, _is_initial_pq)) = PendingGrandpaRotation::<T>::get()
                 && n >= enact_at
+                && !aura_waiting
             {
-                PendingGrandpaRotation::<T>::kill();
-                writes = writes.saturating_add(1);
                 reads = reads.saturating_add(2);
                 if let Err(err) = T::Grandpa::schedule_change(grandpa, Zero::zero(), None) {
                     log::error!(
@@ -213,17 +215,18 @@ pub mod pallet {
                         "Failed to signal pending PQ GRANDPA rotation at block {n:?}: {err:?}"
                     );
                 } else {
-                    writes = writes.saturating_add(1);
+                    PendingGrandpaRotation::<T>::kill();
+                    writes = writes.saturating_add(2);
+                    enacted = true;
                 }
-                enacted = true;
             }
 
-            if enacted
-                && !PendingAuraAccounts::<T>::exists()
-                && !PendingGrandpaRotation::<T>::exists()
-            {
-                PqPreviousActivation::<T>::kill();
-                writes = writes.saturating_add(1);
+            if enacted {
+                reads = reads.saturating_add(1);
+                if !PendingGrandpaRotation::<T>::exists() {
+                    PqPreviousActivation::<T>::kill();
+                    writes = writes.saturating_add(1);
+                }
             }
 
             T::DbWeight::get().reads_writes(reads, writes)
@@ -231,10 +234,11 @@ pub mod pallet {
     }
 
     impl<T: Config> Pallet<T> {
-        fn ensure_legacy_authority_change_allowed() -> DispatchResult {
+        // Leave at least one intervening slot in which governance can cancel.
+        fn ensure_aura_lead_time(current: Slot, activation: Slot) -> DispatchResult {
             ensure!(
-                PqGrandpaFromSetId::<T>::get().is_none(),
-                Error::<T>::SlhConsensusAuthorityChangeForbidden
+                u64::from(activation).saturating_sub(u64::from(current)) >= 2,
+                Error::<T>::SlhAuraSlotNotInFuture
             );
             Ok(())
         }
@@ -334,7 +338,15 @@ pub mod pallet {
             let pq_active =
                 PqAuraFromSlot::<T>::get().is_some_and(|from| slot.is_none_or(|slot| slot >= from));
             if pq_active {
-                return AuthorityAccount::<T>::get(authority);
+                if let Some(account) = AuthorityAccount::<T>::get(authority) {
+                    return Some(account);
+                }
+                // Classical authors retain their original payment account while
+                // they still hold a slot in a mixed roster.
+                if authority.legacy_bytes().is_none() || !T::Aura::authorities().contains(authority)
+                {
+                    return None;
+                }
             }
             if let Some(account) = AuthorityAccount::<T>::get(authority) {
                 return Some(account);
@@ -733,26 +745,48 @@ pub mod pallet {
         /// The extrinsic will call the Aura pallet to change the authorities.
         #[pallet::call_index(0)]
         #[pallet::weight(<T as pallet::Config>::WeightInfo::swap_authorities(new_authorities.len() as u32))]
+        #[frame_support::transactional]
         pub fn swap_authorities(
             origin: OriginFor<T>,
             new_authorities: BoundedVec<<T as Config>::AuthorityId, T::MaxAuthorities>,
         ) -> DispatchResult {
             ensure_root(origin)?;
-            Self::ensure_legacy_authority_change_allowed()?;
             ensure!(
                 !Self::has_pending_pq_rotation(),
                 Error::<T>::SlhConsensusAuthorityChangeForbidden
             );
             ensure!(!new_authorities.is_empty(), Error::<T>::InvalidValue);
-            for (i, authority) in new_authorities.iter().enumerate() {
+            let current = T::Aura::authorities();
+            let registrations = SlhAuthorityRegistrations::<T>::get();
+            let uses_pq = new_authorities.iter().any(|id| id.scheme().is_some());
+            ensure!(
+                !current.iter().any(|id| id.scheme().is_some()) || uses_pq,
+                Error::<T>::SlhConsensusAuthorityChangeForbidden
+            );
+            if !current.is_empty() && current.iter().all(|id| id.scheme().is_some()) {
                 ensure!(
-                    authority.legacy_bytes().is_some(),
+                    new_authorities.iter().all(|id| id.scheme().is_some()),
                     Error::<T>::SlhConsensusAuthorityChangeForbidden
                 );
+            }
+            for (i, authority) in new_authorities.iter().enumerate() {
                 ensure!(
                     !new_authorities.iter().take(i).any(|prev| prev == authority),
                     Error::<T>::DuplicateSlhAuthority
                 );
+                if authority.scheme().is_some() && !current.contains(authority) {
+                    let registration = registrations
+                        .iter()
+                        .find(|entry| &entry.aura == authority)
+                        .ok_or(Error::<T>::SlhConsensusAuthorityChangeForbidden)?;
+                    AuthorityAccount::<T>::insert(authority, &registration.account);
+                }
+            }
+            if uses_pq && !PqAuraFromSlot::<T>::exists() {
+                let next_slot = u64::from(T::Aura::current_slot())
+                    .checked_add(1)
+                    .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+                PqAuraFromSlot::<T>::put(Slot::from(next_slot));
             }
 
             T::Aura::change_authorities(new_authorities.clone());
@@ -2105,6 +2139,7 @@ pub mod pallet {
         /// is already pending.
         #[pallet::call_index(59)]
         #[pallet::weight(<T as pallet::Config>::WeightInfo::schedule_grandpa_change(next_authorities.len() as u32))]
+        #[frame_support::transactional]
         pub fn schedule_grandpa_change(
             origin: OriginFor<T>,
             // grandpa ID is always the same type, so we don't need to parametrize it via `Config`
@@ -2113,7 +2148,6 @@ pub mod pallet {
             forced: Option<BlockNumberFor<T>>,
         ) -> DispatchResult {
             ensure_root(origin)?;
-            Self::ensure_legacy_authority_change_allowed()?;
             ensure!(
                 !PendingGrandpaRotation::<T>::exists(),
                 Error::<T>::SlhConsensusAuthorityChangeForbidden
@@ -2137,10 +2171,27 @@ pub mod pallet {
                     && next_authorities.len() <= T::MaxAuthorities::get() as usize,
                 Error::<T>::InvalidValue
             );
+            let current = T::Grandpa::authorities();
+            let registrations = SlhAuthorityRegistrations::<T>::get();
+            let uses_pq = next_authorities.iter().any(|(id, _)| id.scheme().is_some());
+            ensure!(
+                !current.iter().any(|(id, _)| id.scheme().is_some()) || uses_pq,
+                Error::<T>::SlhConsensusAuthorityChangeForbidden
+            );
+            if !current.is_empty() && current.iter().all(|(id, _)| id.scheme().is_some()) {
+                ensure!(
+                    next_authorities.iter().all(|(id, _)| id.scheme().is_some()),
+                    Error::<T>::SlhConsensusAuthorityChangeForbidden
+                );
+            }
             for (i, (authority, weight)) in next_authorities.iter().enumerate() {
                 ensure!(*weight > 0, Error::<T>::InvalidValue);
                 ensure!(
-                    authority.legacy_bytes().is_some(),
+                    authority.legacy_bytes().is_some()
+                        || current.iter().any(|(id, _)| id == authority)
+                        || registrations
+                            .iter()
+                            .any(|entry| &entry.grandpa == authority),
                     Error::<T>::SlhConsensusAuthorityChangeForbidden
                 );
                 ensure!(
@@ -2150,6 +2201,21 @@ pub mod pallet {
                         .any(|(prev, _)| prev == authority),
                     Error::<T>::DuplicateSlhAuthority
                 );
+            }
+            if uses_pq {
+                let active_aura = T::Aura::authorities();
+                let mut remaining = registrations;
+                remaining.retain(|entry| {
+                    !(active_aura.contains(&entry.aura)
+                        && next_authorities.iter().any(|(id, _)| id == &entry.grandpa))
+                });
+                SlhAuthorityRegistrations::<T>::put(remaining);
+                if !PqGrandpaFromSetId::<T>::exists() {
+                    let next_set = T::Grandpa::current_set_id()
+                        .checked_add(1)
+                        .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
+                    PqGrandpaFromSetId::<T>::put(next_set);
+                }
             }
             T::Grandpa::schedule_change(next_authorities, in_blocks, forced)
         }
@@ -3700,12 +3766,10 @@ pub mod pallet {
             // signals (#38) or GRANDPA has signaled/enacted before Aura activates,
             // normal cancellation is unavailable, so allow staging a replacement
             // roster for `force_activate_slh_consensus`.
-            let cancellable_rotation_pending =
-                PendingGrandpaRotation::<T>::get().is_some_and(|(enact_at, _, _)| {
-                    frame_system::Pallet::<T>::block_number() < enact_at
-                }) && PendingAuraAccounts::<T>::get()
+            let cancellable_rotation_pending = PendingGrandpaRotation::<T>::exists()
+                && PendingAuraAccounts::<T>::get()
                     .is_some_and(|(aura_slot, _)| T::Aura::current_slot() < aura_slot)
-                    && T::Aura::pending_authorities().is_some();
+                && T::Aura::pending_authorities().is_some();
             ensure!(
                 !cancellable_rotation_pending && !T::Grandpa::has_pending_change(),
                 Error::<T>::SlhConsensusAlreadyActivated
@@ -3777,10 +3841,7 @@ pub mod pallet {
                 .checked_add(&grandpa_change_delay)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
             let current_slot = T::Aura::current_slot();
-            ensure!(
-                aura_from_slot > current_slot,
-                Error::<T>::SlhAuraSlotNotInFuture
-            );
+            Self::ensure_aura_lead_time(current_slot, aura_from_slot)?;
             let next_set_id = T::Grandpa::current_set_id()
                 .checked_add(1)
                 .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
@@ -3821,7 +3882,7 @@ pub mod pallet {
         #[frame_support::transactional]
         pub fn cancel_slh_consensus_activation(origin: OriginFor<T>) -> DispatchResult {
             ensure_root(origin)?;
-            let Some((enact_at, _grandpa, is_initial_pq)) = PendingGrandpaRotation::<T>::get()
+            let Some((_enact_at, _grandpa, is_initial_pq)) = PendingGrandpaRotation::<T>::get()
             else {
                 ensure!(
                     !PendingAuraAccounts::<T>::exists()
@@ -3833,14 +3894,11 @@ pub mod pallet {
                 );
                 return Ok(());
             };
-            let now = frame_system::Pallet::<T>::block_number();
             let Some((aura_slot, _)) = PendingAuraAccounts::<T>::get() else {
                 return Err(Error::<T>::SlhConsensusChangeAlreadySignaled.into());
             };
             ensure!(
-                now < enact_at
-                    && T::Aura::current_slot() < aura_slot
-                    && T::Aura::pending_authorities().is_some(),
+                T::Aura::current_slot() < aura_slot && T::Aura::pending_authorities().is_some(),
                 Error::<T>::SlhConsensusChangeAlreadySignaled
             );
 
@@ -3885,14 +3943,18 @@ pub mod pallet {
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
             ensure!(median_last_finalized <= now, Error::<T>::InvalidValue);
             let current_slot = T::Aura::current_slot();
-            ensure!(
-                aura_from_slot > current_slot,
-                Error::<T>::SlhAuraSlotNotInFuture
-            );
+            Self::ensure_aura_lead_time(current_slot, aura_from_slot)?;
             let current_set_id = T::Grandpa::current_set_id();
             let next_set_id = current_set_id
                 .checked_add(1)
                 .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
+            let previous_aura = PqAuraFromSlot::<T>::get();
+            let previous_grandpa = PqGrandpaFromSetId::<T>::get();
+            ensure!(
+                previous_aura.is_some_and(|slot| current_slot >= slot)
+                    || previous_grandpa.is_some_and(|set| current_set_id >= set),
+                Error::<T>::SlhConsensusAuthorityChangeForbidden
+            );
             let registrations = SlhAuthorityRegistrations::<T>::get();
             let (next_aura, staged_accounts, grandpa) = Self::prepare_pq_set(&registrations)?;
 
@@ -3912,10 +3974,10 @@ pub mod pallet {
                 Error::<T>::IncompleteSlhAuthoritySet
             );
             PendingAuraAccounts::<T>::put((aura_from_slot, staged_accounts));
-            if PqAuraFromSlot::<T>::get().is_none_or(|existing| current_slot < existing) {
+            if previous_aura.is_none_or(|existing| current_slot < existing) {
                 PqAuraFromSlot::<T>::put(aura_from_slot);
             }
-            if PqGrandpaFromSetId::<T>::get().is_none_or(|existing| current_set_id < existing) {
+            if previous_grandpa.is_none_or(|existing| current_set_id < existing) {
                 PqGrandpaFromSetId::<T>::put(next_set_id);
             }
             SlhAuthorityRegistrations::<T>::kill();
@@ -4048,6 +4110,7 @@ pub trait GrandpaInterface<Runtime>
 where
     Runtime: frame_system::Config,
 {
+    fn authorities() -> AuthorityList;
     fn current_set_id() -> SetId;
     fn has_pending_change() -> bool;
     fn schedule_change(
@@ -4061,6 +4124,9 @@ impl<R> GrandpaInterface<R> for ()
 where
     R: frame_system::Config,
 {
+    fn authorities() -> AuthorityList {
+        Vec::new()
+    }
     fn current_set_id() -> SetId {
         0
     }

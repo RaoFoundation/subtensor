@@ -140,6 +140,12 @@ fn migrated_commitment_rejects_classical_signatures_through_executive() {
             .expect("migration applies")
             .expect("migration dispatches");
         assert_eq!(PqCommitmentOf::<Runtime>::get(&account), Some(commitment));
+        let sudo = AccountId::new([10; 32]);
+        pallet_sudo::Key::<Runtime>::put(&sudo);
+        PqCommitmentOf::<Runtime>::insert(
+            &sudo,
+            key_commitment(KeyAlg::MlDsa65, &ml_dsa_65_public_from_seed(&[12; 32])),
+        );
         assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
         assert!(pallet_pq_keys::EcFrozen::<Runtime>::get());
         let pair = sr25519::Pair::from_seed(&[

@@ -829,6 +829,11 @@ impl AccountAuthorization {
     }
 }
 
+/// A verified, registered V1 signer retains its rolling route during the EC freeze.
+pub(crate) fn v1_pause_exception(account: &AccountId) -> bool {
+    pallet_pq_keys::EcFrozen::<Runtime>::get() || crate::PqKeys::is_migrated(account)
+}
+
 pub(crate) fn v1_authorization_weight(
     scheme: subtensor_hashed::Scheme,
     generation: u64,
@@ -1081,7 +1086,7 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                     AccountAuthorization::V1(address) => {
                         let v1_mode = if sudo_mode == SudoOverrideMode::None
                             && crate::HashedAccounts::is_registered(&account)
-                            && crate::PqKeys::is_migrated(&account)
+                            && v1_pause_exception(&account)
                         {
                             SudoOverrideMode::DisabledPauseOnly
                         } else {
@@ -1219,7 +1224,7 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                         && !ticket.is_auto_register()
                         && frame_system::ensure_signed(origin.clone())
                             .ok()
-                            .is_some_and(|who| crate::PqKeys::is_migrated(&who))
+                            .is_some_and(|who| v1_pause_exception(&who))
                     {
                         SudoOverrideMode::DisabledPauseOnly
                     } else {
@@ -1342,15 +1347,7 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
     }
 
     fn ensure_can_freeze() -> DispatchResult {
-        if let Some(sudo_key) = pallet_sudo::Key::<Runtime>::get() {
-            let mut remaining = pallet_hashed_accounts::MAX_DERIVED_NODES;
-            let is_pq_safe = can_authorize_during_freeze(&sudo_key, 0, &mut remaining);
-            ensure!(
-                is_pq_safe,
-                pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
-            );
-        }
-        Ok(())
+        ensure_freeze_sudo(pallet_sudo::Key::<Runtime>::get().as_ref())
     }
 }
 
@@ -1365,6 +1362,15 @@ impl pallet_pq_keys::RotatingAccountBinder for PqBindingGuard {
     ) -> DispatchResult {
         crate::HashedAccounts::migrate_classical_in_place(account, descriptor)
     }
+}
+
+pub(crate) fn ensure_freeze_sudo(key: Option<&AccountId>) -> DispatchResult {
+    let mut remaining = pallet_hashed_accounts::MAX_DERIVED_NODES;
+    ensure!(
+        key.is_some_and(|account| can_authorize_during_freeze(account, 0, &mut remaining)),
+        pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+    );
+    Ok(())
 }
 
 /// A multisig must be able to collect its full threshold after freezing. A

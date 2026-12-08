@@ -139,45 +139,60 @@ mod benchmarks {
     use substrate_fixed::types::{I64F64, U64F64};
     use subtensor_runtime_common::{MechId, NetUid, TaoBalance, Token};
 
+    fn stage_rotation_benchmark<T: Config>(
+        n: u32,
+    ) -> BoundedVec<SlhAuthorityRegistration<T>, T::MaxAuthorities> {
+        use codec::{DecodeAll, Encode};
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa87;
+        let entries = (1..=n)
+            .map(|i| {
+                let make_key = |role| {
+                    let seed = sp_core::hashing::blake2_256(&(role, i).encode());
+                    subtensor_pq_consensus::PqAuthorityId::new(
+                        scheme,
+                        scheme.public_from_seed(&seed).unwrap(),
+                    )
+                    .unwrap()
+                };
+                SlhAuthorityRegistration {
+                    account: account("rotation_author", i, 0),
+                    aura: <T as Config>::AuthorityId::decode_all(
+                        &mut make_key("aura").encode().as_slice(),
+                    )
+                    .unwrap(),
+                    grandpa: make_key("gran"),
+                }
+            })
+            .collect::<Vec<_>>();
+        let entries = BoundedVec::truncate_from(entries);
+        SlhAuthorityRegistrations::<T>::put(&entries);
+        entries
+    }
+
     #[benchmark]
     fn swap_authorities(a: Linear<1, 32>) {
-        use codec::{DecodeAll, Encode};
-        // disable admin freeze window
-        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-
-        let mut value: BoundedVec<
-            <T as pallet::Config>::AuthorityId,
-            <T as pallet::Config>::MaxAuthorities,
-        > = BoundedVec::new();
-
-        for idx in 1..=a {
-            let raw = sp_core::hashing::blake2_256(&("Authority", idx).encode());
-            let legacy = subtensor_pq_consensus::PqAuthorityId::Legacy(raw);
-            let authority =
-                <T as pallet::Config>::AuthorityId::decode_all(&mut legacy.encode().as_slice())
-                    .unwrap();
-            let _ = value.try_push(authority);
-        }
-
+        let entries = stage_rotation_benchmark::<T>(a);
+        let value =
+            BoundedVec::truncate_from(entries.iter().map(|entry| entry.aura.clone()).collect());
         #[extrinsic_call]
         _(RawOrigin::Root, value);
+        assert!(PqAuraFromSlot::<T>::exists());
     }
 
     #[benchmark]
     fn schedule_grandpa_change(a: Linear<1, 32>) {
-        use codec::Encode;
-        // disable admin freeze window
-        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-        let next_authorities = (1..=a)
-            .map(|idx| {
-                let raw = sp_core::hashing::blake2_256(&("GrandpaAuthority", idx).encode());
-                (sp_consensus_grandpa::AuthorityId::Legacy(raw), 1u64)
-            })
-            .collect::<Vec<(sp_consensus_grandpa::AuthorityId, u64)>>();
+        let entries = stage_rotation_benchmark::<T>(a);
+        T::Aura::change_authorities(BoundedVec::truncate_from(
+            entries.iter().map(|entry| entry.aura.clone()).collect(),
+        ));
+        let next_authorities = entries
+            .iter()
+            .map(|entry| (entry.grandpa.clone(), 1))
+            .collect();
         let in_blocks = BlockNumberFor::<T>::from(0u32);
-
         #[extrinsic_call]
         _(RawOrigin::Root, next_authorities, in_blocks, None);
+        assert!(PqGrandpaFromSetId::<T>::exists());
     }
 
     #[benchmark]
@@ -1560,7 +1575,7 @@ mod benchmarks {
             .collect::<Vec<_>>();
         SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
         #[extrinsic_call]
-        _(RawOrigin::Root, Slot::from(1u64), 3u32.into());
+        _(RawOrigin::Root, Slot::from(2u64), 3u32.into());
         assert!(PqAuraFromSlot::<T>::get().is_some());
         assert!(PendingAuraAccounts::<T>::get().is_some());
         assert!(PendingGrandpaRotation::<T>::get().is_some());
@@ -1578,7 +1593,7 @@ mod benchmarks {
                 grandpa,
             },
         ]));
-        Pallet::<T>::activate_slh_consensus(RawOrigin::Root.into(), Slot::from(1u64), 3u32.into())
+        Pallet::<T>::activate_slh_consensus(RawOrigin::Root.into(), Slot::from(2u64), 3u32.into())
             .unwrap();
         #[extrinsic_call]
         _(RawOrigin::Root);
@@ -1589,6 +1604,7 @@ mod benchmarks {
 
     #[benchmark]
     fn force_activate_slh_consensus(n: Linear<1, 32>) {
+        PqAuraFromSlot::<T>::put(Slot::from(0u64));
         frame_system::Pallet::<T>::set_block_number(10u32.into());
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
         let registrations = (1..=n)

@@ -2402,9 +2402,8 @@ def migrate_wallet(
         expected_kind = "ledger" if ledger else ("mini-secret" if zk else None)
         submit_proof_package(app_ctx, proof_path=proof_in, expected_kind=expected_kind)
         return
-    if (
-        not (zk or ledger or generate_pq)
-        and (migration_type is None or migration_type.lower().startswith("hashed-"))
+    if not (zk or ledger or generate_pq) and (
+        migration_type is None or migration_type.lower().startswith("hashed-")
     ):
         # Default `wallet migrate` is the in-place hashed rotating wallet migration.
         zk = True

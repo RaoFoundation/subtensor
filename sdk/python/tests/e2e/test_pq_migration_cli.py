@@ -225,7 +225,14 @@ async def test_pq_migration_cli_mnemonic_transfer_and_refusals(tmp_path):
             )
             assert result.success, result.to_dict()
         migrated = await run.cli(
-            "source", "wallet", "migrate", "--pq-wallet-name", "pq", "--no-prompt"
+            "source",
+            "wallet",
+            "migrate",
+            "--type",
+            "ml-dsa-65",
+            "--pq-wallet-name",
+            "pq",
+            "--no-prompt",
         )
         assert migrated["bound"] is True
         status = await run.cli("pq", "wallet", "pq-status")
@@ -270,7 +277,9 @@ async def test_pq_migration_cli_mnemonic_transfer_and_refusals(tmp_path):
             bt.intents.Transfer(raw_address, 20), dev_wallet(), shielded=False
         )
         assert result.success, result.to_dict()
-        await run.cli("source", "wallet", "migrate", "--pq-wallet-name", "raw-pq")
+        await run.cli(
+            "source", "wallet", "migrate", "--type", "ml-dsa-65", "--pq-wallet-name", "raw-pq"
+        )
         # A derivation path must not silently become its base mini secret.
         derived = bt.Wallet("source", path=run.path)
         derived._set_coldkey(
@@ -290,7 +299,14 @@ async def test_pq_migration_cli_mnemonic_transfer_and_refusals(tmp_path):
             }
         )
         derived_refusal = await run.cli(
-            "source", "wallet", "migrate", "--pq-wallet-name", "derived-pq", ok=False
+            "source",
+            "wallet",
+            "migrate",
+            "--type",
+            "ml-dsa-65",
+            "--pq-wallet-name",
+            "derived-pq",
+            ok=False,
         )
         assert isinstance(derived_refusal, dict) and "error" in derived_refusal
         assert "mini secret" in derived_refusal["error"]
@@ -338,6 +354,12 @@ async def test_pq_migration_cli_ec_freeze_and_unfreeze(tmp_path):
 
     async with bt.Client(ENDPOINT, fallback_endpoints=[], archive_endpoints=[]) as client:
         assert await client.query(bt.storage.Sudo.Key) == alice.coldkeypub.ss58_address
+        enable = bt.calls.AdminUtils.sudo_set_hashed_accounts_enabled(enabled=True)
+        enabled = await client.submit_call(
+            bt.calls.Sudo.sudo(call=await client.compose(enable)), dev_wallet()
+        )
+        assert enabled.success, enabled.to_dict()
+        assert await client.query(bt.storage.AdminUtils.HashedAccountsEnabled)
         for address in (source.ss58_address, unbound):
             result = await client.execute(
                 bt.intents.Transfer(address, 20), dev_wallet(), shielded=False
@@ -354,9 +376,22 @@ async def test_pq_migration_cli_ec_freeze_and_unfreeze(tmp_path):
         )
         assert migrated["bound"] is True and "independent" in migrated["warning"]
         migrated = await run.cli(
-            "pq", "wallet", "migrate", "--pq-wallet-name", "pq-linked", "--no-prompt"
+            "pq",
+            "wallet",
+            "migrate",
+            "--type",
+            "ml-dsa-65",
+            "--pq-wallet-name",
+            "pq-linked",
+            "--no-prompt",
         )
         assert migrated["bound"] is True
+        await run.create("rolling-source")
+        original = bt.Wallet("rolling-source", path=run.path).coldkeypub.ss58_address
+        funded = await run.cli(
+            "alice-pq", "wallet", "transfer", "--dest", original, "--amount", "5"
+        )
+        assert funded["success"] is True
         await set_frozen(client, True)
         try:
             status = await run.cli("pq", "wallet", "pq-status")
@@ -372,11 +407,42 @@ async def test_pq_migration_cli_ec_freeze_and_unfreeze(tmp_path):
             )
             assert rejected["success"] is False
             frozen_migration = await run.cli(
-                "unbound", "wallet", "migrate", "--pq-wallet-name", "frozen-pq", ok=False
+                "unbound",
+                "wallet",
+                "migrate",
+                "--type",
+                "ml-dsa-65",
+                "--pq-wallet-name",
+                "frozen-pq",
+                ok=False,
             )
             assert isinstance(frozen_migration, dict) and "error" in frozen_migration
             assert "EC binding is frozen" in frozen_migration["error"]
             assert "EC binding is frozen" in run.last_stderr
+
+            # Exercise the default migration with the paired native prover, then
+            # resolve the receiving wallet by name and check the actual balances.
+            await run.cli(
+                "rolling-source", "wallet", "migrate", "--pq-wallet-name", "rolling", "--no-prompt"
+            )
+            watch = bt.Wallet("rolling", path=run.path).coldkeypub
+            assert watch.ss58_address == original
+            other = Keypair.from_hashed_descriptor(bytes(watch.hashed_descriptor)).ss58_address
+            assert other != original
+            original_before = await free_balance(client, original)
+            other_before = await free_balance(client, other)
+            paid = await run.cli(
+                "alice-pq", "wallet", "transfer", "--dest", "rolling", "--amount", "1"
+            )
+            assert paid["success"] is True
+            assert await free_balance(client, original) == original_before + 10**9
+            assert await free_balance(client, other) == other_before
+            before = await free_balance(client, recipient)
+            sent = await run.cli(
+                "rolling", "wallet", "transfer", "--dest", recipient, "--amount", "1"
+            )
+            assert sent["success"] is True
+            assert await free_balance(client, recipient) == before + 10**9
         finally:
             await set_frozen(client, False)
         status = await run.cli("unbound", "wallet", "pq-status")

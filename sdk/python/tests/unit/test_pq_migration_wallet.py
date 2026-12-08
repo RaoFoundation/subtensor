@@ -869,17 +869,27 @@ def test_migrated_v1_rotating_wallet_roundtrip_and_snapshot_bypass(tmp_path):
 
         conn._runtimes = SimpleNamespace(codec_at=codec_at)
         conn._sudo_override_mode_at = sudo_override
+
+        async def storage_exists(pallet, storage, args, *, block_hash):
+            assert (pallet, storage, args) == ("PqKeys", "MigratedAccounts", [kp.ss58_address])
+            return migrated
+
         conn.query = query
+        conn.storage_exists = storage_exists
         return conn
 
     snap_migrated = asyncio.run(
         make_conn(ec_frozen=True, migrated=True)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
     )
     assert snap_migrated.nonce == 3 and snap_migrated.generation == 0
-    with pytest.raises(SubstrateRequestException, match="not enabled"):
-        asyncio.run(
-            make_conn(ec_frozen=True, migrated=False)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
-        )
+    registered = asyncio.run(
+        make_conn(ec_frozen=True, migrated=False)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
+    )
+    assert registered == snap_migrated
+    thawed_migrated = asyncio.run(
+        make_conn(ec_frozen=False, migrated=True)._hashed_snapshot_at(kp, "0x" + "aa" * 32)
+    )
+    assert thawed_migrated == snap_migrated
     with pytest.raises(SubstrateRequestException, match="not enabled"):
         asyncio.run(
             make_conn(ec_frozen=False, migrated=False)._hashed_snapshot_at(kp, "0x" + "aa" * 32)

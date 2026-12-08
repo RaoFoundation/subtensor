@@ -822,7 +822,14 @@ def test_frozen_p384_rolling_escape_hatch_via_zk_migration(tmp_path, monkeypatch
     source.regenerate_coldkey(seed=mini, use_password=False, suppress=True, overwrite=True)
 
     submitted_calls = []
-    rotating_seed = bytes(bittensor_core.derive_hashed_v1_migration_seed(mini))
+    rotating_seed = bytes(
+        bittensor_core.scope_hashed_v1_migration_seed(
+            bittensor_core.derive_hashed_v1_migration_seed(mini),
+            bytes(kp.public_key),
+            bytes.fromhex("77" * 32),
+            3,
+        )
+    )
     rotating_kp = bittensor_core.Keypair.from_migrated_seed(
         rotating_seed, bytes(kp.public_key), pq.rotating_crypto_type("hashed-sr25519")
     )
@@ -955,6 +962,9 @@ def test_evm_and_ledger_rotating_use_in_guest_mnemonic_provers(
         bound_addr = bytes(bittensor_core.evm_mapped_account(derived_h160))
     else:
         bound_addr = bytes(bittensor_core.derive_ledger_address(raw_seed, parsed_path))
+    rot_seed = bittensor_core.scope_hashed_v1_migration_seed(
+        rot_seed, bound_addr, bytes.fromhex("11" * 32), 3
+    )
     rot_kp = bittensor_core.Keypair.from_migrated_seed(
         rot_seed, bound_addr, pq.rotating_crypto_type("hashed-sr25519")
     )

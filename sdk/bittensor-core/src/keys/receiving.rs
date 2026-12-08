@@ -99,7 +99,7 @@ impl Keypair {
     /// Return the ordinary SS58 address for fixed ML-DSA, or the receiving
     /// descriptor for a registered account, without exposing a signing key.
     pub fn hashed_receiving_address(&self) -> Result<String, CoreError> {
-        if is_fixed_pq_crypto(self.crypto_type()) {
+        if self.migrated_account_id().is_some() || is_fixed_pq_crypto(self.crypto_type()) {
             return Ok(self.ss58_address());
         }
         encode_hashed_receiving_address(&self.authorization_descriptor()?)
@@ -224,6 +224,27 @@ mod tests {
             public.ss58_address()
         );
         assert_ne!(public.ss58_address(), key.ss58_address());
+    }
+
+    // PROTECTED_REGRESSION: receiving funds after migration must credit the preserved AccountId; changes require explicit human approval.
+    #[test]
+    fn migrated_receiving_address_preserves_the_funded_account() {
+        let account = [7; 32];
+        let migrated =
+            Keypair::from_migrated_seed(&[17; 32], account, CRYPTO_HASHED, DEFAULT_SS58_FORMAT)
+                .unwrap();
+        let original = Keypair::from_hashed_descriptor(
+            &migrated.authorization_descriptor().unwrap(),
+            DEFAULT_SS58_FORMAT,
+        )
+        .unwrap();
+        assert_ne!(original.public_key_bytes(), account);
+        for key in [migrated.public_only().unwrap(), migrated] {
+            assert_eq!(
+                AccountId32::from_ss58check(&key.hashed_receiving_address().unwrap()).unwrap(),
+                AccountId32::new(account)
+            );
+        }
     }
 
     #[test]

@@ -41,6 +41,18 @@ fn register_hashed(descriptor: impl Into<pallet_hashed_accounts::RegistrationDes
         .expect("registration dispatches");
 }
 
+fn install_pq_sudo() {
+    let sudo = AccountId::new([10; 32]);
+    pallet_sudo::Key::<node_subtensor_runtime::Runtime>::put(&sudo);
+    pallet_pq_keys::PqCommitmentOf::<node_subtensor_runtime::Runtime>::insert(
+        &sudo,
+        pallet_pq_keys::key_commitment(
+            pallet_pq_keys::KeyAlg::MlDsa65,
+            &pallet_pq_keys::ml_dsa_65_public_from_seed(&[12; 32]),
+        ),
+    );
+}
+
 fn remark_call() -> RuntimeCall {
     RuntimeCall::System(frame_system::Call::remark { remark: vec![1] })
 }
@@ -93,6 +105,7 @@ fn hashed_pq_authorizations_remain_valid_during_freeze() {
             .expect("ML-DSA signature");
         assert!(signed.verify(&payload));
         let xt = pq_signed(call, signed.encode());
+        install_pq_sudo();
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
             true
@@ -150,6 +163,7 @@ fn falcon_authorization_remains_valid_during_freeze() {
         let signed = header
             .sign(&seed, &payload, &[3; 32])
             .expect("Falcon signature");
+        install_pq_sudo();
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
             true
@@ -184,8 +198,7 @@ fn extra(nonce: u32) -> node_subtensor_runtime::TxExtension {
     )
 }
 
-fn legacy_hashed_transfer(who: &AccountId) -> UncheckedExtrinsic {
-    let signer = sr25519::Pair::from_seed(&[91; 32]);
+fn legacy_hashed_transfer(who: &AccountId, signer: &sr25519::Pair) -> UncheckedExtrinsic {
     let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![1] });
     let address = SignerAddress {
         version: 1,
@@ -210,8 +223,9 @@ fn legacy_hashed_transfer(who: &AccountId) -> UncheckedExtrinsic {
     )
 }
 
+// PROTECTED_REGRESSION: registered V1 wallets retain self-service access during a freeze; changes require explicit human approval.
 #[test]
-fn legacy_hashed_authorization_is_rejected_during_freeze() {
+fn freeze_accepts_registered_v1_commitments_and_rejects_replays_and_first_use() {
     let mut ext: sp_io::TestExternalities = RuntimeGenesisConfig::default()
         .build_storage()
         .expect("genesis")
@@ -229,10 +243,44 @@ fn legacy_hashed_authorization_is_rejected_during_freeze() {
         let who = AccountId::new(account_id(&descriptor));
         register_hashed(descriptor);
         let _ = Balances::make_free_balance_be(&who, TaoBalance::new(1_000_000_000_000));
+        install_pq_sudo();
         frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
             node_subtensor_runtime::RuntimeOrigin::root(),
             true
         ));
-        assert!(Executive::apply_extrinsic(legacy_hashed_transfer(&who)).is_err());
+        pallet_admin_utils::HashedAccountsEnabled::<node_subtensor_runtime::Runtime>::put(false);
+        let proof = legacy_hashed_transfer(&who, &sr25519::Pair::from_seed(&[91; 32]));
+        Executive::apply_extrinsic(proof.clone())
+            .expect("registered V1 authorization")
+            .expect("remark dispatches");
+        let record = pallet_hashed_accounts::Accounts::<node_subtensor_runtime::Runtime>::get(&who)
+            .expect("record");
+        assert_eq!(record.generation, 1);
+        assert!(Executive::apply_extrinsic(proof).is_err());
+        pallet_admin_utils::HashedAccountsEnabled::<node_subtensor_runtime::Runtime>::put(true);
+        let (unknown, first_key) = (0u8..=255)
+            .find_map(|seed| {
+                let pair = sr25519::Pair::from_seed(&[seed; 32]);
+                let descriptor = Descriptor {
+                    version: 1,
+                    scheme: Scheme::Sr25519,
+                    initial_commitment: key_commitment(Scheme::Sr25519, &pair.public().0),
+                };
+                let account = account_id(&descriptor);
+                (account != *AsRef::<[u8; 32]>::as_ref(&who)
+                    && subtensor_hashed::mldsa::rejects_legacy_public_keys(&account))
+                .then_some((AccountId::new(account), pair))
+            })
+            .expect("admissible first-spend account");
+        let _ = Balances::make_free_balance_be(&unknown, TaoBalance::new(1_000_000_000_000));
+        let first_spend = legacy_hashed_transfer(&unknown, &first_key);
+        assert!(Executive::apply_extrinsic(first_spend.clone()).is_err());
+        frame_support::assert_ok!(node_subtensor_runtime::PqKeys::set_ec_frozen(
+            node_subtensor_runtime::RuntimeOrigin::root(),
+            false
+        ));
+        Executive::apply_extrinsic(first_spend)
+            .expect("first spend accepted after thaw")
+            .expect("remark dispatches");
     });
 }

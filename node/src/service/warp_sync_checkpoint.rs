@@ -272,12 +272,7 @@ fn verify_recovery_justification(
             "duplicate recovery checkpoint voter".into(),
         ));
     }
-    let pq = authorities.iter().all(|(key, _)| key.scheme().is_some());
-    if !pq && authorities.iter().any(|(key, _)| key.scheme().is_some()) {
-        return Err(ServiceError::Other(
-            "mixed recovery checkpoint voter schemes".into(),
-        ));
-    }
+    let pq = authorities.iter().any(|(key, _)| key.scheme().is_some());
     let proof = sc_consensus_grandpa::GrandpaJustification::<Block>::decode_with_legacy(bytes)
         .map_err(|e| ServiceError::Other(format!("invalid recovery justification: {e}")))?;
     if proof.target() != (*header.number(), header.hash()) {
@@ -518,6 +513,61 @@ mod tests {
             Default::default(),
         );
         assert!(verify_recovery_justification(&wrong_header, 7, &voters, &proof).is_err());
+    }
+
+    #[test]
+    fn mixed_checkpoint_requires_votes_from_both_schemes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use sp_consensus_grandpa::{AuthoritySignature, Message, Precommit};
+        use sp_core::Pair as _;
+        use subtensor_pq_consensus::{GRANDPA_CONTEXT, PqAuthoritySignature};
+
+        let header = Header::new(
+            42,
+            H256::repeat_byte(1),
+            H256::repeat_byte(2),
+            H256::repeat_byte(3),
+            Default::default(),
+        );
+        let precommit = Precommit::<Header>::new(header.hash(), 42);
+        let payload = sp_consensus_grandpa::localized_payload(
+            1,
+            7,
+            &Message::<Header>::Precommit(precommit.clone()),
+        );
+        let legacy = sp_core::ed25519::Pair::from_seed(&[1; 32]);
+        let legacy_id = PqAuthorityId::Legacy(legacy.public().0);
+        let scheme = ConsensusSchemeId::MlDsa44;
+        let seed = [2; 32];
+        let pq = PqAuthorityId::new(scheme, scheme.public_from_seed(&seed).ok_or("seed")?)
+            .ok_or("PQ key")?;
+        let roster = vec![(legacy_id.clone(), 1), (pq.clone(), 1)];
+        let classical = (
+            precommit.clone(),
+            AuthoritySignature::Legacy(legacy.sign(&payload).into()),
+            legacy_id,
+        );
+        let pq_vote = (
+            precommit,
+            AuthoritySignature::Ml(
+                PqAuthoritySignature::new(
+                    scheme,
+                    scheme
+                        .sign(&seed, &payload, GRANDPA_CONTEXT, None)
+                        .ok_or("signature")?,
+                )
+                .ok_or("tagged signature")?,
+            ),
+            pq,
+        );
+        let check = |votes| {
+            let proof = (1u64, (header.hash(), 42u32, votes), Vec::<Header>::new()).encode();
+            verify_recovery_justification(&header, 7, &roster, &proof)
+        };
+        assert!(check(vec![classical.clone()]).is_err());
+        assert!(check(vec![pq_vote.clone()]).is_err());
+        check(vec![classical, pq_vote])?;
+        Ok(())
     }
 
     // Fresh warp-sync clients need a usable, proven checkpoint after the forced PQ handoff.

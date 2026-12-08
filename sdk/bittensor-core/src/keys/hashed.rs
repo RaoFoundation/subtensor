@@ -41,6 +41,27 @@ pub fn derive_hashed_v1_migration_seed(mini_secret: &[u8; 32]) -> Zeroizing<[u8;
     Zeroizing::new(hasher.finalize().into())
 }
 
+/// Scope fresh in-place migrations to the authorized source account, chain and
+/// destination scheme. Existing V1 keyfiles retain their original master.
+pub fn scope_hashed_v1_migration_seed(
+    source_seed: &[u8; 32],
+    account: &[u8; 32],
+    genesis: &[u8; 32],
+    algorithm: u8,
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    use blake2::{
+        digest::{consts::U32, KeyInit, Mac},
+        Blake2bMac,
+    };
+    let mut mac = <Blake2bMac<U32> as KeyInit>::new_from_slice(source_seed)
+        .map_err(|_| CoreError::Crypto("invalid BLAKE2b migration key length".into()))?;
+    mac.update(b"bittensor/hashed/v1/migration/scoped/v1");
+    mac.update(genesis);
+    mac.update(account);
+    mac.update(&[algorithm]);
+    Ok(Zeroizing::new(mac.finalize().into_bytes().into()))
+}
+
 /// Derive a deterministic 32-byte V1 rotating master seed from a Substrate mnemonic,
 /// optional password (`///...`), SURI path (`""`, `"//hard"`, `"/soft"`), and classical scheme.
 pub fn derive_substrate_suri_hashed_v1_seed(
@@ -459,7 +480,9 @@ impl Keypair {
         match hashed.descriptor.scheme {
             Scheme::Sr25519 => {
                 if hashed.generation == 0 {
-                    return Err(crypto_err("hashed message signing requires generation zero to be retired on chain first"));
+                    return Err(crypto_err(
+                        "hashed message signing requires generation zero to be retired on chain first",
+                    ));
                 }
                 let pair = hashed.pair_at(0)?;
                 envelope.extend_from_slice(&pair.public().0);
@@ -467,7 +490,9 @@ impl Keypair {
             }
             Scheme::Ed25519 => {
                 if hashed.generation == 0 {
-                    return Err(crypto_err("hashed message signing requires generation zero to be retired on chain first"));
+                    return Err(crypto_err(
+                        "hashed message signing requires generation zero to be retired on chain first",
+                    ));
                 }
                 let secret = hashed.ed_at(0)?;
                 envelope.extend_from_slice(&ed25519_public(&secret));
@@ -549,6 +574,22 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
     use crate::keys::{CRYPTO_HASHED, DEFAULT_SS58_FORMAT};
+
+    #[test]
+    fn scoped_migration_master_commits_to_chain_account_and_algorithm() -> Result<(), CoreError> {
+        let master = |account, genesis, algorithm| {
+            scope_hashed_v1_migration_seed(&[1; 32], &[account; 32], &[genesis; 32], algorithm)
+        };
+        let original = master(2, 3, KEY_ALG_HASHED_V1_SR25519)?;
+        assert_eq!(
+            hex::encode(&original[..]),
+            "963f06bc80f24c4a41c6d7a600af8ec63d0b2ebd548798ce4f03e3ddf4f46ad6"
+        );
+        assert_ne!(original, master(4, 3, KEY_ALG_HASHED_V1_SR25519)?);
+        assert_ne!(original, master(2, 4, KEY_ALG_HASHED_V1_SR25519)?);
+        assert_ne!(original, master(2, 3, KEY_ALG_HASHED_V1_ED25519)?);
+        Ok(())
+    }
 
     fn transaction_payload(
         account: &[u8; 32],

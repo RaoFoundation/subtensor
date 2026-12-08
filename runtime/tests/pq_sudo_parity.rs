@@ -364,3 +364,30 @@ fn ml_dsa_44_sudo_binds_freezes_and_executes_unfunded_during_freeze() {
         assert!(!pallet_pq_keys::EcFrozen::<Runtime>::get());
     });
 }
+
+// PROTECTED_REGRESSION: freeze cannot close the last usable Sudo route; changes require explicit human approval.
+#[test]
+fn freeze_rejects_missing_root_and_unusable_sudo_successors() {
+    let sudo = AccountId::new([10; 32]);
+    new_test_ext(sudo.clone(), vec![]).execute_with(|| {
+        pallet_sudo::Key::<Runtime>::kill();
+        assert_noop!(
+            PqKeys::set_ec_frozen(RuntimeOrigin::root(), true),
+            pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+        );
+        pallet_sudo::Key::<Runtime>::put(&sudo);
+        pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+        assert_noop!(
+            pallet_sudo::Pallet::<Runtime>::set_key(
+                RuntimeOrigin::signed(sudo.clone()),
+                Address::Id(AccountId::new([11; 32]))
+            ),
+            pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+        );
+        assert_noop!(
+            pallet_sudo::Pallet::<Runtime>::remove_key(RuntimeOrigin::signed(sudo.clone())),
+            pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+        );
+        assert_eq!(pallet_sudo::Key::<Runtime>::get(), Some(sudo));
+    });
+}

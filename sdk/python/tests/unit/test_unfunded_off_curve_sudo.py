@@ -70,6 +70,8 @@ class _FakeTransport(SubstrateConnection):
     async def query(self, module: str, storage_function: str, params=None, block_hash=None):
         if module == "AdminUtils" and storage_function == "HashedAccountsEnabled":
             return self._enabled
+        if module == "PqKeys" and storage_function == "EcFrozen":
+            return False
         if module == "Sudo" and storage_function == "Key":
             return self._sudo_ss58
         if module == "Proxy" and storage_function == "Proxies":

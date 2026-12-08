@@ -163,3 +163,11 @@ A quorum that depended on rolling P-384 stays ineligible until sufficient record
 - Can all clients support a 3.3 KiB signature, increased fees and changed metadata? Explicitly coordinate btcli/SDK, explorers, indexers, exchanges, Ledger and custody providers.
 - Should migration permit delegated/hashed, proxy, multisig and hotkey accounts, and how are those ownership statements proved?
 - Governance key replacement without permitting EC takeover is implemented via root-only `PqKeys::governance_recover(RecoveryTarget::{Native, H160}, PqScheme::{MlDsa65, SlhDsaShake128s}, pq_public)`; operational governance criteria and off-chain identity verification procedures still require policy sign-off before mainnet activation.
+
+### Freeze, recovery and release policy
+
+Root can enable and reverse the EC freeze. An existing V1 registration or in-place migration can spend using its verified rotating Sr25519 or Ed25519 commitment, including while the ordinary hashed-account switch is paused. First-use V1 registration through a signed spend and direct classical signatures remain blocked during freeze. Owner-proof migration accepts a V1 rotating destination or a supported conventional PQ commitment. P-384 commitment destinations remain blocked while frozen.
+
+Root may replace a live native, H160, Safe or registered alias authorization, including outside a freeze, without an owner proof. Existing delegates remain subject to the runtime's protected-account filters. The configured Aura fee recipient retains its AccountId across coldkey swaps. If depositing a fee would fall below the recipient's existential deposit, TAO uses the existing no-author burn path and an alpha fee uses the existing no-author alpha burn.
+
+This PR targets its current main base. If release-500 ships first, reconcile its transaction version and signing fixtures before releasing this runtime.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from hashlib import blake2b
@@ -49,6 +50,7 @@ from .errors import (
     ExtrinsicSubmissionRejected,
     MaxRetriesExceeded,
     RpcPolicyRejection,
+    StorageFunctionNotFound,
     SubstrateRequestException,
 )
 from .extrinsics import (
@@ -1611,18 +1613,21 @@ class SubstrateConnection:
                 migrated_v1 = False
                 if not mldsa:
                     try:
-                        migrated_v1 = (
-                            await self.query(
-                                "PqKeys",
-                                "MigratedAccounts",
-                                [keypair.ss58_address],
-                                block_hash=block_hash,
-                            )
-                            is not None
+                        migrated_v1 = await self.storage_exists(
+                            "PqKeys",
+                            "MigratedAccounts",
+                            [keypair.ss58_address],
+                            block_hash=block_hash,
                         )
-                    except Exception:
+                    except (AttributeError, KeyError, StorageFunctionNotFound):
                         migrated_v1 = False
-                if not migrated_v1:
+                frozen_v1 = False
+                if not mldsa and not migrated_v1:
+                    with suppress(AttributeError, KeyError, StorageFunctionNotFound):
+                        frozen_v1 = (
+                            await self.query("PqKeys", "EcFrozen", block_hash=block_hash) is True
+                        )
+                if not (migrated_v1 or frozen_v1):
                     raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
@@ -1765,8 +1770,10 @@ class SubstrateConnection:
         block_hash = (
             signing_snapshot.block_hash
             if signing_snapshot is not None
-            else (await self.get_chain_finalised_head() if mldsa else await self.get_chain_head())
+            else await self.get_chain_finalised_head()
         )
+        if not block_hash:
+            raise SubstrateRequestException("could not resolve finalized hashed signing state")
         snapshot = await self._hashed_snapshot_at(keypair, block_hash, call=call)
         if signing_snapshot is not None and not snapshot.same_authority(signing_snapshot):
             raise SubstrateRequestException(

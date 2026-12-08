@@ -55,3 +55,9 @@ Native and H160 commitment maps use the same transition logic. H160 commitments 
 Existing calls, signature variants 0–3, storage, errors, and binding behavior keep their numbering. The new unsigned/signed calls and errors are appended. The `spec_version` is unchanged in this branch pending the separately supplied pq-full integration SHA.
 
 Targeted benchmark definitions are present. Any provisional weight aliases or constants are **not reference measurements** and must not be presented as deployment-safe weights. CI/reference hardware must provide measured values and block-fit validation.
+
+## Recovery material and finality
+
+New in-place V1 migrations derive a rotating master from the source recovery material, the preserved AccountId, the chain genesis hash and the destination algorithm. Back up the original recovery material and record all three public parameters. Previously migrated wallets retain their original derivation. Online recovery checks the finalized descriptor before restoring a legacy keyfile. Anyone who obtains the original secret can derive these keys. The migration proof authorizes a destination commitment and provides no protection against theft of that secret.
+
+Receive payments to a migrated wallet at its preserved SS58 address. A descriptor-only address identifies a different account. Submit one rotating transaction at a time and wait for finality. An included dispatch failure can still consume the generation. After a timeout or reorg, check the finalized nonce, generation, commitment and account balance. If the original generation is still current, prefer rebroadcasting the identical signed transaction while its era is valid. A broadcast already revealed that generation's public key, even if the transaction never finalized.

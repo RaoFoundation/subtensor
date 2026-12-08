@@ -19,6 +19,11 @@ pub struct PqKeystore {
     inner: Arc<sc_keystore::LocalKeystore>,
 }
 
+enum PqSigningKey {
+    Canonical(Vec<u8>),
+    LegacySlh(Pair),
+}
+
 /// Keep PQ keys in distinct on-disk namespaces: LocalKeystore infers the
 /// classical secret algorithm from the conventional AURA/GRAN key type.
 const SLH_AURA_KEY_TYPE: KeyTypeId = KeyTypeId(*b"slha");
@@ -115,13 +120,11 @@ impl PqKeystore {
         Ok(public)
     }
 
-    fn sign_ml(
+    fn pq_signing_key(
         &self,
         id: KeyTypeId,
         authority: &PqAuthorityId,
-        msg: &[u8],
-        context: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<PqSigningKey>, Error> {
         let Some(scheme) = authority.scheme() else {
             return Ok(None);
         };
@@ -142,7 +145,7 @@ impl PqKeystore {
                     "stored PQ secret does not match public key".into(),
                 ));
             }
-            return Ok(scheme.sign(&secret, msg, context, None));
+            return Ok(Some(PqSigningKey::Canonical(secret)));
         }
 
         // Backwards-compatible lookup for legacy 32-byte SLH keys stored under slha/slhg.
@@ -159,10 +162,29 @@ impl PqKeystore {
                     "stored SLH secret does not match public key".into(),
                 ));
             }
-            return Ok(Some(pair.sign_with_context(msg, context).as_ref().to_vec()));
+            return Ok(Some(PqSigningKey::LegacySlh(pair)));
         }
 
         Ok(None)
+    }
+
+    fn sign_ml(
+        &self,
+        id: KeyTypeId,
+        authority: &PqAuthorityId,
+        msg: &[u8],
+        context: &[u8],
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let Some(scheme) = authority.scheme() else {
+            return Ok(None);
+        };
+        Ok(match self.pq_signing_key(id, authority)? {
+            Some(PqSigningKey::Canonical(secret)) => scheme.sign(&secret, msg, context, None),
+            Some(PqSigningKey::LegacySlh(pair)) => {
+                Some(pair.sign_with_context(msg, context).as_ref().to_vec())
+            }
+            None => None,
+        })
     }
 
     pub fn ml_proof_of_possession(
@@ -338,35 +360,46 @@ impl Keystore for PqKeystore {
             return false;
         }
         public_keys.iter().all(|(public, key_type)| {
-            let ml_type = match *key_type {
-                sp_application_crypto::key_types::AURA => ML_AURA_KEY_TYPE,
-                sp_application_crypto::key_types::GRANDPA => ML_GRANDPA_KEY_TYPE,
-                ML_AURA_KEY_TYPE | ML_GRANDPA_KEY_TYPE => *key_type,
+            use sp_application_crypto::key_types::{AURA, GRANDPA};
+            let consensus_type = match *key_type {
+                AURA | ML_AURA_KEY_TYPE => AURA,
+                GRANDPA | ML_GRANDPA_KEY_TYPE => GRANDPA,
                 _ => return self.inner.has_keys(&[(public.clone(), *key_type)]),
             };
-            let parsed_pq =
-                PqAuthorityId::from_raw_vec(public).filter(|key| key.scheme().is_some());
-            let has_canonical_ml = parsed_pq
-                .as_ref()
-                .is_some_and(|key| self.inner.has_keys(&[(key.encode(), ml_type)]));
-            let has_legacy_slh = parsed_pq.as_ref().is_some_and(|key| {
-                key.scheme() == Some(ConsensusSchemeId::SlhDsaShake128s)
-                    && self
-                        .inner
-                        .has_keys(&[(key.raw_public_bytes().to_vec(), storage_key_type(*key_type))])
-            });
-            has_canonical_ml
-                || has_legacy_slh
-                || self.inner.has_keys(&[(public.clone(), *key_type)])
-                || self
-                    .inner
-                    .has_keys(&[(public.clone(), storage_key_type(*key_type))])
-                || self.inner.keys(ml_type).is_ok_and(|keys| {
-                    keys.into_iter().any(|stored| {
-                        PqAuthorityId::from_raw_vec(&stored)
-                            .is_some_and(|key| key.scheme().is_some() && key.as_ref() == public)
-                    })
-                })
+            let available = |id: &PqAuthorityId| {
+                self.pq_signing_key(consensus_type, id)
+                    .is_ok_and(|key| key.is_some())
+            };
+            if let Some(authority) = PqAuthorityId::from_raw_vec(public) {
+                return match authority {
+                    PqAuthorityId::Legacy(bytes) => {
+                        *key_type == consensus_type
+                            && self.inner.has_keys(&[(bytes.to_vec(), consensus_type)])
+                    }
+                    authority => available(&authority),
+                };
+            }
+
+            // Older RPC clients supply raw keys. An untagged 32-byte key may
+            // belong to either the classical or the dedicated SLH namespace.
+            if public.len() == 32 {
+                if *key_type == consensus_type
+                    && self.inner.has_keys(&[(public.clone(), consensus_type)])
+                {
+                    return true;
+                }
+                return PqAuthorityId::new(ConsensusSchemeId::SlhDsaShake128s, public.clone())
+                    .is_some_and(|key| available(&key));
+            }
+            [
+                ConsensusSchemeId::MlDsa44,
+                ConsensusSchemeId::MlDsa65,
+                ConsensusSchemeId::MlDsa87,
+            ]
+            .into_iter()
+            .find(|scheme| scheme.public_len() == public.len())
+            .and_then(|scheme| PqAuthorityId::new(scheme, public.clone()))
+            .is_some_and(|key| available(&key))
         })
     }
 
@@ -895,6 +928,20 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn tagged_pq_key_in_classical_namespace_is_unavailable() {
+        let inner = Arc::new(LocalKeystore::in_memory());
+        let store = PqKeystore::new(inner.clone());
+        let authority = store
+            .generate_ml(AURA, ConsensusSchemeId::MlDsa44, Some("//Alice"))
+            .unwrap();
+        let encoded = authority.to_raw_vec();
+        Keystore::insert(&*inner, GRANDPA, "//Alice", &encoded).unwrap();
+        assert!(!store.has_keys(&[(encoded.clone(), GRANDPA)]));
+        Keystore::insert(&*inner, ML_GRANDPA_KEY_TYPE, "//Bob", &encoded).unwrap();
+        assert!(!store.has_keys(&[(encoded, GRANDPA)]));
     }
 
     #[test]

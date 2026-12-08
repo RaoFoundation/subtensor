@@ -674,6 +674,27 @@ fn derive_hashed_v1_migration_seed<'py>(
 }
 
 #[pyfunction]
+fn scope_hashed_v1_migration_seed<'py>(
+    py: Python<'py>,
+    seed: &[u8],
+    account: &[u8],
+    genesis: &[u8],
+    algorithm: u8,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let array = |bytes: &[u8]| {
+        <[u8; 32]>::try_from(bytes).map_err(|_| value_err("expected exactly 32 bytes"))
+    };
+    let seed = keys::scope_hashed_v1_migration_seed(
+        &array(seed)?,
+        &array(account)?,
+        &array(genesis)?,
+        algorithm,
+    )
+    .map_err(to_py_err)?;
+    Ok(PyBytes::new(py, seed.as_slice()))
+}
+
+#[pyfunction]
 #[pyo3(signature = (mnemonic, password=None, suri_path="", classical_scheme=0))]
 fn derive_substrate_suri_hashed_v1_seed<'py>(
     py: Python<'py>,
@@ -692,6 +713,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Keypair>()?;
     m.add_function(wrap_pyfunction!(hashed_v1_alg_byte, m)?)?;
     m.add_function(wrap_pyfunction!(derive_hashed_v1_migration_seed, m)?)?;
+    m.add_function(wrap_pyfunction!(scope_hashed_v1_migration_seed, m)?)?;
     m.add_function(wrap_pyfunction!(derive_substrate_suri_hashed_v1_seed, m)?)?;
     m.add("KEY_ALG_HASHED_V1_SR25519", keys::KEY_ALG_HASHED_V1_SR25519)?;
     m.add("KEY_ALG_HASHED_V1_ED25519", keys::KEY_ALG_HASHED_V1_ED25519)?;

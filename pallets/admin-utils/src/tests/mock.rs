@@ -446,6 +446,10 @@ impl pallet_subtensor::CommitmentsInterface<AccountId> for CommitmentsI {
 
 pub struct GrandpaInterfaceImpl;
 impl crate::GrandpaInterface<Test> for GrandpaInterfaceImpl {
+    fn authorities() -> sp_consensus_grandpa::AuthorityList {
+        Grandpa::grandpa_authorities()
+    }
+
     fn current_set_id() -> u64 {
         Grandpa::current_set_id()
     }
