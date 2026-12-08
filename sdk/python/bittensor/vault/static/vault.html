@@ -561,6 +561,7 @@
         // signs an inner and an outer): reset the capture state each time.
         finished = false;
         scanMode = "signature";
+        if (!moreComing) lastSignature = null;
         moreComing = Boolean(message.summary?.moreComing);
         document.body.classList.remove("scan-only");
         frames = message.frames || [];
