@@ -13,6 +13,7 @@ import asyncio
 import logging
 from dataclasses import replace
 from hashlib import blake2b
+from itertools import islice
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from ..mldsa import supports_fixed_profile
@@ -48,6 +49,7 @@ from .errors import (
 )
 from .extrinsics import (
     IMMORTAL,
+    FinalizedNonceEvidence,
     NonceCache,
     NonceInclusion,
     hashed_proof_length,
@@ -1403,21 +1405,29 @@ class SubstrateConnection:
         return int((account or {}).get("nonce", 0))
 
     async def _finalized_inclusion_nonce(
-        self, address: str, inclusion: NonceInclusion
-    ) -> tuple[int, int | None] | None:
+        self, address: str, candidates: list[NonceInclusion]
+    ) -> FinalizedNonceEvidence:
         finalized_hash = await self.get_chain_finalised_head()
         if not finalized_hash:
-            return None
+            return FinalizedNonceEvidence()
         finalized = await self.get_block_number(finalized_hash)
-        if finalized < inclusion.block_number:
-            return None
-        canonical_hash = await self.get_block_hash(inclusion.block_number)
-        if not canonical_hash:
-            return None
-        if canonical_hash != inclusion.block_hash:
-            return finalized, None
-        account = await self.query("System", "Account", [address], block_hash=finalized_hash)
-        return finalized, int((account or {}).get("nonce", 0))
+        orphaned = []
+        eligible = (inclusion for inclusion in candidates if inclusion.block_number <= finalized)
+        # An unusually deep fork can leave many orphaned receipts. Process a
+        # bounded prefix per reservation and remove those confirmed as orphaned.
+        for inclusion in islice(eligible, 8):
+            canonical_hash = await self._session.request(
+                "chain_getBlockHash", [inclusion.block_number]
+            )
+            if canonical_hash is None:
+                continue
+            if canonical_hash != inclusion.block_hash:
+                orphaned.append(inclusion.block_hash)
+                continue
+            account = await self.query("System", "Account", [address], block_hash=finalized_hash)
+            nonce = int((account or {}).get("nonce", 0))
+            return FinalizedNonceEvidence(tuple(orphaned), (inclusion, finalized, nonce))
+        return FinalizedNonceEvidence(tuple(orphaned))
 
     def track_mortal_nonces(self, address: str, first: int, count: int, deadline: int | None):
         return self._nonces.track_mortal_submission(address, first, count, deadline)

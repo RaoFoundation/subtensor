@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from hashlib import blake2b
 from itertools import chain
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 from ..sp_core import (
     CRYPTO_ECDSA,
@@ -113,6 +114,12 @@ class NonceInclusion:
     block_hash: str
 
 
+@dataclass(frozen=True)
+class FinalizedNonceEvidence:
+    orphaned_hashes: tuple[str, ...] = ()
+    canonical: tuple[NonceInclusion, int, int] | None = None
+
+
 class NonceCache:
     """Per-account next-nonce cache for pipelined submissions.
 
@@ -131,7 +138,7 @@ class NonceCache:
         finalized_nonce: Callable[[str], Awaitable[int]] | None = None,
         finalized_height: Callable[[], Awaitable[int]] | None = None,
         finalized_inclusion: Callable[
-            [str, NonceInclusion], Awaitable[tuple[int, int | None] | None]
+            [str, list[NonceInclusion]], Awaitable[FinalizedNonceEvidence]
         ]
         | None = None,
     ):
@@ -151,7 +158,14 @@ class NonceCache:
         self._inclusions: dict[str, dict[str, NonceInclusion]] = {}
         self._next_inclusion_check: dict[str, int] = {}
         self._finalized_inclusions: dict[str, NonceInclusion] = {}
-        self._lock = asyncio.Lock()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def _account_lock(self, address: str) -> asyncio.Lock:
+        lock = self._locks.get(address)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[address] = lock
+        return lock
 
     async def next_for(self, address: str, *, use_cache: bool = True) -> int:
         if not use_cache:
@@ -162,7 +176,7 @@ class NonceCache:
         """Reserve consecutive nonces atomically, including a Shield pair."""
         if count < 1:
             raise ValueError("nonce reservation must contain at least one transaction")
-        async with self._lock:
+        async with self._account_lock(address):
             observed = await self._session.request("account_nextIndex", [address])
             observed = await self._reconcile_inclusion(address, observed)
             await self._prune_finalized_gaps(address, observed)
@@ -199,29 +213,24 @@ class NonceCache:
         if confirmed is not None:
             candidates.append(confirmed)
         candidates.sort(key=lambda receipt: (receipt.block_number, receipt.nonce), reverse=True)
-        for inclusion in candidates:
-            try:
-                state = await self._finalized_inclusion(address, inclusion)
-            except SubstrateRequestException:
-                return observed
-            if state is None:
-                continue
-            finalized, finalized_nonce = state
-            if finalized_nonce is None:
-                pending.pop(inclusion.block_hash, None)
-                continue
-            self._remember_inclusion(self._finalized_inclusions, address, inclusion)
-            for block_hash, receipt in tuple(pending.items()):
-                if receipt.block_number <= inclusion.block_number:
-                    pending.pop(block_hash)
-            self._next_inclusion_check[address] = len(pending) + self._GAP_CLEANUP_INTERVAL
-            observed = max(observed, finalized_nonce)
-            if observed > inclusion.nonce:
-                return observed
-            return self._reopen_reaped_account(
-                address, observed, finalized, finalized_nonce, inclusion
-            )
-        return observed
+        try:
+            evidence = await self._finalized_inclusion(address, candidates)
+        except SubstrateRequestException:
+            return observed
+        for block_hash in evidence.orphaned_hashes:
+            pending.pop(block_hash, None)
+        if evidence.canonical is None:
+            return observed
+        inclusion, finalized, finalized_nonce = evidence.canonical
+        self._remember_inclusion(self._finalized_inclusions, address, inclusion)
+        for block_hash, receipt in tuple(pending.items()):
+            if receipt.block_number <= inclusion.block_number:
+                pending.pop(block_hash)
+        self._next_inclusion_check[address] = len(pending) + self._GAP_CLEANUP_INTERVAL
+        observed = max(observed, finalized_nonce)
+        if observed > inclusion.nonce:
+            return observed
+        return self._reopen_reaped_account(address, observed, finalized, finalized_nonce, inclusion)
 
     @staticmethod
     def _remember_inclusion(
@@ -435,7 +444,7 @@ class NonceCache:
 
     async def pin_if_unreserved(self, address: str, nonce: int) -> bool:
         """Pin an explicit nonce and report whether the caller owns the pin."""
-        async with self._lock:
+        async with self._account_lock(address):
             await self._prune_finalized_gaps(address)
             if self._nonce_is_reserved(address, nonce):
                 return False
@@ -510,7 +519,7 @@ class NonceCache:
         """
         # Do not clear the high-water mark while reserve() is awaiting an RPC
         # nonce sampled before this inclusion; that response may now be stale.
-        async with self._lock:
+        async with self._account_lock(address):
             latest = token is not None and self._tokens.get(address) is token
             if account_token is None:
                 if not latest:

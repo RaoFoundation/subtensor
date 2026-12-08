@@ -14,7 +14,9 @@ from bittensor._transport.contract import HashedSigningSnapshot, SignedExtrinsic
 from bittensor._transport.errors import ExtrinsicSubmissionRejected, SubstrateRequestException
 from bittensor._transport.extrinsics import (
     SHIELD_ENCRYPTION_OVERHEAD,
+    FinalizedNonceEvidence,
     NonceCache,
+    NonceInclusion,
     hashed_proof_length,
 )
 from bittensor._transport.interface import SubstrateConnection
@@ -470,7 +472,11 @@ async def test_shield_retry_reclaims_an_expired_pair_overlapping_the_first_avail
 @pytest.mark.parametrize("finalized", [False, True])
 async def test_inclusion_evidence_survives_a_newer_nonce_reservation(finalized):
     request = AsyncMock(return_value=3)
-    finalized_state = AsyncMock(return_value=(105, 0))
+    finalized_state = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 105, 0)
+        )
+    )
     cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
     cache.pin("account", 2)
     cache.track_mortal_submission("account", 2, 1, 105).finish()
@@ -497,9 +503,9 @@ async def test_inclusion_evidence_survives_a_newer_nonce_reservation(finalized):
 async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion(watched_to_finality):
     request = AsyncMock(return_value=3)
 
-    async def finalized_state(_address, inclusion):
-        assert inclusion.block_hash in ("0xfinal", "0xfork")
-        return (105, 0) if inclusion.block_hash == "0xfinal" else (105, None)
+    async def finalized_state(_address, receipts):
+        assert [receipt.block_hash for receipt in receipts] == ["0xfork", "0xfinal"]
+        return FinalizedNonceEvidence(("0xfork",), (receipts[1], 105, 0))
 
     cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
     cache.pin("account", 2)
@@ -532,7 +538,7 @@ async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion(watch
 async def test_finalized_inclusion_allows_nonce_reset_after_account_reaping():
     request = AsyncMock(return_value=3)
     finalized_height = AsyncMock(return_value=104)
-    inclusion_state = AsyncMock(return_value=None)
+    inclusion_state = AsyncMock(return_value=FinalizedNonceEvidence())
     cache = NonceCache(
         SimpleNamespace(request=request),
         finalized_height=finalized_height,
@@ -547,13 +553,54 @@ async def test_finalized_inclusion_allows_nonce_reset_after_account_reaping():
     request.return_value = 0
     assert await cache.next_for("account") == 3
 
-    inclusion_state.return_value = (104, 0)
+    inclusion_state.side_effect = lambda _address, receipts: FinalizedNonceEvidence(
+        canonical=(receipts[0], 104, 0)
+    )
     assert await cache.next_for("account") == 0
     assert await cache.next_for("account") == 1
     request.return_value = 2
     finalized_height.return_value = 105
     assert await cache.next_for("account") == 2
     assert await cache.next_for("account") == 4
+
+
+async def test_nonce_evidence_reads_one_finalized_head_and_bounds_hash_checks():
+    conn = SubstrateConnection("ws://unused.invalid")
+    conn.get_chain_finalised_head = AsyncMock(return_value="0xfinal")
+    conn.get_block_number = AsyncMock(return_value=20)
+    conn._session.request = AsyncMock(return_value="0xcanonical")
+    conn.query = AsyncMock()
+    receipts = [NonceInclusion(n, n, f"0xfork{n}") for n in reversed(range(40))]
+
+    evidence = await conn._finalized_inclusion_nonce("account", receipts)
+
+    conn.get_chain_finalised_head.assert_awaited_once()
+    conn.get_block_number.assert_awaited_once_with("0xfinal")
+    assert [call.args[1][0] for call in conn._session.request.await_args_list] == list(
+        range(20, 12, -1)
+    )
+    assert len(evidence.orphaned_hashes) == 8
+    conn.query.assert_not_awaited()
+
+
+async def test_nonce_reservations_for_other_accounts_do_not_wait_for_a_blocked_rpc():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def account_nonce(_method, addresses):
+        if addresses == ["blocked"]:
+            started.set()
+            await release.wait()
+        return 0
+
+    cache = NonceCache(SimpleNamespace(request=account_nonce))
+    blocked = asyncio.create_task(cache.next_for("blocked"))
+    try:
+        await started.wait()
+        assert await asyncio.wait_for(cache.next_for("independent"), timeout=1) == 0
+    finally:
+        release.set()
+        await blocked
 
 
 async def test_unfinalized_inclusion_preserves_original_nonce_until_its_era_expires():
