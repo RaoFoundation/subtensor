@@ -580,9 +580,9 @@
         "pallet": "SubtensorModule",
         "call": "register_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2856,
-        "end_line": 2863,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2854-L2863",
+        "line": 2768,
+        "end_line": 2775,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2766-L2775",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
