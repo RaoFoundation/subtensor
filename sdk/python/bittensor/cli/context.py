@@ -487,7 +487,8 @@ class AppContext:
         if self.uses_ledger_signer():
             self.output.message(
                 "MEV-shielded Ledger signing: two approvals on the device, each "
-                "within ~20 seconds — keep the Polkadot app open"
+                "within ~20 seconds; the second follows within a block — keep the "
+                "Polkadot app open"
             )
 
     def ledger_signer(self):
