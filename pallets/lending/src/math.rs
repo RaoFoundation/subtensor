@@ -73,7 +73,7 @@ pub fn saturate_u64(amount: Option<u128>) -> u64 {
 
 /// The value of `q` alpha at `price`: `floor(q * price)`, saturating at `u64::MAX`. This is the
 /// debt value of a short at the spot price, the notional its minimum size reads, and what it
-/// owes at the deregistration price.
+/// owes at the dissolution settlement price.
 #[must_use]
 pub fn value_floor(q: u64, price: Price) -> u64 {
     saturate_u64(mul_div_floor(u128::from(q), price.to_bits(), Q64))

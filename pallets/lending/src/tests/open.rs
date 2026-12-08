@@ -190,7 +190,7 @@ fn check_2_the_subnet_must_not_be_dissolving() {
             open(alice(), netuid, Q, COLLATERAL, 0),
             Error::<Test>::DissolutionInProgress
         );
-        // It wins over the emission set (the flag took the subnet out of it) and the amount.
+        // It wins over the amount check.
         assert_noop!(
             open(alice(), netuid, 0, 0, 0),
             Error::<Test>::DissolutionInProgress
@@ -207,47 +207,30 @@ fn check_2_the_subnet_must_not_be_dissolving() {
 }
 
 #[test]
-fn check_3_the_subnet_must_be_in_the_emission_set() {
+fn check_3_a_short_requires_start_call_but_not_the_other_emission_flags() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // A subnet that does not exist.
-        assert_noop!(
-            open(alice(), NetUid::from(77), Q, COLLATERAL, 0),
-            Error::<Test>::SubnetNotInEmission
-        );
-        // Root is never emitted to.
         assert_noop!(
             open(alice(), NetUid::ROOT, Q, COLLATERAL, 0),
             Error::<Test>::SubnetNotInEmission
         );
-        // Each condition of `get_subnets_to_emit_to`, one at a time.
+        // An absent subnet also has no first-emission block.
+        assert_noop!(
+            open(alice(), NetUid::from(77), Q, COLLATERAL, 0),
+            Error::<Test>::SubnetNotInEmission
+        );
+        // start_call is required: until then SubnetMovingPrice has its zero default.
         FirstEmissionBlockNumber::<Test>::remove(netuid);
-        assert_noop!(
-            open(alice(), netuid, Q, COLLATERAL, 0),
-            Error::<Test>::SubnetNotInEmission
-        );
-        FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
-
         SubtokenEnabled::<Test>::insert(netuid, false);
-        assert_noop!(
-            open(alice(), netuid, Q, COLLATERAL, 0),
-            Error::<Test>::SubnetNotInEmission
-        );
-        SubtokenEnabled::<Test>::insert(netuid, true);
-
         NetworkRegistrationAllowed::<Test>::insert(netuid, false);
         assert_noop!(
             open(alice(), netuid, Q, COLLATERAL, 0),
             Error::<Test>::SubnetNotInEmission
         );
-        // It wins over the amount check.
-        assert_noop!(
-            open(alice(), netuid, 0, 0, 0),
-            Error::<Test>::SubnetNotInEmission
-        );
-        NetworkRegistrationAllowed::<Test>::insert(netuid, true);
-
+        FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
         assert_ok!(open(alice(), netuid, Q, COLLATERAL, 0));
+        assert!(position(alice(), netuid).is_some());
+        assert_invariants();
     });
 }
 

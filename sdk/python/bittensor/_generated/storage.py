@@ -562,6 +562,7 @@ class Lending:
     HolderPositions = Item('Lending', 'HolderPositions', 'BoundedVec')
     TotalPositions = Item('Lending', 'TotalPositions', 'u32')
     SyntheticOutstanding = Item('Lending', 'SyntheticOutstanding', 'u64')
+    ShortSettlePrice = Item('Lending', 'ShortSettlePrice', 'FixedU128')
     ResidualAlpha = Item('Lending', 'ResidualAlpha', 'u64')
     ShortProceedsTotal = Item('Lending', 'ShortProceedsTotal', 'u64')
     LongLiftTotal = Item('Lending', 'LongLiftTotal', 'u64')

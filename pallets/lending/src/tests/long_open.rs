@@ -187,35 +187,39 @@ fn check_2_the_subnet_must_not_be_dissolving() {
 }
 
 #[test]
-fn check_3_the_subnet_must_be_in_the_emission_set() {
+fn check_3_only_root_is_excluded_and_emission_flags_do_not_gate_a_long_open() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        for missing in [NetUid::from(77), NetUid::ROOT] {
-            assert_noop!(
-                open_long(alice(), missing, LIFT, LONG_COLLATERAL),
-                Error::<Test>::SubnetNotInEmission
-            );
-        }
+        assert_noop!(
+            open_long(alice(), NetUid::ROOT, LIFT, LONG_COLLATERAL),
+            Error::<Test>::SubnetNotInEmission
+        );
+        assert_noop!(
+            open_long(alice(), NetUid::from(77), LIFT, LONG_COLLATERAL),
+            Error::<Test>::LongingDisabled
+        );
         FirstEmissionBlockNumber::<Test>::remove(netuid);
-        assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
-            Error::<Test>::SubnetNotInEmission
-        );
-        FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
         SubtokenEnabled::<Test>::insert(netuid, false);
-        assert_noop!(
-            open_long(alice(), netuid, LIFT, LONG_COLLATERAL),
-            Error::<Test>::SubnetNotInEmission
-        );
-        SubtokenEnabled::<Test>::insert(netuid, true);
         NetworkRegistrationAllowed::<Test>::insert(netuid, false);
-        // It wins over the amount check.
-        assert_noop!(
-            open_long(alice(), netuid, 0, 0),
-            Error::<Test>::SubnetNotInEmission
-        );
-        NetworkRegistrationAllowed::<Test>::insert(netuid, true);
         open_standard_long(alice(), netuid);
+        assert!(long(alice(), netuid).is_some());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn flipping_emission_flags_after_open_does_not_stop_a_long_charge_or_close() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        SubtokenEnabled::<Test>::insert(netuid, false);
+        NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        run_lending_to(1_801);
+        assert_eq!(long_charges().len(), 1);
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert!(long(alice(), netuid).is_none());
+        assert_invariants();
     });
 }
 

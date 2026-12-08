@@ -60,7 +60,7 @@ Deregistration ranking is unchanged: `get_network_to_prune` stays exactly as on 
 
 1. `IsLongingEnabled` is true, and the chain recorded the subnet's pool at the start of this block (`SPEC-v2.3.md` section 2). Otherwise `LongingDisabled`. No long opens in the block in which the first switch of the pallet is turned on (FILL-IN 10).
 2. The subnet is not being dissolved. Otherwise `DissolutionInProgress`.
-3. The subnet is in the emission set, meaning the coinbase emits to it now (`get_subnets_to_emit_to`). Otherwise `SubnetNotInEmission`.
+3. The subnet is not root. Otherwise `SubnetNotInEmission`. Emission eligibility is not an admission condition for either kind of long: opens work before `start_call`, with subtokens disabled, and with registration disallowed. A subnet with no start-of-block pool record, including one that does not exist, cannot open a position.
 4. The caller has no open long on this subnet. One long per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit: 32 positions, shorts and longs together; otherwise `TooManyPositions`. A short on the same subnet does not block a long.
 5. `L > 0` and the lift leaves `T_after > 0` and `R_after > 0`. Otherwise `InvalidAmount`.
 6. **Minimum size:** `L ≥ min_notional`, default **10 TAO** (the same parameter as shorts). Otherwise `BelowMinNotional`.
@@ -466,7 +466,7 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 8. **Deregistration.** Stakers repaid first, remainder to the holder, in a batched walk like the one of the shorts. Replaced on 2026-12-02 by decision 17 (the collateral gets a pro-rata share of the pot, not the frozen `SubnetMovingPrice`) and by decision 20 (one call, no batches).
 9. **Close.** Return exactly what was lifted. The price may move. No burning or creating alpha.
 10. **Enable.** Sudo switch, starting false, in the same style as `IsShortingEnabled`.
-11. **Eligibility.** Emission-set subnets only, one long per coldkey per subnet, minimum `L` of 10 TAO.
+11. **Eligibility.** All non-root subnets, independent of emission eligibility; one long per coldkey per subnet, minimum `L` of 10 TAO.
 12. **Shipping (2026-12-02 12:58 UTC).** Longs ship in the same runtime upgrade as shorts. Each side has its own sudo switch; both start off at genesis and after the upgrade. This replaces "shorts ship first, longs are a later upgrade".
 13. **Cover at open (2026-12-02 14:12 UTC).** `sale(A) ≥ M × L` values `A` on the pool after the lift, not before it. Replaced by decision 19. The rates are unchanged: the base rate of a long is `min(max(apr, y + m), cap)`, with no other term.
 14. **No top-ups (2026-12-02 14:14 UTC).** Neither side has a top-up: no `add_collateral`, no `add_long_collateral`, no `add_long_interest`. A position is opened, then closed in full, expired, defaulted or settled at deregistration. Collateral is fixed at open.

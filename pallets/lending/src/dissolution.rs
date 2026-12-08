@@ -19,10 +19,10 @@
 //!
 //! The order within the call:
 //!
-//! 1. The subnet's moving price (`SubnetMovingPrice`, the price the deregistration ranking
-//!    reads) is read once: `S_dereg`.
-//! 2. Every short is settled at `S_dereg`:
-//!    - it owes `q * S_dereg`. Of what its custody holds, that much (or all of it, if it
+//! 1. The slow average of the real buy-back cost price is read once. If no average was
+//!    recorded, the moving price (`SubnetMovingPrice`) supplies its starting value.
+//! 2. Every short is settled at that price:
+//!    - it owes `q * price`. Of what its custody holds, that much (or all of it, if it
 //!      holds less) is paid onto the subnet account and into the pot;
 //!    - the rest of custody goes back to the holder;
 //!    - `q` leaves `SyntheticOutstanding`, its proceeds leave `ShortProceedsTotal`, and the
@@ -76,7 +76,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, Event, LongCollateralTotal,
     LongLiftTotal, LongPositions, Pallet, Positions, ResidualAlpha, ShortProceedsTotal,
-    SyntheticOutstanding, WeightInfo,
+    ShortSettlePrice, SyntheticOutstanding, WeightInfo,
     longs::LongOf,
     math::{Price, mul_div_floor, pot_price, pro_rata_floor, value_floor},
     types::{Position, Side},
@@ -149,9 +149,10 @@ impl<T: Config> Pallet<T> {
                 weight(count)
             }
         };
-        // Two empty prefixes read, six books removed.
+        // Two empty prefixes and the settlement price read; seven removals, including the
+        // empty outstanding book and the settlement price.
         T::DbWeight::get()
-            .reads_writes(2, 6)
+            .reads_writes(3, 7)
             .saturating_add(part(
                 done.shorts,
                 <T as Config>::WeightInfo::settle_on_dissolution,
@@ -186,7 +187,8 @@ impl<T: Config> Pallet<T> {
             Self::drop_subnet_records(netuid);
             return done;
         }
-        let price = pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid);
+        let price = ShortSettlePrice::<T>::get(netuid)
+            .unwrap_or_else(|| pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid));
 
         for who in shorts {
             if let Some(pos) = Positions::<T>::get(netuid, &who) {
@@ -328,6 +330,7 @@ impl<T: Config> Pallet<T> {
         SyntheticOutstanding::<T>::remove(netuid);
         ResidualAlpha::<T>::remove(netuid);
         ShortProceedsTotal::<T>::remove(netuid);
+        ShortSettlePrice::<T>::remove(netuid);
         LongLiftTotal::<T>::remove(netuid);
         LongCollateralTotal::<T>::remove(netuid);
         BlockStartPools::<T>::remove(netuid);

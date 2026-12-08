@@ -150,8 +150,8 @@ pub fn begin_block_on(netuid: NetUid) {
     Lending::record_block_start_pool(netuid, System::block_number());
 }
 
-/// The moving price of `netuid`: the price the deregistration ranking reads, and the price
-/// a dissolution settles its shorts at.
+/// The moving price of `netuid`: the deregistration ranking reads it, and it seeds the
+/// price at which a dissolution settles the subnet's shorts.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }
@@ -988,6 +988,7 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
             .is_some()
         || DebtIndexes::<Test>::contains_key(netuid)
         || SyntheticOutstanding::<Test>::contains_key(netuid)
+        || crate::ShortSettlePrice::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)
         || ShortProceedsTotal::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)

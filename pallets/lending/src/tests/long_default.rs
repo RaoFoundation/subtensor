@@ -85,6 +85,28 @@ fn expired() -> (u64, u64, u64) {
 }
 
 #[test]
+fn a_long_expires_with_emission_flags_off() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        set_long_params(|params| params.max_long_duration_blocks = 7_200);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        pallet_subtensor::SubtokenEnabled::<Test>::insert(netuid, false);
+        pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        open_standard_long(alice(), netuid);
+        let opened = long(alice(), netuid).unwrap();
+        let staked = stake(alice(), netuid);
+        run_lending_to(7_201);
+        let Event::LongExpired { alpha_refunded, .. } = last_event() else {
+            panic!("the long expired");
+        };
+        assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
+        assert!(alpha_refunded < opened.collateral);
+        assert_no_long_left(alice(), netuid);
+        assert_invariants();
+    });
+}
+
+#[test]
 fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();

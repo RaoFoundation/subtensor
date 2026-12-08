@@ -431,7 +431,7 @@ fn quote_open_long_fails_as_the_open_would_before_it_reads_the_caller() {
         );
         assert_eq!(
             Lending::quote_open_long(NetUid::from(77), LIFT, LONG_COLLATERAL),
-            Err(Error::<Test>::SubnetNotInEmission.into())
+            Err(Error::<Test>::InvalidAmount.into())
         );
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         assert_eq!(

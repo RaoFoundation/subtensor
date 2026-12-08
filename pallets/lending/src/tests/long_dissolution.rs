@@ -19,7 +19,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, HolderPositions, TotalPositions, WeightInfo,
+    Event, HolderPositions, ShortSettlePrice, TotalPositions, WeightInfo,
     dissolution::{Dissolved, PotSplit},
     math::{pot_price, pro_rata_floor, value_floor},
 };
@@ -396,7 +396,8 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
             })
             .collect();
         set_moving(netuid, 0.08);
-        let frozen = moving(netuid);
+        step_lending(1);
+        let frozen = ShortSettlePrice::<Test>::get(netuid).unwrap();
         let pot_before = pot(netuid);
         let before = staker_balances();
         let alpha = begin(netuid).alpha;
@@ -470,7 +471,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::dissolution_weight(&done),
-            db.reads_writes(2, 6)
+            db.reads_writes(3, 7)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(3))
                 .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
         );
@@ -1023,4 +1024,183 @@ fn a_subnet_with_longs_only_and_no_stakers_still_finishes() {
         assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
         assert_invariants();
     });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastBlockLongOutcome {
+    lift: u64,
+    collateral: u64,
+    share: u64,
+    refund: u64,
+    holder_delta: i128,
+    staker_deltas: [i128; 4],
+    split: PotSplit,
+}
+
+/// Opens the largest cover-permitted lift on the same starting collateral and dissolves the
+/// subnet in the next block. `kind` zero is a walk-away long; one is a buying long. With no
+/// long, the fresh account keeps the same alpha as an ordinary staker throughout.
+fn last_block_long(kind: u8, covered: bool) -> LastBlockLongOutcome {
+    let mut out = LastBlockLongOutcome {
+        lift: 0,
+        collateral: 0,
+        share: 0,
+        refund: 0,
+        holder_delta: 0,
+        staker_deltas: [0; 4],
+        split: PotSplit {
+            pot: 0,
+            lifted: 0,
+            alpha: 0,
+        },
+    };
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        if !covered {
+            uncover_longs();
+        }
+        let who = holder(
+            50 + u64::from(kind) + 2 * u64::from(!covered),
+            netuid,
+            LONG_COLLATERAL,
+        );
+        begin_block_on(netuid);
+        let before = balance(&who);
+        let stakers_before = staker_balances();
+        let pool = Lending::live_pool(netuid);
+        let params = crate::LongParamsStore::<Test>::get();
+        let lending = crate::LendingParamsStore::<Test>::get();
+        let cap = u64::try_from(
+            u128::from(pool.tao) * u128::from(params.max_long_share_bps)
+                / (10_000 + u128::from(params.max_long_share_bps)),
+        )
+        .unwrap();
+        let permitted = |lift: u64| {
+            let lifted_alpha = crate::math::lifted_alpha(lift, pool.tao, pool.alpha).unwrap();
+            let lifted = crate::longs::LiftedPool {
+                tao: pool.tao,
+                alpha: pool.alpha,
+                lifted_tao: lift,
+                lifted_alpha,
+            };
+            Lending::dump_cover(netuid, &lifted, LONG_COLLATERAL, &params, &lending)
+                .is_some_and(|cover| LONG_COLLATERAL >= cover)
+        };
+        assert!(permitted(lending.min_notional));
+        let (mut low, mut high) = (lending.min_notional, cap);
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            if permitted(mid) {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let lift = low;
+        let above = crate::longs::LiftedPool {
+            tao: pool.tao,
+            alpha: pool.alpha,
+            lifted_tao: lift + 1,
+            lifted_alpha: crate::math::lifted_alpha(lift + 1, pool.tao, pool.alpha).unwrap(),
+        };
+        assert!(
+            lift == cap
+                || Lending::dump_cover(netuid, &above, LONG_COLLATERAL, &params, &lending)
+                    .is_none_or(|cover| LONG_COLLATERAL < cover)
+        );
+        let opened = if kind == 0 {
+            Some(open_long(who, netuid, lift, LONG_COLLATERAL))
+        } else if kind == 1 {
+            Some(open_buy_long(who, netuid, lift, LONG_COLLATERAL))
+        } else {
+            None
+        };
+        if let Some(opened) = opened {
+            assert_ok!(opened);
+        }
+        let position = if kind == 0 {
+            Some(long(who, netuid).unwrap())
+        } else if kind == 1 {
+            Some(buy_long(who, netuid).unwrap())
+        } else {
+            None
+        };
+        out.lift = lift;
+        out.collateral = position.map_or(LONG_COLLATERAL, |pos| pos.collateral);
+        let split = begin(netuid);
+        out.split = split;
+        out.share = share(&split, out.collateral);
+        // The open was in the preceding block; dissolution charges no interest.
+        step_lending(1);
+        let events = dissolve_rest(netuid);
+        if kind != u8::MAX {
+            let settled = settled_longs(&events);
+            assert_eq!(settled.len(), 1);
+            out.refund = settled[0].3;
+            let lift = if kind == 0 { out.lift } else { 0 };
+            assert_eq!(balance(&who), before + lift + out.refund);
+        }
+        out.holder_delta = i128::from(balance(&who)) - i128::from(before);
+        for (index, gain) in staker_gains(&stakers_before).into_iter().enumerate() {
+            out.staker_deltas[index] = i128::from(gain);
+        }
+    });
+    out
+}
+
+#[test]
+fn last_block_maximum_longs_have_the_documented_staker_effects() {
+    for kind in [0, 1] {
+        for covered in [true, false] {
+            let run = last_block_long(kind, covered);
+            let plain = last_block_long(u8::MAX, covered);
+            eprintln!(
+                "last-block long kind={kind} covered={covered}: {run:?}; plain-staker delta={}",
+                plain.holder_delta
+            );
+            // A long is not neutral for the other stakers. The lift takes alpha out of the
+            // pool. The settlement uses `pot + lifted` over that smaller alpha count, then
+            // the cleanup splits `pot - refund` over the alpha that excludes the collateral.
+            for (index, (actual, baseline)) in run
+                .staker_deltas
+                .into_iter()
+                .zip(plain.staker_deltas)
+                .enumerate()
+            {
+                let expected = pro_rata_floor(
+                    run.split.pot - run.refund,
+                    START_STAKE,
+                    run.split.alpha - u128::from(run.collateral),
+                );
+                let expected_baseline =
+                    pro_rata_floor(plain.split.pot, START_STAKE, plain.split.alpha);
+                assert!(
+                    (i128::from(baseline) - i128::from(expected_baseline)).abs() <= 1,
+                    "staker {index}, kind {kind}, covered {covered}: actual {baseline}, expected {expected_baseline}, long-run {expected}: {run:?}; plain {plain:?}"
+                );
+                assert!(
+                    (actual - i128::from(expected)).abs() <= 1,
+                    "staker {index}, kind {kind}, covered {covered}: {run:?}"
+                );
+                eprintln!(
+                    "staker {index}: long={actual}, no-long={baseline}, difference={}",
+                    actual - baseline
+                );
+            }
+            // A borrow keeps its lift plus the refund. A buying long receives only the refund.
+            let expected = if kind == 0 { run.lift } else { 0 };
+            assert_eq!(run.holder_delta, i128::from(expected + run.refund));
+            // This is a numerical boundary report, not a claim that the holder never wins.
+            // A long's collateral gets the same share as the same alpha staked, but the
+            // lift can improve every alpha's removal share by taking alpha out of the pool.
+            eprintln!(
+                "holder-minus-plain-staker={} rao",
+                run.holder_delta - plain.holder_delta
+            );
+            // `share >= lift` is not guaranteed by either cover setting. Dump cover limits
+            // the collateral needed for a dump; dissolution instead clamps the deducted debt
+            // to the collateral's pro-rata share. Zero cover merely allows a larger lift.
+            assert_eq!(run.refund, run.share.saturating_sub(run.lift));
+        }
+    }
 }

@@ -213,10 +213,47 @@ fn the_buying_long_has_its_own_switch() {
 }
 
 #[test]
+fn only_root_is_excluded_and_emission_flags_do_not_gate_a_buying_long_open() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_noop!(
+            open_buy_long(alice(), NetUid::ROOT, LIFT, LONG_COLLATERAL),
+            Error::<Test>::SubnetNotInEmission
+        );
+        assert_noop!(
+            open_buy_long(alice(), NetUid::from(77), LIFT, LONG_COLLATERAL),
+            Error::<Test>::BuyLongingDisabled
+        );
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        pallet_subtensor::SubtokenEnabled::<Test>::insert(netuid, false);
+        pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        assert!(buy_long(alice(), netuid).is_some());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn flipping_emission_flags_after_open_does_not_stop_a_buying_long_charge_or_close() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        pallet_subtensor::SubtokenEnabled::<Test>::insert(netuid, false);
+        pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        run_lending_to(1_801);
+        assert_eq!(long_charges().len(), 1);
+        assert_ok!(close(alice(), netuid));
+        assert!(buy_long(alice(), netuid).is_none());
+        assert_invariants();
+    });
+}
+
+#[test]
 fn the_checks_of_an_open_are_those_of_a_borrow_and_the_bought_alpha_covers_nothing() {
     new_test_ext().execute_with(|| {
         let netuid = buy_long_subnet();
-        // Size, minimum size and the emission set.
+        // Size and minimum size.
         assert_noop!(
             open_buy_long(alice(), netuid, 0, LONG_COLLATERAL),
             Error::<Test>::InvalidAmount
@@ -389,6 +426,25 @@ fn a_close_returns_more_alpha_after_a_rise_and_is_refused_under_water() {
         assert_eq!(stake(alice(), netuid), staked + collateral_returned);
         assert!(collateral_returned > 200 * RAO + bought * 4 / 10);
         assert_eq!(balance(&alice()), held);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_buying_long_expires_with_emission_flags_off() {
+    new_test_ext().execute_with(|| {
+        let netuid = buy_long_subnet();
+        set_long_duration(7_200);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        pallet_subtensor::SubtokenEnabled::<Test>::insert(netuid, false);
+        pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
+        run_lending_to(7_201);
+        assert!(lending_events().iter().any(|event| matches!(
+            event,
+            Event::BuyLongExpired { who, .. } if *who == alice()
+        )));
+        assert!(buy_long(alice(), netuid).is_none());
         assert_invariants();
     });
 }

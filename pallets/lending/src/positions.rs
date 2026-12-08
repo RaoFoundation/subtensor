@@ -246,6 +246,9 @@ impl<T: Config> Pallet<T> {
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
+        if outstanding == 0 {
+            crate::ShortSettlePrice::<T>::remove(netuid);
+        }
         Self::drop_idle_debt_index(netuid);
         Self::lower_proceeds_total(netuid, pos.proceeds);
         if residual > 0 {
@@ -403,16 +406,18 @@ impl<T: Config> Pallet<T> {
         done
     }
 
-    /// Checks 1 to 3 of an open: shorting is on, the subnet is not being dissolved and it is
-    /// in the emission set.
+    /// The admission checks of an open: shorting is on and the subnet is not being dissolved.
+    /// Root already excludes a subnet with no pool from the start-of-block records. Before
+    /// start_call the moving-price seed is zero, so a short must not open there.
     pub(crate) fn ensure_open_allowed(netuid: NetUid) -> DispatchResult {
         ensure!(IsShortingEnabled::<T>::get(), Error::<T>::ShortingDisabled);
         ensure!(
             !Self::is_dissolving(netuid),
             Error::<T>::DissolutionInProgress
         );
+        ensure!(!netuid.is_root(), Error::<T>::SubnetNotInEmission);
         ensure!(
-            pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
+            pallet_subtensor::FirstEmissionBlockNumber::<T>::get(netuid).is_some(),
             Error::<T>::SubnetNotInEmission
         );
         Ok(())

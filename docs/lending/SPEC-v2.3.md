@@ -23,7 +23,7 @@ A short lets an account bet that a subnet's alpha price will fall.
   * **default**: the collateral is gone;
   * **deregistration**: the subnet is dissolved.
 
-A short that pushes a subnet down until it is deregistered, then settles at the deregistration price and keeps the difference, is working as designed. That is a feature, not a bug.
+A short settles at a slow average of the real cost of buying its alpha back, not at a price a trade in the removal block can move. An ordinary short whose proceeds exceed that cost keeps the difference.
 
 Notation:
 
@@ -36,16 +36,16 @@ Notation:
 | `T` | live pool TAO of the subnet (`SubnetTAO`) |
 | `M` | cover multiple, `cover_bps / 10,000` |
 
-## 2. Prices: no new average; spot inside lending, SubnetMovingPrice for dereg settlement
+## 2. Prices: spot inside lending, a slow buy-back average for deregistration settlement
 
-Lending adds no price average. It adds no price storage to pallet-subtensor.
+Lending adds `ShortSettlePrice`, a per-subnet average used only for the dissolution settlement of shorts. It adds no price storage to pallet-subtensor.
 
 * **Spot** is the price of the subnet's pool, as the swap reports it. Inside lending, spot is the price for:
   * the minimum size (section 3), read at the start of the block of the open;
   * the cover (section 4), read at the start of the block of the open;
   * the utilisation `u` and the debt value that interest is charged on (section 7), read once per block.
 * **The start of a block** (update 31). The checks of an open read the spot price and the pool TAO as they were at the start of the block: after the chain's own block step, before any extrinsic of the block and before lending's own trades of the block. A buy or a sale earlier in the same block does not move them. The chain records them once per block for every live subnet, while any switch of the pallet is on.
-* **`SubnetMovingPrice`** is the price for the deregistration settlement (section 10). It is the price that `get_network_to_prune` ranks on. Lending reads it and never writes it.
+* **`ShortSettlePrice`** is the price for the deregistration settlement (section 10). `SubnetMovingPrice` remains the price that `get_network_to_prune` ranks on; lending reads it only to seed a new settlement average and never writes it.
 * **The deregistration ranking and the emission code do not change.** `get_network_to_prune` and the emission code stay exactly as on mainnet `main`. The diff to them must be zero.
 * **A short can change the emission of its subnet, through the alpha supply** (update 33). The emission code reads the subnet's total alpha supply. Alpha minted by an open short counts toward that supply (section 11). So an open short can move the subnet across a halving line, and the subnet's alpha emission is then halved while the short is open.
 
@@ -55,7 +55,7 @@ Lending adds no price average. It adds no price storage to pallet-subtensor.
 
 1. `IsShortingEnabled` is true, and the chain recorded the subnet's pool at the start of this block (section 2). Otherwise `ShortingDisabled`. The chain keeps the record only while a switch of the pallet is on, so no short opens in the block in which the first switch is turned on (`SPEC-longs.md`, FILL-IN 10).
 2. The subnet is not being dissolved. Otherwise `DissolutionInProgress`.
-3. The subnet is in the emission set, meaning the coinbase emits to it now (`get_subnets_to_emit_to`). Otherwise `SubnetNotInEmission`.
+3. The subnet is not root and has done `start_call`, so `FirstEmissionBlockNumber` exists. Otherwise `SubnetNotInEmission`. Before start_call `SubnetMovingPrice` has its zero default, so the settlement seed would be zero and a dissolution could let the short keep its proceeds without paying. Subtoken enablement and registration-allowed are not admission conditions. A subnet with no start-of-block pool record, including one that does not exist, cannot open a position. **Unresolved:** start_call does not initialize the moving price either, and tiny `b` leaves the same zero-seed hole immediately after it. The start_call check alone does not make this settlement safe.
 4. The caller has no open short on this subnet. One short per coldkey per subnet; otherwise `PositionExists`. The caller is also within the per-holder position limit: 32 positions, shorts and longs together; otherwise `TooManyPositions`. A long on the same subnet does not block a short: one coldkey may hold one of each.
 5. `q > 0` and the mint keeps alpha issuance within the 21M cap. Otherwise `InvalidAmount` / `AlphaSupplyCap`.
 6. The simulated sale pays at least `min_tao_out`. Otherwise `SlippageExceeded`.
@@ -276,7 +276,10 @@ The cleanup calls lending once, when it has counted the subnet's alpha and befor
 
 For the shorts:
 
-* `S_dereg` is the subnet's `SubnetMovingPrice`, the price that `get_network_to_prune` ranks on. It is read **once**, in the settlement call, and every short of the subnet is settled at it. It is not the spot price.
+* `S_dereg` is the subnet's `ShortSettlePrice`. For pool alpha reserve `A = SubnetAlphaIn`, unclamped spot price `spot`, and open shorts' owed alpha `S = SyntheticOutstanding`, the instantaneous buy-back price is `P_bb = spot × A / (A − S)`. This is the per-alpha cost of buying back all shorts as one group: buying `S` costs `TAO × S / (A − S)`, so each alpha costs `TAO / (A − S)`. Every short pays its pro-rata share of that group close. If `A ≤ S`, the average holds that block.
+* While shorts are open, lending's `on_initialize` advances the average once per block using the same factor as `SubnetMovingPrice`: `a = SubnetMovingAlpha × b / (b + EMAPriceHalvingBlocks)`, where `b` is the number of blocks since `FirstEmissionBlockNumber − 1`. The new value is `a × P_bb + (1 − a) × old`. With no first-emission block, it holds.
+* A new average is seeded at the subnet's current `SubnetMovingPrice`, then advances from the following block. It is frozen while the subnet is `PendingDissolution` or `Dissolving`. The entry is removed when the last short closes or the subnet's lending records are dropped. If settlement has no entry, it uses the moving-price seed.
+* Every short is settled at this frozen average, read once in the settlement call. It is not the spot price.
 * Each short owes `q × S_dereg`.
   * `min(q × S_dereg, custody)` is paid onto the subnet account and into the pot.
   * The rest of custody (`C + P`, minus what was paid) goes to the holder.
@@ -393,7 +396,7 @@ Each of these is checked in try-state and in tests.
 
 ## 15. Not in v2.3
 
-Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-block mint limit, partial close, increase, top-up of collateral, the rate exponent `k`, the settlement retry queue and forced settlement, the 7-day slow price and every other new price average, any change of the deregistration ranking, the rate tightening delay and pending parameters, a burn of TAO for interest, a pull from the holder's free balance at a close, a price-triggered default, interest at the deregistration settlement, and swap fees on the trades the chain makes for lending.
+Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-block mint limit, partial close, increase, top-up of collateral, the rate exponent `k`, the settlement retry queue and forced settlement, the 7-day slow price and every new price average except the dissolution settlement average, any change of the deregistration ranking, the rate tightening delay and pending parameters, a burn of TAO for interest, a pull from the holder's free balance at a close, a price-triggered default, interest at the deregistration settlement, and swap fees on the trades the chain makes for lending.
 
 ## 16. Decisions on the writing-time gaps (Jacob, 2026-12-02 UTC)
 
@@ -402,13 +405,16 @@ Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-bl
 3. **Work budgets:** sudo-settable, each clamped to a benchmarked hard maximum. Replaced on 2026-12-05 by update 35: there is no work budget.
 4. **`IsShortingEnabled` at launch:** false. Sudo switches it on.
 
-## 17. Updates (Jacob, 2026-12-02 to 2026-12-04 UTC)
+## 17. Updates (Jacob, 2026-12-02 to 2026-12-08 UTC)
+
+38. **Slow buy-back settlement and open admission (2026-12-08).** Shorts settle at `ShortSettlePrice`, the average specified in sections 2 and 10, not `q × SubnetMovingPrice`. The instantaneous price is the per-alpha cost of a single buy-back of all shorts, and each short pays its pro-rata share of that group close. All three open paths drop subtoken and registration-allowed requirements. Shorts still require `FirstEmissionBlockNumber`; longs and buying longs may open before start_call because they do not use this settlement seed. Closing, interest, expiry, default and dissolution still work after those flags flip. `get_subnets_to_emit_to` is unchanged and `lending_in_emission_set` remains for the market view. A fresh started subnet can still settle a real short at zero because registration leaves `SubnetMovingPrice` at zero and start_call does not set it; this behavior existed at `4ed1c51ea` and is retained, with a reproduction test. The open decision is whether to seed at the current buy-back price or omit the young-subnet `b / (b + h)` ramp for this average; neither change is implemented. Above parity this is visible too: the moving-price seed is capped at one TAO, but the average's live buy-back input is not capped, so its first slow step goes above one and below the instantaneous price. Settlement owes `q × average`, more than `q` at one TAO. No migration or storage-version change is needed, and `spec_version` stays 500.
+
 
 These updates are applied in the sections above.
 
-1. **No slow price.** The 7-day slow price is dropped. There is no new price average anywhere, and no new price storage in pallet-subtensor. Lending uses the pool's spot price: before the short's own sale for the minimum size and the cover, and block by block for the utilisation and the interest (sections 2, 3, 4 and 7).
+1. **No slow price inside lending.** The 7-day slow price is dropped. Lending uses the pool's spot price before the short's own sale for the minimum size and the cover, and block by block for the utilisation and the interest (sections 2, 3, 4 and 7). The separate `ShortSettlePrice` average is only for deregistration settlement.
 2. **Efficient accrual.** Interest is accrued with per-subnet running sums, with no work per position per block (section 7).
-3. **Deregistration settlement price.** `S_dereg` is the frozen `SubnetMovingPrice`, the price that the deregistration ranking reads (section 10).
+3. **Deregistration settlement price.** `S_dereg` is the frozen slow average of the real buy-back cost price. `SubnetMovingPrice` remains the deregistration-ranking price and seeds a new average (section 10).
 4. **Expiry.** Unchanged: an automatic full close with no slippage bound. Holders should close before expiry with their own limit (section 9). Update 12 changes what happens when the full close cannot be paid.
 5. **Cap.** No new rule. The cap is shared by every short on a subnet, and 1% is the size of the experiment at launch (section 5).
 6. **Deregistration ranking and emission.** The ranking code and the emission code are unchanged from `main`, with a diff of zero. The emission of a subnet can still change through its alpha supply: see update 33.

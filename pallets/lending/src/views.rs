@@ -85,7 +85,7 @@ pub struct MarketView {
     /// The base rate of a long, in bps: the same rule and the same parameters as the base
     /// rate of a short.
     pub long_base_rate_bps: u32,
-    /// Whether the coinbase emits to the subnet now: positions open only then.
+    /// Whether the coinbase emits to the subnet now. This does not gate opening a position.
     pub in_emission_set: bool,
     /// Whether the subnet is being dissolved.
     pub is_dissolving: bool,

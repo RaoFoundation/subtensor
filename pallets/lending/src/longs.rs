@@ -172,18 +172,15 @@ impl<T: Config> Pallet<T> {
         pallet_subtensor::Pallet::<T>::lending_sim_sell(netuid, AlphaBalance::from(alpha)).to_u64()
     }
 
-    /// Checks 1 to 3 of an open of a long: longing is on, the subnet is not being dissolved
-    /// and it is in the emission set.
+    /// The admission checks of an open of a long: longing is on and the subnet is not
+    /// being dissolved. Root already excludes a subnet with no pool from the records.
     pub(crate) fn ensure_long_open_allowed(netuid: NetUid) -> DispatchResult {
         ensure!(IsLongingEnabled::<T>::get(), Error::<T>::LongingDisabled);
         ensure!(
             !Self::is_dissolving(netuid),
             Error::<T>::DissolutionInProgress
         );
-        ensure!(
-            pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
-            Error::<T>::SubnetNotInEmission
-        );
+        ensure!(!netuid.is_root(), Error::<T>::SubnetNotInEmission);
         Ok(())
     }
 

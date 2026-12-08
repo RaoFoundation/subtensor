@@ -55,8 +55,8 @@ impl<T: Config> Pallet<T> {
         <T as Config>::PalletId::get().into_sub_account_truncating(seed)
     }
 
-    /// Checks 1 to 3 of an open of a buying long: buying longs are on, the subnet is not
-    /// being dissolved and it is in the emission set.
+    /// The admission checks of an open of a buying long: buying longs are on and the subnet
+    /// is not being dissolved. Root already excludes a subnet with no pool from the records.
     pub(crate) fn ensure_buy_long_open_allowed(netuid: NetUid) -> DispatchResult {
         ensure!(
             IsBuyLongingEnabled::<T>::get(),
@@ -66,10 +66,7 @@ impl<T: Config> Pallet<T> {
             !Self::is_dissolving(netuid),
             Error::<T>::DissolutionInProgress
         );
-        ensure!(
-            pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
-            Error::<T>::SubnetNotInEmission
-        );
+        ensure!(!netuid.is_root(), Error::<T>::SubnetNotInEmission);
         Ok(())
     }
 

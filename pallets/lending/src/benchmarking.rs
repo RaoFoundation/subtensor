@@ -154,8 +154,8 @@ fn setup_subnet<T: Config>(netuid: NetUid) {
     TotalStake::<T>::mutate(|total| *total = total.saturating_add(TaoBalance::from(POOL_TAO)));
     pallet_subtensor_swap::PalSwapInitialized::<T>::insert(netuid, true);
     pallet_subtensor_swap::FeeRate::<T>::insert(netuid, 33);
-    // The moving price a dissolution settles at: at spot, so a settled short pays both the
-    // stakers' pot and its holder.
+    // The moving price seeds the dissolution settlement average: at spot, so a settled short
+    // pays both the stakers' pot and its holder.
     SubnetMovingPrice::<T>::insert(
         netuid,
         I96F32::saturating_from_num(Pallet::<T>::spot_price(netuid)),

@@ -691,6 +691,121 @@ fn the_base_rate_follows_twice_the_root_proportion_plus_the_margin() {
     });
 }
 
+/// Open after start_call with the other emission flags off, then run a lifecycle outcome.
+/// A separate helper removes FirstEmissionBlockNumber to test flips after an open.
+fn with_emission_flags_off(run: impl FnOnce(NetUid)) {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        SubtokenEnabled::<Test>::insert(netuid, false);
+        pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        open_standard(alice(), netuid);
+        run(netuid);
+    });
+}
+
+#[test]
+fn a_short_opens_charges_and_closes_with_emission_flags_off() {
+    with_emission_flags_off(|netuid| {
+        let before = position(alice(), netuid).unwrap().collateral;
+        run_lending_to(short_charge_block(alice(), netuid));
+        let charged = position(alice(), netuid).unwrap();
+        assert!(charged.collateral < before);
+        let Event::InterestCharged { tao, .. } = last_event() else {
+            panic!("the short was charged");
+        };
+        assert_eq!(tao, before - charged.collateral);
+        let expected_refund = charged.proceeds + charged.collateral
+            - Lending::buy_cost(netuid, Q, Fee::Normal).unwrap();
+        let held = balance(&alice());
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
+        ));
+        let Event::PositionClosed { refund, .. } = last_event() else {
+            panic!("the short closed");
+        };
+        assert_eq!(balance(&alice()), held + refund);
+        assert!(refund <= expected_refund);
+        assert!(
+            expected_refund - refund < 100_000,
+            "refund {refund}, quoted refund {expected_refund}"
+        );
+        assert!(position(alice(), netuid).is_none());
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn flipping_emission_flags_after_open_does_not_stop_a_charge_or_close() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        SubtokenEnabled::<Test>::insert(netuid, false);
+        pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
+        run_lending_to(short_charge_block(alice(), netuid));
+        assert_eq!(charges().len(), 1);
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
+        ));
+        assert!(position(alice(), netuid).is_none());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_short_expires_with_emission_flags_off() {
+    with_emission_flags_off(|netuid| {
+        run_lending_to(50_401);
+        assert!(position(alice(), netuid).is_none());
+        assert!(lending_events().iter().any(|event| matches!(
+            event,
+            Event::ShortExpired { who, .. } if *who == alice()
+        )));
+        assert_eq!(TotalPositions::<Test>::get(), 0);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_short_defaults_with_emission_flags_off() {
+    with_emission_flags_off(|netuid| {
+        let issuance = alpha_issuance(netuid);
+        let opened = position(alice(), netuid).unwrap();
+        let first_at = short_charge_block(alice(), netuid);
+        let first = flat_interest(&opened, netuid, 2_000, first_at - 1);
+        leave_collateral(alice(), netuid, first.owed + 1);
+        run_lending_to(first_at);
+        run_lending_to(short_charge_block(alice(), netuid));
+        assert!(alpha_issuance(netuid) < issuance);
+        assert!(position(alice(), netuid).is_none());
+        assert!(lending_events().iter().any(|event| matches!(
+            event,
+            Event::ShortDefaulted { who, .. } if *who == alice()
+        )));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_short_settles_on_dissolution_with_emission_flags_off() {
+    with_emission_flags_off(|netuid| {
+        let expected_price = moving(netuid);
+        let events = dissolve_to_completion(netuid);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ShortSettledOnDissolution { who, price, .. }
+                if *who == alice() && *price == expected_price
+        )));
+        assert!(!has_lending_records(netuid));
+        assert_invariants();
+    });
+}
+
 // A default refunds nothing (decision of 2026-12-04). When the proceeds buy back all of
 // `q` with TAO to spare, that TAO goes into the pool: it is counted in the pool's TAO, and
 // the holder's balance does not move.
@@ -1047,7 +1162,8 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         walks(
             Lending::on_initialize(3_599),
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(Lending::short_charges_weight(5)),
+                .saturating_add(Lending::short_charges_weight(5))
+                .saturating_add(<Test as frame_system::Config>::DbWeight::get().reads_writes(5, 1)),
         );
         // The last block of the end window of the five shorts: the index and five ends.
         // The last end drops the subnet's index.
@@ -1071,7 +1187,10 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
         walks(
             weight,
             idle.saturating_add(<() as WeightInfo>::step_debt_indexes(1))
-                .saturating_add(Lending::short_expiries_weight(5)),
+                .saturating_add(Lending::short_expiries_weight(5))
+                .saturating_add(
+                    <Test as frame_system::Config>::DbWeight::get().reads_writes(13, 1),
+                ),
         );
     });
 }

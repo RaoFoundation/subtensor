@@ -50,13 +50,10 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    pub fn update_moving_price(netuid: NetUid) {
-        let Some(first_emission_block) = FirstEmissionBlockNumber::<T>::get(netuid) else {
-            // Basket price protection needs a live fast anchor even before start_call.
-            // The slow emission/pruning EMA must not accumulate a pre-start history.
-            Self::update_fast_moving_price(netuid);
-            return;
-        };
+    /// The weight of the new price in the next step of the subnet's slow price average.
+    /// `None` before the subnet's start call: its slow average does not advance then.
+    pub fn moving_price_step(netuid: NetUid) -> Option<U64F64> {
+        let first_emission_block = FirstEmissionBlockNumber::<T>::get(netuid)?;
         let blocks_since_start_call = U64F64::saturating_from_num({
             // start_call records the following block as the first emission block.
             let start_call_block = first_emission_block.saturating_sub(1);
@@ -70,9 +67,20 @@ impl<T: Config> Pallet<T> {
         // by half.
         let halving_time = EMAPriceHalvingBlocks::<T>::get(netuid);
         let current_ma_unsigned = U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get());
-        let alpha: U64F64 = current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
-            blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
-        ));
+        Some(
+            current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
+                blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
+            )),
+        )
+    }
+
+    pub fn update_moving_price(netuid: NetUid) {
+        let Some(alpha) = Self::moving_price_step(netuid) else {
+            // Basket price protection needs a live fast anchor even before start_call.
+            // The slow emission/pruning EMA must not accumulate a pre-start history.
+            Self::update_fast_moving_price(netuid);
+            return;
+        };
         // Because alpha = b / (b + h), where b and h > 0, alpha < 1, so 1 - alpha > 0.
         // We can use unsigned type here: U96F32
         let one_minus_alpha: U64F64 = U64F64::saturating_from_num(1.0).saturating_sub(alpha);

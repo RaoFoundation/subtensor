@@ -489,7 +489,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (33, 13): ErrorInfo('HashedAccounts', 'RegistrationDepositTooHigh', "The current registration reserve exceeds the sponsor's approved maximum."),
     (34, 0): ErrorInfo('Lending', 'ShortingDisabled', 'Shorting is off: no short opens. Also in the block in which the first switch of the pallet was turned on: that block has no record of the pool at its start, and shorts open from the next block.'),
     (34, 1): ErrorInfo('Lending', 'DissolutionInProgress', 'The subnet is being dissolved: its positions are settled by the dissolution alone, so none opens or closes.'),
-    (34, 2): ErrorInfo('Lending', 'SubnetNotInEmission', 'The subnet is not in the emission set: a position opens only on a subnet the coinbase emits to now.'),
+    (34, 2): ErrorInfo('Lending', 'SubnetNotInEmission', 'A short cannot open on root or before start_call; a long cannot open on root.'),
     (34, 3): ErrorInfo('Lending', 'PositionExists', 'The caller already has a position of this side on this subnet.'),
     (34, 4): ErrorInfo('Lending', 'TooManyPositions', 'The caller already holds the most positions one coldkey may hold.'),
     (34, 5): ErrorInfo('Lending', 'NoPosition', 'The caller has no position of this side on this subnet.'),

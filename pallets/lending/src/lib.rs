@@ -28,18 +28,20 @@
 //! Shorts, longs and buying longs each have their own switch, off until root turns it on.
 //! A short has its own cover, cap and duration; the two kinds of long share theirs. The
 //! interest parameters, the minimum size, the per-holder limit and the
-//! schedule of charges and ends are shared.
+//! schedule of charges and ends are shared. Any non-root subnet with a pool may be used,
+//! though shorts additionally require start_call. Subtoken and registration eligibility do
+//! not gate an open.
 //!
 //! The chain charges the interest of a position once in every charge window, and ends a
 //! position that has reached its maximum duration in the day after it, each at a random
 //! block that the hash of the parent block decides at that block ([`schedule`]). No one
 //! knows the block ahead of time.
 //!
-//! The pallet keeps no price average and no pool of its own. Inside lending the price is the
-//! pool's spot price and the swap's own simulation; a dissolution settles at the subnet's
-//! moving price. The pallet reads them, the live pool and the emission set from
-//! `pallet_subtensor`, and trades through its swap, so every quote and every execution use
-//! the one curve the chain trades on.
+//! The pallet keeps a slow buy-back price average for dissolution settlement and no pool of
+//! its own. Inside lending the price is the pool's spot price and the swap's own simulation;
+//! a dissolution settles shorts at their subnet's slow buy-back price. The pallet reads the
+//! live pool from `pallet_subtensor`, and trades through its swap, so every quote and
+//! every execution uses the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
 //!   below;
@@ -241,6 +243,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
+    /// The slow average buy-back price at which a subnet's open shorts settle at dissolution.
+    #[pallet::storage]
+    pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
+
     /// Minted alpha that defaulted shorts could not buy back, in rao. It stays in the
     /// subnet's alpha issuance and is never burned.
     #[pallet::storage]
@@ -374,7 +380,7 @@ pub mod pallet {
         /// until the close goes through or the short defaults.
         ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
-        /// the subnet's moving price at the settlement. `paid` went into the subnet's pot
+        /// the slow buy-back price used by the settlement. `paid` went into the subnet's pot
         /// and `refund` back to the holder. The settlement charged no interest.
         ShortSettledOnDissolution {
             who: T::AccountId,
@@ -539,8 +545,7 @@ pub mod pallet {
         /// The subnet is being dissolved: its positions are settled by the dissolution alone,
         /// so none opens or closes.
         DissolutionInProgress,
-        /// The subnet is not in the emission set: a position opens only on a subnet the
-        /// coinbase emits to now.
+        /// A short cannot open on root or before start_call; a long cannot open on root.
         SubnetNotInEmission,
         /// The caller already has a position of this side on this subnet.
         PositionExists,
@@ -642,6 +647,7 @@ pub mod pallet {
         /// their storage access (`Self::block_start_weight`). The hook has no upper bound
         /// fixed in advance: its weight follows the positions that fire.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
+            let short_settle_price = Self::update_short_settle_prices();
             let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
@@ -655,6 +661,7 @@ pub mod pallet {
                 }
             };
             <T as Config>::WeightInfo::on_initialize_idle()
+                .saturating_add(short_settle_price)
                 .saturating_add(Self::block_start_weight(recorded))
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
                 .saturating_add(part(expired.shorts, Self::short_expiries_weight))
