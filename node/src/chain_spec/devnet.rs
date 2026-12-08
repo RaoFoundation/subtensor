@@ -20,6 +20,11 @@ pub fn devnet_config() -> Result<ChainSpec, String> {
         },
     )
     .with_name("Bittensor")
+    .with_boot_nodes(vec![
+        "/ip4/84.32.55.71/tcp/30333/p2p/12D3KooWP7qJm6CgV1MSGGS8xsRr7cpwnJ9FLfDvxEcb9FxLWSPU"
+            .parse()
+            .unwrap(),
+    ])
     .with_protocol_id("bittensor")
     .with_id("bittensor")
     .with_chain_type(ChainType::Development)
