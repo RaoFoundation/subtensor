@@ -640,6 +640,29 @@ async def test_account_reaping_does_not_reopen_a_nonce_with_signing_in_progress(
     assert await conn.get_account_next_index(address) == 3
 
 
+async def test_rejected_replacement_for_consumed_nonce_does_not_create_an_owner():
+    request = AsyncMock(return_value=3)
+    finalized = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 105, 0)
+        )
+    )
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized)
+    cache.pin("account", 2)
+    replacement = cache.track_nonce_replacement("account", 2)
+    assert replacement is not None
+    cache.finish_nonce_replacement("account", 2, replacement, None, rejected=True)
+    assert cache.receipt_tokens("account", 2) == (None, None)
+
+    assert await cache.reserve("account", managed=True) == 3
+    cache.track_mortal_submission("account", 3, 1, 110).finish()
+    await cache.included(
+        "account", 3, cache.token("account"), block_number=100, block_hash="0xoriginal"
+    )
+    request.return_value = 0
+    assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 4]
+
+
 async def test_unwatched_finalized_progress_recovers_from_a_later_account_reset(monkeypatch):
     request = AsyncMock(return_value=2)
     account_state = AsyncMock(return_value=(100, 2))

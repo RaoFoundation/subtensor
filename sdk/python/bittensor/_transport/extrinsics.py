@@ -105,6 +105,7 @@ class NonceReplacements:
     pending: int = 0
     deadline: int = 0
     immortal: bool = False
+    original_released: bool = False
 
 
 @dataclass(frozen=True)
@@ -320,9 +321,11 @@ class NonceCache:
         for nonce in sorted(owners.keys() | replacements.keys()):
             if not finalized_nonce <= nonce <= consumed_through:
                 continue
-            deadline = self._reusable_after(address, nonce)
             owner = owners.get(nonce)
             replacement = replacements.get(nonce)
+            if owner is None and replacement is not None:
+                replacement.original_released = True
+            deadline = self._reusable_after(address, nonce)
             if (owner is not None and owner.deadline is None) or (
                 replacement is not None and replacement.immortal
             ):
@@ -410,8 +413,6 @@ class NonceCache:
         if replacements is None:
             replacements = NonceReplacements()
             self._replacements[address][nonce] = replacements
-            # The original owner may still be preparing its signature.
-            self._mortal.setdefault(address, {}).setdefault(nonce, MortalNonce(None))
         replacements.pending += 1
         return replacements
 
@@ -435,7 +436,7 @@ class NonceCache:
                 replacements.deadline = max(replacements.deadline, deadline)
         if not (replacements.pending or replacements.deadline or replacements.immortal):
             tracked.pop(nonce)
-            if nonce not in self._mortal.get(address, {}):
+            if replacements.original_released and nonce not in self._mortal.get(address, {}):
                 self._record_gap(address, nonce, nonce + 1)
 
     def _forget_expired_consumed_nonces(
@@ -463,7 +464,11 @@ class NonceCache:
                 return None
             deadline = owner.deadline
         if replacements is not None:
-            if replacements.pending or replacements.immortal:
+            if (
+                replacements.pending
+                or replacements.immortal
+                or (owner is None and not replacements.original_released)
+            ):
                 return None
             deadline = max(deadline, replacements.deadline)
         return deadline or None
@@ -547,8 +552,11 @@ class NonceCache:
         replacements = self._replacements.get(address, {})
         for nonce in range(first, first + count):
             owners.pop(nonce, None)
-            if nonce not in replacements:
+            replacement = replacements.get(nonce)
+            if replacement is None:
                 self._record_gap(address, nonce, nonce + 1)
+            else:
+                replacement.original_released = True
 
     def _record_gap(self, address: str, first: int, end: int) -> None:
         gaps = self._gaps.get(address, ())
