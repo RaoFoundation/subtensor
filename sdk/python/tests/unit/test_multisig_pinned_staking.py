@@ -10,7 +10,7 @@ from bittensor._generated.runtime_apis import StakeInfoRuntimeApi, SwapRuntimeAp
 from bittensor._transport.contract import CallBytes
 from bittensor.executor import _compose_intent_call
 from bittensor.hashed import _call_variants, descriptor_value
-from bittensor.intents import Batch
+from bittensor.intents import Batch, BurnedRegister
 from bittensor.intents.multisig import MultisigExecute, MultisigIntentAdapter
 from bittensor.intents.proxy import ExecuteProxyAnnounced
 from bittensor.intents.staking import (
@@ -148,6 +148,15 @@ async def test_subsequent_approval_preserves_price_amount_and_guards(setup, sche
     chain.runtime_call = AsyncMock(side_effect=AssertionError("unexpected quote"))
     _, again = await _compose_intent_call(chain, adapter, dev_wallet("//Bob"))
     assert again["multisig_call_data"] == original["multisig_call_data"]
+
+
+async def test_registration_approval_keeps_the_approved_limit(setup):
+    chain, _ = setup
+    chain.seed("SubtensorModule", "Burn", [1], 10**9)
+    adapter, original = await opening(chain, BurnedRegister(1, register(chain, 4, 92)))
+    chain.seed("SubtensorModule", "Burn", [1], 2 * 10**9)
+    _, later = await _compose_intent_call(chain, adapter, dev_wallet("//Bob"))
+    assert later["multisig_call_data"] == original["multisig_call_data"]
 
 
 @pytest.mark.parametrize("wrapper", ["batch", "proxy", "announced", "crowdloan"])

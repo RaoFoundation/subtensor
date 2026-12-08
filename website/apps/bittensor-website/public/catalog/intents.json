@@ -606,7 +606,7 @@
               "description": "decimal string, for amounts too large for an exact float"
             }
           ],
-          "description": "Maximum registration cost accepted, burn and lock together; the call fails rather than paying more. Defaults to the current cost plus `rate_tolerance`."
+          "description": "Maximum registration cost accepted, burn plus collateral requirement; the call fails rather than paying more. Defaults to the current cost plus `rate_tolerance`."
         },
         "rate_tolerance": {
           "type": "number",

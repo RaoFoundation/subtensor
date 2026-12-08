@@ -575,7 +575,10 @@ def register_subnet(
         300, "--pow-timeout", min=1, max=3600, help="Maximum mining time in seconds."
     ),
     max_burn: Optional[str] = typer.Option(
-        None, "--max-burn", help=BurnedRegister.field_help("max_burn_tao")
+        None,
+        "--max-burn",
+        help="Maximum TAO registration cost accepted, burn plus collateral requirement "
+        "(exact decimal); defaults to the current cost plus 5%.",
     ),
 ):
     """Register a hotkey on a subnet by paying the registration cost.
@@ -594,11 +597,10 @@ def register_subnet(
     `btcli subnets burn-cost`.
 
     Netuid 0 registers on the root network: the cost is fully recycled, no
-    prior stake is needed, and a full root network prunes its lowest-staked
-    member to make room.
+    prior stake is needed, a full root network prunes its lowest-staked
+    member to make room, and --max-burn does not apply.
     """
     app_ctx: AppContext = ctx_of(ctx)
-    hotkey = app_ctx.resolve_address("hotkey_ss58", hotkey_ss58)
     if max_burn is not None and (pow or netuid == 0):
         app_ctx.output.error(
             "pass `--pow` or `--max-burn`, not both"
@@ -606,6 +608,7 @@ def register_subnet(
             else "`--max-burn` is unavailable on root"
         )
         raise typer.Exit(2)
+    hotkey = app_ctx.resolve_address("hotkey_ss58", hotkey_ss58)
     if pow:
         if netuid == 0:
             app_ctx.output.error("PoW registration is unavailable on root")

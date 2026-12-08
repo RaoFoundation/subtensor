@@ -1116,11 +1116,14 @@ class TestResolveHotkeySs58:
             return None
 
         monkeypatch.setattr(cli_context.AppContext, "submit", capture)
-        result = invoke("subnets", "register", "--netuid", "18", "--hotkey", "hotkey1")
+        result = invoke(
+            "subnets", "register", "--netuid", "18", "--hotkey", "hotkey1", "--max-burn", "2.5"
+        )
         assert result.exit_code == 0, result.output
         assert len(captured) == 1
         assert captured[0].op == "burned_register"
         assert captured[0].hotkey_ss58 == alt_hotkey
+        assert captured[0].max_burn_tao == Balance.from_tao("2.5")
 
     def test_set_auto_stake_resolves_local_hotkey_name(
         self, fake: FakeSubstrate, monkeypatch, alt_hotkey: str
@@ -1200,6 +1203,19 @@ class TestPowRegistration:
         monkeypatch.setattr(Client, "mine_pow_registration", mine)
         result = invoke("subnets", "register", "--netuid", "0", "--pow", "--yes")
         assert result.exit_code == 2, result.output
+        assert not fake.submissions
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["--netuid", "1", "--pow"], "pass --pow or --max-burn, not both"),
+            (["--netuid", "0"], "--max-burn is unavailable on root"),
+        ],
+    )
+    def test_max_burn_requires_a_burned_registration(self, fake, args, message):
+        result = invoke("subnets", "register", *args, "--max-burn", "1", "--yes")
+        assert result.exit_code == 2
+        assert message in result.output
         assert not fake.submissions
 
     def test_cli_refreshes_fresh_proof_when_difficulty_increases(self, fake, monkeypatch):
