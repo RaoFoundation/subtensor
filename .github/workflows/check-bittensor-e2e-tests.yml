@@ -188,7 +188,7 @@ jobs:
             "$trusted_builder" "$manifest" "$GITHUB_OUTPUT" 32
           else
             # One-time bootstrap until this PR lands. This is the same strict
-            # all-112 round-robin matrix enforced by the repository test.
+            # all-113 round-robin matrix enforced by the repository test.
             .rust-sdk-e2e-manifest/.github/scripts/build-bittensor-e2e-matrix.py \
               "$manifest" "$GITHUB_OUTPUT" 32
           fi
