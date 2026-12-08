@@ -336,6 +336,7 @@ class Substrate(Protocol):
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
@@ -746,9 +747,7 @@ class RpcSubstrate:
                 call,
                 keypair,
                 nonce=nonce,
-                era={"period": period}
-                if era_start is None
-                else {"period": period, "current": era_start},
+                era=_era(period, era_start),
                 hashed_generation_offset=hashed_generation_offset,
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}
@@ -784,6 +783,7 @@ class RpcSubstrate:
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
@@ -813,7 +813,7 @@ class RpcSubstrate:
                 call,
                 keypair,
                 nonce=nonce,
-                era={"period": period} if period is not None else None,
+                era=_era(period, era_start) if period is not None else None,
                 **(
                     {"hashed_signing_snapshot": hashed_signing_snapshot}
                     if hashed_signing_snapshot is not None
@@ -1102,6 +1102,11 @@ class RpcSubstrate:
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
         )
+
+
+def _era(period: int, era_start: Optional[int]) -> dict:
+    """A mortal era of ``period`` blocks, counted from ``era_start`` if given."""
+    return {"period": period} if era_start is None else {"period": period, "current": era_start}
 
 
 def _unwrap_key(key):

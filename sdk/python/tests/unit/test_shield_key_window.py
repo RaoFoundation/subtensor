@@ -146,6 +146,7 @@ async def test_no_new_block_still_submits_with_the_current_key(monkeypatch, bloc
     )
     # The key was read at block 100, where signing left the chain.
     assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
+    assert substrate.submissions[-1][2]["era_start"] == substrate.finalized
 
 
 @pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "stateless-pq"])
@@ -277,10 +278,13 @@ async def test_carrier_is_not_broadcast_once_the_key_expired(head, broadcast):
         b"carrier",
         Keypair.create_from_seed(bytes([7]) * 32),
         nonce=5,
+        period=8,
+        era_start=99,
         shield_key_expires_at=103,
         wait_for_inclusion=False,
         wait_for_finalization=False,
     )
+    assert conn.create_signed_extrinsic.await_args.kwargs["era"] == {"period": 8, "current": 99}
     assert result.success is broadcast
     assert conn.submit_extrinsic.await_count == int(broadcast)
     # Nothing reached the pool, so the next submission must not skip the nonce.

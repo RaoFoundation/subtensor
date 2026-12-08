@@ -1631,6 +1631,8 @@ class Executor:
             keypair,
             nonce=nonce,
             period=period,
+            # The carrier expires with its inner extrinsic, so it cannot land without it.
+            era_start=era_start,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
             shield_key_expires_at=key_expires_at,

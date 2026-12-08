@@ -486,12 +486,15 @@ class FakeSubstrate:
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = None,
+        era_start: Optional[int] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
         options = {"nonce": nonce, "period": period}
+        if era_start is not None:
+            options["era_start"] = era_start
         if shield_key_expires_at is not None:
             options["shield_key_expires_at"] = shield_key_expires_at
         if hashed_signing_snapshot is not None:
