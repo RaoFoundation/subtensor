@@ -435,8 +435,8 @@ def protect_account(
 
     Spawns a keyless pure proxy controlled by this wallet with a mandatory
     announcement delay, optionally grants zero-delay restricted allows, and
-    announces a coldkey swap that moves stake/subnets/identity onto the
-    protected account. Re-running with new --delay/--allow/--disallow queues
+    swaps this coldkey into the protected account, moving its stake, subnets
+    and identity. Re-running with new --delay/--allow/--disallow queues
     the changes as delayed announcements.
     """
     app_ctx: AppContext = ctx_of(ctx)

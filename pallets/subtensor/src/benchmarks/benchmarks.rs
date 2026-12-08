@@ -631,12 +631,16 @@ mod pallet_benchmarks {
         let new_coldkey: T::AccountId = account("new_coldkey", 0, 0);
         let new_coldkey_hash: T::Hash = <T as frame_system::Config>::Hashing::hash_of(&new_coldkey);
 
-        let ed = <T as pallet_balances::Config>::ExistentialDeposit::get();
-        let swap_cost = Subtensor::<T>::get_key_swap_cost();
-        add_balance_to_coldkey_account::<T>(&coldkey, swap_cost + ed);
-
-        #[extrinsic_call]
-        _(RawOrigin::Signed(coldkey), new_coldkey_hash);
+        #[block]
+        {
+            assert!(
+                Subtensor::<T>::announce_coldkey_swap(
+                    RawOrigin::Signed(coldkey).into(),
+                    new_coldkey_hash
+                )
+                .is_err()
+            );
+        }
     }
 
     #[benchmark]
@@ -644,12 +648,16 @@ mod pallet_benchmarks {
         let coldkey: T::AccountId = account("old_coldkey", 0, 0);
         let new_coldkey: T::AccountId = account("new_coldkey", 0, 0);
 
-        let ed = <T as pallet_balances::Config>::ExistentialDeposit::get();
-        let swap_cost = Subtensor::<T>::get_key_swap_cost();
-        add_balance_to_coldkey_account::<T>(&coldkey, swap_cost + ed);
-
-        #[extrinsic_call]
-        _(RawOrigin::Signed(coldkey), new_coldkey);
+        #[block]
+        {
+            assert!(
+                Subtensor::<T>::announce_coldkey_swap_v2(
+                    RawOrigin::Signed(coldkey).into(),
+                    new_coldkey
+                )
+                .is_err()
+            );
+        }
     }
 
     #[benchmark]
@@ -772,12 +780,7 @@ mod pallet_benchmarks {
         helpers::seed_coldkey_swap_leases::<T>(netuid, &old_coldkey, &new_coldkey);
 
         #[extrinsic_call]
-        _(
-            RawOrigin::Root,
-            old_coldkey.clone(),
-            new_coldkey.clone(),
-            swap_cost,
-        );
+        _(RawOrigin::Signed(old_coldkey.clone()), new_coldkey);
 
         assert!(!ColdkeySwapDisputes::<T>::contains_key(&old_coldkey));
     }

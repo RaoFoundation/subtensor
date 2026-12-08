@@ -398,15 +398,6 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
         )
         .spend(Spend::Bounded(one))
         .touches([netuid]),
-        // Intent op stays `announce_coldkey_swap`; the Python/Rust intent wraps
-        // cleartext V2 (validated + reserved before the fee). Legacy hash-only
-        // `announce_coldkey_swap` remains raw-only.
-        "announce_coldkey_swap" => make(
-            SignerRole::Coldkey,
-            "SubtensorModule",
-            "announce_coldkey_swap_v2",
-            record([("new_coldkey", s(bob_cold.clone()))]),
-        ),
         "associate_evm_key" => make(
             SignerRole::Hotkey,
             "SubtensorModule",
@@ -878,6 +869,14 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             record([("netuid", u(netuid))]),
         )
         .touches([netuid]),
+        "swap_coldkey" => make(
+            SignerRole::Coldkey,
+            "SubtensorModule",
+            "swap_coldkey",
+            record([("new_coldkey", s(bob_cold.clone()))]),
+        )
+        .spend(Spend::Unbounded)
+        .affects_all_subnets(),
         "swap_coldkey_announced" => make(
             SignerRole::Coldkey,
             "SubtensorModule",

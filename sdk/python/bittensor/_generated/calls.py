@@ -226,12 +226,12 @@ class SubtensorModule:
 
     @staticmethod
     def announce_coldkey_swap(new_coldkey_hash: 'H256') -> Call:
-        'Announces a coldkey swap using the BlakeTwo256 hash of the new coldkey.  Legacy commitment path: keeps the destination secret until `swap_coldkey_announced` reveals it. Does **not** validate or reserve the destination (that requires cleartext — use [`Self::announce_coldkey_swap_v2`]). Prefer V2 for merges into already-used destinations and for pre-fee admission checks.  It can be reannounced after a delay of `ColdkeySwapReannouncementDelay` following the first valid execution block of the original announcement.  The dispatch origin of this call must be the original coldkey that made the announcement.  * `new_coldkey_hash`: BlakeTwo256 hash of the destination coldkey.  The `ColdkeySwapAnnounced` event is emitted on successful announcement.'
+        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
         return Call('SubtensorModule', 'announce_coldkey_swap', {'new_coldkey_hash': new_coldkey_hash})
 
     @staticmethod
     def announce_coldkey_swap_v2(new_coldkey: 'AccountId32') -> Call:
-        'Announces a coldkey swap with the cleartext destination account.  Validates the destination (and combined swap work) before charging the announcement fee, then exclusively reserves that account for the delay so a third party cannot register it as a hotkey. The on-chain announcement stores a BlakeTwo256 commitment to the destination and its policy-import eligibility at announcement time. Every call creates or renews that reservation, so every call pays the key-swap cost, including reannouncements.  Prefer this over [`Self::announce_coldkey_swap`] when merging into an already-used coldkey or when pre-fee refusal of bad destinations matters.  * `new_coldkey`: Destination coldkey (validated before any fee).'
+        'Announced coldkey swaps are closed to new announcements.  # Note This function is deprecated; please migrate to `swap_coldkey`. Announcements made before it closed can still be executed, disputed or cleared.'
         return Call('SubtensorModule', 'announce_coldkey_swap_v2', {'new_coldkey': new_coldkey})
 
     @staticmethod
@@ -461,7 +461,7 @@ class SubtensorModule:
 
     @staticmethod
     def reset_coldkey_swap_keep_locked(coldkey: 'AccountId32') -> Call:
-        'Reset a coldkey swap while retaining its recovery lock.  Clears the announcement and active dispute. The coldkey may announce again, dispute, execute the new swap, or submit an encrypted transaction, but cannot clear the announcement to unlock itself or make unrelated calls. Uses the existing dispute entry with block zero.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for while keeping it locked.'
+        'Reset a coldkey swap while retaining its recovery lock.  Clears the announcement and active dispute. New announcements are closed, so the coldkey can only submit encrypted transactions and remove its own proxy announcements until a full reset. Uses the existing dispute entry with block zero.  The dispatch origin of this call must be root.  * `coldkey`: The coldkey to reset the swap for while keeping it locked.'
         return Call('SubtensorModule', 'reset_coldkey_swap_keep_locked', {'coldkey': coldkey})
 
     @staticmethod
@@ -491,7 +491,7 @@ class SubtensorModule:
 
     @staticmethod
     def schedule_swap_coldkey(new_coldkey: 'AccountId32') -> Call:
-        'Schedules a coldkey swap operation to be executed at a future block.  # Note This function is deprecated; please migrate to `announce_coldkey_swap` / `coldkey_swap`.'
+        'Schedules a coldkey swap operation to be executed at a future block.  # Note This function is deprecated; please migrate to `swap_coldkey`.'
         return Call('SubtensorModule', 'schedule_swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod
@@ -655,9 +655,9 @@ class SubtensorModule:
         return Call('SubtensorModule', 'swap_basket_many', {'hotkey': hotkey, 'legs': legs})
 
     @staticmethod
-    def swap_coldkey(old_coldkey: 'AccountId32', new_coldkey: 'AccountId32', swap_cost: 'TaoBalance') -> Call:
-        "Performs an arbitrary coldkey swap for any coldkey.  Only callable by root as it doesn't require an announcement and can be used to swap any coldkey."
-        return Call('SubtensorModule', 'swap_coldkey', {'old_coldkey': old_coldkey, 'new_coldkey': new_coldkey, 'swap_cost': swap_cost})
+    def swap_coldkey(new_coldkey: 'AccountId32') -> Call:
+        "Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.  Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.  The `ColdkeySwapped` event is emitted on successful swap."
+        return Call('SubtensorModule', 'swap_coldkey', {'new_coldkey': new_coldkey})
 
     @staticmethod
     def swap_coldkey_announced(new_coldkey: 'AccountId32') -> Call:

@@ -26,9 +26,9 @@ export default function Page() {
           <h2 className={styles.subtitle}>What changes</h2>
           <p>
             V500 raises the runtime <code>spec_version</code> from <strong>499</strong> to{' '}
-            <strong>500</strong>. The <code>transaction_version</code> stays at <strong>2</strong>.
-            Relative to V499, this release adds no new runtime calls, storage migrations, or
-            parameter changes.
+            <strong>500</strong>. The <code>transaction_version</code> goes from <strong>2</strong>{' '}
+            to <strong>3</strong>. Relative to V499, this release adds no new runtime calls, storage
+            migrations, or parameter changes.
           </p>
           <p>
             Once the upgrade activates, refresh runtime metadata and rebuild signing payloads

@@ -10,9 +10,9 @@ from .base import Intent
 from .batch import Batch
 from .children import DecreaseTake, IncreaseTake, SetChildkeyTake, SetChildren, SetTake
 from .coldkey import (
-    AnnounceColdkeySwap,
     ClearColdkeySwapAnnouncement,
     DisputeColdkeySwap,
+    SwapColdkey,
     SwapColdkeyAnnounced,
 )
 from .collateral import AddCollateral, SetMinCollateral
@@ -128,7 +128,6 @@ __all__ = [
     "AddProxy",
     "AddStake",
     "AddStakeLimit",
-    "AnnounceColdkeySwap",
     "AnnounceProxyCall",
     "AssociateEvmKey",
     "AssociateHotkey",
@@ -221,6 +220,7 @@ __all__ = [
     "StartCall",
     "SwapBasket",
     "SwapBasketMany",
+    "SwapColdkey",
     "SwapColdkeyAnnounced",
     "SwapHotkey",
     "SwapStake",

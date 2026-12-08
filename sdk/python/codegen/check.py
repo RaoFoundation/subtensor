@@ -106,14 +106,14 @@ RAW_ONLY: dict[str, set[str]] = {
         "batch_reveal_weights",
         # PoW registration — out of scope by design
         "register",
-        # coldkey swap: V2 announce/execute/clear/dispute/release are wrapped by
-        # intents; these remain raw — legacy hash announce, deprecated schedule,
-        # or root-only (reset, arbitrary swap)
+        # coldkey swap: swap/execute/clear/dispute/release are wrapped by
+        # intents; these remain raw — the closed announce calls, deprecated
+        # schedule, or root-only reset
         "announce_coldkey_swap",
+        "announce_coldkey_swap_v2",
         "reset_coldkey_swap",
         "reset_coldkey_swap_keep_locked",
         "schedule_swap_coldkey",
-        "swap_coldkey",
         "swap_hotkey_v2",
         # locks / liquidity-adjacent (lock_stake, move_lock, set_perpetual_lock,
         # set_reject_locked_alpha are wrapped by lock intents)

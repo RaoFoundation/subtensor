@@ -1,23 +1,8 @@
-"""Coldkey swap: migrate everything a coldkey owns to a new coldkey.
+"""Coldkey swap: migrate everything a coldkey owns to a new coldkey in one call.
 
-The safe, non-deprecated flow is two steps:
-
-  1. ``announce_coldkey_swap`` publishes the cleartext destination via
-     ``announce_coldkey_swap_v2`` (validated and reserved before the fee) and
-     records the block at which the swap becomes executable (now + the chain's
-     announcement delay). The on-chain announcement stores a BlakeTwo256
-     commitment to that key and its policy-import eligibility at announcement
-     time. The legacy hash-only ``announce_coldkey_swap`` extrinsic
-     remains available for raw callers that must keep the destination secret.
-  2. after that delay, ``swap_coldkey_announced`` reveals/confirms the new
-     coldkey and performs the swap (merging into the destination if it is
-     already in use).
-
-An announcement can be cleared before execution, and a coldkey holder can
-dispute a swap they did not initiate (freezing it for governance to resolve) —
-the recovery path if a coldkey is compromised. The older one-shot
-``schedule_swap_coldkey`` and the root-only ``swap_coldkey`` / ``reset_coldkey_swap``
-stay raw-only on purpose.
+New announcements are closed. A swap announced earlier is still finished with
+``swap_coldkey_announced``, and can be cleared or disputed; a V2 announcement's
+destination reservation can be released.
 """
 
 from __future__ import annotations
@@ -26,43 +11,34 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .._generated import calls
+from ._money import UNBOUNDED, Spend
 from .base import Intent
 from .registry import register
 
 
 @register
 @dataclass
-class AnnounceColdkeySwap(Intent):
-    """Announce (commit to) a coldkey swap; executable after the chain's delay.
+class SwapColdkey(Intent):
+    """Swap this coldkey to a new coldkey, immediately.
 
-    Step one of the two-step coldkey migration: publishes ``new_coldkey_ss58``
-    (validated before any fee — destination must not be a hotkey, must not
-    hold active locks, and the combined swap work must fit one call) and
-    starts the chain's announcement delay. After the delay, run the
-    ``swap_coldkey_announced`` intent to move EVERYTHING this coldkey owns
-    (balance, stake, subnets) to the new key, merging with any assets the
-    destination already holds; check timing with the
-    ``coldkey_swap_announcement`` read. Every announcement, including a
-    re-announcement after the chain's reannouncement delay, charges the
-    key-swap cost (0.1 TAO, recycled). While an announcement is pending, the chain
-    blocks every other signed extrinsic from this coldkey — only the
-    swap-related calls and shielded (encrypted) submission go through — so the
-    account is operationally locked for the full delay. Before announcing, be
-    certain you control the new coldkey and have its mnemonic backed up. A
-    pending announcement can be cancelled with
-    ``clear_coldkey_swap_announcement``, and the legitimate holder can freeze
-    an unauthorized one with ``dispute_coldkey_swap``.
+    Moves the signing coldkey's transferable TAO, stake, locks, subnet
+    ownership, and hotkeys to ``new_coldkey_ss58``, merging with any assets
+    the destination already holds. Reserved TAO, such as proxy deposits, and
+    proxy grants stay with the old coldkey. The destination must differ from the
+    signing coldkey, must not be a hotkey, must not hold active locks or keep a
+    different lock mode on a subnet where the signing coldkey holds a lock, and
+    the combined swap work must fit one call.
+    Only a completed swap is charged the key-swap cost (0.1 TAO, recycled).
+    Irreversible once included. Before swapping, be certain you control the
+    new coldkey and have its mnemonic backed up.
     """
 
-    op = "announce_coldkey_swap"
+    op = "swap_coldkey"
     signer = "coldkey"
-    wraps = (("SubtensorModule", "announce_coldkey_swap_v2"),)
+    wraps = (("SubtensorModule", "swap_coldkey"),)
 
     new_coldkey_ss58: str = field(
-        metadata={
-            "help": "Coldkey that will take over everything this coldkey owns once the "
-            "swap executes; validated and reserved before the announcement fee is charged."
-        }
+        metadata={"help": "Coldkey receiving everything this coldkey owns."}
     )
     hashed_descriptor: Optional[str] = field(
         default=None,
@@ -71,19 +47,25 @@ class AnnounceColdkeySwap(Intent):
 
     async def build(self, substrate, wallet: Any):
         return await substrate.compose(
-            calls.SubtensorModule.announce_coldkey_swap_v2(new_coldkey=self.new_coldkey_ss58)
+            calls.SubtensorModule.swap_coldkey(new_coldkey=self.new_coldkey_ss58)
         )
 
     def summary(self) -> str:
-        return f"announce coldkey swap to {self.new_coldkey_ss58}"
+        return f"SWAP coldkey to {self.new_coldkey_ss58} (moves all ownership)"
+
+    def spend(self) -> Spend:
+        # The whole transferable balance leaves, so a spend cap blocks the swap.
+        return UNBOUNDED
 
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         return [
-            "after the announcement delay, swap_coldkey_announced will move EVERYTHING "
-            "this coldkey owns (balance, stake, subnets) to the new coldkey",
+            "irreversible: balance, stake, and subnet ownership move to the new coldkey",
             "make sure you control the new coldkey and have its mnemonic backed up",
             "if the destination already holds assets, the swap merges into it",
         ]
+
+    def affects_all_subnets(self) -> bool:
+        return True
 
 
 @register
@@ -91,11 +73,11 @@ class AnnounceColdkeySwap(Intent):
 class SwapColdkeyAnnounced(Intent):
     """Execute a previously announced coldkey swap (after the delay has passed).
 
-    Step two of the two-step migration: confirms the new coldkey and moves
-    everything the signing coldkey owns — balance, stake, and subnet ownership
+    Finishes a swap announced before announcements closed: confirms the new
+    coldkey and moves everything the signing coldkey owns — balance, stake, and subnet ownership
     — to it (merging with any assets already on the destination). Irreversible
     once included. The revealed key must hash to exactly what
-    ``announce_coldkey_swap`` committed to, and the call fails if the
+    the announcement committed to, and the call fails if the
     announcement delay has not elapsed, no announcement exists, or the swap
     is frozen by a dispute. After it succeeds, the old coldkey is empty; all
     future operations sign with the new coldkey.
@@ -141,7 +123,7 @@ class ClearColdkeySwapAnnouncement(Intent):
     execute block plus the reannouncement delay — i.e. roughly the
     announcement delay (~5 days) PLUS the reannouncement delay (~1 day) after
     announcing — so it cannot be used to rapidly cycle announcements. Nothing
-    moves; a fresh ``announce_coldkey_swap`` can be made afterwards. If the
+    moves; use ``swap_coldkey`` for a new swap, since announcements are closed. If the
     announcement was made by an attacker, ``dispute_coldkey_swap`` is the
     right call instead.
     """

@@ -898,6 +898,7 @@ mod address_and_selector_tests {
             "executeAnnouncedColdkeySwap(bytes32)",
             "disputeColdkeySwap()",
             "clearColdkeySwapAnnouncement()",
+            "swapColdkey(bytes32)",
         ] {
             assert!(
                 neuron::NeuronPrecompileCall::<Runtime>::supports_selector(selector_u32(signature)),

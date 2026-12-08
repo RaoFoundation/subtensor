@@ -178,12 +178,7 @@ Another coldkey can open a deposit for a coldkey only while it holds fewer than
 32 across all subnets, its own included, so others never take more than half of
 its 64 on a subnet, and not while its coldkey swap is announced or disputed, or
 while it is the reserved destination of one. Sending to a deposit that is
-already open, or to a balance, is not limited. A swap announced only by hash
-reserves no destination, so others can hold off the swap of a coldkey with more
-than 32 deposits on a subnet, or more than 96 in all, by opening deposits at its
-destination; such a coldkey announces with
-[`announce-coldkey-swap`](/docs/tx/announce-coldkey-swap), which reserves it
-until a day after the swap can be executed.
+already open, or to a balance, is not limited.
 
 ```bash
 btcli gamma transfer --netuid 1 --dest-coldkey THEIR_COLDKEY --origin-hotkey HOTKEY \
@@ -343,8 +338,7 @@ EVM accounts and contracts mint, hold, move, send and spend gamma through the
   the old hotkey can still spend it; if that hotkey leaked, that coldkey moves
   the deposit or sets its daily spend cap to 0.
 - A coldkey swap adds the coldkey's deposits and balances to the new coldkey's.
-  It is refused, when announced with its destination and again when executed,
-  if the new coldkey would hold more than 64 deposits on a subnet or the two
-  coldkeys hold more than 128 together.
+  It is refused if the new coldkey would hold more than 64 deposits on a subnet
+  or the two coldkeys hold more than 128 together.
 - The oracle is trusted: its accepted price can rise at most about 61% per day,
   until root replaces or removes it.

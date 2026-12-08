@@ -158,6 +158,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "AnnouncedColdkeyHashDoesNotMatch": _C.INVALID_ARGUMENT,
     "ColdkeySwapAlreadyDisputed": _C.ALREADY_EXISTS,
     "NewColdKeyIsHotkey": _C.INVALID_ARGUMENT,
+    "NewColdKeyIsSameWithOld": _C.INVALID_ARGUMENT,
     "InvalidChildkeyTake": _C.INVALID_ARGUMENT,
     "TxChildkeyTakeRateLimitExceeded": _C.RATE_LIMITED,
     "InvalidIdentity": _C.INVALID_ARGUMENT,

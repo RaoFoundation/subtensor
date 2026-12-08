@@ -327,7 +327,13 @@ mod tests {
                 &who,
                 SubtensorModule::get_key_swap_cost() * 3u64.into() + ExistentialDeposit::get(),
             );
-            assert_ok!(dispatch_with_ext(announce.clone(), signed.clone()));
+            ColdkeySwapAnnouncements::<Test>::insert(
+                who,
+                (
+                    System::block_number() + crate::ColdkeySwapAnnouncementDelay::<Test>::get(),
+                    hash,
+                ),
+            );
             assert_ok!(dispatch_with_ext(dispute.clone(), signed.clone()));
 
             // Root can reset repeatedly without releasing funds or the recovery lock.
@@ -357,8 +363,14 @@ mod tests {
                     );
                 }
 
-                // A fresh announcement uses the normal cost and full delay.
-                assert_ok!(dispatch_with_ext(announce.clone(), signed.clone()));
+                // A fresh announcement waits the full delay.
+                ColdkeySwapAnnouncements::<Test>::insert(
+                    who,
+                    (
+                        System::block_number() + crate::ColdkeySwapAnnouncementDelay::<Test>::get(),
+                        hash,
+                    ),
+                );
                 let (when, announced_hash) = ColdkeySwapAnnouncements::<Test>::get(who).unwrap();
                 assert_eq!(announced_hash, hash);
                 assert_eq!(
@@ -435,12 +447,13 @@ mod tests {
                 RuntimeOrigin::root(),
                 who
             ));
-            assert_ok!(dispatch_with_ext(
-                RuntimeCall::SubtensorModule(crate::Call::announce_coldkey_swap {
-                    new_coldkey_hash: HashingOf::<Test>::hash_of(&who),
-                }),
-                RuntimeOrigin::signed(who),
-            ));
+            ColdkeySwapAnnouncements::<Test>::insert(
+                who,
+                (
+                    System::block_number() + crate::ColdkeySwapAnnouncementDelay::<Test>::get(),
+                    HashingOf::<Test>::hash_of(&who),
+                ),
+            );
             System::set_block_number(ColdkeySwapAnnouncements::<Test>::get(who).unwrap().0);
             assert_ok!(dispatch_with_ext(
                 RuntimeCall::SubtensorModule(crate::Call::swap_coldkey_announced {
@@ -464,14 +477,14 @@ mod tests {
             let who = U256::from(1);
             let destination = U256::from(42);
             let signed = RuntimeOrigin::signed(who);
-            let announce = RuntimeCall::SubtensorModule(crate::Call::announce_coldkey_swap_v2 {
-                new_coldkey: destination,
-            });
             add_balance_to_coldkey_account(
                 &who,
                 SubtensorModule::get_key_swap_cost() * 2u64.into() + ExistentialDeposit::get(),
             );
-            assert_ok!(dispatch_with_ext(announce.clone(), signed.clone()));
+            assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
+                &who,
+                &destination
+            ));
             assert_eq!(
                 crate::ColdkeySwapDestinationReservations::<Test>::get(destination),
                 Some(who)
@@ -488,7 +501,10 @@ mod tests {
             assert!(!crate::ColdkeySwapDestinationReservations::<Test>::contains_key(destination));
             assert_eq!(ColdkeySwapDisputes::<Test>::get(who), Some(0));
 
-            assert_ok!(dispatch_with_ext(announce, signed.clone()));
+            assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
+                &who,
+                &destination
+            ));
             let when = ColdkeySwapAnnouncements::<Test>::get(who).unwrap().0;
             System::set_block_number(when + crate::ColdkeySwapReannouncementDelay::<Test>::get());
             assert_eq!(

@@ -76,11 +76,12 @@ fn coldkey_swap_refuses_downgrade_before_moving_any_ownership() {
             &protected_cold,
             &protected_hot
         ));
-        assert_noop!(
-            SubtensorModule::announce_coldkey_swap_v2(
-                RuntimeOrigin::signed(protected_cold),
-                classical,
-            ),
+        add_balance_to_coldkey_account(
+            &protected_cold,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
+        crate::assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(protected_cold), classical),
             Error::<Test>::HotkeyOwnerPolicyViolation
         );
         for policy_import_mode in [
@@ -88,10 +89,11 @@ fn coldkey_swap_refuses_downgrade_before_moving_any_ownership() {
             crate::swap::swap_coldkey::ColdkeySwapPolicyImportMode::Reject,
             crate::swap::swap_coldkey::ColdkeySwapPolicyImportMode::IgnoreDestinationBalance,
         ] {
-            let (_, error) = SubtensorModule::do_swap_coldkey_tracked_with_policy_snapshot(
+            let (_, error) = SubtensorModule::do_announced_coldkey_swap(
                 &protected_cold,
                 &classical,
                 policy_import_mode,
+                false,
             )
             .unwrap_err();
             assert_eq!(error, Error::<Test>::HotkeyOwnerPolicyViolation.into());

@@ -20,7 +20,7 @@ from bittensor._transport.interface import SubstrateConnection
 from bittensor.cli.main import app
 from bittensor.executor import Executor, estimate_shielded_carrier_fee
 from bittensor.hashed import descriptor_value, registration_descriptor_value
-from bittensor.intents import AnnounceColdkeySwap, Transfer
+from bittensor.intents import SwapColdkey, Transfer
 from bittensor.signing import WalletSigner
 from bittensor.sp_core import CRYPTO_HASHED, CRYPTO_SR25519, Keypair
 from bittensor.wallet import Wallet
@@ -532,7 +532,7 @@ async def test_local_funding_and_migration_register_atomically_without_unlocking
 ):
     sponsor, recipient, substrate = setup_wallets
     address = recipient.coldkeypub.ss58_address
-    intent = AnnounceColdkeySwap(address) if swap else Transfer(address, 1)
+    intent = SwapColdkey(address) if swap else Transfer(address, 1)
     plan = await Executor(substrate).plan(intent, sponsor)
     assert plan.call.module == "Utility" and plan.call.function == "batch_all"
     setup, operation = plan.call.params["calls"]
@@ -540,7 +540,7 @@ async def test_local_funding_and_migration_register_atomically_without_unlocking
     assert setup.params["descriptor"] == registration_descriptor_value(
         bytes(recipient.coldkeypub.hashed_descriptor)
     )
-    assert operation.function == ("announce_coldkey_swap_v2" if swap else "transfer_keep_alive")
+    assert operation.function == ("swap_coldkey" if swap else "transfer_keep_alive")
     if swap:
         assert operation.params == {"new_coldkey": address}
     assert plan.extras["hashed_registration_deposit_rao"] == 200_000_000

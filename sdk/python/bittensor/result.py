@@ -315,7 +315,7 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     "ColdkeySwapAnnounced": (
         "this coldkey has a pending swap announcement that blocks transfers "
         "and most other calls; check with `btcli wallet swap-check`, then "
-        "finish with `btcli wallet swap-coldkey` or clear via "
+        "finish with `btcli tx swap-coldkey-announced` or clear via "
         "`btcli tx clear-coldkey-swap-announcement`; a gamma transfer that would open a "
         "deposit for a receiver with such a swap fails the same way: send to its balance or an "
         "open deposit"
@@ -336,14 +336,14 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     ),
     "ColdkeySwapTooEarly": (
         "the announcement delay has not elapsed yet; check remaining blocks with "
-        "`btcli wallet swap-check` and retry `btcli wallet swap-coldkey` later"
+        "`btcli wallet swap-check` and retry `btcli tx swap-coldkey-announced` later"
     ),
     "ColdkeySwapAnnouncementNotFound": (
-        "announce first with `btcli wallet announce-coldkey-swap`, then execute "
-        "with `btcli wallet swap-coldkey` after the delay"
+        "this coldkey has no announced swap, and announcements are closed; swap in one call "
+        "with `btcli wallet swap-coldkey`"
     ),
     "AnnouncedColdkeyHashDoesNotMatch": (
-        "the new coldkey does not match the hash from `btcli wallet announce-coldkey-swap`; "
+        "the new coldkey does not match the hash announced earlier; "
         "use the same new coldkey you announced"
     ),
     "Payment": (
