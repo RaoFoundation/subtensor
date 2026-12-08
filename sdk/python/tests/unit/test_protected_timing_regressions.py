@@ -18,7 +18,7 @@ from bittensor.cli import protected as protected_cli
 from bittensor.cli.context import AppContext
 from bittensor.intents import AnnounceProxyCall, ExecuteProxyAnnounced, Transfer
 from bittensor.intents.registry import build as build_intent
-from bittensor.result import ExtrinsicResult
+from bittensor.result import ExtrinsicResult, RpcConnectionError
 from bittensor.sp_core import Keypair
 
 GENESIS = "0x" + "c1" * 32
@@ -328,6 +328,8 @@ def test_announcement_receipt_refreshes_delay_changed_while_signing(
     [
         ({"submission_not_broadcast": True}, True),
         ({"submission_outcome_unknown": True}, False),
+        (None, True),
+        (None, False),
     ],
 )
 def test_shield_outcome_controls_announcement_retry(timing_setup, monkeypatch, outcome, can_retry):
@@ -336,15 +338,23 @@ def test_shield_outcome_controls_announcement_retry(timing_setup, monkeypatch, o
 
     def fail_after_confirmation(self, _intent, *, before_submit, on_result, **_kwargs):
         before_submit()
+        if outcome is None:
+            error = RpcConnectionError("could not read the latest Shield slot")
+            error.submission_not_broadcast = can_retry
+            raise error
         on_result(ExtrinsicResult(success=False, message="Shield failed", data=outcome))
         # AppContext renders the failed result and exits before returning it.
         raise typer.Exit(1)
 
     monkeypatch.delattr(ctx, "submit")
     monkeypatch.setattr(AppContext, "submit", fail_after_confirmation)
-    with pytest.raises(typer.Exit) as failed:
-        protected_cli._submit_protected_announcement(ctx, transfer, record)
-    assert failed.value.exit_code == 1
+    if outcome is None:
+        with pytest.raises(RpcConnectionError, match="latest Shield slot"):
+            protected_cli._submit_protected_announcement(ctx, transfer, record)
+    else:
+        with pytest.raises(typer.Exit) as failed:
+            protected_cli._submit_protected_announcement(ctx, transfer, record)
+        assert failed.value.exit_code == 1
     monkeypatch.setattr(ctx, "submit", chain.submit)
     if can_retry:
         assert ann.list_for_wallet("controller", genesis_hash=GENESIS) == []

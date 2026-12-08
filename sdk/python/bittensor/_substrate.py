@@ -39,6 +39,7 @@ from ._transport.errors import (
 from .balance import Balance
 from .error_map import ErrorCode
 from .result import (
+    BittensorError,
     ChainError,
     ConnectionNotReady,
     ExtrinsicResult,
@@ -857,16 +858,27 @@ class RpcSubstrate:
                 shield_key_expires_at
             )
         except Exception as error:
-            # Signing may already have consumed a cached nonce; see _failed_submit.
-            return self._failed_submit(
-                error,
-                keypair.ss58_address,
-                reservation=reservation,
-                reset_nonce_cache=reset_nonce_cache,
-            )
-        except BaseException:
-            # Cancelled during signing: nothing was broadcast.
+            # This includes timing RPC failures after signing. The author RPC
+            # has not been called, so the caller can safely release its queue entry.
+            try:
+                result = self._failed_submit(
+                    error,
+                    keypair.ss58_address,
+                    reservation=reservation,
+                    reset_nonce_cache=reset_nonce_cache,
+                )
+            except BittensorError as failure:
+                if shielded:
+                    failure.submission_not_broadcast = True
+                raise
+            if shielded:
+                result.data["submission_not_broadcast"] = True
+            return result
+        except BaseException as error:
+            # Cancelled during signing or the pre-broadcast checks.
             self._abandon_nonce(keypair.ss58_address, reservation, reset_nonce_cache)
+            if shielded:
+                error.submission_not_broadcast = True
             raise
         if expired:
             self._abandon_nonce(keypair.ss58_address, reservation, reset_nonce_cache)

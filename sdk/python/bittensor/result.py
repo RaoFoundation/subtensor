@@ -45,6 +45,8 @@ _WATCH_STATUS_NAMES = {
 class BittensorError(Exception):
     """Base class for all SDK errors."""
 
+    submission_not_broadcast: bool = False
+
 
 class ConnectionNotReady(BittensorError):
     """Raised when the client is used before its connection is opened."""

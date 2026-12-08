@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 import bittensor.executor
 from bittensor._substrate import RpcSubstrate
-from bittensor._transport.errors import RpcPolicyRejection
+from bittensor._transport.errors import RpcPolicyRejection, SubstrateRequestException
 from bittensor._transport.interface import SubstrateConnection
 from bittensor.cli.context import _can_pay_fee_in_alpha
 from bittensor.cli.main import app
@@ -485,15 +485,37 @@ async def test_failed_head_read_without_a_reservation_leaves_the_nonce_cache(fai
     substrate._substrate = conn
     substrate.block_hash = AsyncMock(return_value="0xhead")
     conn.get_block_number = AsyncMock(side_effect=failure)
-    with pytest.raises(raised):
+    with pytest.raises(raised) as exc:
         await substrate.submit(
             b"carrier",
             Keypair.create_from_seed(bytes([7]) * 32),
             nonce=5,
             shield_key_expires_at=103,
         )
+    assert exc.value.submission_not_broadcast is True
     conn.submit_extrinsic.assert_not_awaited()
     conn.clear_nonce_cache_for_account.assert_not_called()
+
+
+async def test_failed_slot_read_returns_a_safe_retry_result():
+    key = Keypair.create_from_seed(bytes([7]) * 32)
+    conn, _ = connection(key, pending=5)
+    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
+    conn.submit_extrinsic = AsyncMock()
+    conn.get_block_number = AsyncMock(return_value=101)
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    substrate.block_hash = AsyncMock(return_value="0xhead")
+    substrate.query = AsyncMock(side_effect=SubstrateRequestException("slot read failed"))
+
+    nonce = await substrate.reserve_nonce_pair(key.ss58_address)
+    result = await substrate.submit(
+        b"carrier", key, nonce=nonce, shield_nonce_reserved=True, shield_key_expires_at=103
+    )
+    assert not result.success
+    assert result.data["submission_not_broadcast"] is True
+    conn.submit_extrinsic.assert_not_awaited()
+    assert await substrate.reserve_nonce_pair(key.ss58_address) == nonce
 
 
 UNSTAKE = ["stake", "remove", "--netuid", "1", "--hotkey", ALICE, "--amount-alpha", "1"]
