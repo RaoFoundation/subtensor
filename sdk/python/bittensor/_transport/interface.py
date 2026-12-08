@@ -1283,13 +1283,32 @@ class SubstrateConnection:
             error_message=outcome["error_message"],
         )
 
-    async def get_shielded_payment_info(self, call: Any, keypair: Keypair, *, period: int) -> dict:
+    async def get_shielded_payment_info(
+        self,
+        call: Any,
+        keypair: Keypair,
+        *,
+        period: int,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
+    ) -> dict:
         """Quote the real carrier tier without signing or disclosing the inner call.
 
         Dummy proofs have the complete signing envelope's size for every scheme.
         Shield uses the next nonce for the inner transaction and a mortal era for
         both envelopes. Only a zero-filled carrier is sent to the fee RPC.
+        ``carrier_real`` quotes ``Proxy.proxy(carrier_real, submit_encrypted)``.
         """
+
+        async def carrier(size: int, **at) -> Any:
+            outer = await self.compose_call(
+                "MevShield", "submit_encrypted", {"ciphertext": bytes(size)}, **at
+            )
+            if carrier_real is None:
+                return outer
+            params = {"real": carrier_real, "force_proxy_type": carrier_proxy_type, "call": outer}
+            return await self.compose_call("Proxy", "proxy", params, **at)
+
         nonce = await self._nonces.next_for(keypair.ss58_address, use_cache=False)
         era = {"period": period}
         if is_stateless_pq(keypair):
@@ -1307,9 +1326,7 @@ class SubstrateConnection:
                 block_hash=block_hash,
             )
             size = shielded_ciphertext_size(len(inner.data))
-            outer = await self.compose_call(
-                "MevShield", "submit_encrypted", {"ciphertext": bytes(size)}, block_hash=block_hash
-            )
+            outer = await carrier(size, block_hash=block_hash)
             return await self.get_payment_info(
                 outer, keypair, nonce=nonce, era=era, _block_hash=block_hash
             )
@@ -1317,9 +1334,7 @@ class SubstrateConnection:
             call, keypair, nonce=nonce + 1, era=era, signature=bytes(64)
         )
         size = shielded_ciphertext_size(len(inner.data))
-        outer = await self.compose_call(
-            "MevShield", "submit_encrypted", {"ciphertext": bytes(size)}
-        )
+        outer = await carrier(size)
         return await self.get_payment_info(outer, keypair, nonce=nonce, era=era)
 
     async def get_payment_info(

@@ -250,6 +250,9 @@ class AppContext:
     # The sentinel ``self`` bypasses that default.
     proxy_for: Optional[str] = None
     force_proxy_type: Optional[str] = None
+    # --proxied-carrier: wrap the MEV-shield carrier in Proxy.proxy for the
+    # dispatch proxy too, so the real's RealPaysFee opt-in covers its fee.
+    proxied_carrier: bool = False
     # Whether --wallet/-w (or BT_WALLET) was passed explicitly, as opposed to
     # wallet_name being the config/built-in default. Wallet-scoped commands use
     # this to decide whether the target wallet still needs confirming.
@@ -987,7 +990,14 @@ class AppContext:
         members = len(getattr(intent, "other_signatories", ())) + 1
         return self.multisig_wallet_name, threshold, members
 
-    def _confirm_facts(self, intent, *, proxy_for: Optional[str], shield: bool) -> list:
+    def _confirm_facts(
+        self,
+        intent,
+        *,
+        proxy_for: Optional[str],
+        shield: bool,
+        proxied_carrier: bool = False,
+    ) -> list:
         """Routing facts shown under the final confirmation question."""
         facts: list[tuple[str, str]] = []
         route = self._multisig_route(intent)
@@ -1003,6 +1013,8 @@ class AppContext:
         if proxy_for:
             facts.append(("proxy for", proxy_for))
         facts.append(("mev shield", "on" if shield else "off — no protection"))
+        if shield and proxied_carrier:
+            facts.append(("shield carrier", f"via proxy for {proxy_for}"))
         return facts
 
     def _transaction_card(
@@ -1251,8 +1263,17 @@ class AppContext:
                 help="pass --proxy-for <account>, or drop --force-proxy-type",
             )
             raise typer.Exit(2)
+        proxied_carrier = self.proxied_carrier
+        if proxied_carrier and proxy_for is None:
+            self.output.error(
+                "--proxied-carrier requires --proxy-for",
+                help="pass --proxy-for <account>, or drop --proxied-carrier",
+            )
+            raise typer.Exit(2)
 
         rounds_plan = self._plan_signatory_rounds(intent)
+        if rounds_plan is not None and proxied_carrier:
+            self._refuse_multisig_proxied_carrier()
         if rounds_plan is not None:
             # Each round re-enters submit; the command's display context
             # (summary, note, context stage) must survive into every round's
@@ -1297,6 +1318,8 @@ class AppContext:
             # and survives the rewrite.
             semantic_question = summary or unwrapped_intent.summary()
             summary = None
+            if proxied_carrier:
+                self._refuse_multisig_proxied_carrier()
         if (
             self.signatory_wallet
             and self.multisig_wallet_name is None
@@ -1325,6 +1348,8 @@ class AppContext:
         wallet = self.wallet()
         self._register_local_names(wallet)
         options = {"proxy_for": proxy_for, "proxy_type": force_proxy_type}
+        if proxied_carrier:
+            options["proxied_carrier"] = True
         approved_registration_quotes: set[tuple[str, str, int]] = set()
 
         def approve_registration(quote):
@@ -1615,6 +1640,7 @@ class AppContext:
                         wallet=wallet,
                         proxy_for=proxy_for,
                         proxy_type=force_proxy_type,
+                        proxied_carrier=proxied_carrier,
                     )
 
                 shortfall = self.run(_shield_fee_preflight)
@@ -1654,6 +1680,7 @@ class AppContext:
                     proxy_for=proxy_for,
                     proxy_type=force_proxy_type,
                     shielded=True,
+                    proxied_carrier=proxied_carrier,
                 )
 
             shield_preview = self.run(_shielded_preview)
@@ -1756,7 +1783,12 @@ class AppContext:
                     )
                 self.output.confirm_block(
                     f"{question}?",
-                    self._confirm_facts(intent, proxy_for=proxy_for, shield=shield),
+                    self._confirm_facts(
+                        intent,
+                        proxy_for=proxy_for,
+                        shield=shield,
+                        proxied_carrier=proxied_carrier,
+                    ),
                 )
                 self.confirm("sign and submit?", indent=4)
 
@@ -2145,6 +2177,15 @@ class AppContext:
         else:
             self.output.message(hint)
 
+    def _refuse_multisig_proxied_carrier(self) -> None:
+        """A multisig member signs the carrier, but the multisig is the proxy."""
+        self.output.error(
+            "--proxied-carrier cannot apply to a multisig approval",
+            help="the multisig, not the member signing the carrier, is the registered "
+            "proxy; drop --proxied-carrier",
+        )
+        raise typer.Exit(2)
+
     def _plan_signatory_rounds(self, intent):
         """Multi-approval plan when ``--signatory`` was repeated for a saved multisig.
 
@@ -2321,14 +2362,31 @@ class AppContext:
         wallet=None,
         proxy_for=None,
         proxy_type=None,
+        proxied_carrier=False,
     ) -> Optional[str]:
         """Warning text when free TAO cannot cover a MevShield carrier fee.
 
         Returns ``None`` when the payer looks able to cover it (or the check
         cannot run). The outer ``submit_encrypted`` call has no netuid, so the
         fee pallet cannot fall back to alpha — unlike bare ``remove_stake``.
+        With ``proxied_carrier`` the carrier is quoted with its ``Proxy.proxy``
+        wrapper, and checked against ``proxy_for`` when its RealPaysFee
+        opt-in for the signer makes it the payer.
         """
         alpha_eligible = intent is None or _can_pay_fee_in_alpha(intent, proxy_for)
+        carrier = (
+            {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type}
+            if proxied_carrier and proxy_for is not None
+            else {}
+        )
+        signer_ss58 = fee_payer_ss58
+        if carrier:
+            from ..shielding import shield_carrier_fee_payer
+
+            fee_payer_ss58 = await shield_carrier_fee_payer(
+                client._substrate, real=proxy_for, delegate=signer_ss58
+            )
+        whose = "free TAO" if fee_payer_ss58 == signer_ss58 else f"free TAO of {fee_payer_ss58}"
         try:
             free = await client.balances.get(fee_payer_ss58)
             if call is None:
@@ -2337,9 +2395,9 @@ class AppContext:
             fee_public = (
                 public_view(wallet, intent.signer)
                 if wallet is not None and intent is not None
-                else fee_payer_ss58
+                else signer_ss58
             )
-            fee = await client.estimate_shielded_carrier_fee(fee_public, call)
+            fee = await client.estimate_shielded_carrier_fee(fee_public, call, **carrier)
         except Exception:
             # Best-effort: if we only know free is zero, that is enough to warn.
             try:
@@ -2350,23 +2408,23 @@ class AppContext:
                 return None
             if alpha_eligible:
                 return (
-                    "free TAO cannot cover the MEV-shield outer carrier fee; alpha "
+                    f"{whose} cannot cover the MEV-shield outer carrier fee; alpha "
                     "fees only apply to the unshielded call — use --no-mev-shield"
                 )
             return (
-                "free TAO cannot cover the MEV-shield outer carrier fee "
+                f"{whose} cannot cover the MEV-shield outer carrier fee "
                 "(this call cannot pay transaction fees in alpha)"
             )
         if free.rao >= fee.rao:
             return None
         if alpha_eligible:
             return (
-                f"free TAO ({free}) cannot cover the MEV-shield outer carrier fee "
+                f"{whose} ({free}) cannot cover the MEV-shield outer carrier fee "
                 f"(~{fee}); alpha fees only apply to the unshielded call — use "
                 "--no-mev-shield"
             )
         return (
-            f"free TAO ({free}) cannot cover the MEV-shield outer carrier fee "
+            f"{whose} ({free}) cannot cover the MEV-shield outer carrier fee "
             f"(~{fee}); this call cannot pay transaction fees in alpha"
         )
 

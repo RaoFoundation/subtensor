@@ -468,6 +468,7 @@ class Client:
         proxy_type: Optional[str] = None,
         shielded: bool | None = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        proxied_carrier: bool = False,
     ) -> IntentPreflight:
         """Preview effects, hard stops, and the selected route's total fee."""
         return await self._executor.preflight(
@@ -477,15 +478,31 @@ class Client:
             proxy_type=proxy_type,
             shielded=shielded,
             period=period,
+            proxied_carrier=proxied_carrier,
         )
 
     async def estimate_shielded_carrier_fee(
-        self, fee_payer: Any, call: Any, *, period: int = MEV_SHIELD_ERA_PERIOD
+        self,
+        fee_payer: Any,
+        call: Any,
+        *,
+        period: int = MEV_SHIELD_ERA_PERIOD,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
     ) -> Balance:
         """Quote a carrier without signing. Pass a public keypair for standard MS;
         a bare SS58 cannot identify its signing scheme and uses the classical fallback.
+        ``carrier_real`` quotes the proxied carrier that ``fee_payer`` signs as
+        the delegate (``submit_shielded(..., proxied_carrier=True)``).
         """
-        return await estimate_shielded_carrier_fee(self._substrate, fee_payer, call, period=period)
+        return await estimate_shielded_carrier_fee(
+            self._substrate,
+            fee_payer,
+            call,
+            period=period,
+            carrier_real=carrier_real,
+            carrier_proxy_type=carrier_proxy_type,
+        )
 
     async def plan(self, intent: Intent, wallet: WalletLike, **kwargs) -> Plan:
         """Preview an intent (fee, effects, warnings, policy) without submitting.

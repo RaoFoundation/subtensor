@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import warnings
-from typing import Any
+from typing import Any, Optional
 
+from ._generated import calls as generated_calls
 from .fee_filters import _arg_value, _call_dict
 
 ACCOUNT_REGISTRATION_CALLS = frozenset(
@@ -87,3 +88,56 @@ async def registration_shield_default(substrate, call: Any) -> bool:
         stacklevel=3,
     )
     return False
+
+
+async def compose_shield_carrier(
+    substrate,
+    ciphertext: bytes,
+    *,
+    real: Optional[str] = None,
+    proxy_type: Optional[str] = None,
+) -> Any:
+    """Compose the signed outer call that carries a Shield ciphertext.
+
+    Without ``real`` this is ``MevShield.submit_encrypted(ciphertext)``. With
+    ``real`` the carrier is wrapped in exactly one
+    ``Proxy.proxy(real, force_proxy_type, submit_encrypted)``. The runtime
+    recognizes only these two shapes; a nested proxy, ``proxy_announced`` or
+    a batch around ``submit_encrypted`` is not a carrier and is never decrypted.
+
+    The proxied form lets a delegate submit the carrier for ``real``. When
+    ``real`` has opted in with ``RealPaysFee`` for this delegate, ``real``
+    pays the carrier fee. Every proxy type that admits recipient guards
+    (all but ``Validate``, ``Weights`` and deprecated types) may dispatch
+    ``submit_encrypted``. The carrier only emits an event when it runs. The
+    decrypted inner extrinsic still needs its own signature, and its own
+    ``Proxy.proxy`` wrap, to act for ``real``.
+    """
+    from .intents.proxy import check_proxy_type
+
+    carrier = await substrate.compose(
+        generated_calls.Call("MevShield", "submit_encrypted", {"ciphertext": bytes(ciphertext)})
+    )
+    if real is None:
+        if proxy_type is not None:
+            raise ValueError("proxy_type requires real: only a proxied carrier names one")
+        return carrier
+    if proxy_type is not None:
+        check_proxy_type(proxy_type)
+    return await substrate.compose(
+        generated_calls.Proxy.proxy(real=real, force_proxy_type=proxy_type, call=carrier)
+    )
+
+
+async def shield_carrier_fee_payer(substrate, *, real: str, delegate: str) -> str:
+    """The account charged for ``delegate``'s proxied carrier ``Proxy.proxy(real, ...)``.
+
+    ``real`` pays when it has opted in with ``Proxy.set_real_pays_fee`` for
+    ``delegate``; otherwise the signing delegate pays. A failed read reports
+    the delegate, which is the more conservative balance to check.
+    """
+    try:
+        consent = await substrate.storage_exists("Proxy", "RealPaysFeeConsentV1", [real, delegate])
+    except Exception:
+        return delegate
+    return real if consent else delegate

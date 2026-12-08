@@ -235,8 +235,19 @@ class Substrate(Protocol):
         """Estimate the fee for a call without submitting it (no signature needed)."""
         ...
 
-    async def estimate_shielded_carrier_fee(self, call, keypair, *, period: int) -> Balance:
-        """Quote a carrier sized from the inner call and complete signing envelope."""
+    async def estimate_shielded_carrier_fee(
+        self,
+        call,
+        keypair,
+        *,
+        period: int,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
+    ) -> Balance:
+        """Quote a carrier sized from the inner call and complete signing envelope.
+
+        ``carrier_real`` quotes ``Proxy.proxy(carrier_real, submit_encrypted)``.
+        """
         ...
 
     async def estimate_weight(self, call, keypair, *, period: Optional[int] = None) -> dict:
@@ -664,9 +675,22 @@ class RpcSubstrate:
         fee = info.get("partial_fee", info.get("partialFee", 0))
         return Balance.from_rao(int(fee))
 
-    async def estimate_shielded_carrier_fee(self, call, keypair, *, period: int) -> Balance:
+    async def estimate_shielded_carrier_fee(
+        self,
+        call,
+        keypair,
+        *,
+        period: int,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
+    ) -> Balance:
+        carrier = (
+            {}
+            if carrier_real is None
+            else {"carrier_real": carrier_real, "carrier_proxy_type": carrier_proxy_type}
+        )
         info = await self._read(
-            lambda raw: raw.get_shielded_payment_info(call, keypair, period=period)
+            lambda raw: raw.get_shielded_payment_info(call, keypair, period=period, **carrier)
         )
         fee = info.get("partial_fee", info.get("partialFee", 0))
         return Balance.from_rao(int(fee))
