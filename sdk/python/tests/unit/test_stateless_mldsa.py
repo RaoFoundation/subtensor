@@ -378,8 +378,8 @@ async def test_rpc_nonce_progress_retires_explicit_gaps_without_releasing_pins()
     for observed in range(0, 512, 5):
         assert await cache.pin_if_unreserved("account", observed + 4)
         request.return_value = observed + 3
-        assert await cache.next_for("account") == observed + 5
-        assert cache._gaps["account"] == [range(observed + 3, observed + 4)]
+        assert await cache.next_for("account") == observed + 3
+        assert cache._gaps == {}
         assert not await cache.pin_if_unreserved("account", observed + 4)
 
 
@@ -391,6 +391,18 @@ async def test_explicit_only_submissions_prune_old_gaps_without_an_inclusion_wat
         assert await cache.pin_if_unreserved("account", observed + 4)
         assert cache._gaps["account"] == [range(observed, observed + 4)]
         assert not await cache.pin_if_unreserved("account", observed + 4)
+
+
+async def test_automatic_submissions_fill_gaps_before_reusing_a_released_explicit_pin():
+    request = AsyncMock(return_value=63)
+    cache = NonceCache(SimpleNamespace(request=request))
+    assert await cache.pin_if_unreserved("account", 66)
+    assert await cache.pin_if_unreserved("account", 67)
+    cache.release("account", 66, 1)
+
+    assert await cache.reserve("account", 2) == 63
+    assert await cache.reserve("account", 2) == 65
+    assert await cache.next_for("account") == 68
 
 
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])

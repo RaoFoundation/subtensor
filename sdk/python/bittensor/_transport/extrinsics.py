@@ -121,18 +121,19 @@ class NonceCache:
             self._prune_observed_gaps(address, observed)
             released = self._released.get(address, set())
             released.difference_update(nonce for nonce in tuple(released) if nonce < observed)
+            first = max(observed, self._nonces.get(address, -1) + 1)
             if released:
-                first = min(released)
-                last = self._nonces.get(address, -1)
-                if any(
-                    nonce not in released and nonce <= last for nonce in range(first, first + count)
-                ):
-                    raise ValueError(
-                        "cannot reserve a Shield pair across an abandoned nonce gap; "
-                        "submit one ordinary transaction first"
-                    )
-            else:
-                first = max(observed, self._nonces.get(address, -1) + 1)
+                first = min(first, min(released))
+            gaps = self._gaps.get(address)
+            if gaps:
+                first = min(first, gaps[0].start)
+            if any(
+                self._nonce_is_reserved(address, nonce) for nonce in range(first, first + count)
+            ):
+                raise ValueError(
+                    "cannot reserve a Shield pair across an abandoned nonce gap; "
+                    "submit one ordinary transaction first"
+                )
             self._record_reservation(address, first, count)
             return first
 
@@ -175,22 +176,25 @@ class NonceCache:
             self._gaps.pop(address)
 
     def pin(self, address: str, nonce: int) -> None:
-        """Record an explicitly-chosen nonce for the account."""
-        self._record_reservation(address, nonce, 1, explicit=True)
+        """Record the nonce from a caller-managed signing sequence."""
+        self._record_reservation(address, nonce, 1)
 
     async def pin_if_unreserved(self, address: str, nonce: int) -> bool:
         """Pin an explicit nonce and report whether the caller owns the pin."""
         if self._gaps.get(address):
             observed = await self._session.request("account_nextIndex", [address])
             self._prune_observed_gaps(address, observed)
-        if (
+        if self._nonce_is_reserved(address, nonce):
+            return False
+        self._record_reservation(address, nonce, 1, explicit=True)
+        return True
+
+    def _nonce_is_reserved(self, address: str, nonce: int) -> bool:
+        return (
             nonce <= self._nonces.get(address, -1)
             and nonce not in self._released.get(address, ())
             and not any(nonce in gap for gap in self._gaps.get(address, ()))
-        ):
-            return False
-        self.pin(address, nonce)
-        return True
+        )
 
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
