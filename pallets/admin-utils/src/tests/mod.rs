@@ -5108,8 +5108,9 @@ type TestAuthority = Result<
     (),
 >;
 
-fn slh_test_authority(
+fn slh_test_authority_for_account(
     seed: u8,
+    account: U256,
     scheme: subtensor_pq_consensus::ConsensusSchemeId,
 ) -> TestAuthority {
     let aura_raw_seed = [seed; 32];
@@ -5125,12 +5126,15 @@ fn slh_test_authority(
         };
     let aura_public = scheme.public_from_seed(aura_seed).ok_or(())?;
     let grandpa_public = scheme.public_from_seed(grandpa_seed).ok_or(())?;
+    let account_encoded = account.encode();
+    let aura_msg = subtensor_pq_consensus::pop_message(&account_encoded, &aura_public);
+    let grandpa_msg = subtensor_pq_consensus::pop_message(&account_encoded, &grandpa_public);
     let aura_pop = BoundedVec::truncate_from(
         scheme
             .sign(
                 aura_seed,
-                &aura_public,
-                subtensor_pq_consensus::POP_CONTEXT,
+                &aura_msg,
+                subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
                 None,
             )
             .ok_or(())?,
@@ -5139,21 +5143,32 @@ fn slh_test_authority(
         scheme
             .sign(
                 grandpa_seed,
-                &grandpa_public,
-                subtensor_pq_consensus::POP_CONTEXT,
+                &grandpa_msg,
+                subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
                 None,
             )
             .ok_or(())?,
     );
     let aura = AuraId::new(scheme, aura_public).ok_or(())?;
     let grandpa = GrandpaId::new(scheme, grandpa_public).ok_or(())?;
-    Ok((
-        U256::from(seed as u64),
-        aura,
-        aura_pop,
-        grandpa,
-        grandpa_pop,
-    ))
+    Ok((account, aura, aura_pop, grandpa, grandpa_pop))
+}
+
+fn slh_test_authority(
+    seed: u8,
+    scheme: subtensor_pq_consensus::ConsensusSchemeId,
+) -> TestAuthority {
+    slh_test_authority_for_account(seed, U256::from(seed as u64), scheme)
+}
+
+fn staged_slh_expected_roster()
+-> BoundedVec<(U256, AuraId, GrandpaId), <Test as crate::Config>::MaxAuthorities> {
+    BoundedVec::truncate_from(
+        crate::SlhAuthorityRegistrations::<Test>::get()
+            .into_iter()
+            .map(|entry| (entry.account, entry.aura, entry.grandpa))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn stage_slh_test_authority_with_scheme(
@@ -5185,17 +5200,29 @@ fn first_pq_grandpa_signal_waits_for_aura_and_can_still_be_cancelled() -> Result
         MockAura::advance_slot(1);
         stage_slh_test_authority(1)?;
         assert_noop!(
-            AdminUtils::activate_slh_consensus(RuntimeOrigin::root(), 2.into(), 1),
+            AdminUtils::activate_slh_consensus(
+                RuntimeOrigin::root(),
+                2.into(),
+                1,
+                staged_slh_expected_roster(),
+            ),
             Error::<Test>::SlhAuraSlotNotInFuture
         );
         assert_noop!(
-            AdminUtils::force_activate_slh_consensus(RuntimeOrigin::root(), 5.into(), 1, 0),
+            AdminUtils::force_activate_slh_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                1,
+                0,
+                staged_slh_expected_roster(),
+            ),
             Error::<Test>::SlhConsensusAuthorityChangeForbidden
         );
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             5.into(),
-            1
+            1,
+            staged_slh_expected_roster(),
         ));
         System::set_block_number(2);
         MockAura::advance_slot(2);
@@ -5227,6 +5254,7 @@ fn slh_activation_delays_aura_and_accounts_and_can_cancel_before_enactment() -> 
             RuntimeOrigin::root(),
             crate::Slot::from(5),
             3,
+            staged_slh_expected_roster(),
         ));
         // Live Aura authorities, AuthorityAccount, and GRANDPA CurrentSetId/PendingChange are untouched before enactment (#2, #4, #7, #56).
         assert_eq!(MockAuraAuthorities::get(), vec![legacy.clone()]);
@@ -5290,6 +5318,7 @@ fn slh_activation_signals_grandpa_with_zero_delay_at_enact_block_then_cannot_can
             RuntimeOrigin::root(),
             crate::Slot::from(5),
             3,
+            staged_slh_expected_roster(),
         ));
         // Blocks 1..3: GRANDPA has not signaled yet, CurrentSetId stays 0, Authorities unchanged.
         Grandpa::on_finalize(1);
@@ -5356,13 +5385,13 @@ fn pq_rotation_supports_all_four_schemes_validator_add_remove_and_cancellation()
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             7.into(),
-            3
+            3,
+            staged_slh_expected_roster(),
         ));
-        let (acc1, first_slh, first_slh_pop, first_slh_grandpa, first_slh_grandpa_pop) =
-            slh_test_authority(
-                1,
-                subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s,
-            )?;
+        let (acc1, first_slh, _, first_slh_grandpa, _) = slh_test_authority(
+            1,
+            subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s,
+        )?;
         let (acc2, first_ml44, _, _, _) =
             slh_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
         System::set_block_number(4);
@@ -5381,6 +5410,11 @@ fn pq_rotation_supports_all_four_schemes_validator_add_remove_and_cancellation()
         // Second rotation: retain existing validator 1 (with updated payout account!) + replace validator 2 with ML-DSA-65 + add ML-DSA-87 (#8, #11, #56).
         System::set_block_number(5);
         let new_acc1 = U256::from(1001u64);
+        let (_, _, first_slh_pop, _, first_slh_grandpa_pop) = slh_test_authority_for_account(
+            1,
+            new_acc1,
+            subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s,
+        )?;
         assert_ok!(AdminUtils::register_slh_authority(
             RuntimeOrigin::root(),
             new_acc1,
@@ -5403,7 +5437,8 @@ fn pq_rotation_supports_all_four_schemes_validator_add_remove_and_cancellation()
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             100.into(),
-            4
+            4,
+            staged_slh_expected_roster(),
         ));
         // Boundaries stay monotonic (#2), live payouts untouched before slot 100 (#56), CurrentSetId still 1 (#7).
         assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(7.into()));
@@ -5444,7 +5479,8 @@ fn force_activate_slh_consensus_recovers_post_pq_and_checks_overflow() -> Result
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             5.into(),
-            2
+            2,
+            staged_slh_expected_roster(),
         ));
         System::set_block_number(3);
         MockAura::advance_slot(5);
@@ -5465,6 +5501,7 @@ fn force_activate_slh_consensus_recovers_post_pq_and_checks_overflow() -> Result
                 10.into(),
                 u64::MAX,
                 8,
+                staged_slh_expected_roster(),
             ),
             sp_runtime::ArithmeticError::Overflow
         );
@@ -5474,6 +5511,7 @@ fn force_activate_slh_consensus_recovers_post_pq_and_checks_overflow() -> Result
                 10.into(),
                 u64::MAX / 2 + 1,
                 8,
+                staged_slh_expected_roster(),
             ),
             sp_runtime::ArithmeticError::Overflow
         );
@@ -5485,6 +5523,7 @@ fn force_activate_slh_consensus_recovers_post_pq_and_checks_overflow() -> Result
             10.into(),
             2,
             8,
+            staged_slh_expected_roster(),
         ));
         assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(5.into()));
         assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
@@ -5629,7 +5668,8 @@ fn legacy_admin_calls_reject_pq_empty_duplicate_and_zero_weight_inputs() -> Resu
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             5.into(),
-            3
+            3,
+            staged_slh_expected_roster(),
         ));
         assert_noop!(
             AdminUtils::schedule_grandpa_change(
@@ -5684,8 +5724,11 @@ fn staged_registration_management_and_overflow_checks_work() -> Result<(), ()> {
         assert_eq!(crate::SlhAuthorityRegistrations::<Test>::get().len(), 2);
 
         // Duplicate account rejected (#55).
-        let (_, aura3, aura3_pop, grandpa3, grandpa3_pop) =
-            slh_test_authority(3, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        let (_, aura3, aura3_pop, grandpa3, grandpa3_pop) = slh_test_authority_for_account(
+            3,
+            acc1,
+            subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+        )?;
         assert_noop!(
             AdminUtils::register_slh_authority(
                 RuntimeOrigin::root(),
@@ -5700,7 +5743,12 @@ fn staged_registration_management_and_overflow_checks_work() -> Result<(), ()> {
 
         // Overflow on now + grandpa_change_delay rejected before mutating state (#54).
         assert_noop!(
-            AdminUtils::activate_slh_consensus(RuntimeOrigin::root(), 5.into(), u64::MAX),
+            AdminUtils::activate_slh_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                u64::MAX,
+                staged_slh_expected_roster(),
+            ),
             sp_runtime::ArithmeticError::Overflow
         );
         assert_eq!(crate::SlhAuthorityRegistrations::<Test>::get().len(), 2);
@@ -5741,7 +5789,8 @@ fn staged_registration_management_and_overflow_checks_work() -> Result<(), ()> {
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             5.into(),
-            3
+            3,
+            staged_slh_expected_roster(),
         ));
         let (acc4, aura4, aura4_pop, grandpa4, grandpa4_pop) =
             slh_test_authority(4, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
@@ -5772,6 +5821,7 @@ fn force_recovery_roster_can_be_staged_between_aura_activation_and_grandpa_signa
             RuntimeOrigin::root(),
             5.into(),
             10,
+            staged_slh_expected_roster(),
         ));
 
         // Advance to block 3, slot 5: Aura activates, PendingAuraAccounts clears,
@@ -5790,7 +5840,12 @@ fn force_recovery_roster_can_be_staged_between_aura_activation_and_grandpa_signa
             Error::<Test>::SlhConsensusChangeAlreadySignaled
         );
         assert_noop!(
-            AdminUtils::activate_slh_consensus(RuntimeOrigin::root(), 10.into(), 2),
+            AdminUtils::activate_slh_consensus(
+                RuntimeOrigin::root(),
+                10.into(),
+                2,
+                staged_slh_expected_roster(),
+            ),
             Error::<Test>::SlhConsensusChangeAlreadySignaled
         );
 
@@ -5803,6 +5858,7 @@ fn force_recovery_roster_can_be_staged_between_aura_activation_and_grandpa_signa
             10.into(),
             2,
             2,
+            staged_slh_expected_roster(),
         ));
         assert!(crate::PendingGrandpaRotation::<Test>::get().is_none());
         assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
@@ -5836,6 +5892,7 @@ fn force_recovery_roster_can_be_staged_between_grandpa_signal_and_aura_activatio
             RuntimeOrigin::root(),
             20.into(),
             2,
+            staged_slh_expected_roster(),
         ));
         assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(20.into()));
         assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
@@ -5879,7 +5936,12 @@ fn force_recovery_roster_can_be_staged_between_grandpa_signal_and_aura_activatio
             Error::<Test>::SlhConsensusChangeAlreadySignaled
         );
         assert_noop!(
-            AdminUtils::activate_slh_consensus(RuntimeOrigin::root(), 15.into(), 2),
+            AdminUtils::activate_slh_consensus(
+                RuntimeOrigin::root(),
+                15.into(),
+                2,
+                staged_slh_expected_roster(),
+            ),
             Error::<Test>::SlhConsensusChangeAlreadySignaled
         );
 
@@ -5892,6 +5954,7 @@ fn force_recovery_roster_can_be_staged_between_grandpa_signal_and_aura_activatio
             15.into(),
             2,
             2,
+            staged_slh_expected_roster(),
         ));
         assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(15.into()));
         assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
@@ -5936,7 +5999,8 @@ fn cancellation_restores_classical_aura_when_grandpa_is_already_pq() -> Result<(
         assert_ok!(AdminUtils::activate_slh_consensus(
             RuntimeOrigin::root(),
             5.into(),
-            3
+            3,
+            staged_slh_expected_roster(),
         ));
         assert!(AdminUtils::pq_aura_required(5.into()));
         assert_ok!(AdminUtils::cancel_slh_consensus_activation(
@@ -5961,7 +6025,7 @@ fn completed_batch_keys_cannot_be_reused_in_the_other_live_role() -> Result<(), 
         System::set_block_number(1);
         MockAura::advance_slot(1);
         let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
-        let (_, author, author_pop, voter, voter_pop) = slh_test_authority(1, scheme)?;
+        let (_, author, _, voter, _) = slh_test_authority(1, scheme)?;
         stage_slh_test_authority(1)?;
         assert_ok!(AdminUtils::swap_authorities(
             RuntimeOrigin::root(),
@@ -5978,13 +6042,15 @@ fn completed_batch_keys_cannot_be_reused_in_the_other_live_role() -> Result<(), 
 
         System::set_block_number(2);
         MockAura::advance_slot(2);
+        let (_, _, author_pop_for_2, _, voter_pop_for_2) =
+            slh_test_authority_for_account(1, U256::from(2), scheme)?;
         assert_ok!(AdminUtils::register_slh_authority(
             RuntimeOrigin::root(),
             U256::from(2),
             voter.clone(),
-            voter_pop,
+            voter_pop_for_2,
             author.clone(),
-            author_pop
+            author_pop_for_2
         ));
         assert_noop!(
             AdminUtils::swap_authorities(
@@ -6027,10 +6093,14 @@ fn classical_preimages_round_trip_at_original_call_indices() -> Result<(), ()> {
 #[test]
 fn retained_aura_key_applies_registered_payout_change() -> Result<(), ()> {
     new_test_ext().execute_with(|| {
-        let (old, aura, pop, grandpa, voter_pop) =
-            slh_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
-        System::set_block_number(1);
+        let old = U256::from(1);
         let new = U256::from(99);
+        let (_, aura, pop, grandpa, voter_pop) = slh_test_authority_for_account(
+            1,
+            new,
+            subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+        )?;
+        System::set_block_number(1);
         MockAuraAuthorities::set(&vec![aura.clone()]);
         crate::AuthorityAccount::<Test>::insert(&aura, old);
         assert_ok!(AdminUtils::register_slh_authority(
@@ -6056,6 +6126,168 @@ fn retained_aura_key_applies_registered_payout_change() -> Result<(), ()> {
         ));
         assert_eq!(crate::AuthorityAccount::<Test>::get(aura), Some(new));
         assert!(crate::SlhAuthorityRegistrations::<Test>::get().is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn full_roster_activation_rejects_missing_or_leftover_registrations() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (acc1, aura1, _, grandpa1, _) = slh_test_authority(1, scheme)?;
+        let (acc2, aura2, _, grandpa2, _) = slh_test_authority(2, scheme)?;
+        stage_slh_test_authority(1)?;
+
+        // Missing intended validator (#2 not staged) must fail.
+        let expected_two: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![
+                (acc1, aura1.clone(), grandpa1.clone()),
+                (acc2, aura2.clone(), grandpa2.clone()),
+            ]);
+        assert_noop!(
+            AdminUtils::activate_slh_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                2,
+                expected_two.clone(),
+            ),
+            Error::<Test>::IncompleteSlhAuthoritySet
+        );
+
+        // Stage #2; leftover registration (#1 still staged while only expecting #2) must fail.
+        stage_slh_test_authority(2)?;
+        let expected_only_two: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![(acc2, aura2.clone(), grandpa2.clone())]);
+        assert_noop!(
+            AdminUtils::activate_slh_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                2,
+                expected_only_two,
+            ),
+            Error::<Test>::IncompleteSlhAuthoritySet
+        );
+
+        // Wrong payout account in expected roster must fail.
+        let wrong_account: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![
+                (U256::from(777), aura1.clone(), grandpa1.clone()),
+                (acc2, aura2.clone(), grandpa2.clone()),
+            ]);
+        assert_noop!(
+            AdminUtils::activate_slh_consensus(RuntimeOrigin::root(), 5.into(), 2, wrong_account),
+            Error::<Test>::IncompleteSlhAuthoritySet
+        );
+
+        // Exact match in caller-specified order [2, 1] succeeds and preserves that Aura order.
+        let reversed: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![
+                (acc2, aura2.clone(), grandpa2),
+                (acc1, aura1.clone(), grandpa1),
+            ]);
+        assert_ok!(AdminUtils::activate_slh_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            2,
+            reversed,
+        ));
+        assert_eq!(
+            MockAuraPendingAuthorities::get(),
+            Some((5.into(), vec![aura2, aura1]))
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn validator_pop_must_authenticate_payout_account() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (acc1, aura1, aura1_pop, grandpa1, grandpa1_pop) = slh_test_authority(1, scheme)?;
+        let wrong_account = U256::from(999);
+
+        // Valid PoPs signed for acc1 must be rejected when paired with a different account.
+        assert_noop!(
+            AdminUtils::register_slh_authority(
+                RuntimeOrigin::root(),
+                wrong_account,
+                aura1.clone(),
+                aura1_pop.clone(),
+                grandpa1.clone(),
+                grandpa1_pop.clone(),
+            ),
+            Error::<Test>::InvalidSlhProofOfPossession
+        );
+
+        // Legacy bare-key PoPs (signed under POP_CONTEXT over bare raw_public) must be rejected.
+        let legacy_aura_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &[1u8; 32],
+                    aura1.raw_public_bytes(),
+                    subtensor_pq_consensus::POP_CONTEXT,
+                    None,
+                )
+                .ok_or(())?,
+        );
+        let legacy_grandpa_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &[129u8; 32],
+                    grandpa1.raw_public_bytes(),
+                    subtensor_pq_consensus::POP_CONTEXT,
+                    None,
+                )
+                .ok_or(())?,
+        );
+        assert_noop!(
+            AdminUtils::register_slh_authority(
+                RuntimeOrigin::root(),
+                acc1,
+                aura1.clone(),
+                legacy_aura_pop,
+                grandpa1.clone(),
+                legacy_grandpa_pop,
+            ),
+            Error::<Test>::InvalidSlhProofOfPossession
+        );
+
+        // Account-bound PoPs succeed for their exact authenticated account.
+        assert_ok!(AdminUtils::register_slh_authority(
+            RuntimeOrigin::root(),
+            acc1,
+            aura1,
+            aura1_pop,
+            grandpa1,
+            grandpa1_pop,
+        ));
+        Ok(())
+    })
+}
+
+#[test]
+fn classical_grandpa_schedule_followed_by_classical_aura_swap_in_same_block_succeeds()
+-> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let old_aura = AuraId::from([1u8; 32]);
+        let new_aura = AuraId::from([2u8; 32]);
+        let new_grandpa = GrandpaId::from([3u8; 32]);
+        MockAuraAuthorities::set(&vec![old_aura]);
+        System::set_block_number(1);
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(new_grandpa, 1)],
+            0,
+            None,
+        ));
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
+        // Pre-V501 atomic classical update order (schedule GRANDPA, then swap Aura) must work.
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            vec![new_aura.clone()].try_into().map_err(|_| ())?,
+        ));
+        assert_eq!(MockAuraAuthorities::get(), vec![new_aura]);
         Ok(())
     })
 }

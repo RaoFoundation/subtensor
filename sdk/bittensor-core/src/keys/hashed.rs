@@ -64,6 +64,8 @@ pub fn scope_hashed_v1_migration_seed(
 
 /// Derive a deterministic 32-byte V1 rotating master seed from a Substrate mnemonic,
 /// optional password (`///...`), SURI path (`""`, `"//hard"`, `"/soft"`), and classical scheme.
+/// Equivalent SURI spellings (such as `//1` and `//01`) normalize to the same canonical
+/// junctions and derive the exact same rotating seed.
 pub fn derive_substrate_suri_hashed_v1_seed(
     mnemonic: &str,
     password: Option<&str>,
@@ -75,12 +77,17 @@ pub fn derive_substrate_suri_hashed_v1_seed(
     if suri_path.is_empty() {
         return Ok(derive_hashed_v1_migration_seed(&mini));
     }
+    let junctions = super::pq_migration::canonical_suri_junctions(suri_path)?;
     let _ = super::derive_substrate_suri_address(mnemonic, password, suri_path, classical_scheme)?;
     let mut hasher = Blake2b::<U32>::new();
     Digest::update(&mut hasher, HASHED_V1_MIGRATION_SURI_DOMAIN);
     Digest::update(&mut hasher, [classical_scheme]);
     Digest::update(&mut hasher, mini.as_slice());
-    Digest::update(&mut hasher, suri_path.as_bytes());
+    Digest::update(&mut hasher, (junctions.len() as u32).to_le_bytes());
+    for (hard, chain_code) in &junctions {
+        Digest::update(&mut hasher, [*hard]);
+        Digest::update(&mut hasher, chain_code);
+    }
     Ok(Zeroizing::new(hasher.finalize().into()))
 }
 
@@ -94,6 +101,28 @@ pub fn verify_hashed_authorization(
     descriptor: &[u8],
     generation: u64,
     expected_commitment: &[u8; 32],
+) -> Result<bool, CoreError> {
+    verify_hashed_authorization_for_account(
+        encoded,
+        payload,
+        descriptor,
+        generation,
+        expected_commitment,
+        None,
+    )
+}
+
+/// Verify a device's complete signing result against independently trusted
+/// authority, optionally targeting an explicit permanent `account` (required for
+/// wallets migrated in place onto an existing AccountId32 rather than
+/// `account_id(&descriptor)`).
+pub fn verify_hashed_authorization_for_account(
+    encoded: &[u8],
+    payload: &[u8],
+    descriptor: &[u8],
+    generation: u64,
+    expected_commitment: &[u8; 32],
+    account: Option<[u8; 32]>,
 ) -> Result<bool, CoreError> {
     let mut input = descriptor;
     let descriptor = Descriptor::decode(&mut input)
@@ -115,7 +144,7 @@ pub fn verify_hashed_authorization(
         return Ok(false);
     }
     let address = SignerAddress {
-        account: account_id(&descriptor),
+        account: account.unwrap_or_else(|| account_id(&descriptor)),
         version: descriptor.version,
         scheme: descriptor.scheme,
         generation,

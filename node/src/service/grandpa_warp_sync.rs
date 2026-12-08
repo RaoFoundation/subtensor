@@ -68,10 +68,12 @@ impl Config {
                 checkpoints.extend(trusted_checkpoint);
                 HardForks::new_hard_forked_authorities(checkpoints)
             }
-            // The outer provider supplies Finney's one-time offset, including when the
-            // inner provider is configured with a historical checkpoint.
-            Self::OneTimeInitialSetId(_) => trusted_checkpoint.map_or_else(
-                || HardForks::new_initial_set_id(0),
+            // Preserve Finney's historical initial set ID for checkpoint-free warp proof
+            // generation (`HardForks::new_initial_set_id(set_id)`) as well as verification
+            // via the outer `InitialSetIdProvider` (which maps 0 -> `set_id` once so the
+            // inner verifier does not reapply it).
+            Self::OneTimeInitialSetId(set_id) => trusted_checkpoint.map_or_else(
+                || HardForks::new_initial_set_id(set_id),
                 |checkpoint| HardForks::new_hard_forked_authorities(vec![checkpoint]),
             ),
             Self::InitialSetId(set_id) => trusted_checkpoint.map_or_else(
@@ -322,5 +324,14 @@ mod tests {
         let config = Config::InitialSetId(3);
         assert_eq!(config.one_time_initial_set_id(false), None);
         assert_eq!(config.one_time_initial_set_id(true), Some(3));
+    }
+
+    #[test]
+    fn checkpoint_free_finney_hard_forks_preserve_initial_set_id() {
+        let hard_forks = config(FINNEY_GENESIS, ChainType::Live).into_hard_forks(None);
+        assert!(matches!(
+            hard_forks,
+            HardForks::ReinitializeSetId { new_set_id: 3 }
+        ));
     }
 }

@@ -182,6 +182,15 @@ fn with_joint_approval<AccountId: Clone + 'static, R>(
 
 type CallHash = [u8; 32];
 
+/// Account policy controlling whether a multisig account may still accept
+/// new approvals or dispatch calls through its multisig signatory set.
+pub trait MultisigAccountPolicy<AccountId> {
+    fn allows_multisig_dispatch(_multisig: &AccountId) -> bool {
+        true
+    }
+}
+impl<AccountId> MultisigAccountPolicy<AccountId> for () {}
+
 enum CallOrHash<T: Config> {
     Call(<T as Config>::RuntimeCall),
     Hash([u8; 32]),
@@ -233,6 +242,10 @@ pub mod pallet {
         /// Additional worst-case cost of bounded safe derivation. Use Weight::MAX
         /// until reference measurements establish this bound.
         type SafeDerivationWeight: Get<Weight>;
+
+        /// Policy restricting multisig dispatch once a multisig account acquires a
+        /// direct PQ/rotating key binding or governance recovery.
+        type AccountPolicy: MultisigAccountPolicy<Self::AccountId>;
 
         /// Query the current block number.
         ///
@@ -804,6 +817,10 @@ impl<T: Config> Pallet<T> {
         let signatories = Self::ensure_sorted_and_insert(other_signatories, who.clone())?;
 
         let id = Self::account_id_for(&signatories, 1, safe)?;
+        ensure!(
+            T::AccountPolicy::allows_multisig_dispatch(&id),
+            DispatchError::Other("MultisigAccountBound")
+        );
 
         let (call_len, call_hash) = call.using_encoded(|c| (c.len(), blake2_256(c)));
         let result = call.dispatch(RawOrigin::Signed(id.clone()).into());
@@ -968,6 +985,10 @@ impl<T: Config> Pallet<T> {
         let signatories = Self::ensure_sorted_and_insert(other_signatories, who.clone())?;
 
         let id = Self::account_id_for(&signatories, threshold, safe)?;
+        ensure!(
+            T::AccountPolicy::allows_multisig_dispatch(&id),
+            DispatchError::Other("MultisigAccountBound")
+        );
 
         // Threshold > 1; this means it's a multi-step operation. We extract the `call_hash`.
         let (call_hash, call_len, maybe_call) = match call_or_hash {

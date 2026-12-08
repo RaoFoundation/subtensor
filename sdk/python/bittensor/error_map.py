@@ -571,6 +571,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "MigrationNotActive": _C.DISABLED,
     "InvalidRotatingDescriptor": _C.INVALID_ARGUMENT,
     "SudoKeyUnset": _C.NOT_FOUND,
+    "BindingIndexRepairPending": _C.TOO_EARLY,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────

@@ -532,18 +532,28 @@ fn decode_hashed_receiving_address<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (proof, payload, descriptor, generation, expected_commitment, account=None))]
 fn verify_hashed_authorization(
     proof: &[u8],
     payload: &[u8],
     descriptor: &[u8],
     generation: u64,
     expected_commitment: &[u8],
+    account: Option<&[u8]>,
 ) -> PyResult<bool> {
     let commitment = expected_commitment
         .try_into()
         .map_err(|_| value_err("hashed commitment must be 32 bytes"))?;
-    keys::verify_hashed_authorization(proof, payload, descriptor, generation, commitment)
-        .map_err(to_py_err)
+    let account: Option<[u8; 32]> = account
+        .map(|raw| {
+            raw.try_into()
+                .map_err(|_| value_err("account must be 32 bytes"))
+        })
+        .transpose()?;
+    keys::verify_hashed_authorization_for_account(
+        proof, payload, descriptor, generation, commitment, account,
+    )
+    .map_err(to_py_err)
 }
 
 #[pyfunction]

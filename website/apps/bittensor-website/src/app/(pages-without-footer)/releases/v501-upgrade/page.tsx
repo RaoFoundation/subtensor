@@ -81,8 +81,12 @@ export default function Page() {
             V501 raises the runtime <code>spec_version</code> to <strong>501</strong> and keeps{' '}
             <code>transaction_version</code> at <strong>2</strong>. Once activated, node operators,
             wallets, explorers, and indexers should refresh runtime metadata and update decoders for
-            the expanded <code>SubtensorSignature</code> variants and standard enum SCALE{' '}
-            <code>PqAuthorityId</code> format.
+            the expanded <code>SubtensorSignature</code> variants, standard enum SCALE{' '}
+            <code>PqAuthorityId</code> format, and both GRANDPA justification encodings: within a
+            single mixed set ID, justifications containing only classical Ed25519 precommits use
+            legacy raw encoding (64-byte signatures and 32-byte IDs), whereas justifications
+            containing any PQ precommit use tagged SCALE encoding. External light clients,
+            finality-proof verifiers, and indexers must accept both formats.
           </p>
           <p>
             See the{' '}

@@ -63,15 +63,38 @@ impl PqKeystore {
         suri: &str,
         password: Option<&str>,
     ) -> Result<Vec<u8>, Error> {
+        if suri.trim().is_empty() {
+            return Err(Error::ValidationError(
+                "secret URI cannot be empty; omit seed to generate random keys".into(),
+            ));
+        }
         let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(suri, password)
             .map_err(|_| Error::ValidationError("invalid PQ secret URI".into()))?;
-        let secret = raw_seed.map_or_else(|| sr_pair.to_raw_vec(), |seed| seed.to_vec());
+        let mini: [u8; 32] = match raw_seed {
+            Some(seed) => seed,
+            None => {
+                // Soft derivation junctions return a 64-byte expanded sr25519 secret
+                // (`scalar || nonce`) whose upper 32 nonce bytes are freshly randomized
+                // by schnorrkel on every soft step; hash only the deterministic 32-byte
+                // scalar with domain separation so soft URIs re-derive identically.
+                let mut raw = sr_pair.to_raw_vec();
+                let Some(scalar) = raw.get(..32) else {
+                    raw.fill(0);
+                    return Err(Error::ValidationError("invalid expanded PQ secret".into()));
+                };
+                let mut input = Vec::with_capacity(38 + 32);
+                input.extend_from_slice(b"bittensor/pq-consensus/soft-secret/v1");
+                input.extend_from_slice(scalar);
+                let derived = sp_core::hashing::blake2_256(&input);
+                raw.fill(0);
+                input.fill(0);
+                derived
+            }
+        };
         if scheme == ConsensusSchemeId::SlhDsaShake128s {
-            let mini = <[u8; 32]>::try_from(secret.as_slice())
-                .map_err(|_| Error::ValidationError("invalid SLH seed".into()))?;
             Ok(subtensor_pq_consensus::derive_seed(&mini).to_vec())
         } else {
-            Ok(secret)
+            Ok(mini.to_vec())
         }
     }
 
@@ -152,7 +175,15 @@ impl PqKeystore {
         let (suri, secret) =
             self.with_password(|password| -> Result<(String, Vec<u8>), Error> {
                 let suri = match seed {
-                    Some(seed) => seed.to_owned(),
+                    Some(seed) => {
+                        if seed.trim().is_empty() {
+                            return Err(Error::ValidationError(
+                                "secret URI cannot be empty; omit seed to generate random keys"
+                                    .into(),
+                            ));
+                        }
+                        seed.to_owned()
+                    }
                     None => sp_core::sr25519::Pair::generate_with_phrase(password).1,
                 };
                 let secret = Self::derive_pq_secret(scheme, &suri, password)?;
@@ -238,8 +269,16 @@ impl PqKeystore {
         &self,
         key_type: KeyTypeId,
         public: &PqAuthorityId,
+        account_encoded: &[u8],
     ) -> Result<Option<Vec<u8>>, Error> {
-        self.sign_ml(key_type, public, public.raw_public_bytes(), POP_CONTEXT)
+        let message =
+            subtensor_pq_consensus::pop_message(account_encoded, public.raw_public_bytes());
+        self.sign_ml(
+            key_type,
+            public,
+            &message,
+            subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+        )
     }
 
     pub fn insert(&self, key_type: KeyTypeId, suri: &str, public: &Public) -> Result<(), Error> {
@@ -831,10 +870,17 @@ mod tests {
             let ml_type = KeyTypeId(*b"mlsa");
             assert_eq!(store.inner().keys(ml_type)?, vec![aura.encode()]);
             assert_eq!(store.keys(AURA)?, vec![aura.as_ref().to_vec()]);
+            let account = [7u8; 32];
             let pop = store
-                .ml_proof_of_possession(AURA, &aura)?
+                .ml_proof_of_possession(AURA, &aura, &account)?
                 .ok_or("disk-backed PQ key missing after restart")?;
-            assert!(scheme.verify(aura.as_ref(), aura.as_ref(), POP_CONTEXT, &pop));
+            let pop_msg = subtensor_pq_consensus::pop_message(&account, aura.as_ref());
+            assert!(scheme.verify(
+                aura.as_ref(),
+                &pop_msg,
+                subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+                &pop
+            ));
             for (key_type, authority, context) in [
                 (AURA, aura, AURA_CONTEXT),
                 (GRANDPA, grandpa, GRANDPA_CONTEXT),
@@ -871,11 +917,18 @@ mod tests {
             assert_eq!(signature.len(), scheme.signature_len());
             assert!(scheme.verify(authority.as_ref(), b"message", AURA_CONTEXT, &signature));
             assert!(!scheme.verify(authority.as_ref(), b"message", GRANDPA_CONTEXT, &signature));
+            let account = [9u8; 32];
             let pop = store
-                .ml_proof_of_possession(AURA, &authority)
+                .ml_proof_of_possession(AURA, &authority, &account)
                 .unwrap()
                 .unwrap();
-            assert!(scheme.verify(authority.as_ref(), authority.as_ref(), POP_CONTEXT, &pop));
+            let pop_msg = subtensor_pq_consensus::pop_message(&account, authority.as_ref());
+            assert!(scheme.verify(
+                authority.as_ref(),
+                &pop_msg,
+                subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+                &pop
+            ));
 
             let inserted = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
             Keystore::insert(&inserted, ML_AURA_KEY_TYPE, &suri, &authority.to_raw_vec()).unwrap();
@@ -1205,5 +1258,43 @@ mod tests {
             GRANDPA_CONTEXT,
             pop.as_ref(),
         ));
+    }
+
+    #[test]
+    fn empty_suri_is_rejected_while_omitted_suri_generates_random_keys() {
+        let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+        for blank in ["", "   ", "\t\n"] {
+            assert!(
+                store
+                    .generate_ml(AURA, ConsensusSchemeId::MlDsa44, Some(blank))
+                    .is_err()
+            );
+            assert!(PqKeystore::derive_pq_secret(ConsensusSchemeId::MlDsa44, blank, None).is_err());
+        }
+        let first = store
+            .generate_ml(AURA, ConsensusSchemeId::MlDsa44, None)
+            .unwrap();
+        let second = store
+            .generate_ml(AURA, ConsensusSchemeId::MlDsa44, None)
+            .unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn soft_junction_suri_derives_valid_pq_keys_for_all_schemes() {
+        let store = PqKeystore::new(Arc::new(LocalKeystore::in_memory()));
+        let suri = "bottom drive obey lake curtain smoke basket hold race lonely fit walk/soft/0";
+        for scheme in ALL_PQ_SCHEMES {
+            let aura = store.generate_ml(AURA, scheme, Some(suri)).unwrap();
+            assert_eq!(aura.scheme(), Some(scheme));
+            let sig = store
+                .sign_with(AURA, PQ_CRYPTO_ID, &aura.to_raw_vec(), b"soft-seal")
+                .unwrap()
+                .unwrap();
+            assert!(scheme.verify(aura.as_ref(), b"soft-seal", AURA_CONTEXT, &sig));
+            // Deterministic across re-derivation.
+            let again = store.generate_ml(AURA, scheme, Some(suri)).unwrap();
+            assert_eq!(aura, again);
+        }
     }
 }

@@ -422,6 +422,38 @@ def _is_frozen_p384_escape(bound: Any, committed: Any, frozen: Any, target_schem
     )
 
 
+MAX_SURI_JUNCTIONS = 16
+
+
+def _validate_substrate_suri_path(suri_path: str) -> None:
+    """Validate Substrate SURI junction syntax and the ZK guest's 16-junction limit."""
+    if not suri_path:
+        return
+    if "///" in suri_path:
+        raise ValueError("pass SURI password separately rather than inside derivation_path")
+    if not suri_path.startswith("/"):
+        raise ValueError("Substrate SURI derivation path must be empty or start with '/'")
+    count = 0
+    rest = suri_path
+    while rest:
+        if rest.startswith("//"):
+            after = rest[2:]
+        elif rest.startswith("/"):
+            after = rest[1:]
+        else:
+            raise ValueError("invalid SURI path separator")
+        slash = after.find("/")
+        segment = after if slash == -1 else after[:slash]
+        if not segment:
+            raise ValueError("empty SURI junction segment")
+        count += 1
+        if count > MAX_SURI_JUNCTIONS:
+            raise ValueError(
+                f"Substrate SURI derivation path exceeds the {MAX_SURI_JUNCTIONS}-junction limit"
+            )
+        rest = "" if slash == -1 else after[slash:]
+
+
 def _parse_classical_scheme(name: str) -> int:
     normalized = name.strip().lower()
     if normalized == "sr25519":
@@ -1182,6 +1214,7 @@ def _migrate_seed_rotating(
             ss58_decode(address)
         if substrate_mnemonic_mode:
             classical_scheme = _parse_classical_scheme(classical_scheme_name)
+            _validate_substrate_suri_path(derivation_path)
         elif kind != "mini-secret":
             path = bittensor_core.parse_bip32_path(derivation_path)
         else:
@@ -1883,6 +1916,7 @@ def migrate_seed(
             ss58_decode(address)
         if substrate_mnemonic_mode:
             classical_scheme = _parse_classical_scheme(classical_scheme_name)
+            _validate_substrate_suri_path(derivation_path)
         elif kind != "mini-secret":
             path = bittensor_core.parse_bip32_path(derivation_path)
         else:

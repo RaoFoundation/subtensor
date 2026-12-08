@@ -878,6 +878,19 @@ async def verify_binding(substrate, signer) -> None:
     signer.crypto_type = _PQ_VERSION[signer.scheme]
 
 
+def _restore_wallet_file(path: Path, contents: bytes | None) -> None:
+    """Best-effort rollback of a wallet file, even if durability fsync keeps failing."""
+    from .keyfiles import Keyfile
+
+    if contents is None:
+        path.unlink(missing_ok=True)
+        return
+    try:
+        Keyfile(str(path))._write_data(contents, overwrite=True)
+    except Exception:
+        path.write_bytes(contents)
+
+
 def save_wallet(
     key,
     source: Wallet,
@@ -915,20 +928,20 @@ def save_wallet(
         )
     modified: set[Path] = set()
     try:
+        modified.add(public_path)
         if role == "coldkey":
             destination._set_coldkeypub(pub, overwrite=public_overwrite)
         else:
             public_path.parent.mkdir(parents=True, exist_ok=True)
             secret_path.parent.mkdir(parents=True, exist_ok=True)
             destination._set_hotkeypub(pub, overwrite=public_overwrite)
-        modified.add(public_path)
+        modified.add(secret_path)
         key.save(
             secret_file.path,
             password,
             ss58_decode(address),
             overwrite,
         )
-        modified.add(secret_path)
         data = json.loads(public_path.read_text())
         if pq_key_type == "p384-rolling":
             rolling = key.p384_rolling_keypair(0)
@@ -950,11 +963,7 @@ def save_wallet(
         Keyfile(str(public_path))._write_data(json.dumps(data).encode(), overwrite=True)
     except BaseException:
         for path in modified:
-            contents = previous[path]
-            if contents is None:
-                path.unlink(missing_ok=True)
-            else:
-                Keyfile(str(path))._write_data(contents, overwrite=True)
+            _restore_wallet_file(path, previous[path])
         raise
 
 
@@ -1045,22 +1054,18 @@ def save_migrated_rotating_wallet(
         secret_path.parent.mkdir(parents=True, exist_ok=True)
         secret_plain = bytes(serialized_keypair_to_keyfile_data(rotating_keypair))
         encrypted = bytes(encrypt_keyfile_data(secret_plain, password))
-        Keyfile(str(secret_path))._write_data(encrypted, overwrite=overwrite)
         modified.add(secret_path)
+        Keyfile(str(secret_path))._write_data(encrypted, overwrite=overwrite)
 
         pub_kp = rotating_keypair.public_only()
         pub_data = json.loads(bytes(serialized_keypair_to_keyfile_data(pub_kp)).decode("utf-8"))
         if extra_public_metadata:
             pub_data.update(extra_public_metadata)
-        Keyfile(str(public_path))._write_data(json.dumps(pub_data).encode("utf-8"), overwrite=True)
         modified.add(public_path)
+        Keyfile(str(public_path))._write_data(json.dumps(pub_data).encode("utf-8"), overwrite=True)
     except BaseException:
         for path in modified:
-            contents = previous[path]
-            if contents is None:
-                path.unlink(missing_ok=True)
-            else:
-                Keyfile(str(path))._write_data(contents, overwrite=True)
+            _restore_wallet_file(path, previous[path])
         raise
 
 

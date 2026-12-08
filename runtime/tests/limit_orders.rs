@@ -2932,7 +2932,9 @@ fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
     use node_subtensor_runtime::{AdminUtils, Aura, FindAuthorTruncated};
     use sp_consensus_aura::AURA_ENGINE_ID;
     use sp_runtime::{Digest, DigestItem};
-    use subtensor_pq_consensus::{ConsensusSchemeId, POP_CONTEXT, PqAuthorityId};
+    use subtensor_pq_consensus::{
+        ConsensusSchemeId, POP_ACCOUNT_CONTEXT, PqAuthorityId, pop_message,
+    };
 
     new_test_ext().execute_with(|| {
         let netuid = NetUid::from(1);
@@ -2966,7 +2968,8 @@ fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
         let key_with_pop = |seed: [u8; 32]| {
             let scheme = ConsensusSchemeId::MlDsa44;
             let public = scheme.public_from_seed(&seed).unwrap();
-            let pop = scheme.sign(&seed, &public, POP_CONTEXT, None).unwrap();
+            let msg = pop_message(&incoming.encode(), &public);
+            let pop = scheme.sign(&seed, &msg, POP_ACCOUNT_CONTEXT, None).unwrap();
             (
                 PqAuthorityId::new(scheme, public).unwrap(),
                 pop.try_into().unwrap(),

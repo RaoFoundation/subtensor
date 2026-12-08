@@ -1069,9 +1069,9 @@ class AdminUtils:
     """Call builders for the AdminUtils pallet."""
 
     @staticmethod
-    def activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32') -> Call:
-        'Schedule the staged PQ authority set for delayed Aura and GRANDPA enactment.'
-        return Call('AdminUtils', 'activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay})
+    def activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', expected_authorities: 'BoundedVec') -> Call:
+        'Schedule the staged PQ authority set for delayed Aura and GRANDPA enactment, verifying an exact match against `expected_authorities` so neither a missing registration nor a leftover registration from an earlier rotation can slip in.'
+        return Call('AdminUtils', 'activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'expected_authorities': expected_authorities})
 
     @staticmethod
     def cancel_slh_consensus_activation() -> Call:
@@ -1084,9 +1084,9 @@ class AdminUtils:
         return Call('AdminUtils', 'clear_slh_authority_registrations', {})
 
     @staticmethod
-    def force_activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32') -> Call:
-        'Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update.'
-        return Call('AdminUtils', 'force_activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized})
+    def force_activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32', expected_authorities: 'BoundedVec') -> Call:
+        'Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update, verifying an exact match against `expected_authorities`.'
+        return Call('AdminUtils', 'force_activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized, 'expected_authorities': expected_authorities})
 
     @staticmethod
     def register_slh_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:

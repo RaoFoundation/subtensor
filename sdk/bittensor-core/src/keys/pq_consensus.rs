@@ -132,14 +132,25 @@ impl PqConsensusKeys {
         Ok(keys)
     }
 
-    pub fn generate(client: &Client, scheme: &str, suri: Option<&str>) -> Result<Self, CoreError> {
+    pub fn generate(
+        client: &Client,
+        scheme: &str,
+        suri: Option<&str>,
+        account: &str,
+    ) -> Result<Self, CoreError> {
         if scheme_id_from_name(scheme).is_none() {
             return Err(CoreError::Rpc(format!(
                 "authority type must be one of {}",
                 PQ_AUTHORITY_SCHEMES.join(", ")
             )));
         }
-        let result = client.rpc_value("author_generatePqConsensusKeys", json!([suri, scheme]))?;
+        if account.trim().is_empty() {
+            return Err(CoreError::Rpc("payout account is required".into()));
+        }
+        let result = client.rpc_value(
+            "author_generatePqConsensusKeys",
+            json!([suri, scheme, account]),
+        )?;
         let JsonValue::String(hex) = result else {
             return Err(CoreError::Rpc(
                 "PQ authority RPC returned a non-string".into(),

@@ -43,4 +43,8 @@ DESCRIPTIONS: dict[str, str] = {
         "The V1 rotating wallet descriptor has an unsupported version or zero initial commitment."
     ),
     "SudoKeyUnset": "No active Sudo account is configured on chain.",
+    "BindingIndexRepairPending": (
+        "The H160 reverse index is still being rebuilt; retry native governance recovery "
+        "after completion."
+    ),
 }

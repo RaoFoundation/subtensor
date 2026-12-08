@@ -74,6 +74,58 @@ pub fn mini_secret_from_mnemonic(
     Ok(Zeroizing::new(*secret.as_bytes()))
 }
 
+/// Maximum SURI derivation junctions accepted by the ZK proving guest (`pq-mnemonic-statement`).
+pub const MAX_SURI_JUNCTIONS: usize = 16;
+
+/// Parse and canonicalize a Substrate SURI junction suffix (e.g. `""`, `"//hard"`,
+/// `"/soft"`, `"//01"` == `"//1"`), enforcing `MAX_SURI_JUNCTIONS` so the host never
+/// writes destination wallets for paths the proving guest would reject.
+pub(crate) fn canonical_suri_junctions(suri_path: &str) -> Result<Vec<(u8, [u8; 32])>, CoreError> {
+    use sp_core::crypto::DeriveJunction;
+    if suri_path.is_empty() {
+        return Ok(Vec::new());
+    }
+    if suri_path.contains("///") {
+        return Err(crypto_err(
+            "pass SURI password separately rather than inside derivation_path",
+        ));
+    }
+    if !suri_path.starts_with('/') {
+        return Err(crypto_err(
+            "Substrate SURI derivation path must be empty or start with '/'",
+        ));
+    }
+    let mut out = Vec::new();
+    let mut rest = suri_path;
+    while !rest.is_empty() {
+        let (hard, after_slash) = if let Some(s) = rest.strip_prefix("//") {
+            (true, s)
+        } else if let Some(s) = rest.strip_prefix('/') {
+            (false, s)
+        } else {
+            return Err(crypto_err("invalid SURI path separator"));
+        };
+        let end = after_slash.find('/').unwrap_or(after_slash.len());
+        let segment = &after_slash[..end];
+        if segment.is_empty() {
+            return Err(crypto_err("empty SURI junction segment"));
+        }
+        let junction = if hard {
+            DeriveJunction::from(segment).harden()
+        } else {
+            DeriveJunction::from(segment)
+        };
+        out.push((u8::from(hard), *junction.inner()));
+        if out.len() > MAX_SURI_JUNCTIONS {
+            return Err(crypto_err(format!(
+                "Substrate SURI derivation path exceeds the {MAX_SURI_JUNCTIONS}-junction limit"
+            )));
+        }
+        rest = &after_slash[end..];
+    }
+    Ok(out)
+}
+
 /// Derive a Substrate Sr25519 (`classical_scheme = 0`) or Ed25519 (`classical_scheme = 1`)
 /// 32-byte AccountId from a BIP-39 mnemonic, optional password (`///...`), and SURI junction
 /// suffix (`""`, `"//hard"`, `"/soft"`, `"//0/1//Alice"`).
@@ -84,16 +136,7 @@ pub fn derive_substrate_suri_address(
     classical_scheme: u8,
 ) -> Result<[u8; 32], CoreError> {
     use sp_core::Pair as _;
-    if suri_path.contains("///") {
-        return Err(crypto_err(
-            "pass SURI password separately rather than inside derivation_path",
-        ));
-    }
-    if !suri_path.is_empty() && !suri_path.starts_with('/') {
-        return Err(crypto_err(
-            "Substrate SURI derivation path must be empty or start with '/'",
-        ));
-    }
+    let _ = canonical_suri_junctions(suri_path)?;
     let parsed = Mnemonic::parse_normalized(mnemonic)
         .map_err(|error| crypto_err(format!("invalid mnemonic: {error}")))?;
     let suri = Zeroizing::new(format!("{parsed}{suri_path}"));
@@ -112,6 +155,8 @@ pub fn derive_substrate_suri_address(
 /// Derive a deterministic 32-byte PQ seed from a Substrate mnemonic, optional password,
 /// SURI derivation path, and classical scheme. For bare mnemonics (empty `suri_path`),
 /// this matches `derive_pq_seed(mini_secret_from_mnemonic(mnemonic, password))` identically.
+/// Equivalent SURI spellings (such as `//1` and `//01`) normalize to the same canonical
+/// junctions and derive the exact same PQ seed.
 pub fn derive_substrate_suri_pq_seed(
     mnemonic: &str,
     password: Option<&str>,
@@ -122,13 +167,18 @@ pub fn derive_substrate_suri_pq_seed(
     if suri_path.is_empty() {
         return Ok(derive_pq_seed(&mini));
     }
+    let junctions = canonical_suri_junctions(suri_path)?;
     // Validate the SURI path & scheme before deriving.
     let _ = derive_substrate_suri_address(mnemonic, password, suri_path, classical_scheme)?;
     let mut hasher = Blake2b::<U32>::new();
     Digest::update(&mut hasher, b"bittensor/pq-suri-seed/v1");
     Digest::update(&mut hasher, [classical_scheme]);
     Digest::update(&mut hasher, mini.as_slice());
-    Digest::update(&mut hasher, suri_path.as_bytes());
+    Digest::update(&mut hasher, (junctions.len() as u32).to_le_bytes());
+    for (hard, chain_code) in &junctions {
+        Digest::update(&mut hasher, [*hard]);
+        Digest::update(&mut hasher, chain_code);
+    }
     Ok(Zeroizing::new(hasher.finalize().into()))
 }
 
@@ -1077,5 +1127,95 @@ mod tests {
         assert_eq!(address, [3; 32]);
         assert_eq!(restored.public_key(), key.public_key());
         assert!(pq_keypair_from_keyfile_data(&decrypted, Some([4; 32])).is_err());
+    }
+
+    #[test]
+    fn equivalent_suri_spellings_derive_identical_pq_and_rotating_seeds() {
+        use crate::keys::derive_substrate_suri_hashed_v1_seed;
+
+        for (lhs, rhs, scheme) in [
+            ("//1", "//01", 0),
+            ("//1", "//01", 1),
+            ("/0", "/00", 0),
+            ("//01/02//Alice", "//1/2//Alice", 0),
+        ] {
+            let addr_l = derive_substrate_suri_address(MNEMONIC, None, lhs, scheme).unwrap();
+            let addr_r = derive_substrate_suri_address(MNEMONIC, None, rhs, scheme).unwrap();
+            assert_eq!(addr_l, addr_r, "addresses must match for {lhs} vs {rhs}");
+
+            let pq_l = derive_substrate_suri_pq_seed(MNEMONIC, None, lhs, scheme).unwrap();
+            let pq_r = derive_substrate_suri_pq_seed(MNEMONIC, None, rhs, scheme).unwrap();
+            assert_eq!(pq_l.as_slice(), pq_r.as_slice());
+
+            let rot_l = derive_substrate_suri_hashed_v1_seed(MNEMONIC, None, lhs, scheme).unwrap();
+            let rot_r = derive_substrate_suri_hashed_v1_seed(MNEMONIC, None, rhs, scheme).unwrap();
+            assert_eq!(rot_l.as_slice(), rot_r.as_slice());
+        }
+
+        let pq_1 = derive_substrate_suri_pq_seed(MNEMONIC, None, "//1", 0).unwrap();
+        let pq_2 = derive_substrate_suri_pq_seed(MNEMONIC, None, "//2", 0).unwrap();
+        assert_ne!(pq_1.as_slice(), pq_2.as_slice());
+    }
+
+    #[test]
+    fn overlong_suri_path_exceeding_guest_limit_is_rejected() {
+        use crate::keys::derive_substrate_suri_hashed_v1_seed;
+
+        let ok_path = "//0".repeat(MAX_SURI_JUNCTIONS);
+        let too_long = "//0".repeat(MAX_SURI_JUNCTIONS + 1);
+
+        assert!(derive_substrate_suri_address(MNEMONIC, None, &ok_path, 0).is_ok());
+        assert!(derive_substrate_suri_pq_seed(MNEMONIC, None, &ok_path, 0).is_ok());
+        assert!(derive_substrate_suri_hashed_v1_seed(MNEMONIC, None, &ok_path, 0).is_ok());
+
+        assert!(derive_substrate_suri_address(MNEMONIC, None, &too_long, 0).is_err());
+        assert!(derive_substrate_suri_pq_seed(MNEMONIC, None, &too_long, 0).is_err());
+        assert!(derive_substrate_suri_hashed_v1_seed(MNEMONIC, None, &too_long, 0).is_err());
+    }
+
+    #[test]
+    fn verify_hashed_authorization_for_account_accepts_in_place_migrated_wallet() {
+        use crate::keys::{
+            verify_hashed_authorization, verify_hashed_authorization_for_account, Keypair,
+            CRYPTO_HASHED, CRYPTO_HASHED_ED25519, DEFAULT_SS58_FORMAT,
+        };
+
+        let permanent = [0x42u8; 32];
+        let payload = b"full-extrinsic-payload-for-in-place-migrated-wallet";
+        for crypto_type in [CRYPTO_HASHED, CRYPTO_HASHED_ED25519] {
+            let kp = Keypair::from_migrated_seed(
+                &[0x11u8; 32],
+                permanent,
+                crypto_type,
+                DEFAULT_SS58_FORMAT,
+            )
+            .unwrap();
+            let descriptor = kp.hashed_descriptor().unwrap();
+            let commitment = kp.hashed_commitment(0).unwrap();
+            let proof = kp.sign_hashed(payload).unwrap();
+
+            assert!(
+                !verify_hashed_authorization(&proof, payload, &descriptor, 0, &commitment,)
+                    .unwrap()
+            );
+            assert!(verify_hashed_authorization_for_account(
+                &proof,
+                payload,
+                &descriptor,
+                0,
+                &commitment,
+                Some(permanent),
+            )
+            .unwrap());
+            assert!(!verify_hashed_authorization_for_account(
+                &proof,
+                payload,
+                &descriptor,
+                0,
+                &commitment,
+                Some([0x99u8; 32]),
+            )
+            .unwrap());
+        }
     }
 }

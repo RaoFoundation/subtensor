@@ -336,7 +336,9 @@ where
             a if a == hash(3) => Some(Ripemd160::execute(handle)),
             a if a == hash(4) => Some(Identity::execute(handle)),
             a if a == hash(5) => Some(Modexp::execute(handle)),
-            a if a == hash(6) => Some(Dispatch::<R>::execute(handle)),
+            a if a == hash(6) => Some(subtensor_runtime_common::with_evm_context(|| {
+                Dispatch::<R>::execute(handle)
+            })),
             a if a == hash(7) => Some(Bn128Mul::execute(handle)),
             a if a == hash(8) => Some(Bn128Pairing::execute(handle)),
             a if a == hash(9) => Some(Bn128Add::execute(handle)),

@@ -1525,18 +1525,22 @@ mod benchmarks {
         sp_consensus_grandpa::AuthorityId,
         BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
     ) {
-        use codec::DecodeAll;
+        use codec::{DecodeAll, Encode};
         let aura_seed = [seed; 32];
         let grandpa_seed = [seed.wrapping_add(128); 32];
         let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
         let aura_public = scheme.public_from_seed(&aura_seed).unwrap();
         let grandpa_public = scheme.public_from_seed(&grandpa_seed).unwrap();
+        let who: T::AccountId = account("pq_authority", u32::from(seed), 0);
+        let account_encoded = who.encode();
+        let aura_msg = subtensor_pq_consensus::pop_message(&account_encoded, &aura_public);
+        let grandpa_msg = subtensor_pq_consensus::pop_message(&account_encoded, &grandpa_public);
         let aura_pop = BoundedVec::truncate_from(
             scheme
                 .sign(
                     &aura_seed,
-                    &aura_public,
-                    subtensor_pq_consensus::POP_CONTEXT,
+                    &aura_msg,
+                    subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
                     None,
                 )
                 .unwrap(),
@@ -1545,8 +1549,8 @@ mod benchmarks {
             scheme
                 .sign(
                     &grandpa_seed,
-                    &grandpa_public,
-                    subtensor_pq_consensus::POP_CONTEXT,
+                    &grandpa_msg,
+                    subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
                     None,
                 )
                 .unwrap(),
@@ -1555,13 +1559,7 @@ mod benchmarks {
         let aura =
             <T as Config>::AuthorityId::decode_all(&mut aura.to_raw_vec().as_slice()).unwrap();
         let grandpa = sp_consensus_grandpa::AuthorityId::new(scheme, grandpa_public).unwrap();
-        (
-            account("pq_authority", u32::from(seed), 0),
-            aura,
-            aura_pop,
-            grandpa,
-            grandpa_pop,
-        )
+        (who, aura, aura_pop, grandpa, grandpa_pop)
     }
 
     #[benchmark]
@@ -1584,7 +1582,7 @@ mod benchmarks {
     #[benchmark]
     fn activate_slh_consensus(n: Linear<1, 32>) {
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-        let registrations = (1..=n)
+        let registrations: Vec<SlhAuthorityRegistration<T>> = (1..=n)
             .map(|seed| {
                 let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
                     benchmark_slh_authority::<T>(seed as u8);
@@ -1594,10 +1592,16 @@ mod benchmarks {
                     grandpa,
                 }
             })
-            .collect::<Vec<_>>();
+            .collect();
+        let expected: BoundedVec<_, T::MaxAuthorities> = BoundedVec::truncate_from(
+            registrations
+                .iter()
+                .map(|r| (r.account.clone(), r.aura.clone(), r.grandpa.clone()))
+                .collect::<Vec<_>>(),
+        );
         SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
         #[extrinsic_call]
-        _(RawOrigin::Root, Slot::from(2u64), 3u32.into());
+        _(RawOrigin::Root, Slot::from(2u64), 3u32.into(), expected);
         assert!(PqAuraFromSlot::<T>::get().is_some());
         assert!(PendingAuraAccounts::<T>::get().is_some());
         assert!(PendingGrandpaRotation::<T>::get().is_some());
@@ -1608,6 +1612,8 @@ mod benchmarks {
         frame_system::Pallet::<T>::set_block_number(1u32.into());
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
         let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_slh_authority::<T>(200);
+        let expected: BoundedVec<_, T::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![(who.clone(), aura.clone(), grandpa.clone())]);
         SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
             SlhAuthorityRegistration {
                 account: who,
@@ -1615,8 +1621,13 @@ mod benchmarks {
                 grandpa,
             },
         ]));
-        Pallet::<T>::activate_slh_consensus(RawOrigin::Root.into(), Slot::from(2u64), 3u32.into())
-            .unwrap();
+        Pallet::<T>::activate_slh_consensus(
+            RawOrigin::Root.into(),
+            Slot::from(2u64),
+            3u32.into(),
+            expected,
+        )
+        .unwrap();
         #[extrinsic_call]
         _(RawOrigin::Root);
         assert!(PqAuraFromSlot::<T>::get().is_none());
@@ -1629,7 +1640,7 @@ mod benchmarks {
         PqAuraFromSlot::<T>::put(Slot::from(0u64));
         frame_system::Pallet::<T>::set_block_number(10u32.into());
         pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-        let registrations = (1..=n)
+        let registrations: Vec<SlhAuthorityRegistration<T>> = (1..=n)
             .map(|seed| {
                 let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
                     benchmark_slh_authority::<T>(seed as u8);
@@ -1639,10 +1650,22 @@ mod benchmarks {
                     grandpa,
                 }
             })
-            .collect::<Vec<_>>();
+            .collect();
+        let expected: BoundedVec<_, T::MaxAuthorities> = BoundedVec::truncate_from(
+            registrations
+                .iter()
+                .map(|r| (r.account.clone(), r.aura.clone(), r.grandpa.clone()))
+                .collect::<Vec<_>>(),
+        );
         SlhAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
         #[extrinsic_call]
-        _(RawOrigin::Root, Slot::from(5u64), 2u32.into(), 8u32.into());
+        _(
+            RawOrigin::Root,
+            Slot::from(5u64),
+            2u32.into(),
+            8u32.into(),
+            expected,
+        );
         assert!(PqAuraFromSlot::<T>::get().is_some());
         assert!(PendingAuraAccounts::<T>::get().is_some());
     }

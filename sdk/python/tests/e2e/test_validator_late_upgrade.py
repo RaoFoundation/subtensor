@@ -128,6 +128,7 @@ async def test_binary_upgrade_finalizes_post_rotation_head_without_resync(tmp_pa
                 observer, lambda: finalized(observer_port) >= 2, "v498 finality before handoff"
             )
             peer_id = rpc(observer_port, "system_localPeerId")
+            wallet = dev_wallet()
             raw = subprocess.check_output(
                 [
                     sys.executable,
@@ -142,6 +143,8 @@ async def test_binary_upgrade_finalizes_post_rotation_head_without_resync(tmp_pa
                     "none",
                     "wallet",
                     "authority-keys",
+                    "--account",
+                    wallet.coldkey.ss58_address,
                     "--type",
                     "ml-dsa-44",
                 ]
@@ -155,7 +158,6 @@ async def test_binary_upgrade_finalizes_post_rotation_head_without_resync(tmp_pa
 
             aura, grandpa = authority("aura"), authority("grandpa")
             async with bt.Client(endpoint, fallback_endpoints=[], archive_endpoints=[]) as client:
-                wallet = dev_wallet()
                 calls = [
                     bt.calls.AdminUtils.register_slh_authority(
                         account=wallet.coldkey.ss58_address,

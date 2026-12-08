@@ -892,3 +892,487 @@ fn governance_recover_clears_eoa_eip7702_delegation_and_blocks_ecdsa() {
         .expect("recovered EOA evm_call dispatches");
     });
 }
+
+// PROTECTED_REGRESSION: governance recovery revokes classical derivative and multisig spending
+// authority before EcFrozen while preserving depositor deposit cancellation; changes require
+// explicit human approval.
+#[test]
+fn governance_recover_revokes_derivative_and_multisig_spending_before_freeze() {
+    use frame_support::{assert_noop, assert_ok};
+    use node_subtensor_runtime::{Multisig, Utility};
+    use sp_runtime::DispatchError;
+
+    let sudo_pair = sr25519::Pair::from_seed(&[0x71; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+    let sudo_seed = [0x72; 32];
+    let parent = AccountId::new([0x73; 32]);
+    let sig1 = AccountId::new([0x74; 32]);
+    let sig2 = AccountId::new([0x75; 32]);
+    let recipient = AccountId::new([0x76; 32]);
+
+    new_ext(sudo.clone()).execute_with(|| {
+        bind_sudo_ml_dsa(&sudo, &sudo_seed);
+        assert!(!pallet_pq_keys::EcFrozen::<Runtime>::get());
+        let _ = Balances::make_free_balance_be(&parent, BALANCE);
+        let _ = Balances::make_free_balance_be(&sig1, BALANCE);
+        let _ = Balances::make_free_balance_be(&sig2, BALANCE);
+        let _ = Balances::make_free_balance_be(&recipient, TaoBalance::new(1_000_000_000));
+
+        // 1. Standard derivative + safe derivative accounts.
+        let derived = Utility::derivative_account_id(parent.clone(), 0).unwrap();
+        let safe_derived = Utility::safe_derivative_account_id(parent.clone(), 0).unwrap();
+        let _ = Balances::make_free_balance_be(&derived, BALANCE);
+        let _ = Balances::make_free_balance_be(&safe_derived, BALANCE);
+
+        // Before recovery, parent can spend from derived accounts.
+        let spend = |amt| {
+            Box::new(RuntimeCall::Balances(
+                pallet_balances::Call::transfer_keep_alive {
+                    dest: recipient.clone().into(),
+                    value: TaoBalance::new(amt),
+                },
+            ))
+        };
+        assert_ok!(Utility::as_derivative(
+            RuntimeOrigin::signed(parent.clone()),
+            0,
+            spend(10_000)
+        ));
+        assert_ok!(Utility::as_safe_derivative(
+            RuntimeOrigin::signed(parent.clone()),
+            0,
+            spend(10_000)
+        ));
+
+        // Recover both derivative accounts via Root governance_recover.
+        let deriv_pq_seed = [0x77; 32];
+        let deriv_pq_pub: frame_support::BoundedVec<u8, _> =
+            ml_dsa_65_public_from_seed(&deriv_pq_seed)
+                .to_vec()
+                .try_into()
+                .unwrap();
+        for target in [derived.clone(), safe_derived.clone()] {
+            sudo_call(
+                &sudo,
+                &sudo_seed,
+                RuntimeCall::PqKeys(pallet_pq_keys::Call::governance_recover {
+                    target: RecoveryTarget::Native(target),
+                    scheme: PqScheme::MlDsa65,
+                    pq_public: deriv_pq_pub.clone(),
+                }),
+            );
+        }
+
+        // Original parent can NO LONGER spend from either recovered derivative even before EcFrozen.
+        assert_noop!(
+            Utility::as_derivative(RuntimeOrigin::signed(parent.clone()), 0, spend(10_000)),
+            DispatchError::Other("DerivedAccountBound")
+        );
+        assert_noop!(
+            Utility::as_safe_derivative(RuntimeOrigin::signed(parent), 0, spend(10_000)),
+            DispatchError::Other("DerivedAccountBound")
+        );
+
+        // Recovered PQ key CAN spend from the derivative account directly.
+        let before = Balances::free_balance(&recipient);
+        Executive::apply_extrinsic(ml_dsa_signed(
+            derived,
+            &deriv_pq_seed,
+            RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient.clone().into(),
+                value: TaoBalance::new(50_000),
+            }),
+            0,
+        ))
+        .expect("recovered derivative PQ tx valid")
+        .expect("recovered derivative PQ tx dispatches");
+        assert_eq!(
+            Balances::free_balance(&recipient),
+            before + TaoBalance::new(50_000)
+        );
+
+        // 2. Multisig (threshold 1 and threshold 2 with an already-open approval).
+        let mut signatories = vec![sig1.clone(), sig2.clone()];
+        signatories.sort();
+        let ms1 = Multisig::multi_account_id(&signatories, 1);
+        let ms2 = Multisig::multi_account_id(&signatories, 2);
+        let _ = Balances::make_free_balance_be(&ms1, BALANCE);
+        let _ = Balances::make_free_balance_be(&ms2, BALANCE);
+
+        // Open a 1-of-2 pending approval BEFORE governance recovery.
+        let ms_call = spend(20_000);
+        let ms_call_hash = sp_io::hashing::blake2_256(&ms_call.encode());
+        assert_ok!(Multisig::approve_as_multi(
+            RuntimeOrigin::signed(sig1.clone()),
+            2,
+            vec![sig2.clone()],
+            None,
+            ms_call_hash,
+            frame_support::weights::Weight::MAX,
+        ));
+        let timepoint = Multisig::timepoint();
+
+        // Recover both multisig accounts via governance_recover.
+        let ms_pq_seed = [0x78; 32];
+        let ms_pq_pub: frame_support::BoundedVec<u8, _> = ml_dsa_65_public_from_seed(&ms_pq_seed)
+            .to_vec()
+            .try_into()
+            .unwrap();
+        for target in [ms1.clone(), ms2.clone()] {
+            sudo_call(
+                &sudo,
+                &sudo_seed,
+                RuntimeCall::PqKeys(pallet_pq_keys::Call::governance_recover {
+                    target: RecoveryTarget::Native(target),
+                    scheme: PqScheme::MlDsa65,
+                    pq_public: ms_pq_pub.clone(),
+                }),
+            );
+        }
+
+        // Neither threshold-1 nor the pending 2-of-2 quorum can execute after recovery!
+        assert_noop!(
+            Multisig::as_multi_threshold_1(
+                RuntimeOrigin::signed(sig1.clone()),
+                vec![sig2.clone()],
+                spend(20_000),
+            ),
+            DispatchError::Other("MultisigAccountBound")
+        );
+        assert_noop!(
+            Multisig::as_multi(
+                RuntimeOrigin::signed(sig2.clone()),
+                2,
+                vec![sig1.clone()],
+                Some(timepoint),
+                ms_call,
+                frame_support::weights::Weight::MAX,
+            ),
+            DispatchError::Other("MultisigAccountBound")
+        );
+        // Original depositor can still cancel the pre-existing pending multisig to reclaim deposit.
+        assert_ok!(Multisig::cancel_as_multi(
+            RuntimeOrigin::signed(sig1),
+            2,
+            vec![sig2],
+            timepoint,
+            ms_call_hash,
+        ));
+
+        // Recovered PQ key CAN spend from ms2 directly.
+        let before_ms = Balances::free_balance(&recipient);
+        Executive::apply_extrinsic(ml_dsa_signed(
+            ms2,
+            &ms_pq_seed,
+            RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: recipient.clone().into(),
+                value: TaoBalance::new(30_000),
+            }),
+            0,
+        ))
+        .expect("recovered multisig PQ tx valid")
+        .expect("recovered multisig PQ tx dispatches");
+        assert_eq!(
+            Balances::free_balance(&recipient),
+            before_ms + TaoBalance::new(30_000)
+        );
+    });
+}
+
+// PROTECTED_REGRESSION: live limit-order approvals are revoked on governance recovery and PQ
+// key binding so a relayer cannot execute pre-existing orders after authority changes; changes
+// require explicit human approval.
+#[test]
+fn governance_recover_revokes_live_limit_order_approvals() {
+    use frame_support::BoundedBTreeMap;
+    use pallet_limit_orders::{AccountOrderApprovals, ApprovedOrders, OrderApproval, OrderStatus};
+
+    let sudo_pair = sr25519::Pair::from_seed(&[0x81; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+    let sudo_seed = [0x82; 32];
+    let trader = AccountId::new([0x83; 32]);
+
+    new_ext(sudo.clone()).execute_with(|| {
+        bind_sudo_ml_dsa(&sudo, &sudo_seed);
+        let _ = Balances::make_free_balance_be(&trader, BALANCE);
+
+        // Seed two approvals: one live (status = None) and one already Fulfilled.
+        let mut orders = BoundedBTreeMap::new();
+        orders
+            .try_insert(
+                1u64,
+                OrderApproval {
+                    id: H256::repeat_byte(0x11),
+                    commitment: [0x22; 64],
+                    expiry: u64::MAX,
+                    status: None,
+                },
+            )
+            .unwrap();
+        orders
+            .try_insert(
+                2u64,
+                OrderApproval {
+                    id: H256::repeat_byte(0x33),
+                    commitment: [0x44; 64],
+                    expiry: u64::MAX,
+                    status: Some(OrderStatus::Fulfilled),
+                },
+            )
+            .unwrap();
+        ApprovedOrders::<Runtime>::insert(
+            &trader,
+            AccountOrderApprovals {
+                highest_nonce: Some(2),
+                orders,
+            },
+        );
+
+        let pq_seed = [0x84; 32];
+        let pq_pub: frame_support::BoundedVec<u8, _> = ml_dsa_65_public_from_seed(&pq_seed)
+            .to_vec()
+            .try_into()
+            .unwrap();
+        sudo_call(
+            &sudo,
+            &sudo_seed,
+            RuntimeCall::PqKeys(pallet_pq_keys::Call::governance_recover {
+                target: RecoveryTarget::Native(trader.clone()),
+                scheme: PqScheme::MlDsa65,
+                pq_public: pq_pub,
+            }),
+        );
+
+        let after = ApprovedOrders::<Runtime>::get(&trader).expect("watermark retained");
+        assert_eq!(after.highest_nonce, Some(2));
+        assert_eq!(
+            after.orders.get(&1).and_then(|a| a.status.clone()),
+            Some(OrderStatus::Cancelled),
+            "live order approval must be cancelled on governance recovery"
+        );
+        assert_eq!(
+            after.orders.get(&2).and_then(|a| a.status.clone()),
+            Some(OrderStatus::Fulfilled),
+            "already fulfilled order status must stay unchanged"
+        );
+    });
+}
+
+// PROTECTED_REGRESSION: after H160 governance recovery of a registered EvmAliases owner,
+// the owner retains EVM::withdraw permission to sweep delayed TAO payouts from the legacy
+// backing account while EVM::call remains blocked; changes require explicit human approval.
+#[test]
+fn h160_recovery_allows_registered_evm_alias_owner_to_withdraw_delayed_payout() {
+    use frame_support::assert_noop;
+    use pallet_evm::AddressMapping;
+
+    let sudo_pair = sr25519::Pair::from_seed(&[0x91; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+    let sudo_seed = [0x92; 32];
+    let bystander = AccountId::new([0x93; 32]);
+
+    let v1_pair = sr25519::Pair::from_seed(&[0x94; 32]);
+    let v1_desc = Descriptor {
+        version: 1,
+        scheme: Scheme::Sr25519,
+        initial_commitment: key_commitment(Scheme::Sr25519, &v1_pair.public().0),
+    };
+    let owner = AccountId::new(account_id(&v1_desc));
+    let alias = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&owner)[..20]);
+
+    new_ext(sudo.clone()).execute_with(|| {
+        bind_sudo_ml_dsa(&sudo, &sudo_seed);
+        register_hashed(v1_desc);
+        assert_eq!(evm_origin::hashed_owner(&alias), Some(owner.clone()));
+
+        let _ = Balances::make_free_balance_be(&owner, BALANCE);
+        let _ = Balances::make_free_balance_be(&bystander, BALANCE);
+
+        // Recover via RecoveryTarget::H160(alias) and enable EcFrozen.
+        let pq_seed = [0x95; 32];
+        let pq_pub: frame_support::BoundedVec<u8, _> = ml_dsa_65_public_from_seed(&pq_seed)
+            .to_vec()
+            .try_into()
+            .unwrap();
+        sudo_call(
+            &sudo,
+            &sudo_seed,
+            RuntimeCall::PqKeys(pallet_pq_keys::Call::governance_recover {
+                target: RecoveryTarget::H160(alias),
+                scheme: PqScheme::MlDsa65,
+                pq_public: pq_pub,
+            }),
+        );
+        sudo_call(
+            &sudo,
+            &sudo_seed,
+            RuntimeCall::PqKeys(pallet_pq_keys::Call::set_ec_frozen { frozen: true }),
+        );
+
+        // Simulate a delayed TAO payout landing in the legacy backing account for `alias`.
+        let legacy_backing = evm_origin::HashedAddressMapping::withdraw_source_account_id(alias);
+        assert_ne!(legacy_backing, owner);
+        let payout = TaoBalance::new(7_000_000_000);
+        let _ = Balances::make_free_balance_be(&legacy_backing, payout);
+
+        // Bystander cannot withdraw.
+        assert_noop!(
+            node_subtensor_runtime::EVM::withdraw(RuntimeOrigin::signed(bystander), alias, payout,),
+            sp_runtime::DispatchError::BadOrigin
+        );
+
+        // Direct EVM::call remains rejected once PqKeyOfH160 is installed.
+        assert_noop!(
+            node_subtensor_runtime::EVM::call(
+                RuntimeOrigin::signed(owner.clone()),
+                alias,
+                H160::repeat_byte(0xaa),
+                vec![],
+                U256::zero(),
+                100_000,
+                U256::from(10_000_000_000u128),
+                None,
+                None,
+                vec![],
+                vec![],
+            ),
+            sp_runtime::DispatchError::BadOrigin
+        );
+
+        // Recovered owner signing with its PQ key CAN withdraw the delayed payout!
+        let owner_before = Balances::free_balance(&owner);
+        let owner_nonce = System::account_nonce(&owner);
+        Executive::apply_extrinsic(ml_dsa_signed(
+            owner.clone(),
+            &pq_seed,
+            RuntimeCall::EVM(pallet_evm::Call::withdraw {
+                address: alias,
+                value: payout,
+            }),
+            owner_nonce,
+        ))
+        .expect("recovered alias owner withdraw tx valid")
+        .expect("recovered alias owner withdraw tx dispatches");
+
+        assert_eq!(Balances::free_balance(&legacy_backing), TaoBalance::new(0));
+        assert!(
+            Balances::free_balance(&owner) > owner_before,
+            "owner balance must increase after withdrawing delayed payout"
+        );
+    });
+}
+
+// PROTECTED_REGRESSION: the generic EVM Dispatch precompile runs inside the EVM execution
+// context and cannot install a native-only PqKeys binding that would lock out both EVM signing
+// routes; changes require explicit human approval.
+#[test]
+fn evm_dispatch_precompile_cannot_create_native_only_pq_binding() {
+    use pallet_evm::{AddressMapping, Runner};
+    use pallet_pq_keys::{KeyAlg, KeyCommitment};
+
+    let sudo_pair = sr25519::Pair::from_seed(&[0xa1; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+    let caller = H160::repeat_byte(0xa2);
+    let dispatch_precompile = H160::from_low_u64_be(6);
+
+    new_ext(sudo).execute_with(|| {
+        let mapped = evm_origin::HashedAddressMapping::into_account_id(caller);
+        let _ = Balances::make_free_balance_be(&mapped, BALANCE);
+
+        let bind_call = RuntimeCall::PqKeys(pallet_pq_keys::Call::bind_with_commitment {
+            commitment: KeyCommitment {
+                alg: KeyAlg::MlDsa65,
+                hash: H256::repeat_byte(0xa3),
+            },
+        });
+        let result = <Runtime as pallet_evm::Config>::Runner::call(
+            caller,
+            dispatch_precompile,
+            bind_call.encode(),
+            U256::zero(),
+            5_000_000,
+            None,
+            None,
+            None,
+            vec![],
+            vec![],
+            false,
+            false,
+            None,
+            None,
+            <Runtime as pallet_evm::Config>::config(),
+        )
+        .expect("runner executes");
+
+        assert!(
+            !result.exit_reason.is_succeed(),
+            "Dispatch precompile must reject PqKeys::bind_with_commitment: {:?}",
+            result.exit_reason
+        );
+        assert!(!pallet_pq_keys::PqCommitmentOf::<Runtime>::contains_key(
+            &mapped
+        ));
+        assert!(!pallet_pq_keys::PqKeyOf::<Runtime>::contains_key(&mapped));
+        assert!(
+            evm_origin::ensure_legacy_ethereum_allowed(&caller).is_ok(),
+            "classical Ethereum signing must remain enabled after rejected Dispatch precompile call"
+        );
+    });
+}
+
+#[test]
+fn immediate_aura_swap_refreshes_and_clears_stale_mev_shield_keys() {
+    use frame_support::{assert_ok, traits::OnInitialize};
+    use node_subtensor_runtime::{AdminUtils, Aura};
+    use sp_consensus_aura::AURA_ENGINE_ID;
+    use sp_runtime::{Digest, DigestItem};
+    use subtensor_pq_consensus::PqAuthorityId;
+
+    let sudo_pair = sr25519::Pair::from_seed(&[0xb1; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+
+    new_ext(sudo).execute_with(|| {
+        let old_a = PqAuthorityId::Legacy([1; 32]);
+        let old_b = PqAuthorityId::Legacy([2; 32]);
+        let old_c = PqAuthorityId::Legacy([3; 32]);
+        let new_a = PqAuthorityId::Legacy([4; 32]);
+        let new_b = PqAuthorityId::Legacy([5; 32]);
+        let new_c = PqAuthorityId::Legacy([6; 32]);
+
+        let key_old_b: frame_support::BoundedVec<u8, _> = vec![0x12u8; 1184].try_into().unwrap();
+        let key_old_c: frame_support::BoundedVec<u8, _> = vec![0x13u8; 1184].try_into().unwrap();
+        let key_new_b: frame_support::BoundedVec<u8, _> = vec![0x25u8; 1184].try_into().unwrap();
+
+        Aura::change_authorities(
+            vec![old_a.clone(), old_b.clone(), old_c.clone()]
+                .try_into()
+                .unwrap(),
+        );
+        pallet_shield::AuthorKeys::<Runtime>::insert(&old_b, &key_old_b);
+        pallet_shield::AuthorKeys::<Runtime>::insert(&old_c, &key_old_c);
+        // Only new_b has announced a key; new_c has NOT announced yet.
+        pallet_shield::AuthorKeys::<Runtime>::insert(&new_b, &key_new_b);
+
+        // Initialize block 3 at slot 3: current = idx 0 (old_a), N+1 = idx 1 (old_b), N+2 = idx 2 (old_c).
+        System::initialize(
+            &3,
+            &Default::default(),
+            &Digest {
+                logs: vec![DigestItem::PreRuntime(AURA_ENGINE_ID, 3u64.encode())],
+            },
+        );
+        Aura::on_initialize(3);
+        pallet_shield::PendingKey::<Runtime>::put(&key_old_b);
+        pallet_shield::NextKey::<Runtime>::put(&key_old_c);
+
+        // Immediate Aura rotation to [new_a, new_b, new_c] must refresh PendingKey to new_b
+        // and clear stale NextKey (since new_c has no announced ML-KEM key).
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            vec![new_a, new_b, new_c].try_into().unwrap(),
+        ));
+        assert_eq!(pallet_shield::PendingKey::<Runtime>::get(), Some(key_new_b));
+        assert_eq!(pallet_shield::NextKey::<Runtime>::get(), None);
+        assert_eq!(pallet_shield::NextKeyExpiresAt::<Runtime>::get(), None);
+    });
+}

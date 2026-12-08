@@ -152,6 +152,15 @@ impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
         authorities.get(author_index as usize).cloned()
     }
 
+    fn find_next_author() -> Option<AuraId> {
+        let slot = Aura::current_slot_from_digests()?.checked_add(1)?;
+        let authorities =
+            Aura::authorities_for_slot(sp_consensus_aura::Slot::from(slot)).into_inner();
+        let author_index = slot % NonZeroU64::new(authorities.len() as u64)?;
+
+        authorities.get(author_index as usize).cloned()
+    }
+
     fn find_next_next_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
         let authorities =
@@ -676,6 +685,7 @@ impl pallet_multisig::Config for Runtime {
     type WeightInfo = pallet_multisig::weights::SubstrateWeight<Runtime>;
     type BlockNumberProvider = System;
     type SafeDerivationWeight = SafeDerivationWeight;
+    type AccountPolicy = hashed_auth::HashedMultisigPolicy;
 }
 
 /// Weight for bounded off-curve composite account derivation.
@@ -1298,6 +1308,7 @@ impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf
             )));
         }
         Aura::change_authorities(new);
+        MevShield::on_authorities_changed();
     }
 
     fn schedule_authorities_change(
@@ -1491,7 +1502,7 @@ impl pallet_evm::Config for Runtime {
     type WeightPerGas = WeightPerGas;
     type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
     type CallOrigin = evm_origin::EnsureAddressTruncatedNonZero;
-    type WithdrawOrigin = evm_origin::EnsureAddressTruncatedNonZero;
+    type WithdrawOrigin = evm_origin::EnsureWithdrawAddressTruncatedNonZero;
     type AddressMapping = evm_origin::HashedAddressMapping;
     type Currency = Balances;
     type PrecompilesType = Precompiles<Runtime>;

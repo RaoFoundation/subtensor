@@ -2096,6 +2096,11 @@ def _is_loopback_host(host: Optional[str]) -> bool:
 @with_globals
 def generate_authority_keys(
     ctx: typer.Context,
+    account: str = typer.Option(
+        ...,
+        "--account",
+        help="Payout SS58 account (or 0x 32-byte AccountId) bound into both proofs of possession.",
+    ),
     key_type: str = typer.Option("ml-dsa-44", "--type"),
     suri: Optional[str] = typer.Option(
         None,
@@ -2108,10 +2113,26 @@ def generate_authority_keys(
         help="Read an optional development secret URI from stdin instead of argv.",
     ),
 ):
-    """Generate tagged Aura/GRANDPA keys and proofs on a trusted local validator node."""
+    """Generate tagged Aura/GRANDPA keys and account-bound proofs on a trusted validator node."""
     app_ctx: AppContext = ctx_of(ctx)
     if not isinstance(suri_stdin, bool):
         suri_stdin = bool(suri_stdin.default)
+    account = account.strip()
+    if not account:
+        app_ctx.output.error("--account is required")
+        raise typer.Exit(2)
+    try:
+        if account.lower().startswith("0x"):
+            raw_account = bytes.fromhex(account[2:])
+            if len(raw_account) != 32:
+                raise ValueError("0x account must be 32 bytes")
+        else:
+            from ...sp_core import ss58_decode
+
+            ss58_decode(account)
+    except ValueError as error:
+        app_ctx.output.error(f"invalid --account: {error}")
+        raise typer.Exit(2)
     schemes = {
         "ml-dsa-44": (2, 1312, 2420),
         "ml-dsa-65": (3, 1952, 3309),
@@ -2126,13 +2147,16 @@ def generate_authority_keys(
     if suri is not None and suri_stdin:
         app_ctx.output.error("--suri and --suri-stdin are mutually exclusive")
         raise typer.Exit(2)
+    if suri is not None and not suri.strip():
+        app_ctx.output.error("--suri cannot be empty; omit --suri to generate random keys")
+        raise typer.Exit(2)
     if suri_stdin:
         line = sys.stdin.readline()
         if line == "":
             app_ctx.output.error("unexpected EOF while reading --suri-stdin")
             raise typer.Exit(1)
         suri = line.rstrip("\r\n")
-        if not suri:
+        if not suri.strip():
             app_ctx.output.error("--suri-stdin cannot be empty")
             raise typer.Exit(1)
         if sys.stdin.read(1):
@@ -2154,7 +2178,7 @@ def generate_authority_keys(
 
     async def generate(client):
         encoded = await client._substrate.raw.rpc_request(
-            "author_generatePqConsensusKeys", [suri, key_type]
+            "author_generatePqConsensusKeys", [suri, key_type, account]
         )
         data = bytes.fromhex(encoded.removeprefix("0x"))
         scheme, public_len, signature_len = schemes[key_type]
@@ -2224,6 +2248,7 @@ def generate_authority_keys(
             app_ctx.archive_endpoints = prev_archives
             app_ctx.retry_forever = prev_retry
     fields = {
+        "account": account,
         "type": key_type,
         "aura": "0x" + aura.hex(),
         "grandpa": "0x" + grandpa.hex(),

@@ -241,3 +241,139 @@ def test_rolling_wallet_status_matches_transition_to_mldsa(tmp_path, monkeypatch
     assert ctx.output.detail.call_args.args[1]["local_wallet_match"] is None
     commands.pq_status(cli_ctx, address=address, resolve_rolling_index=True)
     assert ctx.output.detail.call_args.args[1]["local_wallet_match"] is True
+
+
+def test_verify_hashed_authorization_supports_in_place_migrated_account():
+    from bittensor import sp_core, wallets
+
+    permanent = bytes([0x33]) * 32
+    payload = b"in-place-migrated-rotating-payload"
+    for crypto_type in (wallets.CRYPTO_HASHED, wallets.CRYPTO_HASHED_ED25519):
+        kp = wallets.Keypair.from_migrated_seed(bytes([0x12]) * 32, permanent, crypto_type)
+        descriptor = bytes(kp.hashed_descriptor)
+        commitment = bytes(kp.hashed_commitment(0))
+        proof = bytes(kp.sign_hashed(payload))
+
+        assert (
+            sp_core.verify_hashed_authorization(proof, payload, descriptor, 0, commitment) is False
+        )
+        assert (
+            sp_core.verify_hashed_authorization(
+                proof, payload, descriptor, 0, commitment, account=permanent
+            )
+            is True
+        )
+        assert (
+            sp_core.verify_hashed_authorization(
+                proof, payload, descriptor, 0, commitment, account=bytes([0x44]) * 32
+            )
+            is False
+        )
+
+
+def test_equivalent_suri_spellings_derive_identical_migration_seeds():
+    for lhs, rhs, scheme in (("//1", "//01", 0), ("//1", "//01", 1), ("/0", "/00", 0)):
+        assert bytes(
+            bittensor_core.derive_substrate_suri_pq_seed(MNEMONIC, None, lhs, scheme)
+        ) == bytes(bittensor_core.derive_substrate_suri_pq_seed(MNEMONIC, None, rhs, scheme))
+        assert bytes(
+            bittensor_core.derive_substrate_suri_hashed_v1_seed(MNEMONIC, None, lhs, scheme)
+        ) == bytes(bittensor_core.derive_substrate_suri_hashed_v1_seed(MNEMONIC, None, rhs, scheme))
+
+
+def test_wallet_save_rolls_back_both_files_when_durability_fails_after_replace(
+    tmp_path, monkeypatch
+):
+    from bittensor import wallets
+    from bittensor.keyfiles import Keyfile
+
+    # 1. save_migrated_rotating_wallet: overwrite fails on durability AFTER replacing public file.
+    dest_rot = Wallet("rot_atomic", path=str(tmp_path))
+    kp1 = wallets.Keypair.from_migrated_seed(
+        bytes([1]) * 32, bytes([0xAA]) * 32, wallets.CRYPTO_HASHED
+    )
+    kp2 = wallets.Keypair.from_migrated_seed(
+        bytes([2]) * 32, bytes([0xAA]) * 32, wallets.CRYPTO_HASHED
+    )
+    pq_migration.save_migrated_rotating_wallet(kp1, dest_rot, "pw1")
+    secret_path = Path(dest_rot.coldkey_file.path)
+    pub_path = Path(dest_rot.coldkeypub_file.path)
+    orig_secret = secret_path.read_bytes()
+    orig_pub = pub_path.read_bytes()
+
+    real_write = Keyfile._write_data
+
+    def fail_after_first_replace(self, data, overwrite=False):
+        real_write(self, data, overwrite=overwrite)
+        raise OSError("simulated fsync failure after first replace")
+
+    monkeypatch.setattr(Keyfile, "_write_data", fail_after_first_replace)
+    with pytest.raises(OSError, match="simulated fsync failure after first replace"):
+        pq_migration.save_migrated_rotating_wallet(kp2, dest_rot, "pw2", overwrite=True)
+    assert secret_path.read_bytes() == orig_secret
+    assert pub_path.read_bytes() == orig_pub
+
+    calls = {"count": 0}
+
+    def fail_after_second_replace(self, data, overwrite=False):
+        calls["count"] += 1
+        real_write(self, data, overwrite=overwrite)
+        if calls["count"] >= 2:
+            raise OSError("simulated fsync failure after replace")
+
+    monkeypatch.setattr(Keyfile, "_write_data", fail_after_second_replace)
+    with pytest.raises(OSError, match="simulated fsync failure"):
+        pq_migration.save_migrated_rotating_wallet(kp2, dest_rot, "pw2", overwrite=True)
+    assert secret_path.read_bytes() == orig_secret
+    assert pub_path.read_bytes() == orig_pub
+
+    # 2. save_wallet: fresh write fails on durability AFTER replacing the secret file (final write).
+    monkeypatch.setattr(Keyfile, "_write_data", real_write)
+    source = Wallet("src_pq", path=str(tmp_path))
+    source.regenerate_coldkey(seed=bytes([5]) * 32, use_password=False, suppress=True)
+    dest_pq = Wallet("pq_atomic", path=str(tmp_path))
+    key = bittensor_core.PqMigrationKeypair.from_mini_secret(bytes([5]) * 32)
+    pq_pub = Path(dest_pq.coldkeypub_file.path)
+    pq_sec = Path(dest_pq.coldkey_file.path)
+
+    def fail_on_public_metadata_write(self, data, overwrite=False):
+        real_write(self, data, overwrite=overwrite)
+        if Path(self.path) == pq_pub and b"pqPublicKey" in data:
+            raise OSError("simulated durability failure on public metadata")
+
+    monkeypatch.setattr(Keyfile, "_write_data", fail_on_public_metadata_write)
+    with pytest.raises(OSError, match="simulated durability failure"):
+        pq_migration.save_wallet(key, source, dest_pq, "pw")
+    assert not pq_pub.exists()
+    assert not pq_sec.exists()
+
+
+def test_seed_migration_rejects_overlong_suri_path_before_creating_wallet(tmp_path):
+    import typer
+
+    overlong = "//0" * 17
+    with pytest.raises(ValueError, match="16-junction limit"):
+        seed_migration._validate_substrate_suri_path(overlong)
+    seed_migration._validate_substrate_suri_path("//0" * 16)
+
+    account = bytes(bittensor_core.derive_substrate_suri_address(MNEMONIC, None, "", 0))
+    ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        output=Mock(),
+        run=Mock(side_effect=AssertionError("must reject before RPC or proving")),
+        confirm=Mock(side_effect=AssertionError("must reject before confirmation")),
+    )
+    for migration_type in ("ml-dsa-65", "hashed-sr25519"):
+        with pytest.raises(typer.Exit) as exc:
+            seed_migration.migrate_seed(
+                ctx,
+                kind="mini-secret",
+                address=ss58_encode(account),
+                pq_wallet_name="should_not_exist",
+                derivation_path=overlong,
+                migration_type=migration_type,
+                mnemonic_stdin=True,
+                use_mnemonic=True,
+            )
+        assert exc.value.exit_code == 1
+        assert not (tmp_path / "should_not_exist").exists()

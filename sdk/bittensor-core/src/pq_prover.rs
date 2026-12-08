@@ -28,7 +28,11 @@ fn validate_pq_alg_and_public(alg: u8, pq_public: &[u8]) -> Result<(), CoreError
     let expected_len = match alg {
         KEY_ALG_P384_ROLLING => 49,
         KEY_ALG_ML_DSA_65 => 1952,
-        KEY_ALG_SLH_DSA_SHAKE128S => 32,
+        KEY_ALG_SLH_DSA_SHAKE128S => {
+            return Err(prover_err(
+                "SLH-DSA-SHAKE-128s is not accepted as a ZK migration target by the runtime verifier",
+            ));
+        }
         KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519 => {
             if pq_public.len() != 32 || pq_public.iter().all(|&byte| byte == 0) {
                 return Err(prover_err(
@@ -179,10 +183,7 @@ pub fn prove_mini_secret_with_scheme(
         }
         _ => return Err(prover_err("unsupported classical key scheme")),
     };
-    if matches!(
-        alg,
-        KEY_ALG_SLH_DSA_SHAKE128S | KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519
-    ) {
+    if matches!(alg, KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519) {
         return prove_with_mnemonic_guest(
             classical_scheme,
             &address,
@@ -298,10 +299,7 @@ pub fn prove_ledger_migration(
     }
     validate_pq_alg_and_public(alg, pq_public)?;
     let path_bytes = encode_path(path)?;
-    if matches!(
-        alg,
-        KEY_ALG_SLH_DSA_SHAKE128S | KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519
-    ) {
+    if matches!(alg, KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519) {
         return prove_with_mnemonic_guest(
             CLASSICAL_LEDGER_ED25519_BIP32,
             &address,
@@ -382,10 +380,7 @@ pub fn prove_evm_migration(
     }
     validate_pq_alg_and_public(alg, pq_public)?;
     let path_bytes = encode_path(path)?;
-    if matches!(
-        alg,
-        KEY_ALG_SLH_DSA_SHAKE128S | KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519
-    ) {
+    if matches!(alg, KEY_ALG_HASHED_V1_SR25519 | KEY_ALG_HASHED_V1_ED25519) {
         return prove_with_mnemonic_guest(
             CLASSICAL_EVM_SECP256K1_BIP32,
             &address,
@@ -828,83 +823,68 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "local CPU proof (~15s); run explicitly"]
-    fn real_mnemonic_guest_slh_succinct_proof_verifies_locally() {
+    fn slh_dsa_migration_target_is_rejected_by_all_prover_entry_points() {
         let _guard = production_environment();
         let mini = [7u8; 32];
-        let slh_pub = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&mini)
-            .public_key()
-            .to_vec();
+        let seed64 = [9u8; 64];
+        let phrase = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+        let slh_pub = [0x42u8; 32];
         let genesis = [0x33u8; 32];
-        let expected_addr: [u8; 32] = sp_core::sr25519::Pair::from_seed_slice(&mini)
-            .unwrap()
-            .public()
-            .0;
-        let receipt_bytes = prove_mini_secret_with_scheme(
+
+        let err = prove_mini_secret_with_scheme(
             &mini,
             KEY_ALG_SLH_DSA_SHAKE128S,
             &slh_pub,
             genesis,
             CLASSICAL_SR25519,
         )
-        .unwrap();
-        let receipt = Receipt::try_from_slice(&receipt_bytes).unwrap();
-        receipt
-            .verify(risc0_zkvm::sha::Digest::from(
-                RISC0_MNEMONIC_MIGRATION_IMAGE_ID,
-            ))
-            .unwrap();
-        assert_eq!(receipt.journal.bytes.len(), 98);
-        assert_eq!(
-            receipt.journal.bytes.get(..32),
-            Some(expected_addr.as_slice())
-        );
-        assert_eq!(receipt.journal.bytes.get(32), Some(&CLASSICAL_SR25519));
-        assert_eq!(
-            receipt.journal.bytes.get(33),
-            Some(&KEY_ALG_SLH_DSA_SHAKE128S)
-        );
-    }
+        .unwrap_err();
+        assert!(err.to_string().contains("SLH-DSA"));
 
-    #[test]
-    #[ignore = "local CPU proof (in-guest PBKDF2); run explicitly"]
-    fn real_mnemonic_suri_slh_succinct_proof_verifies_locally() {
-        let _guard = production_environment();
-        let phrase = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
-        let slh_pub = crate::keys::SlhPqMigrationKeypair::from_mini_secret(&[7u8; 32])
-            .public_key()
-            .to_vec();
-        let genesis = [0x33u8; 32];
-        let expected_addr =
-            crate::keys::derive_substrate_suri_address(phrase, None, "//Alice", CLASSICAL_SR25519)
-                .unwrap();
-        let receipt_bytes = prove_substrate_mnemonic_migration(
+        let err = prove_substrate_mnemonic_migration(
             phrase,
             "",
-            "//Alice",
-            Some(expected_addr),
+            "",
+            None,
             KEY_ALG_SLH_DSA_SHAKE128S,
             &slh_pub,
             genesis,
             CLASSICAL_SR25519,
         )
-        .unwrap();
-        let receipt = Receipt::try_from_slice(&receipt_bytes).unwrap();
-        receipt
-            .verify(risc0_zkvm::sha::Digest::from(
-                RISC0_MNEMONIC_MIGRATION_IMAGE_ID,
-            ))
-            .unwrap();
-        assert_eq!(receipt.journal.bytes.len(), 98);
-        assert_eq!(
-            receipt.journal.bytes.get(..32),
-            Some(expected_addr.as_slice())
-        );
-        assert_eq!(receipt.journal.bytes.get(32), Some(&CLASSICAL_SR25519));
-        assert_eq!(
-            receipt.journal.bytes.get(33),
-            Some(&KEY_ALG_SLH_DSA_SHAKE128S)
-        );
+        .unwrap_err();
+        assert!(err.to_string().contains("SLH-DSA"));
+
+        let ledger_path = [
+            44 | 0x8000_0000,
+            354 | 0x8000_0000,
+            0x8000_0000,
+            0x8000_0000,
+            0x8000_0000,
+        ];
+        let ledger_addr = crate::keys::derive_ledger_address(&seed64, &ledger_path).unwrap();
+        let err = prove_ledger_migration(
+            &seed64,
+            &ledger_path,
+            ledger_addr,
+            KEY_ALG_SLH_DSA_SHAKE128S,
+            &slh_pub,
+            genesis,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("SLH-DSA"));
+
+        let evm_path = [44 | 0x8000_0000, 60 | 0x8000_0000, 0x8000_0000, 0, 0];
+        let evm_addr = crate::keys::derive_evm_address(&seed64, &evm_path).unwrap();
+        let err = prove_evm_migration(
+            &seed64,
+            &evm_path,
+            evm_addr,
+            KEY_ALG_SLH_DSA_SHAKE128S,
+            &slh_pub,
+            genesis,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("SLH-DSA"));
     }
 
     #[test]

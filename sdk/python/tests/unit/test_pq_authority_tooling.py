@@ -39,6 +39,9 @@ def _encoded_response(scheme, public_len, signature_len):
     )
 
 
+TEST_ACCOUNT = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+
+
 @pytest.mark.parametrize(
     ("scheme", "scheme_id", "public_len", "signature_len"),
     [
@@ -53,7 +56,7 @@ def test_authority_cli_accepts_all_schemes(
 ):
     async def rpc_request(method, params):
         assert method == "author_generatePqConsensusKeys"
-        assert params == [None, scheme]
+        assert params == [None, scheme, TEST_ACCOUNT]
         return _encoded_response(scheme_id, public_len, signature_len)
 
     def run(generate):
@@ -72,9 +75,12 @@ def test_authority_cli_accepts_all_schemes(
         ),
     )
     monkeypatch.setattr(wallet, "ctx_of", lambda ctx: context)
-    result = CliRunner().invoke(app, ["wallet", "authority-keys", "--type", scheme])
+    result = CliRunner().invoke(
+        app, ["wallet", "authority-keys", "--account", TEST_ACCOUNT, "--type", scheme]
+    )
     assert result.exit_code == 0, result.output
     fields = json.loads(result.output)
+    assert fields["account"] == TEST_ACCOUNT
     assert fields["type"] == scheme
     expected_authority_len = 2 + len(_compact_u32(public_len)) + public_len
     assert len(bytes.fromhex(fields["aura"][2:])) == expected_authority_len
@@ -84,9 +90,31 @@ def test_authority_cli_accepts_all_schemes(
 
 
 def test_authority_cli_rejects_account_migration_types():
-    result = CliRunner().invoke(app, ["wallet", "authority-keys", "--type", "ml-dsa"])
+    result = CliRunner().invoke(
+        app, ["wallet", "authority-keys", "--account", TEST_ACCOUNT, "--type", "ml-dsa"]
+    )
     assert result.exit_code == 2
     assert "--type must be" in result.output
+
+
+def test_authority_cli_rejects_empty_suri_and_missing_account():
+    missing = CliRunner().invoke(app, ["wallet", "authority-keys", "--type", "ml-dsa-44"])
+    assert missing.exit_code == 2
+    empty_suri = CliRunner().invoke(
+        app,
+        [
+            "wallet",
+            "authority-keys",
+            "--account",
+            TEST_ACCOUNT,
+            "--type",
+            "ml-dsa-44",
+            "--suri",
+            "",
+        ],
+    )
+    assert empty_suri.exit_code == 2
+    assert "cannot be empty" in empty_suri.output
 
 
 def test_authority_error_description_documents_all_four_pq_schemes():
@@ -126,11 +154,19 @@ def test_authority_cli_supports_suri_stdin_pins_endpoints_and_blocks_cleartext_r
     monkeypatch.setattr(wallet, "ctx_of", lambda ctx: context)
     result = CliRunner().invoke(
         app,
-        ["wallet", "authority-keys", "--type", "ml-dsa-44", "--suri-stdin"],
+        [
+            "wallet",
+            "authority-keys",
+            "--account",
+            TEST_ACCOUNT,
+            "--type",
+            "ml-dsa-44",
+            "--suri-stdin",
+        ],
         input="//ValidatorSecret\n",
     )
     assert result.exit_code == 0, result.output
-    assert seen["params"] == ["//ValidatorSecret", "ml-dsa-44"]
+    assert seen["params"] == ["//ValidatorSecret", "ml-dsa-44", TEST_ACCOUNT]
     assert seen["fallback_endpoints"] == "none"
     # Restored after command completes.
     assert context.fallback_endpoints == "wss://fallback.example"
@@ -139,7 +175,15 @@ def test_authority_cli_supports_suri_stdin_pins_endpoints_and_blocks_cleartext_r
     context.network = "ws://validator.example:9944"
     remote_result = CliRunner().invoke(
         app,
-        ["wallet", "authority-keys", "--type", "ml-dsa-44", "--suri-stdin"],
+        [
+            "wallet",
+            "authority-keys",
+            "--account",
+            TEST_ACCOUNT,
+            "--type",
+            "ml-dsa-44",
+            "--suri-stdin",
+        ],
         input="//ValidatorSecret\n",
     )
     assert remote_result.exit_code == 1
@@ -170,7 +214,9 @@ def test_authority_cli_rejects_legacy_0x80_wire_format(monkeypatch):
         ),
     )
     monkeypatch.setattr(wallet, "ctx_of", lambda ctx: context)
-    result = CliRunner().invoke(app, ["wallet", "authority-keys", "--type", "ml-dsa-44"])
+    result = CliRunner().invoke(
+        app, ["wallet", "authority-keys", "--account", TEST_ACCOUNT, "--type", "ml-dsa-44"]
+    )
     assert result.exit_code == 1
     assert any("unexpected authority scheme" in msg or "malformed" in msg for msg in errors)
 

@@ -1316,6 +1316,10 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         pallet_sudo::Key::<Runtime>::get()
     }
 
+    fn on_authority_changed(account: &AccountId) {
+        crate::LimitOrders::revoke_live_approvals(account);
+    }
+
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_freeze_benchmark() -> DispatchResult {
         use pallet_hashed_accounts::{
@@ -2769,11 +2773,23 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
     }
 }
 
+/// Revoke classical multisig dispatch once the multisig account itself has
+/// acquired a direct PQ/rotating key binding or governance recovery.
+pub struct HashedMultisigPolicy;
+impl pallet_multisig::MultisigAccountPolicy<AccountId> for HashedMultisigPolicy {
+    fn allows_multisig_dispatch(multisig: &AccountId) -> bool {
+        !crate::PqKeys::is_bound(multisig) && !crate::PqKeys::is_migrated(multisig)
+    }
+}
+
 /// Utility descendants keep the parent's immutable PQ security floor.
 pub struct HashedDerivedPolicy;
 impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPolicy {
     fn requires_protection(account: &AccountId) -> bool {
         crate::HashedAccounts::requires_pq_derived_protection(account)
+    }
+    fn allows_derived_dispatch(derived: &AccountId) -> bool {
+        !crate::PqKeys::is_bound(derived) && !crate::PqKeys::is_migrated(derived)
     }
     fn can_create_protected(account: &AccountId) -> bool {
         crate::HashedAccounts::is_known_pq_parent(account)

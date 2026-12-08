@@ -46,6 +46,7 @@
     "BasketTurnoverBudgetExceeded",
     "BeneficiaryDoesNotOwnHotkey",
     "BetaBasketSeedInProgress",
+    "BindingIndexRepairPending",
     "BindingNotAllowed",
     "BlockDurationTooLong",
     "BlockDurationTooShort",

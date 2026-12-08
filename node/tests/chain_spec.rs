@@ -115,13 +115,15 @@ fn named_pq_presets_install_signable_authorities_for_the_advertised_scheme()
                 let suri = format!("//{name}//{label}//{role}");
                 assert_eq!(&store.generate_ml(key_type, scheme, Some(&suri))?, id);
                 if name == "One" {
+                    let account = [1u8; 32];
                     let proof = store
-                        .ml_proof_of_possession(key_type, id)?
+                        .ml_proof_of_possession(key_type, id, &account)?
                         .ok_or("missing signing key")?;
+                    let msg = subtensor_pq_consensus::pop_message(&account, id.raw_public_bytes());
                     assert!(scheme.verify(
                         id.raw_public_bytes(),
-                        id.raw_public_bytes(),
-                        subtensor_pq_consensus::POP_CONTEXT,
+                        &msg,
+                        subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
                         &proof
                     ));
                 }

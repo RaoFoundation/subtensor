@@ -32,7 +32,7 @@ and restaked the payout.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1354-L1382), [`SubtensorModule.move_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1674-L1706), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2233-L2281), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L348-L402) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_stake`](/code/pallets/subtensor/src/macros/dispatches.rs#L1354-L1382), [`SubtensorModule.move_stake_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L1674-L1706), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2233-L2281), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L357-L411) |
 
 ## Parameters
 
@@ -101,6 +101,6 @@ result = sub.execute_tool("move_stake", {...}, wallet)
 | `SubtensorModule.move_stake` | [`pallets/subtensor/src/macros/dispatches.rs#L1361`](/code/pallets/subtensor/src/macros/dispatches.rs#L1354-L1382) |
 | `SubtensorModule.move_stake_limit` | [`pallets/subtensor/src/macros/dispatches.rs#L1681`](/code/pallets/subtensor/src/macros/dispatches.rs#L1674-L1706) |
 | `SubtensorModule.claim_root_with_hotkey` | [`pallets/subtensor/src/macros/dispatches.rs#L2237`](/code/pallets/subtensor/src/macros/dispatches.rs#L2233-L2281) |
-| `Utility.batch_all` | [`pallets/utility/src/lib.rs#L354`](/code/pallets/utility/src/lib.rs#L348-L402) |
+| `Utility.batch_all` | [`pallets/utility/src/lib.rs#L363`](/code/pallets/utility/src/lib.rs#L357-L411) |
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

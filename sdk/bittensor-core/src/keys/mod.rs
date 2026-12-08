@@ -26,8 +26,9 @@ mod ed25519_seed;
 mod hashed;
 pub use hashed::{
     derive_hashed_v1_migration_seed, derive_substrate_suri_hashed_v1_seed, hashed_v1_alg_byte,
-    scope_hashed_v1_migration_seed, verify_hashed_authorization, HashedKeypair,
-    KEY_ALG_HASHED_V1_ED25519, KEY_ALG_HASHED_V1_SR25519,
+    scope_hashed_v1_migration_seed, verify_hashed_authorization,
+    verify_hashed_authorization_for_account, HashedKeypair, KEY_ALG_HASHED_V1_ED25519,
+    KEY_ALG_HASHED_V1_SR25519,
 };
 mod falcon;
 mod mldsa;

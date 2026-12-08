@@ -220,12 +220,22 @@ def encode_hashed_receiving_address(descriptor: bytes) -> str:
 
 
 def verify_hashed_authorization(
-    proof: bytes, payload: bytes, descriptor: bytes, generation: int, expected_commitment: bytes
+    proof: bytes,
+    payload: bytes,
+    descriptor: bytes,
+    generation: int,
+    expected_commitment: bytes,
+    account: bytes | None = None,
 ) -> bool:
-    """Verify an SR/ED rotating proof against independently trusted authority."""
+    """Verify an SR/ED rotating proof against independently trusted authority.
+
+    Pass ``account`` (32-byte permanent ``AccountId32``) when verifying signatures
+    produced by an in-place migrated wallet whose permanent account differs from
+    ``account_id(descriptor)``.
+    """
     return bool(
         _backend.verify_hashed_authorization(
-            proof, payload, descriptor, generation, expected_commitment
+            proof, payload, descriptor, generation, expected_commitment, account
         )
     )
 

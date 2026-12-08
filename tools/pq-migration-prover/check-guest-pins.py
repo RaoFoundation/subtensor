@@ -4,8 +4,50 @@ import hashlib
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
+
+
+def _parse_simple_toml(text):
+    """Minimal TOML loader for guests.toml on Python 3.10 without tomllib/tomli."""
+    data = {}
+    current = None
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[[") and line.endswith("]]"):
+            table = line[2:-2].strip()
+            current = {}
+            data.setdefault(table, []).append(current)
+            continue
+        if "=" not in line or current is None:
+            raise ValueError(f"unsupported TOML syntax at line {lineno}: {raw_line!r}")
+        key, raw_value = (part.strip() for part in line.split("=", 1))
+        if raw_value == "true":
+            value = True
+        elif raw_value == "false":
+            value = False
+        elif len(raw_value) >= 2 and raw_value[0] == '"' and raw_value[-1] == '"':
+            value = raw_value[1:-1]
+        else:
+            raise ValueError(f"unsupported TOML value at line {lineno}: {raw_value!r}")
+        current[key] = value
+    return data
+
+
+def load_manifest(path):
+    if tomllib is not None:
+        with path.open("rb") as stream:
+            return tomllib.load(stream)
+    return _parse_simple_toml(path.read_text(encoding="utf-8"))
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
@@ -49,8 +91,7 @@ def parse_hex_constants(source):
     return constants
 
 
-with (TOOLS / "guests.toml").open("rb") as stream:
-    manifest = tomllib.load(stream)
+manifest = load_manifest(TOOLS / "guests.toml")
 
 guests = manifest.get("guest", [])
 legacy_guests = manifest.get("legacy_guest", [])

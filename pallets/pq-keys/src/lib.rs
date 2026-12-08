@@ -212,6 +212,10 @@ pub trait BindGuard {
     fn sudo_account() -> Option<sp_runtime::AccountId32> {
         None
     }
+    /// Invoked whenever an account's authorization changes via binding, emergency
+    /// proof migration, or governance recovery so pre-existing approvals (such as
+    /// live limit orders) cannot survive the authority change.
+    fn on_authority_changed(_account: &sp_runtime::AccountId32) {}
 }
 impl BindGuard for () {
     fn ensure_can_bind(_: &sp_runtime::AccountId32) -> frame_support::dispatch::DispatchResult {
@@ -847,6 +851,7 @@ pub mod pallet {
                 PqKeyOf::<T>::insert(&account, &key);
                 PqKeyOfH160::<T>::insert(address, &key);
                 Self::index_binding_address(&account, address);
+                T::BindGuard::on_authority_changed(&account);
                 Self::deposit_event(Event::PqH160Bound {
                     address,
                     account,
@@ -1229,6 +1234,7 @@ pub mod pallet {
                         frame_system::Pallet::<T>::inc_sufficients(&account);
                     }
                     PqKeyOf::<T>::insert(&account, bound);
+                    T::BindGuard::on_authority_changed(&account);
                     Self::deposit_event(Event::PqKeyRecovered {
                         account: account.clone(),
                         scheme,
@@ -1289,6 +1295,7 @@ pub mod pallet {
                     PqKeyOf::<T>::insert(&account, &bound);
                     Self::index_binding_address(&account, address);
                     PqKeyOfH160::<T>::insert(address, bound);
+                    T::BindGuard::on_authority_changed(&account);
                     Self::deposit_event(Event::PqKeyRecovered {
                         account: account.clone(),
                         scheme,
@@ -1396,6 +1403,7 @@ pub mod pallet {
             }
             T::RotatingAccountBinder::bind_rotating_in_place(&account, descriptor)?;
             MigratedAccounts::<T>::insert(&account, ());
+            T::BindGuard::on_authority_changed(&account);
             Self::deposit_event(Event::AccountMigrated {
                 account,
                 scheme: descriptor.scheme,
@@ -1425,6 +1433,7 @@ pub mod pallet {
             MigratedAccounts::<T>::insert(&account, ());
             Self::index_binding_address(&account, address);
             MigratedH160::<T>::insert(address, &account);
+            T::BindGuard::on_authority_changed(&account);
             Self::deposit_event(Event::AccountMigrated {
                 account: account.clone(),
                 scheme: descriptor.scheme,
@@ -1550,6 +1559,7 @@ pub mod pallet {
                 frame_system::Pallet::<T>::inc_sufficients(&account);
             }
             PqCommitmentOf::<T>::insert(&account, commitment);
+            T::BindGuard::on_authority_changed(&account);
             Self::deposit_event(Event::PqCommitmentBound {
                 account,
                 commitment,
@@ -1799,6 +1809,7 @@ pub mod pallet {
                 });
             }
             Self::index_binding_address(&account, address);
+            T::BindGuard::on_authority_changed(&account);
             if h160_missing {
                 PqKeyOfH160::<T>::insert(address, BoundPqKey { scheme, public });
                 Self::deposit_event(Event::PqH160Bound {
@@ -1850,6 +1861,7 @@ pub mod pallet {
             Self::ensure_unbound(&account)?;
             frame_system::Pallet::<T>::inc_sufficients(&account);
             PqCommitmentOf::<T>::insert(&account, commitment);
+            T::BindGuard::on_authority_changed(&account);
             Self::deposit_event(Event::PqCommitmentBound {
                 account,
                 commitment,
@@ -1886,6 +1898,7 @@ pub mod pallet {
             }
             PqCommitmentAccountOfH160::<T>::insert(address, &account);
             PqCommitmentH160OfAccount::<T>::insert(&account, address);
+            T::BindGuard::on_authority_changed(&account);
             if h160_missing {
                 Self::deposit_event(Event::PqH160CommitmentBound {
                     address,
@@ -2293,6 +2306,7 @@ pub mod pallet {
             Self::ensure_unbound(&account)?;
             frame_system::Pallet::<T>::inc_sufficients(&account);
             PqKeyOf::<T>::insert(&account, requested);
+            T::BindGuard::on_authority_changed(&account);
             Self::deposit_event(Event::PqKeyBound { account, scheme });
             Ok(())
         }

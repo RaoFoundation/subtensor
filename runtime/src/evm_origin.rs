@@ -276,6 +276,35 @@ where
     }
 }
 
+/// Withdraw origin for `pallet_evm::Call::withdraw`.
+///
+/// Registered `EvmAliases` owners always retain permission to sweep delayed TAO
+/// payouts that land in `legacy_backing_account(address)` even after `PqKeyOfH160`
+/// or `MigratedH160` is installed (outer extrinsic authentication already enforces
+/// the owner's active PQ or rotating key). Non-alias H160 addresses continue to
+/// enforce the full `EnsureAddressTruncatedNonZero` rules.
+pub struct EnsureWithdrawAddressTruncatedNonZero;
+
+impl<OuterOrigin> EnsureAddressOrigin<OuterOrigin> for EnsureWithdrawAddressTruncatedNonZero
+where
+    OuterOrigin: Into<Result<RawOrigin<AccountId32>, OuterOrigin>> + From<RawOrigin<AccountId32>>,
+{
+    type Success = AccountId32;
+
+    fn try_address_origin(address: &H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
+        if address.is_zero() {
+            return Err(origin);
+        }
+        if let Some(owner) = hashed_owner(address) {
+            return origin.into().and_then(|o| match o {
+                RawOrigin::Signed(who) if who == owner => Ok(who),
+                r => Err(OuterOrigin::from(r)),
+            });
+        }
+        EnsureAddressTruncatedNonZero::try_address_origin(address, origin)
+    }
+}
+
 impl crate::transaction_payment_wrapper::GasPaidExecution<crate::RuntimeCall> for crate::Runtime {
     fn gas_paid_execution(call: &crate::RuntimeCall) -> bool {
         matches!(
