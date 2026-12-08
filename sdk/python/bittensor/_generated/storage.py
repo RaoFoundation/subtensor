@@ -568,6 +568,8 @@ class PqKeys:
     PqCommitmentAccountOfH160 = Item('PqKeys', 'PqCommitmentAccountOfH160', 'AccountId32')
     PqCommitmentH160OfAccount = Item('PqKeys', 'PqCommitmentH160OfAccount', 'H160')
     CommitmentIndexRepair = Item('PqKeys', 'CommitmentIndexRepair', 'Option<H160>')
+    BindingH160OfAccount = Item('PqKeys', 'BindingH160OfAccount', 'H160')
+    BindingIndexProgress = Item('PqKeys', 'BindingIndexProgress', 'H160IndexProgress')
     EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
     MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')
     MigrationsBlockNumber = Item('PqKeys', 'MigrationsBlockNumber', 'u32')

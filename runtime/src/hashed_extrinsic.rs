@@ -792,9 +792,6 @@ impl UncheckedExtrinsic {
             return false;
         };
         let tip = ((extension.0).1).0.tip();
-        if !tip.is_zero() {
-            return false;
-        }
         let (account, pq_kind) = if let Some(auth) = &extension.1 {
             (auth.account(), auth.pq_outer_signer_kind())
         } else if let Address::Id(who) = address {
@@ -802,8 +799,20 @@ impl UncheckedExtrinsic {
         } else {
             return false;
         };
-        crate::hashed_auth::classify_sudo_call_with_signer_kind(&account, &xt.0.function, pq_kind)
-            .is_full()
+        crate::hashed_auth::with_pq_outer_signer(Some((account.clone(), pq_kind)), || {
+            (tip.is_zero()
+                || crate::ChargeTransactionPaymentWrapper::<crate::Runtime>::sponsored_fee_payer(
+                    &xt.0.function,
+                    &crate::RuntimeOrigin::signed(account.clone()),
+                )
+                .is_some())
+                && crate::hashed_auth::classify_sudo_call_with_signer_kind(
+                    &account,
+                    &xt.0.function,
+                    pq_kind,
+                )
+                .is_full()
+        })
     }
 }
 

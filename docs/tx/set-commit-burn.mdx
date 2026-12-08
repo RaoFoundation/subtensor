@@ -16,7 +16,7 @@ settings with the `commit_burn` read.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | subnet owner | AdminUtils | [`AdminUtils.sudo_set_commit_burn_enabled`](/code/pallets/admin-utils/src/lib.rs#L3580-L3593), [`AdminUtils.sudo_set_commit_burn_min`](/code/pallets/admin-utils/src/lib.rs#L3596-L3611), [`AdminUtils.sudo_set_commit_burn_max`](/code/pallets/admin-utils/src/lib.rs#L3614-L3629), [`AdminUtils.sudo_set_commit_burn_half_life`](/code/pallets/admin-utils/src/lib.rs#L3632-L3649), [`AdminUtils.sudo_set_commit_burn_increase_mult`](/code/pallets/admin-utils/src/lib.rs#L3652-L3666) |
+| `coldkey` | subnet owner | AdminUtils | [`AdminUtils.sudo_set_commit_burn_enabled`](/code/pallets/admin-utils/src/lib.rs#L3730-L3743), [`AdminUtils.sudo_set_commit_burn_min`](/code/pallets/admin-utils/src/lib.rs#L3746-L3761), [`AdminUtils.sudo_set_commit_burn_max`](/code/pallets/admin-utils/src/lib.rs#L3764-L3779), [`AdminUtils.sudo_set_commit_burn_half_life`](/code/pallets/admin-utils/src/lib.rs#L3782-L3799), [`AdminUtils.sudo_set_commit_burn_increase_mult`](/code/pallets/admin-utils/src/lib.rs#L3802-L3816) |
 
 ## Verify
 
@@ -84,10 +84,10 @@ result = sub.execute_tool("set_commit_burn", {...}, wallet)
 
 | Chain call | Source |
 | --- | --- |
-| `AdminUtils.sudo_set_commit_burn_enabled` | [`pallets/admin-utils/src/lib.rs#L3582`](/code/pallets/admin-utils/src/lib.rs#L3580-L3593) |
-| `AdminUtils.sudo_set_commit_burn_min` | [`pallets/admin-utils/src/lib.rs#L3598`](/code/pallets/admin-utils/src/lib.rs#L3596-L3611) |
-| `AdminUtils.sudo_set_commit_burn_max` | [`pallets/admin-utils/src/lib.rs#L3616`](/code/pallets/admin-utils/src/lib.rs#L3614-L3629) |
-| `AdminUtils.sudo_set_commit_burn_half_life` | [`pallets/admin-utils/src/lib.rs#L3634`](/code/pallets/admin-utils/src/lib.rs#L3632-L3649) |
-| `AdminUtils.sudo_set_commit_burn_increase_mult` | [`pallets/admin-utils/src/lib.rs#L3654`](/code/pallets/admin-utils/src/lib.rs#L3652-L3666) |
+| `AdminUtils.sudo_set_commit_burn_enabled` | [`pallets/admin-utils/src/lib.rs#L3732`](/code/pallets/admin-utils/src/lib.rs#L3730-L3743) |
+| `AdminUtils.sudo_set_commit_burn_min` | [`pallets/admin-utils/src/lib.rs#L3748`](/code/pallets/admin-utils/src/lib.rs#L3746-L3761) |
+| `AdminUtils.sudo_set_commit_burn_max` | [`pallets/admin-utils/src/lib.rs#L3766`](/code/pallets/admin-utils/src/lib.rs#L3764-L3779) |
+| `AdminUtils.sudo_set_commit_burn_half_life` | [`pallets/admin-utils/src/lib.rs#L3784`](/code/pallets/admin-utils/src/lib.rs#L3782-L3799) |
+| `AdminUtils.sudo_set_commit_burn_increase_mult` | [`pallets/admin-utils/src/lib.rs#L3804`](/code/pallets/admin-utils/src/lib.rs#L3802-L3816) |
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

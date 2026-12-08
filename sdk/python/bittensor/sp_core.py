@@ -69,7 +69,9 @@ def is_stateless_pq_descriptor(descriptor: bytes) -> bool:
 
 
 def is_stateless_pq(keypair) -> bool:
-    return getattr(keypair, "crypto_type", None) in FIXED_PQ_CRYPTO_TYPES
+    return getattr(
+        keypair, "crypto_type", None
+    ) in FIXED_PQ_CRYPTO_TYPES and not _is_pq_migration_keypair(keypair)
 
 
 def is_stateless_mldsa_descriptor(descriptor: bytes) -> bool:
@@ -78,7 +80,7 @@ def is_stateless_mldsa_descriptor(descriptor: bytes) -> bool:
 
 
 def is_stateless_mldsa(keypair) -> bool:
-    return getattr(keypair, "crypto_type", None) == CRYPTO_MLDSA65_FIXED
+    return is_stateless_pq(keypair) and keypair.crypto_type == CRYPTO_MLDSA65_FIXED
 
 
 def _is_pq_migration_keypair(keypair) -> bool:

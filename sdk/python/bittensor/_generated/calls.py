@@ -1104,6 +1104,11 @@ class AdminUtils:
         return Call('AdminUtils', 'schedule_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
 
     @staticmethod
+    def schedule_legacy_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
+        'Execute a GRANDPA rotation encoded with the original Ed25519 authority list.'
+        return Call('AdminUtils', 'schedule_legacy_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
+
+    @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
         'The extrinsic sets the activity cutoff for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the activity cutoff.'
         return Call('AdminUtils', 'sudo_set_activity_cutoff', {'netuid': netuid, 'activity_cutoff': activity_cutoff})
@@ -1672,6 +1677,11 @@ class AdminUtils:
     def swap_authorities(new_authorities: 'BoundedVec') -> Call:
         'The extrinsic sets the new authorities for Aura consensus. It is only callable by the root account. The extrinsic will call the Aura pallet to change the authorities.'
         return Call('AdminUtils', 'swap_authorities', {'new_authorities': new_authorities})
+
+    @staticmethod
+    def swap_legacy_authorities(new_authorities: 'BoundedVec') -> Call:
+        'Execute an Aura rotation encoded before tagged consensus keys were introduced.'
+        return Call('AdminUtils', 'swap_legacy_authorities', {'new_authorities': new_authorities})
 
 
 class SafeMode:

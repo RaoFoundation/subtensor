@@ -362,7 +362,7 @@ def recover_rolling_keypair(
 ):
     """Locate the active P-384 rolling keypair for ``expected_commitment``.
 
-    Probes forward from ``start_hint`` first (O(1) on steady-state use), then
+    Probes the hinted and immediately preceding indices first, then advances and
     checks recent indices below ``start_hint`` and finally ``0..start_hint`` to
     recover cleanly across a chain reorg. When ``source`` is a Rust
     ``PqMigrationSigner`` or ``PqMigrationKeypair``, scanning stays inside Rust
@@ -383,9 +383,18 @@ def recover_rolling_keypair(
             return source.recover_p384_rolling(expected, start, steps)
         return bittensor_core.P384RollingKeypair.recover_from(bytes(source), expected, start, steps)
 
-    # 1. Forward scan from start_hint in bounded chunks up to limit steps.
-    remaining = limit
-    cursor = hint
+    if hint > 0xFFFF_FFFF:
+        raise ValueError("rolling start_hint exceeds the u32 index range")
+    found = _probe(hint, 1)
+    if found is not None:
+        return found
+    if hint:
+        found = _probe(hint - 1, 1)
+        if found is not None:
+            return found
+
+    remaining = limit - 1
+    cursor = hint + 1
     while remaining > 0 and cursor <= 0xFFFF_FFFF:
         chunk = min(remaining, _ROLLING_SCAN_CHUNK, 0xFFFF_FFFF - cursor + 1)
         found = _probe(cursor, chunk)
@@ -397,7 +406,7 @@ def recover_rolling_keypair(
     # 2. Reorg fallback: probe recent indices right below hint, then [0, recent_start).
     if hint > 0:
         recent_start = max(0, hint - _ROLLING_REORG_WINDOW)
-        found = _probe(recent_start, hint - recent_start)
+        found = _probe(recent_start, hint - 1 - recent_start)
         if found is not None:
             return found
         cursor = 0

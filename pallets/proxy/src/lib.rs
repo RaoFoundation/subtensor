@@ -1457,8 +1457,9 @@ impl<T: Config> Pallet<T> {
         });
     }
 
-    /// Check if the real account has opted in to paying fees for a specific delegate.
+    /// A real account sponsors its opted-in delegate while that delegate remains eligible.
     pub fn is_real_pays_fee(real: &T::AccountId, delegate: &T::AccountId) -> bool {
         RealPaysFee::<T>::contains_key(real, delegate)
+            && T::AccountPolicy::contains(&(real.clone(), delegate.clone()))
     }
 }

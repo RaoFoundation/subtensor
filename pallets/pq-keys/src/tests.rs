@@ -1099,3 +1099,136 @@ fn ml_dsa_44_ec_binding_and_sudo_root_guards_work() {
         );
     });
 }
+
+// PROTECTED_REGRESSION: native recovery must restore PQ EVM transactions after reveal or rotating migration; changes require explicit human approval.
+#[test]
+fn native_recovery_restores_h160_authorization_after_index_upgrade() {
+    use frame_support::traits::{OnInitialize, OnRuntimeUpgrade, StorageVersion};
+    use pallet_evm::AddressMapping;
+    new_test_ext().execute_with(|| {
+        let replacement: frame_support::BoundedVec<_, MaxPublicKeyLen> =
+            key(7).0.try_into().unwrap();
+        let revealed = sp_core::H160::repeat_byte(0x12);
+        let rotating = sp_core::H160::repeat_byte(0x34);
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id;
+        let old = BoundPqKey {
+            scheme: PqScheme::MlDsa65,
+            public: key(1).0.try_into().unwrap(),
+        };
+        PqKeyOf::<Test>::insert(mapped(revealed), &old);
+        PqKeyOfH160::<Test>::insert(revealed, old);
+        MigratedH160::<Test>::insert(rotating, mapped(rotating));
+        MigratedAccounts::<Test>::insert(mapped(rotating), ());
+        StorageVersion::new(1).put::<PqKeys>();
+        <PqKeys as OnRuntimeUpgrade>::on_runtime_upgrade();
+        for block in 1..=3 {
+            <PqKeys as OnInitialize<_>>::on_initialize(block);
+        }
+        assert_eq!(StorageVersion::get::<PqKeys>(), StorageVersion::new(1));
+        assert_eq!(
+            BindingIndexProgress::<Test>::get(),
+            Some(H160IndexProgress::Complete)
+        );
+        <PqKeys as OnRuntimeUpgrade>::on_runtime_upgrade();
+        assert_eq!(
+            BindingIndexProgress::<Test>::get(),
+            Some(H160IndexProgress::Complete)
+        );
+        for address in [revealed, rotating] {
+            let owner = mapped(address);
+            assert_ok!(PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                RecoveryTarget::Native(owner.clone()),
+                PqScheme::MlDsa65,
+                replacement.clone()
+            ));
+            assert_eq!(
+                PqKeyOfH160::<Test>::get(address).unwrap().public,
+                replacement
+            );
+            assert_eq!(
+                PqKeys::ensure_bound_h160_origin(RuntimeOrigin::signed(owner.clone()), address),
+                Ok(owner)
+            );
+        }
+    });
+}
+
+#[test]
+fn commitment_receipt_repairs_only_matching_revealed_h160_keys() {
+    use pallet_evm::AddressMapping;
+    new_test_ext().execute_with(|| {
+        let address = sp_core::H160::repeat_byte(0xab);
+        let owner = <Test as Config>::EvmAddressMapping::into_account_id(address);
+        let public = key(17).0;
+        let expected = key_commitment(KeyAlg::MlDsa65, &public);
+        let bound = BoundPqKey {
+            scheme: PqScheme::MlDsa65,
+            public: public.try_into().unwrap(),
+        };
+        PqKeyOfH160::<Test>::insert(address, bound);
+        let repair = |commitment, proof: &[u8]| {
+            PqKeys::migrate_h160_with_commitment(
+                RuntimeOrigin::none(),
+                address,
+                commitment,
+                proof.to_vec().try_into().unwrap(),
+            )
+        };
+        assert_noop!(
+            repair(
+                key_commitment(KeyAlg::MlDsa65, &key(18).0),
+                b"valid mock migration proof"
+            ),
+            Error::<Test>::AlreadyBound
+        );
+        assert_noop!(
+            repair(expected, b"wrong"),
+            Error::<Test>::InvalidMigrationProof
+        );
+        assert_ok!(repair(expected, b"valid mock migration proof"));
+        assert_eq!(
+            PqKeys::ensure_bound_h160_origin(RuntimeOrigin::signed(owner.clone()), address),
+            Ok(owner)
+        );
+    });
+}
+
+#[test]
+fn binding_index_resumes_a_partial_page_scan_across_runtime_upgrades() {
+    use frame_support::traits::{OnInitialize, OnRuntimeUpgrade, StorageVersion};
+    use pallet_evm::AddressMapping;
+    new_test_ext().execute_with(|| {
+        let key: PqPublicKey<Test> = BoundPqKey {
+            scheme: PqScheme::MlDsa65,
+            public: key(3).0.try_into().unwrap(),
+        };
+        for byte in 1..=17 {
+            PqKeyOfH160::<Test>::insert(sp_core::H160::repeat_byte(byte), &key);
+        }
+        StorageVersion::new(1).put::<PqKeys>();
+        <PqKeys as OnRuntimeUpgrade>::on_runtime_upgrade();
+        <PqKeys as OnInitialize<_>>::on_initialize(1);
+        let cursor = BindingIndexProgress::<Test>::get();
+        assert!(matches!(cursor, Some(H160IndexProgress::Revealed(Some(_)))));
+        assert_eq!(BindingH160OfAccount::<Test>::iter_keys().count(), 16);
+        <PqKeys as OnRuntimeUpgrade>::on_runtime_upgrade();
+        assert_eq!(BindingIndexProgress::<Test>::get(), cursor);
+        <PqKeys as OnInitialize<_>>::on_initialize(2);
+        <PqKeys as OnInitialize<_>>::on_initialize(3);
+        assert_eq!(
+            BindingIndexProgress::<Test>::get(),
+            Some(H160IndexProgress::Complete)
+        );
+        for byte in 1..=17 {
+            let address = sp_core::H160::repeat_byte(byte);
+            assert_eq!(
+                BindingH160OfAccount::<Test>::get(
+                    <Test as Config>::EvmAddressMapping::into_account_id(address)
+                ),
+                Some(address)
+            );
+        }
+        assert_eq!(StorageVersion::get::<PqKeys>(), StorageVersion::new(1));
+    });
+}

@@ -2421,7 +2421,7 @@ def migrate_wallet(
         raise typer.Exit(2)
     if zk or ledger:
         raw_type = migration_type or "hashed-sr25519"
-        if raw_type in ("ml-dsa-65", "p384-rolling"):
+        if raw_type in ("ml-dsa-65", "p384-rolling") or expected_slh is not None:
             migration_type = raw_type
         else:
             try:
@@ -2659,7 +2659,11 @@ def migrate_wallet(
                 substrate.query("PqKeys", "PqCommitmentOf", [address]),
                 substrate.query("PqKeys", "EcFrozen"),
             )
-        genesis = await substrate.genesis_hash() if migration_type == "slh-dsa-shake-128s" else None
+        genesis = (
+            await substrate.genesis_hash()
+            if migration_type in ("slh-dsa-shake-128s", "ml-dsa-44")
+            else None
+        )
         confirmed_nonce = None
         next_index = None
         if generate_pq and not getattr(app_ctx, "dry_run", False):
@@ -2856,15 +2860,6 @@ def migrate_wallet(
     if password is None:
         app_ctx.output.error("a password is required for the encrypted PQ wallet")
         raise typer.Exit(1)
-    pq.save_wallet(
-        key,
-        source,
-        destination,
-        password,
-        pq_key_type=migration_type,
-        overwrite=overwrite,
-        **save_role_kwargs,
-    )
     direct_ec_bind = migration_type in ("slh-dsa-shake-128s", "ml-dsa-44")
     binding_call = (
         calls.PqKeys.bind_with_ec_signature(
@@ -2876,6 +2871,15 @@ def migrate_wallet(
         )
         if direct_ec_bind
         else calls.PqKeys.bind_with_commitment(commitment=binding_commitment)
+    )
+    pq.save_wallet(
+        key,
+        source,
+        destination,
+        password,
+        pq_key_type=migration_type,
+        overwrite=overwrite,
+        **save_role_kwargs,
     )
     try:
 
@@ -3091,17 +3095,24 @@ def bind_sudo_pq(
     if password is None:
         app_ctx.output.error("a password is required for the encrypted PQ wallet")
         raise typer.Exit(1)
-    pq.save_wallet(
-        key,
-        sudo_wallet,
-        destination,
-        password,
-        pq_key_type=cli_scheme,
-        overwrite=overwrite,
-    )
+    # Preserve the encrypted candidate across a timeout or crash. An existing
+    # destination can still be the only key able to sign the outer Sudo call.
     pq_sig = key.sign_ec_binding(
         bytes.fromhex(genesis.removeprefix("0x")), pq.ss58_decode(sudo_address)
     )
+    candidate = destination
+    candidate_dir = None
+    if dest_exists:
+        import tempfile
+
+        wallet_root = Path(dest_secret.path).parent.parent
+        candidate_dir = Path(
+            tempfile.mkdtemp(
+                prefix=f"{Path(dest_secret.path).parent.name}-pending-", dir=wallet_root
+            )
+        )
+        candidate = wallets.open_wallet(name=candidate_dir.name, path=str(wallet_root))
+    pq.save_wallet(key, sudo_wallet, candidate, password, pq_key_type=cli_scheme, overwrite=False)
     try:
 
         async def submit(client):
@@ -3125,21 +3136,34 @@ def bind_sudo_pq(
                 wait_for_finalization=True,
             )
             result.raise_for_failure()
+            if not result.block_hash:
+                raise ValueError("Sudo binding receipt is missing its finalized block hash")
             stored = await client.query(
                 storage.PqKeys.PqKeyOf, [sudo_address], block_hash=result.block_hash
             )
             if (
                 not isinstance(stored, dict)
+                or pq.normalize_scheme(stored.get("scheme", "")) != cli_scheme
                 or pq.public_bytes(stored.get("public", b"")) != pub_bytes
             ):
                 raise ValueError("on-chain PqKeyOf binding did not match the bound Sudo PQ key")
             return result
 
         result = app_ctx.run(submit)
-    except (ValueError, OSError) as error:
+        if candidate_dir is not None:
+            pq.save_wallet(
+                key, sudo_wallet, destination, password, pq_key_type=cli_scheme, overwrite=True
+            )
+            import shutil
+
+            shutil.rmtree(candidate_dir, ignore_errors=True)
+    except Exception as error:
         app_ctx.output.error(
             f"Sudo PQ key binding failed: {error}",
-            note="the local PQ wallet was saved; check pq-status before retrying",
+            note=(
+                f"the encrypted candidate is at {candidate_dir or Path(dest_secret.path).parent}. "
+                "Check pq-status before retrying."
+            ),
         )
         raise typer.Exit(1)
     app_ctx.output.detail(

@@ -155,7 +155,7 @@ def binding_matches(
     if bound is not None:
         return (
             isinstance(bound, dict)
-            and algorithm in ("MlDsa65", "SlhDsaShake128s")
+            and algorithm in ("MlDsa44", "MlDsa65", "SlhDsaShake128s")
             and bound.get("scheme") in (algorithm, algorithm[0].lower() + algorithm[1:])
             and pq.public_bytes(bound.get("public", b"")) == public_key
         )
@@ -774,32 +774,19 @@ def submit_proof_package(
                 "SLH-DSA unsigned proof migration is replaced by HashedAccounts V1 rotating "
                 "migration (hashed-sr25519 or hashed-ed25519); regenerate the proof package"
             )
-        if scheme not in {"ml-dsa-65", "p384-rolling", "slh-dsa-shake-128s"}:
+        if scheme not in {"ml-dsa-65", "p384-rolling"}:
             raise ValueError("proof package has an unsupported scheme")
         expected_genesis = _normalize_genesis_hash(str(package["genesis_hash"]))
-        is_slh = scheme == "slh-dsa-shake-128s"
-        pq_public_bytes: bytes | None = None
-        commitment: dict[str, Any] | None = None
-        alg = "SlhDsaShake128s"
-        commit_hash = b""
-        if is_slh:
-            raw_pub = package.get("pq_public")
-            if not raw_pub:
-                raise ValueError("SLH proof package is missing pq_public")
-            pq_public_bytes = bytes.fromhex(str(raw_pub).removeprefix("0x"))
-            if len(pq_public_bytes) != 32:
-                raise ValueError("SLH proof package pq_public must be 32 bytes")
-        else:
-            raw_commitment = package.get("commitment")
-            if not isinstance(raw_commitment, dict):
-                raise ValueError("proof package is missing commitment")
-            alg = str(raw_commitment.get("alg", ""))
-            if alg != {"ml-dsa-65": "MlDsa65", "p384-rolling": "P384Rolling"}[scheme]:
-                raise ValueError("proof package commitment algorithm does not match its scheme")
-            commit_hash = bytes.fromhex(str(raw_commitment["hash"]).removeprefix("0x"))
-            if len(commit_hash) != 32:
-                raise ValueError("proof package commitment hash must be 32 bytes")
-            commitment = {"alg": alg, "hash": commit_hash}
+        raw_commitment = package.get("commitment")
+        if not isinstance(raw_commitment, dict):
+            raise ValueError("proof package is missing commitment")
+        alg = str(raw_commitment.get("alg", ""))
+        if alg != {"ml-dsa-65": "MlDsa65", "p384-rolling": "P384Rolling"}[scheme]:
+            raise ValueError("proof package commitment algorithm does not match its scheme")
+        commit_hash = bytes.fromhex(str(raw_commitment["hash"]).removeprefix("0x"))
+        if len(commit_hash) != 32:
+            raise ValueError("proof package commitment hash must be 32 bytes")
+        commitment = {"alg": alg, "hash": commit_hash}
         receipt = bytes.fromhex(str(package["proof"]).removeprefix("0x"))
         if not receipt:
             raise ValueError("proof package contains an empty proof")
@@ -914,8 +901,8 @@ def submit_proof_package(
                     "wait for finalization before retrying"
                 )
         frozen = await _query_frozen(substrate, finalized)
-        direct_public = pq_public_bytes
-        direct_scheme = "SlhDsaShake128s"
+        direct_public = None
+        direct_scheme = "MlDsa65"
         if alg == "MlDsa65" and (bound is not None or mirrored_bound is not None):
             # The first spend reveals this key and removes the original commitment.
             # Older offline packages carry only its hash: recover the public key
@@ -926,7 +913,6 @@ def submit_proof_package(
             direct_public = pq.public_bytes(record["public"])
             if len(direct_public) != 1952 or pq.commitment(direct_public) != commit_hash.hex():
                 raise ValueError("on-chain ML-DSA binding does not match this proof package")
-            direct_scheme = "MlDsa65"
         if direct_public is not None:
             if kind != "evm":
                 if binding_matches(bound, existing_committed, direct_public, b"", direct_scheme):
@@ -946,6 +932,13 @@ def submit_proof_package(
                 )
                 if h160_ok and native_ok:
                     return None
+                h160_ok = h160_ok or (
+                    bound is None and _commitment_matches(existing_committed, alg, commit_hash)
+                )
+                native_ok = native_ok or (
+                    mirrored_bound is None
+                    and _commitment_matches(mirrored_committed, alg, commit_hash)
+                )
                 h160_present = bound is not None or existing_committed is not None
                 native_present = mirrored_bound is not None or mirrored_committed is not None
                 if (
@@ -992,33 +985,7 @@ def submit_proof_package(
                     "migrate to ml-dsa-65 or slh-dsa-shake-128s"
                 )
 
-        if direct_public is not None:
-            if kind == "ledger":
-                function = "migrate_with_seed_proof"
-                params = {
-                    "address": target,
-                    "statement": "LedgerEd25519Bip32",
-                    "scheme": direct_scheme,
-                    "pq_public": direct_public,
-                    "proof": receipt,
-                }
-            elif kind == "mini-secret":
-                function = "migrate_with_proof"
-                params = {
-                    "address": target,
-                    "scheme": direct_scheme,
-                    "pq_public": direct_public,
-                    "proof": receipt,
-                }
-            else:
-                function = "migrate_h160_with_proof"
-                params = {
-                    "address": target,
-                    "scheme": direct_scheme,
-                    "pq_public": direct_public,
-                    "proof": receipt,
-                }
-        elif kind == "ledger":
+        if kind == "ledger":
             function = "migrate_with_seed_commitment"
             params = {
                 "address": target,
@@ -1851,10 +1818,18 @@ def migrate_seed(
         return
     reject_unsupported_tx_options(app_ctx, f"{kind} migration")
     unlock_options = unlock_options or {}
-    if migration_type not in {"ml-dsa-65", "p384-rolling"}:
+    slh_recovery = (
+        migration_type == "slh-dsa-shake-128s"
+        and recovery_slh_public is not None
+        and kind == "mini-secret"
+        and not derivation_path
+    )
+    if migration_type not in {"ml-dsa-65", "p384-rolling"} and not slh_recovery:
         raise ValueError(
             "migration type must be hashed-sr25519, hashed-ed25519, ml-dsa-65, or p384-rolling"
         )
+    if slh_recovery and proof_out is not None:
+        raise ValueError("SLH key recovery restores the local wallet without creating a proof")
     if kind not in {"ledger", "evm", "mini-secret"}:
         raise ValueError("seed migration must be ledger, evm, or mini-secret")
     if role not in {"coldkey", "hotkey"}:
@@ -1891,7 +1866,7 @@ def migrate_seed(
         has_prover = hasattr(bittensor_core, f"prove_{kind}_mnemonic_migration") or hasattr(
             bittensor_core, f"prove_{kind}_migration"
         )
-    if not has_prover:
+    if not has_prover and not slh_recovery:
         app_ctx.output.error(
             "this bittensor-core build has no local PQ prover",
             help="build the matching core with the pq-prover feature and rebuilt RISC Zero guests",
@@ -2156,7 +2131,7 @@ def migrate_seed(
     mirrored_committed = None
     link_account = None
     link_h160 = None
-    if normalized_offline_genesis is not None:
+    if normalized_offline_genesis is not None or slh_recovery:
         genesis, bound, committed, frozen = normalized_offline_genesis, None, None, False
     else:
         try:
@@ -2275,12 +2250,21 @@ def migrate_seed(
                 "address": target,
                 "scheme": migration_type,
                 "pq_wallet": pq_wallet_name,
-                "already_bound": True,
+                **({} if slh_recovery else {"already_bound": True}),
                 "wallet_saved": wallet_saved,
             }
             if recovered_idx is not None:
                 done_fields["rolling_index"] = recovered_idx
-            app_ctx.output.detail("PQ migration already complete", done_fields)
+            app_ctx.output.detail(
+                "SLH wallet recovered" if slh_recovery else "PQ migration already complete",
+                done_fields,
+            )
+
+        if slh_recovery:
+            if migration_public != recovery_slh_public:
+                raise ValueError("recovered SLH key does not match the requested public key")
+            _finish_already_complete(None)
+            return
 
         if kind != "evm":
             if bound is not None or committed is not None:
@@ -2355,6 +2339,13 @@ def migrate_seed(
                                 "hash": bytes(rolling.commitment),
                             }
                             expected_hash = commitment["hash"]
+                    elif (
+                        migration_type == "ml-dsa-65"
+                        and h160_matched
+                        and native_matched
+                        and not same_kind
+                    ):
+                        repair_direct_mldsa = True
                     elif not _is_frozen_h160_p384_escape(
                         bound,
                         committed,
@@ -2546,41 +2537,7 @@ def migrate_seed(
 
     async def submit(client):
         substrate = client._substrate.raw
-        if repair_direct_mldsa:
-            function = "migrate_h160_with_proof"
-            params = {
-                "address": target,
-                "scheme": "MlDsa65",
-                "pq_public": migration_public,
-                "proof": receipt,
-            }
-        elif is_slh:
-            if kind == "ledger":
-                function = "migrate_with_seed_proof"
-                params = {
-                    "address": target,
-                    "statement": "LedgerEd25519Bip32",
-                    "scheme": "SlhDsaShake128s",
-                    "pq_public": migration_public,
-                    "proof": receipt,
-                }
-            elif kind == "mini-secret":
-                function = "migrate_with_proof"
-                params = {
-                    "address": target,
-                    "scheme": "SlhDsaShake128s",
-                    "pq_public": migration_public,
-                    "proof": receipt,
-                }
-            else:
-                function = "migrate_h160_with_proof"
-                params = {
-                    "address": target,
-                    "scheme": "SlhDsaShake128s",
-                    "pq_public": migration_public,
-                    "proof": receipt,
-                }
-        elif kind == "ledger":
+        if kind == "ledger":
             function = "migrate_with_seed_commitment"
             params = {
                 "address": target,

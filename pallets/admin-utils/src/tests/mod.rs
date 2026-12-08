@@ -6007,3 +6007,55 @@ fn completed_batch_keys_cannot_be_reused_in_the_other_live_role() -> Result<(), 
         Ok(())
     })
 }
+
+#[test]
+fn classical_preimages_round_trip_at_original_call_indices() -> Result<(), ()> {
+    let keys = vec![[0u8; 32], [1; 32], [255; 32]];
+    let grandpa = keys.iter().map(|key| (*key, 1u64)).collect::<Vec<_>>();
+    for wire in [
+        (0u8, &keys).encode(),
+        (59u8, grandpa, 0u64, None::<u64>).encode(),
+    ] {
+        let mut input = wire.as_slice();
+        let decoded = crate::Call::<Test>::decode(&mut input).map_err(|_| ())?;
+        assert!(input.is_empty());
+        assert_eq!(decoded.encode(), wire);
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_aura_key_applies_registered_payout_change() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let (old, aura, pop, grandpa, voter_pop) =
+            slh_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        System::set_block_number(1);
+        let new = U256::from(99);
+        MockAuraAuthorities::set(&vec![aura.clone()]);
+        crate::AuthorityAccount::<Test>::insert(&aura, old);
+        assert_ok!(AdminUtils::register_slh_authority(
+            RuntimeOrigin::root(),
+            new,
+            aura.clone(),
+            pop,
+            grandpa.clone(),
+            voter_pop,
+        ));
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(grandpa, 1)],
+            0,
+            None
+        ));
+        assert_eq!(crate::SlhAuthorityRegistrations::<Test>::get().len(), 1);
+        Grandpa::on_finalize(1);
+        System::set_block_number(2);
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            vec![aura.clone()].try_into().map_err(|_| ())?
+        ));
+        assert_eq!(crate::AuthorityAccount::<Test>::get(aura), Some(new));
+        assert!(crate::SlhAuthorityRegistrations::<Test>::get().is_empty());
+        Ok(())
+    })
+}

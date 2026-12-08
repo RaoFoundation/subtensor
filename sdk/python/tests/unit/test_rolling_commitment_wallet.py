@@ -46,18 +46,19 @@ def test_rolling_signature_preserves_fixed_fields(monkeypatch):
     assert encoded.call_args.kwargs["public_key"] == address
 
 
-def test_serialized_commitment_request_does_not_enable_pq_routing():
-    codec, request, _ = unsigned(4)
+def test_serialized_commitment_request_preserves_account_bound_routing(monkeypatch):
+    codec, request, account = unsigned(4)
     imported = ex.UnsignedExtrinsic.from_dict(request.to_dict())
     assert imported == request
-    assert not imported._pq_migration
+    assert imported._pq_migration
     signature = bytes([2]) * 49 + bytes([3]) * 96 + bytes([4]) * 32
-    try:
-        ex.attach_signature(codec, imported, signature)
-    except ValueError as error:
-        assert "synchronized local wallet" in str(error)
-    else:
-        raise AssertionError("a serialized request must not enable commitment signing")
+    encoded = Mock(return_value=(b"signed", b"hash"))
+    monkeypatch.setattr(codec, "encode_pq_commitment_extrinsic", encoded, raising=False)
+    ex.attach_signature(codec, imported, signature)
+    assert encoded.call_args.kwargs["signature"] == signature
+    assert encoded.call_args.kwargs["public_key"] == account
+    tampered = {**request.to_dict(), "public_key": bytes([99]) * 32}
+    assert not ex.UnsignedExtrinsic.from_dict(tampered)._pq_migration
 
 
 def test_reveal_signature_retains_bounded_vector_prefixes(monkeypatch):

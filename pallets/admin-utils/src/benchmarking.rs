@@ -170,6 +170,28 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn swap_legacy_authorities(a: Linear<1, 32>) {
+        let ids = BoundedVec::truncate_from((0..a).map(|index| [index as u8; 32]).collect());
+        #[extrinsic_call]
+        _(RawOrigin::Root, ids);
+        assert_eq!(T::Aura::authorities().len(), a as usize);
+    }
+
+    #[benchmark]
+    fn schedule_legacy_grandpa_change(a: Linear<1, 32>) {
+        let ids = (0..a)
+            .map(|index| {
+                (
+                    sp_core::ed25519::Public::from_raw([index as u8; 32]).into(),
+                    1,
+                )
+            })
+            .collect();
+        #[extrinsic_call]
+        _(RawOrigin::Root, ids, BlockNumberFor::<T>::from(0u32), None);
+    }
+
+    #[benchmark]
     fn swap_authorities(a: Linear<1, 32>) {
         let entries = stage_rotation_benchmark::<T>(a);
         let value =

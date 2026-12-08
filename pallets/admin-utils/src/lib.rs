@@ -398,6 +398,7 @@ pub mod pallet {
         type AuthorityId: Member
             + Parameter
             + PqAuthority
+            + From<[u8; 32]>
             + MaybeSerializeDeserialize
             + MaxEncodedLen;
 
@@ -759,10 +760,48 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         #![deny(clippy::expect_used)]
 
+        /// Execute an Aura rotation encoded before tagged consensus keys were introduced.
+        #[pallet::call_index(0)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::swap_authorities(new_authorities.len() as u32))]
+        pub fn swap_legacy_authorities(
+            origin: OriginFor<T>,
+            new_authorities: BoundedVec<[u8; 32], T::MaxAuthorities>,
+        ) -> DispatchResult {
+            Self::swap_authorities(
+                origin,
+                new_authorities
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .map_err(|_| Error::<T>::InvalidValue)?,
+            )
+        }
+
+        /// Execute a GRANDPA rotation encoded with the original Ed25519 authority list.
+        #[pallet::call_index(59)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::schedule_grandpa_change(next_authorities.len() as u32))]
+        pub fn schedule_legacy_grandpa_change(
+            origin: OriginFor<T>,
+            next_authorities: sp_consensus_grandpa::LegacyAuthorityList,
+            in_blocks: BlockNumberFor<T>,
+            forced: Option<BlockNumberFor<T>>,
+        ) -> DispatchResult {
+            Self::schedule_grandpa_change(
+                origin,
+                next_authorities
+                    .into_iter()
+                    .map(|(id, weight)| (id.into(), weight))
+                    .collect(),
+                in_blocks,
+                forced,
+            )
+        }
+
         /// The extrinsic sets the new authorities for Aura consensus.
         /// It is only callable by the root account.
         /// The extrinsic will call the Aura pallet to change the authorities.
-        #[pallet::call_index(0)]
+        #[pallet::call_index(138)]
         #[pallet::weight(<T as pallet::Config>::WeightInfo::swap_authorities(new_authorities.len() as u32))]
         #[frame_support::transactional]
         pub fn swap_authorities(
@@ -788,23 +827,23 @@ pub mod pallet {
                     Error::<T>::SlhConsensusAuthorityChangeForbidden
                 );
             }
-            if uses_pq {
-                Self::ensure_distinct_consensus_roles(
-                    &new_authorities,
-                    &T::Grandpa::authorities(),
-                )?;
-            }
+            let active_grandpa = if uses_pq {
+                let authorities = T::Grandpa::authorities();
+                Self::ensure_distinct_consensus_roles(&new_authorities, &authorities)?;
+                authorities
+            } else {
+                Vec::new()
+            };
             for (i, authority) in new_authorities.iter().enumerate() {
                 ensure!(
                     !new_authorities.iter().take(i).any(|prev| prev == authority),
                     Error::<T>::DuplicateSlhAuthority
                 );
                 if authority.scheme().is_some() && !current.contains(authority) {
-                    let registration = registrations
-                        .iter()
-                        .find(|entry| &entry.aura == authority)
-                        .ok_or(Error::<T>::SlhConsensusAuthorityChangeForbidden)?;
-                    AuthorityAccount::<T>::insert(authority, &registration.account);
+                    ensure!(
+                        registrations.iter().any(|entry| &entry.aura == authority),
+                        Error::<T>::SlhConsensusAuthorityChangeForbidden
+                    );
                 }
             }
             if uses_pq && !PqAuraFromSlot::<T>::exists() {
@@ -816,6 +855,21 @@ pub mod pallet {
 
             T::Aura::change_authorities(new_authorities.clone());
 
+            // The Aura change snapshots the sealing author's payout before replacing it.
+            for entry in registrations
+                .iter()
+                .filter(|entry| new_authorities.contains(&entry.aura))
+            {
+                AuthorityAccount::<T>::insert(&entry.aura, &entry.account);
+            }
+            if uses_pq && !registrations.is_empty() {
+                let mut remaining = registrations;
+                remaining.retain(|entry| {
+                    !(new_authorities.contains(&entry.aura)
+                        && active_grandpa.iter().any(|(id, _)| id == &entry.grandpa))
+                });
+                SlhAuthorityRegistrations::<T>::put(remaining);
+            }
             log::debug!("Aura authorities changed: {new_authorities:?}");
 
             // Return a successful DispatchResultWithPostInfo
@@ -2162,7 +2216,7 @@ pub mod pallet {
         ///
         /// No change should be signaled while any change is pending. Returns an error if a change
         /// is already pending.
-        #[pallet::call_index(59)]
+        #[pallet::call_index(139)]
         #[pallet::weight(<T as pallet::Config>::WeightInfo::schedule_grandpa_change(next_authorities.len() as u32))]
         #[frame_support::transactional]
         pub fn schedule_grandpa_change(
@@ -2236,6 +2290,7 @@ pub mod pallet {
                 let mut remaining = registrations;
                 remaining.retain(|entry| {
                     !(active_aura.contains(&entry.aura)
+                        && AuthorityAccount::<T>::get(&entry.aura).as_ref() == Some(&entry.account)
                         && next_authorities.iter().any(|(id, _)| id == &entry.grandpa))
                 });
                 SlhAuthorityRegistrations::<T>::put(remaining);

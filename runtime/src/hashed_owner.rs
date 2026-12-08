@@ -239,6 +239,40 @@ mod tests {
         });
     }
 
+    // PROTECTED_REGRESSION: a historical classical owner must not move a proof-migrated validator hotkey; changes require explicit human approval.
+    #[test]
+    fn classical_owner_cannot_swap_away_a_migrated_hotkey() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            let owner = AccountId::new([31; 32]);
+            let old = AccountId::new([32; 32]);
+            let new = AccountId::new([33; 32]);
+            pallet_subtensor::Owner::<Runtime>::insert(&old, &owner);
+            pallet_hashed_accounts::Accounts::<Runtime>::insert(
+                &old,
+                pallet_hashed_accounts::AccountRecord {
+                    descriptor: subtensor_hashed::Descriptor {
+                        version: 1,
+                        scheme: subtensor_hashed::Scheme::Sr25519,
+                        initial_commitment: [7; 32],
+                    },
+                    generation: 0,
+                    commitment: [7; 32],
+                },
+            );
+            pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&old, ());
+            let result = crate::SubtensorModule::swap_hotkey_v2(
+                crate::RuntimeOrigin::signed(owner.clone()),
+                old.clone(),
+                new.clone(),
+                None,
+                false,
+            );
+            assert!(matches!(result, Err(error) if error.error == pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation.into()));
+            assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&old), owner);
+            assert!(!pallet_subtensor::Owner::<Runtime>::contains_key(new));
+        });
+    }
+
     #[test]
     fn protected_hotkeys_and_coldkeys_cannot_fall_back_to_classical_control() {
         sp_io::TestExternalities::default().execute_with(|| {

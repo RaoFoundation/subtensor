@@ -168,8 +168,15 @@ def test_offline_mldsa_package_recognizes_and_repairs_revealed_bindings(tmp_path
     if one_sided:
         assert raw.compose_call.await_args.args == (
             "PqKeys",
-            "migrate_h160_with_proof",
-            {"address": target, "scheme": "MlDsa65", "pq_public": public, "proof": b"\x01"},
+            "migrate_h160_with_commitment",
+            {
+                "address": target,
+                "commitment": {
+                    "alg": "MlDsa65",
+                    "hash": bytes.fromhex(pq_migration.commitment(public)),
+                },
+                "proof": b"\x01",
+            },
         )
     else:
         raw.submit_extrinsic.assert_not_awaited()

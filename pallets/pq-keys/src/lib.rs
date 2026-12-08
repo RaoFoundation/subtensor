@@ -63,6 +63,25 @@ pub enum PqScheme {
     MlDsa44,
 }
 
+/// Cursor and completion marker for the one-time H160 binding index backfill.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    TypeInfo,
+    MaxEncodedLen,
+)]
+pub enum H160IndexProgress {
+    Revealed(Option<sp_core::H160>),
+    Rotating(Option<sp_core::H160>),
+    Complete,
+}
+
 /// Fixed scheme metadata and public key; account state remains in its original maps.
 #[derive(
     Clone, Debug, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
@@ -329,6 +348,15 @@ pub mod pallet {
     #[pallet::storage]
     pub type CommitmentIndexRepair<T> = StorageValue<_, Option<sp_core::H160>, OptionQuery>;
 
+    /// Reverse lookup for bound H160 backing accounts whose addresses cannot be derived.
+    #[pallet::storage]
+    pub type BindingH160OfAccount<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, sp_core::H160, OptionQuery>;
+
+    /// Backfill progress for historical revealed and rotating H160 bindings.
+    #[pallet::storage]
+    pub type BindingIndexProgress<T> = StorageValue<_, H160IndexProgress, OptionQuery>;
+
     /// Freezes all sr25519, ed25519 and ECDSA account authentication.
     #[pallet::storage]
     pub type EcFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
@@ -508,6 +536,8 @@ pub mod pallet {
         InvalidRotatingDescriptor,
         /// No active Sudo key is configured on chain.
         SudoKeyUnset,
+        /// The H160 reverse index is still being rebuilt. Retry native recovery after completion.
+        BindingIndexRepairPending,
     }
 
     #[pallet::call]
@@ -775,6 +805,7 @@ pub mod pallet {
 
         #[pallet::call_index(10)]
         #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_commitment())]
+        #[frame_support::transactional]
         pub fn migrate_h160_with_commitment(
             origin: OriginFor<T>,
             address: sp_core::H160,
@@ -789,9 +820,11 @@ pub mod pallet {
             );
             let account =
                 T::h160_binding_account(address).ok_or(Error::<T>::IncompatibleEvmMapping)?;
-            Self::ensure_can_bind_or_complete_h160_commitment(address, &account, commitment)?;
+            let repair = Self::migration_repair_key(address, &account, commitment)?;
             Self::ensure_migration_capacity()?;
-            Self::ensure_account_state(&account)?;
+            if repair.is_none() {
+                Self::ensure_account_state(&account)?;
+            }
             T::BindGuard::ensure_can_bind(&account)?;
             Self::ensure_h160_eoa_or_delegation(address)?;
             let genesis = frame_system::BlockHash::<T>::get(BlockNumberFor::<T>::zero());
@@ -799,7 +832,29 @@ pub mod pallet {
                 Self::valid_evm_commitment_proof(address, commitment, genesis.as_ref(), &proof),
                 Error::<T>::InvalidMigrationProof
             );
-            Self::do_bind_h160_commitment(address, commitment)?;
+            if let Some(key) = repair {
+                // A verified commitment receipt authenticates the already revealed key.
+                // Preserve an existing commitment's account reference when completing the mirror.
+                let had_native = Self::is_bound(&account);
+                Self::clear_eip7702_delegation_if_present(address)?;
+                PqCommitmentOf::<T>::remove(&account);
+                PqCommitmentOfH160::<T>::remove(address);
+                PqCommitmentAccountOfH160::<T>::remove(address);
+                PqCommitmentH160OfAccount::<T>::remove(&account);
+                if !had_native || frame_system::Account::<T>::get(&account).sufficients == 0 {
+                    frame_system::Pallet::<T>::inc_sufficients(&account);
+                }
+                PqKeyOf::<T>::insert(&account, &key);
+                PqKeyOfH160::<T>::insert(address, &key);
+                Self::index_binding_address(&account, address);
+                Self::deposit_event(Event::PqH160Bound {
+                    address,
+                    account,
+                    scheme: key.scheme,
+                });
+            } else {
+                Self::do_bind_h160_commitment(address, commitment)?;
+            }
             Self::note_migration();
             Ok(())
         }
@@ -1131,19 +1186,26 @@ pub mod pallet {
                         account != sp_runtime::AccountId32::new([0u8; 32]),
                         Error::<T>::BindingNotAllowed
                     );
+                    ensure!(
+                        !crate::migrations::binding_repair_pending::<T>()
+                            && !CommitmentIndexRepair::<T>::exists(),
+                        Error::<T>::BindingIndexRepairPending
+                    );
                     let had_native_binding = Self::is_bound(&account);
                     PqCommitmentOf::<T>::remove(&account);
                     let mut synced_h160 = None;
-                    if let Some(committed_h160) = PqCommitmentH160OfAccount::<T>::take(&account) {
+                    let commitment_address = PqCommitmentH160OfAccount::<T>::take(&account);
+                    if let Some(committed_h160) =
+                        BindingH160OfAccount::<T>::get(&account).or(commitment_address)
+                        && !committed_h160.is_zero()
+                        && !Self::is_evm_precompile(committed_h160)
+                        && T::EvmAddressMapping::into_account_id(committed_h160) == account
+                    {
                         PqCommitmentOfH160::<T>::remove(committed_h160);
                         PqCommitmentAccountOfH160::<T>::remove(committed_h160);
-                        if !committed_h160.is_zero()
-                            && !Self::is_evm_precompile(committed_h160)
-                            && T::EvmAddressMapping::into_account_id(committed_h160) == account
-                        {
-                            PqKeyOfH160::<T>::insert(committed_h160, &bound);
-                            synced_h160 = Some(committed_h160);
-                        }
+                        PqKeyOfH160::<T>::insert(committed_h160, &bound);
+                        Self::index_binding_address(&account, committed_h160);
+                        synced_h160 = Some(committed_h160);
                     }
                     let truncated =
                         sp_core::H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&account)[..20]);
@@ -1153,7 +1215,8 @@ pub mod pallet {
                         && synced_h160 != Some(truncated)
                         && T::EvmAddressMapping::into_account_id(truncated) == account
                         && (PqKeyOfH160::<T>::contains_key(truncated)
-                            || PqCommitmentOfH160::<T>::contains_key(truncated))
+                            || PqCommitmentOfH160::<T>::contains_key(truncated)
+                            || MigratedH160::<T>::get(truncated).as_ref() == Some(&account))
                     {
                         PqCommitmentOfH160::<T>::remove(truncated);
                         PqCommitmentAccountOfH160::<T>::remove(truncated);
@@ -1224,6 +1287,7 @@ pub mod pallet {
                         frame_system::Pallet::<T>::inc_sufficients(&account);
                     }
                     PqKeyOf::<T>::insert(&account, &bound);
+                    Self::index_binding_address(&account, address);
                     PqKeyOfH160::<T>::insert(address, bound);
                     Self::deposit_event(Event::PqKeyRecovered {
                         account: account.clone(),
@@ -1359,6 +1423,7 @@ pub mod pallet {
             }
             T::RotatingAccountBinder::bind_rotating_in_place(&account, descriptor)?;
             MigratedAccounts::<T>::insert(&account, ());
+            Self::index_binding_address(&account, address);
             MigratedH160::<T>::insert(address, &account);
             Self::deposit_event(Event::AccountMigrated {
                 account: account.clone(),
@@ -1606,6 +1671,46 @@ pub mod pallet {
             }
         }
 
+        pub(crate) fn index_binding_address(account: &T::AccountId, address: sp_core::H160) {
+            // Prefix aliases can be looked up directly. Keep the reverse index for
+            // the non-invertible hashed backing address, even if its owner has an alias.
+            if address.as_bytes() != &AsRef::<[u8; 32]>::as_ref(account)[..20] {
+                BindingH160OfAccount::<T>::insert(account, address);
+            }
+        }
+
+        fn migration_repair_key(
+            address: sp_core::H160,
+            account: &T::AccountId,
+            commitment: KeyCommitment,
+        ) -> Result<Option<PqPublicKey<T>>, DispatchError> {
+            let revealed = match (PqKeyOfH160::<T>::get(address), PqKeyOf::<T>::get(account)) {
+                (Some(key), None) | (None, Some(key)) => key,
+                (Some(_), Some(_)) => return Err(Error::<T>::AlreadyBound.into()),
+                (None, None) => {
+                    Self::ensure_can_bind_or_complete_h160_commitment(
+                        address, account, commitment,
+                    )?;
+                    return Ok(None);
+                }
+            };
+            ensure!(
+                revealed.scheme == PqScheme::MlDsa65
+                    && key_commitment(KeyAlg::MlDsa65, &revealed.public) == commitment
+                    && !MigratedH160::<T>::contains_key(address)
+                    && !MigratedAccounts::<T>::contains_key(account)
+                    && PqCommitmentOf::<T>::get(account).is_none_or(|value| value == commitment)
+                    && PqCommitmentOfH160::<T>::get(address)
+                        .is_none_or(|value| value == commitment)
+                    && PqCommitmentAccountOfH160::<T>::get(address)
+                        .is_none_or(|linked| &linked == account)
+                    && PqCommitmentH160OfAccount::<T>::get(account)
+                        .is_none_or(|linked| linked == address),
+                Error::<T>::AlreadyBound
+            );
+            Ok(Some(revealed))
+        }
+
         fn ensure_can_bind_or_complete_h160_commitment(
             address: sp_core::H160,
             account: &T::AccountId,
@@ -1693,6 +1798,7 @@ pub mod pallet {
                     scheme,
                 });
             }
+            Self::index_binding_address(&account, address);
             if h160_missing {
                 PqKeyOfH160::<T>::insert(address, BoundPqKey { scheme, public });
                 Self::deposit_event(Event::PqH160Bound {
@@ -2083,6 +2189,7 @@ pub mod pallet {
                 PqCommitmentOfH160::<T>::remove(address);
                 PqCommitmentAccountOfH160::<T>::remove(address);
                 PqCommitmentH160OfAccount::<T>::remove(account);
+                Self::index_binding_address(account, address);
                 PqKeyOfH160::<T>::insert(address, bound);
                 Self::deposit_event(Event::PqH160KeyRevealed {
                     address,
@@ -2263,12 +2370,8 @@ pub mod pallet {
                     );
                     let mapped =
                         T::h160_binding_account(*address).ok_or(InvalidTransaction::BadProof)?;
-                    Self::ensure_can_bind_or_complete_h160_commitment(
-                        *address,
-                        &mapped,
-                        *commitment,
-                    )
-                    .map_err(|_| InvalidTransaction::Stale)?;
+                    Self::migration_repair_key(*address, &mapped, *commitment)
+                        .map_err(|_| InvalidTransaction::Stale)?;
                     Self::ensure_h160_eoa_or_delegation(*address)
                         .map_err(|_| InvalidTransaction::BadProof)?;
                     mapped
@@ -2293,7 +2396,12 @@ pub mod pallet {
                 _ => return InvalidTransaction::Call.into(),
             };
             T::BindGuard::ensure_can_bind(&account).map_err(|_| InvalidTransaction::BadSigner)?;
-            Self::ensure_account_state(&account).map_err(|_| InvalidTransaction::BadProof)?;
+            // A revealed H160 key is existing on-chain state even if its native mirror and
+            // account reference were never installed.
+            if !matches!(call, Call::migrate_h160_with_commitment { address, .. } if PqKeyOfH160::<T>::contains_key(address) || PqKeyOf::<T>::contains_key(&account))
+            {
+                Self::ensure_account_state(&account).map_err(|_| InvalidTransaction::BadProof)?;
+            }
             match call {
                 Call::migrate_with_proof { proof, .. }
                 | Call::migrate_with_seed_proof { proof, .. }

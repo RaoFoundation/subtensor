@@ -515,4 +515,5 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (34, 18): ErrorInfo('PqKeys', 'MigrationNotActive', 'Emergency ZK seed-proof migration is inactive until Sudo enables `EcFrozen`.'),
     (34, 19): ErrorInfo('PqKeys', 'InvalidRotatingDescriptor', 'The supplied V1 rotating descriptor is malformed or uses a zero initial commitment.'),
     (34, 20): ErrorInfo('PqKeys', 'SudoKeyUnset', 'No active Sudo key is configured on chain.'),
+    (34, 21): ErrorInfo('PqKeys', 'BindingIndexRepairPending', 'The H160 reverse index is still being rebuilt. Retry native recovery after completion.'),
 }

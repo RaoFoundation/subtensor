@@ -943,7 +943,7 @@ def test_evm_status_and_seed_migration_enforce_mirrors_links_and_rotated_p384(
             "one_sided_direct_mldsa",
             "ml-dsa-65",
             {"PqKeyOfH160": {"scheme": "MlDsa65", "public": mldsa_pub}},
-            "migrate_h160_with_proof",
+            "migrate_h160_with_commitment",
             mldsa_pub,
         ),
     ]:
@@ -967,7 +967,7 @@ def test_evm_status_and_seed_migration_enforce_mirrors_links_and_rotated_p384(
                 if storage == "EcFrozen":
                     return False
                 if block_hash == "0x" + "ee" * 32:
-                    if self.exp_fn == "migrate_h160_with_proof":
+                    if "PqKeyOfH160" in self.state:
                         if storage in ("PqKeyOfH160", "PqKeyOf"):
                             return {"scheme": "MlDsa65", "public": mldsa_pub}
                     else:
@@ -1014,6 +1014,12 @@ def test_evm_status_and_seed_migration_enforce_mirrors_links_and_rotated_p384(
         assert len(submitted) == 1, case_name
         assert submitted[0][1] == expected_fn, case_name
         assert proven_publics[-1] == expected_pub, case_name
+        if case_name == "one_sided_direct_mldsa":
+            assert set(submitted[0][2]) == {"address", "commitment", "proof"}
+            assert submitted[0][2]["commitment"] == {
+                "alg": "MlDsa65",
+                "hash": bytes.fromhex(mldsa_commit["hash"][2:]),
+            }
         if migration_type == "p384-rolling":
             assert submitted[0][2]["commitment"]["hash"] == bytes(rotated_p384.commitment)
         assert out.detail.call_args.args[0] == "PQ seed migration complete", case_name

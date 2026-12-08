@@ -132,8 +132,7 @@ class UnsignedExtrinsic:
     # build the RFC-0078 extrinsic proof.
     included_in_extrinsic: bytes
     included_in_signed_data: bytes
-    # In-process authorization only. Serialized prepared extrinsics deliberately
-    # cannot preserve this private routing decision.
+    # Reconstructed from the account-bound payload when importing an offline transaction.
     _pq_migration: bool = field(default=False, compare=False)
 
     _PUBLIC_FIELDS: ClassVar[tuple[str, ...]] = (
@@ -198,7 +197,20 @@ class UnsignedExtrinsic:
         for name in cls._BYTES_FIELDS:
             if isinstance(values.get(name), str):
                 values[name] = bytes.fromhex(values[name].removeprefix("0x"))
-        return cls(**values, _pq_migration=False)
+        # The account-bound payload identifies the signing protocol even in older
+        # exports. Never trust a caller-supplied private routing flag.
+        from ..pq_migration import migration_transaction_payload
+
+        unsigned = cls(**values)
+        fields = (
+            unsigned.call_data + unsigned.included_in_extrinsic + unsigned.included_in_signed_data
+        )
+        unsigned._pq_migration = (
+            unsigned.crypto_type in (3, 4, 5, 6, 7, 8)
+            and len(unsigned.public_key) == 32
+            and unsigned.payload == migration_transaction_payload(unsigned.public_key, fields)
+        )
+        return unsigned
 
 
 @dataclass

@@ -143,6 +143,14 @@ where
         }
     }
 
+    pub(crate) fn sponsored_fee_payer(
+        call: &RuntimeCallOf<T>,
+        origin: &RuntimeOriginOf<T>,
+    ) -> Option<AccountIdOf<T>> {
+        Self::resolve_real_fee_payer(call, origin)
+            .or_else(|| Self::extract_coldkey_fee_payer(call, origin))
+    }
+
     /// Determine who should pay the transaction fee for a proxy call.
     ///
     /// Follow at most three proxy levels, retaining the nearest opted-in real.
@@ -318,13 +326,8 @@ where
         // does not buy priority in this wrapper (priority is overridden above), and billing it
         // to another account would let the signer spend that account's funds without limit,
         // regardless of what the proxy type allows. Only a self-paying signer keeps its tip.
-        let (fee_origin, tip) = if let Some(real) = Self::resolve_real_fee_payer(call, &origin) {
-            (frame_system::RawOrigin::Signed(real).into(), Zero::zero())
-        } else if let Some(coldkey) = Self::extract_coldkey_fee_payer(call, &origin) {
-            (
-                frame_system::RawOrigin::Signed(coldkey).into(),
-                Zero::zero(),
-            )
+        let (fee_origin, tip) = if let Some(payer) = Self::sponsored_fee_payer(call, &origin) {
+            (frame_system::RawOrigin::Signed(payer).into(), Zero::zero())
         } else {
             (origin.clone(), self.inner.tip())
         };
@@ -1515,6 +1518,37 @@ mod tests {
     // delegate, and the delegate's tip is never billed to the real. The tip is a free field
     // in the signed extrinsic, so without this bound a delegate could spend the real's whole
     // balance through the fee extension no matter how narrow its proxy type is.
+    // PROTECTED_REGRESSION: governance recovery must stop an ineligible delegate from charging the recovered account; changes require explicit human approval.
+    #[test]
+    fn recovered_account_stops_paying_an_ineligible_delegates_fees() {
+        new_test_ext().execute_with(|| {
+            add_proxy(&real_a(), &signer());
+            enable_real_pays_fee(&real_a(), &signer());
+            let key = pallet_pq_keys::ml_dsa_65_public_from_seed(&[3; 32]);
+            assert_ok!(crate::PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                pallet_pq_keys::RecoveryTarget::Native(real_a()),
+                pallet_pq_keys::PqScheme::MlDsa65,
+                frame_support::BoundedVec::truncate_from(key.to_vec())
+            ));
+            let call = proxy_call(real_a(), call_remark());
+            let info = call.get_dispatch_info();
+            let real_before = crate::Balances::free_balance(real_a());
+            let signer_before = crate::Balances::free_balance(signer());
+            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            assert_ok!(ext.test_run(
+                RuntimeOrigin::signed(signer()),
+                &call,
+                &info,
+                0,
+                0,
+                |_origin| Ok(Default::default())
+            ));
+            assert_eq!(crate::Balances::free_balance(real_a()), real_before);
+            assert!(crate::Balances::free_balance(signer()) < signer_before);
+        });
+    }
+
     #[test]
     fn full_lifecycle_real_pays_fee_excluding_tip() {
         new_test_ext().execute_with(|| {

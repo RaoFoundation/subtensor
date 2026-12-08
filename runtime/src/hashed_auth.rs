@@ -1325,6 +1325,18 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         // The shared benchmark graph is a 100-of-100 quorum with 1,023
         // expanded nodes and depth 15. Its outer derivative reaches both limits.
         let parent = setup_pq_benchmark_graph(&AccountId::new([0x53; 32]))?;
+        // Deep routes need a signer that remains enabled without the paused-wallet override.
+        let public = pallet_pq_keys::ml_dsa_65_public_from_seed(&[0x53; 32]);
+        let bound: pallet_pq_keys::PqPublicKey<Runtime> = pallet_pq_keys::BoundPqKey {
+            scheme: pallet_pq_keys::PqScheme::MlDsa65,
+            public: public
+                .to_vec()
+                .try_into()
+                .map_err(|_| DispatchError::Other("BenchmarkPublicKeyBound"))?,
+        };
+        for leaf in pallet_hashed_accounts::MlDsaAccounts::<Runtime>::iter_keys() {
+            pallet_pq_keys::PqKeyOf::<Runtime>::insert(leaf, &bound);
+        }
         let descriptor = DerivedDescriptor::Derivative {
             parent: parent.clone(),
             index: 0,
@@ -1381,12 +1393,15 @@ fn can_authorize_during_freeze(account: &AccountId, depth: u8, remaining: &mut u
         return false;
     }
     *remaining -= 1;
-    if crate::PqKeys::is_non_ecc_pq_bound(account)
-        || crate::HashedAccounts::is_registered_mldsa(account)
+    if crate::PqKeys::is_non_ecc_pq_bound(account) {
+        return true;
+    }
+    if crate::HashedAccounts::is_registered_mldsa(account)
         || crate::HashedAccounts::is_stateless_pq_authority(account)
         || is_current_pq_outer_signer(account)
     {
-        return true;
+        // Paused hashed signers need the Sudo override, including its terminal call.
+        return usize::from(depth) < MAX_SUDO_WRAPPER_DEPTH;
     }
     let Some(record) = DerivedAuthorities::<Runtime>::get(account) else {
         return false;
@@ -1408,12 +1423,13 @@ fn can_authorize_during_freeze(account: &AccountId, depth: u8, remaining: &mut u
         }
         DerivedDescriptor::PureProxy { .. } => {
             // The original grant may have been removed or replaced. An active
-            // Any grant permits the nested Sudo call (including after a delay).
+            // zero-delay Any grant permits recovery without a prior announcement.
             crate::pallet_proxy::Proxies::<Runtime>::get(account)
                 .0
                 .iter()
                 .any(|grant| {
                     grant.proxy_type == crate::ProxyType::Any
+                        && grant.delay == 0
                         && compatible_authority(account, &grant.delegate)
                         && can_authorize_during_freeze(&grant.delegate, depth + 1, remaining)
                 })
@@ -1444,6 +1460,10 @@ pub struct PqMigrationAccountState;
 impl pallet_pq_keys::MigrationAccountState for PqMigrationAccountState {
     fn has_state(account: &AccountId) -> bool {
         use sp_runtime::traits::Zero;
+        let has_gamma = |netuid| {
+            !pallet_subtensor::GammaBalances::<Runtime>::get(netuid, account).is_zero()
+                || pallet_subtensor::ColdkeyGammaHotkeys::<Runtime>::contains_key(netuid, account)
+        };
         frame_system::Pallet::<Runtime>::providers(account) > 0
             || frame_system::Pallet::<Runtime>::sufficients(account) > 0
             || !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
@@ -1452,6 +1472,12 @@ impl pallet_pq_keys::MigrationAccountState for PqMigrationAccountState {
             || !pallet_subtensor::OwnedHotkeys::<Runtime>::get(account).is_empty()
             || pallet_pq_keys::PqCommitmentOf::<Runtime>::contains_key(account)
             || pallet_sudo::Key::<Runtime>::get().as_ref() == Some(account)
+            || pallet_subtensor::HotkeySwapBasketCredits::<Runtime>::iter_key_prefix(account)
+                .next()
+                .is_some()
+            || pallet_subtensor::NetworksAdded::<Runtime>::iter_keys().any(has_gamma)
+            // A dissolving subnet leaves the live index before its holdings are cleared.
+            || pallet_subtensor::DissolveCleanupQueue::<Runtime>::get().into_iter().any(has_gamma)
     }
 }
 
@@ -1478,6 +1504,173 @@ mod pq_migration_policy_tests {
             assert_eq!(record.nodes, pallet_hashed_accounts::MAX_DERIVED_NODES);
             assert_ok!(crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
         });
+    }
+
+    // PROTECTED_REGRESSION: wallets funded solely by gamma or a basket claim must regain authorization in an EC freeze; changes require explicit human approval.
+    #[test]
+    fn claim_only_and_gamma_only_wallets_can_migrate_with_a_real_receipt()
+    -> Result<(), DispatchError> {
+        use subtensor_runtime_common::{GammaBalance, NetUid};
+        let receipt = include_bytes!(
+            "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-succinct.borsh"
+        );
+        let descriptor = subtensor_hashed::Descriptor::decode(
+            &mut include_bytes!(
+                "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-descriptor.bin"
+            )
+            .as_slice(),
+        )
+        .map_err(|_| DispatchError::Other("fixture descriptor"))?;
+        let journal = include_bytes!(
+            "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-journal.bin"
+        );
+        let account = AccountId::new(
+            journal
+                .first_chunk::<32>()
+                .copied()
+                .ok_or(DispatchError::Other("fixture account"))?,
+        );
+        let genesis = sp_core::H256::from(
+            journal
+                .last_chunk::<32>()
+                .copied()
+                .ok_or(DispatchError::Other("fixture genesis"))?,
+        );
+        for gamma in [true, false] {
+            sp_io::TestExternalities::default().execute_with(|| -> DispatchResult {
+                frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+                pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+                let netuid = NetUid::from(1);
+                let hotkey = AccountId::new([2; 32]);
+                let balance = GammaBalance::from(42u64);
+                assert!(!PqMigrationAccountState::has_state(&account));
+                if gamma {
+                    pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
+                    pallet_subtensor::GammaBalances::<Runtime>::insert(netuid, &account, balance);
+                } else {
+                    pallet_subtensor::HotkeySwapBasketCredits::<Runtime>::insert(
+                        &account,
+                        &hotkey,
+                        (),
+                    );
+                }
+                crate::PqKeys::migrate_with_proof(
+                    RuntimeOrigin::none(),
+                    account.clone(),
+                    descriptor,
+                    receipt
+                        .to_vec()
+                        .try_into()
+                        .map_err(|_| DispatchError::Other("fixture receipt bound"))?,
+                )?;
+                assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+                    &account
+                ));
+                assert_eq!(
+                    pallet_hashed_accounts::Accounts::<Runtime>::get(&account)
+                        .map(|record| record.descriptor),
+                    Some(descriptor)
+                );
+                if gamma {
+                    assert_eq!(
+                        pallet_subtensor::GammaBalances::<Runtime>::get(netuid, &account),
+                        balance
+                    );
+                } else {
+                    assert!(
+                        pallet_subtensor::HotkeySwapBasketCredits::<Runtime>::contains_key(
+                            &account, &hotkey
+                        )
+                    );
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    // PROTECTED_REGRESSION: enabling freeze must preserve a reachable unfreeze call for Sudo; changes require explicit human approval.
+    #[test]
+    fn freeze_requires_a_reachable_paused_sudo_route() -> Result<(), DispatchError> {
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor,
+        };
+        sp_io::TestExternalities::default().execute_with(|| {
+            let leaf = AccountId::new([18; 32]);
+            pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
+                &leaf,
+                pallet_hashed_accounts::MlDsaAccountRecord {
+                    descriptor: subtensor_hashed::mldsa::Descriptor {
+                        version: 2,
+                        algorithm: 4,
+                        initial_commitment: [5; 64],
+                    },
+                    generation: 0,
+                    commitment: [5; 64],
+                },
+            );
+            let insert = |descriptor: DerivedDescriptor,
+                          parent: &AccountId,
+                          depth: u8|
+             -> Result<AccountId, DispatchError> {
+                let id = descriptor.account_id();
+                DerivedAuthorities::<Runtime>::insert(
+                    &id,
+                    DerivedAuthorityRecord {
+                        descriptor,
+                        pq_dependencies: alloc::vec![parent.clone()]
+                            .try_into()
+                            .map_err(|_| DispatchError::Other("too many dependencies"))?,
+                        depth,
+                        nodes: u32::from(depth).saturating_add(1),
+                    },
+                );
+                Ok(id)
+            };
+            let mut parent = leaf.clone();
+            for depth in 1..=MAX_SUDO_WRAPPER_DEPTH as u8 {
+                parent = insert(
+                    DerivedDescriptor::Derivative {
+                        parent: parent.clone(),
+                        index: 0,
+                    },
+                    &parent,
+                    depth,
+                )?;
+                assert_eq!(
+                    ensure_freeze_sudo(Some(&parent)).is_ok(),
+                    usize::from(depth) < MAX_SUDO_WRAPPER_DEPTH
+                );
+            }
+            let proxy = insert(
+                DerivedDescriptor::PureProxy {
+                    spawner: leaf.clone(),
+                    proxy_type: crate::ProxyType::Any
+                        .encode()
+                        .try_into()
+                        .map_err(|_| DispatchError::Other("invalid proxy type"))?,
+                    index: 0,
+                    height: 1,
+                    extrinsic_index: 0,
+                },
+                &leaf,
+                1,
+            )?;
+            for delay in [2, 0] {
+                crate::pallet_proxy::Proxies::<Runtime>::mutate(&proxy, |(grants, _)| {
+                    grants.clear();
+                    grants
+                        .try_push(crate::pallet_proxy::ProxyDefinition {
+                            delegate: leaf.clone(),
+                            proxy_type: crate::ProxyType::Any,
+                            delay,
+                        })
+                        .map_err(|_| DispatchError::Other("too many grants"))
+                })?;
+                assert_eq!(ensure_freeze_sudo(Some(&proxy)).is_ok(), delay == 0);
+            }
+            Ok(())
+        })
     }
 
     #[test]

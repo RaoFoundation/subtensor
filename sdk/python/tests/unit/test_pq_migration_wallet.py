@@ -1031,3 +1031,147 @@ def test_evm_authorized_wallet_accepts_migrated_v1_rotating_wallet(tmp_path, mon
     assert isinstance(signer, WalletSigner)
     assert ret_mapped == mapped
     assert ret_h160 == h160_hex
+
+
+# PROTECTED_REGRESSION: a rejected Sudo binding must preserve the operator's only signing key.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_rejected_sudo_rebind_preserves_the_active_keyfiles(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import typer
+
+    from bittensor.cli.commands import wallet as commands
+
+    source = Wallet("sudo", path=str(tmp_path))
+    source.regenerate_coldkey(seed=bytes([3]) * 32, use_password=False, suppress=True)
+    dest = Wallet("active", path=str(tmp_path))
+    old_key = pq.keypair_class("ml-dsa-44").generate()
+    pq.save_wallet(old_key, source, dest, "password", pq_key_type="ml-dsa-44")
+    paths = [Path(item.path) for item in pq._role_files(dest, "coldkey")]
+    previous = [path.read_bytes() for path in paths]
+    client = SimpleNamespace(
+        query=AsyncMock(return_value=source.coldkeypub.ss58_address),
+        _substrate=SimpleNamespace(
+            raw=SimpleNamespace(genesis_hash=AsyncMock(return_value="0x" + "11" * 32))
+        ),
+        compose=AsyncMock(return_value=b"call"),
+        submit_call=AsyncMock(side_effect=ValueError("rejected")),
+    )
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: source,
+        dry_run=False,
+        output=Mock(),
+        confirm=Mock(),
+        run=lambda callback: asyncio.run(callback(client)),
+    )
+    monkeypatch.setattr(commands, "confirm_wallet", lambda *args, **kwargs: None)
+    monkeypatch.setattr(commands, "_unlock_options", lambda ctx: {})
+    monkeypatch.setattr(wallets, "resolve_wallet_password", lambda *args, **kwargs: "password")
+    with pytest.raises(typer.Exit):
+        commands.bind_sudo_pq(SimpleNamespace(obj=app_ctx), "active", "ml-dsa-44", False, True)
+    client.submit_call.assert_awaited_once()
+    assert [path.read_bytes() for path in paths] == previous
+    assert len(list(tmp_path.glob("active-pending-*/coldkey"))) == 1
+
+
+def test_rolling_retry_checks_previous_index_before_forward_scan():
+    expected = bytes([8]) * 32
+    source = SimpleNamespace(recover_p384_rolling=Mock(side_effect=[None, ("key", 7)]))
+    assert pq.recover_rolling_keypair(source, expected, start_hint=8) == ("key", 7)
+    assert [call.args for call in source.recover_p384_rolling.call_args_list] == [
+        (expected, 8, 1),
+        (expected, 7, 1),
+    ]
+
+
+def test_cli_recovers_existing_slh_key_offline(tmp_path, monkeypatch):
+    source = Wallet("source", path=str(tmp_path))
+    mini = bytes([5]) * 32
+    source.regenerate_coldkey(seed=mini, use_password=False, suppress=True)
+    key = pq.substrate_base_migration_key(mini, "slh-dsa-shake-128s")
+    monkeypatch.setattr(wallets, "resolve_wallet_password", lambda *args, **kwargs: "password")
+    args = [
+        "--yes",
+        "--wallet-path",
+        str(tmp_path),
+        "--wallet",
+        "source",
+        "wallet",
+        "migrate",
+        "--pq-wallet-name",
+        "recovered",
+        "--zk",
+        "--type",
+        "slh-dsa-shake-128s",
+        "--recover-slh-public",
+    ]
+    runner = CliRunner()
+    bad = runner.invoke(app, [*args, "00" * 32])
+    assert bad.exit_code != 0
+    assert not (tmp_path / "recovered" / "coldkey").exists()
+    result = runner.invoke(app, [*args, bytes(key.public_key).hex()])
+    assert result.exit_code == 0, result.output
+    assert pq.wallet_scheme(Wallet("recovered", path=str(tmp_path))) == "slh-dsa-shake-128s"
+
+
+def test_default_sudo_signer_is_distinct_from_fixed_mldsa65(tmp_path):
+    from bittensor.signing import resolve_signer
+    from bittensor.sp_core import is_stateless_mldsa, is_stateless_pq
+
+    source = Wallet("source", path=str(tmp_path))
+    source.regenerate_coldkey(seed=bytes([3]) * 32, use_password=False, suppress=True)
+    destination = Wallet("sudo44", path=str(tmp_path))
+    key = pq.keypair_class("ml-dsa-44").generate()
+    pq.save_wallet(key, source, destination, "password", pq_key_type="ml-dsa-44")
+    signer = resolve_signer(destination, password="password")
+    fixed = SimpleNamespace(crypto_type=8)
+    assert signer.crypto_type == fixed.crypto_type
+    assert is_stateless_pq(fixed) and is_stateless_mldsa(fixed)
+    assert not is_stateless_pq(signer) and not is_stateless_mldsa(signer)
+
+
+def test_pre_freeze_mldsa44_binding_uses_chain_genesis(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bittensor.cli.commands import wallet as commands
+
+    source = Wallet("source", path=str(tmp_path))
+    mini = bytes([23]) * 32
+    source.regenerate_coldkey(seed=mini, use_password=False, suppress=True)
+    expected_key = pq.keypair_class("ml-dsa-44").from_mini_secret(mini)
+    receipt = SimpleNamespace(raise_for_failure=lambda: None, block_hash="finalized")
+    raw = SimpleNamespace(
+        query=AsyncMock(return_value=None), genesis_hash=AsyncMock(return_value="0x" + "1a" * 32)
+    )
+    client = SimpleNamespace(
+        _substrate=SimpleNamespace(raw=raw),
+        submit_call=AsyncMock(return_value=receipt),
+        query=AsyncMock(
+            return_value={"public": bytes(expected_key.public_key), "scheme": "MlDsa44"}
+        ),
+    )
+    ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: source,
+        dry_run=False,
+        output=Mock(),
+        confirm=Mock(),
+        run=lambda callback: asyncio.run(callback(client)),
+    )
+    monkeypatch.setattr(commands, "ctx_of", lambda _: ctx)
+    monkeypatch.setattr(commands, "_unlock_options", lambda _: {})
+    monkeypatch.setattr(commands, "confirm_wallet", lambda *args, **kwargs: None)
+    monkeypatch.setattr(wallets, "resolve_wallet_password", lambda *args, **kwargs: "password")
+    result = CliRunner().invoke(
+        app, ["--yes", "wallet", "migrate", "--pq-wallet-name", "dest", "--type", "ml-dsa-44"]
+    )
+    assert result.exit_code == 0, result.exception
+    raw.genesis_hash.assert_awaited_once()
+    call = client.submit_call.await_args.args[0]
+    assert call.function == "bind_with_ec_signature"
+    assert call.params["scheme"] == "MlDsa44"
+    assert len(call.params["pq_signature"]) == 2420
+    assert pq.wallet_scheme(Wallet("dest", path=str(tmp_path))) == "ml-dsa-44"

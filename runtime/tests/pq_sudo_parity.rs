@@ -412,3 +412,51 @@ fn freeze_rejects_missing_root_and_unusable_sudo_successors() {
         assert_eq!(pallet_sudo::Key::<Runtime>::get(), Some(sudo));
     });
 }
+
+#[test]
+fn sponsored_sudo_proxy_quotes_and_charges_zero_with_an_encoded_tip() {
+    let delegate_pair = sr25519::Pair::from_seed(&[91; 32]);
+    let delegate = AccountId::from(delegate_pair.public());
+    let sudo = AccountId::new([92; 32]);
+    new_test_ext(
+        sudo.clone(),
+        vec![(sudo.clone(), TaoBalance::new(100_000_000_000))],
+    )
+    .execute_with(|| {
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(sudo.clone()),
+            Address::Id(delegate.clone()),
+            ProxyType::Any,
+            0
+        ));
+        let call = RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+            real: Address::Id(sudo.clone()),
+            force_proxy_type: Some(ProxyType::Any),
+            call: Box::new(sudo_remark()),
+        });
+        let mut ext = extension(0);
+        ext.1.0 = transaction_payment_wrapper::ChargeTransactionPaymentWrapper::new(
+            TaoBalance::new(1_000),
+        );
+        let signature = SignedPayload::new(call.clone(), ext.clone())
+            .expect("payload")
+            .using_encoded(|payload| delegate_pair.sign(payload));
+        let xt = UncheckedExtrinsic::new_signed(
+            call,
+            Address::Id(delegate.clone()),
+            Signature::Sr25519(signature),
+            ext,
+        );
+        assert!(!xt.is_sudo_fee_exempt_quote());
+        assert_ok!(Proxy::set_real_pays_fee(
+            RuntimeOrigin::signed(sudo.clone()),
+            Address::Id(delegate.clone()),
+            true
+        ));
+        let before = Balances::free_balance(&sudo);
+        assert!(xt.is_sudo_fee_exempt_quote());
+        assert_ok!(Executive::apply_extrinsic(xt).expect("valid sponsored transaction"));
+        assert_eq!(Balances::free_balance(&sudo), before);
+        assert_eq!(Balances::free_balance(&delegate), TaoBalance::new(0));
+    });
+}

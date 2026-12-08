@@ -778,7 +778,9 @@ call_filter_group!(
     RootConfigCalls,
     [
         RuntimeCall::AdminUtils(AdminUtilsCall::swap_authorities),
+        RuntimeCall::AdminUtils(AdminUtilsCall::swap_legacy_authorities),
         RuntimeCall::AdminUtils(AdminUtilsCall::schedule_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::schedule_legacy_grandpa_change),
         RuntimeCall::AdminUtils(AdminUtilsCall::register_slh_authority),
         RuntimeCall::AdminUtils(AdminUtilsCall::activate_slh_consensus),
         RuntimeCall::AdminUtils(AdminUtilsCall::cancel_slh_consensus_activation),
