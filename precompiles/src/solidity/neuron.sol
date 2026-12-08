@@ -240,13 +240,6 @@ interface INeuron {
         bytes calldata signature
     ) external;
     function swapColdkey(bytes32 newColdkey) external;
-    /// @notice Deprecated: new announcements are closed; use `swapColdkey`.
-    function announceColdkeySwap(bytes32 newColdkeyHash) external;
-    /// @notice Deprecated: new announcements are closed; use `swapColdkey`.
-    function announceColdkeySwapV2(bytes32 newColdkey) external;
-    function executeAnnouncedColdkeySwap(bytes32 newColdkey) external;
-    function disputeColdkeySwap() external;
-    function clearColdkeySwapAnnouncement() external;
     function getUid(
         uint16 netuid,
         bytes32 hotkey

@@ -64,21 +64,13 @@ pub(super) const TAO: u64 = 1_000_000_000;
 /// Fund shares per unit of `stakes` in [`real_fund`].
 pub(super) const SHARE: u64 = 1_000_000;
 
-/// Dispatch-extension weight that FRAME folds into every declared call weight.
-fn extension() -> Weight {
-    <Test as crate::Config>::WeightInfo::check_coldkey_swap_extension()
-}
-
 fn claim_call(hotkey: U256) -> RuntimeCall {
     RuntimeCall::SubtensorModule(crate::Call::claim_root_with_hotkey { hotkey })
 }
 
-/// What a claim on `hotkey` declares now, without the folded extension weight.
+/// What a claim on `hotkey` declares now.
 fn declared(hotkey: U256) -> Weight {
-    claim_call(hotkey)
-        .get_dispatch_info()
-        .call_weight
-        .saturating_sub(extension())
+    claim_call(hotkey).get_dispatch_info().call_weight
 }
 
 /// The bound for `work`, the reads that count it, and the debt settlement bound: what a
@@ -321,9 +313,7 @@ fn full_fund_with_a_full_queue_is_admitted_and_fits_its_declaration() {
             let declared_before = declared(hotkey);
             assert_eq!(declared_before, sized(work));
             assert!(
-                declared_before
-                    .saturating_add(extension())
-                    .all_lte(max_extrinsic()),
+                declared_before.all_lte(max_extrinsic()),
                 "{subnets} subnets: {declared_before:?} must fit a block"
             );
 
@@ -355,7 +345,7 @@ fn worst_case_at_the_ceiling_fits_the_max_extrinsic() {
 
         let ceiling = SubtensorModule::root_claim_hotkey_declared_weight();
         assert!(
-            ceiling.saturating_add(extension()).all_lte(max_extrinsic()),
+            ceiling.all_lte(max_extrinsic()),
             "ceiling {ceiling:?} exceeds max extrinsic {:?}",
             max_extrinsic()
         );
@@ -695,7 +685,7 @@ fn every_declaration_has_the_debt_settlement_bound() {
         assert_eq!(ceiling, ceiling_work.saturating_add(bound));
         // The combined worst case: the largest fund, a queued credit for each of its rows,
         // and the most debts.
-        assert!(ceiling.saturating_add(extension()).all_lte(max_extrinsic()));
+        assert!(ceiling.all_lte(max_extrinsic()));
     });
 }
 

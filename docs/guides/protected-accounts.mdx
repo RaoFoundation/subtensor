@@ -136,11 +136,6 @@ same pure account and skips steps already completed. Ordinary transactions are
 blocked while setup is incomplete, so they cannot silently use an account whose
 coldkey swap never ran.
 
-New coldkey swap announcements are closed. A setup that announced its swap
-before the close cannot finish through `proxy protect`: execute the announced
-swap with `btcli tx swap-coldkey-announced --new-coldkey <protected-ss58>`
-(check it with `btcli wallet swap-check`), then rerun `proxy protect`.
-
 ### Updating settings
 
 Re-run protect with a new `--delay`, `--allow`, or `--disallow` on an

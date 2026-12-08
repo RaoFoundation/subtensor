@@ -26,7 +26,7 @@ Each table names its exact allowed setter. The loader rejects missing, unknown, 
 
 ## Scope
 
-The files track 51 storage values: 46 single-value setters eligible for proposals, four values in the basket-claim-dust group, and one report-only value. Covered categories include delegate and childkey takes and rate limits; network registration, lock, immunity, and dissolve settings; EVM chain ID; commit-reveal version; CK burn; admin freeze and owner hyperparameter limits; flow and emission-gate settings; mechanism count; start-call and coldkey-swap delays; basket trading and claim-dust settings; hashed-account settings; epoch scheduling; moving alpha; nomination requirements; emission bars; and the TAO/USD price oracle.
+The files track 49 storage values: 44 single-value setters eligible for proposals, four values in the basket-claim-dust group, and one report-only value. Covered categories include delegate and childkey takes and rate limits; network registration, lock, immunity, and dissolve settings; EVM chain ID; commit-reveal version; CK burn; admin freeze and owner hyperparameter limits; flow and emission-gate settings; mechanism count; start-call delay; basket trading and claim-dust settings; hashed-account settings; epoch scheduling; moving alpha; nomination requirements; emission bars; and the TAO/USD price oracle.
 
 Excluded by design:
 

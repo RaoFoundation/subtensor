@@ -48,7 +48,6 @@ sp-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cac
 pallet-crowdloan = { path = "../pallets/crowdloan", default-features = false, features = ["std"] }
 pallet-subtensor-proxy = { path = "../pallets/proxy", default-features = false, features = ["std"] }
 pallet-subtensor-utility = { path = "../pallets/utility", default-features = false, features = ["std"] }
-pallet-shield = { path = "../pallets/shield", default-features = false, features = ["std"] }
 subtensor-runtime-common = { path = "../common", default-features = false, features = ["std"] }
 subtensor-swap-interface = { path = "../primitives/swap-interface", default-features = false, features = ["std"] }
 share-pool = { path = "../primitives/share-pool", default-features = false, features = ["std"] }

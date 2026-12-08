@@ -9,12 +9,11 @@ mod dispatches {
     use frame_support::traits::{Get, schedule::v3::Anon as ScheduleAnon};
     use frame_system::pallet_prelude::BlockNumberFor;
     use sp_core::ecdsa::Signature;
-    use sp_runtime::{Percent, Saturating, traits::Hash};
+    use sp_runtime::Percent;
 
     use crate::MAX_BASKET_SWAP_LEGS;
     use crate::MAX_CRV3_COMMIT_SIZE_BYTES;
     use crate::MAX_ROOT_CLAIM_THRESHOLD;
-    use crate::swap::swap_coldkey::ColdkeySwapPolicyImportMode;
     /// Dispatchable functions allow users to interact with the pallet and invoke state changes.
     /// These functions materialize as "extrinsics", which are often compared to transactions.
     /// Dispatchable functions must be annotated with a weight and must return a DispatchResult.
@@ -953,12 +952,6 @@ mod dispatches {
                 |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
             )?;
 
-            // We also clear any announcement, destination reservation, or dispute.
-            Self::release_coldkey_swap_destination_reservation(&old_coldkey);
-            ColdkeySwapAnnouncements::<T>::remove(&old_coldkey);
-            Self::set_coldkey_swap_v2_policy_snapshot(&old_coldkey, None);
-            ColdkeySwapDisputes::<T>::remove(old_coldkey);
-
             Ok((Some(Self::swap_coldkey_actual_weight(work)), Pays::Yes).into())
         }
 
@@ -1147,20 +1140,6 @@ mod dispatches {
         ) -> DispatchResultWithPostInfo {
             Self::do_schedule_children(origin, hotkey, netuid, children)?;
             Ok(().into())
-        }
-
-        /// Schedules a coldkey swap operation to be executed at a future block.
-        ///
-        /// # Note
-        /// This function is deprecated; please migrate to `swap_coldkey`.
-        #[pallet::call_index(73)]
-        #[pallet::weight(<T as Config>::WeightInfo::schedule_swap_coldkey())]
-        #[deprecated(note = "Deprecated, please migrate to `swap_coldkey`")]
-        pub fn schedule_swap_coldkey(
-            _origin: OriginFor<T>,
-            _new_coldkey: T::AccountId,
-        ) -> DispatchResult {
-            Err(Error::<T>::Deprecated.into())
         }
 
         /// Set prometheus information for the neuron.
@@ -2429,201 +2408,12 @@ mod dispatches {
             Ok(())
         }
 
-        /// Announced coldkey swaps are closed to new announcements.
-        ///
-        /// # Note
-        /// This function is deprecated; please migrate to `swap_coldkey`. Announcements
-        /// made before it closed can still be executed, disputed or cleared.
-        #[pallet::call_index(125)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::announce_coldkey_swap())]
-        #[deprecated(note = "Deprecated, please migrate to `swap_coldkey`")]
-        pub fn announce_coldkey_swap(
-            _origin: OriginFor<T>,
-            _new_coldkey_hash: T::Hash,
-        ) -> DispatchResult {
-            Err(Error::<T>::Deprecated.into())
-        }
-
-        /// Announced coldkey swaps are closed to new announcements.
-        ///
-        /// # Note
-        /// This function is deprecated; please migrate to `swap_coldkey`. Announcements
-        /// made before it closed can still be executed, disputed or cleared.
-        #[pallet::call_index(155)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::announce_coldkey_swap_v2())]
-        #[deprecated(note = "Deprecated, please migrate to `swap_coldkey`")]
-        pub fn announce_coldkey_swap_v2(
-            _origin: OriginFor<T>,
-            _new_coldkey: T::AccountId,
-        ) -> DispatchResult {
-            Err(Error::<T>::Deprecated.into())
-        }
-
-        /// Performs a coldkey swap if an announcement has been made.
-        ///
-        /// The dispatch origin of this call must be the original coldkey that made the announcement.
-        ///
-        /// * `new_coldkey`: The new coldkey to swap to. It must match the legacy
-        ///   destination hash or the V2 destination-and-policy commitment.
-        ///
-        /// The `ColdkeySwapped` event is emitted on successful swap.
-        #[pallet::call_index(126)]
-        #[pallet::weight((Pallet::<T>::swap_coldkey_announced_declared_weight(), DispatchClass::Normal, Pays::Yes))]
-        pub fn swap_coldkey_announced(
-            origin: OriginFor<T>,
-            new_coldkey: T::AccountId,
-        ) -> DispatchResultWithPostInfo {
-            let who = ensure_signed(origin)?;
-
-            // Announcement checks read the announcement and, for V2, its policy
-            // snapshot plus the live reservation; charge those plus the benchmarked
-            // base, not the envelope of `MAX_COLDKEY_SWAP_POSITIONS` stake transfers.
-            let base = <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced();
-            let announcement_read = T::DbWeight::get().reads(1);
-            let initial_precheck = base.saturating_add(announcement_read);
-            // Keep a paid announcement until the swap commits, including when
-            // the destination's lock mode changed after announcement.
-            let (when, new_coldkey_hash) =
-                ColdkeySwapAnnouncements::<T>::get(who.clone()).ok_or(Self::fail_with_weight(
-                    Error::<T>::ColdkeySwapAnnouncementNotFound,
-                    initial_precheck,
-                ))?;
-
-            let legacy_hash_matches = new_coldkey_hash == T::Hashing::hash_of(&new_coldkey);
-            let snapshot_read = if legacy_hash_matches {
-                Weight::zero()
-            } else {
-                T::DbWeight::get().reads(5)
-            };
-            let precheck = initial_precheck.saturating_add(snapshot_read);
-            let policy_import_mode = if legacy_hash_matches {
-                ColdkeySwapPolicyImportMode::CurrentDestination
-            } else {
-                Self::coldkey_swap_v2_policy_snapshot(&who, &new_coldkey, &new_coldkey_hash, when)
-                    .ok_or(Self::fail_with_weight(
-                    Error::<T>::AnnouncedColdkeyHashDoesNotMatch,
-                    precheck,
-                ))?
-            };
-
-            let now = <frame_system::Pallet<T>>::block_number();
-            ensure!(
-                now >= when,
-                Self::fail_with_weight(Error::<T>::ColdkeySwapTooEarly, precheck)
-            );
-
-            let work = Self::do_announced_coldkey_swap(
-                &who,
-                &new_coldkey,
-                policy_import_mode,
-                !legacy_hash_matches,
-            )
-            .map_err(|(done, error)| {
-                Self::fail_with_weight(
-                    error,
-                    base.saturating_add(snapshot_read).saturating_add(done),
-                )
-            })?;
-
-            // A self-swap must not release a root-imposed recovery lock.
-            if who != new_coldkey {
-                ColdkeySwapDisputes::<T>::remove(&who);
-            }
-            Self::release_coldkey_swap_destination_reservation(&who);
-            ColdkeySwapAnnouncements::<T>::remove(&who);
-            Self::set_coldkey_swap_v2_policy_snapshot(&who, None);
-
-            Ok((
-                Some(
-                    Self::swap_coldkey_announced_actual_weight(work).saturating_add(snapshot_read),
-                ),
-                Pays::Yes,
-            )
-                .into())
-        }
-
-        /// Dispute a coldkey swap.
-        ///
-        /// This will prevent any further actions on the coldkey swap
-        /// until triumvirate step in to resolve the issue.
-        ///
-        /// * `coldkey`: The coldkey to dispute the swap for.
-        ///
-        #[pallet::call_index(127)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::dispute_coldkey_swap())]
-        pub fn dispute_coldkey_swap(origin: OriginFor<T>) -> DispatchResult {
-            let coldkey = ensure_signed(origin)?;
-
-            ensure!(
-                ColdkeySwapAnnouncements::<T>::contains_key(&coldkey),
-                Error::<T>::ColdkeySwapAnnouncementNotFound
-            );
-            ensure!(
-                !ColdkeySwapDisputes::<T>::get(&coldkey).is_some_and(|when| !when.is_zero()),
-                Error::<T>::ColdkeySwapAlreadyDisputed
-            );
-
-            let now = <frame_system::Pallet<T>>::block_number();
-            // Zero is reserved for a root reset that retains the recovery lock.
-            ColdkeySwapDisputes::<T>::insert(&coldkey, now.max(1u32.into()));
-
-            Self::deposit_event(Event::ColdkeySwapDisputed { coldkey });
-            Ok(())
-        }
-
-        /// Reset a coldkey swap by clearing the announcement and dispute status.
-        ///
-        /// The dispatch origin of this call must be root.
-        ///
-        /// * `coldkey`: The coldkey to reset the swap for.
-        ///
-        #[pallet::call_index(128)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::reset_coldkey_swap()
-                .saturating_add(Pallet::<T>::coldkey_swap_reservation_release_weight())
-                .saturating_add(T::DbWeight::get().writes(2))
-        )]
-        pub fn reset_coldkey_swap(origin: OriginFor<T>, coldkey: T::AccountId) -> DispatchResult {
-            ensure_root(origin)?;
-
-            Self::release_coldkey_swap_destination_reservation(&coldkey);
-            ColdkeySwapAnnouncements::<T>::remove(&coldkey);
-            Self::set_coldkey_swap_v2_policy_snapshot(&coldkey, None);
-            ColdkeySwapDisputes::<T>::remove(&coldkey);
-
-            Self::deposit_event(Event::ColdkeySwapReset { who: coldkey });
-            Ok(())
-        }
-
-        /// Reset a coldkey swap while retaining its recovery lock.
-        ///
-        /// Clears the announcement and active dispute. New announcements are closed, so the
-        /// coldkey can only submit encrypted transactions and remove its own proxy announcements
-        /// until a full reset. Uses the existing dispute entry with block zero.
-        ///
-        /// The dispatch origin of this call must be root.
-        ///
-        /// * `coldkey`: The coldkey to reset the swap for while keeping it locked.
-        #[pallet::call_index(156)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::reset_coldkey_swap_keep_locked()
-                .saturating_add(Pallet::<T>::coldkey_swap_reservation_release_weight())
-                .saturating_add(T::DbWeight::get().writes(2))
-        )]
-        pub fn reset_coldkey_swap_keep_locked(
-            origin: OriginFor<T>,
-            coldkey: T::AccountId,
-        ) -> DispatchResult {
-            ensure_root(origin)?;
-
-            Self::release_coldkey_swap_destination_reservation(&coldkey);
-            ColdkeySwapAnnouncements::<T>::remove(&coldkey);
-            Self::set_coldkey_swap_v2_policy_snapshot(&coldkey, None);
-            ColdkeySwapDisputes::<T>::insert(&coldkey, BlockNumberFor::<T>::zero());
-
-            Self::deposit_event(Event::ColdkeySwapReset { who: coldkey });
-            Ok(())
-        }
+        // Call indices 73 (`schedule_swap_coldkey`), 125 (`announce_coldkey_swap`), 126
+        // (`swap_coldkey_announced`), 127 (`dispute_coldkey_swap`), 128 (`reset_coldkey_swap`),
+        // 133 (`clear_coldkey_swap_announcement`), 154
+        // (`release_own_coldkey_swap_destination_reservation`), 155 (`announce_coldkey_swap_v2`)
+        // and 156 (`reset_coldkey_swap_keep_locked`) are retired: `swap_coldkey` swaps
+        // immediately. Do not reuse these indices.
 
         /// Enables voting power tracking for a subnet.
         ///
@@ -2710,53 +2500,6 @@ mod dispatches {
             limit: Option<TaoBalance>,
         ) -> DispatchResult {
             Self::do_add_stake_burn(origin, hotkey, netuid, amount, limit)
-        }
-
-        /// Clears a coldkey swap announcement after the reannouncement delay if
-        /// it has not been disputed.
-        ///
-        /// The `ColdkeySwapCleared` event is emitted on successful clear.
-        #[pallet::call_index(133)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::clear_coldkey_swap_announcement()
-                .saturating_add(Pallet::<T>::coldkey_swap_reservation_release_weight())
-                .saturating_add(T::DbWeight::get().writes(2))
-        )]
-        pub fn clear_coldkey_swap_announcement(origin: OriginFor<T>) -> DispatchResult {
-            let who = ensure_signed(origin)?;
-            let now = <frame_system::Pallet<T>>::block_number();
-
-            let Some((when, _)) = ColdkeySwapAnnouncements::<T>::get(who.clone()) else {
-                return Err(Error::<T>::ColdkeySwapAnnouncementNotFound.into());
-            };
-            let delay = ColdkeySwapReannouncementDelay::<T>::get();
-            let min_when = when.saturating_add(delay);
-            ensure!(now >= min_when, Error::<T>::ColdkeySwapClearTooEarly);
-
-            Self::release_coldkey_swap_destination_reservation(&who);
-            ColdkeySwapAnnouncements::<T>::remove(&who);
-            Self::set_coldkey_swap_v2_policy_snapshot(&who, None);
-
-            Self::deposit_event(Event::ColdkeySwapCleared { who });
-            Ok(())
-        }
-
-        /// Destination-authorized release of a coldkey-swap destination reservation.
-        ///
-        /// V2 announce takes the destination in cleartext and exclusively reserves it.
-        /// The reserved account can free that hold so a third party cannot squat
-        /// someone else's coldkey indefinitely. Reservations also expire after
-        /// `when + ColdkeySwapReannouncementDelay`.
-        #[pallet::call_index(154)]
-        #[pallet::weight(
-            <T as crate::pallet::Config>::WeightInfo::release_own_coldkey_swap_destination_reservation()
-        )]
-        pub fn release_own_coldkey_swap_destination_reservation(
-            origin: OriginFor<T>,
-        ) -> DispatchResult {
-            let dest = ensure_signed(origin)?;
-            Self::do_release_own_coldkey_swap_destination_reservation(&dest)?;
-            Ok(())
         }
 
         /// User register a new subnetwork via burning token, but only if the
@@ -3235,8 +2978,8 @@ mod dispatches {
         /// `origin_hotkey`, to another coldkey's balance, or its deposit at `destination_hotkey`:
         /// at least 0.1 gamma, leaving none or at least as much. A deposit that does not exist
         /// opens with no daily spend cap, only at a hotkey no other coldkey owns and while
-        /// `destination_coldkey` holds fewer than 32 across subnets, its own included, and has no
-        /// coldkey swap underway. A transfer that empties a source deposit closes it.
+        /// `destination_coldkey` holds fewer than 32 across subnets, its own included. A transfer
+        /// that empties a source deposit closes it.
         #[pallet::call_index(177)]
         #[pallet::weight((Pallet::<T>::transfer_gamma_weight(destination_hotkey.is_some()), DispatchClass::Normal, Pays::Yes))]
         pub fn transfer_gamma(

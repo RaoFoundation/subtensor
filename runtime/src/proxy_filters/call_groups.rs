@@ -467,22 +467,7 @@ call_filter_group!(
 // Rotating a coldkey — the full account-takeover surface.
 call_filter_group!(
     ColdkeySwapCalls,
-    [
-        RuntimeCall::SubtensorModule(SubtensorCall::schedule_swap_coldkey),
-        RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey),
-        RuntimeCall::SubtensorModule(SubtensorCall::announce_coldkey_swap),
-        RuntimeCall::SubtensorModule(SubtensorCall::announce_coldkey_swap_v2),
-        RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey_announced),
-        RuntimeCall::SubtensorModule(SubtensorCall::clear_coldkey_swap_announcement),
-        RuntimeCall::SubtensorModule(SubtensorCall::dispute_coldkey_swap),
-        RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap),
-        RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap_keep_locked),
-        // Destination-authorized release of an announce reservation — same
-        // coldkey-swap surface as the rest of this group.
-        RuntimeCall::SubtensorModule(
-            SubtensorCall::release_own_coldkey_swap_destination_reservation
-        ),
-    ]
+    [RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey)]
 );
 
 // Dissolving a subnet — irreversible network destruction.
@@ -802,8 +787,6 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_net_tao_flow_enabled),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_max_mechanism_count),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_start_call_delay),
-        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_coldkey_swap_announcement_delay),
-        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_coldkey_swap_reannouncement_delay),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_subnet_emission_enabled),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_max_epochs_per_block),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_basket_concentration_cap),

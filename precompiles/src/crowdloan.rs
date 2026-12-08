@@ -3,7 +3,6 @@ use core::marker::PhantomData;
 
 use fp_evm::{ExitError, PrecompileFailure};
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
-use frame_support::traits::IsSubType;
 use frame_system::RawOrigin;
 use pallet_evm::AddressMapping;
 use pallet_evm::PrecompileHandle;
@@ -11,7 +10,7 @@ use pallet_subtensor_proxy as pallet_proxy;
 use precompile_utils::prelude::Address;
 use precompile_utils::{EvmResult, solidity::Codec};
 use sp_core::{ByteArray, H256};
-use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable, UniqueSaturatedInto};
+use sp_runtime::traits::{Dispatchable, UniqueSaturatedInto};
 
 use crate::{PrecompileExt, PrecompileHandleExt};
 
@@ -24,21 +23,13 @@ where
         + pallet_crowdloan::Config
         + pallet_evm::Config
         + pallet_proxy::Config
-        + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + ByteArray,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     const INDEX: u64 = 2057;
@@ -52,21 +43,10 @@ where
         + pallet_crowdloan::Config
         + pallet_evm::Config
         + pallet_proxy::Config
-        + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + ByteArray,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
-    <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
-        + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
     <R as frame_system::Config>::RuntimeCall: From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,

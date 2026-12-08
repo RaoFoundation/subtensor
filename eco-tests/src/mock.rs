@@ -37,7 +37,6 @@ frame_support::construct_runtime!(
     {
         System: frame_system = 1,
         Balances: pallet_balances = 2,
-        Shield: pallet_shield = 3,
         SubtensorModule: pallet_subtensor::pallet = 4,
         Utility: pallet_utility = 5,
         Scheduler: pallet_scheduler = 6,
@@ -88,14 +87,6 @@ impl pallet_balances::Config for Test {
     type MaxFreezes = ();
 }
 
-impl pallet_shield::Config for Test {
-    type AuthorityId = sp_core::sr25519::Public;
-    type FindAuthors = ();
-    type RuntimeCall = RuntimeCall;
-    type ExtrinsicDecryptor = ();
-    type WeightInfo = ();
-}
-
 pub struct NoNestingCallFilter;
 
 impl Contains<RuntimeCall> for NoNestingCallFilter {
@@ -144,7 +135,6 @@ impl system::Config for Test {
     type Nonce = u64;
     type Block = Block;
     type DispatchExtension = (
-        pallet_subtensor::CheckColdkeySwap<Test>,
         pallet_subtensor::CheckWeights<Test>,
         pallet_subtensor::CheckRateLimits<Test>,
         pallet_subtensor::CheckDelegateTake<Test>,
@@ -239,8 +229,6 @@ parameter_types! {
     pub const InitialAlphaLow: u16 = 45875; // Represents 0.7 as per the production default
     pub const InitialLiquidAlphaOn: bool = false; // Default value for LiquidAlphaOn
     pub const InitialYuma3On: bool = false; // Default value for Yuma3On
-    pub const InitialColdkeySwapAnnouncementDelay: u64 = 50;
-    pub const InitialColdkeySwapReannouncementDelay: u64 = 10;
     pub const InitialDissolveNetworkScheduleDuration: u64 =  5 * 24 * 60 * 60 / 12; // Default as 5 days
     pub const InitialTaoWeight: u64 = 0; // 0% TAO weight.
     pub const InitialEmaPriceHalvingPeriod: u64 = 201_600_u64; // 4 weeks
@@ -320,8 +308,6 @@ impl pallet_subtensor::Config for Test {
     type LiquidAlphaOn = InitialLiquidAlphaOn;
     type Yuma3On = InitialYuma3On;
     type Preimages = Preimage;
-    type InitialColdkeySwapAnnouncementDelay = InitialColdkeySwapAnnouncementDelay;
-    type InitialColdkeySwapReannouncementDelay = InitialColdkeySwapReannouncementDelay;
     type InitialDissolveNetworkScheduleDuration = InitialDissolveNetworkScheduleDuration;
     type InitialTaoWeight = InitialTaoWeight;
     type InitialEmaPriceHalvingPeriod = InitialEmaPriceHalvingPeriod;

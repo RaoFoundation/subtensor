@@ -152,15 +152,15 @@ mod errors {
         TooManyChildren,
         /// Default transaction rate limit exceeded.
         TxRateLimitExceeded,
-        /// Coldkey swap announcement not found
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapAnnouncementNotFound,
-        /// Coldkey swap too early.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapTooEarly,
-        /// Coldkey swap reannounced too early.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapReannouncedTooEarly,
-        /// The announced coldkey hash does not match the new coldkey hash.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         AnnouncedColdkeyHashDoesNotMatch,
-        /// Coldkey swap already disputed
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapAlreadyDisputed,
         /// New coldkey is hotkey
         NewColdKeyIsHotkey,
@@ -281,7 +281,7 @@ mod errors {
         VotingPowerTrackingNotEnabled,
         /// Invalid voting power EMA alpha value (must be <= 10^18).
         InvalidVotingPowerEmaAlpha,
-        /// Deprecated call.
+        /// Deprecated: no call returns it. Kept so SCALE error indices stay stable.
         Deprecated,
         /// Subnet buyback exceeded the operation rate limit
         SubnetBuybackRateLimitExceeded,
@@ -289,11 +289,11 @@ mod errors {
         NetworkDissolveAlreadyQueued,
         /// "Add stake and burn" exceeded the operation rate limit
         AddStakeBurnRateLimitExceeded,
-        /// A coldkey swap has been announced for this account.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapAnnounced,
-        /// A coldkey swap for this account is under dispute.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapDisputed,
-        /// Coldkey swap clear too early.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapClearTooEarly,
         /// Disabled temporarily.
         DisabledTemporarily,
@@ -459,13 +459,9 @@ mod errors {
         MinerEmissionBelowMinimum,
         /// `set_subnet_emission_weights`: the root subnet has no emission vector.
         EmissionWeightsNotSettableOnRoot,
-        /// This account is reserved as the destination of an in-flight coldkey-swap
-        /// announcement, so it cannot be registered as a hotkey (and another coldkey
-        /// cannot announce to it) until that announcement is executed, cleared,
-        /// released by the destination, reset, or the reservation TTL expires.
-        /// Prevents recovery-delay griefing after announce reveals the dest.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapDestinationReserved,
-        /// No live coldkey-swap destination reservation exists for this account.
+        /// Deprecated: coldkey swaps are immediate. Kept so SCALE error indices stay stable.
         ColdkeySwapDestinationReservationNotFound,
         /// An ownership change would weaken a protected account's authorization.
         HotkeyOwnerPolicyViolation,

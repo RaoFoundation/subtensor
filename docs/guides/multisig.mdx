@@ -349,12 +349,6 @@ btcli multisig show team-treasury
 btcli tx swap-coldkey --new-coldkey 5Fmulti...sigAddress -w old-owner
 ```
 
-New announcements are closed. A swap announced earlier is finished with
-[`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) after its delay;
-check it with the
-[`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read, and
-use [`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) to freeze one you
-did not make.
 After the swap, every owner action goes through the multisig approval round —
 for routine operations like hyperparameter changes, grant a scoped proxy from
 the multisig instead (next section).

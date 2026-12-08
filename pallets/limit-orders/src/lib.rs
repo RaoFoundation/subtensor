@@ -340,9 +340,6 @@ pub mod pallet {
         /// The extrinsic signer may be an unrelated relayer.
         type OrderSignerFilter: Contains<Self::AccountId>;
 
-        /// Execution freezes for authenticated owners, including protected accounts.
-        type AuthenticatedOrderSignerFilter: Contains<Self::AccountId>;
-
         /// Time provider for expiry checks.
         type TimeProvider: UnixTime;
 
@@ -538,7 +535,7 @@ pub mod pallet {
         PartialFillNotSupportedForProvider,
         /// `prune_linked_output` called by a non-signer on an unexpired record.
         LinkedOutputNotPrunable,
-        /// The order owner is temporarily prohibited from moving funds.
+        /// The order owner's account may not authorize orders by signature.
         OrderSignerFrozen,
         /// The nonce was already consumed or names a different canonical order.
         OrderNonceUsed,
@@ -782,10 +779,6 @@ pub mod pallet {
             ensure!(
                 LimitOrdersEnabled::<T>::get(),
                 Error::<T>::LimitOrdersDisabled
-            );
-            ensure!(
-                T::AuthenticatedOrderSignerFilter::contains(&who),
-                Error::<T>::OrderSignerFrozen
             );
             let id = Self::approve_order(&who, nonce, &terms)?;
             Self::deposit_event(Event::OrderApproved {

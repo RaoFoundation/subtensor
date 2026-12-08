@@ -1188,13 +1188,13 @@ impl<T: Config> Pallet<T> {
     /// ([`LockState::is_zero`]): either locked mass or residual conviction above
     /// the dust threshold. Zero-mass / conviction-only rows therefore reject
     /// coldkey-swap admission until a merge can preserve conviction safely —
-    /// announce validation must not mutate another account's locks.
+    /// admission must not mutate another account's locks.
     pub fn ensure_no_active_locks(coldkey: &T::AccountId) -> Result<(), Error<T>> {
         Self::ensure_no_active_locks_with_limit(coldkey, u32::MAX).map(|_| ())
     }
 
     /// Coldkey-swap admission: same as [`Self::ensure_no_active_locks`], but stops after
-    /// `limit` lock rows so announce/execute prechecks stay inside their weight envelope.
+    /// `limit` lock rows so swap prechecks stay inside their weight envelope.
     /// Exceeding the limit without finding a blocking lock fails as `ColdkeySwapTooHeavy`.
     ///
     /// On success returns the number of lock rows scanned (for weight accounting).
@@ -1232,7 +1232,7 @@ impl<T: Config> Pallet<T> {
                 Self::is_subnet_owner_hotkey(netuid, &hotkey),
                 Self::is_perpetual_lock(coldkey, netuid),
             );
-            // Reject residual conviction as well as locked mass. Announce
+            // Reject residual conviction as well as locked mass. Swap
             // admission is unauthenticated w.r.t. the destination, so it must
             // stay read-only and must not treat conviction-only rows as clear.
             if !rolled.0.is_zero() {
@@ -1249,7 +1249,7 @@ impl<T: Config> Pallet<T> {
     /// remaining row is dust and cannot back subnet-king conviction. Purging
     /// prevents a later insert from leaving two Lock rows on the same subnet
     /// (`read_conviction_model` only sees the first). Never call this from
-    /// unauthenticated announce validation.
+    /// unauthenticated admission.
     fn purge_exhausted_locks_for_swap(coldkey: &T::AccountId) {
         let now = Self::get_current_block_as_u64();
         let unlock_rate = UnlockRate::<T>::get();
@@ -1793,12 +1793,6 @@ impl<T: Config> Pallet<T> {
         if origin_coldkey == destination_coldkey || amount.is_zero() {
             return Ok(());
         }
-
-        // Defense in depth: reserved swap destinations cannot receive locks from
-        // another coldkey during the announcement delay (same rule as stake
-        // transitions). Stake transitions already guard via
-        // `validate_stake_transition`; keep this path closed if called directly.
-        Self::ensure_account_not_reserved_as_coldkey_swap_destination(destination_coldkey)?;
 
         // Read total alpha of the coldkey on this netuid. Do not check if total alpha is
         // lower than amount transferred, this is responsibility of a higher level, this

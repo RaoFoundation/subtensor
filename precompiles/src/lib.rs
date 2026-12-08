@@ -14,7 +14,6 @@ pub use drand::DrandPrecompile;
 pub use ed25519::Ed25519Verify;
 pub use extensions::PrecompileExt;
 use fp_evm::{ExitError, PrecompileFailure};
-use frame_support::traits::IsSubType;
 use frame_support::{
     dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo},
     pallet_prelude::Decode,
@@ -43,7 +42,7 @@ pub use registry::PrecompileRegistry;
 pub use runtime_configuration::RuntimeConfigurationPrecompile;
 pub use scheduler::SchedulerPrecompile;
 use sp_core::{H160, U256, crypto::ByteArray};
-use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable, StaticLookup};
+use sp_runtime::traits::{Dispatchable, StaticLookup};
 pub use sr25519::Sr25519Verify;
 pub use staking::{StakingPrecompile, StakingPrecompileV2};
 pub use storage_query::StorageQueryPrecompile;
@@ -98,8 +97,6 @@ where
         + pallet_drand::Config
         + pallet_evm_chain_id::Config
         + pallet_scheduler::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + pallet_timestamp::Config
         + Send
         + Sync
@@ -108,18 +105,13 @@ where
     R::Hash: AsRef<[u8]>,
     <R as pallet_timestamp::Config>::Moment: TryInto<u64>,
     pallet_scheduler::BlockNumberFor<R>: TryFrom<u64> + TryInto<u64>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_proxy::Call<R>>
         + From<pallet_balances::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <R as pallet_balances::Config>::Balance: Into<U256> + TryFrom<U256>,
     runtime_configuration::ProxyBalanceOf<R>: Into<U256>,
@@ -143,8 +135,6 @@ where
         + pallet_drand::Config
         + pallet_evm_chain_id::Config
         + pallet_scheduler::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + pallet_timestamp::Config
         + Send
         + Sync
@@ -153,18 +143,13 @@ where
     R::Hash: AsRef<[u8]>,
     <R as pallet_timestamp::Config>::Moment: TryInto<u64>,
     pallet_scheduler::BlockNumberFor<R>: TryFrom<u64> + TryInto<u64>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_proxy::Call<R>>
         + From<pallet_balances::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <R as pallet_balances::Config>::Balance: Into<U256> + TryFrom<U256>,
     runtime_configuration::ProxyBalanceOf<R>: Into<U256>,
@@ -260,8 +245,6 @@ where
         + pallet_drand::Config
         + pallet_evm_chain_id::Config
         + pallet_scheduler::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + pallet_timestamp::Config
         + Send
         + Sync
@@ -270,7 +253,6 @@ where
     R::Hash: AsRef<[u8]>,
     <R as pallet_timestamp::Config>::Moment: TryInto<u64>,
     pallet_scheduler::BlockNumberFor<R>: TryFrom<u64> + TryInto<u64>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_proxy::Call<R>>
         + From<pallet_balances::Call<R>>
@@ -278,10 +260,6 @@ where
         + From<pallet_crowdloan::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>
         + Decode,
     <<R as frame_system::Config>::RuntimeCall as Dispatchable>::RuntimeOrigin:
         From<Option<pallet_evm::AccountIdOf<R>>>,
@@ -893,11 +871,6 @@ mod address_and_selector_tests {
             "setIdentity(string,string,string,string,string,string,string)",
             "tryAssociateHotkey(bytes32)",
             "associateEvmKey(uint16,address,uint64,bytes)",
-            "announceColdkeySwap(bytes32)",
-            "announceColdkeySwapV2(bytes32)",
-            "executeAnnouncedColdkeySwap(bytes32)",
-            "disputeColdkeySwap()",
-            "clearColdkeySwapAnnouncement()",
             "swapColdkey(bytes32)",
         ] {
             assert!(
@@ -927,8 +900,6 @@ mod address_and_selector_tests {
             "getHotkeyRoot(bytes32,uint16)",
             "getColdkeySuccessor(bytes32)",
             "getColdkeyRoot(bytes32)",
-            "getColdkeySwapStatus(bytes32)",
-            "getColdkeySwapDelays()",
             "getLastHotkeySwapOnSubnet(bytes32,uint16)",
             "getStakeAccounting()",
             "getMinerCollateral(uint16,bytes32,bytes32)",

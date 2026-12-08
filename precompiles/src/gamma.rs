@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 
 use frame_support::BoundedVec;
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
-use frame_support::traits::{ConstU32, IsSubType};
+use frame_support::traits::ConstU32;
 use frame_system::RawOrigin;
 use pallet_evm::{
     AddressMapping, ExitError, GasWeightMapping, PrecompileFailure, PrecompileHandle,
@@ -12,7 +12,7 @@ use precompile_utils::EvmResult;
 use precompile_utils::prelude::{BoundedString, UnboundedBytes};
 use sp_core::H256;
 use sp_runtime::DispatchError;
-use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable};
+use sp_runtime::traits::Dispatchable;
 use sp_std::vec::Vec;
 use subtensor_runtime_common::{AlphaBalance, GammaBalance, NetUid, TaoBalance, Token};
 
@@ -25,17 +25,13 @@ where
     R: frame_system::Config
         + pallet_evm::Config
         + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_subtensor::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     const INDEX: u64 = 2068;
@@ -47,17 +43,13 @@ where
     R: frame_system::Config
         + pallet_evm::Config
         + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_subtensor::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     #[precompile::public("mintGamma(bytes32,uint16,uint64,uint64,bool,uint64)")]
@@ -409,15 +401,11 @@ where
 
 fn dispatch<R>(handle: &mut impl PrecompileHandle, call: pallet_subtensor::Call<R>) -> EvmResult<()>
 where
-    R: frame_system::Config
-        + pallet_evm::Config
-        + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config,
+    R: frame_system::Config + pallet_evm::Config + pallet_subtensor::Config,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
         + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
-    <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>> + Clone,
+    <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     let caller = handle.caller_account_id::<R>()?;

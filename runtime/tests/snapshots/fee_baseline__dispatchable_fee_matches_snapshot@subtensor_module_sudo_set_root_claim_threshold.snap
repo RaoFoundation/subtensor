@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: subtensor_module_sudo_set_root_claim_threshold
 expression: fee
 ---
-67824
+52824

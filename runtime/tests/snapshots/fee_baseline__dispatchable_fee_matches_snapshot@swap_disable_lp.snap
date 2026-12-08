@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: swap_disable_lp
 expression: fee
 ---
-42570
+27570

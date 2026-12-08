@@ -130,16 +130,6 @@ value = "2"
 setter = "AdminUtils.sudo_set_start_call_delay"
 value = "0"
 
-# Storage: SubtensorModule.ColdkeySwapAnnouncementDelay
-[coldkey_swap_announcement_delay]
-setter = "AdminUtils.sudo_set_coldkey_swap_announcement_delay"
-value = "5"
-
-# Storage: SubtensorModule.ColdkeySwapReannouncementDelay
-[coldkey_swap_reannouncement_delay]
-setter = "AdminUtils.sudo_set_coldkey_swap_reannouncement_delay"
-value = "5"
-
 # Storage: SubtensorModule.BasketMinTradeTao
 [basket_min_trade_tao]
 setter = "AdminUtils.sudo_set_basket_min_trade_tao"

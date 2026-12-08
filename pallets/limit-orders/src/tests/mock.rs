@@ -140,7 +140,6 @@ thread_local! {
 pub struct MockSwap;
 
 parameter_types! {
-    pub static FrozenOrderSigner: Option<AccountId> = None;
     pub static ProtectedOrderSigner: Option<AccountId> = None;
     pub static ReapOnDebit: Option<AccountId> = None;
 }
@@ -148,15 +147,7 @@ parameter_types! {
 pub struct OrderSignerFilter;
 impl frame_support::traits::Contains<AccountId> for OrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
-        FrozenOrderSigner::get().as_ref() != Some(signer)
-            && ProtectedOrderSigner::get().as_ref() != Some(signer)
-    }
-}
-
-pub struct AuthenticatedOrderSignerFilter;
-impl frame_support::traits::Contains<AccountId> for AuthenticatedOrderSignerFilter {
-    fn contains(signer: &AccountId) -> bool {
-        FrozenOrderSigner::get().as_ref() != Some(signer)
+        ProtectedOrderSigner::get().as_ref() != Some(signer)
     }
 }
 
@@ -623,7 +614,6 @@ pub fn fee_recipient() -> AccountId {
 impl pallet_limit_orders::Config for Test {
     type SwapInterface = MockSwap;
     type OrderSignerFilter = OrderSignerFilter;
-    type AuthenticatedOrderSignerFilter = AuthenticatedOrderSignerFilter;
     type TimeProvider = MockTime;
     type MaxOrdersPerBatch = ConstU32<64>;
     type PalletId = LimitOrdersPalletId;
@@ -798,7 +788,6 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
         for owner in [alice(), bob(), charlie(), dave(), fee_recipient()] {
             System::inc_providers(&owner);
         }
-        FrozenOrderSigner::set(None);
         ProtectedOrderSigner::set(None);
         ReapOnDebit::set(None);
         MockTime::set(1_000_000);

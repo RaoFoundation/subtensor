@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+_RETIRED_COLDKEY_SWAP_ERROR = (
+    "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` "
+    "(`btcli wallet swap-coldkey`)."
+)
+
 DESCRIPTIONS: dict[str, str] = {
     "AccountRejectsStakingHotkeyGrowth": (
         "The receiving coldkey opted out of staking-list growth caused by other accounts. "
@@ -80,11 +85,7 @@ DESCRIPTIONS: dict[str, str] = {
         "the amount against the `DefaultMinStake` storage item and the subnet's alpha price before "
         "retrying with a larger amount."
     ),
-    "AnnouncedColdkeyHashDoesNotMatch": (
-        "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) "
-        "hashes to a different value than the hash committed in the earlier announcement. Use "
-        "the same new coldkey you announced; check status with `btcli wallet swap-check`."
-    ),
+    "AnnouncedColdkeyHashDoesNotMatch": _RETIRED_COLDKEY_SWAP_ERROR,
     "AutoEpochAlreadyImminent": (
         "`trigger_epoch` was called when the next automatic epoch is closer than the "
         "`AdminFreezeWindow`, so a manual trigger would have no effect. Check the subnet's "
@@ -231,45 +232,13 @@ DESCRIPTIONS: dict[str, str] = {
         "collateral on the subnet. Drain or consolidate existing bonds before adding "
         "another collateral position."
     ),
-    "ColdkeySwapAlreadyDisputed": (
-        "`dispute_coldkey_swap` was called for a coldkey whose pending swap announcement is "
-        "already under dispute. Check the `ColdkeySwapDisputes` storage for the coldkey; no "
-        "further dispute action is needed."
-    ),
-    "ColdkeySwapAnnounced": (
-        "The coldkey has a pending swap announcement, so all but a small allow-list of "
-        "extrinsics are blocked until the swap completes or is cleared. Check status with "
-        "`btcli wallet swap-check`, then finish with `btcli tx swap-coldkey-announced` or clear "
-        "via `btcli tx clear-coldkey-swap-announcement`. A gamma transfer that would open a "
-        "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
-    ),
-    "ColdkeySwapAnnouncementNotFound": (
-        "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` "
-        "was called for a coldkey with no pending announcement. Announcements are closed; swap "
-        "in one call with `btcli wallet swap-coldkey` (`btcli wallet swap-check` shows status of "
-        "an earlier announcement)."
-    ),
-    "ColdkeySwapClearTooEarly": (
-        "The swap announcement cannot be cleared until the reannouncement delay after the "
-        "announcement's execution block has passed. Compare the current block with the `when` "
-        "stored in `ColdkeySwapAnnouncements` plus `ColdkeySwapReannouncementDelay` and retry "
-        "later."
-    ),
-    "ColdkeySwapDisputed": (
-        "All extrinsics from this coldkey are blocked because its pending coldkey swap is under "
-        "dispute. Check the `ColdkeySwapDisputes` storage for the coldkey; the dispute must be "
-        "resolved by root before the account can transact. A gamma transfer that would open a "
-        "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
-    ),
-    "ColdkeySwapReannouncedTooEarly": (
-        "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` "
-        "(`btcli wallet swap-coldkey`)."
-    ),
-    "ColdkeySwapTooEarly": (
-        "`swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) was executed before the "
-        "announcement delay had elapsed. Check remaining "
-        "blocks with `btcli wallet swap-check` and wait until then."
-    ),
+    "ColdkeySwapAlreadyDisputed": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapAnnounced": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapAnnouncementNotFound": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapClearTooEarly": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapDisputed": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapReannouncedTooEarly": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapTooEarly": _RETIRED_COLDKEY_SWAP_ERROR,
     "CommitPayloadTooLarge": (
         "The encrypted weight commit exceeds the subnet's consensus payload limit. "
         "Yuma accepts at most 5,000 bytes; Null accepts at most floor(32 KiB / mechanism_count). "
@@ -313,14 +282,11 @@ DESCRIPTIONS: dict[str, str] = {
         "`TxDelegateTakeRateLimit` storage item and retry later."
     ),
     "Deprecated": (
-        "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, "
-        "`announce_coldkey_swap` and `announce_coldkey_swap_v2` (coldkey swap announcements are "
-        "closed; swaps announced earlier can still be executed, disputed or cleared), the swap "
-        "pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut setters "
+        "The extrinsic has been removed and always fails, e.g. the swap pallet's "
+        "user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut setters "
         "`sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by "
         "`sudo_set_subnet_emission_weights`, `btcli subnets emission`). Migrate to the "
-        "replacement call noted in the deprecation (for coldkey swaps, `swap_coldkey`, "
-        "`btcli wallet swap-coldkey`)."
+        "replacement call noted in the deprecation."
     ),
     "DisabledTemporarily": (
         "The operation has been temporarily switched off in the runtime, usually as a hotfix "
@@ -1151,19 +1117,6 @@ DESCRIPTIONS: dict[str, str] = {
         "Gamma is spent only at a hotkey listed as a service on the deposit's subnet, and this "
         "one is not. List the subnet's services with the `services` read."
     ),
-    "ColdkeySwapDestinationReserved": (
-        "This account is reserved as the destination of an in-flight coldkey-swap "
-        "announcement, so it cannot be registered as a hotkey and another coldkey cannot "
-        "swap into it until that announcement is executed, cleared, released by the "
-        "destination, reset by root, or the reservation TTL expires. Wait for the "
-        "reservation to clear, have the destination call "
-        "`release_own_coldkey_swap_destination_reservation`, or choose a different account. A "
-        "gamma transfer that would open a deposit for such a coldkey fails the same way; send to "
-        "its balance or an open deposit."
-    ),
-    "ColdkeySwapDestinationReservationNotFound": (
-        "No live coldkey-swap destination reservation exists for this account, so "
-        "`release_own_coldkey_swap_destination_reservation` has nothing to free. Confirm "
-        "the account is the reserved destination of an in-flight announcement."
-    ),
+    "ColdkeySwapDestinationReserved": _RETIRED_COLDKEY_SWAP_ERROR,
+    "ColdkeySwapDestinationReservationNotFound": _RETIRED_COLDKEY_SWAP_ERROR,
 }

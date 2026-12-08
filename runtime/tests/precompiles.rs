@@ -2,13 +2,13 @@
 #![allow(clippy::expect_used)]
 
 use codec::Encode;
-use fp_evm::{Context, ExitError, PrecompileFailure, PrecompileResult};
+use fp_evm::{Context, PrecompileResult};
 use node_subtensor_runtime::{BuildStorage, Runtime, RuntimeGenesisConfig, System};
 use pallet_evm::{AddressMapping, BalanceConverter, PrecompileSet};
 use precompile_utils::solidity::encode_with_selector;
 use precompile_utils::testing::MockHandle;
 use sp_core::{H160, H256, U256};
-use sp_runtime::traits::{Hash, StaticLookup};
+use sp_runtime::traits::StaticLookup;
 use std::collections::BTreeSet;
 use subtensor_precompiles::{
     BalanceTransferPrecompile, PrecompileExt, Precompiles, ProxyPrecompile,
@@ -191,65 +191,6 @@ fn balance_transfer_precompile_transfers_balance() {
             destination_balance_after,
             destination_balance_before + amount.into()
         );
-    });
-}
-
-#[test]
-fn balance_transfer_precompile_respects_dispatch_guard_policy() {
-    new_test_ext().execute_with(|| {
-        let precompiles = Precompiles::<Runtime>::new();
-        let precompile_addr = addr_from_index(BalanceTransferPrecompile::<Runtime>::INDEX);
-        let dispatch_account: AccountId = BalanceTransferPrecompile::<Runtime>::account_id();
-        let caller = addr_from_index(1);
-        let caller_account =
-            <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(caller);
-        let destination_raw = H256::repeat_byte(8);
-        let destination_account: AccountId = destination_raw.0.into();
-
-        let amount = 1_000;
-        add_balance_to_coldkey_account(&dispatch_account, 1_000_000_u64.into());
-
-        let replacement_coldkey = AccountId::from([9u8; 32]);
-        let replacement_hash =
-            <Runtime as frame_system::Config>::Hashing::hash_of(&replacement_coldkey);
-        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
-            &caller_account,
-            (System::block_number(), replacement_hash),
-        );
-
-        let source_balance_before =
-            pallet_balances::Pallet::<Runtime>::free_balance(&dispatch_account);
-        let destination_balance_before =
-            pallet_balances::Pallet::<Runtime>::free_balance(&destination_account);
-
-        let result = execute_precompile(
-            &precompiles,
-            precompile_addr,
-            caller,
-            encode_with_selector(selector_u32("transfer(bytes32)"), (destination_raw,)),
-            evm_apparent_value_from_substrate(amount),
-        );
-        let precompile_result =
-            result.expect("expected precompile transfer call to be routed to a precompile");
-        let failure = precompile_result
-            .expect_err("expected transaction extension rejection on precompile dispatch");
-        let message = match failure {
-            PrecompileFailure::Error {
-                exit_status: ExitError::Other(message),
-            } => message,
-            other => panic!("unexpected precompile failure: {other:?}"),
-        };
-        assert!(
-            message.contains("dispatch execution failed: ColdkeySwapAnnounced"),
-            "unexpected precompile failure: {message}"
-        );
-
-        let source_balance_after =
-            pallet_balances::Pallet::<Runtime>::free_balance(&dispatch_account);
-        let destination_balance_after =
-            pallet_balances::Pallet::<Runtime>::free_balance(&destination_account);
-        assert_eq!(source_balance_after, source_balance_before);
-        assert_eq!(destination_balance_after, destination_balance_before);
     });
 }
 

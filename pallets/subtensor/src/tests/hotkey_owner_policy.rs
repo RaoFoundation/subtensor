@@ -84,20 +84,6 @@ fn coldkey_swap_refuses_downgrade_before_moving_any_ownership() {
             SubtensorModule::swap_coldkey(RuntimeOrigin::signed(protected_cold), classical),
             Error::<Test>::HotkeyOwnerPolicyViolation
         );
-        for policy_import_mode in [
-            crate::swap::swap_coldkey::ColdkeySwapPolicyImportMode::CurrentDestination,
-            crate::swap::swap_coldkey::ColdkeySwapPolicyImportMode::Reject,
-            crate::swap::swap_coldkey::ColdkeySwapPolicyImportMode::IgnoreDestinationBalance,
-        ] {
-            let (_, error) = SubtensorModule::do_announced_coldkey_swap(
-                &protected_cold,
-                &classical,
-                policy_import_mode,
-                false,
-            )
-            .unwrap_err();
-            assert_eq!(error, Error::<Test>::HotkeyOwnerPolicyViolation.into());
-        }
         assert_noop!(
             SubtensorModule::do_swap_coldkey(&protected_cold, &classical),
             Error::<Test>::HotkeyOwnerPolicyViolation

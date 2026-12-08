@@ -1,13 +1,11 @@
-"""Account reads: balances, proxies, multisig operations, coldkey swaps."""
+"""Account reads: balances, proxies, multisig operations."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Optional
 
 from .._generated import constants
 from .._generated import storage as st
-from .._transport.errors import StorageFunctionNotFound
 from ..balance import Balance
 from .base import read
 
@@ -92,53 +90,6 @@ async def proxy_announcements(view, delegate_ss58: str) -> dict:
             for item in pending
         ],
         "deposit": Balance.from_rao(int(deposit)),
-    }
-
-
-@read(
-    "coldkey_swap_announcement",
-    {"coldkey_ss58": "string"},
-    category="Accounts & keys",
-    param_docs={"coldkey_ss58": "Coldkey whose pending swap announcement to check."},
-)
-async def coldkey_swap_announcement(view, coldkey_ss58: str) -> Optional[dict]:
-    """A coldkey's swap state (execute block, new-key hash, dispute, recovery lock), or None.
-
-    This is the ``swap-check`` status: ``ColdkeySwapAnnouncements`` stores the block
-    at which the swap becomes executable and the BlakeTwo256 hash committed to.
-    ``import_source_policies`` is the V2 policy snapshot committed with the
-    destination: True or False for V2, None for a legacy announcement. The hash,
-    snapshot and dispute state are read at the same block.
-    ``recovery_locked`` is true after root ``reset_coldkey_swap_keep_locked`` (stored
-    dispute block 0): new announcements are closed, so the coldkey stays locked until
-    root fully resets it.
-    """
-    view = await view.at()
-
-    async def _policy_snapshot():
-        try:
-            return await view.query(st.SubtensorModule.ColdkeySwapV2PolicySnapshots, [coldkey_ss58])
-        except StorageFunctionNotFound:
-            # Older runtimes support only the legacy destination hash. Network
-            # and decoding failures must still propagate instead of implying it.
-            return None
-
-    value, dispute, policy = await asyncio.gather(
-        view.query(st.SubtensorModule.ColdkeySwapAnnouncements, [coldkey_ss58]),
-        view.query(st.SubtensorModule.ColdkeySwapDisputes, [coldkey_ss58]),
-        _policy_snapshot(),
-    )
-    recovery_locked = dispute is not None and int(dispute) == 0
-    if not value and not recovery_locked:
-        return None
-    execute_block, new_coldkey_hash = value if value else (None, None)
-    return {
-        "execute_block": int(execute_block) if execute_block is not None else None,
-        "new_coldkey_hash": str(new_coldkey_hash) if new_coldkey_hash is not None else None,
-        "import_source_policies": policy,
-        "disputed": bool(dispute),
-        "dispute_block": int(dispute) if dispute else None,
-        "recovery_locked": recovery_locked,
     }
 
 

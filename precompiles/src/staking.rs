@@ -36,7 +36,7 @@ use core::marker::PhantomData;
 use frame_support::Blake2_128Concat;
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
 use frame_support::pallet_prelude::{StorageDoubleMap, ValueQuery};
-use frame_support::traits::{ConstU32, Get, IsSubType, StorageInstance};
+use frame_support::traits::{ConstU32, Get, StorageInstance};
 use frame_system::RawOrigin;
 use pallet_evm::{
     AddressMapping, BalanceConverter, EvmBalance, ExitError, PrecompileFailure, PrecompileHandle,
@@ -48,7 +48,7 @@ use precompile_utils::prelude::{Address, BoundedVec, RuntimeHelper, revert};
 use sp_core::{H160, H256, U256};
 use sp_runtime::{
     PerU16,
-    traits::{AsSystemOriginSigner, Dispatchable, StaticLookup, UniqueSaturatedInto, Zero},
+    traits::{Dispatchable, StaticLookup, UniqueSaturatedInto},
 };
 use sp_std::vec;
 use substrate_fixed::types::U64F64;
@@ -121,22 +121,15 @@ where
         + pallet_subtensor::Config
         + pallet_admin_utils::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_proxy::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
 {
@@ -152,22 +145,15 @@ where
         + pallet_subtensor::Config
         + pallet_admin_utils::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_admin_utils::Call<R>>
         + From<pallet_proxy::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
 {
@@ -1662,46 +1648,6 @@ where
         )))
     }
 
-    #[precompile::public("getColdkeySwapStatus(bytes32)")]
-    #[precompile::view]
-    fn get_coldkey_swap_status(
-        handle: &mut impl PrecompileHandle,
-        coldkey: H256,
-    ) -> EvmResult<(bool, u64, H256, bool, u64)> {
-        handle.record_db_reads::<R>(2)?;
-        let coldkey = R::AccountId::from(coldkey.0);
-        let announcement = pallet_subtensor::ColdkeySwapAnnouncements::<R>::get(&coldkey);
-        let dispute = pallet_subtensor::ColdkeySwapDisputes::<R>::get(&coldkey)
-            .filter(|when| !when.is_zero());
-        let (has_announcement, announcement_block, call_hash) = match announcement {
-            Some((block, hash)) => (
-                true,
-                block.unique_saturated_into(),
-                H256::from_slice(hash.as_ref()),
-            ),
-            None => (false, 0, H256::zero()),
-        };
-        Ok((
-            has_announcement,
-            announcement_block,
-            call_hash,
-            dispute.is_some(),
-            dispute
-                .map(UniqueSaturatedInto::unique_saturated_into)
-                .unwrap_or(0),
-        ))
-    }
-
-    #[precompile::public("getColdkeySwapDelays()")]
-    #[precompile::view]
-    fn get_coldkey_swap_delays(handle: &mut impl PrecompileHandle) -> EvmResult<(u64, u64)> {
-        handle.record_db_reads::<R>(2)?;
-        Ok((
-            pallet_subtensor::ColdkeySwapAnnouncementDelay::<R>::get().unique_saturated_into(),
-            pallet_subtensor::ColdkeySwapReannouncementDelay::<R>::get().unique_saturated_into(),
-        ))
-    }
-
     #[precompile::public("getLastHotkeySwapOnSubnet(bytes32,uint16)")]
     #[precompile::view]
     fn get_last_hotkey_swap_on_subnet(
@@ -1807,20 +1753,13 @@ where
         + pallet_subtensor::Config
         + pallet_admin_utils::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     let caller = handle.caller_account_id::<R>()?;
@@ -1838,20 +1777,13 @@ where
         + pallet_subtensor::Config
         + pallet_admin_utils::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_admin_utils::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     let caller = handle.caller_account_id::<R>()?;
@@ -1935,22 +1867,15 @@ where
         + pallet_subtensor::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_balances::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_proxy::Call<R>>
         + From<pallet_balances::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <R as pallet_balances::Config>::Balance: TryFrom<U256>,
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
@@ -1966,22 +1891,15 @@ where
         + pallet_subtensor::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_balances::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + From<pallet_proxy::Call<R>>
         + From<pallet_balances::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <R as pallet_balances::Config>::Balance: TryFrom<U256>,
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
@@ -2204,6 +2122,7 @@ mod tests {
     use precompile_utils::solidity::{encode_return_value, encode_with_selector};
     use precompile_utils::testing::{MockHandle, PrecompileTesterExt};
     use sp_core::{H160, H256};
+    use sp_runtime::traits::Zero;
     use substrate_fixed::types::U64F64;
     use subtensor_runtime_common::{AlphaBalance, TaoBalance};
 
@@ -4910,32 +4829,6 @@ mod tests {
                 "getColdkeyRoot(bytes32)",
                 (coldkey_word,),
                 (false, H256::zero())
-            );
-            assert_view!(
-                "getColdkeySwapStatus(bytes32)",
-                (coldkey_word,),
-                (false, 0_u64, H256::zero(), false, 0_u64)
-            );
-            pallet_subtensor::ColdkeySwapDisputes::<Runtime>::insert(&coldkey, 7);
-            assert_view!(
-                "getColdkeySwapStatus(bytes32)",
-                (coldkey_word,),
-                (false, 0_u64, H256::zero(), true, 7_u64)
-            );
-            pallet_subtensor::ColdkeySwapDisputes::<Runtime>::insert(&coldkey, 0);
-            assert_view!(
-                "getColdkeySwapStatus(bytes32)",
-                (coldkey_word,),
-                (false, 0_u64, H256::zero(), false, 0_u64)
-            );
-            pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(&coldkey);
-            assert_view!(
-                "getColdkeySwapDelays()",
-                (),
-                (
-                    pallet_subtensor::ColdkeySwapAnnouncementDelay::<Runtime>::get(),
-                    pallet_subtensor::ColdkeySwapReannouncementDelay::<Runtime>::get(),
-                )
             );
             assert_view!(
                 "getLastHotkeySwapOnSubnet(bytes32,uint16)",

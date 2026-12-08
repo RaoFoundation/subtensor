@@ -104,16 +104,11 @@ intent_plan_test!(intent_batch, "batch");
 intent_plan_test!(intent_burned_register, "burned_register");
 intent_plan_test!(intent_claim_root, "claim_root");
 intent_plan_test!(intent_claim_root_with_hotkey, "claim_root_with_hotkey");
-intent_plan_test!(
-    intent_clear_coldkey_swap_announcement,
-    "clear_coldkey_swap_announcement"
-);
 intent_plan_test!(intent_commit_weights, "commit_weights");
 intent_plan_test!(intent_contribute_crowdloan, "contribute_crowdloan");
 intent_plan_test!(intent_create_crowdloan, "create_crowdloan");
 intent_plan_test!(intent_create_pure_proxy, "create_pure_proxy");
 intent_plan_test!(intent_decrease_take, "decrease_take");
-intent_plan_test!(intent_dispute_coldkey_swap, "dispute_coldkey_swap");
 intent_plan_test!(intent_dissolve_crowdloan, "dissolve_crowdloan");
 intent_plan_test!(intent_evm_withdraw, "evm_withdraw");
 intent_plan_test!(intent_execute_proxy_announced, "execute_proxy_announced");
@@ -159,7 +154,6 @@ intent_plan_test!(intent_set_weights, "set_weights");
 intent_plan_test!(intent_stake_burn, "stake_burn");
 intent_plan_test!(intent_start_call, "start_call");
 intent_plan_test!(intent_swap_coldkey, "swap_coldkey");
-intent_plan_test!(intent_swap_coldkey_announced, "swap_coldkey_announced");
 intent_plan_test!(intent_swap_hotkey, "swap_hotkey");
 intent_plan_test!(intent_swap_stake, "swap_stake");
 intent_plan_test!(intent_terminate_lease, "terminate_lease");

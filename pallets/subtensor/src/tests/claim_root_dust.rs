@@ -25,7 +25,6 @@ use crate::tests::claim_root::{
     escrow_alpha, fund_shares, register_on_root, root_stake_of, zero_claim_threshold,
 };
 use crate::tests::mock::*;
-use crate::weights::WeightInfo;
 use crate::{
     BasketClaimForfeitCapTao, BasketClaimRowDustBps, BasketClaimRowDustCapTao,
     BasketClaimSliceDustTao, BasketRate, BasketShares, DEFAULT_BASKET_CLAIM_FORFEIT_CAP_TAO,
@@ -740,16 +739,11 @@ fn declared_weight_is_the_unchanged_envelope() {
         })
         .get_dispatch_info()
         .call_weight;
-        let extension = <Test as crate::Config>::WeightInfo::check_coldkey_swap_extension();
         assert_eq!(
             single,
             SubtensorModule::root_claim_hotkey_declared_weight_for(&hotkey)
-                .saturating_add(extension)
         );
-        assert_eq!(
-            wide,
-            SubtensorModule::root_claim_declared_weight().saturating_add(extension)
-        );
+        assert_eq!(wide, SubtensorModule::root_claim_declared_weight());
 
         // A two-row fund is below the smallest declaration, and the floors do not move it.
         let fund = setup_fund(&[5 * TAO, TAO / 2], &[1, 1]);

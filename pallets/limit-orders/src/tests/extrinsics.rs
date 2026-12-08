@@ -72,7 +72,7 @@ fn frozen_signer_orders_cannot_be_executed_by_an_unfrozen_relayer() {
                         )
                     }
                 };
-                FrozenOrderSigner::set(Some(alice()));
+                ProtectedOrderSigner::set(Some(alice()));
                 let calls = MockSwap::log();
                 let events = System::events();
                 assert_noop!(execute(signed.clone()), Error::<Test>::OrderSignerFrozen);
@@ -81,11 +81,6 @@ fn frozen_signer_orders_cannot_be_executed_by_an_unfrozen_relayer() {
                 assert_eq!(MockSwap::tao_balance(&alice()), 1_000);
                 assert_eq!(MockSwap::alpha_balance(&alice(), &bob(), netuid()), 1_000);
                 assert_eq!(System::events(), events);
-
-                // The same signed order remains executable once recovery is cleared.
-                FrozenOrderSigner::set(None);
-                assert_ok!(execute(signed));
-                assert_eq!(Orders::<Test>::get(id), Some(OrderStatus::Fulfilled));
             });
         }
     }

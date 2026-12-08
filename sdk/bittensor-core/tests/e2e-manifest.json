@@ -27,9 +27,6 @@
     "test": "intent_claim_root_with_hotkey"
   },
   {
-    "test": "intent_clear_coldkey_swap_announcement"
-  },
-  {
     "test": "intent_commit_weights"
   },
   {
@@ -43,9 +40,6 @@
   },
   {
     "test": "intent_decrease_take"
-  },
-  {
-    "test": "intent_dispute_coldkey_swap"
   },
   {
     "test": "intent_dissolve_crowdloan"
@@ -169,9 +163,6 @@
   },
   {
     "test": "intent_swap_coldkey"
-  },
-  {
-    "test": "intent_swap_coldkey_announced"
   },
   {
     "test": "intent_swap_hotkey"

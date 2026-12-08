@@ -1,7 +1,7 @@
 use crate::weights::WeightInfo as _;
 use crate::{
-    Call, CheckColdkeySwap, CheckDelegateTake, CheckEvmKeyAssociation, CheckRateLimits,
-    CheckServingEndpoints, CheckWeights, Config, Error, Pallet, guards::applicable_call,
+    Call, CheckDelegateTake, CheckEvmKeyAssociation, CheckRateLimits, CheckServingEndpoints,
+    CheckWeights, Config, Error, Pallet, guards::applicable_call,
 };
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
@@ -31,7 +31,6 @@ type OriginOf<T> = <T as frame_system::Config>::RuntimeOrigin;
 type LookupOf<T> = <T as frame_system::Config>::Lookup;
 type CommitmentPolicy<T> = <T as pallet_commitments::Config>::CanCommit;
 
-#[allow(deprecated)]
 impl<T: Config> From<Error<T>> for CustomTransactionError {
     fn from(error: Error<T>) -> Self {
         match error {
@@ -61,8 +60,6 @@ impl<T: Config> From<Error<T>> for CustomTransactionError {
             | Error::<T>::NetworkTxRateLimitExceeded => Self::RateLimitExceeded,
             Error::<T>::HotKeyNotRegisteredInSubNet => Self::UidNotFound,
             Error::<T>::EvmKeyAssociateRateLimitExceeded => Self::EvmKeyAssociateRateLimitExceeded,
-            Error::<T>::ColdkeySwapAnnounced => Self::ColdkeyInSwapSchedule,
-            Error::<T>::ColdkeySwapDisputed => Self::ColdkeySwapDisputed,
             _ => Self::BadRequest,
         }
     }
@@ -85,16 +82,12 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
 
     fn check(origin: &OriginOf<T>, call: &CallOf<T>) -> Result<(), Error<T>>
     where
-        T: pallet_commitments::Config
-            + pallet_proxy::Config
-            + pallet_shield::Config
-            + pallet_utility::Config,
+        T: pallet_commitments::Config + pallet_proxy::Config + pallet_utility::Config,
         CallOf<T>: Dispatchable<RuntimeOrigin = OriginOf<T>>
             + IsSubType<Call<T>>
             + IsSubType<pallet_commitments::Call<T>>
             + IsSubType<pallet_proxy::Call<T>>
-            + IsSubType<pallet_utility::Call<T>>
-            + IsSubType<pallet_shield::Call<T>>,
+            + IsSubType<pallet_utility::Call<T>>,
         OriginOf<T>: OriginTrait<AccountId = T::AccountId>,
         CommitmentPolicy<T>: CanCommit<T::AccountId, Error = Error<T>>,
     {
@@ -102,12 +95,11 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             return Ok(());
         };
 
-        CheckColdkeySwap::<T>::check(who, call)?;
         Self::check_basket_calls(who, call)?;
         Self::check_call_guards(who, call)
     }
 
-    /// The per-call checks for `call` dispatched as `who`, other than the coldkey-swap gate.
+    /// The per-call checks for `call` dispatched as `who`.
     fn check_call_guards(who: &T::AccountId, call: &CallOf<T>) -> Result<(), Error<T>>
     where
         T: pallet_commitments::Config,
@@ -175,16 +167,12 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         call: &CallOf<T>,
     ) -> Result<Vec<Vec<u8>>, CustomTransactionError>
     where
-        T: pallet_commitments::Config
-            + pallet_proxy::Config
-            + pallet_shield::Config
-            + pallet_utility::Config,
+        T: pallet_commitments::Config + pallet_proxy::Config + pallet_utility::Config,
         CallOf<T>: Dispatchable<RuntimeOrigin = OriginOf<T>>
             + IsSubType<Call<T>>
             + IsSubType<pallet_commitments::Call<T>>
             + IsSubType<pallet_proxy::Call<T>>
-            + IsSubType<pallet_utility::Call<T>>
-            + IsSubType<pallet_shield::Call<T>>,
+            + IsSubType<pallet_utility::Call<T>>,
         CommitmentPolicy<T>: CanCommit<T::AccountId, Error = Error<T>>,
     {
         use frame_support::traits::{Contains, InstanceFilter};
@@ -215,9 +203,7 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
                 continue;
             }
 
-            CheckColdkeySwap::<T>::check(&signer, call)
-                .and_then(|()| Self::check_call_guards(&signer, call))
-                .map_err(CustomTransactionError::from)?;
+            Self::check_call_guards(&signer, call).map_err(CustomTransactionError::from)?;
             for tag in Self::provides_tags(&signer, call) {
                 ensure!(
                     !tags.contains(&tag),
@@ -533,15 +519,13 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         tags
     }
 
-    /// Weight of [`Self::check_call_guards`] plus the coldkey-swap gate for one call.
+    /// Weight of [`Self::check_call_guards`] for one call.
     fn call_guards_weight(call: &CallOf<T>) -> Weight
     where
-        T: pallet_commitments::Config + pallet_proxy::Config + pallet_shield::Config,
+        T: pallet_commitments::Config,
         CallOf<T>: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
             + IsSubType<Call<T>>
-            + IsSubType<pallet_commitments::Call<T>>
-            + IsSubType<pallet_proxy::Call<T>>
-            + IsSubType<pallet_shield::Call<T>>,
+            + IsSubType<pallet_commitments::Call<T>>,
         OriginOf<T>: OriginTrait<AccountId = T::AccountId>,
     {
         use DispatchExtension as DE;
@@ -556,8 +540,7 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         } else {
             Weight::zero()
         };
-        <CheckColdkeySwap<T> as DE<CallOf<T>>>::weight(call)
-            .saturating_add(<CheckWeights<T> as DE<CallOf<T>>>::weight(call))
+        <CheckWeights<T> as DE<CallOf<T>>>::weight(call)
             .saturating_add(<CheckRateLimits<T> as DE<CallOf<T>>>::weight(call))
             .saturating_add(<CheckDelegateTake<T> as DE<CallOf<T>>>::weight(call))
             .saturating_add(<CheckServingEndpoints<T> as DE<CallOf<T>>>::weight(call))
@@ -571,17 +554,13 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
     /// call, plus one proxy lookup per `Proxy::proxy` hop. Zero unless the extrinsic is fee-free.
     fn fee_free_wrapped_weight(call: &CallOf<T>) -> Weight
     where
-        T: pallet_commitments::Config
-            + pallet_proxy::Config
-            + pallet_shield::Config
-            + pallet_utility::Config,
+        T: pallet_commitments::Config + pallet_proxy::Config + pallet_utility::Config,
         CallOf<T>: Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
             + GetDispatchInfo
             + IsSubType<Call<T>>
             + IsSubType<pallet_commitments::Call<T>>
             + IsSubType<pallet_proxy::Call<T>>
-            + IsSubType<pallet_utility::Call<T>>
-            + IsSubType<pallet_shield::Call<T>>,
+            + IsSubType<pallet_utility::Call<T>>,
         OriginOf<T>: OriginTrait<AccountId = T::AccountId>,
     {
         if call.get_dispatch_info().pays_fee != Pays::No {
@@ -634,7 +613,6 @@ where
     T: Config
         + pallet_commitments::Config
         + pallet_proxy::Config
-        + pallet_shield::Config
         + pallet_utility::Config
         + Send
         + Sync
@@ -643,8 +621,7 @@ where
         + IsSubType<Call<T>>
         + IsSubType<pallet_commitments::Call<T>>
         + IsSubType<pallet_proxy::Call<T>>
-        + IsSubType<pallet_utility::Call<T>>
-        + IsSubType<pallet_shield::Call<T>>,
+        + IsSubType<pallet_utility::Call<T>>,
     OriginOf<T>: Clone + OriginTrait<AccountId = T::AccountId>,
     CommitmentPolicy<T>: CanCommit<T::AccountId, Error = Error<T>>,
 {
@@ -706,9 +683,8 @@ mod tests {
     use super::SubtensorTransactionExtension;
     use crate::weights::WeightInfo as _;
     use crate::{
-        CheckColdkeySwap, CheckDelegateTake, CheckEvmKeyAssociation, CheckRateLimits,
-        CheckServingEndpoints, CheckWeights, ColdkeySwapAnnouncements, ColdkeySwapDisputes,
-        tests::mock::*,
+        CheckDelegateTake, CheckEvmKeyAssociation, CheckRateLimits, CheckServingEndpoints,
+        CheckWeights, tests::mock::*,
     };
     use frame_support::{
         assert_ok,
@@ -717,7 +693,7 @@ mod tests {
     use frame_system::RawOrigin;
     use sp_core::U256;
     use sp_runtime::{
-        traits::{DispatchInfoOf, Hash, TransactionExtension, TxBaseImplication},
+        traits::{DispatchInfoOf, TransactionExtension, TxBaseImplication},
         transaction_validity::{TransactionSource, TransactionValidityError, ValidTransaction},
     };
     use subtensor_runtime_common::{CustomTransactionError, MechId, NetUid};
@@ -746,8 +722,7 @@ mod tests {
 
     fn expected_transaction_extension_weight(call: &RuntimeCall) -> frame_support::weights::Weight {
         use DispatchExtension as DE;
-        <CheckColdkeySwap<Test> as DE<RuntimeCall>>::weight(call)
-            .saturating_add(<CheckWeights<Test> as DE<RuntimeCall>>::weight(call))
+        <CheckWeights<Test> as DE<RuntimeCall>>::weight(call)
             .saturating_add(<CheckRateLimits<Test> as DE<RuntimeCall>>::weight(call))
             .saturating_add(<CheckDelegateTake<Test> as DE<RuntimeCall>>::weight(call))
             .saturating_add(<CheckServingEndpoints<Test> as DE<RuntimeCall>>::weight(
@@ -814,53 +789,6 @@ mod tests {
             let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
 
             assert_ok!(validate_signed(U256::from(1), &call));
-        });
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn validate_maps_dispatch_extension_errors_to_transaction_errors() {
-        new_test_ext(1).execute_with(|| {
-            let coldkey = U256::from(1);
-            let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
-            let new_coldkey_hash =
-                <Test as frame_system::Config>::Hashing::hash_of(&U256::from(99));
-            let shield = RuntimeCall::Shield(pallet_shield::Call::submit_encrypted {
-                ciphertext: vec![1, 2, 3, 4].try_into().unwrap(),
-            });
-
-            ColdkeySwapAnnouncements::<Test>::insert(
-                coldkey,
-                (System::block_number(), new_coldkey_hash),
-            );
-            let err = validate_signed(coldkey, &call).unwrap_err();
-            assert_eq!(err, CustomTransactionError::ColdkeyInSwapSchedule.into());
-
-            ColdkeySwapDisputes::<Test>::insert(coldkey, System::block_number());
-            let err = validate_signed(coldkey, &call).unwrap_err();
-            assert_eq!(err, CustomTransactionError::ColdkeySwapDisputed.into());
-            assert_eq!(
-                validate_signed(coldkey, &shield).unwrap_err(),
-                CustomTransactionError::ColdkeySwapDisputed.into()
-            );
-
-            assert_ok!(SubtensorModule::reset_coldkey_swap_keep_locked(
-                RuntimeOrigin::root(),
-                coldkey
-            ));
-            let err = validate_signed(coldkey, &call).unwrap_err();
-            assert_eq!(err, CustomTransactionError::ColdkeyInSwapSchedule.into());
-            assert_ok!(validate_signed(coldkey, &shield));
-            let clear =
-                RuntimeCall::SubtensorModule(crate::Call::clear_coldkey_swap_announcement {});
-            assert_eq!(
-                validate_signed(coldkey, &clear).unwrap_err(),
-                CustomTransactionError::ColdkeyInSwapSchedule.into()
-            );
-            let announce = RuntimeCall::SubtensorModule(crate::Call::announce_coldkey_swap {
-                new_coldkey_hash,
-            });
-            assert_ok!(validate_signed(coldkey, &announce));
         });
     }
 

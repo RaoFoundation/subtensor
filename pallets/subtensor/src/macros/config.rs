@@ -21,7 +21,6 @@ mod config {
         + pallet_drand::Config
         + pallet_commitments::Config
         + pallet_crowdloan::Config
-        + pallet_scheduler::Config
     {
         /// call type
         type RuntimeCall: Parameter
@@ -258,12 +257,6 @@ mod config {
         /// A flag to indicate if Yuma3 is enabled.
         #[pallet::constant]
         type Yuma3On: Get<bool>;
-        /// Coldkey swap announcement delay.
-        #[pallet::constant]
-        type InitialColdkeySwapAnnouncementDelay: Get<BlockNumberFor<Self>>;
-        /// Coldkey swap reannouncement delay.
-        #[pallet::constant]
-        type InitialColdkeySwapReannouncementDelay: Get<BlockNumberFor<Self>>;
         /// Dissolve network schedule duration
         #[pallet::constant]
         type InitialDissolveNetworkScheduleDuration: Get<BlockNumberFor<Self>>;

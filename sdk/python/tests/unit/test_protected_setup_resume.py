@@ -44,7 +44,6 @@ class _SetupChain:
         self.pending_multisig = False
         self.fail_multisig_read = False
         self.decline_swap = False
-        self.legacy_announcement = None
         self.fail_second_round = False
         self.free = 10**12
         self.current_block = 100
@@ -84,8 +83,6 @@ class _SetupChain:
             return {"proxies": deepcopy(self.grants)}
         if name == "proxy_announcements":
             return {"announcements": deepcopy(self.announcements)}
-        if name == "coldkey_swap_announcement":
-            return deepcopy(self.legacy_announcement)
         if name == "multisig":
             assert _kwargs == {"account_ss58": self.controller, "call_hash": "0x" + "e3" * 32}
             if self.fail_multisig_read:
@@ -574,43 +571,6 @@ def test_setup_resumes_an_interrupted_announced_swap(setup_context, executed):
     assert not pa.protected_setup_pending(_record())
 
 
-def test_open_legacy_announcement_is_finished_as_announced(setup_context):
-    ctx, chain = setup_context
-    chain.fail_swap = True
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    pa.upsert_protected(
-        {**_record(), "coldkey_swap": {"status": "announced", "new_coldkey_ss58": chain.pure}}
-    )
-    chain.legacy_announcement = {"execute_block": 200, "new_coldkey_hash": "0x" + "e4" * 32}
-    chain.free = EXISTENTIAL_DEPOSIT
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert (
-        ctx.output.errors[-1]
-        == "the controller still has a coldkey swap announcement, dispute or recovery lock"
-    )
-    assert not _submitted(chain, "swap_coldkey")
-    assert _record()["coldkey_swap"]["status"] == "announced"
-
-
-def test_open_announcement_blocks_a_setup_still_awaiting_approval(setup_context):
-    ctx, chain = setup_context
-    chain.swap_approval_only = True
-    _protect(ctx)
-    assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
-    chain.legacy_announcement = {"execute_block": 200, "new_coldkey_hash": "0x" + "e4" * 32}
-    chain.free = EXISTENTIAL_DEPOSIT
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert (
-        ctx.output.errors[-1]
-        == "the controller still has a coldkey swap announcement, dispute or recovery lock"
-    )
-    assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
-    assert len(_submitted(chain, "swap_coldkey")) == 1
-
-
 def test_hand_run_swap_into_the_pure_settles_a_paused_setup(setup_context):
     ctx, chain = setup_context
     chain.fail_swap = True
@@ -674,22 +634,6 @@ def test_unfunded_controller_is_not_sent_a_swap_it_still_owes(setup_context, sta
         _protect(ctx)
     assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
     assert len(_submitted(chain, "swap_coldkey")) == swaps
-
-
-def test_controller_funding_waits_for_a_legacy_announced_swap(setup_context, monkeypatch):
-    ctx, chain = setup_context
-    _protect(ctx)
-    assert not pa.protected_setup_pending(_record())
-    monkeypatch.setattr(protected_cli, "_live_controller_delay", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        protected_cli, "_controller_funding", lambda *_a: {"top_up_rao": 1, "low": True}
-    )
-    chain.legacy_announcement = {"execute_block": 200, "new_coldkey_hash": "0x" + "e4" * 32}
-    with pytest.raises(typer.Exit):
-        protected_cli.run_fund(ctx, from_wallet="reserve")
-    assert ctx.output.errors[-1] == (
-        "complete the coldkey migration before topping up its controller"
-    )
 
 
 @pytest.mark.parametrize("swap", ["approval", "another account"])

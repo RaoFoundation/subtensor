@@ -363,7 +363,7 @@ class TestAddressResolution:
 
         params = resolve_builder_params(
             app_ctx,
-            "SubtensorModule.schedule_swap_coldkey",
+            "SubtensorModule.swap_coldkey",
             {"new_coldkey": "treasury"},
         )
 

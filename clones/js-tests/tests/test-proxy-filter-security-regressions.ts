@@ -10,7 +10,6 @@ const BLOCK_PRODUCTION_POLL_MS = 1_000;
 const RUN_ID = process.env.PROXY_FILTER_RUN_ID ?? `run${Date.now()}p${process.pid}`;
 const FUND_SOURCE_URI = process.env.PROXY_FILTER_FUND_SOURCE_URI ?? "//Alice";
 const FUND_AMOUNT = BigInt(process.env.PROXY_FILTER_FUND_AMOUNT ?? "5000000000000");
-const ZERO_HASH = `0x${"00".repeat(32)}`;
 
 const PROXY_TYPES = ["NonFungible", "SwapHotkey", "NonTransfer", "Owner", "Validate", "Weights"];
 
@@ -60,15 +59,15 @@ async function main() {
     );
 
     await expectProxyTypeDenied(
-      "NonTransfer denies announceColdkeySwap",
+      "NonTransfer denies swapColdkey",
       "NonTransfer",
-      api.tx.subtensorModule.announceColdkeySwap(ZERO_HASH)
+      api.tx.subtensorModule.swapColdkey(replacementHotkey.address)
     );
 
     await expectProxyTypeDenied(
-      "NonFungible denies announceColdkeySwap",
+      "NonFungible denies swapColdkey",
       "NonFungible",
-      api.tx.subtensorModule.announceColdkeySwap(ZERO_HASH)
+      api.tx.subtensorModule.swapColdkey(replacementHotkey.address)
     );
 
     await expectProxyTypeDenied(
@@ -138,7 +137,7 @@ async function assertMetadataAvailable() {
     ["Proxy.addProxy", api.tx.proxy?.addProxy],
     ["Proxy.proxy", api.tx.proxy?.proxy],
     ["SubtensorModule.swapHotkeyV2", api.tx.subtensorModule?.swapHotkeyV2],
-    ["SubtensorModule.announceColdkeySwap", api.tx.subtensorModule?.announceColdkeySwap],
+    ["SubtensorModule.swapColdkey", api.tx.subtensorModule?.swapColdkey],
     // sudo_set_subnet_owner_hotkey (call 64) was deprecated for
     // sudo_set_sn_owner_hotkey (call 67); the Owner-proxy denial property
     // is the same.

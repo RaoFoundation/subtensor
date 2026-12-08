@@ -368,12 +368,8 @@ impl<T: Config> Pallet<T> {
         price: substrate_fixed::types::U64F64,
         relayer: &AccountId32,
     ) -> Result<(u64, Option<H256>), sp_runtime::DispatchError> {
-        use frame_support::traits::{Contains, Get};
+        use frame_support::traits::Get;
         ensure!(!order.netuid.is_root(), Error::<T>::RootNetUidNotAllowed);
-        ensure!(
-            T::AuthenticatedOrderSignerFilter::contains(&order.signer),
-            Error::<T>::OrderSignerFrozen
-        );
         ensure!(
             order.chain_id == T::ChainId::get(),
             Error::<T>::ChainIdMismatch

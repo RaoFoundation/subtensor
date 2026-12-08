@@ -437,11 +437,6 @@ fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
         DispatchError::Other("MlDsaRequiresPqDelegates")
     );
     ensure!(
-        !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(account)
-            && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(account),
-        DispatchError::Other("MlDsaPendingColdkeySwap")
-    );
-    ensure!(
         pallet_multisig::Multisigs::<Runtime>::iter_key_prefix(account)
             .next()
             .is_none(),
@@ -902,8 +897,6 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         );
         crate::evm_origin::prepare_hashed_alias(account)?;
         crate::Proxy::remove_all_proxy_delegates(account);
-        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::remove(account);
-        pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(account);
         Ok(())
     }
 

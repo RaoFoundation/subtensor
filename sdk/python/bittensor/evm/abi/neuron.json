@@ -256,32 +256,6 @@
   {
     "inputs": [
       {
-        "internalType": "bytes32",
-        "name": "newColdkeyHash",
-        "type": "bytes32"
-      }
-    ],
-    "name": "announceColdkeySwap",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "bytes32",
-        "name": "newColdkey",
-        "type": "bytes32"
-      }
-    ],
-    "name": "announceColdkeySwapV2",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
         "internalType": "uint16",
         "name": "netuid",
         "type": "uint16"
@@ -382,13 +356,6 @@
       }
     ],
     "name": "batchSetWeights",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "clearColdkeySwapAnnouncement",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -501,26 +468,6 @@
       }
     ],
     "name": "commitTimelockedWeights",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "disputeColdkeySwap",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "bytes32",
-        "name": "newColdkey",
-        "type": "bytes32"
-      }
-    ],
-    "name": "executeAnnouncedColdkeySwap",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
