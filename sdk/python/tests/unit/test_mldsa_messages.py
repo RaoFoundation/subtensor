@@ -3,7 +3,13 @@
 import pytest
 
 from bittensor import http_auth, wallets
-from bittensor.sp_core import Keypair
+from bittensor.sp_core import (
+    CRYPTO_ED25519,
+    CRYPTO_HASHED,
+    CRYPTO_HASHED_ED25519,
+    CRYPTO_SR25519,
+    Keypair,
+)
 
 
 @pytest.fixture(params=[7, 8, 9, 10, 11, 12])
@@ -40,7 +46,97 @@ def test_pq_http_verification_is_unsupported(key):
 
 def test_pq_message_verification_does_not_accept_transaction_proofs(key):
     proof = bytes(key.sign_mldsa(b"hello"))
-    assert not wallets.verify_message("hello", proof.hex(), key.ss58_address, key.crypto_type)
+    with pytest.raises(ValueError, match="post-quantum message verification is not supported"):
+        wallets.verify_message("hello", proof.hex(), key.ss58_address, key.crypto_type)
+
+
+@pytest.mark.parametrize("crypto_type", [7, 10, 12])
+def test_pq_receiving_address_message_verification_is_unsupported(crypto_type):
+    from bittensor.receiving import receiving_address
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, crypto_type)
+    proof = bytes(key.sign_mldsa(b"hello"))
+    with pytest.raises(ValueError, match="post-quantum message verification is not supported"):
+        wallets.verify_message("hello", proof.hex(), receiving_address(key))
+
+
+@pytest.mark.parametrize("crypto_type", [7, 10, 12])
+@pytest.mark.parametrize("bad_signature", ["not-hex", "0x123"])
+def test_pq_receiving_address_malformed_hex_still_raises_unsupported(crypto_type, bad_signature):
+    from bittensor.receiving import receiving_address
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, crypto_type)
+    with pytest.raises(ValueError, match="post-quantum message verification is not supported"):
+        wallets.verify_message("hello", bad_signature, receiving_address(key))
+
+
+@pytest.mark.parametrize("pq_crypto_type", [7, 10, 12])
+@pytest.mark.parametrize(
+    "trusted_classical",
+    [CRYPTO_ED25519, CRYPTO_SR25519, CRYPTO_HASHED, CRYPTO_HASHED_ED25519],
+)
+def test_pq_receiving_address_returns_false_for_trusted_classical_crypto_type(
+    pq_crypto_type, trusted_classical
+):
+    from bittensor.receiving import receiving_address
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, pq_crypto_type)
+    proof = bytes(key.sign_mldsa(b"hello"))
+    address = receiving_address(key)
+    assert wallets.verify_message("hello", proof.hex(), address, trusted_classical) is False
+    assert wallets.verify_message("hello", "not-hex", address, trusted_classical) is False
+
+
+@pytest.mark.parametrize("bad_signature", ["not-hex", "0x123"])
+def test_cli_pq_receiving_address_malformed_signature_is_unsupported(bad_signature):
+    from typer.testing import CliRunner
+
+    from bittensor.cli.main import app
+    from bittensor.receiving import receiving_address
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, 7)
+    result = CliRunner().invoke(
+        app,
+        [
+            "--json",
+            "wallet",
+            "verify",
+            "--message",
+            "hello",
+            "--signature",
+            bad_signature,
+            "--ss58",
+            receiving_address(key),
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert "post-quantum message verification is not supported" in result.output
+
+
+def test_cli_pq_message_verification_is_unsupported():
+    from typer.testing import CliRunner
+
+    from bittensor.cli.main import app
+
+    key = Keypair.create_from_seed(bytes([82]) * 32, 9)
+    result = CliRunner().invoke(
+        app,
+        [
+            "--json",
+            "wallet",
+            "verify",
+            "--message",
+            "hello",
+            "--signature",
+            bytes(key.sign_mldsa(b"hello")).hex(),
+            "--ss58",
+            key.ss58_address,
+            "--crypto-type",
+            "falcon512",
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert "post-quantum message verification is not supported" in result.output
 
 
 def test_cli_pq_message_signing_fails_without_querying_chain(key, tmp_path, monkeypatch):

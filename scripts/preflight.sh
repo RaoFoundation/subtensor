@@ -308,20 +308,24 @@ if [[ $rust == true ]]; then
   step "cargo clippy (default)" cargo clippy --workspace --all-targets -- -D warnings
   step "cargo clippy (all)" cargo clippy --workspace --all-targets --all-features -- -D warnings
   crates=()
+  crate_names=()
   if [[ $ALL == true ]] || changed '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
     step "cargo test --workspace --all-features" cargo test --workspace --all-features
   else
-    while IFS=$'\t' read -r name manifest; do
+    while IFS=$'\t' read -r name id manifest; do
       dir=${manifest%/Cargo.toml}
       dir=${dir#"$ROOT"/}
-      [[ "$dir" != "$ROOT" ]] && changed "^${dir}/" && crates+=(-p "$name")
-    done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name)\t\(.manifest_path)"')
+      if [[ "$dir" != "$ROOT" ]] && changed "^${dir}/"; then
+        crates+=(-p "$id")
+        crate_names+=("$name")
+      fi
+    done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name)\t\(.id)\t\(.manifest_path)"')
     if (( ${#crates[@]} > 0 )); then
       step "cargo test (changed crates)" cargo test --all-features "${crates[@]}"
     else
       skip "cargo test (changed crates)" "no workspace crate changed"
     fi
-    if changed '^(pallets|runtime)/' && [[ " ${crates[*]:-} " != *" node-subtensor-runtime "* ]]; then
+    if changed '^(pallets|runtime)/' && [[ " ${crate_names[*]:-} " != *" node-subtensor-runtime "* ]]; then
       step "runtime fee_baseline + claim_root_weight tests" \
         cargo test --all-features -p node-subtensor-runtime --test fee_baseline --test claim_root_weight
     fi

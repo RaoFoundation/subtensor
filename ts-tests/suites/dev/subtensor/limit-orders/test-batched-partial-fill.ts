@@ -76,7 +76,9 @@ describeSuite({
                 // Submit first partial fill (50 out of 100 TAO) via execute_batched_orders.
                 const firstEnvelope = { ...signed, partial_fill: firstFill };
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [firstEnvelope]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders
+                        .executeBatchedOrders(netuid, [firstEnvelope])
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();
@@ -120,7 +122,9 @@ describeSuite({
                 // First fill: 100 / 200.
                 const firstEnvelope = { ...signed, partial_fill: firstFill };
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [firstEnvelope]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders
+                        .executeBatchedOrders(netuid, [firstEnvelope])
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 expect(await getOrderStatus(polkadotJs, id)).toBe("PartiallyFilled");
@@ -129,7 +133,9 @@ describeSuite({
                 // Second fill: the remaining 100 — completes the order.
                 const secondEnvelope = { ...signed, partial_fill: secondFill };
                 await context.createBlock([
-                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [secondEnvelope]).signAsync(alice),
+                    await polkadotJs.tx.limitOrders
+                        .executeBatchedOrders(netuid, [secondEnvelope])
+                        .signAsync(alice, { era: 0 }),
                 ]);
 
                 const events = await polkadotJs.query.system.events();

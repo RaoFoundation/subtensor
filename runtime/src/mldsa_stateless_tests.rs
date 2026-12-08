@@ -727,3 +727,80 @@ fn rotating_profile_still_requires_registration_and_keeps_generation_state() {
         assert!(HashedAccounts::is_protected(&account));
     });
 }
+
+#[test]
+fn fixed_pq_enforces_mandatory_block_length_and_admits_zero_tao_proxy_and_hotkey() {
+    ext().execute_with(|| {
+        setup();
+        // 1. Oversized call exceeding the class-independent Mandatory BlockLength ceiling
+        //    fails with ExhaustsResources before stateless/signature checks without calling
+        //    `get_dispatch_info()`.
+        let wallet = Wallet::new(112);
+        let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
+            .max
+            .get(frame_support::dispatch::DispatchClass::Mandatory) as usize;
+        let mut oversized = wallet.sign(RuntimeCall::System(SystemCall::remark {
+            remark: vec![0u8; max_len],
+        }));
+        let UncheckedExtrinsic::Legacy(ref mut legacy) = oversized;
+        let Preamble::Signed(Address::Raw(raw), _, _) = &mut legacy.0.preamble else {
+            panic!("raw fixed ML-DSA signer");
+        };
+        raw[100] ^= 0xff;
+        *raw.last_mut().unwrap() ^= 0xff;
+        assert_eq!(
+            oversized.check(&ChainContext::default()).err(),
+            Some(InvalidTransaction::ExhaustsResources.into())
+        );
+
+        // 2. A fixed PQ delegate with zero TAO (existing sufficient reference) can execute via RealPaysFee.
+        let delegate = Wallet::new(113);
+        let real = AccountId::from(pair(114).public());
+        fund(&real);
+        System::inc_sufficients(&delegate.account);
+        assert_eq!(
+            Balances::free_balance(&delegate.account),
+            TaoBalance::new(0)
+        );
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            delegate.account.clone().into(),
+            ProxyType::Any,
+            0
+        ));
+        assert_ok!(Proxy::set_real_pays_fee(
+            RuntimeOrigin::signed(real.clone()),
+            delegate.account.clone().into(),
+            true
+        ));
+        let proxied = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+            real: real.clone().into(),
+            force_proxy_type: None,
+            call: Box::new(call()),
+        });
+        assert_ok!(Executive::apply_extrinsic(delegate.sign(proxied)).unwrap());
+        assert_eq!(System::account_nonce(&delegate.account), 1);
+
+        // 3. A zero-TAO fixed PQ hotkey registered on a subnet can still pass check() for `Pays::No` `serve_axon`.
+        let hotkey = Wallet::new(115);
+        let netuid = NetUid::from(7);
+        SubtensorModule::init_new_network(netuid, 100);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &real,
+            &hotkey.account
+        ));
+        assert_ok!(SubtensorModule::register_neuron(netuid, &hotkey.account));
+        assert_eq!(Balances::free_balance(&hotkey.account), TaoBalance::new(0));
+        let serve = RuntimeCall::SubtensorModule(pallet_subtensor::Call::serve_axon {
+            netuid,
+            version: 1,
+            ip: 0x0102_0304u128,
+            port: 8080,
+            ip_type: 4,
+            protocol: 0,
+            placeholder1: 0,
+            placeholder2: 0,
+        });
+        assert!(hotkey.sign(serve).check(&ChainContext::default()).is_ok());
+    });
+}

@@ -14,10 +14,11 @@ pub mod mldsa;
 /// Registration-free composite address derivation.
 pub mod safe;
 
-use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen, Output};
 use scale_info::TypeInfo;
 
 pub const VERSION: u8 = 1;
+pub const MAX_PAYLOAD_LEN: usize = crate::mldsa::MAX_PAYLOAD_LEN;
 pub const ACCOUNT_DOMAIN: &[u8] = b"bittensor/hashed/v1/account";
 pub const KEY_DOMAIN: &[u8] = b"bittensor/hashed/v1/key";
 pub const TRANSACTION_DOMAIN: &[u8] = b"bittensor/hashed/v1/transaction";
@@ -57,10 +58,61 @@ impl SignerAddress {
     /// Always hash with a dedicated domain; an ordinary signature is never an
     /// authorization to rotate a permanent account.
     pub fn signing_hash(&self, payload: &[u8]) -> [u8; 32] {
-        let mut bytes = TRANSACTION_DOMAIN.to_vec();
+        let mut bytes = alloc::vec::Vec::with_capacity(
+            TRANSACTION_DOMAIN
+                .len()
+                .saturating_add(Self::ENCODED_LEN)
+                .saturating_add(payload.len()),
+        );
+        bytes.extend_from_slice(TRANSACTION_DOMAIN);
         self.encode_to(&mut bytes);
         bytes.extend_from_slice(payload);
         sp_core::hashing::blake2_256(&bytes)
+    }
+
+    /// Encode `payload` directly into a single bounded transcript buffer and
+    /// return the same domain-separated digest as [`Self::signing_hash`].
+    /// Returns `None` if the encoded payload exceeds [`MAX_PAYLOAD_LEN`].
+    pub fn signing_hash_encoded(&self, payload: &impl Encode) -> Option<[u8; 32]> {
+        let prefix_len = TRANSACTION_DOMAIN.len().saturating_add(Self::ENCODED_LEN);
+        let mut output = BoundedVecOutput {
+            bytes: alloc::vec::Vec::with_capacity(
+                prefix_len.saturating_add(payload.size_hint().min(MAX_PAYLOAD_LEN)),
+            ),
+            remaining: prefix_len,
+            exhausted: false,
+        };
+        output.write(TRANSACTION_DOMAIN);
+        self.encode_to(&mut output);
+        if output.exhausted || output.remaining != 0 {
+            return None;
+        }
+        output.remaining = MAX_PAYLOAD_LEN;
+        payload.encode_to(&mut output);
+        if output.exhausted {
+            return None;
+        }
+        Some(sp_core::hashing::blake2_256(&output.bytes))
+    }
+}
+
+struct BoundedVecOutput {
+    bytes: alloc::vec::Vec<u8>,
+    remaining: usize,
+    exhausted: bool,
+}
+
+impl Output for BoundedVecOutput {
+    fn write(&mut self, bytes: &[u8]) {
+        if self.exhausted {
+            return;
+        }
+        if let Some(remaining) = self.remaining.checked_sub(bytes.len()) {
+            self.remaining = remaining;
+            self.bytes.extend_from_slice(bytes);
+        } else {
+            self.exhausted = true;
+        }
     }
 }
 
@@ -240,6 +292,21 @@ mod tests {
             account_id(&descriptor),
             sp_core::hashing::blake2_256(&canonical)
         );
+        let payload = (42u32, alloc::vec![7u8; 64]);
+        assert_eq!(
+            signer.signing_hash_encoded(&payload),
+            Some(signer.signing_hash(&payload.encode()))
+        );
+        struct Oversized;
+        impl Encode for Oversized {
+            fn encode_to<T: Output + ?Sized>(&self, dest: &mut T) {
+                let chunk = [0u8; 4096];
+                for _ in 0..=(MAX_PAYLOAD_LEN / chunk.len()) {
+                    dest.write(&chunk);
+                }
+            }
+        }
+        assert_eq!(signer.signing_hash_encoded(&Oversized), None);
     }
 }
 

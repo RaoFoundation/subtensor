@@ -364,7 +364,8 @@ pass the finalized generation as `hashed_generation` to `wallets.sign_message`,
 or select it with `key.at_generation(generation)`.
 
 Standard and hashed ML-DSA/Falcon wallets do not support arbitrary message
-signing or HTTP authentication. Their transaction signing remains available,
+signing or HTTP authentication, and `btcli wallet verify` rejects their schemes
+as unsupported. Their transaction signing remains available,
 and they approve limit orders through a normal signed `authorize_order` call.
 
 For ordinary and hashed Sr25519/Ed25519 HTTP signatures, configure trusted sender

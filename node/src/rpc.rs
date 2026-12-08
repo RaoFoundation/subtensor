@@ -76,7 +76,7 @@ pub struct DefaultEthConfig;
 
 impl fc_rpc::EthConfig<Block, FullClient> for DefaultEthConfig {
     type EstimateGasAdapter = ();
-    type RuntimeStorageOverride = fc_rpc::frontier_backend_client::SystemAccountId20StorageOverride<
+    type RuntimeStorageOverride = crate::evm_storage_override::SubtensorAccountStorageOverride<
         Block,
         FullClient,
         FullBackend,

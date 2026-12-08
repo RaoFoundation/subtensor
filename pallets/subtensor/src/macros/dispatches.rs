@@ -3366,7 +3366,7 @@ mod dispatches {
 
         /// Authorizes an account to set weights for this registered hotkey on one mechanism.
         #[pallet::call_index(170)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(5, 2))]
+        #[pallet::weight(T::DbWeight::get().reads_writes(5, 2).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()))]
         pub fn set_mech_weight_delegate(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3378,7 +3378,7 @@ mod dispatches {
 
         /// Sets weights as the validator's authorized delegate on this mechanism only.
         #[pallet::call_index(171)]
-        #[pallet::weight((Pallet::<T>::set_mechanism_weights_weight(*netuid, dests.len() as u32).saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::set_mechanism_weights_weight(*netuid, dests.len() as u32).saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn set_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3405,7 +3405,7 @@ mod dispatches {
 
         /// Commits a weight hash for the validator through its mechanism delegate.
         #[pallet::call_index(172)]
-        #[pallet::weight((<T as Config>::WeightInfo::commit_mechanism_weights().saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((<T as Config>::WeightInfo::commit_mechanism_weights().saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn commit_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3418,7 +3418,7 @@ mod dispatches {
 
         /// Reveals a validator's hash commit through its mechanism delegate.
         #[pallet::call_index(173)]
-        #[pallet::weight((Pallet::<T>::reveal_mechanism_weights_weight(*netuid, uids.len() as u32).saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::reveal_mechanism_weights_weight(*netuid, uids.len() as u32).saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn reveal_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3443,7 +3443,7 @@ mod dispatches {
 
         /// Commits timelocked weights for a validator through its mechanism delegate.
         #[pallet::call_index(174)]
-        #[pallet::weight((Pallet::<T>::timelock_weight_for_mode(*netuid, <T as Config>::WeightInfo::commit_timelocked_mechanism_weights(), <T as Config>::WeightInfo::commit_timelocked_mechanism_weights_null()).saturating_add(T::DbWeight::get().reads(4)), DispatchClass::Normal, Pays::Yes))]
+        #[pallet::weight((Pallet::<T>::timelock_weight_for_mode(*netuid, <T as Config>::WeightInfo::commit_timelocked_mechanism_weights(), <T as Config>::WeightInfo::commit_timelocked_mechanism_weights_null()).saturating_add(T::DbWeight::get().reads(4)).saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
         pub fn commit_timelocked_mechanism_weights_for(
             origin: OriginFor<T>,
             netuid: NetUid,
@@ -3462,6 +3462,17 @@ mod dispatches {
                 reveal_round,
                 commit_reveal_version,
             )
+        }
+
+        /// Releases a hotkey the signer owns so any coldkey can associate it. The reverse of
+        /// `try_associate_hotkey`, refused while anything still refers to the hotkey: stake, a
+        /// registration, children, take, a root fund or claim, an auto-stake route, swap lineage,
+        /// voting power, a lease payout, a gamma deposit, a service, collateral or a lock.
+        #[pallet::call_index(178)]
+        #[pallet::weight((Pallet::<T>::disassociate_hotkey_weight(), DispatchClass::Normal, Pays::Yes))]
+        pub fn disassociate_hotkey(origin: OriginFor<T>, hotkey: T::AccountId) -> DispatchResult {
+            let coldkey = ensure_signed(origin)?;
+            Self::do_disassociate_hotkey(&coldkey, &hotkey)
         }
     }
 }

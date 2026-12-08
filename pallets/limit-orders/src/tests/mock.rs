@@ -129,6 +129,9 @@ thread_local! {
     /// Key: (hotkey, coldkey, netuid) — mirrors `StakingOperationRateLimiter` in subtensor.
     pub static RATE_LIMITS: RefCell<std::collections::HashSet<(AccountId, AccountId, NetUid)>> =
         RefCell::new(std::collections::HashSet::new());
+    /// Optional existential deposit enforced by `transfer_tao_keep_alive` and
+    /// `keep_alive_tao_balance` in tests that exercise keep-alive behavior.
+    pub static MOCK_EXISTENTIAL_DEPOSIT: RefCell<u64> = const { RefCell::new(0) };
     /// Registered (coldkey, hotkey) ownership pairs — mirrors `Owner` storage in subtensor.
     pub static HOTKEY_REGISTRATIONS: RefCell<std::collections::HashSet<(AccountId, AccountId)>> =
         RefCell::new(std::collections::HashSet::new());
@@ -183,6 +186,9 @@ impl MockSwap {
     pub fn set_simulate_partial_fill(val: bool) {
         MOCK_SIMULATE_PARTIAL_FILL.with(|v| *v.borrow_mut() = val);
     }
+    pub fn set_existential_deposit(ed: u64) {
+        MOCK_EXISTENTIAL_DEPOSIT.with(|v| *v.borrow_mut() = ed);
+    }
     pub fn clear_log() {
         SWAP_LOG.with(|l| l.borrow_mut().clear());
         ALPHA_BALANCES.with(|b| b.borrow_mut().clear());
@@ -191,6 +197,7 @@ impl MockSwap {
         HOTKEY_REGISTRATIONS.with(|r| r.borrow_mut().clear());
         MOCK_ENFORCE_PRICE_LIMIT.with(|v| *v.borrow_mut() = false);
         MOCK_SIMULATE_PARTIAL_FILL.with(|v| *v.borrow_mut() = false);
+        MOCK_EXISTENTIAL_DEPOSIT.with(|v| *v.borrow_mut() = 0);
     }
     pub fn is_rate_limited(hotkey: &AccountId, coldkey: &AccountId, netuid: NetUid) -> bool {
         RATE_LIMITS.with(|r| {
@@ -300,7 +307,7 @@ impl OrderSwapInterface<AccountId> for MockSwap {
         netuid: NetUid,
         tao_amount: TaoBalance,
         limit_price: TaoBalance,
-        _apply_limits: bool,
+        validate: bool,
     ) -> Result<AlphaBalance, frame_support::pallet_prelude::DispatchError> {
         if MOCK_SWAP_FAIL.with(|v| *v.borrow()) {
             return Err(frame_support::pallet_prelude::DispatchError::Other(
@@ -313,6 +320,12 @@ impl OrderSwapInterface<AccountId> for MockSwap {
             ));
         }
         let tao = tao_amount.to_u64();
+        let ed = MOCK_EXISTENTIAL_DEPOSIT.with(|v| *v.borrow());
+        if validate && ed > 0 && tao > Self::tao_balance(coldkey).saturating_sub(ed) {
+            return Err(frame_support::pallet_prelude::DispatchError::Other(
+                "NotEnoughBalanceToStake",
+            ));
+        }
         // Record the call (including rejected ones) so tests can verify the limit was passed.
         SWAP_LOG.with(|l| {
             l.borrow_mut().push(SwapCall::BuyAlpha {
@@ -445,6 +458,51 @@ impl OrderSwapInterface<AccountId> for MockSwap {
             System::dec_providers(from)?;
         }
         Ok(())
+    }
+
+    fn transfer_tao_keep_alive(
+        from: &AccountId,
+        to: &AccountId,
+        amount: TaoBalance,
+    ) -> frame_support::pallet_prelude::DispatchResult {
+        if FAIL_FEE_TRANSFER.with(|f| *f.borrow()) {
+            return Err(frame_support::pallet_prelude::DispatchError::CannotLookup);
+        }
+        let ed = MOCK_EXISTENTIAL_DEPOSIT.with(|v| *v.borrow());
+        let amt = amount.to_u64();
+        if ed > 0 {
+            let max_transferrable = Self::tao_balance(from).saturating_sub(ed);
+            if amt > max_transferrable {
+                return Err(frame_support::pallet_prelude::DispatchError::Other(
+                    "InsufficientTaoBalance",
+                ));
+            }
+            TAO_BALANCES.with(|b| {
+                let mut map = b.borrow_mut();
+                let from_bal = map.entry(from.clone()).or_insert(0);
+                *from_bal = from_bal.saturating_sub(amt);
+                let to_bal = map.entry(to.clone()).or_insert(0);
+                *to_bal = to_bal.saturating_add(amt);
+            });
+            SWAP_LOG.with(|l| {
+                l.borrow_mut().push(SwapCall::TransferTao {
+                    from: from.clone(),
+                    to: to.clone(),
+                    amount: amt,
+                })
+            });
+            return Ok(());
+        }
+        Self::transfer_tao(from, to, amount)
+    }
+
+    fn expendable_tao_balance(who: &AccountId) -> TaoBalance {
+        TaoBalance::from(Self::tao_balance(who))
+    }
+
+    fn keep_alive_tao_balance(who: &AccountId) -> TaoBalance {
+        let ed = MOCK_EXISTENTIAL_DEPOSIT.with(|v| *v.borrow());
+        TaoBalance::from(Self::tao_balance(who).saturating_sub(ed))
     }
 
     #[cfg(feature = "runtime-benchmarks")]

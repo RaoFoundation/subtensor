@@ -86,7 +86,9 @@ impl<T: Config> Pallet<T> {
                 if Uids::<T>::get(netuid, owner) == Some(pending.uid) {
                     MechWeightDelegate::<T>::remove((index, owner));
                     MechWeightDelegateTargets::<T>::remove((netuid, owner, mecid));
-                    if let Some(delegate) = pending_delegate {
+                    if let Some(delegate) = pending_delegate
+                        && Self::ensure_hotkey_owner_policy(&delegate, owner).is_ok()
+                    {
                         MechWeightDelegate::<T>::insert((index, owner), delegate);
                         MechWeightDelegateTargets::<T>::insert((netuid, owner, mecid), ());
                     }
@@ -256,7 +258,9 @@ impl<T: Config> Pallet<T> {
                     let index = Self::get_mechanism_storage_index(netuid, mecid);
                     let source_owns_uid =
                         purge_current && Uids::<T>::get(netuid, &hotkey) == Some(pending.uid);
-                    if let Some(delegate) = pending.delegate {
+                    if let Some(delegate) = pending.delegate
+                        && Self::ensure_hotkey_owner_policy(&delegate, &pending.destination).is_ok()
+                    {
                         MechWeightDelegate::<T>::insert((index, &pending.destination), delegate);
                         MechWeightDelegateTargets::<T>::insert(
                             (netuid, &pending.destination, mecid),
@@ -411,7 +415,10 @@ impl<T: Config> Pallet<T> {
             let index = Self::get_mechanism_storage_index(netuid, mecid);
             let destination = pending.destination;
             let destination_valid = Uids::<T>::get(netuid, &destination) == Some(pending.uid);
-            if destination_valid && let Some(delegate) = pending.delegate {
+            if destination_valid
+                && let Some(delegate) = pending.delegate
+                && Self::ensure_hotkey_owner_policy(&delegate, &destination).is_ok()
+            {
                 MechWeightDelegate::<T>::insert((index, &destination), delegate);
                 MechWeightDelegateTargets::<T>::insert((netuid, &destination, mecid), ());
             }
@@ -804,17 +811,6 @@ impl<T: Config> Pallet<T> {
             .saturating_to_num::<u16>()
     }
 
-    fn weighted_acc_alpha(
-        existing: AlphaBalance,
-        added: AlphaBalance,
-        weight: U64F64,
-    ) -> AlphaBalance {
-        U64F64::saturating_from_num(existing)
-            .saturating_add(U64F64::saturating_from_num(added).saturating_mul(weight))
-            .saturating_to_num::<u64>()
-            .into()
-    }
-
     /// Splits rao_emission between different sub-subnets using `split_emissions` function.
     ///
     /// Runs the epoch function for each sub-subnet and consolidates hotkey_emission
@@ -928,13 +924,14 @@ impl<T: Config> Pallet<T> {
             .fold(BTreeMap::new(), |mut acc, (hotkey, (terms, sub_weight))| {
                 acc.entry(hotkey)
                     .and_modify(|acc_terms| {
-                        // Server and validator emission come from mechanism emission and need to be added up
+                        // Emission amounts already reflect the mechanism's budget.
                         acc_terms.validator_emission = acc_terms
                             .validator_emission
                             .saturating_add(terms.validator_emission);
                         acc_terms.server_emission = acc_terms
                             .server_emission
                             .saturating_add(terms.server_emission);
+                        acc_terms.emission = acc_terms.emission.saturating_add(terms.emission);
 
                         // The rest of the terms need to be aggregated as weighted sum
                         acc_terms.dividend =
@@ -945,12 +942,6 @@ impl<T: Config> Pallet<T> {
                             sub_weight,
                         );
                         acc_terms.active |= terms.active;
-                        acc_terms.emission = if null_consensus {
-                            // These are already whole-unit payouts from funded slices.
-                            acc_terms.emission.saturating_add(terms.emission)
-                        } else {
-                            Self::weighted_acc_alpha(acc_terms.emission, terms.emission, sub_weight)
-                        };
                         acc_terms.consensus = Self::weighted_acc_u16(
                             acc_terms.consensus,
                             terms.consensus,
@@ -965,7 +956,6 @@ impl<T: Config> Pallet<T> {
                         acc_terms.stake = acc_terms.stake.saturating_add(terms.stake);
                     })
                     .or_insert_with(|| {
-                        // weighted insert for the first sub-subnet seen for this hotkey
                         EpochTerms {
                             uid: terms.uid,
                             dividend: Self::weighted_acc_u16(0, terms.dividend, sub_weight),
@@ -974,11 +964,7 @@ impl<T: Config> Pallet<T> {
                             server_emission: terms.server_emission,
                             stake_weight: Self::weighted_acc_u16(0, terms.stake_weight, sub_weight),
                             active: terms.active, // booleans are ORed across subs
-                            emission: if null_consensus {
-                                terms.emission
-                            } else {
-                                Self::weighted_acc_alpha(0u64.into(), terms.emission, sub_weight)
-                            },
+                            emission: terms.emission,
                             consensus: Self::weighted_acc_u16(0, terms.consensus, sub_weight),
                             validator_trust: Self::weighted_acc_u16(
                                 0,

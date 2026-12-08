@@ -120,7 +120,10 @@ pub fn signing_hash(
     call: &RuntimeCall,
     extension: &TxExtension,
 ) -> Result<[u8; 32], TransactionValidityError> {
-    Ok(address.signing_hash(&(call, extension, extension.implicit()?).encode()))
+    let payload = (call, extension, extension.implicit()?);
+    address
+        .signing_hash_encoded(&payload)
+        .ok_or_else(|| InvalidTransaction::ExhaustsResources.into())
 }
 
 impl Decode for UncheckedExtrinsic {
@@ -230,6 +233,39 @@ impl<'de> serde::Deserialize<'de> for UncheckedExtrinsic {
         }
         Ok(xt)
     }
+}
+
+/// Compute the exact SCALE-encoded length of a signed v4 extrinsic without
+/// allocating, and enforce the runtime's class-independent `BlockLength`
+/// ceiling (`DispatchClass::Mandatory`) before hashing or running signature
+/// verification on an oversized extrinsic, without inspecting `get_dispatch_info()`.
+fn ensure_within_mandatory_block_length(
+    address: &Address,
+    signature: &Signature,
+    extension: &AccountTxExtension,
+    call_len: usize,
+) -> Result<(), TransactionValidityError> {
+    // Signed v4 body: version byte (0x84) + address + signature + extension + call,
+    // prefixed by `Compact<u32>(body_len)` (matches `UncheckedExtrinsic::decode`).
+    let body_len = 1usize
+        .checked_add(address.encoded_size())
+        .and_then(|n| n.checked_add(signature.encoded_size()))
+        .and_then(|n| n.checked_add(extension.encoded_size()))
+        .and_then(|n| n.checked_add(call_len))
+        .ok_or(InvalidTransaction::ExhaustsResources)?;
+    let body_len_u32 =
+        u32::try_from(body_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
+    let encoded_len = Compact(body_len_u32)
+        .encoded_size()
+        .checked_add(body_len)
+        .ok_or(InvalidTransaction::ExhaustsResources)?;
+    let max_len = *<Runtime as frame_system::Config>::BlockLength::get()
+        .max
+        .get(frame_support::dispatch::DispatchClass::Mandatory) as usize;
+    if encoded_len > max_len {
+        return Err(InvalidTransaction::ExhaustsResources.into());
+    }
+    Ok(())
 }
 
 pub struct CheckedExtrinsic {
@@ -413,7 +449,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
             // Context is derived only from the signed address, never caller-supplied state.
             extension.1 = None;
             extension.2 = None;
-            if let Address::Raw(bytes) = address {
+            if let Address::Raw(bytes) = &*address {
                 if xt.0.function.is_self_contained() {
                     return Err(InvalidTransaction::Call.into());
                 }
@@ -426,8 +462,10 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         pallet_pq_keys::PqAuthorization::HashedPq
                     }
                 };
-                let len = u32::try_from(xt.0.function.encoded_size())
-                    .map_err(|_| InvalidTransaction::ExhaustsResources)?;
+                let call_len = xt.0.function.encoded_size();
+                ensure_within_mandatory_block_length(address, signature, extension, call_len)?;
+                let len =
+                    u32::try_from(call_len).map_err(|_| InvalidTransaction::ExhaustsResources)?;
                 let max_block = <Runtime as frame_system::Config>::BlockWeights::get().max_block;
                 let pq_outer_kind = authorization.pq_outer_signer_kind();
                 let sudo_mode = crate::hashed_auth::classify_sudo_call_with_signer_kind(

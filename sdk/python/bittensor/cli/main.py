@@ -82,6 +82,7 @@ app = typer.Typer(
     cls=_GroupsFirstTyperGroup,
     no_args_is_help=True,
     add_completion=True,
+    pretty_exceptions_show_locals=False,
     # Typer renders help through rich markup, so the URL carries an OSC-8
     # hyperlink: clickable in modern terminals, plain text everywhere else.
     help=(

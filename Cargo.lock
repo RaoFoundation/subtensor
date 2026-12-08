@@ -1802,6 +1802,7 @@ dependencies = [
  "openssl",
  "p384",
  "pallet-pq-keys",
+ "parity-bip39",
  "parity-scale-codec",
  "pbkdf2 0.12.2",
  "pq-seed-statement",
@@ -12637,6 +12638,7 @@ dependencies = [
  "rand_core 0.6.4",
  "serde",
  "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]

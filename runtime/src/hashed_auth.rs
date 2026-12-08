@@ -78,6 +78,12 @@ impl WeightInfo for TestWeights {
     fn authorize_mldsa65_invalid(_: u32) -> Weight {
         TestVerificationWeight::get()
     }
+    fn authorize_fixed_mldsa65(_: u32) -> Weight {
+        TestVerificationWeight::get()
+    }
+    fn authorize_fixed_mldsa65_invalid(_: u32) -> Weight {
+        TestVerificationWeight::get()
+    }
     fn authorize_ed25519(_: u32) -> Weight {
         TestVerificationWeight::get()
     }

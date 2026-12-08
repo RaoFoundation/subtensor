@@ -1126,5 +1126,12 @@ mod events {
             /// Gamma sent.
             amount: GammaBalance,
         },
+        /// A coldkey released a hotkey it owned.
+        HotkeyDisassociated {
+            /// Coldkey that owned the hotkey.
+            coldkey: T::AccountId,
+            /// Hotkey released.
+            hotkey: T::AccountId,
+        },
     }
 }

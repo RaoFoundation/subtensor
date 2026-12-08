@@ -242,6 +242,7 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
     apis = list(dict.fromkeys(op.api_url for op in service.operations.values()))
     # The command holds the user's own names, which cleaning the service's text would change.
     pay = _pay_command(app_ctx, service)
+    actions, problems = service.resolve_key_operations()
     if output.json_mode:
         record = _plain(
             {
@@ -260,6 +261,8 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
                     {"method": s.method, "path": s.path, "id": s.id, "reason": s.reason}
                     for s in service.skipped
                 ],
+                **({"key_errors": problems} if problems else {}),
+                **({"keys": {action: op.id for action, op in actions.items()}} if actions else {}),
             }
         )
         record["pay"] = pay
@@ -295,6 +298,8 @@ def _show(app_ctx: AppContext, service: services.Service, schemas: bool = False)
         | ({"pay": pay} if pay else {}),
         link_urls=False,
     )
+    if problems:
+        output.detail("API key errors", problems, link_urls=False)
     for title, ops in _groups(service):
         typer.echo()
         output.columns(
@@ -396,6 +401,20 @@ class _CallCommand(TyperCommand):
         return rest
 
 
+_CALL_SETTINGS = {
+    "help_option_names": [],
+    "allow_extra_args": True,
+    "ignore_unknown_options": True,
+}
+
+
+@app.command(
+    "key",
+    cls=_CallCommand,
+    help="Call a service's signed key operation. Use --netuid N to list its actions, "
+    "or create, list or revoke with --netuid N --help for the operation's inputs.",
+    context_settings=_CALL_SETTINGS,
+)
 @app.command(
     "call",
     cls=_CallCommand,
@@ -414,11 +433,7 @@ class _CallCommand(TyperCommand):
     "body is not JSON, `out` when it went to a file), and an error is JSON on stderr with "
     "a `code`. It exits 2 when the call does not fit the operation, and 1 for any other "
     "failure, an HTTP error among them.",
-    context_settings={
-        "help_option_names": [],
-        "allow_extra_args": True,
-        "ignore_unknown_options": True,
-    },
+    context_settings=_CALL_SETTINGS,
 )
 @with_globals
 def call(
@@ -477,10 +492,26 @@ def call(
         ):
             _usage(app_ctx, "a client option is missing its value")
         scope = scope.parent
-    if help_requested and operation is None:
+    key_command = ctx.command.name == "key"
+    if help_requested and operation is None and not (key_command and (netuid is not None or url)):
         typer.echo(ctx.get_help())
         return
     service = _service(app_ctx, netuid, service_hotkey, url)
+    if key_command:
+        actions, problems = service.resolve_key_operations()
+        if operation is None:
+            if "create" in problems:
+                _usage(app_ctx, problems["create"])
+            names = {action: op.id for action, op in actions.items()}
+            app_ctx.output.detail(
+                "API key operations", _shown(names), _plain(names), link_urls=False
+            )
+            return
+        if operation not in actions:
+            message = f"{_line(service.name)} offers no signed key operation {_line(operation)!r}"
+            reason = problems.get("create") or problems.get(operation)
+            _usage(app_ctx, f"{message}: {reason}" if reason else message)
+        operation = actions[operation].id
     if operation is None:
         with _rendering(app_ctx):
             _show(app_ctx, service)
@@ -508,21 +539,21 @@ def call(
         if token.partition("=")[0] in reserved:
             _usage(app_ctx, f"pass {token!r} before -- or use --inputs for provider fields")
     with _rendering(app_ctx):
-        values = _inputs(app_ctx, service, op, ctx.args, inputs, reserved)
+        values = _inputs(ctx, service, op, ctx.args, inputs, reserved)
     body_kw = {}
     if body is not None:
         if op.body_kind == "raw":
-            body_kw["body"] = _read_bytes(app_ctx, service, op, body)
+            body_kw["body"] = _read_bytes(ctx, service, op, body)
         else:
-            raw = _loads(_read(app_ctx, service, op, body))
+            raw = _loads(_read(ctx, service, op, body))
             if raw is _NOT_JSON:
-                _input_error(app_ctx, service, op, "--body takes a JSON value")
+                _input_error(ctx, service, op, "--body takes a JSON value")
             body_kw["body"] = raw
-    for item, file in _files(app_ctx, service, op, files or []):
+    for item, file in _files(ctx, service, op, files or []):
         name = item.name
         if item is op.body_input:
             if "body" in body_kw:
-                _input_error(app_ctx, service, op, "the body is given twice")
+                _input_error(ctx, service, op, "the body is given twice")
             body_kw["body"] = file
         else:
             with _rendering(app_ctx):
@@ -530,15 +561,15 @@ def call(
             if multiple and isinstance(values.get(name, []), list):
                 values.setdefault(name, []).append(file)
             elif name in values:
-                _input_error(app_ctx, service, op, f"{name!r} is given twice")
+                _input_error(ctx, service, op, f"{name!r} is given twice")
             else:
                 values[name] = file
     try:
         prepared = op.prepare(values, **body_kw)
     except services.ServiceError as error:
-        _input_error(app_ctx, service, op, str(error))
-    if op.auth == "hotkey" and unsigned:
-        _input_error(app_ctx, service, op, f"{op.command} is always signed; leave out --unsigned")
+        _input_error(ctx, service, op, str(error))
+    if (key_command or op.auth == "hotkey") and unsigned:
+        _input_error(ctx, service, op, f"{op.command} is always signed; leave out --unsigned")
     # Signing reveals the hotkey and lets the service charge it, so only a hotkey named
     # on purpose, by a flag, the environment or the config, signs an optional operation.
     named = (
@@ -547,23 +578,27 @@ def call(
         or cfg.get("wallet")
         or cfg.get("wallet_hotkey")
     )
-    signing = op.auth == "hotkey" or (op.auth == "optional" and not unsigned and bool(named))
+    signing = (
+        key_command
+        or op.auth == "hotkey"
+        or (op.auth == "optional" and not unsigned and bool(named))
+    )
     if out is not None and str(out) != "-":
         if os.path.lexists(out) and (out.is_symlink() or not out.is_file()):
-            _input_error(app_ctx, service, op, f"cannot write to {out}: name a regular file")
+            _input_error(ctx, service, op, f"cannot write to {out}: name a regular file")
         if not out.parent.is_dir() or not os.access(out.parent, os.W_OK | os.X_OK):
             _input_error(
-                app_ctx,
+                ctx,
                 service,
                 op,
                 f"cannot write to {out}: its directory is missing or not writable",
             )
     if signing:
-        hint = "; --unsigned sends it unsigned" if op.auth == "optional" else ""
+        hint = "; --unsigned sends it unsigned" if op.auth == "optional" and not key_command else ""
         try:
             service._check_signable(prepared[1])
         except services.ServiceError as error:
-            _input_error(app_ctx, service, op, f"{error}{hint}")
+            _input_error(ctx, service, op, f"{error}{hint}")
         _check_signer(app_ctx, hint)
     if app_ctx.dry_run or dry_run:
         method, url, _, headers, data = prepared
@@ -588,7 +623,7 @@ def call(
         try:
             staged, cleanup = ctx.with_resource(_stage(out))
         except OSError as error:
-            _input_error(app_ctx, service, op, f"cannot write to {out}: {error}")
+            _input_error(ctx, service, op, f"cannot write to {out}: {error}")
     key = _hotkey(app_ctx) if signing else None
 
     def explain(error: services.ServiceError) -> Optional[str]:
@@ -639,7 +674,7 @@ def call(
                 code="output",
             )
             _fail(app_ctx, failure, explain(failure))
-    if op.auth == "optional":
+    if op.auth == "optional" and not key_command:
         app_ctx.output.message(
             f"signed by hotkey {key.ss58_address}; --unsigned sends it unsigned"
             if key
@@ -865,7 +900,7 @@ def _address(app_ctx: AppContext, param: str, value: str) -> str:
         _usage(app_ctx, f"cannot resolve {address_cli_name(param)} {value!r}: {error}")
 
 
-def _inputs(app_ctx, service, op, args, inputs, reserved: set[str]) -> dict[str, Any]:
+def _inputs(ctx, service, op, args, inputs, reserved: set[str]) -> dict[str, Any]:
     """Decode the operation's flags and combine them with named JSON inputs."""
     by_option = {_option(item): item for item in op.inputs}
     for item in op.inputs:  # the spec's own spelling works too: --gpuType, --gpu_type
@@ -883,85 +918,85 @@ def _inputs(app_ctx, service, op, args, inputs, reserved: set[str]) -> dict[str,
             # Never one of btcli's own flags: an input of that name goes in --inputs.
             flags = [_option(i) for i in op.inputs if i.command and _option(i) not in reserved]
             _input_error(
-                app_ctx,
+                ctx,
                 service,
                 op,
                 f"{op.command} has no input {_short(token, 60)!r}{_did_you_mean(flag, flags)}",
             )
         if item.binary:
-            _input_error(app_ctx, service, op, f"{flag} takes a file: --file {item.name}=PATH")
+            _input_error(ctx, service, op, f"{flag} takes a file: --file {item.name}=PATH")
         schema = op._schemas[item.name]
         types = _types(schema)
         if types == {"boolean"} and not has_value:
             value: Any = not negated
         else:
             if negated:
-                _input_error(app_ctx, service, op, f"{flag} takes no value")
+                _input_error(ctx, service, op, f"{flag} takes no value")
             if not has_value:
-                inline = _next(app_ctx, service, op, rest, flag, by_option)
+                inline = _next(ctx, service, op, rest, flag, by_option)
             value = _value(schema, inline)
         if types == {"array"} and value is not None and values.get(item.name, []) is not None:
             values.setdefault(item.name, []).extend(value)
         elif item.name in values:
-            _input_error(app_ctx, service, op, f"{flag} is given twice")
+            _input_error(ctx, service, op, f"{flag} is given twice")
         else:
             values[item.name] = value
-    return {**_given(app_ctx, service, op, inputs), **values}
+    return {**_given(ctx, service, op, inputs), **values}
 
 
-def _next(app_ctx, service, op, rest, flag: str, by_option: dict) -> str:
+def _next(ctx, service, op, rest, flag: str, by_option: dict) -> str:
     value = next(rest, None)
     if value is None:
-        _input_error(app_ctx, service, op, f"{flag} needs a value")
+        _input_error(ctx, service, op, f"{flag} needs a value")
     name = value.partition("=")[0]
     if name in by_option or (name.startswith("--no-") and "--" + name[5:] in by_option):
-        _input_error(app_ctx, service, op, f"{flag} needs a value ({flag}={value} if it is one)")
+        _input_error(ctx, service, op, f"{flag} needs a value ({flag}={value} if it is one)")
     return value
 
 
-def _given(app_ctx, service, op, text: Optional[str]) -> dict[str, Any]:
+def _given(ctx, service, op, text: Optional[str]) -> dict[str, Any]:
     """The inputs ``--inputs`` gives: a JSON object of them by name."""
     if text is None:
         return {}
-    record = _loads(_read(app_ctx, service, op, text))
+    record = _loads(_read(ctx, service, op, text))
     if not isinstance(record, dict):
-        _input_error(app_ctx, service, op, "--inputs takes a JSON object of the inputs by name")
+        _input_error(ctx, service, op, "--inputs takes a JSON object of the inputs by name")
     try:
         return _own_names(op, record)
     except services.ServiceError as error:
-        _input_error(app_ctx, service, op, str(error))
+        _input_error(ctx, service, op, str(error))
 
 
-def _read(app_ctx, service, op, text: str) -> str:
+def _read(ctx, service, op, text: str) -> str:
     """JSON as written, or read from the file an @ names (@- is stdin). Only --inputs,
     --body and --file read files: a JSON value never starts with @, while a flag's text
     can, and an agent a spec steers must not send a local file by filling in an input."""
     try:
-        return _read_bytes(app_ctx, service, op, text).decode("utf-8")
+        return _read_bytes(ctx, service, op, text).decode("utf-8")
     except UnicodeDecodeError as error:
-        _input_error(app_ctx, service, op, f"cannot read {text}: {error}")
+        _input_error(ctx, service, op, f"cannot read {text}: {error}")
 
 
-def _read_bytes(app_ctx, service, op, text: str) -> bytes:
+def _read_bytes(ctx, service, op, text: str) -> bytes:
     """Text as written, or the bytes of the file an @ names (@- is stdin)."""
     if not text.startswith("@"):
         try:
             return text.encode()
         except UnicodeEncodeError as error:
-            _input_error(app_ctx, service, op, f"cannot read {_short(text, 60)}: {error}")
-    return _file_bytes(app_ctx, service, op, text[1:], text)
+            _input_error(ctx, service, op, f"cannot read {_short(text, 60)}: {error}")
+    return _file_bytes(ctx, service, op, text[1:], text)
 
 
-def _file_bytes(app_ctx, service, op, path: str, given: str) -> bytes:
+def _file_bytes(ctx, service, op, path: str, given: str) -> bytes:
     try:
         if path == "-":
             return sys.stdin.buffer.read()
         return Path(path).expanduser().read_bytes()
     except OSError as error:
-        _input_error(app_ctx, service, op, f"cannot read {given}: {error}")
+        _input_error(ctx, service, op, f"cannot read {given}: {error}")
 
 
-def _files(app_ctx, service, op, given: list[str]) -> list[tuple[services.Input, Any]]:
+def _files(ctx, service, op, given: list[str]) -> list[tuple[services.Input, Any]]:
     """The file inputs ``--file NAME=PATH`` names, each as its input and value:
     a file input takes its filename and bytes, a body that is not JSON its bytes."""
     takers = [i for i in op.inputs if i.binary]
@@ -973,17 +1008,17 @@ def _files(app_ctx, service, op, given: list[str]) -> list[tuple[services.Input,
         name, _, path = text.partition("=")
         item = by_name.get(name)
         if not path:
-            _input_error(app_ctx, service, op, f"--file takes NAME=PATH, not {_short(text, 60)!r}")
+            _input_error(ctx, service, op, f"--file takes NAME=PATH, not {_short(text, 60)!r}")
         if item is None:
             names = ", ".join(dict.fromkeys(i.name for i in takers))
             _input_error(
-                app_ctx,
+                ctx,
                 service,
                 op,
                 f"{op.command} has no file input {_short(name, 60)!r}"
                 + (f"; its file inputs are {names}" if names else ""),
             )
-        data = _file_bytes(app_ctx, service, op, path, text)
+        data = _file_bytes(ctx, service, op, path, text)
         if item is op.body_input:
             found.append((item, data))
         else:
@@ -1046,8 +1081,9 @@ def _loads(text: str) -> Any:
         return _NOT_JSON
 
 
-def _input_error(app_ctx, service, op, text: str) -> NoReturn:
-    command = _service_command(app_ctx, service, "call", op.command, "--help")
+def _input_error(ctx, service, op, text: str) -> NoReturn:
+    app_ctx = ctx_of(ctx)
+    command = _operation_command(ctx, service, op, "--help")
     _usage(app_ctx, _line(text), help=f"`{command}` lists its inputs")
 
 
@@ -1087,8 +1123,10 @@ _AUTH = {
 
 def _help(app_ctx: AppContext, service: services.Service, op: services.Operation, ctx) -> None:
     output = app_ctx.output
+    verb = ctx.command.name
+    auth = "hotkey" if verb == "key" else op.auth
     if output.json_mode:
-        output.value(_definition(op, service.tool(op.id)))
+        output.value(_definition(op, service.tool(op.id)) | {"auth": auth})
         return
     reserved = {flag for param in ctx.command.params for flag in param.opts}
     rows = []
@@ -1126,21 +1164,13 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
                 )
             ]
         )
-    command = _service_command(app_ctx, service, "call", op.command)
-    output.detail(
-        _line(op.command),
-        {
-            **_fields(
-                {"summary": op.summary, "description": op.description, "auth": _AUTH[op.auth]}
-            ),
-            # The user's own names stay as typed; only the service's input names are cleaned.
-            "usage": " ".join([command, *map(_line, needed), "[INPUTS]"]),
-            "or": _service_command(
-                app_ctx, service, "call", op.command, "--inputs", _line(_example(op))
-            ),
-        },
-        link_urls=False,
-    )
+    command = _operation_command(ctx, service, op)
+    fields = _fields({"summary": op.summary, "description": op.description, "auth": _AUTH[auth]})
+    fields["usage"] = command
+    if rows:
+        fields["usage"] = " ".join([command, *map(_line, needed), "[INPUTS]"])
+        fields["or"] = _operation_command(ctx, service, op, "--inputs", _line(_example(op)))
+    output.detail(_line(op.command), fields, link_urls=False)
     if rows:
         typer.echo()
         output.columns(
@@ -1149,6 +1179,12 @@ def _help(app_ctx: AppContext, service: services.Service, op: services.Operation
             rows,
             link_urls=False,
         )
+
+
+def _operation_command(ctx, service, op, *args):
+    verb = ctx.command.name
+    action = ctx.params["operation"] if verb == "key" else op.command
+    return _service_command(ctx_of(ctx), service, verb, action, *args)
 
 
 def _example(op: services.Operation) -> str:

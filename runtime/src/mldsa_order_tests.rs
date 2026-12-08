@@ -511,3 +511,439 @@ fn derived_protection_requires_cancelling_classical_proxy_orders() {
         assert_eq!(Balances::free_balance(&owner), before);
     });
 }
+
+// PROTECTED_REGRESSION: limit-order maker debits cannot reap the maker or wipe ApprovedOrders; changes require explicit human approval.
+#[test]
+fn order_execution_cannot_reap_maker_or_wipe_remaining_approved_orders() {
+    mldsa::with_profiles(|| {
+        let netuid = NetUid::from(43u16);
+        SubtensorModule::init_new_network(netuid, 100);
+        pallet_subtensor::SubnetMechanism::<Runtime>::insert(netuid, 0);
+        pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
+        pallet_subtensor::SubnetTAO::<Runtime>::insert(netuid, TaoBalance::new(2_000_000_000_000));
+        pallet_subtensor::SubnetAlphaIn::<Runtime>::insert(
+            netuid,
+            AlphaBalance::new(2_000_000_000_000),
+        );
+        let maker = AccountId::from(pair(95).public());
+        let relayer = AccountId::from(pair(96).public());
+        let fee_recipient = AccountId::from(pair(97).public());
+        let intermediary: AccountId = LimitOrdersPalletId::get().into_account_truncating();
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &maker, &maker
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &intermediary,
+            &LimitOrdersPalletHotkey::get()
+        ));
+        let _ = Balances::make_free_balance_be(&relayer, TaoBalance::new(10_000_000_000));
+        let _ = Balances::make_free_balance_be(&fee_recipient, TaoBalance::new(10_000_000_000));
+        let _ = Balances::make_free_balance_be(&intermediary, TaoBalance::new(1_000_000_000));
+        pallet_limit_orders::LimitOrdersEnabled::<Runtime>::put(true);
+
+        let ed = subtensor_runtime_common::Token::to_u64(&ExistentialDeposit::get());
+        let order_amount = 1_000_000_000u64;
+        // Fund maker with exact `order_amount` (0 leftover above ED -> AllowDeath would reap it).
+        let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(order_amount));
+        assert_eq!(frame_system::Account::<Runtime>::get(&maker).providers, 1);
+
+        let order = VersionedOrder::V1(Order {
+            signer: maker.clone(),
+            hotkey: maker.clone(),
+            netuid,
+            order_type: OrderType::LimitBuy,
+            amount: order_amount,
+            limit_price: 2_000_000_000,
+            expiry: u64::MAX,
+            fee_rate: Perbill::from_percent(1),
+            fee_recipient: fee_recipient.clone(),
+            relayer: None,
+            max_slippage: None,
+            chain_id: ConfigurableChainId::get(),
+            partial_fills_enabled: false,
+        });
+        assert_ok!(LimitOrders::authorize_order(
+            RuntimeOrigin::signed(maker.clone()),
+            order.clone().with_nonce(0).unwrap()
+        ));
+        assert_ok!(LimitOrders::authorize_order(
+            RuntimeOrigin::signed(maker.clone()),
+            order.clone().with_nonce(1).unwrap()
+        ));
+        let proof0 = AuthorizedOrder {
+            order: order.clone(),
+            nonce: 0,
+            partial_fill: None,
+            authorization: OrderAuthorization::AccountApproved,
+        };
+
+        // 1. Single execution (`execute_orders`) would try to take 1% fee from remaining ED -> rejected, maker stays alive and approvals survive.
+        assert_noop!(
+            LimitOrders::execute_orders(
+                RuntimeOrigin::signed(relayer.clone()),
+                unified_orders(vec![proof0.clone()].try_into().unwrap()),
+                true
+            ),
+            pallet_subtensor::Error::<Runtime>::InsufficientTaoBalance
+        );
+        assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+        assert!(LimitOrders::approved_order(&maker, 0).is_some());
+        assert!(LimitOrders::approved_order(&maker, 1).is_some());
+
+        // 2. Batched execution (`execute_batched_orders`) collects `order_amount` via keep-alive -> rejected, maker stays alive and approvals survive.
+        assert_noop!(
+            LimitOrders::execute_batched_orders(
+                RuntimeOrigin::signed(relayer.clone()),
+                netuid,
+                unified_orders(vec![proof0.clone()].try_into().unwrap())
+            ),
+            pallet_subtensor::Error::<Runtime>::InsufficientTaoBalance
+        );
+        assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+        assert!(LimitOrders::approved_order(&maker, 0).is_some());
+        assert!(LimitOrders::approved_order(&maker, 1).is_some());
+
+        // 3. Topping up by ED lets order 0 execute cleanly while keeping maker alive and preserving order 1.
+        let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(order_amount + ed));
+        assert_ok!(LimitOrders::execute_batched_orders(
+            RuntimeOrigin::signed(relayer),
+            netuid,
+            unified_orders(vec![proof0].try_into().unwrap())
+        ));
+        assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+        assert_eq!(Balances::free_balance(&maker), TaoBalance::new(ed));
+        assert!(LimitOrders::approved_order(&maker, 1).is_some());
+    });
+}
+
+#[test]
+fn linked_full_buyback_and_zero_fee_direct_buy_respect_existential_deposit() {
+    use codec::Encode as _;
+    use pallet_limit_orders::{OrderAmount, OrderSignature, OrderV2, SignedOrder};
+    use sp_core::Pair as _;
+
+    for batched in [false, true] {
+        mldsa::with_profiles(|| {
+            let netuid_sell = NetUid::from(44u16);
+            let netuid_buy = NetUid::from(45u16);
+            for netuid in [netuid_sell, netuid_buy] {
+                SubtensorModule::init_new_network(netuid, 100);
+                pallet_subtensor::SubnetMechanism::<Runtime>::insert(netuid, 0);
+                pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
+                let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+                let _ = Balances::make_free_balance_be(
+                    &subnet_account,
+                    TaoBalance::new(2_000_000_000_000),
+                );
+                pallet_subtensor::SubnetTAO::<Runtime>::insert(
+                    netuid,
+                    TaoBalance::new(2_000_000_000_000),
+                );
+                pallet_subtensor::SubnetAlphaIn::<Runtime>::insert(
+                    netuid,
+                    AlphaBalance::new(2_000_000_000_000),
+                );
+            }
+            let maker_pair = pair(98);
+            let maker = AccountId::from(maker_pair.public());
+            let relayer = AccountId::from(pair(99).public());
+            let intermediary: AccountId = LimitOrdersPalletId::get().into_account_truncating();
+            assert_ok!(SubtensorModule::create_account_if_non_existent(
+                &maker, &maker
+            ));
+            assert_ok!(SubtensorModule::create_account_if_non_existent(
+                &intermediary,
+                &LimitOrdersPalletHotkey::get()
+            ));
+            let _ = Balances::make_free_balance_be(&relayer, TaoBalance::new(10_000_000_000));
+            let _ = Balances::make_free_balance_be(&intermediary, TaoBalance::new(1_000_000_000));
+            pallet_limit_orders::LimitOrdersEnabled::<Runtime>::put(true);
+
+            let ed = subtensor_runtime_common::Token::to_u64(&ExistentialDeposit::get());
+            let sign_sr = |order: VersionedOrder<AccountId>| SignedOrder {
+                signature: OrderSignature::Sr25519(maker_pair.sign(&order.encode())),
+                order,
+                partial_fill: None,
+            };
+
+            // 1. Zero-fee direct buy for exact full free balance (no ED headroom) must fail
+            //    up front instead of silently staking `amount - ed` under `Fulfilled`.
+            let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(1_000_000_000));
+            let zero_fee_buy = VersionedOrder::V1(Order {
+                signer: maker.clone(),
+                hotkey: maker.clone(),
+                netuid: netuid_buy,
+                order_type: OrderType::LimitBuy,
+                amount: 1_000_000_000,
+                limit_price: 2_000_000_000,
+                expiry: u64::MAX,
+                fee_rate: Perbill::zero(),
+                fee_recipient: intermediary.clone(),
+                relayer: None,
+                max_slippage: None,
+                chain_id: ConfigurableChainId::get(),
+                partial_fills_enabled: false,
+            });
+            assert_noop!(
+                LimitOrders::execute_orders(
+                    RuntimeOrigin::signed(relayer.clone()),
+                    vec![sign_sr(zero_fee_buy)].try_into().unwrap(),
+                    true
+                ),
+                pallet_subtensor::Error::<Runtime>::NotEnoughBalanceToStake
+            );
+
+            // 2. A zero-TAO maker holding only alpha executes a sell + 100% linked buy-back
+            //    cleanly in both single and batched modes while keeping exact ED alive.
+            let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(0));
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &maker,
+                &maker,
+                netuid_sell,
+                AlphaBalance::new(1_000_000_000),
+            );
+            let sell = VersionedOrder::V2(OrderV2 {
+                signer: maker.clone(),
+                hotkey: maker.clone(),
+                netuid: netuid_sell,
+                order_type: OrderType::TakeProfit,
+                amount: OrderAmount::Fixed(1_000_000_000),
+                limit_price: 0,
+                expiry: u64::MAX,
+                fee_rate: Perbill::zero(),
+                fee_recipient: intermediary.clone(),
+                relayer: None,
+                max_slippage: None,
+                chain_id: ConfigurableChainId::get(),
+                partial_fills_enabled: false,
+                has_linked_order: true,
+            });
+            let sell_id = LimitOrders::derive_order_id(&sell);
+            let buy_back = VersionedOrder::V2(OrderV2 {
+                signer: maker.clone(),
+                hotkey: maker.clone(),
+                netuid: netuid_buy,
+                order_type: OrderType::LimitBuy,
+                amount: OrderAmount::LinkedPercentage {
+                    provider: sell_id,
+                    pct: Perbill::one(),
+                },
+                limit_price: 2_000_000_000,
+                expiry: u64::MAX,
+                fee_rate: Perbill::from_percent(1),
+                fee_recipient: intermediary.clone(),
+                relayer: None,
+                max_slippage: None,
+                chain_id: ConfigurableChainId::get(),
+                partial_fills_enabled: false,
+                has_linked_order: false,
+            });
+            let sell_signed = sign_sr(sell);
+            let buy_signed = sign_sr(buy_back);
+            if batched {
+                assert_ok!(LimitOrders::execute_orders(
+                    RuntimeOrigin::signed(relayer.clone()),
+                    vec![sell_signed].try_into().unwrap(),
+                    true
+                ));
+                assert_ok!(LimitOrders::execute_batched_orders(
+                    RuntimeOrigin::signed(relayer),
+                    netuid_buy,
+                    vec![buy_signed].try_into().unwrap()
+                ));
+            } else {
+                assert_ok!(LimitOrders::execute_orders(
+                    RuntimeOrigin::signed(relayer),
+                    vec![sell_signed, buy_signed].try_into().unwrap(),
+                    true
+                ));
+            }
+            assert_eq!(Balances::free_balance(&maker), TaoBalance::new(ed));
+            assert!(frame_system::Account::<Runtime>::contains_key(&maker));
+            assert!(
+                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                    &maker, &maker, netuid_buy
+                ) > AlphaBalance::new(0)
+            );
+        });
+    }
+}
+
+// PROTECTED_REGRESSION: underfunded linked buy orders must revert in runtime execution instead of partially filling for dust and marking Fulfilled; changes require explicit human approval.
+#[test]
+fn underfunded_linked_buy_reverts_and_preserves_state_in_runtime() {
+    use codec::Encode as _;
+    use pallet_limit_orders::{OrderAmount, OrderSignature, OrderV2, SignedOrder};
+    use sp_core::Pair as _;
+
+    for batched in [false, true] {
+        mldsa::with_profiles(|| {
+            let netuid_sell = NetUid::from(46u16);
+            let netuid_buy = NetUid::from(47u16);
+            for netuid in [netuid_sell, netuid_buy] {
+                SubtensorModule::init_new_network(netuid, 100);
+                pallet_subtensor::SubnetMechanism::<Runtime>::insert(netuid, 0);
+                pallet_subtensor::SubtokenEnabled::<Runtime>::insert(netuid, true);
+                let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+                let _ = Balances::make_free_balance_be(
+                    &subnet_account,
+                    TaoBalance::new(2_000_000_000_000),
+                );
+                pallet_subtensor::SubnetTAO::<Runtime>::insert(
+                    netuid,
+                    TaoBalance::new(2_000_000_000_000),
+                );
+                pallet_subtensor::SubnetAlphaIn::<Runtime>::insert(
+                    netuid,
+                    AlphaBalance::new(2_000_000_000_000),
+                );
+            }
+            let maker_pair = pair(96);
+            let maker = AccountId::from(maker_pair.public());
+            let counterparty_pair = pair(97);
+            let counterparty = AccountId::from(counterparty_pair.public());
+            let relayer = AccountId::from(pair(99).public());
+            let intermediary: AccountId = LimitOrdersPalletId::get().into_account_truncating();
+            for acc in [&maker, &counterparty] {
+                assert_ok!(SubtensorModule::create_account_if_non_existent(acc, acc));
+            }
+            assert_ok!(SubtensorModule::create_account_if_non_existent(
+                &intermediary,
+                &LimitOrdersPalletHotkey::get()
+            ));
+            let _ = Balances::make_free_balance_be(&relayer, TaoBalance::new(10_000_000_000));
+            let _ = Balances::make_free_balance_be(&intermediary, TaoBalance::new(1_000_000_000));
+            let _ = Balances::make_free_balance_be(&counterparty, TaoBalance::new(1_000_000_000));
+            let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(0));
+            pallet_limit_orders::LimitOrdersEnabled::<Runtime>::put(true);
+
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &maker,
+                &maker,
+                netuid_sell,
+                AlphaBalance::new(1_000_000_000),
+            );
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &counterparty,
+                &counterparty,
+                netuid_buy,
+                AlphaBalance::new(1_000_000_000),
+            );
+
+            let sell = VersionedOrder::V2(OrderV2 {
+                signer: maker.clone(),
+                hotkey: maker.clone(),
+                netuid: netuid_sell,
+                order_type: OrderType::TakeProfit,
+                amount: OrderAmount::Fixed(1_000_000_000),
+                limit_price: 0,
+                expiry: u64::MAX,
+                fee_rate: Perbill::zero(),
+                fee_recipient: intermediary.clone(),
+                relayer: None,
+                max_slippage: None,
+                chain_id: ConfigurableChainId::get(),
+                partial_fills_enabled: false,
+                has_linked_order: true,
+            });
+            let sell_id = LimitOrders::derive_order_id(&sell);
+            let sell_signed = SignedOrder {
+                signature: OrderSignature::Sr25519(maker_pair.sign(&sell.encode())),
+                order: sell,
+                partial_fill: None,
+            };
+            assert_ok!(LimitOrders::execute_orders(
+                RuntimeOrigin::signed(relayer.clone()),
+                vec![sell_signed].try_into().unwrap(),
+                true
+            ));
+
+            // Maker withdraws nearly all TAO, leaving only ED + 1 rao.
+            let ed = subtensor_runtime_common::Token::to_u64(&ExistentialDeposit::get());
+            let dust_remaining = ed.saturating_add(1);
+            let _ = Balances::make_free_balance_be(&maker, TaoBalance::new(dust_remaining));
+
+            let buy_back = VersionedOrder::V2(OrderV2 {
+                signer: maker.clone(),
+                hotkey: maker.clone(),
+                netuid: netuid_buy,
+                order_type: OrderType::LimitBuy,
+                amount: OrderAmount::LinkedPercentage {
+                    provider: sell_id,
+                    pct: Perbill::one(),
+                },
+                limit_price: 2_000_000_000,
+                expiry: u64::MAX,
+                fee_rate: Perbill::zero(),
+                fee_recipient: intermediary.clone(),
+                relayer: None,
+                max_slippage: None,
+                chain_id: ConfigurableChainId::get(),
+                partial_fills_enabled: false,
+                has_linked_order: false,
+            });
+            let buy_id = LimitOrders::derive_order_id(&buy_back);
+            let buy_signed = SignedOrder {
+                signature: OrderSignature::Sr25519(maker_pair.sign(&buy_back.encode())),
+                order: buy_back,
+                partial_fill: None,
+            };
+
+            if batched {
+                let offset_sell = VersionedOrder::V2(OrderV2 {
+                    signer: counterparty.clone(),
+                    hotkey: counterparty.clone(),
+                    netuid: netuid_buy,
+                    order_type: OrderType::TakeProfit,
+                    amount: OrderAmount::Fixed(1_000_000_000),
+                    limit_price: 0,
+                    expiry: u64::MAX,
+                    fee_rate: Perbill::zero(),
+                    fee_recipient: intermediary.clone(),
+                    relayer: None,
+                    max_slippage: None,
+                    chain_id: ConfigurableChainId::get(),
+                    partial_fills_enabled: false,
+                    has_linked_order: false,
+                });
+                let offset_signed = SignedOrder {
+                    signature: OrderSignature::Sr25519(
+                        counterparty_pair.sign(&offset_sell.encode()),
+                    ),
+                    order: offset_sell,
+                    partial_fill: None,
+                };
+                assert_noop!(
+                    LimitOrders::execute_batched_orders(
+                        RuntimeOrigin::signed(relayer),
+                        netuid_buy,
+                        vec![buy_signed, offset_signed].try_into().unwrap()
+                    ),
+                    pallet_subtensor::Error::<Runtime>::InsufficientTaoBalance
+                );
+            } else {
+                assert_noop!(
+                    LimitOrders::execute_orders(
+                        RuntimeOrigin::signed(relayer),
+                        vec![buy_signed].try_into().unwrap(),
+                        true
+                    ),
+                    pallet_subtensor::Error::<Runtime>::NotEnoughBalanceToStake
+                );
+            }
+
+            assert_eq!(
+                Balances::free_balance(&maker),
+                TaoBalance::new(dust_remaining)
+            );
+            assert!(pallet_limit_orders::LinkedOutputs::<Runtime>::get(sell_id).is_some());
+            assert!(pallet_limit_orders::Orders::<Runtime>::get(buy_id).is_none());
+            assert_eq!(
+                SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                    &maker, &maker, netuid_buy
+                ),
+                AlphaBalance::new(0)
+            );
+        });
+    }
+}
