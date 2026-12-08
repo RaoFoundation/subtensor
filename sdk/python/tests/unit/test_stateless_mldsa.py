@@ -345,7 +345,7 @@ async def test_explicit_nonce_can_release_a_gap_below_a_higher_pin():
     key = Keypair.create_from_uri("//Alice")
     address = key.ss58_address
     conn, _ = connection(key, pending=63)
-    assert conn.pin_unreserved_nonce(address, 64)
+    assert await conn.pin_unreserved_nonce(address, 64)
     conn.sign_without_nonce_tracking = AsyncMock(side_effect=ValueError("signing refused"))
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
@@ -365,10 +365,10 @@ async def test_unwatched_reservations_track_only_explicit_gaps():
         assert await cache.next_for("account") == nonce
     assert cache._gaps == {}
     assert cache._released == {}
-    assert not cache.pin_if_unreserved("account", 510)
-    assert cache.pin_if_unreserved("account", 514)
-    assert cache.pin_if_unreserved("account", 512)
-    assert not cache.pin_if_unreserved("account", 512)
+    assert not await cache.pin_if_unreserved("account", 510)
+    assert await cache.pin_if_unreserved("account", 514)
+    assert await cache.pin_if_unreserved("account", 512)
+    assert not await cache.pin_if_unreserved("account", 512)
     assert cache._gaps["account"] == [range(511, 512), range(513, 514)]
 
 
@@ -376,11 +376,21 @@ async def test_rpc_nonce_progress_retires_explicit_gaps_without_releasing_pins()
     request = AsyncMock(return_value=0)
     cache = NonceCache(SimpleNamespace(request=request))
     for observed in range(0, 512, 5):
-        assert cache.pin_if_unreserved("account", observed + 4)
+        assert await cache.pin_if_unreserved("account", observed + 4)
         request.return_value = observed + 3
         assert await cache.next_for("account") == observed + 5
         assert cache._gaps["account"] == [range(observed + 3, observed + 4)]
-        assert not cache.pin_if_unreserved("account", observed + 4)
+        assert not await cache.pin_if_unreserved("account", observed + 4)
+
+
+async def test_explicit_only_submissions_prune_old_gaps_without_an_inclusion_watch():
+    request = AsyncMock(return_value=0)
+    cache = NonceCache(SimpleNamespace(request=request))
+    for observed in range(0, 512, 5):
+        request.return_value = observed
+        assert await cache.pin_if_unreserved("account", observed + 4)
+        assert cache._gaps["account"] == [range(observed, observed + 4)]
+        assert not await cache.pin_if_unreserved("account", observed + 4)
 
 
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])

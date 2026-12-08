@@ -118,11 +118,7 @@ class NonceCache:
             raise ValueError("nonce reservation must contain at least one transaction")
         async with self._lock:
             observed = await self._session.request("account_nextIndex", [address])
-            gaps = self._gaps.get(address)
-            if gaps and gaps[0].start < observed:
-                # Gaps contain only unreserved nonces. Trimming them never
-                # releases an outstanding transaction's nonce.
-                self._remove_gaps(address, 0, observed)
+            self._prune_observed_gaps(address, observed)
             released = self._released.get(address, set())
             released.difference_update(nonce for nonce in tuple(released) if nonce < observed)
             if released:
@@ -153,6 +149,13 @@ class NonceCache:
         self._released.get(address, set()).difference_update(range(first, end))
         self._tokens[address] = object()
 
+    def _prune_observed_gaps(self, address: str, observed: int) -> None:
+        # Gaps contain only unreserved nonces. Trimming them never releases
+        # an outstanding transaction's nonce.
+        gaps = self._gaps.get(address)
+        if gaps and gaps[0].start < observed:
+            self._remove_gaps(address, 0, observed)
+
     def _remove_gaps(self, address: str, first: int, end: int) -> None:
         gaps = self._gaps.get(address)
         if not gaps:
@@ -175,8 +178,11 @@ class NonceCache:
         """Record an explicitly-chosen nonce for the account."""
         self._record_reservation(address, nonce, 1, explicit=True)
 
-    def pin_if_unreserved(self, address: str, nonce: int) -> bool:
+    async def pin_if_unreserved(self, address: str, nonce: int) -> bool:
         """Pin an explicit nonce and report whether the caller owns the pin."""
+        if self._gaps.get(address):
+            observed = await self._session.request("account_nextIndex", [address])
+            self._prune_observed_gaps(address, observed)
         if (
             nonce <= self._nonces.get(address, -1)
             and nonce not in self._released.get(address, ())

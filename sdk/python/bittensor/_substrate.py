@@ -843,7 +843,7 @@ class RpcSubstrate:
                 if nonce is None:
                     nonce = await self.raw.get_account_next_index(address)
                     reservation = (nonce, 1)
-                elif self.raw.pin_unreserved_nonce(address, nonce):
+                elif await self.raw.pin_unreserved_nonce(address, nonce):
                     reservation = (nonce, 1)
             era = _era(period, era_start, era_start_hash) if period is not None else None
             if nonce is not None and (
