@@ -1,6 +1,7 @@
 """A shielded carrier is only broadcast while its key can still be accepted."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -11,11 +12,13 @@ from bittensor._substrate import RpcSubstrate
 from bittensor._transport.errors import RpcPolicyRejection
 from bittensor.cli.context import _can_pay_fee_in_alpha
 from bittensor.cli.main import app
+from bittensor.cli.output import Output
+from bittensor.error_map import ErrorCode
 from bittensor.executor import Executor
 from bittensor.ledger import LedgerSigner
 from bittensor.result import ChainError, ExtrinsicResult, RpcPolicyError
 from bittensor.sp_core import Keypair
-from tests.harness.fake_substrate import FakeSubstrate
+from tests.harness.fake_substrate import FakeSubstrate, success_result
 from tests.harness.samples import ALICE, dev_wallet
 from tests.unit import test_cli
 from tests.unit.test_ledger_signer import FakeDevice
@@ -42,6 +45,7 @@ async def test_key_is_read_after_the_inner_approval(
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     sign = substrate.sign_extrinsic
+    submit_carrier = substrate.submit
     stages = []
 
     async def slow_sign(*args, **kwargs):
@@ -49,12 +53,17 @@ async def test_key_is_read_after_the_inner_approval(
         substrate.block += signing_blocks
         return await sign(*args, **kwargs)
 
+    async def record_submit(*args, **kwargs):
+        stages.append(getattr(signer, "shield_stage", None))
+        return await submit_carrier(*args, **kwargs)
+
     async def blocks(*, finalized=False):
         while True:
             yield {"header": {"number": substrate.block}}
             substrate.block += 1
 
     monkeypatch.setattr(substrate, "sign_extrinsic", slow_sign)
+    monkeypatch.setattr(substrate, "submit", record_submit)
     monkeypatch.setattr(substrate, "blocks", blocks)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
@@ -76,7 +85,7 @@ async def test_key_is_read_after_the_inner_approval(
         await submit
         assert substrate.submissions[-1][2]["shield_key_expires_at"] == expires_at
     if ledger:
-        assert stages == [1]
+        assert stages == [1, 2]
         # A reused signer must not label its next request as part of this pair.
         assert signer.shield_stage == 0
 
@@ -92,7 +101,7 @@ async def stalled_blocks(*, finalized=False):
 
 
 @pytest.mark.parametrize("ledger", [False, True])
-async def test_missing_key_fails_before_a_person_approves(monkeypatch, ledger):
+async def test_missing_key_fails_before_signing(monkeypatch, ledger):
     substrate = FakeSubstrate()
     released, cleared = [], []
     monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
@@ -110,10 +119,8 @@ async def test_missing_key_fails_before_a_person_approves(monkeypatch, ledger):
             wait_for_inclusion=False,
             wait_for_finalization=False,
         )
-    # A local key signs first; the pair was never reserved, so its pinned
-    # nonce is forgotten. A person is not asked at all.
-    assert substrate.sign_extrinsic.await_count == int(not ledger)
-    assert (released, cleared) == ([], [] if ledger else [signer.ss58_address])
+    substrate.sign_extrinsic.assert_not_awaited()
+    assert (released, cleared) == ([], [])
 
 
 @pytest.mark.parametrize("blocks", [no_blocks, stalled_blocks])
@@ -134,6 +141,50 @@ async def test_no_new_block_still_submits_with_the_current_key(monkeypatch, bloc
     )
     # The key was read at block 100, where signing left the chain.
     assert substrate.submissions[-1][2]["shield_key_expires_at"] == 103
+
+
+@pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "stateless-pq"])
+async def test_expired_inner_returns_unused_nonces_before_broadcast(monkeypatch, ledger):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    substrate.finalized = 94  # The inner era ends at 102, the first possible carrier block.
+    monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
+    signer = LedgerSigner() if ledger else mock_key()
+    substrate._nonces[signer.ss58_address] = 63
+    clear = Mock()
+    release = Mock()
+    monkeypatch.setattr(substrate, "clear_nonce_cache", clear)
+    monkeypatch.setattr(substrate, "release_nonce_reservation", release)
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        signer,
+        {},
+        period=8,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.error.name == "ShieldInnerExpired"
+    assert result.error.code is ErrorCode.EXPIRED
+    assert not substrate.submissions
+    if ledger:
+        clear.assert_called_once_with(signer.ss58_address)
+        release.assert_not_called()
+    else:
+        release.assert_called_once_with(signer.ss58_address, 63, 2)
+        clear.assert_not_called()
+
+
+async def test_inner_expiry_waits_for_finality(monkeypatch):
+    substrate = FakeSubstrate()
+    monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=None))
+    monkeypatch.setattr(substrate, "block_time", AsyncMock(return_value=0))
+    finalized = AsyncMock(side_effect=[16, ConnectionError("finality unavailable"), 17, 18])
+    monkeypatch.setattr(substrate, "finalized_block_number", finalized)
+    result = await Executor(substrate)._resolve_shielded_inner(success_result(10), "0xinner", 8)
+    assert not result.success
+    assert result.error.name == "ShieldInnerExpired"
+    assert result.error.code is ErrorCode.EXPIRED
+    assert finalized.await_count == 4
 
 
 async def test_expired_inner_forgets_the_pinned_nonce(monkeypatch):
@@ -304,3 +355,33 @@ def test_unshielded_retry_is_suggested_only_where_the_bare_call_pays_in_alpha(
     result = runner.invoke(app, ["--yes", "--network", "local", *command])
     assert result.exit_code == 1, result.output
     assert ("--no-mev-shield" in result.output) is hint
+
+
+@pytest.mark.parametrize(
+    "name,code,note,explain",
+    [
+        ("BadOrigin", ErrorCode.UNKNOWN, "the chain rejected the call with BadOrigin", "BadOrigin"),
+        ("NewRuntimeError", ErrorCode.UNKNOWN, "error NewRuntimeError", None),
+        ("ShieldKeyExpired", ErrorCode.EXPIRED, "error ShieldKeyExpired", "expired"),
+    ],
+)
+def test_chain_error_displays_named_errors(capsys, name, code, note, explain):
+    Output(json_mode=False).chain_error(ChainError("submission failed", name, code))
+    rendered = capsys.readouterr().err
+    assert note in rendered
+    if explain:
+        assert f"btcli explain {explain}" in rendered
+    else:
+        assert "btcli explain" not in rendered
+
+
+def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
+    fake.mev_key = bytes(1184)
+    fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    result = runner.invoke(
+        app, ["--json", "--dry-run", "--network", "local", *UNSTAKE, "--proxy-for", ALICE]
+    )
+    assert result.exit_code == 0, result.output
+    warnings = " ".join(json.loads(result.output)["warnings"])
+    assert "cannot pay transaction fees in alpha" in warnings
+    assert "--no-mev-shield" not in warnings

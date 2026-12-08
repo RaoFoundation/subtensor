@@ -1494,6 +1494,8 @@ class AppContext:
                         call=plan.call,
                         intent=intent,
                         wallet=wallet,
+                        proxy_for=proxy_for,
+                        proxy_type=force_proxy_type,
                         account_registration=account_registration,
                     )
 

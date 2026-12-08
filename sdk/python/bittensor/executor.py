@@ -1559,9 +1559,8 @@ class Executor:
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
-        if hasattr(keypair, "shield_stage"):
-            # Find a missing Shield before a person approves anything.
-            await self._shield_key()
+        # Find a missing Shield before anything is signed.
+        await self._shield_key()
         await _prepare_shielded_signer(keypair)
         snapshot = (
             await self.substrate.prepare_hashed_snapshot(
@@ -1714,7 +1713,8 @@ class Executor:
         block = included_at
         # Bounded so a wedged node (block_hash never resolving) cannot hang the
         # follow-up forever: ~4 block-times of slack per remaining block.
-        waits_left = _SHIELDED_POLL_ATTEMPTS_PER_BLOCK * (deadline - included_at + 1)
+        max_polls = _SHIELDED_POLL_ATTEMPTS_PER_BLOCK * (deadline - included_at + 1)
+        waits_left = max_polls
         while block <= deadline:
             try:
                 block_hash = await self.substrate.block_hash(block)
@@ -1730,10 +1730,7 @@ class Executor:
             inner = await self.substrate.find_extrinsic(inner_hash, block_hash)
             if inner is not None:
                 if wait_for_finalization:
-                    max_finalization_polls = _SHIELDED_POLL_ATTEMPTS_PER_BLOCK * (
-                        deadline - included_at + 1
-                    )
-                    finalization_polls_left = max_finalization_polls
+                    finalization_polls_left = max_polls
                     finalization_rpc_failures = 0
                     poll_interval = await self.substrate.block_time()
                     while finalization_polls_left > 0:
@@ -1759,7 +1756,7 @@ class Executor:
                         if finalization_polls_left <= 0:
                             message = (
                                 f"shielded inner extrinsic at block {block} did not finalize "
-                                f"after {max_finalization_polls} polls"
+                                f"after {max_polls} polls"
                             )
                             raise ChainError(message)
                         await asyncio.sleep(poll_interval)
@@ -1834,13 +1831,26 @@ class Executor:
             block += 1
         if block <= deadline:
             raise ChainError("could not determine whether the shielded inner transaction expired")
-        try:
-            finalized = await self.substrate.finalized_block_number()
-        except Exception as error:
-            raise ChainError(
-                "could not verify shielded inner expiration against finalized state"
-            ) from error
-        if finalized < deadline:
+        poll_interval = await self.substrate.block_time()
+        rpc_failures = 0
+        for attempt in range(max_polls):
+            if attempt:
+                await asyncio.sleep(poll_interval)
+            try:
+                finalized = await asyncio.wait_for(
+                    self.substrate.finalized_block_number(), timeout=max(1.0, poll_interval)
+                )
+            except Exception as error:
+                rpc_failures += 1
+                if rpc_failures >= _SHIELDED_FINALITY_RPC_RETRIES:
+                    raise ChainError(
+                        "could not verify shielded inner expiration against finalized state"
+                    ) from error
+            else:
+                if finalized >= deadline:
+                    break
+                rpc_failures = 0
+        else:
             raise ChainError("shielded inner expiration is not yet finalized")
         message = (
             "the MEV shield accepted the encrypted submission, but the decrypted "
@@ -1850,7 +1860,7 @@ class Executor:
             outer,
             success=False,
             message=message,
-            error=ChainError(message, "ShieldInnerExpired"),
+            error=ChainError(message, "ShieldInnerExpired", ErrorCode.EXPIRED),
             data={
                 **outer.data,
                 "shield_carrier_fee_rao": outer.fee.rao if outer.fee is not None else None,
