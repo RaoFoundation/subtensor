@@ -326,11 +326,16 @@ class Multisig:
         member = bytes(ss58_decode(public.ss58_address))
         if member not in {bytes(ss58_decode(address)) for address in self.signatories}:
             raise ValueError("the selected signer is not a member of this multisig")
+        from .shielding import burned_registration_requires_shield, registration_shield_default
+
+        substrate = self._client._substrate
+        if await burned_registration_requires_shield(substrate, call):
+            if shielded is False:
+                raise ValueError("burned registration must be submitted MEV-shielded")
+            shielded = True
         composed = await self._client.compose(call)
         if shielded is None:
-            from .shielding import registration_shield_default
-
-            shielded = await registration_shield_default(self._client._substrate, composed)
+            shielded = await registration_shield_default(substrate, composed)
         if (expected_timepoint is not ... or expected_spec_version is not None) and shielded:
             raise ValueError("Pinned multisig approvals must be submitted unshielded")
         guard = {} if expected_timepoint is ... else {"expected_timepoint": expected_timepoint}

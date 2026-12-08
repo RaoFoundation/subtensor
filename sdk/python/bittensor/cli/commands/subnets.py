@@ -591,9 +591,12 @@ def register_subnet(
     coldkey for a neuron slot (UID). When the subnet's collateral lock
     share is zero the full cost is burned/recycled; when it is positive,
     that share is staked and locked as miner collateral (released only
-    through earned emission). The confirm prompt shows the current burn
-    and lock split. The call fails rather than paying more than --max-burn,
-    which defaults to the current cost plus 5%. Check the current cost with
+    through earned emission). The review shows the current burn and collateral
+    split and the absolute cost limit. The default limit uses the quoted cost
+    plus 5% and stays fixed through signing, including with --yes. A separate
+    registration can move the price above that limit before inclusion. Set the
+    same explicit --max-burn for all multisig approvals or for a delayed
+    protected-account registration. Check the current cost with
     `btcli subnets burn-cost`.
 
     Netuid 0 registers on the root network: the cost is fully recycled, no

@@ -104,9 +104,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "batch_set_weights",
         "batch_commit_weights",
         "batch_reveal_weights",
-        # PoW registration — out of scope by design
+        # Legacy uncapped registrations; BurnedRegister sends register_limit.
         "register",
-        # Uncapped registration; BurnedRegister sends register_limit.
         "burned_register",
         # coldkey swap: swap/execute/clear/dispute/release are wrapped by
         # intents; these remain raw — the closed announce calls, deprecated

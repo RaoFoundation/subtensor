@@ -1002,7 +1002,16 @@ def _submit_reserved_announcement(
 
 
 def _submit_protected_announcement(app_ctx: AppContext, intent, record: dict[str, Any]) -> None:
+    from ..intents.registration import needs_explicit_burn_limit
     from .prompt import confirm_wallet
+
+    if needs_explicit_burn_limit(intent):
+        app_ctx.output.error(
+            "delayed burned registration requires an explicit maximum cost",
+            help="use --max-burn, --max-burn-tao, or max_burn_tao on the batch item "
+            "to set a ceiling for the entire delay",
+        )
+        raise typer.Exit(2)
 
     confirm_wallet(
         app_ctx,

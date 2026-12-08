@@ -41,6 +41,7 @@ from .intents import build as build_intent
 from .intents._money import UNBOUNDED, gamma_from_units
 from .intents.base import BuiltCall, IntentPreflight
 from .intents.proxy import check_proxy_type
+from .intents.registration import needs_explicit_burn_limit
 from .multisig import merge_approval_metadata, multisig_deposit_rao
 from .receiving import account_for_read, coerce_payment_address
 from .registration_sponsorship import (
@@ -57,7 +58,11 @@ from .result import (
     chain_error_from_dispatch,
 )
 from .settings import DEFAULT_ERA_PERIOD, MEV_SHIELD_ERA_PERIOD
-from .shielding import contains_account_registration, registration_shield_default
+from .shielding import (
+    burned_registration_requires_shield,
+    contains_account_registration,
+    registration_shield_default,
+)
 from .signing import (
     WalletLike,
     as_wallet,
@@ -270,7 +275,7 @@ async def _compose_nested_intent_call(substrate, intent, wallet, *, wrapper: str
     Dispatch wrappers must propagate the metadata: an outer atomic batch must
     reject an inner guarded batch before a proxy or multisig consumes approval.
     """
-    call, extras = await _compose_intent_call(substrate, intent, wallet)
+    call, extras = await _compose_intent_call(substrate, intent, wallet, nested=True)
     if extras.get("hashed_registration"):
         raise ValueError(
             "register the hashed recipient first using a direct sponsor wallet; "
@@ -286,8 +291,21 @@ async def _compose_intent_call(
     *,
     proxy_for: Optional[str] = None,
     proxy_type: Optional[str] = None,
+    nested: bool = False,
 ) -> tuple[Any, dict]:
     """Compose semantic call -> sudo -> proxy -> execution adapter."""
+    # Older announced payloads may still need to be reconstructed for replay.
+    if (
+        not nested
+        and intent.op
+        in {
+            "multisig_execute",
+            "multisig_threshold_1",
+            "multisig_approve",
+        }
+        and needs_explicit_burn_limit(intent)
+    ):
+        raise ValueError("multisig burned registration requires an explicit max_burn_tao")
     proxy_for = await account_for_read(substrate, proxy_for)
     extras: dict = {"proxy_for": proxy_for} if proxy_for is not None else {}
     semantic = await _coerce_addresses(substrate, intent.semantic_intent())
@@ -1902,6 +1920,10 @@ class Executor:
         without public fallback, like :meth:`submit_shielded`.
         """
         self._enforce_raw_call(policy)
+        if await burned_registration_requires_shield(self.substrate, call):
+            if shielded is False:
+                raise ValueError("burned registration must be submitted MEV-shielded")
+            shielded = True
         composed = await self.substrate.compose(call)
         if shielded is None:
             shielded = await registration_shield_default(self.substrate, composed)

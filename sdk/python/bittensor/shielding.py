@@ -17,6 +17,12 @@ ACCOUNT_REGISTRATION_CALLS = frozenset(
     }
 )
 
+UNCAPPED_BURNED_REGISTRATION_CALLS = frozenset(
+    {("SubtensorModule", "register"), ("SubtensorModule", "burned_register")}
+)
+CAPPED_BURNED_REGISTRATION_CALLS = frozenset({("SubtensorModule", "register_limit")})
+
+
 # Only recurse through RuntimeCall arguments, never arbitrary descriptor/data fields.
 _SINGLE_CALL_WRAPPERS = frozenset(
     {
@@ -41,6 +47,11 @@ _SINGLE_CALL_WRAPPERS = frozenset(
 
 async def contains_account_registration(substrate, call: Any) -> bool:
     """Recognize registration in builders, decoded calls and composed SCALE calls."""
+    return await contains_call(substrate, call, ACCOUNT_REGISTRATION_CALLS)
+
+
+async def contains_call(substrate, call: Any, targets: frozenset[tuple[str, str]]) -> bool:
+    """Match the call or any RuntimeCall argument against a set of pallet/function pairs."""
     decoded = _call_dict(call)
     if decoded is None and isinstance(call, dict) and len(call) == 1:
         # RuntimeCall enum input: {"Utility": {"batch_all": {"calls": [...]}}}.
@@ -59,7 +70,7 @@ async def contains_account_registration(substrate, call: Any) -> bool:
             return False
         decoded = await substrate.decode_scale("Call", data)
     pair = (decoded["call_module"], decoded["call_function"])
-    if pair in ACCOUNT_REGISTRATION_CALLS:
+    if pair in targets:
         return True
     children = []
     if pair in _SINGLE_CALL_WRAPPERS:
@@ -69,9 +80,18 @@ async def contains_account_registration(substrate, call: Any) -> bool:
     elif pair[0] == "Utility" and pair[1] in {"batch", "batch_all", "force_batch"}:
         children = _arg_value(decoded, "calls") or []
     for child in children:
-        if child is not None and await contains_account_registration(substrate, child):
+        if child is not None and await contains_call(substrate, child, targets):
             return True
     return False
+
+
+async def burned_registration_requires_shield(substrate, call: Any) -> bool:
+    """Require a capped registration when submitting fresh raw calls."""
+    if await contains_call(substrate, call, UNCAPPED_BURNED_REGISTRATION_CALLS):
+        raise ValueError(
+            "use SubtensorModule.register_limit with limit_price in RAO for burned registration"
+        )
+    return await contains_call(substrate, call, CAPPED_BURNED_REGISTRATION_CALLS)
 
 
 async def registration_shield_default(substrate, call: Any) -> bool:

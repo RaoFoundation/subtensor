@@ -55,7 +55,12 @@ import typer
 
 from .. import calls
 from ..executor import nest_origin_wrappers
-from ..shielding import ACCOUNT_REGISTRATION_CALLS, contains_account_registration
+from ..shielding import (
+    ACCOUNT_REGISTRATION_CALLS,
+    UNCAPPED_BURNED_REGISTRATION_CALLS,
+    burned_registration_requires_shield,
+    contains_call,
+)
 from . import multisig_helpers as ms_helpers
 from .call_names import resolve_builder_params
 from .context import ctx_of
@@ -63,9 +68,6 @@ from .globals import with_tx_globals
 from .prompt import replay_command
 
 _MAX_SHOWN = 80  # truncate long param values (e.g. a wasm blob) in dry-run output
-
-# Raw-only calls that share a shield-required intent's chain path.
-_SHIELD_REQUIRED_RAW_CALLS = frozenset({("SubtensorModule", "burned_register")})
 
 
 def _shield_policy_for_target(target: str) -> tuple[bool, bool]:
@@ -81,7 +83,7 @@ def _shield_policy_for_target(target: str) -> tuple[bool, bool]:
     from ..intents import REGISTRY
 
     pair = (pallet, function)
-    if pair in _SHIELD_REQUIRED_RAW_CALLS:
+    if pair in UNCAPPED_BURNED_REGISTRATION_CALLS:
         return True, True
     default = pair in ACCOUNT_REGISTRATION_CALLS
     for cls in REGISTRY.values():
@@ -285,10 +287,22 @@ def call(
     params = resolve_builder_params(app_ctx, target, _load_params(args, args_file))
     shield_default, shield_required = _shield_policy_for_target(target)
 
-    async def _registration_default(client):
-        return await contains_account_registration(client._substrate, builder(**params))
+    async def _registration_policy(client):
+        call = builder(**params)
+        substrate = client._substrate
+        try:
+            registration_required = await burned_registration_requires_shield(substrate, call)
+        except ValueError as error:
+            raise typer.BadParameter(str(error), param_hint="TARGET") from error
+        required = shield_required or registration_required
+        default = (
+            required
+            or shield_default
+            or await contains_call(substrate, call, ACCOUNT_REGISTRATION_CALLS)
+        )
+        return default, required
 
-    shield_default = shield_default or app_ctx.run(_registration_default)
+    shield_default, shield_required = app_ctx.run(_registration_policy)
     shield, shield_forced = app_ctx.resolve_mev_shield(
         default=shield_default, required=shield_required, op=target
     )

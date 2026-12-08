@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from functools import partial
 from typing import Any, Optional, cast
 
@@ -46,9 +47,13 @@ async def neuron_registration_split(substrate, netuid: int) -> tuple[Balance, Ba
     return Balance.from_rao(cost_rao - lock_rao), Balance.from_rao(lock_rao)
 
 
-async def _registration_limit_rao(substrate, netuid: int, multiplier: float) -> int:
+def _limit_at_price(cost_rao: int, tolerance: float) -> int:
+    return int(cost_rao * (1 + Decimal(str(tolerance))))
+
+
+async def _registration_limit_rao(substrate, netuid: int, tolerance: float) -> int:
     cost_raw = await substrate.query(*st.SubtensorModule.Burn, [netuid])
-    return int(int(cost_raw) * multiplier)
+    return _limit_at_price(int(cost_raw), tolerance)
 
 
 def _registration_split_suffix(burn: Balance, lock: Balance) -> str:
@@ -175,6 +180,13 @@ class BurnedRegister(Intent):
             self.max_burn_tao = tao_amount(self.max_burn_tao)
         _check_rate_tolerance(self.rate_tolerance, can_disable=False)
 
+    def pin_limit(self, price: Balance) -> BurnedRegister:
+        if self.max_burn_tao is not None:
+            return self
+        return replace(
+            self, max_burn_tao=Balance.from_rao(_limit_at_price(price.rao, self.rate_tolerance))
+        )
+
     async def build(self, substrate, wallet: Any):
         hotkey = self.hotkey_address(wallet, self.hotkey_ss58)
         params = dict(netuid=self.netuid, hotkey=hotkey)
@@ -183,7 +195,7 @@ class BurnedRegister(Intent):
             params["limit_price"] = cast(Balance, self.max_burn_tao).rao
         else:
             derived["limit_price"] = partial(
-                _registration_limit_rao, substrate, self.netuid, 1 + self.rate_tolerance
+                _registration_limit_rao, substrate, self.netuid, self.rate_tolerance
             )
         return await compose_staking_call(substrate, "register_limit", params, derived=derived)
 
@@ -213,6 +225,33 @@ class BurnedRegister(Intent):
         if self.max_burn_tao is not None:
             return cast(Balance, self.max_burn_tao)
         return UNBOUNDED
+
+
+def has_burned_registration(spec: dict, *, implicit_only: bool = False) -> bool:
+    op = spec.get("op")
+    if op == "burned_register":
+        return not implicit_only or spec.get("max_burn_tao") is None
+    if op == "batch":
+        return any(
+            has_burned_registration(child, implicit_only=implicit_only)
+            for child in spec.get("intents", ())
+        )
+    if op in {"multisig_execute", "multisig_threshold_1", "multisig_approve"}:
+        return has_burned_registration(spec["call"], implicit_only=implicit_only)
+    return False
+
+
+def needs_explicit_burn_limit(intent: Intent) -> bool:
+    if isinstance(intent, BurnedRegister):
+        return intent.max_burn_tao is None
+    if intent.op == "batch":
+        return has_burned_registration(
+            {"op": "batch", "intents": intent.intents}, implicit_only=True
+        )
+    if intent.op in {"multisig_execute", "multisig_threshold_1", "multisig_approve"}:
+        spec = getattr(intent, "call", None)
+        return spec is not None and has_burned_registration(spec, implicit_only=True)
+    return False
 
 
 @register

@@ -1098,6 +1098,50 @@ def test_local_hotkey_name_is_not_valid_ss58():
         ss58_decode("hotkey1")
 
 
+# PROTECTED_REGRESSION: a confirmed registration cap must bound the signed call even if
+# the subnet price rises during confirmation; changes require explicit human approval.
+@pytest.mark.parametrize(
+    "extra,limit",
+    [([], 2_100_000_000), (["--max-burn", "2.05"], 2_050_000_000)],
+)
+def test_burned_registration_uses_the_displayed_cap_after_confirmation(
+    fake, monkeypatch, extra, limit
+):
+    from bittensor.executor import Executor
+    from tests.harness.fake_substrate import success_result
+
+    fake.seed("SubtensorModule", "Burn", [1], 2_000_000_000)
+    fake.seed_default("System", "Account", {"data": {"free": 10**14, "frozen": 0}})
+    fake.mev_key = bytes(1184)
+    fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    calls = []
+
+    def confirm(self, prompt, **_kwargs):
+        fake.seed("SubtensorModule", "Burn", [1], 2_520_000_000)
+
+    async def sign(self, call, *_args, **_kwargs):
+        calls.append(call)
+        return success_result()
+
+    monkeypatch.setattr(cli_context.AppContext, "confirm", confirm)
+    monkeypatch.setattr(Executor, "_submit_encrypted_call", sign)
+    result = invoke("--yes", "subnets", "register", "--netuid", "1", *extra)
+    assert result.exit_code == 0, result.output
+    assert f"{limit / 10**9:.9f} TAO" in result.output
+    assert [call.params["limit_price"] for call in calls] == [limit]
+
+
+def test_saved_multisig_burned_registration_requires_an_explicit_cap(fake, monkeypatch):
+    from bittensor.cli import prompt
+
+    config.add_multisig({"name": "group", "threshold": 2, "signatories": [BOB, BOB_HOT]})
+    monkeypatch.setattr(prompt, "confirm_wallet", lambda *_a, **_kw: None)
+    result = invoke("subnets", "register", "--netuid", "1", "--hotkey", BOB_HOT, "-w", "group")
+    assert result.exit_code == 2, result.output
+    assert "explicit maximum cost" in " ".join(result.output.split())
+    assert not fake.submissions
+
+
 class TestResolveHotkeySs58:
     """Hand-written CLI commands must resolve ``--hotkey`` like generated ``tx``."""
 
