@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn mnemonic_guest_executes_hashed_v1_rotating_targets() {
-        let elf = mnemonic_migration_guest().expect("mnemonic guest");
+        let elf = mnemonic_migration_guest().unwrap();
         let mini: [u8; 32] =
             hex::decode("fac7959dbfe72f052e5a0c3c8d6530f202b02fd8f9f5ca3580ec8deb7797479e")
                 .unwrap()
