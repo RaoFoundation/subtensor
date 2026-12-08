@@ -1952,6 +1952,19 @@ def _protect_create(
         )
         return
 
+    # An announcement made before announcements closed can only finish as announced, whatever
+    # the local record says: an old multisig approval may have announced it.
+    if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)):
+        app_ctx.output.error(
+            "the controller still has a coldkey swap announcement, dispute or recovery lock",
+            help=(
+                f"check it with `btcli wallet swap-check`: finish an executable announcement "
+                f"with `btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}`, or have "
+                f"root reset a dispute or lock, then re-run "
+                f"`btcli proxy protect --wallet {wallet_name}`"
+            ),
+        )
+        raise typer.Exit(2)
     swap_status = record["coldkey_swap"].get("status")
     if swap_status == "awaiting_approval":
         identity = record["coldkey_swap"].get("multisig_announcement")
@@ -1968,19 +1981,6 @@ def _protect_create(
                 f"`btcli proxy protect --wallet {wallet_name}`."
             )
             return
-    # An announcement made before announcements closed can only finish as announced, whatever
-    # the local record says: an old multisig approval may have announced it.
-    if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)):
-        app_ctx.output.error(
-            "the controller still has a coldkey swap announcement, dispute or recovery lock",
-            help=(
-                f"check it with `btcli wallet swap-check`: finish an executable announcement "
-                f"with `btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}`, or have "
-                f"root reset a dispute or lock, then re-run "
-                f"`btcli proxy protect --wallet {wallet_name}`"
-            ),
-        )
-        raise typer.Exit(2)
     # A swap whose receipt was lost, an executed multisig approval, or a swap the
     # owner ran by hand after announcing it leaves the controller empty.
     # Otherwise the swap is still owed.

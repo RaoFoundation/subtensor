@@ -559,7 +559,6 @@ def test_open_announcement_blocks_a_setup_still_awaiting_approval(setup_context)
     chain.swap_approval_only = True
     _protect(ctx)
     assert _record()["coldkey_swap"]["status"] == "awaiting_approval"
-    chain.pending_multisig = False
     chain.legacy_announcement = {"execute_block": 200, "new_coldkey_hash": "0x" + "e4" * 32}
     chain.free = EXISTENTIAL_DEPOSIT
     with pytest.raises(typer.Exit):
