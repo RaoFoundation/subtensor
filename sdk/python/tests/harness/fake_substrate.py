@@ -495,6 +495,7 @@ class FakeSubstrate:
         era_start_hash: Optional[str] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
+        shield_key: Optional[bytes] = None,
         shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,

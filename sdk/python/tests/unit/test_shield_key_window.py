@@ -605,3 +605,61 @@ def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
     warnings = " ".join(json.loads(result.output)["warnings"])
     assert "cannot pay transaction fees in alpha" in warnings
     assert "--no-mev-shield" not in warnings
+
+
+@pytest.mark.parametrize(
+    "height,highest,pending,broadcast",
+    [
+        (101, 101, b"key", True),  # an Aura slot was missed; the key remains pending
+        (101, 102, b"key", False),  # the endpoint is behind its peers
+        (101, 101, b"replacement", False),  # this key is no longer eligible
+        (102, 102, b"key", False),  # the last admissible block already landed
+    ],
+)
+async def test_slot_boundary_rechecks_key_and_rpc_sync(
+    monkeypatch, height, highest, pending, broadcast
+):
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = SimpleNamespace(
+        get_block_number=AsyncMock(side_effect=[101, height]),
+        rpc_request=AsyncMock(return_value={"highestBlock": highest}),
+    )
+    substrate.block_hash = AsyncMock(side_effect=["0xfirst", "0xlatest"])
+    substrate.query = AsyncMock(side_effect=[1213000, pending])
+    substrate.block_time = AsyncMock(return_value=12)
+    sleep = AsyncMock()
+    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1223)
+    monkeypatch.setattr("bittensor._substrate.asyncio.sleep", sleep)
+
+    assert await substrate._shield_carrier_has_time(103, b"key") is broadcast
+
+    sleep.assert_awaited_once()
+    if height == 101 and highest == 101:
+        substrate.query.assert_awaited_with("MevShield", "PendingKey", block_hash="0xlatest")
+
+
+@pytest.mark.parametrize("failed_read", ["reserve_nonce_pair", "block_number", "block_hash"])
+async def test_shield_preparation_failure_proves_nothing_was_broadcast(monkeypatch, failed_read):
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    failure = RpcConnectionError("RPC unavailable before signing")
+    monkeypatch.setattr(substrate, failed_read, AsyncMock(side_effect=failure))
+    release = Mock()
+    monkeypatch.setattr(substrate, "release_nonce_reservation", release)
+    signer = dev_wallet().coldkey
+
+    with pytest.raises(RpcConnectionError) as exc:
+        await Executor(substrate)._submit_encrypted_call(
+            ("System", "remark", {"remark": b""}),
+            signer,
+            {},
+            period=8,
+            wait_for_inclusion=False,
+            wait_for_finalization=False,
+        )
+    assert exc.value.submission_not_broadcast is True
+    assert not substrate.submissions
+    if failed_read == "reserve_nonce_pair":
+        release.assert_not_called()
+    else:
+        release.assert_called_once_with(signer.ss58_address, 0, 2)

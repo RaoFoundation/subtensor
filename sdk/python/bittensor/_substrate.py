@@ -348,6 +348,7 @@ class Substrate(Protocol):
         era_start_hash: Optional[str] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
+        shield_key: Optional[bytes] = None,
         shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
@@ -808,6 +809,7 @@ class RpcSubstrate:
         era_start_hash: Optional[str] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
+        shield_key: Optional[bytes] = None,
         shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
@@ -855,7 +857,7 @@ class RpcSubstrate:
                     ),
                 )
             expired = shield_key_expires_at is not None and not await self._shield_carrier_has_time(
-                shield_key_expires_at
+                shield_key_expires_at, shield_key
             )
         except Exception as error:
             # This includes timing RPC failures after signing. The author RPC
@@ -901,13 +903,12 @@ class RpcSubstrate:
             reset_nonce_cache=reset_nonce_cache,
         )
 
-    async def _shield_carrier_has_time(self, expires_at: int) -> bool:
-        # Use the timestamp and height of the same best block. An RPC can still
-        # report that block while a producer is already building the last valid slot.
-        # The same observation can also mean a missed slot. Err on the side of a
-        # confirmed safe retry when the endpoint cannot distinguish the two.
+    async def _shield_carrier_has_time(
+        self, expires_at: int, shield_key: Optional[bytes] = None
+    ) -> bool:
         head = await self.block_hash()
-        remaining = expires_at - 1 - await self.raw.get_block_number(head)
+        height = await self.raw.get_block_number(head)
+        remaining = expires_at - 1 - height
         if remaining <= 0:
             return False
         timestamp = await self.query("Timestamp", "Now", block_hash=head)
@@ -915,7 +916,34 @@ class RpcSubstrate:
         head_slot = int((timestamp / 1000) // slot_seconds)
         deadline = (head_slot + remaining) * slot_seconds
         margin = min(2.0, slot_seconds / 4)
-        return time.time() < deadline - margin
+        now = time.time()
+        if now < deadline - margin:
+            return True
+        if shield_key is None:
+            return False
+
+        # Let a producer at the expected boundary publish its block. A missed
+        # slot does not consume a key, so confirm eligibility against fresh
+        # state instead of treating the wall-clock estimate as expiry.
+        delay = min(2 * margin, max(0, deadline + margin / 2 - now))
+        if delay:
+            await asyncio.sleep(delay)
+        head = await self.block_hash()
+        height = await self.raw.get_block_number(head)
+        remaining = expires_at - 1 - height
+        if remaining not in (1, 2):
+            return False
+        sync = await self.raw.rpc_request("system_syncState")
+        if int(sync.get("highestBlock") or height) > height:
+            return False
+        item = "PendingKey" if remaining == 1 else "NextKey"
+        value = await self.query("MevShield", item, block_hash=head)
+        if value is None:
+            return False
+        current_key = (
+            bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
+        )
+        return current_key == shield_key
 
     async def prepare(
         self,

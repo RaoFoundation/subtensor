@@ -1569,29 +1569,31 @@ class Executor:
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
     ) -> ExtrinsicResult:
-        # Find a missing Shield before anything is signed.
-        await self._shield_key()
-        await _prepare_shielded_signer(keypair)
-        snapshot = (
-            await self.substrate.prepare_hashed_snapshot(
-                keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
-            )
-            if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
-            else None
-        )
-        owns_pair = snapshot is None or is_stateless_pq(keypair)
         address = keypair.ss58_address
-        nonce = (
-            snapshot.nonce
-            if snapshot is not None
-            else await self.substrate.reserve_nonce_pair(address)
-        )
-        signing_options = (
-            {"hashed_signing_snapshot": snapshot}
-            if snapshot is not None
-            else {"shield_nonce_reserved": True}
-        )
+        owns_pair = False
+        nonce = None
         try:
+            # Find a missing Shield before anything is signed.
+            await self._shield_key()
+            await _prepare_shielded_signer(keypair)
+            snapshot = (
+                await self.substrate.prepare_hashed_snapshot(
+                    keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
+                )
+                if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
+                else None
+            )
+            owns_pair = snapshot is None or is_stateless_pq(keypair)
+            nonce = (
+                snapshot.nonce
+                if snapshot is not None
+                else await self.substrate.reserve_nonce_pair(address)
+            )
+            signing_options = (
+                {"hashed_signing_snapshot": snapshot}
+                if snapshot is not None
+                else {"shield_nonce_reserved": True}
+            )
             # The inner extrinsic must still be valid in its carrier's block.
             # Pin one best-chain era for both approvals, including across a reorg.
             best = await self.substrate.block_number()
@@ -1649,12 +1651,13 @@ class Executor:
                     {"ciphertext": ciphertext},
                 )
             )
-        except BaseException:
-            if owns_pair:
+            if hasattr(keypair, "shield_stage"):
+                keypair.shield_stage = 2
+        except BaseException as error:
+            if owns_pair and nonce is not None:
                 self.substrate.release_nonce_reservation(address, nonce, 2)
+            error.submission_not_broadcast = True
             raise
-        if hasattr(keypair, "shield_stage"):
-            keypair.shield_stage = 2
         result = await self.substrate.submit(
             outer,
             keypair,
@@ -1665,6 +1668,7 @@ class Executor:
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
             shield_key_expires_at=key_expires_at,
+            shield_key=pubkey,
             era_start_hash=era_start_hash,
             **signing_options,
         )

@@ -157,9 +157,9 @@ still be valid when the carrier lands. The SDK checks the best block's
 height and slot timing before broadcast. `ShieldKeyExpired` and
 `ShieldInnerExpiredBeforeBroadcast` mean nothing was broadcast and no fee
 was charged. `ShieldInnerExpired` means the carrier landed and paid its
-fee, but the inner call expired without inclusion. A missed slot can also
-trigger a safe retry when the RPC head is too old to establish the current
-signing window. The extension bridge labels the approvals "1 of 2" and "2 of 2".
+fee, but the inner call expired without inclusion. Near the expected slot
+boundary the SDK refreshes the head and checks whether the key is still eligible
+before broadcasting. The extension bridge labels the approvals "1 of 2" and "2 of 2".
 
 Shielding is for coldkey-signed operations. The chain accepts a shielded
 wrapper from any signed origin, but the SDK and CLI refuse to shield
