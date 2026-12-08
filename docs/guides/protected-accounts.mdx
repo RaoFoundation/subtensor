@@ -141,6 +141,17 @@ before the close cannot finish through `proxy protect`: execute the announced
 swap with `btcli tx swap-coldkey-announced --new-coldkey <protected-ss58>`
 (check it with `btcli wallet swap-check`), then rerun `proxy protect`.
 
+If the swap completed but the CLI lost its receipt, specify the finalized
+block that contains the successful `ColdkeySwapped` event for this controller
+and pure account:
+
+```bash
+btcli proxy protect --wallet main --swap-block <block-number>
+```
+
+Use an archive RPC if that block is no longer available from your usual
+endpoint. The CLI verifies the event and resumes without submitting another swap.
+
 ### Updating settings
 
 Re-run protect with a new `--delay`, `--allow`, or `--disallow` on an

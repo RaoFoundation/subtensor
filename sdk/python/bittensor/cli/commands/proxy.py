@@ -400,6 +400,12 @@ def protect_account(
         help="Bind an older local protected-account record and queue to the selected "
         "network after verifying its pure account and controller. Does not change grants.",
     ),
+    swap_block: Optional[int] = typer.Option(
+        None,
+        "--swap-block",
+        min=0,
+        help="Finalized block containing the completed coldkey swap for an interrupted setup.",
+    ),
     delay: Optional[str] = typer.Option(
         None,
         "--delay",
@@ -447,6 +453,7 @@ def protect_account(
         disallow=list(disallow or []),
         allow_key=allow_key,
         bind_network=bind_network,
+        swap_block=swap_block,
     )
 
 
