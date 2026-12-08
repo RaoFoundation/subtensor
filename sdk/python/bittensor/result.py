@@ -313,7 +313,9 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "protection entirely (`--no-slippage-protection` / slippage_protection=False)"
     ),
     "ColdkeySwapAnnounced": (
-        "this coldkey has a pending swap announcement that blocks transfers "
+        "a coldkey swap into a destination with a pending swap announcement is refused: pick "
+        "another destination; otherwise this coldkey has a pending swap announcement that blocks "
+        "transfers "
         "and most other calls; check with `btcli wallet swap-check`, then "
         "finish with `btcli tx swap-coldkey-announced` or clear via "
         "`btcli tx clear-coldkey-swap-announcement`; a gamma transfer that would open a "
@@ -321,7 +323,9 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "open deposit"
     ),
     "ColdkeySwapDisputed": (
-        "this coldkey's pending swap is under dispute, so all calls are frozen "
+        "a coldkey swap into a destination whose swap is disputed is refused: pick another "
+        "destination; otherwise this coldkey's pending swap is under dispute, so all calls are "
+        "frozen "
         "until root resolves it; check with `btcli wallet swap-check`; a gamma transfer that "
         "would open a deposit for a receiver with such a swap fails the same way: send to its "
         "balance or an open deposit"
