@@ -100,7 +100,9 @@ class NonceCache:
     def __init__(self, session: RpcSession):
         self._session = session
         self._nonces: dict[str, int] = {}
-        self._reserved: dict[str, set[int]] = {}
+        # Consecutive reservations only advance the high-water mark. Track
+        # holes as ranges so unwatched submissions need no entry per nonce.
+        self._gaps: dict[str, list[range]] = {}
         self._released: dict[str, set[int]] = {}
         self._tokens: dict[str, object] = {}
         self._lock = asyncio.Lock()
@@ -133,33 +135,59 @@ class NonceCache:
             self._record_reservation(address, first, count)
             return first
 
-    def _record_reservation(self, address: str, first: int, count: int) -> None:
-        nonces = range(first, first + count)
-        self._nonces[address] = max(nonces[-1], self._nonces.get(address, -1))
-        self._reserved.setdefault(address, set()).update(nonces)
-        self._released.get(address, set()).difference_update(nonces)
+    def _record_reservation(
+        self, address: str, first: int, count: int, *, explicit: bool = False
+    ) -> None:
+        end = first + count
+        previous_max = self._nonces.get(address, -1)
+        if first <= previous_max:
+            self._remove_gaps(address, first, end)
+        elif explicit and first > previous_max + 1:
+            self._gaps.setdefault(address, []).append(range(previous_max + 1, first))
+        self._nonces[address] = max(end - 1, previous_max)
+        self._released.get(address, set()).difference_update(range(first, end))
         self._tokens[address] = object()
+
+    def _remove_gaps(self, address: str, first: int, end: int) -> None:
+        gaps = self._gaps.get(address)
+        if not gaps:
+            return
+        remaining = []
+        for gap in gaps:
+            if gap.stop <= first or gap.start >= end:
+                remaining.append(gap)
+                continue
+            if gap.start < first:
+                remaining.append(range(gap.start, first))
+            if end < gap.stop:
+                remaining.append(range(end, gap.stop))
+        if remaining:
+            self._gaps[address] = remaining
+        else:
+            self._gaps.pop(address)
 
     def pin(self, address: str, nonce: int) -> None:
         """Record an explicitly-chosen nonce for the account."""
-        self._record_reservation(address, nonce, 1)
+        self._record_reservation(address, nonce, 1, explicit=True)
 
     def pin_if_unreserved(self, address: str, nonce: int) -> bool:
         """Pin an explicit nonce and report whether the caller owns the pin."""
-        if nonce in self._reserved.get(address, ()):
+        if (
+            nonce <= self._nonces.get(address, -1)
+            and nonce not in self._released.get(address, ())
+            and not any(nonce in gap for gap in self._gaps.get(address, ()))
+        ):
             return False
         self.pin(address, nonce)
         return True
 
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
-        nonces = range(first, first + count)
-        self._reserved.get(address, set()).difference_update(nonces)
-        self._released.setdefault(address, set()).update(nonces)
+        self._released.setdefault(address, set()).update(range(first, first + count))
 
     def clear(self, address: str) -> None:
         self._nonces.pop(address, None)
-        self._reserved.pop(address, None)
+        self._gaps.pop(address, None)
         self._released.pop(address, None)
         self._tokens.pop(address, None)
 
@@ -183,9 +211,9 @@ class NonceCache:
             if self._nonces.get(address, -1) <= nonce:
                 self.clear(address)
             else:
-                for tracked in (self._released, self._reserved):
-                    values = tracked.get(address, set())
-                    values.difference_update(value for value in tuple(values) if value <= nonce)
+                released = self._released.get(address, set())
+                released.difference_update(value for value in tuple(released) if value <= nonce)
+                self._remove_gaps(address, 0, nonce + 1)
 
 
 def signer_payload_json(

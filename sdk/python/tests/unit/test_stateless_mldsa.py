@@ -357,6 +357,21 @@ async def test_explicit_nonce_can_release_a_gap_below_a_higher_pin():
     assert await conn.get_account_next_index(address) == 65
 
 
+async def test_unwatched_reservations_track_only_explicit_gaps():
+    request = AsyncMock(return_value=0)
+    cache = NonceCache(SimpleNamespace(request=request))
+    for nonce in range(0, 512, 2):
+        request.return_value = nonce
+        assert await cache.next_for("account") == nonce
+    assert cache._gaps == {}
+    assert cache._released == {}
+    assert not cache.pin_if_unreserved("account", 510)
+    assert cache.pin_if_unreserved("account", 514)
+    assert cache.pin_if_unreserved("account", 512)
+    assert not cache.pin_if_unreserved("account", 512)
+    assert cache._gaps["account"] == [range(511, 512), range(513, 514)]
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):

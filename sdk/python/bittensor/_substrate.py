@@ -846,7 +846,9 @@ class RpcSubstrate:
                 elif self.raw.pin_unreserved_nonce(address, nonce):
                     reservation = (nonce, 1)
             era = _era(period, era_start, era_start_hash) if period is not None else None
-            if shield_nonce_reserved or ordinary_classical or explicit_nonce:
+            if nonce is not None and (
+                shield_nonce_reserved or ordinary_classical or explicit_nonce
+            ):
                 extrinsic = await self.raw.sign_without_nonce_tracking(
                     call, keypair, nonce=nonce, era=era
                 )
