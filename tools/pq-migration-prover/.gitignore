@@ -1,6 +1,10 @@
 /target/
 /guest/target/
 !/guest/Cargo.lock
+/guest-mnemonic/target/
+!/guest-mnemonic/Cargo.lock
+/mnemonic-statement/target/
+/mnemonic-statement/Cargo.lock
 /Cargo.lock
 /statement/Cargo.lock
 /statement/target/
