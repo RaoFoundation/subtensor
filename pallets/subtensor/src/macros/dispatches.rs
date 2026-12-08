@@ -933,7 +933,7 @@ mod dispatches {
         /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.
         ///
         /// The `ColdkeySwapped` event is emitted on successful swap.
-        #[pallet::call_index(71)]
+        #[pallet::call_index(200)] // Index 71 is reserved for the former Root-only layout.
         #[pallet::weight((Pallet::<T>::swap_coldkey_declared_weight(), DispatchClass::Normal, Pays::Yes))]
         pub fn swap_coldkey(
             origin: OriginFor<T>,

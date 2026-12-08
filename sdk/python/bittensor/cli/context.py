@@ -1536,6 +1536,9 @@ class AppContext:
                     shielded=False,
                 )
             except Exception as error:
+                if semantic_intent.op == "swap_coldkey":
+                    self.output.error(f"coldkey swap preflight failed: {error}")
+                    raise typer.Exit(1) from error
                 # Optional fee previews may fail, but an unknown recipient
                 # setup cost must not fall through to unlocking a wallet.
                 from ..hashed import has_receiving_setup_inputs

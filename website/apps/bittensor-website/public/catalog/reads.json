@@ -535,15 +535,6 @@
       {
         "kind": "storage",
         "container": "SubtensorModule",
-        "name": "ColdkeySwapV2PolicySnapshots",
-        "path": "pallets/subtensor/src/lib.rs",
-        "line": 4375,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4375",
-        "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
-      },
-      {
-        "kind": "storage",
-        "container": "SubtensorModule",
         "name": "ColdkeySwapAnnouncements",
         "path": "pallets/subtensor/src/lib.rs",
         "line": 2225,
@@ -557,6 +548,15 @@
         "path": "pallets/subtensor/src/lib.rs",
         "line": 2249,
         "url": "/code/pallets/subtensor/src/lib.rs#L2249",
+        "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
+      },
+      {
+        "kind": "storage",
+        "container": "SubtensorModule",
+        "name": "ColdkeySwapV2PolicySnapshots",
+        "path": "pallets/subtensor/src/lib.rs",
+        "line": 4375,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4375",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]

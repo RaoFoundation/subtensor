@@ -25,6 +25,7 @@ from ..intents import (
     SwapColdkey,
     Transfer,
 )
+from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
 from ..settings import BLOCKTIME
@@ -775,6 +776,49 @@ def _controller_migrated(
         return None if stop > floor else False
 
     return app_ctx.run(_scan)
+
+
+def _verify_protected_swap_block(
+    app_ctx: AppContext,
+    record: dict[str, Any],
+    controller_ss58: str,
+    swap_block: int,
+) -> None:
+    """Verify the requested canonical block before resuming an interrupted setup."""
+    start_block = _swap_event_start_block(record)
+    if start_block is None or swap_block < start_block:
+        app_ctx.output.error(
+            "the supplied block must be at or after the start of this setup's swap"
+        )
+        raise typer.Exit(2)
+
+    async def _verify(client):
+        substrate = client._substrate
+        if swap_block > await substrate.finalized_block_number():
+            return "unfinalized"
+        block_hash = await substrate.block_hash(swap_block)
+        if block_hash is None:
+            return "unavailable"
+        events = await substrate.events(block_hash)
+        return (
+            "matched"
+            if _has_coldkey_swapped_event(events, controller_ss58, record["protected_ss58"])
+            else "missing"
+        )
+
+    try:
+        outcome = app_ctx.run(_verify)
+    except Exception:
+        outcome = "unavailable"
+    if outcome != "matched":
+        app_ctx.output.error(
+            {
+                "unfinalized": f"block {swap_block} is not finalized",
+                "unavailable": f"cannot read block {swap_block}; use an archive RPC",
+                "missing": f"block {swap_block} has no successful ColdkeySwapped for this setup",
+            }[outcome]
+        )
+        raise typer.Exit(2)
 
 
 def _controller_can_pay_swap(app_ctx: AppContext, controller_ss58: str) -> bool:
@@ -1645,10 +1689,14 @@ def run_protect(
     disallow: list[str],
     allow_key: Optional[str],
     bind_network: bool = False,
+    swap_block: Optional[int] = None,
 ) -> None:
     """Create or update a protected account for ``-w``."""
     wallet_name = require_wallet_name(app_ctx)
     if bind_network:
+        if swap_block is not None:
+            app_ctx.output.error("--swap-block cannot be combined with --bind-network")
+            raise typer.Exit(2)
         _bind_legacy_network(app_ctx, wallet_name)
         return
     try:
@@ -1672,6 +1720,9 @@ def run_protect(
         allow_key_ss58 = app_ctx.resolve_address("coldkey_ss58", allow_key)
 
     existing = _get_protected_record(app_ctx, wallet_name)
+    if swap_block is not None and (existing is None or not pa.protected_setup_pending(existing)):
+        app_ctx.output.error("--swap-block requires an interrupted protected-account setup")
+        raise typer.Exit(2)
     if existing is None:
         _protect_create(
             app_ctx,
@@ -1695,6 +1746,7 @@ def run_protect(
             allow_types=allow_types,
             allow_key_ss58=allow_key_ss58,
             existing=existing,
+            swap_block=swap_block,
         )
         return
 
@@ -1817,6 +1869,7 @@ def _protect_create(
     allow_types: list[str],
     allow_key_ss58: Optional[str],
     existing: Optional[dict[str, Any]] = None,
+    swap_block: Optional[int] = None,
 ) -> None:
     from .. import config as cfg
     from .multisig_helpers import multisig_approval_only, multisig_executed
@@ -1824,6 +1877,13 @@ def _protect_create(
     name = existing["name"] if existing else pa.default_protected_name(wallet_name)
     genesis_hash = _chain_genesis_hash(app_ctx)
     controller_ss58 = _controller_ss58(app_ctx)
+    if (
+        swap_block is None
+        and ((existing or {}).get("coldkey_swap") or {}).get("status") != "swapped"
+        and app_ctx.run(lambda c: c._substrate.spec_version()) < 500
+    ):
+        app_ctx.output.error(SWAP_RUNTIME_UNAVAILABLE)
+        raise typer.Exit(2)
     controller_ctx = {
         "controller_wallet": wallet_name,
         "controller_ss58": controller_ss58,
@@ -1844,6 +1904,12 @@ def _protect_create(
         if controller_ss58 != _account_identity(existing["controller_ss58"]):
             app_ctx.output.error("the wallet no longer matches the interrupted setup controller")
             raise typer.Exit(2)
+        if swap_block is not None:
+            _verify_protected_swap_block(app_ctx, existing, controller_ss58, swap_block)
+            existing = {
+                **existing,
+                "coldkey_swap": {"status": "swapped", "new_coldkey_ss58": pure_ss58},
+            }
         configured_key = existing.get("allow_key_ss58") or controller_ss58
         if allow_key_ss58 and _account_identity(allow_key_ss58) != configured_key:
             app_ctx.output.error("finish the interrupted setup before changing its allow key")
@@ -1865,9 +1931,12 @@ def _protect_create(
             if pure_ss58
             else "create a protected pure account"
         )
+        swap_step = (
+            "using the verified swap" if swap_block is not None else "then swap the coldkey into it"
+        )
         app_ctx.output.message(
             f"Dry run: {action} with controller delay {delay_blocks}; "
-            f"queue missing allows {allow_types}, then swap the coldkey into it. "
+            f"queue missing allows {allow_types}, {swap_step}. "
             "No setup progress or account binding was saved."
         )
         return
@@ -2039,15 +2108,20 @@ def _protect_create(
 
     # An announcement made before announcements closed can only finish as announced, whatever
     # the local record says: an old multisig approval may have announced it.
-    if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)):
+    announcement = app_ctx.run(
+        lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)
+    )
+    if announcement is not None:
+        if announcement.get("disputed") or announcement.get("recovery_locked"):
+            help_text = "contact the runtime maintainers for root recovery, then resume setup"
+        else:
+            help_text = (
+                f"check `btcli wallet swap-check` and finish the existing announcement with "
+                f"`btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}` when executable"
+            )
         app_ctx.output.error(
             "the controller still has a coldkey swap announcement, dispute or recovery lock",
-            help=(
-                f"check it with `btcli wallet swap-check`: finish an executable announcement "
-                f"with `btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}`, or have "
-                f"root reset a dispute or lock, then re-run "
-                f"`btcli proxy protect --wallet {wallet_name}`"
-            ),
+            help=help_text,
         )
         raise typer.Exit(2)
     swap_status = record["coldkey_swap"].get("status")
@@ -2074,9 +2148,10 @@ def _protect_create(
             app_ctx.output.error(
                 "cannot verify whether the coldkey migration completed from chain events",
                 help=(
-                    f"retry against an archive endpoint, or if the migration did not run, "
-                    f"run `btcli wallet swap-coldkey --new-coldkey {pure_ss58} "
-                    f"--wallet {wallet_name}` and re-run "
+                    f"if the swap completed, run `btcli proxy protect --wallet {wallet_name} "
+                    "--swap-block BLOCK` against an archive endpoint. If the swap did not run, "
+                    f"use `btcli wallet swap-coldkey --new-coldkey {pure_ss58} "
+                    f"--confirm-destination {pure_ss58} --wallet {wallet_name}` and re-run "
                     f"`btcli proxy protect --wallet {wallet_name}`"
                 ),
             )

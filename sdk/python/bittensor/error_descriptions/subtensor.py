@@ -237,17 +237,15 @@ DESCRIPTIONS: dict[str, str] = {
         "further dispute action is needed."
     ),
     "ColdkeySwapAnnounced": (
-        "The coldkey has a pending swap announcement, so all but a small allow-list of "
-        "extrinsics are blocked until the swap completes or is cleared. Check status with "
-        "`btcli wallet swap-check`, then finish with `btcli tx swap-coldkey-announced` or clear "
-        "via `btcli tx clear-coldkey-swap-announcement`. A gamma transfer that would open a "
+        "The coldkey has a pending swap announcement or a recovery lock, so most "
+        "extrinsics are blocked. Check status with `btcli wallet swap-check`. A recovery "
+        "lock without an announcement requires a root reset. A gamma transfer that would open a "
         "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapAnnouncementNotFound": (
         "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` "
-        "was called for a coldkey with no pending announcement. Announcements are closed; swap "
-        "in one call with `btcli wallet swap-coldkey` (`btcli wallet swap-check` shows status of "
-        "an earlier announcement)."
+        "was called for a coldkey with no pending announcement. Use "
+        "`btcli wallet swap-check` to check the account's swap and recovery-lock status."
     ),
     "ColdkeySwapClearTooEarly": (
         "The swap announcement cannot be cleared until the reannouncement delay after the "

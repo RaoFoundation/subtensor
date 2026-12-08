@@ -69,6 +69,7 @@ DEFAULT_CONSTANTS: dict[tuple[str, str], Any] = {
     ("Multisig", "DepositBase"): 132_000_000,
     ("Multisig", "DepositFactor"): 32_000_000,
     ("SubtensorModule", "InitialStartCallDelay"): 100,
+    ("SubtensorModule", "KeySwapCost"): 100_000_000,
 }
 
 # Runtime-API results answered when the test seeds nothing. Chosen so intent

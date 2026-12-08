@@ -73,6 +73,9 @@ class _SetupChain:
     async def block(self):
         return self.current_block
 
+    async def spec_version(self):
+        return 500
+
     async def events(self, block_hash):
         height = int(str(block_hash), 16)
         if height in self.unreadable_blocks:
@@ -805,3 +808,65 @@ def test_unreadable_block_history_fails_closed_without_marking_swapped_or_resubm
     assert not _submitted(chain, "swap_coldkey")
     assert pa.protected_setup_pending(_record())
     assert _record()["coldkey_swap"]["status"] == "submitted"
+
+
+# A lost coldkey swap receipt must not permanently block protected-account setup.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_resume_uses_a_finalized_swap_block_outside_the_scan_window(setup_context, monkeypatch):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.swap_coldkey(block=103)
+    chain.current_block = 2_000
+    monkeypatch.setattr(chain, "finalized_block_number", chain.block, raising=False)
+
+    protected_cli.run_protect(
+        ctx, delay_raw=None, allow=[], disallow=[], allow_key=None, swap_block=103
+    )
+
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"]["status"] == "swapped"
+    assert not pa.protected_setup_pending(_record())
+
+
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        (99, "the supplied block must be at or after the start of this setup's swap"),
+        (103, "block 103 has no successful ColdkeySwapped for this setup"),
+        (2_001, "block 2001 is not finalized"),
+    ],
+)
+def test_resume_rejects_unverified_swap_block(setup_context, monkeypatch, block, error):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.current_block = 2_000
+    monkeypatch.setattr(chain, "finalized_block_number", chain.block, raising=False)
+    before = _record()
+
+    with pytest.raises(typer.Exit) as exc:
+        protected_cli.run_protect(
+            ctx, delay_raw=None, allow=[], disallow=[], allow_key=None, swap_block=block
+        )
+
+    assert exc.value.exit_code == 2
+    assert ctx.output.errors[-1] == error
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record() == before
+
+
+def test_protect_rejects_pre_v500_before_creating_a_pure_proxy(setup_context, monkeypatch):
+    ctx, chain = setup_context
+
+    async def spec_version():
+        return 498
+
+    monkeypatch.setattr(chain, "spec_version", spec_version)
+    with pytest.raises(typer.Exit) as exc:
+        _protect(ctx)
+
+    assert exc.value.exit_code == 2
+    assert "require runtime v500" in ctx.output.errors[-1]
+    assert not chain.submitted
+    assert not pa.load_protected()

@@ -71,7 +71,7 @@ result = sub.execute_tool("swap_coldkey", {...}, wallet)
 `SubtensorModule.swap_coldkey` — [`pallets/subtensor/src/macros/dispatches.rs#L938`](/code/pallets/subtensor/src/macros/dispatches.rs#L936-L963):
 
 ```rust
-#[pallet::call_index(71)]
+#[pallet::call_index(200)] // Index 71 is reserved for the former Root-only layout.
 #[pallet::weight((Pallet::<T>::swap_coldkey_declared_weight(), DispatchClass::Normal, Pays::Yes))]
 pub fn swap_coldkey(
     origin: OriginFor<T>,

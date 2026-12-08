@@ -30,7 +30,7 @@ from ...masked_input import masked_input
 from ...receiving import parse_recipient
 from ...settings import BLOCKTIME, DOCS_URL, query_docs_url, resolve_endpoint
 from ...signing import WalletSigner
-from ...sp_core import keyfile_data_is_encrypted
+from ...sp_core import keyfile_data_is_encrypted, ss58_decode
 from ...timelock import format_duration
 from ...wallet_registration import registration_deposit_for_types
 from .. import multisig_helpers as ms_helpers
@@ -2357,6 +2357,9 @@ def swap_coldkey(
     new_coldkey_ss58: str = typer.Option(
         ..., address_cli_name("new_coldkey_ss58"), help=ss58_param_help("new_coldkey_ss58")
     ),
+    confirm_destination: Optional[str] = typer.Option(
+        None, "--confirm-destination", help="Independently confirm the full destination address."
+    ),
     hashed_descriptor: Optional[str] = typer.Option(
         None,
         "--hashed-descriptor",
@@ -2377,6 +2380,22 @@ def swap_coldkey(
         help_text="Wallet whose coldkey is swapped.",
         require_coldkey=True,
     )
+    if not app_ctx.dry_run:
+        if confirm_destination is None and interactive(app_ctx):
+            app_ctx.output.message(
+                f"This irreversible swap moves ownership immediately to {new_coldkey}."
+            )
+            confirm_destination = typer.prompt("Retype the destination address", err=True)
+        try:
+            confirmed = confirm_destination is not None and (
+                ss58_decode(parse_recipient(confirm_destination.strip()).account)
+                == ss58_decode(parse_recipient(new_coldkey).account)
+            )
+        except ValueError:
+            confirmed = False
+        if not confirmed:
+            app_ctx.output.error("pass the matching address with --confirm-destination")
+            raise typer.Exit(2)
     controller_wallet = app_ctx.wallet_name
     result = app_ctx.submit(
         SwapColdkey(new_coldkey_ss58=new_coldkey, hashed_descriptor=hashed_descriptor)
@@ -2410,19 +2429,21 @@ def swap_check(
         app_ctx.output.detail("coldkey swap status", {"status": "none"})
         return
     if announcement["execute_block"] is None:
+        locked = announcement["recovery_locked"]
         app_ctx.output.detail(
             "coldkey swap status",
             {
-                "status": "recovery locked (no announcement)",
-                "recovery_locked": True,
-                "allowed": "shielded submission and removing its own proxy announcements, "
-                "until root fully resets the swap",
+                "status": "recovery locked (no announcement)" if locked else "disputed",
+                "recovery_locked": locked,
+                "next step": "contact the runtime maintainers for root recovery",
             },
         )
         return
 
     blocks_remaining = announcement["execute_block"] - current_block
-    if blocks_remaining <= 0:
+    if announcement["disputed"]:
+        executable = "blocked pending root recovery"
+    elif blocks_remaining <= 0:
         executable = "now (waiting period elapsed)"
     else:
         wait = timedelta(seconds=blocks_remaining * BLOCKTIME)
@@ -2444,6 +2465,11 @@ def swap_check(
             "disputed": announcement["disputed"],
             "dispute_block": announcement["dispute_block"],
             "recovery_locked": announcement["recovery_locked"],
+            "next step": (
+                "contact the runtime maintainers for root recovery"
+                if announcement["disputed"]
+                else "finish with btcli tx swap-coldkey-announced using the original destination"
+            ),
         },
     )
 
