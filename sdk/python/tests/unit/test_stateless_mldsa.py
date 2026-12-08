@@ -612,6 +612,34 @@ async def test_higher_reservation_can_prove_a_second_nonce_reset(late_receipt):
     assert await cache.next_for("account") == 3
 
 
+async def test_account_reaping_does_not_reopen_a_nonce_with_signing_in_progress(monkeypatch):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=0)
+    request = conn._nonces._session.request
+    account_state = AsyncMock(return_value=(100, 2))
+    conn._nonces = NonceCache(conn._nonces._session, account_state)
+    monkeypatch.setattr(conn._nonces, "_GAP_CLEANUP_INTERVAL", 1)
+
+    async def refuse_signature(*_args, nonce, **_kwargs):
+        assert nonce == 0
+        request.return_value = 2
+        assert await conn.get_account_next_index(address) == 2
+        request.return_value = 0
+        account_state.return_value = (102, 0)
+        assert await conn.reserve_nonces(address, 1) == 1
+        raise ValueError("signing refused")
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=refuse_signature)
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="signing refused"):
+        await substrate.submit(b"original", key)
+    assert await conn.get_account_next_index(address) == 0
+    assert await conn.get_account_next_index(address) == 3
+
+
 async def test_unwatched_finalized_progress_recovers_from_a_later_account_reset(monkeypatch):
     request = AsyncMock(return_value=2)
     account_state = AsyncMock(return_value=(100, 2))

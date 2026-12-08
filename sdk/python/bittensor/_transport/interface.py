@@ -947,7 +947,7 @@ class SubstrateConnection:
         snapshot = await self._hashed_snapshot_at(keypair, finalized)
         if is_stateless_pq(keypair):
             nonce = (
-                await self._nonces.reserve(keypair.ss58_address, 2)
+                await self._nonces.reserve(keypair.ss58_address, 2, managed=True)
                 if reserve_nonces
                 else await self._nonces.next_for(keypair.ss58_address, use_cache=False)
             )
@@ -1401,7 +1401,7 @@ class SubstrateConnection:
         return await self._nonces.next_for(address, use_cache=use_cache)
 
     async def reserve_nonces(self, address: str, count: int) -> int:
-        return await self._nonces.reserve(address, count)
+        return await self._nonces.reserve(address, count, managed=True)
 
     async def _finalized_account_state(self, address: str) -> tuple[int, int]:
         finalized = await self.get_chain_finalised_head()

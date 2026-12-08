@@ -845,7 +845,7 @@ class RpcSubstrate:
             explicit_nonce = tracks_native_nonce and reservation is None and nonce is not None
             if tracks_native_nonce and reservation is None:
                 if nonce is None:
-                    nonce = await self.raw.get_account_next_index(address)
+                    nonce = await self.raw.reserve_nonces(address, 1)
                     reservation = (nonce, 1)
                 elif await self.raw.pin_unreserved_nonce(address, nonce):
                     reservation = (nonce, 1)
@@ -1233,7 +1233,7 @@ class RpcSubstrate:
             if expected_spec_version is not None:
                 guard["expected_spec_version"] = expected_spec_version
             if is_stateless_pq(keypair) or keypair.crypto_type not in REGISTERED_CRYPTO_TYPES:
-                nonce = await self.raw.get_account_next_index(address)
+                nonce = await self.raw.reserve_nonces(address, 1)
                 reservation = (nonce, 1)
                 guard["nonce"] = nonce
                 guard["era"] = {"period": DEFAULT_ERA_PERIOD}

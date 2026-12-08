@@ -175,8 +175,8 @@ class NonceCache:
             return await self._session.request("account_nextIndex", [address])
         return await self.reserve(address)
 
-    async def reserve(self, address: str, count: int = 1) -> int:
-        """Reserve consecutive nonces atomically, including a Shield pair."""
+    async def reserve(self, address: str, count: int = 1, *, managed: bool = False) -> int:
+        """Reserve consecutive nonces atomically, optionally owning them through signing."""
         if count < 1:
             raise ValueError("nonce reservation must contain at least one transaction")
         async with self._account_lock(address):
@@ -208,6 +208,8 @@ class NonceCache:
                     "submit one ordinary transaction first"
                 )
             self._record_reservation(address, first, count)
+            if managed:
+                self.track_mortal_submission(address, first, count, None)
             return first
 
     async def _reconcile_inclusion(self, address: str, observed: int) -> int:
@@ -531,6 +533,7 @@ class NonceCache:
             if self._nonce_is_reserved(address, nonce):
                 return False
             self._record_reservation(address, nonce, 1)
+            self.track_mortal_submission(address, nonce, 1, None)
             return True
 
     def _nonce_is_reserved(self, address: str, nonce: int) -> bool:
