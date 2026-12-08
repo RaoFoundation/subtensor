@@ -840,7 +840,7 @@ class RpcSubstrate:
                 nonce = await self.raw.get_account_next_index(keypair.ss58_address)
                 reservation = (nonce, 1)
             era = _era(period, era_start, era_start_hash) if period is not None else None
-            if shield_nonce_reserved or ordinary_classical:
+            if shield_nonce_reserved or (ordinary_classical and reservation is not None):
                 extrinsic = await self.raw.sign_without_nonce_tracking(
                     call, keypair, nonce=nonce, era=era
                 )

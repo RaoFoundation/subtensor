@@ -303,6 +303,25 @@ async def test_classical_failure_releases_only_its_nonce(multisig, failure):
     assert await conn.get_account_next_index(key.ss58_address) == 67
 
 
+async def test_explicit_classical_nonce_stays_pinned_during_signing():
+    key = Keypair.create_from_uri("//Alice")
+    conn, _ = connection(key, pending=63)
+
+    async def sign(*_args, nonce, **_kwargs):
+        assert nonce == 63
+        assert await conn.get_account_next_index(key.ss58_address) == 64
+        return object()
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
+    conn.submit_extrinsic = AsyncMock(side_effect=OSError("connection lost"))
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="connection lost"):
+        await substrate.submit(b"call", key, nonce=63)
+    assert await conn.get_account_next_index(key.ss58_address) == 65
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):
