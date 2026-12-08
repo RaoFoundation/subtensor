@@ -464,7 +464,7 @@ class NonceCache:
             elif self.account_token(address) is not account_token:
                 return
             tracked = self._mortal.get(address) or self._replacements.get(address)
-            if tracked and not finalized and block_number is not None and block_hash is not None:
+            if tracked and block_number is not None and block_hash is not None:
                 previous = self._inclusions.get(address)
                 if previous is None or (block_number, nonce) > (
                     previous.block_number,

@@ -467,7 +467,8 @@ async def test_shield_retry_reclaims_an_expired_pair_overlapping_the_first_avail
     assert await cache.next_for("account") == 65
 
 
-async def test_inclusion_evidence_survives_a_newer_nonce_reservation():
+@pytest.mark.parametrize("finalized", [False, True])
+async def test_inclusion_evidence_survives_a_newer_nonce_reservation(finalized):
     request = AsyncMock(return_value=3)
     finalized_state = AsyncMock(return_value=(105, 0))
     cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
@@ -484,6 +485,7 @@ async def test_inclusion_evidence_survives_a_newer_nonce_reservation():
         2,
         watch_token,
         account_token=account_token,
+        finalized=finalized,
         block_number=100,
         block_hash="0xoriginal",
     )
