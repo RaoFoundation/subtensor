@@ -100,6 +100,7 @@ class NonceCache:
     def __init__(self, session: RpcSession):
         self._session = session
         self._nonces: dict[str, int] = {}
+        self._reserved: dict[str, set[int]] = {}
         self._released: dict[str, set[int]] = {}
         self._tokens: dict[str, object] = {}
         self._lock = asyncio.Lock()
@@ -127,34 +128,38 @@ class NonceCache:
                         "cannot reserve a Shield pair across an abandoned nonce gap; "
                         "submit one ordinary transaction first"
                     )
-                released.difference_update(range(first, first + count))
-                self._nonces[address] = max(last, first + count - 1)
-                self._tokens[address] = object()
-                return first
-            first = max(observed, self._nonces.get(address, -1) + 1)
-            self._nonces[address] = first + count - 1
-            self._tokens[address] = object()
+            else:
+                first = max(observed, self._nonces.get(address, -1) + 1)
+            self._record_reservation(address, first, count)
             return first
 
-    def pin(self, address: str, nonce: int) -> None:
-        """Record an explicitly-chosen nonce as the account's latest."""
-        self._nonces[address] = max(nonce, self._nonces.get(address, -1))
+    def _record_reservation(self, address: str, first: int, count: int) -> None:
+        nonces = range(first, first + count)
+        self._nonces[address] = max(nonces[-1], self._nonces.get(address, -1))
+        self._reserved.setdefault(address, set()).update(nonces)
+        self._released.get(address, set()).difference_update(nonces)
         self._tokens[address] = object()
-        self._released.get(address, set()).discard(nonce)
+
+    def pin(self, address: str, nonce: int) -> None:
+        """Record an explicitly-chosen nonce for the account."""
+        self._record_reservation(address, nonce, 1)
 
     def pin_if_unreserved(self, address: str, nonce: int) -> bool:
         """Pin an explicit nonce and report whether the caller owns the pin."""
-        if nonce <= self._nonces.get(address, -1) and nonce not in self._released.get(address, ()):
+        if nonce in self._reserved.get(address, ()):
             return False
         self.pin(address, nonce)
         return True
 
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
-        self._released.setdefault(address, set()).update(range(first, first + count))
+        nonces = range(first, first + count)
+        self._reserved.get(address, set()).difference_update(nonces)
+        self._released.setdefault(address, set()).update(nonces)
 
     def clear(self, address: str) -> None:
         self._nonces.pop(address, None)
+        self._reserved.pop(address, None)
         self._released.pop(address, None)
         self._tokens.pop(address, None)
 
@@ -178,8 +183,9 @@ class NonceCache:
             if self._nonces.get(address, -1) <= nonce:
                 self.clear(address)
             else:
-                released = self._released.get(address, set())
-                released.difference_update(value for value in tuple(released) if value <= nonce)
+                for tracked in (self._released, self._reserved):
+                    values = tracked.get(address, set())
+                    values.difference_update(value for value in tuple(values) if value <= nonce)
 
 
 def signer_payload_json(

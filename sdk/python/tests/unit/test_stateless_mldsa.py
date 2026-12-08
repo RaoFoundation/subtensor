@@ -341,6 +341,22 @@ async def test_explicit_nonce_releases_only_a_new_pin(stateless, existing_pin, f
     assert await conn.get_account_next_index(key.ss58_address) == expected_nonce
 
 
+async def test_explicit_nonce_can_release_a_gap_below_a_higher_pin():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    assert conn.pin_unreserved_nonce(address, 64)
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=ValueError("signing refused"))
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="signing refused"):
+        await substrate.submit(b"call", key, nonce=63)
+
+    assert await conn.get_account_next_index(address) == 63
+    assert await conn.get_account_next_index(address) == 65
+
+
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
 async def test_nonce_lookup_failure_preserves_existing_shield_reservations(crypto_type, failure):
