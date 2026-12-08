@@ -106,6 +106,13 @@ class NonceReplacements:
     immortal: bool = False
 
 
+@dataclass(frozen=True)
+class NonceInclusion:
+    nonce: int
+    block_number: int
+    block_hash: str
+
+
 class NonceCache:
     """Per-account next-nonce cache for pipelined submissions.
 
@@ -123,10 +130,13 @@ class NonceCache:
         session: RpcSession,
         finalized_nonce: Callable[[str], Awaitable[int]] | None = None,
         finalized_height: Callable[[], Awaitable[int]] | None = None,
+        finalized_inclusion: Callable[[str, NonceInclusion], Awaitable[tuple[int, int] | None]]
+        | None = None,
     ):
         self._session = session
         self._finalized_nonce = finalized_nonce
         self._finalized_height = finalized_height
+        self._finalized_inclusion = finalized_inclusion
         self._nonces: dict[str, int] = {}
         # A high-water mark covers consecutive reservations. Ranges record the
         # nonces we skipped or released so a retreating pool nonce can reopen them.
@@ -135,6 +145,7 @@ class NonceCache:
         self._mortal: dict[str, dict[int, MortalNonce]] = {}
         self._replacements: dict[str, dict[int, NonceReplacements]] = {}
         self._tokens: dict[str, object] = {}
+        self._inclusions: dict[str, NonceInclusion] = {}
         self._lock = asyncio.Lock()
 
     async def next_for(self, address: str, *, use_cache: bool = True) -> int:
@@ -148,6 +159,7 @@ class NonceCache:
             raise ValueError("nonce reservation must contain at least one transaction")
         async with self._lock:
             observed = await self._session.request("account_nextIndex", [address])
+            observed = await self._reconcile_inclusion(address, observed)
             await self._prune_finalized_gaps(address, observed)
             first = self._first_available(address, observed)
             observed = await self._release_expired_mortal_nonces(
@@ -163,6 +175,43 @@ class NonceCache:
                 )
             self._record_reservation(address, first, count)
             return first
+
+    async def _reconcile_inclusion(self, address: str, observed: int) -> int:
+        inclusion = self._inclusions.get(address)
+        if inclusion is None or observed > inclusion.nonce or self._finalized_inclusion is None:
+            return observed
+        try:
+            state = await self._finalized_inclusion(address, inclusion)
+        except SubstrateRequestException:
+            return observed
+        if state is None:
+            return observed
+        finalized, finalized_nonce = state
+        observed = max(observed, finalized_nonce)
+        if observed > inclusion.nonce:
+            return observed
+
+        # The canonical finalized inclusion consumed the old nonce. A lower
+        # finalized account nonce means this account was reaped in the meantime.
+        # Reopen only the old range and preserve signatures that can still land.
+        self._inclusions.pop(address, None)
+        owners = self._mortal.get(address, {})
+        replacements = self._replacements.get(address, {})
+        start = finalized_nonce
+        for nonce in sorted(owners.keys() | replacements.keys()):
+            if not finalized_nonce <= nonce <= inclusion.nonce:
+                continue
+            deadline = self._reusable_after(address, nonce)
+            if deadline is not None and deadline <= finalized:
+                owners.pop(nonce, None)
+                replacements.pop(nonce, None)
+                continue
+            if start < nonce:
+                self._record_gap(address, start, nonce)
+            start = nonce + 1
+        if start <= inclusion.nonce:
+            self._record_gap(address, start, inclusion.nonce + 1)
+        return observed
 
     def _first_available(self, address: str, observed: int) -> int:
         first = max(observed, self._nonces.get(address, -1) + 1)
@@ -374,12 +423,20 @@ class NonceCache:
         self._mortal.pop(address, None)
         self._replacements.pop(address, None)
         self._tokens.pop(address, None)
+        self._inclusions.pop(address, None)
 
     def token(self, address: str) -> object | None:
         return self._tokens.get(address)
 
     async def included(
-        self, address: str, nonce: int, token: object | None, *, finalized: bool = False
+        self,
+        address: str,
+        nonce: int,
+        token: object | None,
+        *,
+        finalized: bool = False,
+        block_number: int | None = None,
+        block_hash: str | None = None,
     ) -> None:
         """Retire consumed reservations without dropping a later pending nonce.
 
@@ -399,6 +456,8 @@ class NonceCache:
                 # a replacement still has a valid signature.
                 if finalized or not (self._mortal.get(address) or self._replacements.get(address)):
                     self.clear(address)
+                elif block_number is not None and block_hash is not None:
+                    self._inclusions[address] = NonceInclusion(nonce, block_number, block_hash)
             elif finalized:
                 self._remove_gaps(address, 0, nonce + 1)
                 self._forget_consumed_mortal_nonces(address, nonce + 1)

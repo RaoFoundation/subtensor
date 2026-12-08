@@ -49,6 +49,7 @@ from .errors import (
 from .extrinsics import (
     IMMORTAL,
     NonceCache,
+    NonceInclusion,
     hashed_proof_length,
     resolve_outcome,
     shielded_ciphertext_size,
@@ -199,7 +200,10 @@ class SubstrateConnection:
         )
         self._runtimes = RuntimeManager(self._session, ss58_format=ss58_format)
         self._nonces = NonceCache(
-            self._session, self._finalized_account_nonce, self.get_finalized_block_number
+            self._session,
+            self._finalized_account_nonce,
+            self.get_finalized_block_number,
+            self._finalized_inclusion_nonce,
         )
         self._block_hash_by_number: LRUCache = LRUCache(max_size=512)
         self._block_number_by_hash: LRUCache = LRUCache(max_size=512)
@@ -1239,7 +1243,14 @@ class SubstrateConnection:
             )
         report = await self._resolve_inclusion(extrinsic_hash, block_hash, finalized)
         if signer_address is not None and nonce is not None:
-            await self._nonces.included(signer_address, nonce, nonce_token, finalized=finalized)
+            await self._nonces.included(
+                signer_address,
+                nonce,
+                nonce_token,
+                finalized=finalized,
+                block_number=report.block_number,
+                block_hash=block_hash,
+            )
         return report
 
     async def resolve_extrinsic(
@@ -1386,6 +1397,20 @@ class SubstrateConnection:
             raise SubstrateRequestException("could not resolve finalized account nonce")
         account = await self.query("System", "Account", [address], block_hash=finalized)
         return int((account or {}).get("nonce", 0))
+
+    async def _finalized_inclusion_nonce(
+        self, address: str, inclusion: NonceInclusion
+    ) -> tuple[int, int] | None:
+        finalized_hash = await self.get_chain_finalised_head()
+        if not finalized_hash:
+            return None
+        finalized = await self.get_block_number(finalized_hash)
+        if finalized < inclusion.block_number:
+            return None
+        if await self.get_block_hash(inclusion.block_number) != inclusion.block_hash:
+            return None
+        account = await self.query("System", "Account", [address], block_hash=finalized_hash)
+        return finalized, int((account or {}).get("nonce", 0))
 
     def track_mortal_nonces(self, address: str, first: int, count: int, deadline: int | None):
         return self._nonces.track_mortal_submission(address, first, count, deadline)
