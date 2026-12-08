@@ -410,6 +410,47 @@ async def test_automatic_submissions_fill_gaps_before_reusing_a_released_explici
     assert await cache.next_for("account") == 68
 
 
+@pytest.mark.parametrize("replacement_outcome", ["unknown", "rejected", "immortal"])
+async def test_explicit_replacement_keeps_nonce_until_all_broadcast_eras_expire(
+    replacement_outcome,
+):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    finalized_height = AsyncMock(return_value=105)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=finalized_height)
+    replacement_deadline = None if replacement_outcome == "immortal" else 113
+    conn.sign_without_nonce_tracking = AsyncMock(
+        side_effect=[
+            SignedExtrinsic(b"original", "0x1", address, 63, mortal_era_deadline=105),
+            SignedExtrinsic(
+                b"replacement", "0x2", address, 63, mortal_era_deadline=replacement_deadline
+            ),
+        ]
+    )
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=[
+            SubstrateRequestException("connection lost"),
+            ExtrinsicSubmissionRejected("Invalid Transaction")
+            if replacement_outcome == "rejected"
+            else SubstrateRequestException("connection lost"),
+        ]
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    assert not (await substrate.submit(b"original", key)).success
+    assert not (await substrate.submit(b"replacement", key, nonce=63)).success
+    assert await conn.get_account_next_index(address) == (
+        63 if replacement_outcome == "rejected" else 64
+    )
+    if replacement_outcome != "rejected":
+        finalized_height.return_value = 113
+        assert await conn.get_account_next_index(address) == (
+            65 if replacement_outcome == "immortal" else 63
+        )
+
+
 async def test_multisig_nonce_recovers_after_its_mortal_approval_expires():
     key = Keypair.create_from_uri("//Alice")
     address = key.ss58_address

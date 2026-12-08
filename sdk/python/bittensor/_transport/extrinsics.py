@@ -91,11 +91,18 @@ def hashed_proof_length(crypto_type: int) -> int:
 
 @dataclass
 class MortalNonce:
-    deadline: int
+    deadline: int | None
     submission_finished: bool = False
 
     def finish(self) -> None:
         self.submission_finished = True
+
+
+@dataclass
+class NonceReplacements:
+    pending: int = 0
+    deadline: int = 0
+    immortal: bool = False
 
 
 class NonceCache:
@@ -125,6 +132,7 @@ class NonceCache:
         self._gaps: dict[str, list[range]] = {}
         self._next_gap_cleanup: dict[str, int] = {}
         self._mortal: dict[str, dict[int, MortalNonce]] = {}
+        self._replacements: dict[str, dict[int, NonceReplacements]] = {}
         self._tokens: dict[str, object] = {}
         self._lock = asyncio.Lock()
 
@@ -189,10 +197,14 @@ class NonceCache:
         self._next_gap_cleanup[address] = self._cleanup_size(address) + self._GAP_CLEANUP_INTERVAL
 
     def _cleanup_size(self, address: str) -> int:
-        return len(self._gaps.get(address, ())) + len(self._mortal.get(address, {}))
+        return (
+            len(self._gaps.get(address, ()))
+            + len(self._mortal.get(address, {}))
+            + len(self._replacements.get(address, {}))
+        )
 
     def track_mortal_submission(
-        self, address: str, first: int, count: int, deadline: int
+        self, address: str, first: int, count: int, deadline: int | None
     ) -> MortalNonce:
         tracked = MortalNonce(deadline)
         nonces = self._mortal.setdefault(address, {})
@@ -200,20 +212,69 @@ class NonceCache:
             nonces[nonce] = tracked
         return tracked
 
+    def track_nonce_replacement(self, address: str, nonce: int) -> NonceReplacements | None:
+        if not self._nonce_is_reserved(address, nonce):
+            return None
+        replacements = self._replacements.setdefault(address, {}).get(nonce)
+        if replacements is None:
+            replacements = NonceReplacements()
+            self._replacements[address][nonce] = replacements
+            # The original owner may still be preparing its signature.
+            self._mortal.setdefault(address, {}).setdefault(nonce, MortalNonce(None))
+        replacements.pending += 1
+        return replacements
+
+    def finish_nonce_replacement(
+        self,
+        address: str,
+        nonce: int,
+        replacements: NonceReplacements,
+        deadline: int | None,
+        *,
+        rejected: bool,
+    ) -> None:
+        tracked = self._replacements.get(address, {})
+        if tracked.get(nonce) is not replacements:
+            return
+        replacements.pending -= 1
+        if not rejected:
+            if deadline is None:
+                replacements.immortal = True
+            else:
+                replacements.deadline = max(replacements.deadline, deadline)
+        if not (replacements.pending or replacements.deadline or replacements.immortal):
+            tracked.pop(nonce)
+            if nonce not in self._mortal.get(address, {}):
+                self._record_gap(address, nonce, nonce + 1)
+
     def _forget_consumed_mortal_nonces(self, address: str, consumed_before: int) -> None:
-        tracked = self._mortal.get(address, {})
-        for nonce in tuple(tracked):
-            if nonce < consumed_before:
-                tracked.pop(nonce)
+        for table in (self._mortal, self._replacements):
+            tracked = table.get(address, {})
+            for nonce in tuple(tracked):
+                if nonce < consumed_before:
+                    tracked.pop(nonce)
+
+    def _reusable_after(self, address: str, nonce: int) -> int | None:
+        owner = self._mortal.get(address, {}).get(nonce)
+        replacements = self._replacements.get(address, {}).get(nonce)
+        deadline = 0
+        if owner is not None:
+            if not owner.submission_finished or owner.deadline is None:
+                return None
+            deadline = owner.deadline
+        if replacements is not None:
+            if replacements.pending or replacements.immortal:
+                return None
+            deadline = max(deadline, replacements.deadline)
+        return deadline or None
 
     async def _release_expired_mortal_nonces(self, address: str, observed: int) -> int:
-        tracked = self._mortal.get(address, {})
-        blocked = tracked.get(observed)
-        if self._finalized_height is None or blocked is None or not blocked.submission_finished:
+        blocked_until = self._reusable_after(address, observed)
+        if self._finalized_height is None or blocked_until is None:
             return observed
         try:
             finalized = await self._finalized_height()
-            if blocked.deadline > finalized:
+            if blocked_until > finalized:
                 return observed
             if self._finalized_nonce is not None:
                 consumed_before = await self._finalized_nonce(address)
@@ -221,8 +282,12 @@ class NonceCache:
                 observed = max(observed, consumed_before)
         except SubstrateRequestException:
             return observed
-        for nonce, item in tuple(tracked.items()):
-            if nonce >= observed and item.submission_finished and item.deadline <= finalized:
+        owners = self._mortal.get(address, {})
+        replacements = self._replacements.get(address, {})
+        for nonce in owners.keys() | replacements.keys():
+            deadline = self._reusable_after(address, nonce)
+            if nonce >= observed and deadline is not None and deadline <= finalized:
+                replacements.pop(nonce, None)
                 self.release(address, nonce, 1)
         return observed
 
@@ -264,10 +329,14 @@ class NonceCache:
 
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
-        end = first + count
-        tracked = self._mortal.get(address, {})
-        for nonce in range(first, end):
-            tracked.pop(nonce, None)
+        owners = self._mortal.get(address, {})
+        replacements = self._replacements.get(address, {})
+        for nonce in range(first, first + count):
+            owners.pop(nonce, None)
+            if nonce not in replacements:
+                self._record_gap(address, nonce, nonce + 1)
+
+    def _record_gap(self, address: str, first: int, end: int) -> None:
         gaps = self._gaps.get(address, ())
         merged = []
         for gap in gaps:
@@ -287,6 +356,7 @@ class NonceCache:
         self._gaps.pop(address, None)
         self._next_gap_cleanup.pop(address, None)
         self._mortal.pop(address, None)
+        self._replacements.pop(address, None)
         self._tokens.pop(address, None)
 
     def token(self, address: str) -> object | None:
