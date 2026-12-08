@@ -75,6 +75,12 @@ async def contains_call(substrate, call: Any, targets: frozenset[tuple[str, str]
     children = []
     if pair in _SINGLE_CALL_WRAPPERS:
         children = [_arg_value(decoded, "call")]
+    elif pair == ("Crowdloan", "create") and targets in (
+        UNCAPPED_BURNED_REGISTRATION_CALLS,
+        CAPPED_BURNED_REGISTRATION_CALLS,
+    ):
+        # Creation stores the call for dispatch under the creator on finalization.
+        children = [_arg_value(decoded, "call")]
     elif pair == ("Utility", "if_else"):
         children = [_arg_value(decoded, "main"), _arg_value(decoded, "fallback")]
     elif pair[0] == "Utility" and pair[1] in {"batch", "batch_all", "force_batch"}:

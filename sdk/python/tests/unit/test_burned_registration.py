@@ -203,3 +203,23 @@ async def test_shield_signs_both_envelopes_at_the_reviewed_runtime(monkeypatch):
     assert result.success
     assert inner.await_args.kwargs["expected_spec_version"] == expected_spec
     assert carrier.await_args.kwargs["expected_spec_version"] == expected_spec
+
+
+@pytest.mark.parametrize("capped", [False, True])
+async def test_raw_crowdloan_validates_the_stored_registration(capped):
+    from bittensor.shielding import burned_registration_requires_shield
+
+    chain = FakeSubstrate()
+    inner = (
+        calls.SubtensorModule.register_limit(netuid=1, hotkey=BOB_HOT, limit_price=2)
+        if capped
+        else calls.SubtensorModule.burned_register(netuid=1, hotkey=BOB_HOT)
+    )
+    call = calls.Crowdloan.create(
+        deposit=1, min_contribution=1, cap=2, end=200, call=inner, target_address=None
+    )
+    if capped:
+        assert await burned_registration_requires_shield(chain, call)
+    else:
+        with pytest.raises(ValueError, match="register_limit"):
+            await burned_registration_requires_shield(chain, call)
