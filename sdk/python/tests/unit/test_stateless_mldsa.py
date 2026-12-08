@@ -404,11 +404,11 @@ async def test_shield_expiration_requires_observed_finalized_era_end(outcome):
     )
     executor = Executor(substrate)
     if outcome == "expired":
-        result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 1)
+        result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
         assert not result.success and result.error.name == "ShieldInnerExpired"
     else:
         with pytest.raises(ChainError, match=r"expired|finalized"):
-            await executor._resolve_shielded_inner(success_result(10), "0xinner", 1)
+            await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
 
 
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
