@@ -198,7 +198,7 @@ class SubstrateConnection:
             connect_factory=connect_factory,
         )
         self._runtimes = RuntimeManager(self._session, ss58_format=ss58_format)
-        self._nonces = NonceCache(self._session)
+        self._nonces = NonceCache(self._session, self._finalized_account_nonce)
         self._block_hash_by_number: LRUCache = LRUCache(max_size=512)
         self._block_number_by_hash: LRUCache = LRUCache(max_size=512)
         # Finalized height, re-probed at most every _FINALIZED_TTL seconds;
@@ -1237,7 +1237,7 @@ class SubstrateConnection:
             )
         report = await self._resolve_inclusion(extrinsic_hash, block_hash, finalized)
         if signer_address is not None and nonce is not None:
-            await self._nonces.included(signer_address, nonce, nonce_token)
+            await self._nonces.included(signer_address, nonce, nonce_token, finalized=finalized)
         return report
 
     async def resolve_extrinsic(
@@ -1377,6 +1377,13 @@ class SubstrateConnection:
 
     async def reserve_nonces(self, address: str, count: int) -> int:
         return await self._nonces.reserve(address, count)
+
+    async def _finalized_account_nonce(self, address: str) -> int:
+        finalized = await self.get_chain_finalised_head()
+        if not finalized:
+            raise SubstrateRequestException("could not resolve finalized account nonce")
+        account = await self.query("System", "Account", [address], block_hash=finalized)
+        return int((account or {}).get("nonce", 0))
 
     async def pin_unreserved_nonce(self, address: str, nonce: int) -> bool:
         return await self._nonces.pin_if_unreserved(address, nonce)

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from collections.abc import Awaitable, Callable
 from hashlib import blake2b
 from typing import Any, Optional
 
@@ -97,13 +98,20 @@ class NonceCache:
     outcomes keep their reservation because the transaction may still be pending.
     """
 
-    def __init__(self, session: RpcSession):
+    _GAP_CLEANUP_INTERVAL = 16
+
+    def __init__(
+        self,
+        session: RpcSession,
+        finalized_nonce: Callable[[str], Awaitable[int]] | None = None,
+    ):
         self._session = session
+        self._finalized_nonce = finalized_nonce
         self._nonces: dict[str, int] = {}
-        # Consecutive reservations only advance the high-water mark. Track
-        # holes as ranges so unwatched submissions need no entry per nonce.
+        # A high-water mark covers consecutive reservations. Ranges record the
+        # nonces we skipped or released so a retreating pool nonce can reopen them.
         self._gaps: dict[str, list[range]] = {}
-        self._released: dict[str, set[int]] = {}
+        self._next_gap_cleanup: dict[str, int] = {}
         self._tokens: dict[str, object] = {}
         self._lock = asyncio.Lock()
 
@@ -118,15 +126,12 @@ class NonceCache:
             raise ValueError("nonce reservation must contain at least one transaction")
         async with self._lock:
             observed = await self._session.request("account_nextIndex", [address])
-            self._prune_observed_gaps(address, observed)
-            released = self._released.get(address, set())
-            released.difference_update(nonce for nonce in tuple(released) if nonce < observed)
+            await self._prune_finalized_gaps(address, observed)
             first = max(observed, self._nonces.get(address, -1) + 1)
-            if released:
-                first = min(first, min(released))
-            gaps = self._gaps.get(address)
-            if gaps:
-                first = min(first, gaps[0].start)
+            for gap in self._gaps.get(address, ()):
+                if gap.stop > observed:
+                    first = min(first, max(observed, gap.start))
+                    break
             if any(
                 self._nonce_is_reserved(address, nonce) for nonce in range(first, first + count)
             ):
@@ -138,24 +143,36 @@ class NonceCache:
             return first
 
     def _record_reservation(
-        self, address: str, first: int, count: int, *, explicit: bool = False
+        self, address: str, first: int, count: int, *, track_skipped: bool = True
     ) -> None:
         end = first + count
         previous_max = self._nonces.get(address, -1)
         if first <= previous_max:
             self._remove_gaps(address, first, end)
-        elif explicit and first > previous_max + 1:
+        elif track_skipped and first > previous_max + 1:
             self._gaps.setdefault(address, []).append(range(previous_max + 1, first))
         self._nonces[address] = max(end - 1, previous_max)
-        self._released.get(address, set()).difference_update(range(first, end))
         self._tokens[address] = object()
 
-    def _prune_observed_gaps(self, address: str, observed: int) -> None:
-        # Gaps contain only unreserved nonces. Trimming them never releases
-        # an outstanding transaction's nonce.
-        gaps = self._gaps.get(address)
-        if gaps and gaps[0].start < observed:
-            self._remove_gaps(address, 0, observed)
+    async def _prune_finalized_gaps(self, address: str, observed: int | None = None) -> None:
+        if self._finalized_nonce is None:
+            return
+        threshold = self._next_gap_cleanup.get(address, self._GAP_CLEANUP_INTERVAL)
+        if len(self._gaps.get(address, ())) < threshold:
+            return
+        try:
+            finalized = await self._finalized_nonce(address)
+            if observed is None:
+                observed = await self._session.request("account_nextIndex", [address])
+        except SubstrateRequestException:
+            # This cleanup is opportunistic. Keep the gaps if finality cannot
+            # be checked and try again after more ranges accumulate.
+            pass
+        else:
+            self._remove_gaps(address, 0, min(finalized, observed))
+        self._next_gap_cleanup[address] = (
+            len(self._gaps.get(address, ())) + self._GAP_CLEANUP_INTERVAL
+        )
 
     def _remove_gaps(self, address: str, first: int, end: int) -> None:
         gaps = self._gaps.get(address)
@@ -177,39 +194,51 @@ class NonceCache:
 
     def pin(self, address: str, nonce: int) -> None:
         """Record the nonce from a caller-managed signing sequence."""
-        self._record_reservation(address, nonce, 1)
+        self._record_reservation(address, nonce, 1, track_skipped=False)
 
     async def pin_if_unreserved(self, address: str, nonce: int) -> bool:
         """Pin an explicit nonce and report whether the caller owns the pin."""
-        if self._gaps.get(address):
-            observed = await self._session.request("account_nextIndex", [address])
-            self._prune_observed_gaps(address, observed)
-        if self._nonce_is_reserved(address, nonce):
-            return False
-        self._record_reservation(address, nonce, 1, explicit=True)
-        return True
+        async with self._lock:
+            await self._prune_finalized_gaps(address)
+            if self._nonce_is_reserved(address, nonce):
+                return False
+            self._record_reservation(address, nonce, 1)
+            return True
 
     def _nonce_is_reserved(self, address: str, nonce: int) -> bool:
-        return (
-            nonce <= self._nonces.get(address, -1)
-            and nonce not in self._released.get(address, ())
-            and not any(nonce in gap for gap in self._gaps.get(address, ()))
+        return nonce <= self._nonces.get(address, -1) and not any(
+            nonce in gap for gap in self._gaps.get(address, ())
         )
 
     def release(self, address: str, first: int, count: int) -> None:
         """Return only an abandoned reservation, preserving concurrent signers."""
-        self._released.setdefault(address, set()).update(range(first, first + count))
+        end = first + count
+        gaps = self._gaps.get(address, ())
+        merged = []
+        for gap in gaps:
+            if gap.stop < first:
+                merged.append(gap)
+            elif end < gap.start:
+                merged.append(range(first, end))
+                first, end = gap.start, gap.stop
+            else:
+                first = min(first, gap.start)
+                end = max(end, gap.stop)
+        merged.append(range(first, end))
+        self._gaps[address] = merged
 
     def clear(self, address: str) -> None:
         self._nonces.pop(address, None)
         self._gaps.pop(address, None)
-        self._released.pop(address, None)
+        self._next_gap_cleanup.pop(address, None)
         self._tokens.pop(address, None)
 
     def token(self, address: str) -> object | None:
         return self._tokens.get(address)
 
-    async def included(self, address: str, nonce: int, token: object | None) -> None:
+    async def included(
+        self, address: str, nonce: int, token: object | None, *, finalized: bool = False
+    ) -> None:
         """Retire consumed reservations without dropping a later pending nonce.
 
         A reaped account starts again at zero. Keeping a completed high-water
@@ -225,10 +254,9 @@ class NonceCache:
                 return
             if self._nonces.get(address, -1) <= nonce:
                 self.clear(address)
-            else:
-                released = self._released.get(address, set())
-                released.difference_update(value for value in tuple(released) if value <= nonce)
+            elif finalized:
                 self._remove_gaps(address, 0, nonce + 1)
+                self._next_gap_cleanup.pop(address, None)
 
 
 def signer_payload_json(

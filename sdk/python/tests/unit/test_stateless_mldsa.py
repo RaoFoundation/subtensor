@@ -357,40 +357,45 @@ async def test_explicit_nonce_can_release_a_gap_below_a_higher_pin():
     assert await conn.get_account_next_index(address) == 65
 
 
-async def test_unwatched_reservations_track_only_explicit_gaps():
+async def test_unwatched_contiguous_reservations_use_one_high_water_mark():
     request = AsyncMock(return_value=0)
     cache = NonceCache(SimpleNamespace(request=request))
-    for nonce in range(0, 512, 2):
+    for nonce in range(512):
         request.return_value = nonce
         assert await cache.next_for("account") == nonce
     assert cache._gaps == {}
-    assert cache._released == {}
-    assert not await cache.pin_if_unreserved("account", 510)
-    assert await cache.pin_if_unreserved("account", 514)
-    assert await cache.pin_if_unreserved("account", 512)
-    assert not await cache.pin_if_unreserved("account", 512)
-    assert cache._gaps["account"] == [range(511, 512), range(513, 514)]
+    assert not await cache.pin_if_unreserved("account", 511)
 
 
-async def test_rpc_nonce_progress_retires_explicit_gaps_without_releasing_pins():
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_unwatched_submissions_prune_finalized_gaps_without_releasing_pins(explicit):
     request = AsyncMock(return_value=0)
-    cache = NonceCache(SimpleNamespace(request=request))
-    for observed in range(0, 512, 5):
-        assert await cache.pin_if_unreserved("account", observed + 4)
-        request.return_value = observed + 3
-        assert await cache.next_for("account") == observed + 3
-        assert cache._gaps == {}
-        assert not await cache.pin_if_unreserved("account", observed + 4)
-
-
-async def test_explicit_only_submissions_prune_old_gaps_without_an_inclusion_watch():
-    request = AsyncMock(return_value=0)
-    cache = NonceCache(SimpleNamespace(request=request))
+    finalized_nonce = AsyncMock(return_value=0)
+    cache = NonceCache(SimpleNamespace(request=request), finalized_nonce)
     for observed in range(0, 512, 5):
         request.return_value = observed
-        assert await cache.pin_if_unreserved("account", observed + 4)
-        assert cache._gaps["account"] == [range(observed, observed + 4)]
-        assert not await cache.pin_if_unreserved("account", observed + 4)
+        finalized_nonce.return_value = max(0, observed - 10)
+        if explicit:
+            assert await cache.pin_if_unreserved("account", observed + 4)
+        else:
+            assert await cache.next_for("account") == observed
+        assert len(cache._gaps.get("account", ())) <= 20
+    finalized_nonce.assert_awaited()
+    assert not await cache.pin_if_unreserved("account", observed + (4 if explicit else 0))
+
+
+async def test_automatic_reservation_recovers_nonce_after_an_external_pool_eviction():
+    request = AsyncMock(return_value=64)
+    cache = NonceCache(SimpleNamespace(request=request))
+    assert await cache.next_for("account") == 64
+    cache.release("account", 64, 1)
+    assert await cache.reserve("account", 2) == 64
+
+    request.return_value = 63
+    with pytest.raises(ValueError, match="abandoned nonce gap"):
+        await cache.reserve("account", 2)
+    assert await cache.next_for("account") == 63
+    assert await cache.next_for("account") == 66
 
 
 async def test_automatic_submissions_fill_gaps_before_reusing_a_released_explicit_pin():
