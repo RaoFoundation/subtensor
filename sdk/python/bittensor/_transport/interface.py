@@ -1404,15 +1404,18 @@ class SubstrateConnection:
 
     async def _finalized_inclusion_nonce(
         self, address: str, inclusion: NonceInclusion
-    ) -> tuple[int, int] | None:
+    ) -> tuple[int, int | None] | None:
         finalized_hash = await self.get_chain_finalised_head()
         if not finalized_hash:
             return None
         finalized = await self.get_block_number(finalized_hash)
         if finalized < inclusion.block_number:
             return None
-        if await self.get_block_hash(inclusion.block_number) != inclusion.block_hash:
+        canonical_hash = await self.get_block_hash(inclusion.block_number)
+        if not canonical_hash:
             return None
+        if canonical_hash != inclusion.block_hash:
+            return finalized, None
         account = await self.query("System", "Account", [address], block_hash=finalized_hash)
         return finalized, int((account or {}).get("nonce", 0))
 

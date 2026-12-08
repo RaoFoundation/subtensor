@@ -493,12 +493,13 @@ async def test_inclusion_evidence_survives_a_newer_nonce_reservation(finalized):
     assert [await cache.next_for("account") for _ in range(5)] == [0, 1, 2, 3, 5]
 
 
-async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion():
+@pytest.mark.parametrize("watched_to_finality", [False, True])
+async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion(watched_to_finality):
     request = AsyncMock(return_value=3)
 
     async def finalized_state(_address, inclusion):
         assert inclusion.block_hash in ("0xfinal", "0xfork")
-        return (105, 0) if inclusion.block_hash == "0xfinal" else None
+        return (105, 0) if inclusion.block_hash == "0xfinal" else (105, None)
 
     cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
     cache.pin("account", 2)
@@ -511,7 +512,7 @@ async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion():
         2,
         token,
         account_token=account_token,
-        finalized=True,
+        finalized=watched_to_finality,
         block_number=100,
         block_hash="0xfinal",
     )
