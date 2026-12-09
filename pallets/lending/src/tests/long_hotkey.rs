@@ -143,26 +143,13 @@ fn retire_validator_hotkey() {
 
 /// A coldkey swap is announced to `address`: for as long as the announcement lives, the
 /// address cannot become a hotkey account, of Hank or of anyone.
+///
+/// The announcement was made before PR #3397 closed `announce_coldkey_swap_v2`: it is
+/// written to storage as that call stored it. Changed with approval by Jacob 2026-12-09
+/// 19:25 UTC.
 fn reserve_as_coldkey_swap_destination(address: U256) {
-    fund(&announcer(), START_BALANCE);
     // The reservation lives as long as its announcement may be carried out. The tests run
     // past the short delay of the test chain, so the delay is made long.
-    ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
-    assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
-        RuntimeOrigin::signed(announcer()),
-        address,
-    ));
-    assert_noop!(
-        SubtensorModule::create_account_if_non_existent(&hank(), &address),
-        SubtensorError::<Test>::ColdkeySwapDestinationReserved
-    );
-}
-
-/// A coldkey-swap announcement made before PR #3397 closed the announce calls reserves
-/// `address`: while it lives, the address cannot become a hotkey account, of Hank or of
-/// anyone. Same reservation as [`reserve_as_coldkey_swap_destination`], without the closed
-/// call.
-fn reserve_by_open_announcement(address: U256) {
     ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
     restore_v2_coldkey_swap_announcement(announcer(), address);
     assert_noop!(
@@ -222,6 +209,8 @@ fn set_long_params(change: impl FnOnce(&mut LongParams)) {
 // become the holder's hotkey again. The collateral of the closed long must not land on
 // that address: stake there cannot be unstaked or moved (`HotKeyAccountNotExists`). It
 // goes to the owner hotkey of the subnet, and the holder can unstake it.
+// Shared helper `reserve_as_coldkey_swap_destination` changed after PR #3397:
+// approved by Jacob 2026-12-09 19:25 UTC.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked() {
@@ -268,6 +257,8 @@ fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked(
 // Audit finding L1, at the end the chain makes: the expiry of the long refunds the
 // collateral its default does not keep. With the hotkey retired and reserved, the refund
 // goes to the owner hotkey of the subnet, and the holder can unstake it.
+// Shared helper `reserve_as_coldkey_swap_destination` changed after PR #3397:
+// approved by Jacob 2026-12-09 19:25 UTC.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 fn collateral_of_an_expired_long_on_a_retired_and_reserved_hotkey_can_be_unstaked() {
@@ -354,7 +345,7 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 let opened = kind.position(hank(), netuid).unwrap();
                 let expiry = Lending::long_expires_at(opened.opened_at);
                 retire_validator_hotkey();
-                reserve_by_open_announcement(validator());
+                reserve_as_coldkey_swap_destination(validator());
                 if owner_row_missing {
                     Owner::<Test>::remove(owner);
                 } else {
@@ -426,7 +417,7 @@ fn the_owner_hotkey_is_not_put_on_the_list_of_a_holder_that_opted_out() {
             let owner = owner_hotkey(netuid);
             kind.open(hank(), netuid, validator());
             retire_validator_hotkey();
-            reserve_by_open_announcement(validator());
+            reserve_as_coldkey_swap_destination(validator());
             assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
                 RuntimeOrigin::signed(hank()),
                 true,

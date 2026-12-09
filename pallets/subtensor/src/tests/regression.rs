@@ -1843,6 +1843,8 @@ fn test_swap_weight_commits_allows_fresh_commit_and_reveal() {
 // account again. Alpha returned there could not be unstaked or moved
 // (`HotKeyAccountNotExists`). The return must go to the owner hotkey of the subnet, where
 // the holder can unstake it, and must fail with nothing moved if no hotkey can take it.
+// Announcement written to storage after PR #3397 closed `announce_coldkey_swap_v2`:
+// approved by Jacob 2026-12-09 19:25 UTC.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_unstaked() {
@@ -1892,14 +1894,19 @@ fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_
             false,
         ));
         assert!(!SubtensorModule::hotkey_account_exists(&validator_hotkey));
-        add_balance_to_coldkey_account(
-            &announcer,
-            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        // The announcement was made before PR #3397 closed `announce_coldkey_swap_v2`: its
+        // commitment, V2 policy snapshot and destination reservation, as that call stored them.
+        let when = System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get();
+        ColdkeySwapAnnouncements::<Test>::insert(
+            announcer,
+            (
+                when,
+                SubtensorModule::coldkey_swap_v2_announcement_hash(&validator_hotkey, true),
+            ),
         );
-        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
-            RuntimeOrigin::signed(announcer),
-            validator_hotkey,
-        ));
+        ColdkeySwapV2PolicySnapshots::<Test>::insert(announcer, true);
+        ColdkeySwapDestinationReservations::<Test>::insert(validator_hotkey, announcer);
+        ColdkeySwapReservedDestination::<Test>::insert(announcer, validator_hotkey);
         assert_noop!(
             SubtensorModule::create_account_if_non_existent(&hank, &validator_hotkey),
             Error::<Test>::ColdkeySwapDestinationReserved
