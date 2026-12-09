@@ -205,28 +205,8 @@ fn generate_warp_sync_checkpoint(
         )));
     }
 
-    let authorities = if pq_api_version.is_some_and(|version| version >= 3) {
-        runtime_api
-            .pq_grandpa_authorities(parent_hash)
-            .map_err(|error| ServiceError::Other(error.to_string()))?
-    } else {
-        let raw = context
-            .client
-            .executor()
-            .call(
-                parent_hash,
-                "GrandpaApi_grandpa_authorities",
-                &[],
-                sp_api::CallContext::Offchain,
-            )
-            .map_err(|error| ServiceError::Other(error.to_string()))?;
-        PqAuthorityId::decode_legacy_weighted_authorities(&raw).ok_or_else(|| {
-            ServiceError::Other(format!(
-                "failed to decode legacy GRANDPA authorities at #{block_number}"
-            ))
-        })?
-    };
-    validate_authorities(&authorities)?;
+    let authorities =
+        grandpa_authorities_with_version(context, parent_hash, block_number, pq_api_version)?;
 
     let current_set_id = context.authority_set.set_id();
     if set_id.checked_add(1) != Some(current_set_id) {
@@ -285,17 +265,20 @@ fn verify_recovery_justification(
         .map_err(|e| ServiceError::Other(format!("invalid recovery quorum or signing set: {e}")))
 }
 
-fn grandpa_authorities_at(
+fn should_use_pq_grandpa_authorities(pq_api_version: Option<u32>) -> bool {
+    pq_api_version.is_some_and(|version| version >= 3)
+}
+
+fn grandpa_authorities_with_version(
     context: &WarpSyncCheckpointRpcContext,
     at_hash: sp_core::H256,
     block_number: u32,
+    pq_api_version: Option<u32>,
 ) -> Result<AuthorityList, ServiceError> {
-    let runtime_api = context.client.runtime_api();
-    let pq_api_version = runtime_api
-        .api_version::<dyn GrandpaApi<Block>>(at_hash)
-        .map_err(|error| ServiceError::Other(error.to_string()))?;
-    let authorities = if pq_api_version.is_some_and(|version| version >= 3) {
-        runtime_api
+    let authorities = if should_use_pq_grandpa_authorities(pq_api_version) {
+        context
+            .client
+            .runtime_api()
             .pq_grandpa_authorities(at_hash)
             .map_err(|error| ServiceError::Other(error.to_string()))?
     } else {
@@ -317,6 +300,19 @@ fn grandpa_authorities_at(
     };
     validate_authorities(&authorities)?;
     Ok(authorities)
+}
+
+fn grandpa_authorities_at(
+    context: &WarpSyncCheckpointRpcContext,
+    at_hash: sp_core::H256,
+    block_number: u32,
+) -> Result<AuthorityList, ServiceError> {
+    let pq_api_version = context
+        .client
+        .runtime_api()
+        .api_version::<dyn PqGrandpaConsensusApi<Block>>(at_hash)
+        .map_err(|error| ServiceError::Other(error.to_string()))?;
+    grandpa_authorities_with_version(context, at_hash, block_number, pq_api_version)
 }
 
 /// Resolve which GRANDPA set ID signed finalized block `number`.
@@ -1020,5 +1016,24 @@ mod tests {
         assert_eq!(resolve_signing_set_id(7, &changes, 201), 7);
         // Empty transition history uses the current set.
         assert_eq!(resolve_signing_set_id(3, &[], 42), 3);
+    }
+
+    #[test]
+    fn pq_grandpa_authorities_requires_pq_consensus_api_v3() {
+        use sp_api::RuntimeApiInfo;
+
+        assert_ne!(
+            <dyn PqGrandpaConsensusApi<Block> as RuntimeApiInfo>::ID,
+            <dyn GrandpaApi<Block> as RuntimeApiInfo>::ID
+        );
+        assert_eq!(
+            <dyn PqGrandpaConsensusApi<Block> as RuntimeApiInfo>::VERSION,
+            3
+        );
+        assert!(!should_use_pq_grandpa_authorities(None));
+        assert!(!should_use_pq_grandpa_authorities(Some(1)));
+        assert!(!should_use_pq_grandpa_authorities(Some(2)));
+        assert!(should_use_pq_grandpa_authorities(Some(3)));
+        assert!(should_use_pq_grandpa_authorities(Some(4)));
     }
 }

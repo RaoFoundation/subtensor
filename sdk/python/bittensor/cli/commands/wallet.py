@@ -2738,7 +2738,9 @@ def migrate_wallet(
             key = None
             rolling = None
         else:
-            source_password = wallets.resolve_wallet_password(source, **_unlock_options(app_ctx))
+            source_password = wallets.resolve_wallet_password(
+                source, role=role, **_unlock_options(app_ctx)
+            )
             signing_kp = (
                 source.get_hotkey(source_password)
                 if hotkey
@@ -2798,7 +2800,9 @@ def migrate_wallet(
             raise typer.Exit(1)
         wallet_saved = False
         if not dest_exists or overwrite:
-            password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+            password = wallets.resolve_wallet_password(
+                destination, role=role, **_unlock_options(app_ctx)
+            )
             if password is None:
                 password = resolve_key_password(
                     prompt="Enter new PQ wallet password: ", confirm=True
@@ -2882,7 +2886,7 @@ def migrate_wallet(
     if generate_pq and not app_ctx.output.json_mode:
         app_ctx.output.alert(warning)
     app_ctx.confirm(f"Bind this PQ key to {address}?")
-    password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+    password = wallets.resolve_wallet_password(destination, role=role, **_unlock_options(app_ctx))
     if password is None:
         password = resolve_key_password(prompt="Enter new PQ wallet password: ", confirm=True)
     if password is None:

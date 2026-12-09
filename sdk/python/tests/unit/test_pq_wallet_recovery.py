@@ -629,3 +629,61 @@ def test_recover_pq_rejects_ml_dsa_44_before_dry_run_or_mnemonic_generation(tmp_
         ctx.output.mnemonic.assert_not_called()
         ctx.output.detail.assert_not_called()
         assert not (tmp_path / "bad_rec").exists()
+
+
+def test_pq_hotkey_unlock_paths_resolve_hotkey_env_password(tmp_path, monkeypatch):
+    import os
+
+    from bittensor import pq_migration as pq
+    from bittensor import wallets
+
+    created_env_vars: list[str] = []
+
+    def _set_env_pw(keyfile, value: str) -> None:
+        created_env_vars.append(keyfile.save_password_to_env(value))
+
+    source = wallets.open_wallet(name="src_env_hk", hotkey="miner", path=str(tmp_path))
+    cold_kp = wallets.Keypair.create_from_seed(bytes([0x11]) * 32)
+    hot_kp = wallets.Keypair.create_from_seed(bytes([0x22]) * 32)
+    source.coldkey_file.set_keypair(
+        cold_kp, encrypt=True, overwrite=True, password="cold-source-pw"
+    )
+    source.coldkeypub_file.set_keypair(cold_kp, encrypt=False, overwrite=True)
+    source.hotkey_file.set_keypair(hot_kp, encrypt=True, overwrite=True, password="hot-source-pw")
+    source.hotkeypub_file.set_keypair(hot_kp, encrypt=False, overwrite=True)
+
+    try:
+        _set_env_pw(source.coldkey_file, "cold-source-pw")
+        _set_env_pw(source.hotkey_file, "hot-source-pw")
+        monkeypatch.setattr(
+            "bittensor.keyfiles._prompt_password",
+            Mock(side_effect=AssertionError("must not prompt interactively")),
+        )
+
+        mini = pq.mini_secret(source, hot_kp, role="hotkey")
+        assert mini == bytes([0x22]) * 32
+
+        dest = wallets.open_wallet(name="dst_env_hk", hotkey="miner", path=str(tmp_path))
+        pq_key = bittensor_core.PqMigrationKeypair.from_mini_secret(mini)
+        pq.save_wallet(
+            pq_key,
+            source,
+            dest,
+            "hot-dest-pw",
+            pq_key_type="ml-dsa-65",
+            overwrite=True,
+            role="hotkey",
+        )
+
+        _set_env_pw(dest.coldkey_file, "wrong-cold-dest-pw")
+        _set_env_pw(dest.hotkey_file, "hot-dest-pw")
+
+        unlocked = pq.unlock_pq_signer(dest, role="hotkey")
+        assert bytes(unlocked.public_key) == bytes(pq_key.public_key)
+
+        signer = pq.PqMigrationSigner(dest, role="hotkey")
+        assert bytes(signer.pq_public_key) == bytes(pq_key.public_key)
+        assert len(bytes(signer.sign(b"hotkey-role-check"))) > 0
+    finally:
+        for env_name in created_env_vars:
+            os.unsetenv(env_name)

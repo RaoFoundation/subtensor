@@ -1311,7 +1311,10 @@ def _migrate_seed_rotating(
             target = ss58_encode(derived, 42)
         elif kind == "mini-secret":
             assert source is not None
-            source_password = wallets.resolve_wallet_password(source, **unlock_options)
+            source_role_kwargs = {"role": role} if role != "coldkey" else {}
+            source_password = wallets.resolve_wallet_password(
+                source, **source_role_kwargs, **unlock_options
+            )
             keypair = (
                 source.get_hotkey(source_password)
                 if role == "hotkey"
@@ -1533,7 +1536,9 @@ def _migrate_seed_rotating(
             ):
                 wallet_saved = False
                 if not dest_exists or overwrite:
-                    password = wallets.resolve_wallet_password(destination, **unlock_options)
+                    password = wallets.resolve_wallet_password(
+                        destination, **save_role_kwargs, **unlock_options
+                    )
                     if password is None:
                         password = resolve_key_password(
                             prompt="Enter new migrated wallet password: ", confirm=True
@@ -1597,7 +1602,9 @@ def _migrate_seed_rotating(
                 f"Expose this recovery material to local proving and migrate {target} in place to "
                 f"{migration_type}? Use only offline after a crack."
             )
-        password = wallets.resolve_wallet_password(destination, **unlock_options)
+        password = wallets.resolve_wallet_password(
+            destination, **save_role_kwargs, **unlock_options
+        )
         if password is None:
             password = resolve_key_password(
                 prompt="Enter new migrated wallet password: ", confirm=True
@@ -2013,7 +2020,10 @@ def migrate_seed(
             target = ss58_encode(derived, 42)
         elif kind == "mini-secret":
             assert source is not None
-            source_password = wallets.resolve_wallet_password(source, **unlock_options)
+            source_role_kwargs = {"role": role} if role != "coldkey" else {}
+            source_password = wallets.resolve_wallet_password(
+                source, **source_role_kwargs, **unlock_options
+            )
             keypair = (
                 source.get_hotkey(source_password)
                 if role == "hotkey"
@@ -2262,7 +2272,9 @@ def migrate_seed(
         def _finish_already_complete(recovered_idx: int | None) -> None:
             wallet_saved = False
             if not dest_exists or overwrite:
-                password = wallets.resolve_wallet_password(destination, **unlock_options)
+                password = wallets.resolve_wallet_password(
+                    destination, **save_role_kwargs, **unlock_options
+                )
                 if password is None:
                     password = resolve_key_password(
                         prompt="Enter new PQ wallet password: ", confirm=True
@@ -2439,7 +2451,9 @@ def migrate_seed(
                 f"Expose this recovery material to local proving and bind {target}? "
                 "Use only offline after a crack."
             )
-        password = wallets.resolve_wallet_password(destination, **unlock_options)
+        password = wallets.resolve_wallet_password(
+            destination, **save_role_kwargs, **unlock_options
+        )
         if password is None:
             password = resolve_key_password(prompt="Enter new PQ wallet password: ", confirm=True)
         if password is None:

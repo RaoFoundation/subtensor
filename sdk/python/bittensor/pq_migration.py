@@ -291,7 +291,7 @@ def mini_secret(
         secret_file, _ = _role_files(wallet, role)
         raw = Path(secret_file.path).read_bytes()
         if keyfile_data_is_encrypted(raw):
-            password = wallets.resolve_wallet_password(wallet, password=password)
+            password = wallets.resolve_wallet_password(wallet, password=password, role=role)
             if password is None:
                 from .keyfiles import resolve_key_password
 
@@ -426,7 +426,7 @@ def recover_rolling_keypair(
 
 
 def unlock_pq_signer(wallet: Wallet, role: str = "coldkey", **unlock_options):
-    password = wallets.resolve_wallet_password(wallet, **unlock_options)
+    password = wallets.resolve_wallet_password(wallet, role=role, **unlock_options)
     if password is None:
         from .keyfiles import resolve_key_password
 
@@ -476,7 +476,7 @@ class PqMigrationSigner:
             if options.get("password") is None:
                 from .keyfiles import resolve_key_password
 
-                password = wallets.resolve_wallet_password(self._wallet, **options)
+                password = wallets.resolve_wallet_password(self._wallet, role=self.role, **options)
                 if password is None:
                     label = "PQ hotkey" if self.role == "hotkey" else "PQ wallet"
                     password = resolve_key_password(prompt=f"Enter {label} password: ")
