@@ -45,13 +45,13 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use crate::{
     BenchmarkHelper, BuyLongPositions, Call, Config, DebtIndexes, HolderPositions,
     IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore, LongLiftTotal,
-    LongParamsStore, LongPositions, Pallet, Positions, Schedule, ShortParamsStore,
+    LongParamsStore, LongPositions, Pallet, Positions, Schedule, ShortFunding, ShortParamsStore,
     ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     longs::{LongOf, MAX_EXPIRY_PROBES},
     math::RAO,
     migrations,
     params::{LendingParams, LongParams, ShortParams},
-    types::{LongAccrual, Position, Side},
+    types::{LongAccrual, Position, ShortKind, Side},
 };
 
 /// The TAO on the root subnet: with a million alpha on each benchmark subnet, a root
@@ -327,7 +327,16 @@ fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
     let charge_by =
         Pallet::<T>::next_charge_by(now, LendingParamsStore::<T>::get().charge_interval_blocks);
     let seen = Pallet::<T>::open_debt_index(netuid, now, &LendingParamsStore::<T>::get()).sums;
-    let pos = Position::open(SHORT_Q, 10 * RAO, SHORT_COLLATERAL, now, charge_by, seen);
+    let pos = Position::open(
+        ShortKind::Mint,
+        SHORT_Q,
+        0,
+        10 * RAO,
+        SHORT_COLLATERAL,
+        now,
+        charge_by,
+        seen,
+    );
     fund::<T>(
         &Pallet::<T>::custody_of(who, netuid, now),
         pos.proceeds.saturating_add(pos.collateral),
@@ -537,6 +546,14 @@ mod benchmarks {
         _(RawOrigin::Root, true);
 
         assert!(IsShortingEnabled::<T>::get());
+    }
+
+    #[benchmark]
+    fn set_short_funding() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, ShortKind::Mint);
+
+        assert_eq!(ShortFunding::<T>::get(), ShortKind::Mint);
     }
 
     #[benchmark]

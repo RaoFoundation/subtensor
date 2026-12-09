@@ -1050,7 +1050,8 @@ pub fn subtensor_issuance() -> u64 {
 
 /// Asserts the state invariants: the try-state checks, invariants 1 to 3 of the shorts and
 /// invariant 1 of the longs with equality. No test sends TAO to a custody account unless it
-/// says so, so the custody of a short holds exactly `C + P`.
+/// says so, so the custody of a short holds exactly `C + P + L` (`L` is zero for a minted
+/// short).
 pub fn assert_invariants() {
     assert_ok!(Lending::do_try_state());
     let mut lifted = std::collections::BTreeMap::<NetUid, u64>::new();
@@ -1071,7 +1072,7 @@ pub fn assert_invariants() {
         *proceeds.entry(netuid).or_default() += pos.proceeds;
         assert_eq!(
             balance(&Lending::custody_of(&who, netuid, pos.opened_at)),
-            pos.collateral + pos.proceeds,
+            pos.custody_books(),
             "invariant 3: custody of {who:?} on {netuid:?}"
         );
     }
@@ -1150,4 +1151,11 @@ pub fn open_thin(who: U256, netuid: NetUid, collateral: u64) {
     thin_cover();
     open_min(who, netuid, Q);
     leave_collateral(who, netuid, collateral);
+}
+
+/// Makes the shorts opened from now on minted: the tests written for minted shorts (their
+/// issuance, their burns and their books) run on the kind they describe. Lift-funded
+/// shorts are the default.
+pub fn minted_shorts() {
+    crate::ShortFunding::<Test>::put(crate::types::ShortKind::Mint);
 }

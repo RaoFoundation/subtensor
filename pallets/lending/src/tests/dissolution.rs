@@ -29,7 +29,7 @@ use crate::{
     WeightInfo,
     dissolution::Dissolved,
     math::{mul_div_floor, value_floor},
-    types::Position,
+    types::{Position, ShortKind},
 };
 
 /// The `ShortSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
@@ -102,7 +102,16 @@ fn craft_short(
 ) {
     let now = System::block_number();
     let seen = Lending::open_debt_index(netuid, now, &LendingParamsStore::<Test>::get()).sums;
-    let pos = Position::open(q, proceeds, collateral, now, now + 1_800, seen);
+    let pos = Position::open(
+        ShortKind::Mint,
+        q,
+        0,
+        proceeds,
+        collateral,
+        now,
+        now + 1_800,
+        seen,
+    );
     Positions::<Test>::insert(netuid, who, pos);
     HolderPositions::<Test>::try_append(who, (Side::Short, netuid)).unwrap();
     TotalPositions::<Test>::mutate(|count| *count += 1);
@@ -116,6 +125,7 @@ fn craft_short(
 #[test]
 fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let stakers = [
             stake_external(netuid, 0, 1_000 * RAO),
@@ -223,6 +233,7 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
 fn settle_with_prices(spot_price: f64, moving_price: f64) -> (u64, u64, u64, u64) {
     let mut out = (0, 0, 0, 0);
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         set_spot(netuid, spot_price);
@@ -273,6 +284,7 @@ fn a_settlement_price_below_spot_settles_below_the_debt_at_spot() {
 #[test]
 fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
         for index in 0..6 {
@@ -634,6 +646,7 @@ fn an_unstarted_subnets_zero_seed_cannot_be_used_to_drain_a_short() {
 #[test]
 fn a_fresh_start_call_still_leaves_a_short_with_a_zero_settlement_seed() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         pallet_subtensor::SubnetMovingPrice::<Test>::remove(netuid);
         pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
@@ -737,6 +750,7 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
 #[test]
 fn the_slow_buy_back_average_is_not_clamped_at_one_tao() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
         set_moving(netuid, 1.0);
@@ -793,6 +807,7 @@ fn the_slow_buy_back_average_is_not_clamped_at_one_tao() {
 #[test]
 fn a_short_whose_q_reaches_the_averaged_reserve_pays_only_its_custody() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         step_lending(1);
@@ -812,6 +827,7 @@ fn a_short_whose_q_reaches_the_averaged_reserve_pays_only_its_custody() {
 #[test]
 fn splitting_shorts_lowers_their_total_payment_but_never_spends_more_than_custody() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
         for who in [alice(), bob()] {
@@ -881,6 +897,7 @@ fn closing_the_last_short_removes_the_settlement_price() {
 fn honest_short_after_sales() -> (u64, u64, u64) {
     let mut out = (0, 0, 0);
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000 * RAO));
         pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000 * RAO));
@@ -1099,6 +1116,7 @@ fn settlement_edge_a_fresh_pot_account() {
 #[test]
 fn the_settlement_charges_no_interest() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
         for index in 0..4 {
@@ -1140,6 +1158,7 @@ fn the_settlement_charges_no_interest() {
     // A settlement the cleanup reaches later charges nothing either: the scheduled charge
     // of a flagged subnet does not run, and the settlement does not make up for it.
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_small(trader(0), netuid);
         run_lending_to(1_000);

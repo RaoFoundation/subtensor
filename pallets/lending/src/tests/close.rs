@@ -33,6 +33,7 @@ fn pump(netuid: NetUid) {
 #[test]
 fn a_close_settles_interest_buys_back_burns_and_refunds() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let issued = alpha_issuance(netuid);
         open_standard(alice(), netuid);
@@ -372,6 +373,7 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
             "set_is_shorting_enabled",
             "set_lending_params",
             "set_long_params",
+            "set_short_funding",
             "set_short_params",
         ]
     );
@@ -552,6 +554,7 @@ fn overdue_shorts() -> Vec<U256> {
 #[test]
 fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
         // 50,000 TAO against 1 alpha: 50,000 TAO per alpha, above 32,767.
@@ -587,6 +590,7 @@ fn a_high_price_pool_and_a_pumped_pool_close_within_the_dust_limit() {
     });
 
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
         // Collateral enough that the buy-back is still payable after the price

@@ -106,6 +106,7 @@ fn the_setters_take_the_largest_values_and_the_launch_values_are_as_they_were() 
 #[test]
 fn a_short_cap_at_its_largest_value_is_no_cap() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         thin_cover();
         // A short of more alpha than the pool holds: its sale takes more than half the

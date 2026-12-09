@@ -2,7 +2,8 @@
 //!
 //! Every short has its own custody account, a sub-account of the pallet id derived from a
 //! hash of the side, the holder, the subnet and the opening block. It holds the short's
-//! collateral and proceeds and nothing else moves through it. Nobody holds a key for it.
+//! collateral and proceeds, and the TAO a lift-funded short lifted out of the pool, and
+//! nothing else moves through it. Nobody holds a key for it.
 //!
 //! A long locks no TAO, so it has no custody account. Its alpha (its collateral and its
 //! lifted alpha) is not a balance of any account: the chain keeps alpha as stake or as pool
@@ -140,7 +141,8 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Writes the books of `pos` down to what its custody holds, collateral first. Custody can
+    /// Writes the books of `pos` down to what its custody holds: collateral first, then the
+    /// proceeds, then the lifted TAO. Custody can
     /// hold less than the books only when a burn left it below the existential deposit and
     /// the chain removed that dust. Returns the proceeds written off, which the caller takes
     /// out of the subnet's proceeds total.
@@ -149,13 +151,14 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
     ) -> u64 {
         let held = Self::balance(custody);
-        let books = pos.collateral.saturating_add(pos.proceeds);
-        let mut missing = books.saturating_sub(held);
+        let mut missing = pos.custody_books().saturating_sub(held);
         let from_collateral = missing.min(pos.collateral);
         pos.collateral = pos.collateral.saturating_sub(from_collateral);
         missing = missing.saturating_sub(from_collateral);
         let from_proceeds = missing.min(pos.proceeds);
         pos.proceeds = pos.proceeds.saturating_sub(from_proceeds);
+        missing = missing.saturating_sub(from_proceeds);
+        pos.lifted_tao = pos.lifted_tao.saturating_sub(missing.min(pos.lifted_tao));
         from_proceeds
     }
 }

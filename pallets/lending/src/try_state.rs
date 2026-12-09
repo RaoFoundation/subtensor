@@ -68,6 +68,10 @@ impl<T: Config> Pallet<T> {
             *q = q.saturating_add(u128::from(pos.q));
             let p = proceeds.entry(netuid).or_default();
             *p = p.saturating_add(u128::from(pos.proceeds));
+            ensure!(
+                pos.kind == crate::types::ShortKind::Lift || pos.lifted_tao == 0,
+                "2: a minted short has lifted TAO"
+            );
         }
         let stored_minted: BTreeMap<NetUid, u128> = SyntheticOutstanding::<T>::iter()
             .map(|(netuid, total)| (netuid, u128::from(total)))
@@ -126,19 +130,21 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Invariant 3: the custody of each position holds its `C + P`. Anyone can send TAO to a
-    /// custody account, so a surplus is not a fault here: it goes back to the holder when the
-    /// position ends. The tests assert the equality after every operation.
+    /// Invariant 3: the custody of each position holds its `C + P + L` (`L` is zero for a
+    /// minted short). Anyone can send TAO to a custody account, so a surplus is not a fault
+    /// here: it goes back to the holder when the position ends. The tests assert the
+    /// equality after every operation.
     fn check_custody() -> Result<(), TryRuntimeError> {
         for (netuid, who, pos) in Positions::<T>::iter() {
             let books = pos
                 .collateral
                 .checked_add(pos.proceeds)
-                .ok_or("3: collateral + proceeds overflows")?;
+                .and_then(|books| books.checked_add(pos.lifted_tao))
+                .ok_or("3: collateral + proceeds + lifted TAO overflows")?;
             let custody = Self::custody_of(&who, netuid, pos.opened_at);
             ensure!(
                 Self::balance(&custody) >= books,
-                "3: custody holds less than collateral + proceeds"
+                "3: custody holds less than collateral + proceeds + lifted TAO"
             );
         }
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and

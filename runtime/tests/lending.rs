@@ -161,7 +161,7 @@ fn open(who: &AccountId, netuid: NetUid) {
 fn the_pallet_keeps_its_index_and_its_call_indices() {
     let netuid = NetUid::from(1);
     // Index 13 was `set_work_budgets`, removed with the per-block budgets: it stays unused.
-    let calls: [(RuntimeCall, u8); 9] = [
+    let calls: [(RuntimeCall, u8); 10] = [
         (
             pallet_lending::Call::open_short {
                 netuid,
@@ -219,6 +219,13 @@ fn the_pallet_keeps_its_index_and_its_call_indices() {
             }
             .into(),
             15,
+        ),
+        (
+            pallet_lending::Call::set_short_funding {
+                kind: pallet_lending::types::ShortKind::Mint,
+            }
+            .into(),
+            17,
         ),
     ];
     for (call, index) in calls {
@@ -498,11 +505,20 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
 
         open(&alice(), netuid);
 
+        // A short is lift-funded unless root chose minting: it lifts `q` alpha and `L` TAO
+        // in the pool's ratio and sells the alpha, so nothing is minted. Custody holds `L`
+        // apart from what the holder owns.
         let view = Api::position(alice(), netuid).expect("the short is open");
         assert_eq!(view.position.q, Q);
         assert_eq!(view.position.collateral, COLLATERAL);
-        assert_eq!(balance(&view.custody), COLLATERAL + view.position.proceeds);
-        assert_eq!(alpha_issuance(netuid), issued + Q);
+        assert_eq!(view.position.kind, pallet_lending::types::ShortKind::Lift);
+        let lifted = view.position.lifted_tao;
+        assert!(lifted > 0);
+        assert_eq!(
+            balance(&view.custody),
+            COLLATERAL + view.position.proceeds + lifted
+        );
+        assert_eq!(alpha_issuance(netuid), issued);
         assert_eq!(balance(&alice()), START - COLLATERAL);
         let market = Api::market(netuid).expect("the subnet is live");
         assert_eq!(market.synthetic_outstanding, Q);
@@ -537,11 +553,11 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         );
         assert_eq!(
             balance(&view.custody),
-            COLLATERAL + view.position.proceeds - charged
+            COLLATERAL + view.position.proceeds + lifted - charged
         );
         assert_eq!(SubnetTAO::<Runtime>::get(netuid).to_u64(), pool_tao);
         assert_eq!(SubnetAlphaIn::<Runtime>::get(netuid).to_u64(), pool_alpha);
-        assert_eq!(alpha_issuance(netuid), issued + Q);
+        assert_eq!(alpha_issuance(netuid), issued);
 
         // The quote of a close is what the close does.
         let quote = Api::quote_close_short(alice(), netuid).expect("the close is quotable");
@@ -555,6 +571,26 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         assert_eq!(alpha_issuance(netuid), issued);
         assert!(Api::position(alice(), netuid).is_none());
         assert_eq!(Api::market(netuid).unwrap().synthetic_outstanding, 0);
+        assert_ok!(Lending::do_try_state());
+
+        // Root can choose minted shorts for new opens: such a short mints `q`, lifts
+        // nothing, and its close burns what it buys back.
+        assert_ok!(Lending::set_short_funding(
+            RuntimeOrigin::root(),
+            pallet_lending::types::ShortKind::Mint
+        ));
+        open(&alice(), netuid);
+        let view = Api::position(alice(), netuid).expect("the short is open");
+        assert_eq!(view.position.kind, pallet_lending::types::ShortKind::Mint);
+        assert_eq!(view.position.lifted_tao, 0);
+        assert_eq!(balance(&view.custody), COLLATERAL + view.position.proceeds);
+        assert_eq!(alpha_issuance(netuid), issued + Q);
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            u64::MAX
+        ));
+        assert_eq!(alpha_issuance(netuid), issued);
         assert_ok!(Lending::do_try_state());
     });
 }

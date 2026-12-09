@@ -178,6 +178,7 @@ fn quote_open_short_is_the_open_and_changes_nothing() {
 #[test]
 fn quote_open_short_fails_as_the_open_would_before_it_reads_the_caller() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let quote = |netuid, q| Lending::quote_open_short(netuid, q);
         assert_eq!(quote(netuid, 0), Err(Error::<Test>::InvalidAmount.into()));

@@ -65,7 +65,7 @@ use crate::{
     math::{DebtSums, RateSums},
     params::LendingParams,
     schedule::Lane,
-    types::{DebtIndex, Side},
+    types::{DebtIndex, ShortKind, Side},
 };
 
 /// What one `collect_due` did, for the weight of `on_initialize`.
@@ -316,7 +316,9 @@ impl<T: Config> Pallet<T> {
 
     /// Defaults a short whose scheduled charge left its collateral at zero with interest
     /// still due: buys back what its proceeds can, up to `q` ([`Self::buy_back`]), burns
-    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. TAO the
+    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. A lift-funded
+    /// short puts what it bought back into the pool's reserve instead, has no residual,
+    /// and its lifted TAO goes into the pool. TAO the
     /// buy-back did not spend goes into the pool, and the holder gets nothing. The unpaid
     /// interest is forgiven with it.
     fn default_short(
@@ -325,9 +327,22 @@ impl<T: Config> Pallet<T> {
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
     ) {
-        let bought = Self::buy_back(netuid, custody, pos.q, pos.proceeds);
-        let residual_alpha = pos.q.saturating_sub(bought.alpha_bought);
+        let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
+        // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
+        // alpha left outstanding, and its lifted TAO went into the pool with the rest.
+        let residual_alpha = match pos.kind {
+            ShortKind::Mint => pos.q.saturating_sub(bought.alpha_bought),
+            ShortKind::Lift => 0,
+        };
         Self::retire(netuid, who, pos, residual_alpha);
+        if pos.kind == ShortKind::Lift {
+            Self::deposit_event(Event::ShortLiftReturned {
+                who: who.clone(),
+                netuid,
+                lifted_tao: pos.lifted_tao,
+                alpha_returned: bought.alpha_bought,
+            });
+        }
         Self::deposit_event(Event::ShortDefaulted {
             who: who.clone(),
             netuid,

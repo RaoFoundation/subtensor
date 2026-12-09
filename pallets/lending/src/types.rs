@@ -36,6 +36,32 @@ pub enum Side {
     BuyLong,
 }
 
+/// How a short is funded: where the alpha it sells comes from. Root picks the kind of new
+/// shorts with `set_short_funding` (`ShortFunding`). A short keeps the kind it opened with:
+/// it closes, defaults and settles by that kind whatever the switch says later.
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Debug,
+    Default,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
+pub enum ShortKind {
+    /// A lift-funded short: `q` alpha and the matching `L` TAO are lifted out of the pool
+    /// in its own ratio, the alpha is sold, and custody holds `L` for the pool. Nothing is
+    /// minted. Its end buys `q` back and returns the alpha and `L` to the pool.
+    #[default]
+    Lift,
+    /// A minted short: `q` alpha is minted and sold. Its end buys `q` back and burns it.
+    Mint,
+}
+
 /// Interest accrual of one short. Every scheduled charge, and every end of the short (a
 /// close, an expiry, a settlement), accrues it to the current block before it reads or moves
 /// collateral.
@@ -63,8 +89,8 @@ pub struct Accrual {
 }
 
 /// A short position. Its custody account is derived from its holder, its subnet and
-/// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds`.
-#[freeze_struct("68029b49d7cc4a10")]
+/// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds + lifted_tao`.
+#[freeze_struct("4753ffff1699c8cc")]
 #[derive(
     Clone,
     Copy,
@@ -78,7 +104,7 @@ pub struct Accrual {
     TypeInfo,
 )]
 pub struct Position<BlockNumber> {
-    /// `q`: the alpha the short minted and owes, in rao.
+    /// `q`: the alpha the short sold and owes, in rao: minted, or lifted out of the pool.
     pub q: u64,
     /// `P`: the TAO the sale of the mint paid, locked in custody, in rao.
     pub proceeds: u64,
@@ -95,14 +121,24 @@ pub struct Position<BlockNumber> {
     /// full. An overdue short accrues at the rate cap, and the chain tries the full close
     /// again after each of its scheduled charges. It stays overdue until it ends.
     pub overdue: bool,
+    /// How the short was funded. It ends the way it opened.
+    pub kind: ShortKind,
+    /// `L`: the TAO a lift-funded short lifted out of the pool with `q`, in rao; zero for a
+    /// minted short. It is locked in custody for the pool and goes back to it at every
+    /// end. It is never the holder's: it pays no interest, does not count in the holder's
+    /// holdings and is never refunded.
+    pub lifted_tao: u64,
 }
 
 impl<BlockNumber: Copy> Position<BlockNumber> {
     /// A position opened at `now` with its first charge by `charge_by`, on a subnet whose
     /// debt sums are `seen`: interest accrues from the next block.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
+        kind: ShortKind,
         q: u64,
+        lifted_tao: u64,
         proceeds: u64,
         collateral: u64,
         now: BlockNumber,
@@ -121,7 +157,17 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
             },
             charge_by,
             overdue: false,
+            kind,
+            lifted_tao,
         }
+    }
+
+    /// Everything its custody holds on its books: `C + P + L`.
+    #[must_use]
+    pub fn custody_books(&self) -> u64 {
+        self.collateral
+            .saturating_add(self.proceeds)
+            .saturating_add(self.lifted_tao)
     }
 
     /// The debt value at `spot`: `floor(q * spot)`.
@@ -130,7 +176,8 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         value_floor(self.q, spot)
     }
 
-    /// What the position holds against its debt: `C + P`.
+    /// What the position holds against its debt: `C + P`. The lifted TAO `L` of a
+    /// lift-funded short is the pool's and is not counted.
     #[must_use]
     pub fn holdings(&self) -> u128 {
         u128::from(self.collateral).saturating_add(u128::from(self.proceeds))

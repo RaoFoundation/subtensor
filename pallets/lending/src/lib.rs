@@ -1,13 +1,20 @@
-//! Synthetic-mint shorts and lifted longs on subnet pools.
+//! Shorts and lifted longs on subnet pools.
 //!
 //! The normative specs are `docs/lending/SPEC-v2.3.md` (shorts) and
 //! `docs/lending/SPEC-longs.md` (longs).
 //!
-//! A short mints alpha, sells it into the subnet's pool and locks the proceeds and the
-//! holder's collateral in a custody account. It owes the alpha back and pays interest on its
-//! value at the pool's spot price: the interest is taken from the collateral and burned as
-//! TAO, and the pool is not touched. It ends by a close, an expiry, a default or the
-//! dissolution of its subnet.
+//! A short sells alpha into the subnet's pool and locks the proceeds and the holder's
+//! collateral in a custody account. It owes the alpha back and pays interest on its value at
+//! the pool's spot price: the interest is taken from the collateral and burned as TAO, and
+//! the pool is not touched. It ends by a close, an expiry, a default or the dissolution of
+//! its subnet.
+//!
+//! A short gets the alpha it sells in one of two ways, which root chooses for new opens
+//! ([`ShortFunding`]). A lift-funded short, the default, lifts the alpha and TAO in the
+//! pool's ratio, the way a long does, and keeps the lifted TAO in custody, apart from what
+//! the holder owns; every end puts the bought-back alpha and the lifted TAO back into the
+//! pool, so nothing is minted or burned. A minted short mints the alpha it sells and burns
+//! the alpha it buys back. Each position records its kind.
 //!
 //! A long locks alpha collateral from the holder's stake and lifts TAO and alpha out of the
 //! pool in the pool's own ratio, so the price does not move. The holder gets the TAO and
@@ -121,11 +128,11 @@ pub mod pallet {
         params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
-        types::{BlockStartPool, DebtIndex, LongPosition, Position, Side},
+        types::{BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, Side},
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -167,6 +174,12 @@ pub mod pallet {
     /// dissolution do not read it. False until root turns it on.
     #[pallet::storage]
     pub type IsBuyLongingEnabled<T> = StorageValue<_, bool, ValueQuery>;
+
+    /// How new shorts are funded: lifted out of the pool (the default) or minted. Set by
+    /// root with `set_short_funding`. Only an open reads it: an open short closes, defaults
+    /// and settles by the kind it opened with.
+    #[pallet::storage]
+    pub type ShortFunding<T> = StorageValue<_, ShortKind, ValueQuery>;
 
     /// Live short parameters. Written when the pallet is initialised and by
     /// `set_short_params`.
@@ -239,7 +252,8 @@ pub mod pallet {
     #[pallet::storage]
     pub type TotalPositions<T> = StorageValue<_, u32, ValueQuery>;
 
-    /// The alpha the open shorts of a subnet minted and owe, in rao: the sum of their `q`.
+    /// The alpha the open shorts of a subnet sold and owe, in rao: the sum of their `q`,
+    /// minted and lift-funded alike.
     #[pallet::storage]
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -252,8 +266,9 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
-    /// Minted alpha that defaulted shorts could not buy back, in rao. It stays in the
-    /// subnet's alpha issuance and is never burned.
+    /// Minted alpha that defaulted minted shorts could not buy back, in rao. It stays in the
+    /// subnet's alpha issuance and is never burned. A lift-funded short adds nothing: it
+    /// minted nothing.
     #[pallet::storage]
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -448,6 +463,26 @@ pub mod pallet {
         },
         /// `LongParams` were replaced.
         LongParamsSet { old: LongParams, new: LongParams },
+        /// `ShortFunding` was set by root: new shorts are funded by `kind`.
+        ShortFundingSet { kind: ShortKind },
+        /// A lift-funded short was opened: `lifted_alpha` (its `q`) and `lifted_tao` left
+        /// the pool in its ratio. The alpha was sold (`PositionOpened`) and the TAO is
+        /// locked in custody for the pool.
+        ShortLifted {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            lifted_alpha: u64,
+        },
+        /// A lift-funded short ended (a close, an expiry, a default or a dissolution) and
+        /// `lifted_tao` went back to the pool, with `alpha_returned` bought-back alpha. At a
+        /// dissolution the TAO went into the pot and no alpha moved.
+        ShortLiftReturned {
+            who: T::AccountId,
+            netuid: NetUid,
+            lifted_tao: u64,
+            alpha_returned: u64,
+        },
         /// A long of either kind ended, and `alpha` of its collateral went back to its
         /// holder's stake on `owner_hotkey`, the owner hotkey of the subnet, and not on
         /// `hotkey`, the hotkey of the open: that hotkey could not take the stake as a
@@ -853,6 +888,17 @@ pub mod pallet {
             ensure_root(origin)?;
             IsBuyLongingEnabled::<T>::put(enabled);
             Self::deposit_event(Event::IsBuyLongingEnabledSet { enabled });
+            Ok(())
+        }
+
+        /// Sets how new shorts are funded: lifted out of the pool or minted. Open shorts
+        /// keep the kind they opened with.
+        #[pallet::call_index(17)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_short_funding())]
+        pub fn set_short_funding(origin: OriginFor<T>, kind: ShortKind) -> DispatchResult {
+            ensure_root(origin)?;
+            ShortFunding::<T>::put(kind);
+            Self::deposit_event(Event::ShortFundingSet { kind });
             Ok(())
         }
     }

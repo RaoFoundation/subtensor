@@ -26,6 +26,7 @@ use sp_runtime::DispatchError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
+use crate::types::ShortKind;
 use crate::{
     Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     math::{short_cover, value_floor, within_share},
@@ -54,8 +55,16 @@ struct Seen {
 }
 
 fn run(seed: u64, steps: u32) -> Seen {
+    run_with(seed, steps, ShortKind::Mint)
+}
+
+/// [`run`] with shorts of `kind`. A lift-funded short mints nothing and burns nothing: its
+/// open, its end and its default leave alpha issuance where it was, and leave no residual.
+fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
+    let minted = u64::from(kind == ShortKind::Mint);
     let mut seen = Seen::default();
     new_test_ext().execute_with(|| {
+        crate::ShortFunding::<Test>::put(kind);
         // Every other sequence runs on a chain with ordinary block hashes: its charges
         // and its ends fire at blocks the sequence does not choose.
         OrdinaryHashes::set(seed % 2 == 1);
@@ -309,11 +318,11 @@ fn run(seed: u64, steps: u32) -> Seen {
                 let at = |netuid: NetUid| subnets.iter().position(|n| *n == netuid).unwrap();
                 match event {
                     Event::PositionOpened { netuid, q, .. } => {
-                        expected[at(netuid)].alpha_issuance += q;
+                        expected[at(netuid)].alpha_issuance += minted * q;
                         seen.short_opens += 1;
                     }
                     Event::PositionClosed { netuid, alpha, .. } => {
-                        expected[at(netuid)].alpha_issuance -= alpha;
+                        expected[at(netuid)].alpha_issuance -= minted * alpha;
                         seen.short_ends += 1;
                     }
                     Event::LongOpened { .. } => seen.long_opens += 1,
@@ -324,8 +333,9 @@ fn run(seed: u64, steps: u32) -> Seen {
                         residual_alpha,
                         ..
                     } => {
-                        expected[at(netuid)].alpha_issuance -= alpha_bought;
+                        expected[at(netuid)].alpha_issuance -= minted * alpha_bought;
                         expected[at(netuid)].residual += residual_alpha;
+                        assert!(minted == 1 || residual_alpha == 0, "seed {seed}");
                         seen.short_ends += 1;
                     }
                     // An expiry buys all of `q` back and writes nothing off.
@@ -334,7 +344,7 @@ fn run(seed: u64, steps: u32) -> Seen {
                         alpha_bought,
                         ..
                     } => {
-                        expected[at(netuid)].alpha_issuance -= alpha_bought;
+                        expected[at(netuid)].alpha_issuance -= minted * alpha_bought;
                         seen.short_ends += 1;
                     }
                     // The interest of a short is burned as TAO, and burns no alpha.
@@ -396,6 +406,19 @@ fn property_random_sequences_keep_every_invariant() {
     for seed in 1..=16 {
         run(seed, 250);
     }
+}
+
+#[test]
+fn property_random_sequences_with_lift_funded_shorts_keep_every_invariant() {
+    for seed in 1..=16 {
+        run_with(seed, 250, ShortKind::Lift);
+    }
+}
+
+#[test]
+fn property_a_long_sequence_with_lift_funded_shorts_keeps_every_invariant() {
+    let seen = run_with(0xC0FFEE, 2_500, ShortKind::Lift);
+    assert!(seen.short_opens > 20 && seen.short_ends > 20, "{seen:?}");
 }
 
 #[test]
@@ -588,6 +611,7 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
     let mut underwater = 0u32;
     for seed in 1..=60 {
         new_test_ext().execute_with(|| {
+            minted_shorts();
             let mut rng = scenario(seed);
             let netuid = random_market(&mut rng, 10_000, 10_000);
             let q = rng.range(100, 3_000) * RAO;

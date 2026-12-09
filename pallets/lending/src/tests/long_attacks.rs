@@ -226,6 +226,7 @@ fn a_default_leaves_the_holder_less_than_the_sale_of_the_collateral_at_the_open(
 #[test]
 fn a_long_and_a_short_on_one_subnet_keep_their_own_books_and_caps() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = long_subnet();
         let pool_before = pool_tao(netuid);
         let spot_before = spot(netuid);

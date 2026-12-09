@@ -244,8 +244,9 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
         assert!(lending_storage().is_empty());
         Lending::on_runtime_upgrade();
         let first = lending_storage();
-        // The three switches and three parameter groups, plus the pallet storage version.
-        assert_eq!(first.len(), 7);
+        // The three switches, the short funding switch and three parameter groups, plus the
+        // pallet storage version.
+        assert_eq!(first.len(), 8);
         Lending::on_runtime_upgrade();
         assert_eq!(lending_storage(), first);
     });
@@ -342,8 +343,14 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert!(!IsShortingEnabled::<Test>::get());
         assert!(!IsLongingEnabled::<Test>::get());
         assert!(!IsBuyLongingEnabled::<Test>::get());
-        // The migration records the independent-long-rate layout at version 2.
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(2));
+        // The funding switch starts at lift-funded shorts.
+        assert!(crate::ShortFunding::<Test>::exists());
+        assert_eq!(
+            crate::ShortFunding::<Test>::get(),
+            crate::types::ShortKind::Lift
+        );
+        // The migration records the lift-funded-short layout at version 3.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(3));
     });
 }
 

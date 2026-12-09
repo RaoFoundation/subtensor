@@ -130,6 +130,7 @@ fn open_small(who: U256, netuid: NetUid) {
 #[test]
 fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let issued = alpha_issuance(netuid);
         open_standard(alice(), netuid);
@@ -297,6 +298,7 @@ fn a_cut_that_makes_many_shorts_overdue_ends_them_all_in_the_next_block() {
 #[test]
 fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_open() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         set_duration(7_200);
@@ -426,6 +428,7 @@ fn an_overdue_short_is_charged_at_the_rate_cap() {
 #[test]
 fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let reserve = underwater_at_expiry(netuid);
         let custody_account = custody(alice(), netuid);
@@ -502,6 +505,7 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
 #[test]
 fn an_underwater_expiry_stays_open_at_the_rate_cap_and_defaults_by_the_normal_path() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         underwater_at_expiry(netuid);
         // The collateral pays one charge at the cap and half of the next.
@@ -614,6 +618,7 @@ fn the_chain_retries_the_close_at_each_scheduled_charge_of_the_short() {
 #[test]
 fn the_holder_can_close_an_overdue_short() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let reserve = underwater_at_expiry(netuid);
         // Still under water: the holder's close is refused as the chain's was.
@@ -757,6 +762,7 @@ fn an_expiry_has_no_slippage_bound() {
 #[test]
 fn an_expiry_on_a_pool_that_cannot_trade_leaves_the_short_to_its_scheduled_charge() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         set_duration(7_200);
@@ -893,6 +899,7 @@ fn the_schedule_iterates_sets_in_number_order_past_byte_boundaries() {
 fn property_ends_are_in_their_window_ordered_and_bounded() {
     for seed in 1..=10u64 {
         new_test_ext().execute_with(|| {
+            minted_shorts();
             OrdinaryHashes::set(true);
             let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03));
             let netuid = lending_subnet();

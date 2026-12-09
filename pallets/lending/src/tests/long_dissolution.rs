@@ -372,6 +372,7 @@ fn the_settlement_charges_a_long_no_interest_whatever_its_rate() {
 #[test]
 fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = long_subnet();
         uncap_longs();
         for index in 0..3 {

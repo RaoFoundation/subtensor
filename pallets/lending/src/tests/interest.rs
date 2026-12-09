@@ -16,6 +16,7 @@ use substrate_fixed::types::U96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
+use crate::types::ShortKind;
 use crate::{
     DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
     math::{DebtSums, accrue, rate_bps, value_floor},
@@ -99,6 +100,7 @@ fn first_charge_with_pump(pumped: u64) -> u64 {
 #[test]
 fn interest_is_charged_every_interval_and_burned_as_tao() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
@@ -692,7 +694,13 @@ fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
 /// Open after start_call with the other emission flags off, then run a lifecycle outcome.
 /// A separate helper removes FirstEmissionBlockNumber to test flips after an open.
 fn with_emission_flags_off(run: impl FnOnce(NetUid)) {
+    with_emission_flags_off_as(ShortKind::Lift, run);
+}
+
+/// [`with_emission_flags_off`] with a short of `kind`.
+fn with_emission_flags_off_as(kind: ShortKind, run: impl FnOnce(NetUid)) {
     new_test_ext().execute_with(|| {
+        crate::ShortFunding::<Test>::put(kind);
         let netuid = lending_subnet();
         SubtokenEnabled::<Test>::insert(netuid, false);
         pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
@@ -771,7 +779,8 @@ fn a_short_expires_with_emission_flags_off() {
 
 #[test]
 fn a_short_defaults_with_emission_flags_off() {
-    with_emission_flags_off(|netuid| {
+    // A minted short: its default burns the alpha it buys back.
+    with_emission_flags_off_as(ShortKind::Mint, |netuid| {
         let issuance = alpha_issuance(netuid);
         let opened = position(alice(), netuid).unwrap();
         let first_at = short_charge_block(alice(), netuid);
@@ -810,6 +819,7 @@ fn a_short_settles_on_dissolution_with_emission_flags_off() {
 #[test]
 fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_thin(alice(), netuid, RAO / 50);
         let custody_account = custody(alice(), netuid);
@@ -895,6 +905,7 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
 #[test]
 fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residual() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_thin(alice(), netuid, RAO / 50);
         let opened = position(alice(), netuid).unwrap();
@@ -1039,6 +1050,7 @@ fn a_close_with_interest_above_the_collateral_pays_what_the_collateral_holds() {
 #[test]
 fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refunds_nothing() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_thin(alice(), netuid, RAO / 50);
         let opened = position(alice(), netuid).unwrap();

@@ -46,6 +46,7 @@ pub trait WeightInfo {
 	fn set_is_buy_longing_enabled() -> Weight;
 	fn set_long_params() -> Weight;
 	fn set_is_shorting_enabled() -> Weight;
+	fn set_short_funding() -> Weight;
 	fn set_short_params() -> Weight;
 	fn set_lending_params() -> Weight;
 	fn on_initialize_idle() -> Weight;
@@ -576,6 +577,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Minimum execution time: 5_250_000 picoseconds.
 		Weight::from_parts(6_201_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// Not yet measured: the same storage access as `set_is_shorting_enabled`, one write of a
+	/// one-byte value, so it is charged that call's measured weight.
+	fn set_short_funding() -> Weight {
+		Self::set_is_shorting_enabled()
 	}
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:1)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
@@ -1868,6 +1874,11 @@ impl WeightInfo for () {
 		// Minimum execution time: 5_250_000 picoseconds.
 		Weight::from_parts(6_201_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	/// Not yet measured: the same storage access as `set_is_shorting_enabled`, one write of a
+	/// one-byte value, so it is charged that call's measured weight.
+	fn set_short_funding() -> Weight {
+		Self::set_is_shorting_enabled()
 	}
 	/// Storage: `Lending::ShortParamsStore` (r:1 w:1)
 	/// Proof: `Lending::ShortParamsStore` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)

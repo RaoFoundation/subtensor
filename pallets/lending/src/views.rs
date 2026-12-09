@@ -510,8 +510,9 @@ impl<T: Config> Pallet<T> {
         with_transaction(|| {
             let quote = (|| {
                 Self::ensure_open_allowed(netuid)?;
-                let sale = Self::mint_and_check(
+                let sale = Self::fund_and_check(
                     netuid,
+                    crate::ShortFunding::<T>::get(),
                     q,
                     0,
                     &ShortParamsStore::<T>::get(),

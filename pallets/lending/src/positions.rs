@@ -9,6 +9,16 @@
 //! block does not move them. A buy-back of an exact amount of alpha is priced by the pool
 //! formula ([`Pallet::buy_cost`]).
 //!
+//! Two kinds of short ([`ShortKind`]). The alpha a short sells comes either out of the
+//! pool (lift-funded, the default) or out of nothing (minted, chosen by root with
+//! [`crate::ShortFunding`]). A lift-funded open lifts `q` alpha and `L = floor(q * T / R)`
+//! TAO out of the pool in its ratio, as a long lifts, and sells the `q` alpha into the
+//! pool. Its custody holds `L` with the collateral and the proceeds, but `L` is the
+//! pool's: it is never refunded, and never pays interest or counts for solvency. Its end
+//! buys the alpha back and puts that alpha and `L` back into the pool's reserves. A minted
+//! open mints `q` and sells it; its end burns the alpha it buys. Each position keeps its
+//! kind, and ends by it.
+//!
 //! Fees ([`Fee`]). The sale of an open and the buy-back of a holder's close pay the swap
 //! fee. The trades the chain makes pay none: the buy-back of a default and the buy-back of
 //! the chain's close at an expiry. The interest of a short is no trade: it is burned.
@@ -38,12 +48,12 @@ use crate::{
     Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, value_floor,
-        within_share,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_lifted_tao,
+        value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
     pool::Pool,
-    types::{Position, Side},
+    types::{Position, ShortKind, Side},
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
@@ -51,9 +61,13 @@ type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
 /// The swap fee rate is in parts of `u16::MAX`.
 pub(crate) const FEE_DEN: u128 = 65_535;
 
-/// What the mint and sale of an open left, for the checks that follow it.
+/// What the funding (a mint or a lift) and sale of an open left, for the checks that
+/// follow it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Sale {
+    /// `L`: the TAO a lift-funded open lifted out of the pool; zero for a minted open. It
+    /// is on the subnet account until the open moves it.
+    pub lifted_tao: u64,
     /// `P`: the TAO the sale paid. It is on the subnet account until the open moves it.
     pub proceeds: u64,
     /// `floor(q * spot)`: the short's size at the spot price of the pool the checks read.
@@ -103,7 +117,8 @@ impl Fee {
 /// What the buy-back of a default did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct BoughtBack {
-    /// The alpha bought and burned.
+    /// The alpha bought: burned for a minted short, returned to the pool's reserve for a
+    /// lift-funded one.
     pub alpha_bought: u64,
     /// The TAO the buy spent.
     pub tao_spent: u64,
@@ -371,7 +386,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The buy-back of a default: buys back up to `q` alpha with at most `funds` of the TAO
-    /// in `custody`, with no swap fee, burns it, and empties custody into the pool.
+    /// in `custody`, with no swap fee, burns it (a minted short) or puts it back into the
+    /// pool's reserve (a lift-funded short), and empties custody into the pool. The lifted
+    /// TAO of a lift-funded short is not in `funds`: it goes into the pool with the rest.
     ///
     /// - If `funds` pay the rounded-up cost plus the safety margin, `q` is bought.
     ///   Alpha above `q` stays in the pool.
@@ -388,6 +405,7 @@ impl<T: Config> Pallet<T> {
     /// is removed by the chain as dust when the buy leaves it behind.
     pub(crate) fn buy_back(
         netuid: NetUid,
+        kind: ShortKind,
         custody: &T::AccountId,
         q: u64,
         funds: u64,
@@ -402,7 +420,11 @@ impl<T: Config> Pallet<T> {
             funds.min(pallet_subtensor::Pallet::<T>::lending_max_buy_input(netuid).to_u64())
         });
         let bought = with_storage_layer(|| -> Result<u64, DispatchError> {
-            let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn(
+            let buy = match kind {
+                ShortKind::Mint => pallet_subtensor::Pallet::<T>::lending_buy_and_burn,
+                ShortKind::Lift => pallet_subtensor::Pallet::<T>::lending_buy_and_return,
+            };
+            let burned = buy(
                 netuid,
                 custody,
                 TaoBalance::from(spend),
@@ -443,17 +465,23 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Checks 5 to 8 of an open, and the mint and sale they read: the size, the supply cap,
-    /// the sale and its slippage bound, the minimum size and the open-interest cap, in that
-    /// order. The sale is executed here; the caller's storage layer rolls it back if this or
-    /// a later check fails. The proceeds stay on the subnet account.
+    /// Checks 5 to 8 of an open, and the funding and sale they read: the size, the supply
+    /// cap (a minted open) or the lift (a lift-funded open), the sale and its slippage
+    /// bound, the minimum size and the open-interest cap, in that order. A lift-funded open
+    /// lifts `L = floor(q * T / R)` TAO with its `q` alpha from the live pool, so the lift
+    /// does not move the price, and is refused if either amount is zero or empties the
+    /// pool. It mints nothing, so the supply cap does not apply. The checks are the same for
+    /// both kinds and read `q` and the proceeds, never `L`. The sale is executed here; the
+    /// caller's storage layer rolls it back if this or a later check fails. The proceeds
+    /// and `L` stay on the subnet account.
     ///
     /// The minimum size, the open-interest cap and the cover read `pool` and not the live
     /// pool: an open passes the pool of the start of the block, so neither the short's own
     /// sale nor a trade earlier in the same block moves what the short is held to. The cap
     /// is on that pool's TAO less the proceeds of this sale.
-    pub(crate) fn mint_and_check(
+    pub(crate) fn fund_and_check(
         netuid: NetUid,
+        kind: ShortKind,
         q: u64,
         min_tao_out: u64,
         short: &ShortParams,
@@ -461,16 +489,35 @@ impl<T: Config> Pallet<T> {
         pool: &Pool,
     ) -> Result<Sale, DispatchError> {
         ensure!(q > 0, Error::<T>::InvalidAmount);
-        let issued = pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64();
-        ensure!(
-            issued
-                .checked_add(q)
-                .is_some_and(|total| total <= ALPHA_SUPPLY_CAP),
-            Error::<T>::AlphaSupplyCap
-        );
-        let proceeds =
-            pallet_subtensor::Pallet::<T>::lending_mint_and_sell(netuid, AlphaBalance::from(q))?
-                .to_u64();
+        let (lifted_tao, proceeds) = match kind {
+            ShortKind::Mint => {
+                let issued = pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64();
+                ensure!(
+                    issued
+                        .checked_add(q)
+                        .is_some_and(|total| total <= ALPHA_SUPPLY_CAP),
+                    Error::<T>::AlphaSupplyCap
+                );
+                let proceeds = pallet_subtensor::Pallet::<T>::lending_mint_and_sell(
+                    netuid,
+                    AlphaBalance::from(q),
+                )?;
+                (0, proceeds.to_u64())
+            }
+            ShortKind::Lift => {
+                let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
+                let pool_alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
+                let lifted_tao = short_lifted_tao(q, pool_tao, pool_alpha)
+                    .filter(|lifted| *lifted > 0 && *lifted < pool_tao && q < pool_alpha)
+                    .ok_or(Error::<T>::InvalidAmount)?;
+                let proceeds = pallet_subtensor::Pallet::<T>::lending_lift_and_sell(
+                    netuid,
+                    AlphaBalance::from(q),
+                    TaoBalance::from(lifted_tao),
+                )?;
+                (lifted_tao, proceeds.to_u64())
+            }
+        };
         ensure!(proceeds >= min_tao_out, Error::<T>::SlippageExceeded);
         let notional = value_floor(q, pool.spot);
         ensure!(
@@ -485,6 +532,7 @@ impl<T: Config> Pallet<T> {
             Error::<T>::ShortInterestCapExceeded
         );
         Ok(Sale {
+            lifted_tao,
             proceeds,
             notional,
             cover: short_cover(q, proceeds, pool.spot, short.cover_bps),
@@ -526,7 +574,8 @@ impl<T: Config> Pallet<T> {
         let pool = Self::block_start_pool(netuid).ok_or(Error::<T>::ShortingDisabled)?;
         let short = ShortParamsStore::<T>::get();
         let lending = LendingParamsStore::<T>::get();
-        let sale = Self::mint_and_check(netuid, q, min_tao_out, &short, &lending, &pool)?;
+        let kind = crate::ShortFunding::<T>::get();
+        let sale = Self::fund_and_check(netuid, kind, q, min_tao_out, &short, &lending, &pool)?;
         let held = collateral
             .checked_add(sale.proceeds)
             .ok_or(Error::<T>::Overflow)?;
@@ -542,7 +591,12 @@ impl<T: Config> Pallet<T> {
         );
 
         // Commit. Custody is funded with the larger amount first, so neither transfer can
-        // leave it below the existential deposit: the cover makes their sum far larger.
+        // leave it below the existential deposit: the cover makes their sum far larger. The
+        // proceeds and the lifted TAO leave the subnet account in one transfer.
+        let from_subnet = sale
+            .proceeds
+            .checked_add(sale.lifted_tao)
+            .ok_or(Error::<T>::Overflow)?;
         let now = frame_system::Pallet::<T>::block_number();
         let custody = Self::custody_of(who, netuid, now);
         let fund_collateral = || -> DispatchResult {
@@ -558,16 +612,16 @@ impl<T: Config> Pallet<T> {
             Ok(())
         };
         let fund_proceeds = || -> DispatchResult {
-            if sale.proceeds > 0 {
+            if from_subnet > 0 {
                 pallet_subtensor::Pallet::<T>::transfer_tao_from_subnet(
                     netuid,
                     &custody,
-                    TaoBalance::from(sale.proceeds),
+                    TaoBalance::from(from_subnet),
                 )?;
             }
             Ok(())
         };
-        if collateral >= sale.proceeds {
+        if collateral >= from_subnet {
             fund_collateral()?;
             fund_proceeds()?;
         } else {
@@ -577,7 +631,16 @@ impl<T: Config> Pallet<T> {
 
         let charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         let seen = Self::open_debt_index(netuid, now, &lending).sums;
-        let pos = Position::open(q, sale.proceeds, collateral, now, charge_by, seen);
+        let pos = Position::open(
+            kind,
+            q,
+            sale.lifted_tao,
+            sale.proceeds,
+            collateral,
+            now,
+            charge_by,
+            seen,
+        );
         Positions::<T>::insert(netuid, who, pos);
         Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
         SyntheticOutstanding::<T>::insert(
@@ -592,6 +655,14 @@ impl<T: Config> Pallet<T> {
                 .checked_add(sale.proceeds)
                 .ok_or(Error::<T>::Overflow)?,
         );
+        if kind == ShortKind::Lift {
+            Self::deposit_event(Event::ShortLifted {
+                who: who.clone(),
+                netuid,
+                lifted_tao: sale.lifted_tao,
+                lifted_alpha: q,
+            });
+        }
         Self::deposit_event(Event::PositionOpened {
             who: who.clone(),
             netuid,
@@ -604,7 +675,9 @@ impl<T: Config> Pallet<T> {
 
     /// The full close of a short, by its holder (`close_short`) or by the chain (an expiry,
     /// and the retries of an overdue short): settles the accrued interest, buys exactly `q`
-    /// back for at most `max_tao_in`, burns it, refunds the rest of custody and removes the
+    /// back for at most `max_tao_in`, burns it (a minted short) or puts it and the lifted
+    /// TAO back into the pool's reserves (a lift-funded short, after the buy, so the buy
+    /// meets the pool its sale left), refunds the rest of custody and removes the
     /// position. It is all or nothing, and it is paid from custody only: the proceeds and
     /// the collateral. Interest the collateral could not pay is forgiven. The interest is
     /// paid before the checks on the buy-back, so the whole close is one storage layer: a
@@ -651,16 +724,36 @@ impl<T: Config> Pallet<T> {
         // nothing, and the close rolls back.
         let subnet = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid)
             .ok_or(pallet_subtensor::Error::<T>::SubnetNotExists)?;
-        let (paid, refund) = Self::pay_out(&custody, Some(&subnet), cost, who);
-        ensure!(paid == cost, Error::<T>::CloseInsolvent);
-        let burned = pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited(
+        // The lifted TAO of a lift-funded short goes to the subnet account with `cost`.
+        let to_subnet = cost
+            .checked_add(pos.lifted_tao)
+            .ok_or(Error::<T>::Overflow)?;
+        let (paid, refund) = Self::pay_out(&custody, Some(&subnet), to_subnet, who);
+        ensure!(paid == to_subnet, Error::<T>::CloseInsolvent);
+        let buy = match pos.kind {
+            ShortKind::Mint => pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited,
+            ShortKind::Lift => pallet_subtensor::Pallet::<T>::lending_buy_and_return_deposited,
+        };
+        let bought = buy(
             netuid,
-            TaoBalance::from(paid),
+            TaoBalance::from(cost),
             AlphaBalance::from(pos.q),
             by.fee().is_free(),
         )?;
         // One swap. It must return at least `q`. Alpha above `q` stays in the pool.
-        Self::ensure_buy_back_filled(pos.q, burned.to_u64())?;
+        Self::ensure_buy_back_filled(pos.q, bought.to_u64())?;
+        if pos.kind == ShortKind::Lift {
+            pallet_subtensor::Pallet::<T>::lending_deposit_tao(
+                netuid,
+                TaoBalance::from(pos.lifted_tao),
+            );
+            Self::deposit_event(Event::ShortLiftReturned {
+                who: who.clone(),
+                netuid,
+                lifted_tao: pos.lifted_tao,
+                alpha_returned: pos.q,
+            });
+        }
         Self::retire(netuid, who, &pos, 0);
         let refund = refund.saturating_add(Self::sweep(&custody, who));
         Self::deposit_event(match by {

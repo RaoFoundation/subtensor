@@ -91,7 +91,7 @@ fn invariant_3_custody_holds_the_books() {
         |netuid| {
             Lending::burn(&custody(alice(), netuid), 1);
         },
-        "3: custody holds less than collateral + proceeds",
+        "3: custody holds less than collateral + proceeds + lifted TAO",
     );
     fails_with(
         |netuid| {
@@ -99,7 +99,7 @@ fn invariant_3_custody_holds_the_books() {
                 pos.as_mut().unwrap().collateral = u64::MAX;
             });
         },
-        "3: collateral + proceeds overflows",
+        "3: collateral + proceeds + lifted TAO overflows",
     );
     // A surplus someone sent is not a fault.
     assert_eq!(

@@ -246,6 +246,7 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_is_longing_enabled),
         RuntimeCall::Lending(LendingCall::set_long_params),
         RuntimeCall::Lending(LendingCall::set_is_buy_longing_enabled),
+        RuntimeCall::Lending(LendingCall::set_short_funding),
     ]
 );
 

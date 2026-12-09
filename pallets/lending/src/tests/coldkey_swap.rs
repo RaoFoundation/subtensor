@@ -343,6 +343,7 @@ fn a_swap_carried_out_onto_a_holder_reverts_whole() {
 #[test]
 fn the_subtensor_coldkey_swap_moves_the_shorts_with_the_balance() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
@@ -369,6 +370,7 @@ fn the_subtensor_coldkey_swap_moves_the_shorts_with_the_balance() {
 #[test]
 fn the_old_key_can_open_again_in_the_block_of_the_swap() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         System::set_block_number(9);
         open_standard(alice(), netuid);

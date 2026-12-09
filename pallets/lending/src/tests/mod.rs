@@ -13,6 +13,7 @@ mod expiry;
 mod flat_rate;
 mod fuzz;
 mod interest;
+mod lift_shorts;
 mod long_attacks;
 mod long_close;
 mod long_cover;

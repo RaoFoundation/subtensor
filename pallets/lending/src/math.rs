@@ -169,6 +169,17 @@ pub fn lifted_alpha(lifted_tao: u64, pool_tao: u64, pool_alpha: u64) -> Option<u
     .ok()
 }
 
+/// The TAO a lift-funded short lifts out of a pool of `pool_tao` and `pool_alpha` with its
+/// `q` alpha: `floor(q * T / R)`, the pool's own ratio, the inverse of a long's
+/// [`lifted_alpha`]. Rounded down, as a long's lifted alpha is: the pool never lends more
+/// than its ratio, and the price after the lift is never below the price before it, so
+/// the rounding never moves the price the short is sold, charged and covered at in its
+/// holder's favour. `None` for a pool with no alpha.
+#[must_use]
+pub fn short_lifted_tao(q: u64, pool_tao: u64, pool_alpha: u64) -> Option<u64> {
+    lifted_alpha(q, pool_alpha, pool_tao)
+}
+
 /// Whether `total` is within `bps` of `of`: `total * 10,000 <= bps * of`. The open-interest
 /// cap of the shorts and the lift cap of the longs, exact in integers.
 #[must_use]

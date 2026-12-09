@@ -44,6 +44,7 @@ type DispatchResult = frame_support::dispatch::DispatchResult;
 #[test]
 fn an_open_mints_sells_locks_and_records() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         let issued = alpha_issuance(netuid);
         let pool_before = (pool_tao(netuid), pool_alpha(netuid));
@@ -318,6 +319,7 @@ fn check_4_the_per_holder_limit() {
 #[test]
 fn check_5_the_amount_and_the_supply_cap() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         assert_noop!(
             open(alice(), netuid, 0, COLLATERAL, 0),
@@ -760,6 +762,7 @@ fn a_refused_open_leaves_nothing_behind() {
 fn opens_trade_on_weighted_pools_as_the_swap_does() {
     for weight in [10, 30, 50, 70, 90] {
         new_test_ext().execute_with(|| {
+            minted_shorts();
             let netuid = lending_subnet_weighted(weight);
             uncap(netuid);
             let issued = alpha_issuance(netuid);
@@ -784,6 +787,7 @@ fn opens_trade_on_weighted_pools_as_the_swap_does() {
 #[test]
 fn without_a_block_author_the_sale_fee_is_burned_and_issuance_still_rises_by_q() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         AuthorKnown::set(false);
         let issued = alpha_issuance(netuid);

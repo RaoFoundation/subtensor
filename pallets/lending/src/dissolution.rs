@@ -25,9 +25,13 @@
 //!    - it owes `floor(q * price) * alpha / (alpha - q)`, with the second multiplication
 //!      also rounded down. Unbounded debt means all of custody. Otherwise the computed debt
 //!      (or all of custody, if it holds less) is paid onto the subnet account and into the pot;
+//!    - a lift-funded short also pays back the TAO `L` it lifted out of the pool, first:
+//!      the pot gets `L + debt`, capped at custody. Its `L` is then in `SubnetTAO`, so it is
+//!      counted once, and `LongLiftTotal` (the longs' lift alone) does not count it again;
 //!    - the rest of custody goes back to the holder;
 //!    - `q` leaves `SyntheticOutstanding`, its proceeds leave `ShortProceedsTotal`, and the
-//!      position is removed. The minted alpha stays where the sale put it: none is burned.
+//!      position is removed. The sold alpha (minted or lifted) stays where the sale put it:
+//!      none is burned.
 //! 3. Every long is settled. The collateral of a long is ordinary alpha in the split of the
 //!    pot: it gets the share any staked alpha gets, of the pot as it is with the lifted TAO
 //!    of the longs in it. The pot `P` is `SubnetTAO`, with what the shorts paid in it. The
@@ -80,7 +84,7 @@ use crate::{
     ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, WeightInfo,
     longs::LongOf,
     math::{Price, mul_div_floor, pot_price, pro_rata_floor, value_floor},
-    types::{Position, Side},
+    types::{Position, ShortKind, Side},
 };
 
 /// The split of a dissolved subnet's pot that its longs are settled on.
@@ -230,7 +234,8 @@ impl<T: Config> Pallet<T> {
     /// Settles one short of a dissolved subnet and removes it. No interest is charged.
     /// The debt is the constant-product cost of buying only this short's `q` from the
     /// averaged pool: `q * price * alpha / (alpha - q)`, rounded down. If `q >= alpha`,
-    /// custody alone caps the payment. Returns the TAO paid onto the subnet account.
+    /// custody alone caps the payment. A lift-funded short pays its lifted TAO `L` with it,
+    /// `L` first. Returns the TAO paid onto the subnet account.
     fn settle_short(
         netuid: NetUid,
         who: &T::AccountId,
@@ -250,9 +255,20 @@ impl<T: Config> Pallet<T> {
                 )
             })
             .map_or(u64::MAX, |owed| owed.try_into().unwrap_or(u64::MAX));
+        // A lift-funded short also owes back its lifted TAO, first: the pot is paid
+        // `L + owed`, capped at what custody holds. A minted short owes `owed` alone.
+        let due = owed.saturating_add(pos.lifted_tao);
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
-        let (paid, refund) = Self::pay_out(&custody, pot.as_ref(), owed, who);
+        let (paid, refund) = Self::pay_out(&custody, pot.as_ref(), due, who);
         Self::retire(netuid, who, &pos, 0);
+        if pos.kind == ShortKind::Lift {
+            Self::deposit_event(Event::ShortLiftReturned {
+                who: who.clone(),
+                netuid,
+                lifted_tao: paid.min(pos.lifted_tao),
+                alpha_returned: 0,
+            });
+        }
         Self::deposit_event(Event::ShortSettledOnDissolution {
             who: who.clone(),
             netuid,
