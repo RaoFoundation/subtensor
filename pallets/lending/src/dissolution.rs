@@ -163,7 +163,10 @@ impl<T: Config> Pallet<T> {
         // including the empty outstanding book and both averages. When a long exists,
         // two reads select the count of the pool's own alpha.
         T::DbWeight::get()
-            .reads_writes(4 + u64::from(done.longs > 0) * 2, 8)
+            .reads_writes(
+                4u64.saturating_add(u64::from(done.longs > 0).saturating_mul(2)),
+                8,
+            )
             .saturating_add(part(
                 done.shorts,
                 <T as Config>::WeightInfo::settle_on_dissolution,

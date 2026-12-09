@@ -1281,7 +1281,6 @@ fn last_block_buying_longs_keep_their_documented_loss_against_a_plain_staker() {
         }
         assert_eq!(run.holder_delta, i128::from(run.refund));
         assert_eq!(run.refund, run.share - run.lift);
-        assert_eq!(run.refund, run.share - run.lift);
     }
 }
 
@@ -1302,7 +1301,6 @@ fn legacy_dissolution_does_not_count_lifted_alpha_back() {
         for actual in run.staker_deltas {
             assert!((actual - i128::from(staker_expected)).abs() <= 1);
         }
-        assert_matches_plain(&run, &plain);
         assert_matches_plain(&run, &plain);
     }
 }
