@@ -56,7 +56,6 @@ import typer
 from .. import calls
 from ..executor import nest_origin_wrappers
 from ..fee_filters import _arg_value
-from ..intents.coldkey import swap_destination_preflight
 from ..receiving import parse_recipient
 from ..shielding import ACCOUNT_REGISTRATION_CALLS, iter_dispatch_calls
 from ..sp_core import ss58_decode
@@ -455,22 +454,6 @@ def call(
         Proxy.proxy (outermost, so the sudo origin can itself be the proxied
         account).
         """
-        if swap_destinations:
-            source = proxy_for if direct_swap else None
-            if direct_swap and source is None and via_multisig:
-                source = await _multisig_address(client, sigs, threshold, account_mode=account_mode)
-            if direct_swap and source is None and not app_ctx.uses_external_signer():
-                source = app_ctx.resolve_account(f"{signer}_ss58", None)
-            substrate = client._substrate
-            block_hash = await substrate.block_hash()
-            for destination in swap_destinations:
-                blocks, warnings = await swap_destination_preflight(
-                    substrate, destination, source, block_hash
-                )
-                for warning in warnings:
-                    app_ctx.output.message(warning)
-                if blocks:
-                    raise typer.BadParameter(". ".join(blocks), param_hint="--args")
         return await nest_origin_wrappers(
             client._substrate,
             builder(**params),

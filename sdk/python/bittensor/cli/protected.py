@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -11,8 +10,6 @@ import typer
 
 from .. import protected_account as pa
 from .. import proxy_announcements as ann
-from .._generated import constants
-from .._generated import storage as st
 from ..executor import _event_parts
 from ..intents import (
     AddProxy,
@@ -26,12 +23,9 @@ from ..intents import (
     SwapColdkey,
     Transfer,
 )
-from ..intents.base import BuiltCall
-from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
 from ..settings import BLOCKTIME
-from ..sp_core import Keypair
 from ..timelock import format_duration
 from .context import AppContext
 
@@ -617,8 +611,6 @@ def _review_protected_announcement(
     intent,
     record: dict[str, Any],
     wallet: Any,
-    *,
-    expected_call_hash: str,
 ) -> None:
     """Run the normal inner-call safety plan before committing only its hash.
 
@@ -646,20 +638,11 @@ def _review_protected_announcement(
         plan_wallet = _OriginView(record["controller_ss58"])
 
     async def _plan(client):
-        plan = await client.plan(
+        return await client.plan(
             _ProtectedPreviewIntent(intent, record["protected_ss58"]),
             plan_wallet,
             shielded=False,
         )
-        _preview_call, preview_hash, _extras = await compose_announceable_call(
-            client._substrate, intent, record["protected_ss58"], wallet
-        )
-        if str(preview_hash).lower() != str(expected_call_hash).lower():
-            plan.blocks.append(
-                "the exact call changed while it was being previewed; retry so the "
-                "displayed operation and announced hash are identical"
-            )
-        return plan
 
     plan = app_ctx.run(_plan)
     plan.effects.append(
@@ -814,112 +797,6 @@ def _verify_protected_swap_block(
                 "unavailable": f"cannot read block {swap_block}; use an archive RPC",
                 "missing": f"block {swap_block} has no successful ColdkeySwapped for this setup",
             }[outcome]
-        )
-        raise typer.Exit(2)
-
-
-def _require_controller_swap_funds(
-    app_ctx: AppContext,
-    controller_ss58: str,
-    destination: str,
-    wallet_name: str,
-    *,
-    create_pure: CreatePureProxy | None = None,
-    allow_announcements: int = 0,
-) -> None:
-    from .. import config as cfg
-    from ..protected_funding import announcement_reserve
-
-    controller = _account_identity(controller_ss58)
-
-    async def _read(client):
-        view = await client.at()
-        existential = await view.constant(constants.Balances.ExistentialDeposit)
-        cost = await view.constant(constants.SubtensorModule.KeySwapCost)
-        account = await view.query(st.System.Account, [controller])
-        data = (account or {}).get("data") or {}
-        free = int(data.get("free", 0))
-        # The proxy deposit keeps the controller alive, so the swap leaves it the
-        # existential deposit and must send at least as much to open the pure account.
-        minimum = 2 * int(existential) + int(cost)
-        if free < minimum:
-            return "the controller cannot pay the coldkey swap cost"
-
-        multisig = cfg.get_multisig(wallet_name)
-        if multisig is not None and create_pure is None:
-            return None
-        public = (
-            Keypair(ss58_address=controller)
-            if multisig is not None or app_ctx.uses_external_signer()
-            else app_ctx.wallet().coldkeypub
-        )
-        substrate = client._substrate
-        if multisig is None:
-            call = await SwapColdkey(new_coldkey_ss58=destination).build(substrate, None)
-            fee = await substrate.estimate_fee(call, public)
-            minimum += fee.rao
-            if free < minimum:
-                return f"the controller cannot cover the coldkey swap's upfront fee ({fee})"
-
-        if create_pure is not None:
-            # The controller reserves the deposit even when its multisig member pays the fee.
-            quoted_intent = (
-                replace(create_pure, account_mode=multisig.get("account_mode", "legacy"))
-                if multisig is not None
-                else create_pure
-            )
-            built = await quoted_intent.build(substrate, public)
-            call = built.call if isinstance(built, BuiltCall) else built
-            reserves = (
-                built.extras.get("pure_proxy_reserves") if isinstance(built, BuiltCall) else None
-            )
-            if reserves is None:
-                base = await view.constant(constants.Proxy.ProxyDepositBase)
-                factor = await view.constant(constants.Proxy.ProxyDepositFactor)
-                minimum += int(base) + int(factor)
-            else:
-                minimum += int(reserves[public.ss58_address])
-            if multisig is None:
-                minimum += (await substrate.estimate_fee(call, public)).rao
-            if free < minimum:
-                return "the controller cannot fund both pure proxy creation and the coldkey swap"
-
-            if allow_announcements > 0:
-                existing_announcements = await view.query(st.Proxy.Announcements, [controller])
-                pending, deposit = existing_announcements or ([], 0)
-                ann_base = int(await view.constant(constants.Proxy.AnnouncementDepositBase))
-                ann_factor = int(await view.constant(constants.Proxy.AnnouncementDepositFactor))
-                minimum += announcement_reserve(
-                    announcement_count=len(pending),
-                    announcement_deposit=int(deposit),
-                    deposit_base=ann_base,
-                    deposit_factor=ann_factor,
-                    additional=allow_announcements,
-                )
-                if multisig is None:
-                    announce_call = await AnnounceProxyCall(
-                        real_ss58=destination, call_hash="0x" + "00" * 32
-                    ).build(substrate, None)
-                    minimum += (
-                        allow_announcements
-                        * (await substrate.estimate_fee(announce_call, public)).rao
-                    )
-                if free < minimum:
-                    return (
-                        "the controller cannot fund pure proxy creation, allow announcements, "
-                        "and the coldkey swap"
-                    )
-        return None
-
-    error = app_ctx.run(_read)
-    if error:
-        app_ctx.output.error(
-            error,
-            help=(
-                f"if the swap already ran, resume with `btcli proxy protect "
-                f"--wallet {wallet_name} --swap-block BLOCK`; otherwise fund the controller "
-                "and retry"
-            ),
         )
         raise typer.Exit(2)
 
@@ -1171,13 +1048,7 @@ def _submit_protected_announcement(app_ctx: AppContext, intent, record: dict[str
         return composed, call_hash, block, intent.to_dict(), spec_version, semantics
 
     composed, call_hash, block, encoded, spec_version, semantics = app_ctx.run(_prepare)
-    _review_protected_announcement(
-        app_ctx,
-        intent,
-        record,
-        wallet,
-        expected_call_hash=call_hash,
-    )
+    _review_protected_announcement(app_ctx, intent, record, wallet)
     inner_args = {k: v for k, v in encoded.items() if k != "op"}
     call_data = _call_data_hex(composed)
     recovered = _recover_existing_commitment(
@@ -1971,13 +1842,6 @@ def _protect_create(
     name = existing["name"] if existing else pa.default_protected_name(wallet_name)
     genesis_hash = _chain_genesis_hash(app_ctx)
     controller_ss58 = _controller_ss58(app_ctx)
-    if (
-        swap_block is None
-        and ((existing or {}).get("coldkey_swap") or {}).get("status") != "swapped"
-        and app_ctx.run(lambda c: c._substrate.spec_version()) < 500
-    ):
-        app_ctx.output.error(SWAP_RUNTIME_UNAVAILABLE)
-        raise typer.Exit(2)
     controller_ctx = {
         "controller_wallet": wallet_name,
         "controller_ss58": controller_ss58,
@@ -2060,15 +1924,6 @@ def _protect_create(
 
     if not pure_ss58:
         create_pure = CreatePureProxy(proxy_type="Any", delay=delay_blocks, index=0)
-        # A same-length placeholder gives the fee quote before a destination exists.
-        _require_controller_swap_funds(
-            app_ctx,
-            controller_ss58,
-            controller_ss58,
-            wallet_name,
-            create_pure=create_pure,
-            allow_announcements=len(allow_types),
-        )
 
         def _save_creation_receipt(result):
             nonlocal pure_ss58, create_meta
@@ -2266,7 +2121,6 @@ def _protect_create(
             pa.upsert_protected(record)
 
     if swap_status != "swapped":
-        _require_controller_swap_funds(app_ctx, controller_ss58, pure_ss58, wallet_name)
         app_ctx.output.message(
             "[bold red]WARNING: the coldkey migration moves ALL available TAO to the pure "
             "account. Its controller will need a separate top-up AFTER migration to pay "
@@ -2736,13 +2590,7 @@ def _announce_as_protected(
         return composed, call_hash, block, spec_version, semantics
 
     composed, call_hash, block, spec_version, semantics = app_ctx.run(_prepare)
-    _review_protected_announcement(
-        app_ctx,
-        intent,
-        record,
-        wallet,
-        expected_call_hash=call_hash,
-    )
+    _review_protected_announcement(app_ctx, intent, record, wallet)
     encoded = intent.to_dict()
     inner_args = {k: v for k, v in encoded.items() if k != "op"}
     recovered = _recover_existing_commitment(
