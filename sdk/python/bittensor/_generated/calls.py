@@ -50,6 +50,7 @@ PulsesPayload = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
+ShortKind = Any
 ShortParams = Any
 TaoBalance = Any
 TickIndex = Any
@@ -2060,6 +2061,11 @@ class Lending:
     def set_long_params(params: 'LongParams') -> Call:
         'Replaces `LongParams` at once.'
         return Call('Lending', 'set_long_params', {'params': params})
+
+    @staticmethod
+    def set_short_funding(kind: 'ShortKind') -> Call:
+        'Sets how new shorts are funded: lifted out of the pool or minted. Open shorts keep the kind they opened with.'
+        return Call('Lending', 'set_short_funding', {'kind': kind})
 
     @staticmethod
     def set_short_params(params: 'ShortParams') -> Call:

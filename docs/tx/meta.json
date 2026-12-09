@@ -41,6 +41,7 @@
     "set-lending-params",
     "set-long-params",
     "set-longing-enabled",
+    "set-short-funding",
     "set-short-params",
     "set-shorting-enabled",
     "---LimitOrders---",

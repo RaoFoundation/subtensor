@@ -42,7 +42,7 @@ decimal strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_buy_long`](/code/pallets/lending/src/lib.rs#L817-L836) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_buy_long`](/code/pallets/lending/src/lib.rs#L852-L871) |
 
 ## Parameters
 
@@ -98,7 +98,7 @@ result = sub.execute_tool("open_buy_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_buy_long` — [`pallets/lending/src/lib.rs#L819`](/code/pallets/lending/src/lib.rs#L817-L836):
+`Lending.open_buy_long` — [`pallets/lending/src/lib.rs#L854`](/code/pallets/lending/src/lib.rs#L852-L871):
 
 ```rust
 #[pallet::call_index(4)]

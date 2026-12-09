@@ -41,7 +41,7 @@ A coldkey holds at most one long on a subnet. A plan's `preview` holds
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L739-L750) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_long`](/code/pallets/lending/src/lib.rs#L774-L785) |
 
 ## Parameters
 
@@ -95,7 +95,7 @@ result = sub.execute_tool("open_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_long` — [`pallets/lending/src/lib.rs#L741`](/code/pallets/lending/src/lib.rs#L739-L750):
+`Lending.open_long` — [`pallets/lending/src/lib.rs#L776`](/code/pallets/lending/src/lib.rs#L774-L785):
 
 ```rust
 #[pallet::call_index(2)]

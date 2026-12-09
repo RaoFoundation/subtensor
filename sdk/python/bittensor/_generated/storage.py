@@ -553,6 +553,7 @@ class Lending:
     IsShortingEnabled = Item('Lending', 'IsShortingEnabled', 'bool')
     IsLongingEnabled = Item('Lending', 'IsLongingEnabled', 'bool')
     IsBuyLongingEnabled = Item('Lending', 'IsBuyLongingEnabled', 'bool')
+    ShortFunding = Item('Lending', 'ShortFunding', 'ShortKind')
     ShortParamsStore = Item('Lending', 'ShortParamsStore', 'ShortParams')
     LongParamsStore = Item('Lending', 'LongParamsStore', 'LongParams')
     LendingParamsStore = Item('Lending', 'LendingParamsStore', 'LendingParams')

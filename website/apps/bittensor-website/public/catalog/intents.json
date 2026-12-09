@@ -822,9 +822,9 @@
         "pallet": "Lending",
         "call": "close_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 843,
-        "end_line": 846,
-        "url": "/code/pallets/lending/src/lib.rs#L841-L846",
+        "line": 878,
+        "end_line": 881,
+        "url": "/code/pallets/lending/src/lib.rs#L876-L881",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -911,9 +911,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 760,
-        "end_line": 763,
-        "url": "/code/pallets/lending/src/lib.rs#L756-L763",
+        "line": 795,
+        "end_line": 798,
+        "url": "/code/pallets/lending/src/lib.rs#L791-L798",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -957,9 +957,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 727,
-        "end_line": 734,
-        "url": "/code/pallets/lending/src/lib.rs#L725-L734",
+        "line": 762,
+        "end_line": 769,
+        "url": "/code/pallets/lending/src/lib.rs#L760-L769",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2940,9 +2940,9 @@
         "pallet": "Lending",
         "call": "open_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 819,
-        "end_line": 836,
-        "url": "/code/pallets/lending/src/lib.rs#L817-L836",
+        "line": 854,
+        "end_line": 871,
+        "url": "/code/pallets/lending/src/lib.rs#L852-L871",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3030,9 +3030,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 741,
-        "end_line": 750,
-        "url": "/code/pallets/lending/src/lib.rs#L739-L750",
+        "line": 776,
+        "end_line": 785,
+        "url": "/code/pallets/lending/src/lib.rs#L774-L785",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3103,9 +3103,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 711,
-        "end_line": 720,
-        "url": "/code/pallets/lending/src/lib.rs#L709-L720",
+        "line": 746,
+        "end_line": 755,
+        "url": "/code/pallets/lending/src/lib.rs#L744-L755",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4226,9 +4226,9 @@
         "pallet": "Lending",
         "call": "set_is_buy_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 852,
-        "end_line": 857,
-        "url": "/code/pallets/lending/src/lib.rs#L850-L857",
+        "line": 887,
+        "end_line": 892,
+        "url": "/code/pallets/lending/src/lib.rs#L885-L892",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5254,9 +5254,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 788,
-        "end_line": 791,
-        "url": "/code/pallets/lending/src/lib.rs#L786-L791",
+        "line": 823,
+        "end_line": 826,
+        "url": "/code/pallets/lending/src/lib.rs#L821-L826",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5300,7 +5300,7 @@
         },
         "rate_cap_bps": {
           "type": "integer",
-          "description": "Highest yearly long rate in bps (1,800 = 18%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
+          "description": "Highest yearly long rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
         }
       },
       "required": [],
@@ -5314,9 +5314,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 808,
-        "end_line": 811,
-        "url": "/code/pallets/lending/src/lib.rs#L806-L811",
+        "line": 843,
+        "end_line": 846,
+        "url": "/code/pallets/lending/src/lib.rs#L841-L846",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5360,9 +5360,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 798,
-        "end_line": 803,
-        "url": "/code/pallets/lending/src/lib.rs#L796-L803",
+        "line": 833,
+        "end_line": 838,
+        "url": "/code/pallets/lending/src/lib.rs#L831-L838",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5762,6 +5762,52 @@
     ]
   },
   {
+    "name": "set_short_funding",
+    "summary": "Choose how new shorts are funded (root only).",
+    "description": "Choose how new shorts are funded (root only).\n\nSets the `ShortFunding` switch, which is `lift` at launch. A `lift`\nshort takes its alpha and the matching TAO out of the subnet pool and puts\nboth back when it closes, so it creates no alpha. A `mint` short creates\nits alpha and burns it when it closes. Open shorts keep the kind they opened\nwith. Verify the effect afterwards with the `lending_params` read\n(`short_funding`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_funding"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-funding",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "lift (out of the pool, the default) or mint (newly created alpha)."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-funding --kind <value>",
+    "python_class": "SetShortFunding",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-funding/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_funding",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 898,
+        "end_line": 903,
+        "url": "/code/pallets/lending/src/lib.rs#L896-L903",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "set_short_params",
     "summary": "Set the parameters of shorts (root only).",
     "description": "Set the parameters of shorts (root only).\n\nChanges the cover multiple, the open-interest cap and the longest duration\nof shorts. Pass the parameters to change; the others keep the value in\nforce. The change is live at once. The cover and the cap are checked only\nwhen a short opens, so they do not touch open shorts. The duration is read\nwhen the chain ends a short: a shorter one makes the chain close older\nshorts at once.\n\nVerify the effect afterwards with the `lending_params` read (`short`).",
@@ -5806,9 +5852,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 780,
-        "end_line": 783,
-        "url": "/code/pallets/lending/src/lib.rs#L778-L783",
+        "line": 815,
+        "end_line": 818,
+        "url": "/code/pallets/lending/src/lib.rs#L813-L818",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5852,9 +5898,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 770,
-        "end_line": 775,
-        "url": "/code/pallets/lending/src/lib.rs#L768-L775",
+        "line": 805,
+        "end_line": 810,
+        "url": "/code/pallets/lending/src/lib.rs#L803-L810",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

@@ -12,7 +12,7 @@ expire and settle while it is off. Verify the effect afterwards with the
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_shorting_enabled`](/code/pallets/lending/src/lib.rs#L768-L775), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_shorting_enabled`](/code/pallets/lending/src/lib.rs#L803-L810), `Sudo.sudo` |
 
 ## Verify
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("set_shorting_enabled", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_is_shorting_enabled` — [`pallets/lending/src/lib.rs#L770`](/code/pallets/lending/src/lib.rs#L768-L775):
+`Lending.set_is_shorting_enabled` — [`pallets/lending/src/lib.rs#L805`](/code/pallets/lending/src/lib.rs#L803-L810):
 
 ```rust
 #[pallet::call_index(10)]
