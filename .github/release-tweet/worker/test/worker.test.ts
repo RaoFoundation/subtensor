@@ -58,29 +58,6 @@ test("rejects a bad signature, unknown kid, alg none and garbage", async () => {
   await assert.rejects(verifyGithubOidc("not-a-jwt", policy, fetchJwks, now));
 });
 
-test("unknown-key JWKS refreshes are coalesced and cooled down", async () => {
-  resetJwksCache();
-  let calls = 0;
-  let release!: () => void;
-  const blocked = new Promise<void>((resolve) => { release = resolve; });
-  const fetching = async () => {
-    calls += 1;
-    if (calls === 1) return new Response(JSON.stringify({ keys: [jwk] }));
-    await blocked;
-    return new Response(JSON.stringify({ keys: [jwk] }));
-  };
-  await verifyGithubOidc(mint(), policy, fetching, now);
-  const pending = Promise.allSettled([
-    verifyGithubOidc(mint({}, "unknown"), policy, fetching, now),
-    verifyGithubOidc(mint({}, "other"), policy, fetching, now),
-  ]);
-  await new Promise((resolve) => setImmediate(resolve));
-  release();
-  await pending;
-  await assert.rejects(verifyGithubOidc(mint({}, "unknown"), policy, fetching, now));
-  assert.equal(calls, 2);
-});
-
 test("tweet length uses X weighting", () => {
   assert.equal(weightedLength("hello"), 5);
   assert.equal(weightedLength("see https://example.com/a/very/long/path?x=1 ok"), 4 + 23 + 3);

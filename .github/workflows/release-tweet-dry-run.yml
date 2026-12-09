@@ -41,7 +41,8 @@ jobs:
             echo "Run page: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo "Download the release-tweet-preview-${VERSION} artifact from the run page and open preview.html."
             echo
-            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n\(.value)\n"' tweets.json
+            # Indented code blocks show the literal payload, so Markdown cannot hide text or link targets.
+            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Save the rendered thread and HTML preview
         uses: actions/upload-artifact@v4

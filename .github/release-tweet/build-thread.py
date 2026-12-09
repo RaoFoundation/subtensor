@@ -59,6 +59,8 @@ def fit_words(sentence):
 
 def fit_paragraph(paragraph):
     """Fit text at sentence, then word boundaries; URLs are atomic tokens."""
+    # A single newline is just a wrapped line; keep its text instead of dropping unpunctuated lines.
+    paragraph = re.sub(r"\s*\n\s*", " ", paragraph)
     sentences = re.findall(r"\S.*?(?:[.!?](?=\s|$)|$)", paragraph)
     tweets = []
     current = ""

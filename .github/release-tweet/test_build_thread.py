@@ -54,6 +54,10 @@ class ThreadTests(unittest.TestCase):
         self.assertIn(url, tweets[-1])
         self.assertEqual(build_thread.weighted_length(url), 23)
 
+    def test_single_newlines_keep_every_line(self):
+        tweets = self.render("## 1. Test\n\n{{summary}}", summary="First line\nSecond line.")
+        self.assertEqual(tweets, ["First line Second line."])
+
     def test_too_long_token_fails(self):
         with self.assertRaisesRegex(ValueError, "single token"):
             self.render("## 1. Test\n\n{{summary}}", summary="a" * 281)

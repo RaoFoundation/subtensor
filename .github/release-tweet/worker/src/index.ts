@@ -4,7 +4,6 @@ import { postThread, type PostedTweet, refreshAccessToken, ThreadPostError, whoA
 
 export interface Env {
   TOKENS: KVNamespace;
-  RELEASE_THREADS: DurableObjectNamespace;
   X_CLIENT_ID: string;
   X_CLIENT_SECRET: string;
   ADMIN_TOKEN: string;
@@ -18,7 +17,7 @@ export interface Env {
   X_USERNAME: string;
 }
 
-// KV layout from the deployed Worker. Refresh tokens remain in KV across upgrades.
+// KV layout. The refresh token rotates on every use, so we always write the new one before doing anything else.
 const KEY_CURRENT = "refresh_token";
 const KEY_PREVIOUS = "refresh_token_prev";
 const KEY_REFRESHED_AT = "refreshed_at";
@@ -112,96 +111,7 @@ function errorResponse(e: unknown): Response {
 interface PostProgress {
   done: boolean;
   posted: PostedTweet[];
-  /** Persisted before every X request so an interruption cannot trigger a duplicate post. */
-  inFlight?: boolean;
-  /** The last post may have reached X before its progress write failed. */
-  needsReconciliation?: boolean;
 }
-
-interface ThreadState {
-  tweets: string[];
-  progress: PostProgress;
-}
-
-export class ReleaseThread {
-  private state: DurableObjectState;
-  private env: Env;
-  private posting: Promise<Response> | null = null;
-
-  constructor(state: DurableObjectState, env: Env) {
-    this.state = state;
-    this.env = env;
-  }
-
-  /** Explicitly hold the lock across token refresh and X calls; DO handlers may otherwise interleave at awaits. */
-  async fetch(request: Request | string, init?: RequestInit): Promise<Response> {
-    if (this.posting) return json({ error: "a post is already in progress for this key" }, 409);
-    const operation = this.post(request, init);
-    this.posting = operation;
-    try {
-      return await operation;
-    } finally {
-      if (this.posting === operation) this.posting = null;
-    }
-  }
-
-  private async post(request: Request | string, init?: RequestInit): Promise<Response> {
-    if (typeof request === "string") request = new Request(request, init);
-    const { tweets, key } = (await request.json()) as { tweets: string[]; key: string };
-    if (request.method === "DELETE") {
-      await this.state.storage.delete("thread");
-      await this.env.TOKENS.delete(key);
-      return json({ reset: true, key });
-    }
-    const stored = (await this.state.storage.get<ThreadState>("thread")) ?? {
-      tweets,
-      progress: { done: false, posted: [] },
-    };
-    if (JSON.stringify(stored.tweets) !== JSON.stringify(tweets)) {
-      return json({ error: "stored thread does not match these tweets, reconcile the release before retrying" }, 409);
-    }
-    const progress = stored.progress;
-    if (progress.inFlight || progress.needsReconciliation) {
-      return json({ error: "a post outcome is uncertain; reconcile it on X before retrying", posted: progress.posted }, 409);
-    }
-    if (progress.done) return json({ error: "already posted for this key", posted: progress.posted }, 409);
-    if (progress.posted.length >= tweets.length) {
-      return json({ error: "stored progress does not match this thread, reconcile the release", posted: progress.posted }, 409);
-    }
-    await this.state.storage.put("thread", stored);
-    const save = async (posted: PostedTweet[], done: boolean) => {
-      const next = { tweets, progress: { done, posted } };
-      await this.state.storage.put("thread", next);
-      try {
-        await this.env.TOKENS.put(key, JSON.stringify(next.progress), { expirationTtl: POSTED_TTL_SECONDS });
-      } catch (error) {
-        // KV rate limits or outages must never invalidate an authoritative DO checkpoint.
-        console.error("could not update the release progress mirror:", error instanceof Error ? error.message : "unknown");
-      }
-      stored.progress = next.progress;
-    };
-    try {
-      const pair = await refreshAndStore(this.env);
-      const posted = await postThread(pair.accessToken, tweets, this.env.X_USERNAME, fetch, progress.posted, (p) =>
-        save(p, p.length === tweets.length), async (p) => {
-          const next = { tweets, progress: { done: false, posted: p, inFlight: true } };
-          await this.state.storage.put("thread", next);
-          stored.progress = next.progress;
-        },
-      );
-      return json({ posted });
-    } catch (e) {
-      if (e instanceof ThreadPostError) {
-        const uncertain = e.uncertain;
-        const next = { tweets, progress: { ...progress, inFlight: false, posted: e.posted, needsReconciliation: uncertain } };
-        await this.state.storage.put("thread", next);
-        return json({ error: e.message, posted: e.posted, resumable: !uncertain }, e.status === 402 ? 402 : 502);
-      }
-      return errorResponse(e);
-    }
-  }
-}
-
 
 /** Live posting is only allowed from one workflow on one ref; dry runs only need a valid token for the repo and environment. */
 function liveAllowed(claims: Record<string, unknown>, env: Env): boolean {
@@ -214,21 +124,6 @@ function liveAllowed(claims: Record<string, unknown>, env: Env): boolean {
 }
 
 async function handleThread(request: Request, env: Env): Promise<Response> {
-  if (request.method === "DELETE") {
-    const token = bearer(request);
-    if (!token || !env.ADMIN_TOKEN || !(await secretEquals(token, env.ADMIN_TOKEN))) {
-      return json({ error: "unauthorized" }, 401);
-    }
-    const value = new URL(request.url).searchParams.get("key") ?? "";
-    if (!/^posted:v[A-Za-z0-9._-]+$/.test(value) || value.length > 207) {
-      return json({ error: "a release key such as v499 is required" }, 400);
-    }
-    return env.RELEASE_THREADS.get(env.RELEASE_THREADS.idFromName(value)).fetch("https://release-thread.internal/", {
-      method: "DELETE",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tweets: [], key: value }),
-    });
-  }
   const token = bearer(request);
   if (!token) return json({ error: "unauthorized" }, 401);
   let claims: Record<string, unknown>;
@@ -258,15 +153,35 @@ async function handleThread(request: Request, env: Env): Promise<Response> {
     return json({ error: "forbidden", reason: "live posting is only allowed from the release workflow on the configured ref" }, 403);
   }
 
-  // A Durable Object serializes this key and owns its strongly consistent progress.
-  // KV is only a best-effort, maintainer-visible mirror.
+  // Progress is stored per key (one key per release) so a retry never repeats tweets: a finished key is refused, a partial one resumes.
+  // KV is eventually consistent and has no compare-and-set, so two simultaneous requests with one key are not excluded here;
+  // the release environment's required reviewers and a single workflow run are what keep that from happening.
   if (!key) return json({ error: "a key (one per release) is required for live posts" }, 400);
-  return env.RELEASE_THREADS.get(env.RELEASE_THREADS.idFromName(key)).fetch("https://release-thread.internal/", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ tweets: check.tweets, key }),
-  });
-
+  let progress: PostProgress = { done: false, posted: [] };
+  const stored = await env.TOKENS.get(key);
+  if (stored) {
+    progress = JSON.parse(stored) as PostProgress;
+    if (progress.done) return json({ error: "already posted for this key", posted: progress.posted }, 409);
+    if (progress.posted.length >= check.tweets.length) {
+      return json({ error: "stored progress does not match this thread, use a new key", posted: progress.posted }, 409);
+    }
+  }
+  try {
+    const pair = await refreshAndStore(env);
+    const save = async (posted: PostedTweet[], done: boolean) => {
+      await env.TOKENS.put(key, JSON.stringify({ done, posted }), { expirationTtl: POSTED_TTL_SECONDS });
+    };
+    const posted = await postThread(pair.accessToken, check.tweets, env.X_USERNAME, fetch, progress.posted, (p) =>
+      save(p, false),
+    );
+    await save(posted, true);
+    return json({ posted });
+  } catch (e) {
+    if (e instanceof ThreadPostError) {
+      return json({ error: e.message, posted: e.posted, resumable: true }, e.status === 402 ? 402 : 502);
+    }
+    return errorResponse(e);
+  }
 }
 
 /** Admin-only: refresh the token end to end and make one read-only call. Never posts. */
@@ -291,7 +206,7 @@ async function handleAdminCheck(request: Request, env: Env): Promise<Response> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (pathname === "/thread" && ["POST", "DELETE"].includes(request.method)) return handleThread(request, env);
+    if (pathname === "/thread" && request.method === "POST") return handleThread(request, env);
     if (pathname === "/admin/check" && request.method === "POST") return handleAdminCheck(request, env);
     if (pathname === "/healthz" && request.method === "GET") return json({ ok: true });
     return json({ error: "not found" }, 404);

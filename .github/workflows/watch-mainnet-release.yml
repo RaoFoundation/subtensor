@@ -724,7 +724,8 @@ jobs:
             echo "Run page: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo "Artifact: release-tweet-preview-v${SPEC} (download from the run page, then open preview.html)."
             echo
-            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n\(.value)\n"' tweets.json
+            # Indented code blocks show the literal payload, so Markdown cannot hide text or link targets.
+            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the exact thread for approval and posting
         uses: actions/upload-artifact@v4
@@ -739,6 +740,10 @@ jobs:
     name: Post release thread to X
     needs: [check, release, tweet-preview]
     if: needs.tweet-preview.result == 'success'
+    # One live posting job per release at a time: the Worker's KV progress record has no compare-and-set.
+    concurrency:
+      group: release-tweet-v${{ needs.check.outputs.spec_version }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 10
@@ -771,7 +776,7 @@ jobs:
             --title "Bittensor runtime v${SPEC} thread preview"
           cmp preview/preview.html verified-preview.html
           cp preview/tweets.json tweets.json
-          jq -r 'to_entries[] | "Tweet \(.key + 1):\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
+          jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n" + (.value | split("\n") | map("    " + .) | join("\n")) + "\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
       - name: Send the thread to the release Worker
         env:
           WORKER_URL: ${{ vars.RELEASE_TWEET_WORKER_URL }}

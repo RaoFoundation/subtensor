@@ -8,9 +8,9 @@ The preview workflow renders `template.md` with `build-thread.py` and `render-pr
 
 The Worker accepts only a correctly signed GitHub OIDC token for `RaoFoundation/subtensor`, the `release` environment, and that audience. Live posting additionally requires the signed `job_workflow_ref` and `ref` to match `LIVE_WORKFLOW` (`watch-mainnet-release.yml`) and `LIVE_REF` (`refs/heads/main`). **The required reviewers on the `release` environment are the gate for every post.**
 
-The idempotency key is `v<spec>`, one per release. A completed key returns HTTP 409 on a re-run; a partial thread resumes at the first unposted tweet only after an explicit X 4xx rejection. A per-release Durable Object holds its posting lock across token refresh and X calls and owns strongly consistent progress. Before each X request it persists an in-flight marker; the last tweet ID and `done` share one authoritative write. An interruption, transport failure, X 5xx response, malformed success response, or failed progress write therefore requires reconciliation on X before retrying. Workers KV is only a best-effort, maintainer-visible mirror of completed checkpoints, so its eventual consistency and write-rate limits cannot authorize or strand a post.
+The idempotency key is `v<spec>`, one per release. Progress is recorded in Workers KV under `posted:v<spec>` as each tweet is accepted: a completed key returns HTTP 409 on a re-run, and a partial thread resumes at the first unposted tweet. KV is eventually consistent and has no compare-and-set, so the Worker cannot exclude two simultaneous requests for one key. Two things stand in for that: the `tweet-thread` job runs in a per-release workflow `concurrency` group, and the `release` environment's required reviewers gate every post. **If a live run fails or is cancelled partway, check the @bittensor timeline for what actually posted before re-dispatching**, because a tweet X accepted just before a failure may not be recorded yet. This is a known limitation of the deployed Worker; see Hardening below.
 
-X OAuth 2.0 refresh tokens rotate on every use and remain in Workers KV under `refresh_token` and `refresh_token_prev`, exactly as in the deployed Worker. No Durable Object owns or seeds OAuth tokens. The existing KV refresh lock serializes live posts, admin checks, and the weekly cron; rotated tokens are persisted in KV before posting. The cron runs Mondays at 12:00 UTC. The X app is pay-per-use, so its account must have credits loaded.
+X OAuth 2.0 refresh tokens rotate on every use and remain in Workers KV under `refresh_token` and `refresh_token_prev`, exactly as in the deployed Worker. The existing KV refresh lock serializes live posts, admin checks, and the weekly cron; rotated tokens are persisted in KV before posting. The cron runs Mondays at 12:00 UTC. The X app is pay-per-use, so its account must have credits loaded.
 
 ## Worker
 
@@ -39,17 +39,13 @@ curl --fail-with-body -X POST \
   'https://bittensor-release-tweet.inti-gate.workers.dev/admin/check'
 ```
 
-`/admin/check` refreshes through the existing KV rotation and performs only the read-only `/users/me` request. There is no Durable Object reseed step.
+`/admin/check` refreshes through the existing KV rotation and performs only the read-only `/users/me` request.
 
-To deliberately repost or reset a release after manually reconciling its visible X thread, clear both the Durable Object state and its `posted:v<spec>` KV mirror with the admin-only endpoint. Do not merely delete the KV key; it is not authoritative. This permits duplicate public posts, so use it only after the old thread has been accounted for:
+To deliberately repost or reset a release after manually reconciling its visible X thread, delete its `posted:v<spec>` key from the KV namespace. This permits duplicate public posts, so use it only after the old thread has been accounted for.
 
-```sh
-curl --fail-with-body -X DELETE \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  'https://bittensor-release-tweet.inti-gate.workers.dev/thread?key=posted:v499'
-```
+## Hardening
 
-The reset endpoint requires `ADMIN_TOKEN`, never accepts a workflow OIDC token, and refuses a reset while posting is in progress.
+The Worker source here is exactly the source deployed as `bittensor-release-tweet`. An earlier revision of this change added a per-release Durable Object (serialized posting, in-flight markers, reconciliation holds), an admin `DELETE /thread`, manual redirect handling on the X requests, and a JWKS refresh cooldown. It does not yet verify that the stored X token belongs to the configured account before posting; until it does, run `/admin/check` after seeding a token and confirm it reports the expected username. Those need a Worker deploy and a Durable Object migration, so they are not included. They remain in this PR's history (commit `6114caf10`) for a follow-up Worker change that is deployed together with its source.
 
 ## Enable and test
 

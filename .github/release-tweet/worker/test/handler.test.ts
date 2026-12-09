@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import worker, { ReleaseThread, refreshAndStore, type Env } from "../src/index.ts";
+import worker, { type Env } from "../src/index.ts";
 import { resetJwksCache } from "../src/oidc.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -31,34 +31,12 @@ function makeEnv(): Env & { store: Map<string, string> } {
   const store = new Map<string, string>([["refresh_token", "rt-0"]]);
   const TOKENS = {
     get: async (k: string) => store.get(k) ?? null,
-    put: async (k: string, v: string) => {
-      if (k.startsWith("posted:")) throw new Error("KV mirror write rate limited");
-      store.set(k, v);
-    },
+    put: async (k: string, v: string) => void store.set(k, v),
     delete: async (k: string) => void store.delete(k),
   } as unknown as KVNamespace;
-  const threads = new Map<string, ReleaseThread>();
-  const RELEASE_THREADS = {
-    idFromName: (key: string) => key,
-    get: (key: string) => {
-      if (!threads.has(key)) {
-        const values = new Map<string, unknown>();
-        const state = {
-          storage: {
-            get: async (k: string) => values.get(k),
-            put: async (k: string, v: unknown) => void values.set(k, v),
-            delete: async (k: string) => void values.delete(k),
-          },
-        } as DurableObjectState;
-        threads.set(key, new ReleaseThread(state, env));
-      }
-      return threads.get(key)!;
-    },
-  } as unknown as DurableObjectNamespace;
-  const env = {
+  return {
     store,
     TOKENS,
-    RELEASE_THREADS,
     X_CLIENT_ID: "id",
     X_CLIENT_SECRET: "secret",
     ADMIN_TOKEN: "admin",
@@ -69,7 +47,6 @@ function makeEnv(): Env & { store: Map<string, string> } {
     LIVE_REF: "refs/heads/main",
     X_USERNAME: "bittensor",
   };
-  return env;
 }
 
 interface Calls {
@@ -92,7 +69,7 @@ function installFetch(calls: Calls) {
       const payload = JSON.parse(String(init?.body));
       if (calls.failOnPost !== null && calls.posts.length === calls.failOnPost) {
         calls.failOnPost = null;
-        return new Response(JSON.stringify({ title: "Boom" }), { status: 400 });
+        return new Response(JSON.stringify({ title: "Boom" }), { status: 500 });
       }
       calls.posts.push(payload.text);
       calls.replies.push(payload.reply?.in_reply_to_tweet_id);
@@ -184,211 +161,6 @@ test("a partial failure resumes instead of repeating tweets", async () => {
   assert.equal(retry.status, 200);
   assert.deepEqual(calls.posts, ["one", "two", "three"]);
   assert.equal(calls.replies[2], "102");
-});
-
-test("concurrent posts for one key serialize instead of duplicating", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const env = makeEnv();
-  const original = globalThis.fetch;
-  let releasePost!: () => void;
-  const blocked = new Promise<void>((resolve) => { releasePost = resolve; });
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/2/tweets")) await blocked;
-    return original(url, init);
-  }) as typeof fetch;
-  const body = { tweets: ["one", "two"], key: "k" };
-  const pending = [post(env, body, mint()), post(env, body, mint())];
-  await new Promise((resolve) => setImmediate(resolve));
-  releasePost();
-  const responses = await Promise.all(pending);
-  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
-  assert.deepEqual(calls.posts, ["one", "two"]);
-});
-
-test("KV mirror failures do not strand an accepted post", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const env = makeEnv();
-  const body = { tweets: ["one", "two"], key: "k" };
-  assert.equal((await post(env, body, mint())).status, 200);
-  assert.equal((await post(env, body, mint())).status, 409);
-  assert.deepEqual(calls.posts, ["one", "two"]);
-  assert.equal(env.store.has("posted:k"), false);
-});
-
-test("an in-flight checkpoint blocks a retry", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const env = makeEnv();
-  const stub = env.RELEASE_THREADS.get("posted:k") as ReleaseThread;
-  const state = (stub as unknown as { state: DurableObjectState }).state;
-  await state.storage.put("thread", { tweets: ["one"], progress: { done: false, posted: [], inFlight: true } });
-  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 409);
-  assert.deepEqual(calls.posts, []);
-});
-
-test("admin reset clears Durable Object progress and its KV mirror", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const env = makeEnv();
-  const body = { tweets: ["one"], key: "v499" };
-  assert.equal((await post(env, body, mint())).status, 200);
-  env.store.set("posted:v499", "old");
-  const denied = await worker.fetch(new Request("https://w/thread?key=posted:v499", { method: "DELETE", headers: { authorization: "Bearer bad" } }), env);
-  assert.equal(denied.status, 401);
-  const reset = await worker.fetch(new Request("https://w/thread?key=posted:v499", { method: "DELETE", headers: { authorization: "Bearer admin" } }), env);
-  assert.equal(reset.status, 200);
-  assert.equal(env.store.has("posted:v499"), false);
-  assert.equal((await post(env, body, mint())).status, 200);
-  assert.deepEqual(calls.posts, ["one", "one"]);
-});
-
-test("an ambiguous server response requires reconciliation before retrying", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const original = globalThis.fetch;
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const response = await original(url, init);
-    if (String(url).endsWith("/2/tweets")) return new Response(response.body, { status: 500 });
-    return response;
-  }) as typeof fetch;
-  const env = makeEnv();
-  const body = { tweets: ["one", "two"], key: "k" };
-  assert.equal((await post(env, body, mint())).status, 502);
-  assert.equal((await post(env, body, mint())).status, 409);
-  assert.deepEqual(calls.posts, ["one"]);
-});
-
-test("a lost post response stops for reconciliation instead of retrying", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const original = globalThis.fetch;
-  let failed = false;
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const response = await original(url, init);
-    if (String(url).endsWith("/2/tweets") && !failed) {
-      failed = true;
-      throw new Error("connection lost after X accepted the post");
-    }
-    return response;
-  }) as typeof fetch;
-  const env = makeEnv();
-  const body = { tweets: ["one", "two"], key: "k" };
-  assert.equal((await post(env, body, mint())).status, 502);
-  assert.equal((await post(env, body, mint())).status, 409);
-  assert.deepEqual(calls.posts, ["one"]);
-});
-
-test("the last tweet ID and completion are one durable checkpoint", async () => {
-  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
-  const env = makeEnv();
-  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 200);
-  const stub = env.RELEASE_THREADS.get("posted:k") as ReleaseThread;
-  const state = (stub as unknown as { state: DurableObjectState }).state;
-  const stored = await state.storage.get<{ progress: { done: boolean; posted: unknown[] } }>("thread");
-  assert.equal(stored?.progress.done, true);
-  assert.equal(stored?.progress.posted.length, 1);
-});
-
-test("token refresh preserves the deployed KV keys and fallback", async () => {
-  resetJwksCache();
-  installFetch({ posts: [], replies: [], failOnPost: null });
-  const original = globalThis.fetch;
-  let attempt = 0;
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/oauth2/token")) {
-      attempt += 1;
-      const token = new URLSearchParams(String(init?.body)).get("refresh_token");
-      if (attempt === 1) {
-        assert.equal(token, "rt-0");
-        return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
-      }
-      assert.equal(token, "rt-previous");
-      return original(url, init);
-    }
-    return original(url, init);
-  }) as typeof fetch;
-  const env = makeEnv();
-  env.store.set("refresh_token_prev", "rt-previous");
-  const pair = await refreshAndStore(env);
-  assert.equal(pair.refreshToken, "rt-1");
-  assert.equal(env.store.get("refresh_token"), "rt-1");
-  assert.equal(env.store.get("refresh_token_prev"), "rt-previous");
-  assert.equal(env.store.has("refresh_lock"), false);
-  assert.equal("RELEASE_TOKENS" in env, false);
-});
-
-test("an OAuth refresh redirect does not follow credentials", async () => {
-  resetJwksCache();
-  installFetch({ posts: [], replies: [], failOnPost: null });
-  const original = globalThis.fetch;
-  let refreshRedirect = "";
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/oauth2/token")) {
-      refreshRedirect = String(init?.redirect);
-      return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 302, headers: { location: "https://example.com/not-x" } });
-    }
-    return original(url, init);
-  }) as typeof fetch;
-  const env = makeEnv();
-  const stub = await refreshAndStore(env).then(() => assert.fail("expected refresh failure"), (error) => error);
-  assert.match(String(stub), /token refresh failed/);
-  assert.equal(refreshRedirect, "manual");
-});
-
-test("a tweet-create redirect is uncertain, not a rejection", async () => {
-  resetJwksCache();
-  installFetch({ posts: [], replies: [], failOnPost: null });
-  const original = globalThis.fetch;
-  let createRedirect = "";
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/2/tweets")) {
-      createRedirect = String(init?.redirect);
-      return new Response(null, { status: 302, headers: { location: "https://example.com/not-x" } });
-    }
-    return original(url, init);
-  }) as typeof fetch;
-  const env = makeEnv();
-  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 502);
-  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 409);
-  assert.equal(createRedirect, "manual");
-});
-
-test("the KV refresh lock rejects an overlapping refresh", async () => {
-  resetJwksCache();
-  installFetch({ posts: [], replies: [], failOnPost: null });
-  const env = makeEnv();
-  env.store.set("refresh_lock", "1");
-  await assert.rejects(refreshAndStore(env), /already in progress/);
-  assert.equal(env.store.get("refresh_token"), "rt-0");
-});
-
-test("admin account verification does not follow credential-bearing redirects", async () => {
-  resetJwksCache();
-  installFetch({ posts: [], replies: [], failOnPost: null });
-  const original = globalThis.fetch;
-  let accountRedirect = "";
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/2/users/me")) {
-      accountRedirect = String(init?.redirect);
-      return new Response(null, { status: 302, headers: { location: "https://example.com/not-x" } });
-    }
-    return original(url, init);
-  }) as typeof fetch;
-  const env = makeEnv();
-  const response = await worker.fetch(new Request("https://w/admin/check", { method: "POST", headers: { authorization: "Bearer admin" } }), env);
-  assert.equal(response.status, 200);
-  assert.equal((await response.json() as { users_me: { status: number } }).users_me.status, 302);
-  assert.equal(accountRedirect, "manual");
 });
 
 test("admin check needs the admin token", async () => {
