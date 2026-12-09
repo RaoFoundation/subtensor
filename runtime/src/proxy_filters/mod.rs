@@ -79,6 +79,55 @@ type ValidateAllowed = (WeightCalls, NeuronServingCalls, CommitmentCalls);
 /// delegate root, including forced transfers.
 /// `SudoCalls` and `TaoUsdPriceFeedCalls` are inventory-only: no restricted
 /// proxy grants them.
+/// Calls a classical (ECC) signer may still submit while `EcFrozen` is set.
+/// The freeze only stops value movement, so this is everything that neither
+/// moves, locks, burns nor spends TAO/alpha: weight setting, subnet owner and
+/// root hyperparameters, serving, child keys, takes, identity, deposit-free
+/// commitments and POW registration. Utility batches and `Proxy::proxy` are
+/// allowed only when every inner call is; every other wrapper (Multisig, Sudo,
+/// Scheduler, `dispatch_as`, MEV Shield) stays frozen.
+type FrozenEcInnerAllowed = (
+    WeightCalls,
+    AdminAll,
+    SubnetIdentityCalls,
+    SubnetActivationCalls,
+    ChildKeyCalls,
+    NeuronServingCalls,
+    SubtensorCommonCalls,
+    PowRegistrationCalls,
+    CommitmentCalls,
+);
+
+/// Bound on wrapper nesting the freeze filter will look through.
+const FROZEN_EC_MAX_DEPTH: u32 = 4;
+
+pub struct FrozenEcAllowedCalls;
+
+impl FrozenEcAllowedCalls {
+    fn allowed(call: &RuntimeCall, depth: u32) -> bool {
+        use pallet_subtensor_proxy::Call as ProxyCall;
+        use pallet_subtensor_utility::Call as UtilityCall;
+        if depth > FROZEN_EC_MAX_DEPTH {
+            return false;
+        }
+        match call {
+            RuntimeCall::Utility(UtilityCall::batch { calls })
+            | RuntimeCall::Utility(UtilityCall::batch_all { calls })
+            | RuntimeCall::Utility(UtilityCall::force_batch { calls }) => {
+                calls.iter().all(|inner| Self::allowed(inner, depth + 1))
+            }
+            RuntimeCall::Proxy(ProxyCall::proxy { call, .. }) => Self::allowed(call, depth + 1),
+            other => FrozenEcInnerAllowed::contains(other),
+        }
+    }
+}
+
+impl Contains<RuntimeCall> for FrozenEcAllowedCalls {
+    fn contains(call: &RuntimeCall) -> bool {
+        Self::allowed(call, 0)
+    }
+}
+
 type NonTransferAllowed = (
     InfraCommonCalls,
     AdminAll,
@@ -2088,6 +2137,142 @@ mod pow_proxy_tests {
                 !restricted.filter(&call),
                 "{restricted:?} must not dispatch set_mech_weight_delegate"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod frozen_ec_tests {
+    use super::*;
+    use crate::{Runtime, RuntimeOrigin};
+    use frame_support::dispatch::DispatchInfo;
+    use pallet_subtensor::Call as SubtensorCall;
+    use sp_core::H256;
+    use sp_runtime::{
+        AccountId32, BuildStorage, MultiAddress,
+        traits::{TransactionExtension, TxBaseImplication},
+        transaction_validity::{InvalidTransaction, TransactionSource},
+    };
+    use subtensor_runtime_common::{NetUid, TaoBalance};
+
+    fn who() -> AccountId32 {
+        AccountId32::new([7; 32])
+    }
+
+    /// Runs the real `CheckPqBinding` classical-signer check while `EcFrozen` is set.
+    fn frozen_classical_validate(call: &RuntimeCall) -> bool {
+        let mut ext: sp_io::TestExternalities = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap()
+            .into();
+        ext.execute_with(|| {
+            pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+            match pallet_pq_keys::CheckPqBinding::<Runtime>::new().validate(
+                RuntimeOrigin::signed(who()),
+                call,
+                &DispatchInfo::default(),
+                0,
+                (),
+                &TxBaseImplication(()),
+                TransactionSource::External,
+            ) {
+                Ok(_) => true,
+                Err(e) => {
+                    assert_eq!(e, InvalidTransaction::Call.into());
+                    false
+                }
+            }
+        })
+    }
+
+    fn set_weights() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::set_weights {
+            netuid: NetUid::from(1),
+            dests: vec![0],
+            weights: vec![1],
+            version_key: 0,
+        })
+    }
+    fn commit_weights() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::commit_weights {
+            netuid: NetUid::from(1),
+            commit_hash: H256::zero(),
+        })
+    }
+    fn reveal_weights() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::reveal_weights {
+            netuid: NetUid::from(1),
+            uids: vec![0],
+            values: vec![1],
+            salt: vec![0],
+            version_key: 0,
+        })
+    }
+    fn subnet_hparam() -> RuntimeCall {
+        RuntimeCall::AdminUtils(pallet_admin_utils::Call::sudo_set_immunity_period {
+            netuid: NetUid::from(1),
+            immunity_period: 10,
+        })
+    }
+    fn transfer() -> RuntimeCall {
+        RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: MultiAddress::Id(AccountId32::new([8; 32])),
+            value: 1u64.into(),
+        })
+    }
+    fn add_stake() -> RuntimeCall {
+        RuntimeCall::SubtensorModule(SubtensorCall::add_stake {
+            hotkey: AccountId32::new([9; 32]),
+            netuid: NetUid::from(1),
+            amount_staked: TaoBalance::new(1),
+        })
+    }
+    fn batch(calls: Vec<RuntimeCall>) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_subtensor_utility::Call::batch_all { calls })
+    }
+
+    #[test]
+    fn freeze_keeps_weight_setting_and_hparams_for_classical_keys() {
+        for call in [
+            set_weights(),
+            commit_weights(),
+            reveal_weights(),
+            subnet_hparam(),
+            batch(vec![commit_weights(), reveal_weights(), set_weights()]),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::force_batch {
+                calls: vec![set_weights(), subnet_hparam()],
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: MultiAddress::Id(AccountId32::new([10; 32])),
+                force_proxy_type: None,
+                call: Box::new(set_weights()),
+            }),
+        ] {
+            assert!(FrozenEcAllowedCalls::contains(&call), "{call:?}");
+            assert!(frozen_classical_validate(&call), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn freeze_still_blocks_classical_fund_movement_including_wrapped() {
+        for call in [
+            transfer(),
+            add_stake(),
+            batch(vec![set_weights(), transfer()]),
+            batch(vec![batch(vec![add_stake()])]),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: MultiAddress::Id(AccountId32::new([10; 32])),
+                force_proxy_type: None,
+                call: Box::new(transfer()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::as_derivative {
+                index: 0,
+                call: Box::new(transfer()),
+            }),
+        ] {
+            assert!(!FrozenEcAllowedCalls::contains(&call), "{call:?}");
+            assert!(!frozen_classical_validate(&call), "{call:?}");
         }
     }
 }

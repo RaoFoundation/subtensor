@@ -1293,6 +1293,7 @@ impl pallet_pq_keys::Config for Runtime {
     type MaxMigrationsPerBlock = ConstU32<4>;
     type MigrationLongevity = ConstU64<16>;
     type MigrationPriority = ConstU64<1000>;
+    type FrozenEcAllowedCalls = proxy_filters::FrozenEcAllowedCalls;
     type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
 }
 

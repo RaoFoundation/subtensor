@@ -3,7 +3,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
     dispatch::{DispatchInfo, PostDispatchInfo},
     pallet_prelude::*,
-    traits::IsSubType,
+    traits::{Contains, IsSubType},
     weights::Weight,
 };
 use scale_info::TypeInfo;
@@ -146,7 +146,7 @@ where
     fn validate(
         &self,
         origin: DispatchOriginOf<<T as frame_system::Config>::RuntimeCall>,
-        _call: &<T as frame_system::Config>::RuntimeCall,
+        call: &<T as frame_system::Config>::RuntimeCall,
         _info: &DispatchInfoOf<<T as frame_system::Config>::RuntimeCall>,
         _len: usize,
         _self_implicit: Self::Implicit,
@@ -159,7 +159,11 @@ where
         };
         match pq_authorization::with(|(authorized, _)| *authorized).unwrap_or_default() {
             PqAuthorization::Classical => {
-                if crate::EcFrozen::<T>::get() {
+                // The freeze only stops value movement; non-value calls such as weight
+                // setting and subnet hyperparameters stay available to classical keys.
+                if crate::EcFrozen::<T>::get()
+                    && !<T as crate::Config>::FrozenEcAllowedCalls::contains(call)
+                {
                     return Err(InvalidTransaction::Call.into());
                 }
                 if crate::PqKeyOf::<T>::contains_key(account)

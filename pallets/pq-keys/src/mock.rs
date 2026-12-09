@@ -96,6 +96,7 @@ impl pallet_pq_keys::Config for Test {
     type MaxMigrationsPerBlock = MaxMigrationsPerBlock;
     type MigrationLongevity = ConstU64<16>;
     type MigrationPriority = ConstU64<1000>;
+    type FrozenEcAllowedCalls = frame_support::traits::Nothing;
     type WeightInfo = ();
 }
 

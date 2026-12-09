@@ -329,6 +329,10 @@ pub mod pallet {
         type MigrationLongevity: Get<TransactionLongevity>;
         #[pallet::constant]
         type MigrationPriority: Get<TransactionPriority>;
+        /// Calls a classical (ECC) signature may still dispatch while `EcFrozen` is set.
+        /// The freeze only stops value movement: weight setting, subnet hyperparameters
+        /// and other non-value calls keep working with classical keys.
+        type FrozenEcAllowedCalls: frame_support::traits::Contains<<Self as frame_system::Config>::RuntimeCall>;
         type WeightInfo: WeightInfo;
     }
 

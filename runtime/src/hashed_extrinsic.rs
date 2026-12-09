@@ -389,7 +389,11 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 });
             }
             if let Signature::P384Rolling { pubkey, sig, next } = &*signature {
-                if pallet_pq_keys::EcFrozen::<Runtime>::get() {
+                if pallet_pq_keys::EcFrozen::<Runtime>::get()
+                    && !<crate::proxy_filters::FrozenEcAllowedCalls as frame_support::traits::Contains<
+                        RuntimeCall,
+                    >>::contains(&xt.0.function)
+                {
                     return Err(InvalidTransaction::Call.into());
                 }
                 if let Address::Id(account) = &*address {
@@ -452,7 +456,11 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 next_hash,
             } = &*signature
             {
-                if pallet_pq_keys::EcFrozen::<Runtime>::get() {
+                if pallet_pq_keys::EcFrozen::<Runtime>::get()
+                    && !<crate::proxy_filters::FrozenEcAllowedCalls as frame_support::traits::Contains<
+                        RuntimeCall,
+                    >>::contains(&xt.0.function)
+                {
                     return Err(InvalidTransaction::Call.into());
                 }
                 if let Address::Id(account) = &*address {
