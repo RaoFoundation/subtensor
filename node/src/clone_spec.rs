@@ -381,13 +381,13 @@ fn decode_top_hex(top: &serde_json::Map<String, Value>, key: &str) -> Option<Vec
     hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str)).ok()
 }
 
-/// Detect whether the exported state uses V501+ scheme-tagged `PqAuthorityId` storage
-/// (`true`) or pre-V501 raw 32-byte keys (`false`).
+/// Detect whether the exported state uses V500+ scheme-tagged `PqAuthorityId` storage
+/// (`true`) or pre-V500 raw 32-byte keys (`false`).
 ///
 /// Because every `PqAuthorityId` encodes to at least 33 bytes (discriminant + key) while
-/// pre-V501 authorities encode to exactly 32 bytes, non-empty `Aura::Authorities` and
+/// pre-V500 authorities encode to exactly 32 bytes, non-empty `Aura::Authorities` and
 /// `Grandpa::Authorities` encodings are mutually exclusive. When neither key is present,
-/// fall back to the embedded runtime version in `:code` (defaulting to V501+ tagged).
+/// fall back to the embedded runtime version in `:code` (defaulting to V500+ tagged).
 fn exported_state_uses_tagged_authorities(top: &serde_json::Map<String, Value>) -> bool {
     if let Some(raw) = decode_top_hex(top, &storage_key("Aura", "Authorities")) {
         if let Ok(tagged) = Vec::<subtensor_pq_consensus::PqAuthorityId>::decode_all(&mut &raw[..])
@@ -432,7 +432,7 @@ fn exported_state_uses_tagged_authorities(top: &serde_json::Map<String, Value>) 
         if let Ok(version) =
             sc_executor::RuntimeVersionOf::runtime_version(&executor, &mut ext.ext(), &runtime_code)
         {
-            return version.spec_version >= 501;
+            return version.spec_version >= 500;
         }
     }
     true
@@ -766,13 +766,13 @@ mod tests {
     }
 
     #[test]
-    fn patch_raw_spec_preserves_pre_v501_raw_authority_encoding() {
+    fn patch_raw_spec_preserves_pre_v500_raw_authority_encoding() {
         let mut spec = make_minimal_spec();
         let top = spec
             .pointer_mut("/genesis/raw/top")
             .and_then(Value::as_object_mut)
             .expect("top");
-        // Seed pre-V501 raw 32-byte Aura and Grandpa authorities.
+        // Seed pre-V500 raw 32-byte Aura and Grandpa authorities.
         let legacy_aura = vec![[0x11u8; 32], [0x22u8; 32]].encode();
         let legacy_grandpa = vec![([0x33u8; 32], 1u64), ([0x44u8; 32], 1u64)].encode();
         top.insert(
@@ -784,7 +784,7 @@ mod tests {
             Value::String(to_hex(&legacy_grandpa)),
         );
 
-        patch_raw_spec(&mut spec, &["Alice", "Bob"]).expect("patch pre-V501 spec");
+        patch_raw_spec(&mut spec, &["Alice", "Bob"]).expect("patch pre-V500 spec");
         let top = spec
             .pointer("/genesis/raw/top")
             .and_then(Value::as_object)
@@ -884,7 +884,7 @@ mod tests {
             Value::String("0x01".into()),
         );
 
-        patch_raw_spec(&mut spec, &["Alice"]).expect("patch PQ-activated V501 spec");
+        patch_raw_spec(&mut spec, &["Alice"]).expect("patch PQ-activated V500 spec");
         let top = spec
             .pointer("/genesis/raw/top")
             .and_then(Value::as_object)

@@ -56,7 +56,7 @@ fn runtime() -> Runtime {
     metadata.types = registry;
     Runtime::parse(
         &RuntimeMetadataPrefixed(META_RESERVED, RuntimeMetadata::V14(metadata)).encode(),
-        501,
+        500,
         1,
         42,
     )

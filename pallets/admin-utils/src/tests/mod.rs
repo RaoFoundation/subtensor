@@ -6268,7 +6268,7 @@ fn classical_grandpa_schedule_followed_by_classical_aura_swap_in_same_block_succ
             None,
         ));
         assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
-        // Pre-V501 atomic classical update order (schedule GRANDPA, then swap Aura) must work.
+        // Pre-V500 atomic classical update order (schedule GRANDPA, then swap Aura) must work.
         assert_ok!(AdminUtils::swap_authorities(
             RuntimeOrigin::root(),
             vec![new_aura.clone()].try_into().map_err(|_| ())?,

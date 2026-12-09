@@ -5,12 +5,12 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V501 Upgrade — Post-Quantum Key Migration and PQ Consensus Authorities',
+  title: 'The V500 Upgrade — Post-Quantum Key Migration and PQ Consensus Authorities',
   description:
-    'V501 adds pallet-pq-keys for in-place post-quantum migration of Sr25519, Ed25519, Ledger, ' +
+    'V500 adds pallet-pq-keys for in-place post-quantum migration of Sr25519, Ed25519, Ledger, ' +
     'and EVM H160 accounts, RISC Zero succinct recovery proofs, rolling P-384 commitments and ' +
     'transitions, reversible EC freeze control, and pluggable PQ consensus authority keys.',
-  alternates: {canonical: '/releases/v501-upgrade'},
+  alternates: {canonical: '/releases/v500-upgrade'},
 };
 
 export default function Page() {
@@ -18,10 +18,10 @@ export default function Page() {
     <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
       <FadeInWrapper className={styles.page_container}>
         <section className={styles.title_section}>
-          <h1 className={styles.paper_title}>The V501 Upgrade</h1>
+          <h1 className={styles.paper_title}>The V500 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
             Post-Quantum Key Migration · Rolling Commitments &amp; Transitions · PQ Consensus
-            Authorities · Runtime spec 501
+            Authorities · Runtime spec 500
           </p>
         </section>
 
@@ -30,7 +30,7 @@ export default function Page() {
             In-place post-quantum key migration for existing accounts
           </h2>
           <p>
-            V501 adds <code>pallet-pq-keys</code> and extends <code>SubtensorSignature</code> so
+            V500 adds <code>pallet-pq-keys</code> and extends <code>SubtensorSignature</code> so
             existing accounts can transition to post-quantum transaction authorization without
             changing their permanent SS58 or mapped EVM H160 addresses. Supported authorization paths
             cover ML-DSA-65 (fixed and commitment-reveal), SLH-DSA-SHAKE-128s, ML-DSA-44 (including
@@ -78,7 +78,7 @@ export default function Page() {
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>Scope, versions, and client updates</h2>
           <p>
-            V501 raises the runtime <code>spec_version</code> to <strong>501</strong> and keeps{' '}
+            V500 raises the runtime <code>spec_version</code> to <strong>500</strong> and keeps{' '}
             <code>transaction_version</code> at <strong>2</strong>. Once activated, node operators,
             wallets, explorers, and indexers should refresh runtime metadata and update decoders for
             the expanded <code>SubtensorSignature</code> variants, standard enum SCALE{' '}

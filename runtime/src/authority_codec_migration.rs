@@ -160,7 +160,7 @@ impl OnRuntimeUpgrade for MigrateAuthorityCodec {
                 unchanged += 1;
             }
         }
-        // Shield keys use Twox64Concat(AuraId). Every pre-501 legacy key has an exact
+        // Shield keys use Twox64Concat(AuraId). Every pre-500 legacy key has an exact
         // 32-byte raw suffix with `key[32..40] == twox_64(suffix)`, whereas every
         // canonical `PqAuthorityId` encodes to at least 33 bytes (`0x00 || 32B` or `0x01 || ...`).
         let prefix = pallet_shield::AuthorKeys::<Runtime>::final_prefix();

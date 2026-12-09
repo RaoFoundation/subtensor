@@ -88,7 +88,7 @@ def test_slh_wallet_signer_and_transport(monkeypatch):
         _pq_migration=True,
     )
     signature = address + bytes([4]) * 7856
-    # On pre-501 golden.json metadata, the real RuntimeCodec must forward into
+    # On pre-500 golden.json metadata, the real RuntimeCodec must forward into
     # bittensor_core.Runtime.encode_slh_pq_migration_extrinsic (no AttributeError)
     # and fail only because golden.json lacks signature variant index 6.
     with pytest.raises(ValueError, match="no signature variant with index 6"):

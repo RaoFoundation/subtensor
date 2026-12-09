@@ -430,8 +430,8 @@ fn decode_authority_set(
             "invalid grandpaWarpSyncCheckpoint.{GRANDPA_AUTHORITY_SET}: {error}"
         ))
     })?;
-    // Pre-501 checkpoints encode raw 32-byte Ed25519 keys (40 bytes per entry).
-    // Every non-empty post-501 canonical `AuthorityList` entry is >= 41 bytes,
+    // Pre-500 checkpoints encode raw 32-byte Ed25519 keys (40 bytes per entry).
+    // Every non-empty post-500 canonical `AuthorityList` entry is >= 41 bytes,
     // so exact-length legacy decoding is mathematically disjoint from canonical SCALE.
     if let Some(authorities) = PqAuthorityId::decode_legacy_weighted_authorities(input) {
         return Ok((set_id, authorities));
@@ -805,7 +805,7 @@ mod tests {
         };
 
         let Ok((set_id, decoded)) = decode_authority_set(&state) else {
-            panic!("pre-501 raw legacy checkpoint authority set should decode");
+            panic!("pre-500 raw legacy checkpoint authority set should decode");
         };
         assert_eq!(set_id, 5);
         let expected: AuthorityList = raw_entries
@@ -837,7 +837,7 @@ mod tests {
             ),
         };
         let Ok(decoded) = decode_authority_set(&state) else {
-            panic!("post-501 PQ checkpoint authority set should decode");
+            panic!("post-500 PQ checkpoint authority set should decode");
         };
         assert_eq!(decoded, (9, authorities.clone()));
 

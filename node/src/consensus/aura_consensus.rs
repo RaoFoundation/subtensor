@@ -288,7 +288,7 @@ where
     };
 
     let runtime_api = client.runtime_api();
-    // Both pre-501 and v501+ runtimes expose classical 32-byte authorities on
+    // Both pre-500 and v500+ runtimes expose classical 32-byte authorities on
     // `AuraApi::authorities` (and an empty list once PQ Aura activates).
     let authorities = runtime_api
         .authorities(at_hash)?

@@ -849,7 +849,7 @@ pub mod pallet {
                     .any(|(id, _)| id.scheme().is_some());
             // Block immediate Aura swaps while a scheduled Aura/PQ rotation is pending,
             // or while GRANDPA has a pending change and any PQ state is active/involved.
-            // Preserve pre-V501 behavior when both Aura and GRANDPA are purely classical.
+            // Preserve pre-V500 behavior when both Aura and GRANDPA are purely classical.
             ensure!(
                 !PendingAuraAccounts::<T>::exists()
                     && !PendingGrandpaRotation::<T>::exists()
