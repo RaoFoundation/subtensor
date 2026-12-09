@@ -285,6 +285,15 @@ impl<T: Config> Pallet<T> {
         let coldkey = ensure_signed(origin)?;
         log::debug!("do_register( coldkey:{coldkey:?} netuid:{netuid:?} hotkey:{hotkey:?} )");
 
+        // A contract or precompile can dispatch a call that creation cannot inspect.
+        ensure!(
+            !subtensor_runtime_common::crowdloan_context::is_finalizing(),
+            Self::fail_with_weight(
+                pallet_crowdloan::Error::<T>::FinalizationCallNotAllowed,
+                Self::registration_precheck_weight(),
+            )
+        );
+
         let (burned_share, collateral_topup) = Self::check_registration(&coldkey, netuid, &hotkey)
             .map_err(|refusal| match refusal {
                 RegistrationRefusal::BeforePruneSearch(error) => {

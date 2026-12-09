@@ -17,6 +17,15 @@ ACCOUNT_REGISTRATION_CALLS = frozenset(
     }
 )
 
+UNCAPPED_BURNED_REGISTRATION_CALLS = frozenset(
+    {("SubtensorModule", "register"), ("SubtensorModule", "burned_register")}
+)
+CAPPED_BURNED_REGISTRATION_CALLS = frozenset({("SubtensorModule", "register_limit")})
+
+
+BURNED_REGISTRATION_CALLS = UNCAPPED_BURNED_REGISTRATION_CALLS | CAPPED_BURNED_REGISTRATION_CALLS
+
+
 # Only recurse through RuntimeCall arguments, never arbitrary descriptor/data fields.
 _SINGLE_CALL_WRAPPERS = frozenset(
     {
@@ -79,6 +88,26 @@ async def contains_account_registration(substrate, call: Any) -> bool:
         if pair in ACCOUNT_REGISTRATION_CALLS:
             return True
     return False
+
+
+async def burned_registration_requires_shield(substrate, call: Any) -> bool:
+    """Require a capped registration when submitting fresh raw calls."""
+    required = False
+    async for pair, decoded in iter_dispatch_calls(substrate, call):
+        if pair == ("Crowdloan", "create"):
+            stored_call = _arg_value(decoded, "call")
+            if stored_call is not None:
+                async for nested, _ in iter_dispatch_calls(substrate, stored_call):
+                    if nested in BURNED_REGISTRATION_CALLS:
+                        raise ValueError(
+                            "Crowdloan finalization cannot include burned registration"
+                        )
+        if pair in UNCAPPED_BURNED_REGISTRATION_CALLS:
+            raise ValueError(
+                "use SubtensorModule.register_limit with limit_price in RAO for burned registration"
+            )
+        required |= pair in CAPPED_BURNED_REGISTRATION_CALLS
+    return required
 
 
 async def registration_shield_default(substrate, call: Any) -> bool:

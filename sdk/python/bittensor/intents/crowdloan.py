@@ -17,6 +17,7 @@ from .._generated import calls
 from .._pinned import compose_pinned_call
 from ._money import ALL, UNBOUNDED, Money, Spend, tao_amount
 from .base import Intent
+from .registration import has_burned_registration
 from .registry import build as build_intent
 from .registry import register
 from .staking import _stakeable_rao
@@ -34,7 +35,8 @@ class CreateCrowdloan(Intent):
     contributions until ``end``. Provide exactly one of ``target_ss58`` (the
     address that receives the raised funds on finalize) or ``call`` (an inner
     intent, ``{"op": ..., ...args}``, dispatched with the creator's origin on
-    finalize) — supplying both or neither is rejected. If the cap is reached
+    finalize) — supplying both or neither is rejected. Submit burned hotkey
+    registration separately from the crowdloan. If the cap is reached
     the creator finalizes with ``finalize_crowdloan``. Passing ``end`` only
     stops new contributions — nothing is refunded automatically: the creator
     returns contributions with ``refund_crowdloan`` (contributors may also
@@ -84,6 +86,8 @@ class CreateCrowdloan(Intent):
     def __post_init__(self):
         if bool(self.target_ss58) == bool(self.call):
             raise ValueError("provide exactly one of target_ss58 or call")
+        if has_burned_registration(self.call or {}):
+            raise ValueError("Crowdloan finalization cannot include burned registration")
         self.deposit_tao = tao_amount(self.deposit_tao)
         self.min_contribution_tao = tao_amount(self.min_contribution_tao)
         self.cap_tao = tao_amount(self.cap_tao)
