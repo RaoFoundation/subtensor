@@ -30,7 +30,7 @@ from ..intents.base import BuiltCall
 from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
-from ..settings import BLOCKTIME, DEFAULT_ERA_PERIOD
+from ..settings import BLOCKTIME
 from ..sp_core import Keypair
 from ..timelock import format_duration
 from .context import AppContext
@@ -725,16 +725,8 @@ def _has_coldkey_swapped_event(events: list[Any], controller_ss58: str, pure_ss5
 
 
 def _swap_event_start_block(record: dict[str, Any]) -> Optional[int]:
-    swap = record.get("coldkey_swap") or {}
-    timepoint = (swap.get("multisig_announcement") or {}).get("timepoint") or {}
-    for candidate in (
-        swap.get("submitted_at_block"),
-        timepoint.get("height"),
-        record.get("height"),
-    ):
-        if candidate is not None:
-            return int(candidate)
-    return None
+    height = record.get("height")
+    return None if height is None else int(height)
 
 
 def _controller_migrated(
@@ -750,8 +742,9 @@ def _controller_migrated(
     cannot distinguish a completed swap from a controller that still holds
     Gamma or other non-stake assets, so require a successful
     ``SubtensorModule.ColdkeySwapped`` event for this source and destination.
-    Returns ``None`` if block history back to the start of the migration
-    cannot be verified.
+    Returns ``None`` while a matching event is unfinalized or block history
+    cannot be read. A swap older than the scan window reads as not migrated:
+    resubmitting it is harmless, because the first swap swept the controller.
     """
     start_block = _swap_event_start_block(record)
     if start_block is None:
@@ -777,12 +770,7 @@ def _controller_migrated(
                 return None
             if _has_coldkey_swapped_event(events or [], controller_ss58, pure_ss58):
                 return True if height <= finalized else None
-        swap = record.get("coldkey_swap") or {}
-        submitted_at = swap.get("submitted_at_block") if swap.get("status") == "submitted" else None
-        if submitted_at is not None and finalized < int(submitted_at) + DEFAULT_ERA_PERIOD:
-            # Without a receipt, the first submission may still be in the pool.
-            return None
-        return None if stop > floor or finalized < floor else False
+        return False
 
     return app_ctx.run(_scan)
 
@@ -803,22 +791,22 @@ def _verify_protected_swap_block(
 
     async def _verify(client):
         substrate = client._substrate
-        if swap_block > await substrate.finalized_block_number():
-            return "unfinalized"
-        block_hash = await substrate.block_hash(swap_block)
-        if block_hash is None:
+        try:
+            if swap_block > await substrate.finalized_block_number():
+                return "unfinalized"
+            block_hash = await substrate.block_hash(swap_block)
+            if block_hash is None:
+                return "unavailable"
+            events = await substrate.events(block_hash)
+        except Exception:
             return "unavailable"
-        events = await substrate.events(block_hash)
         return (
             "matched"
             if _has_coldkey_swapped_event(events, controller_ss58, record["protected_ss58"])
             else "missing"
         )
 
-    try:
-        outcome = app_ctx.run(_verify)
-    except Exception:
-        outcome = "unavailable"
+    outcome = app_ctx.run(_verify)
     if outcome != "matched":
         app_ctx.output.error(
             {
@@ -894,30 +882,31 @@ def _require_controller_swap_funds(
             if free < minimum:
                 return "the controller cannot fund both pure proxy creation and the coldkey swap"
 
-        if allow_announcements > 0:
-            existing_announcements = await view.query(st.Proxy.Announcements, [controller])
-            pending, deposit = existing_announcements or ([], 0)
-            ann_base = int(await view.constant(constants.Proxy.AnnouncementDepositBase))
-            ann_factor = int(await view.constant(constants.Proxy.AnnouncementDepositFactor))
-            minimum += announcement_reserve(
-                announcement_count=len(pending),
-                announcement_deposit=int(deposit),
-                deposit_base=ann_base,
-                deposit_factor=ann_factor,
-                additional=allow_announcements,
-            )
-            if multisig is None:
-                announce_call = await AnnounceProxyCall(
-                    real_ss58=destination, call_hash="0x" + "00" * 32
-                ).build(substrate, None)
-                minimum += (
-                    allow_announcements * (await substrate.estimate_fee(announce_call, public)).rao
+            if allow_announcements > 0:
+                existing_announcements = await view.query(st.Proxy.Announcements, [controller])
+                pending, deposit = existing_announcements or ([], 0)
+                ann_base = int(await view.constant(constants.Proxy.AnnouncementDepositBase))
+                ann_factor = int(await view.constant(constants.Proxy.AnnouncementDepositFactor))
+                minimum += announcement_reserve(
+                    announcement_count=len(pending),
+                    announcement_deposit=int(deposit),
+                    deposit_base=ann_base,
+                    deposit_factor=ann_factor,
+                    additional=allow_announcements,
                 )
-            if free < minimum:
-                return (
-                    "the controller cannot fund pure proxy creation, allow announcements, "
-                    "and the coldkey swap"
-                )
+                if multisig is None:
+                    announce_call = await AnnounceProxyCall(
+                        real_ss58=destination, call_hash="0x" + "00" * 32
+                    ).build(substrate, None)
+                    minimum += (
+                        allow_announcements
+                        * (await substrate.estimate_fee(announce_call, public)).rao
+                    )
+                if free < minimum:
+                    return (
+                        "the controller cannot fund pure proxy creation, allow announcements, "
+                        "and the coldkey swap"
+                    )
         return None
 
     error = app_ctx.run(_read)
@@ -2255,9 +2244,7 @@ def _protect_create(
             return
     # Require a successful ColdkeySwapped event for this source and destination
     # before treating a lost-receipt, multisig, or legacy-announced swap as done.
-    if swap_status in ("announced", "submitted", "awaiting_approval") or (
-        swap_status == "pending" and existing is not None
-    ):
+    if existing is not None and swap_status != "swapped":
         migrated = _controller_migrated(app_ctx, record, controller_ss58, str(pure_ss58))
         if migrated is None:
             app_ctx.output.error(
@@ -2285,17 +2272,16 @@ def _protect_create(
             "[/bold red]"
         )
 
-        owed_swap = record["coldkey_swap"]
-
         def _save_swap_receipt(result):
             nonlocal record
             if not result.success:
-                # A definite failure moved nothing; a lost receipt stays submitted.
-                # A multisig that executed used up its approval, so the swap is owed anew.
-                if not result.data.get("submission_outcome_unknown", False):
-                    executed = multisig_executed(getattr(result, "events", None) or [])
-                    swap = {"status": "pending"} if executed else owed_swap
-                    record = {**record, "coldkey_swap": swap}
+                # A definite failure moved nothing; a lost receipt stays submitted. A failed
+                # later round keeps the open approval, unless executing it used that up.
+                if not result.data.get("submission_outcome_unknown", False) and (
+                    record["coldkey_swap"]["status"] != "awaiting_approval"
+                    or multisig_executed(getattr(result, "events", None) or [])
+                ):
+                    record = {**record, "coldkey_swap": {"status": "pending"}}
                     pa.upsert_protected(record)
                 return
             events = getattr(result, "events", None) or []
@@ -2309,9 +2295,6 @@ def _protect_create(
                 "new_coldkey_ss58": pure_ss58,
             }
             if awaiting:
-                submitted_at = (record.get("coldkey_swap") or {}).get("submitted_at_block")
-                if submitted_at is not None:
-                    swap["submitted_at_block"] = int(submitted_at)
                 for event in events:
                     identity = _multisig_announcement_event(event, controller_ss58)
                     if identity is not None:
@@ -2319,29 +2302,20 @@ def _protect_create(
                             "account_ss58": identity["account_ss58"],
                             "call_hash": identity["call_hash"],
                         }
-                        timepoint = identity.get("timepoint") or {}
-                        if timepoint.get("height") is not None:
-                            swap["submitted_at_block"] = int(timepoint["height"])
                         break
             record = {**record, "coldkey_swap": swap}
             pa.upsert_protected(record)
 
         def _mark_swap_submitted():
-            nonlocal record, owed_swap
-            # Each multisig round runs this; a failed round restores what it found.
-            owed_swap = record["coldkey_swap"]
-            # A later round approves the operation an earlier round opened.
-            if owed_swap.get("status") == "awaiting_approval":
+            nonlocal record
+            # Each multisig round runs this; a later round approves the operation an
+            # earlier round opened.
+            if record["coldkey_swap"]["status"] == "awaiting_approval":
                 return
-            submitted_at: Optional[int] = None
-            try:
-                submitted_at = int(app_ctx.run(lambda c: c.block()))
-            except Exception:
-                submitted_at = None
-            swap: dict[str, Any] = {"status": "submitted", "new_coldkey_ss58": pure_ss58}
-            if submitted_at is not None:
-                swap["submitted_at_block"] = submitted_at
-            record = {**record, "coldkey_swap": swap}
+            record = {
+                **record,
+                "coldkey_swap": {"status": "submitted", "new_coldkey_ss58": pure_ss58},
+            }
             pa.upsert_protected(record)
 
         with _preserve_controller_context(app_ctx, record):

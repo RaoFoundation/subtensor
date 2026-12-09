@@ -64,8 +64,6 @@ def announcement_reserve(
     additional: int,
 ) -> int:
     """Additional reserve required to queue ``additional`` new proxy announcements."""
-    if additional <= 0:
-        return 0
     return max(
         0,
         deposit_base + deposit_factor * (announcement_count + additional) - announcement_deposit,
