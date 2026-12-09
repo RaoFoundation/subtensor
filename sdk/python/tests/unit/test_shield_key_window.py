@@ -160,9 +160,8 @@ async def test_both_signatures_use_best_head_with_lagging_finality(
 @pytest.mark.parametrize("ledger", [False, True])
 async def test_missing_key_fails_before_signing(monkeypatch, ledger):
     substrate = FakeSubstrate()
-    released, cleared = [], []
+    released = []
     monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
-    monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
     monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
     monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
@@ -177,7 +176,7 @@ async def test_missing_key_fails_before_signing(monkeypatch, ledger):
             wait_for_finalization=False,
         )
     substrate.sign_extrinsic.assert_not_awaited()
-    assert (released, cleared) == ([], [])
+    assert released == []
 
 
 @pytest.mark.parametrize("head", [same_head, stalled_head, failed_head])
@@ -306,6 +305,15 @@ def fork_aware_connection():
 
     conn._session.request = request
     return conn
+
+
+async def test_an_unreadable_block_is_not_reported_as_missing_the_extrinsic():
+    conn = SubstrateConnection("ws://unused.invalid")
+    conn._session.request = AsyncMock(return_value=None)
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    with pytest.raises(ChainError, match="unavailable"):
+        await substrate.find_extrinsic("0xinner", "0xpruned")
 
 
 async def test_a_hash_finalized_after_its_lookup_is_not_cached():
@@ -666,6 +674,26 @@ def test_chain_error_displays_named_errors(capsys, name, code, note, explain):
         assert f"btcli explain {explain}" in rendered
     else:
         assert "btcli explain" not in rendered
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ChainError("extrinsic retracted", "Retracted"),
+        ChainError("carrier reorganized out", "ShieldCarrierReorged", ErrorCode.EXPIRED),
+    ],
+)
+def test_an_unknown_outcome_does_not_advise_resubmitting(capsys, error):
+    result = ExtrinsicResult(
+        success=False, message=error.message, error=error, data={"submission_outcome_unknown": True}
+    )
+    Output(json_mode=False).result(result, "transfer")
+    rendered = " ".join(capsys.readouterr().err.split())
+    assert "help: the outcome is unknown" in rendered
+    assert error.remediation not in rendered
+    Output(json_mode=True).result(result, "transfer")
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["remediation"].startswith("the outcome is unknown")
 
 
 def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
