@@ -20,7 +20,7 @@ recover the deposit.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.create`](/code/pallets/crowdloan/src/lib.rs#L338-L439) |
+| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.create`](/code/pallets/crowdloan/src/lib.rs#L343-L449) |
 
 ## Parameters
 
@@ -80,7 +80,7 @@ result = sub.execute_tool("create_crowdloan", {...}, wallet)
 
 ## On-chain implementation
 
-`Crowdloan.create` — [`pallets/crowdloan/src/lib.rs#L348`](/code/pallets/crowdloan/src/lib.rs#L338-L439):
+`Crowdloan.create` — [`pallets/crowdloan/src/lib.rs#L353`](/code/pallets/crowdloan/src/lib.rs#L343-L449):
 
 ```rust
         #[pallet::call_index(0)]
@@ -144,8 +144,13 @@ result = sub.execute_tool("create_crowdloan", {...}, wallet)
             let funds_account = Self::funds_account(crowdloan_id);
             frame_system::Pallet::<T>::inc_providers(&funds_account);
 
-            // If the call is provided, bound it and store it in the preimage storage
+            // If the call is provided, ensure it is allowed for crowdloan finalization,
+            // then bound it and store it in the preimage storage.
             let call = if let Some(call) = call {
+                ensure!(
+                    T::is_finalization_call_allowed(&call),
+                    Error::<T>::InvalidFinalizationConfig
+                );
                 Some(T::Preimages::bound(*call)?)
             } else {
                 None

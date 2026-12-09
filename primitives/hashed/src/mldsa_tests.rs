@@ -235,8 +235,11 @@ fn stateless_matching_key_cannot_authorize_an_account_with_a_legacy_fallback() {
             next_commitment: current,
         };
         assert!(!header.is_valid_stateless());
-        assert!(Descriptor::from_bytes(&descriptor.encode()).is_err());
-        assert!(header.sign(&seed, b"payload", &[0; 32]).is_err());
+        assert!(header.is_valid_fixed_binding());
+        assert_eq!(Descriptor::from_bytes(&descriptor.encode()), Ok(descriptor));
+        let signed = header.sign(&seed, b"payload", &[0; 32]).unwrap();
+        assert!(!signed.verify(b"payload"));
+        assert!(signed.verify_fixed_binding(b"payload"));
         let mut transcript = TRANSACTION_DOMAIN.to_vec();
         header.encode_to(&mut transcript);
         transcript.extend_from_slice(b"payload");
@@ -257,6 +260,7 @@ fn stateless_matching_key_cannot_authorize_an_account_with_a_legacy_fallback() {
             signature,
         };
         assert!(!proof.verify(b"payload"));
+        assert!(proof.verify_fixed_binding(b"payload"));
         return;
     }
     panic!("test seed search exhausted");

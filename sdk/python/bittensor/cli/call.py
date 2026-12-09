@@ -62,6 +62,7 @@ from ..shielding import (
     ACCOUNT_REGISTRATION_CALLS,
     UNCAPPED_BURNED_REGISTRATION_CALLS,
     burned_registration_requires_shield,
+    ensure_shield_fallback_allowed,
     iter_dispatch_calls,
 )
 from ..sp_core import ss58_decode
@@ -757,6 +758,7 @@ async def _honor_shield(
             ),
         )
         raise typer.Exit(2)
+    await ensure_shield_fallback_allowed(client._substrate)
     app_ctx.output.message(
         "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
     )

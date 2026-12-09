@@ -6,6 +6,9 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{engine::general_purpose, Engine as _};
 use fernet::Fernet;
@@ -87,6 +90,186 @@ fn nacl_decrypt(keyfile_data: &[u8], key: &secretbox::Key) -> Result<Vec<u8>, Co
         .map_err(|_| CoreError::WrongPassword("wrong password for NaCl decryption".into()))
 }
 
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Publish a host keyfile only after its complete contents are durable.
+pub fn write_keyfile_atomic(path: &Path, data: &[u8], overwrite: bool) -> Result<(), CoreError> {
+    use std::fs::OpenOptions;
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| key_err("keyfile path must name a file"))?;
+    std::fs::create_dir_all(parent).map_err(|error| key_err(error.to_string()))?;
+    let mut temporary = None;
+    for _ in 0..100 {
+        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            name.to_string_lossy(),
+            std::process::id(),
+            sequence
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&candidate) {
+            Ok(file) => {
+                temporary = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(key_err(error.to_string())),
+        }
+    }
+    let (temporary, mut file) =
+        temporary.ok_or_else(|| key_err("could not allocate a temporary keyfile"))?;
+    let result = (|| {
+        file.write_all(data)
+            .map_err(|error| key_err(error.to_string()))?;
+        file.sync_all()
+            .map_err(|error| key_err(error.to_string()))?;
+        drop(file);
+        if overwrite {
+            #[cfg(unix)]
+            std::fs::rename(&temporary, path).map_err(|error| key_err(error.to_string()))?;
+            #[cfg(windows)]
+            replace_file_windows(&temporary, path)?;
+            #[cfg(all(not(unix), not(windows)))]
+            replace_file_with_backup(&temporary, path)?;
+        } else {
+            std::fs::hard_link(&temporary, path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    key_err(format!(
+                        "refusing to overwrite existing keyfile {}",
+                        path.display()
+                    ))
+                } else {
+                    key_err(error.to_string())
+                }
+            })?;
+            std::fs::remove_file(&temporary).map_err(|error| key_err(error.to_string()))?;
+        }
+        #[cfg(unix)]
+        {
+            let directory =
+                std::fs::File::open(parent).map_err(|error| key_err(error.to_string()))?;
+            directory
+                .sync_all()
+                .map_err(|error| key_err(error.to_string()))?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|error| key_err(error.to_string()))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// Atomically replace an existing file on Windows using `MoveFileExW` without
+/// ever unlinking the destination before the replacement succeeds.
+#[cfg(windows)]
+fn replace_file_windows(temporary: &Path, path: &Path) -> Result<(), CoreError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+
+    let src: Vec<u16> = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: both pointers reference null-terminated UTF-16 buffers valid for the call duration.
+    let ok = unsafe {
+        MoveFileExW(
+            src.as_ptr(),
+            dst.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(key_err(std::io::Error::last_os_error().to_string()));
+    }
+    Ok(())
+}
+
+/// Safe fallback file replacement for non-Unix/non-Windows platforms: move the
+/// existing file to a unique sibling backup before renaming the temporary file
+/// into place, and restore the backup if the replacement rename fails.
+#[cfg(any(all(not(unix), not(windows)), test))]
+fn replace_file_with_backup_using<F>(
+    temporary: &Path,
+    path: &Path,
+    mut rename_fn: F,
+) -> Result<(), CoreError>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    if rename_fn(temporary, path).is_ok() {
+        return Ok(());
+    }
+    if !path.exists() {
+        return rename_fn(temporary, path).map_err(|error| key_err(error.to_string()));
+    }
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| key_err("keyfile path must name a file"))?;
+    let mut backup = None;
+    for _ in 0..100 {
+        let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{}.{}.{}.bak",
+            name.to_string_lossy(),
+            std::process::id(),
+            sequence
+        ));
+        if !candidate.exists() {
+            backup = Some(candidate);
+            break;
+        }
+    }
+    let backup = backup.ok_or_else(|| key_err("could not allocate a backup keyfile path"))?;
+    rename_fn(path, &backup).map_err(|error| key_err(error.to_string()))?;
+    if let Err(rename_err) = rename_fn(temporary, path) {
+        let _ = std::fs::rename(&backup, path);
+        return Err(key_err(rename_err.to_string()));
+    }
+    let _ = std::fs::remove_file(&backup);
+    Ok(())
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn replace_file_with_backup(temporary: &Path, path: &Path) -> Result<(), CoreError> {
+    replace_file_with_backup_using(temporary, path, std::fs::rename)
+}
+
 pub fn encrypt_keyfile_data(keyfile_data: &[u8], password: &str) -> Result<Vec<u8>, CoreError> {
     ensure_sodium()?;
     let key = derive_key(password.as_bytes())?;
@@ -146,24 +329,24 @@ fn legacy_decrypt(password: &str, keyfile_data: &[u8]) -> Result<Vec<u8>, CoreEr
 pub fn decrypt_keyfile_data(
     keyfile_data: &[u8],
     password: Option<&str>,
-) -> Result<Vec<u8>, CoreError> {
+) -> Result<Zeroizing<Vec<u8>>, CoreError> {
     ensure_sodium()?;
     let password = password.ok_or_else(|| key_err("password required to decrypt keyfile"))?;
 
     if keyfile_data_is_encrypted_nacl(keyfile_data) {
         let key = derive_key(password.as_bytes())?;
-        return nacl_decrypt(keyfile_data, &key);
+        return nacl_decrypt(keyfile_data, &key).map(Zeroizing::new);
     }
 
     if keyfile_data_is_encrypted_ansible(keyfile_data) {
         let decrypted = ansible_vault::decrypt_vault(keyfile_data, password).map_err(|_| {
             CoreError::WrongPassword("wrong password for ansible vault decryption".into())
         })?;
-        return Ok(decrypted);
+        return Ok(Zeroizing::new(decrypted));
     }
 
     if keyfile_data_is_encrypted_legacy(keyfile_data) {
-        return legacy_decrypt(password, keyfile_data);
+        return legacy_decrypt(password, keyfile_data).map(Zeroizing::new);
     }
 
     Err(key_err("invalid or unknown keyfile encryption method"))
@@ -185,12 +368,26 @@ pub fn serialized_keypair_to_keyfile_data(keypair: &Keypair) -> Result<Vec<u8>, 
         data.insert("secretPhrase", json!(mnemonic));
     }
     if let Some(seed) = keypair.seed_bytes() {
-        data.insert("secretSeed", json!(format!("0x{}", hex::encode(seed))));
+        let mut seed_hex = String::with_capacity(2 + seed.len() * 2);
+        seed_hex.push_str("0x");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for &byte in seed {
+            seed_hex.push(HEX[usize::from(byte >> 4)] as char);
+            seed_hex.push(HEX[usize::from(byte & 0x0f)] as char);
+        }
+        data.insert("secretSeed", serde_json::Value::String(seed_hex));
     }
 
-    if let Some(private_key) = keypair.private_key_bytes() {
-        let private_key_str = hex::encode(private_key);
-        data.insert("privateKey", json!(format!("0x{private_key_str}")));
+    if let Some(mut private_key) = keypair.private_key_bytes() {
+        let mut private_hex = String::with_capacity(2 + private_key.len() * 2);
+        private_hex.push_str("0x");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for &byte in &private_key {
+            private_hex.push(HEX[usize::from(byte >> 4)] as char);
+            private_hex.push(HEX[usize::from(byte & 0x0f)] as char);
+        }
+        private_key.zeroize();
+        data.insert("privateKey", serde_json::Value::String(private_hex));
     }
 
     data.insert("ss58Address", json!(keypair.ss58_address()));
@@ -207,13 +404,25 @@ pub fn serialized_keypair_to_keyfile_data(keypair: &Keypair) -> Result<Vec<u8>, 
         if let Ok(descriptor) = keypair.authorization_descriptor() {
             data.insert(field, json!(format!("0x{}", hex::encode(descriptor))));
         }
+        if let Some(migrated) = keypair.migrated_account_id() {
+            data.insert(
+                "migratedAccountId",
+                json!(format!("0x{}", hex::encode(migrated))),
+            );
+        }
         // A persisted rotating generation would be stale after use on another
         // machine. Restore the identity; select rotating authority from chain.
     }
 
-    serde_json::to_string(&data)
+    let serialized = serde_json::to_string(&data)
         .map(|json_data| json_data.into_bytes())
-        .map_err(|error| key_err(format!("serialization error: {error}")))
+        .map_err(|error| key_err(format!("serialization error: {error}")));
+    for secret_field in ["secretPhrase", "secretSeed", "privateKey"] {
+        if let Some(serde_json::Value::String(mut secret)) = data.remove(secret_field) {
+            secret.zeroize();
+        }
+    }
+    serialized
 }
 
 /// Stored ss58Address, including the legacy leading-space `" ss58Address"`
@@ -304,6 +513,11 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
                 "post-quantum keyfiles require walletVersion 2 and mldsaDescriptor",
             ));
         }
+        if keyfile.get("migratedAccountId").is_some() {
+            return Err(key_err(
+                "migratedAccountId is only supported for V1 rotating hashed keyfiles",
+            ));
+        }
         "mldsaDescriptor"
     } else {
         if keyfile.get("mldsaDescriptor").is_some() {
@@ -311,20 +525,46 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
         }
         "hashedDescriptor"
     };
+    let migrated_account = match keyfile.get("migratedAccountId") {
+        Some(serde_json::Value::String(encoded)) => {
+            let bytes = hex::decode(encoded.trim_start_matches("0x"))
+                .map_err(|_| key_err("invalid migratedAccountId encoding"))?;
+            let account: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| key_err("migratedAccountId must be 32 bytes"))?;
+            if account == [0u8; 32] {
+                return Err(key_err("migratedAccountId must not be all zeros"));
+            }
+            Some(account)
+        }
+        Some(_) => return Err(key_err("migratedAccountId must be a hex string")),
+        None => None,
+    };
     let public = match keyfile.get(descriptor_field) {
         Some(serde_json::Value::String(encoded)) => {
             let descriptor = hex::decode(encoded.trim_start_matches("0x"))
                 .map_err(|_| key_err("invalid hashed descriptor encoding"))?;
-            Some(Keypair::from_hashed_descriptor(&descriptor, 42)?)
+            let keypair = Keypair::from_hashed_descriptor(&descriptor, 42)?;
+            match migrated_account {
+                Some(account) => Some(keypair.with_migrated_account(account)?),
+                None => Some(keypair),
+            }
         }
         Some(_) => return Err(key_err("hashedDescriptor must be a hex string")),
         None => None,
     };
+    if migrated_account.is_some() && public.is_none() {
+        return Err(key_err("migratedAccountId requires hashedDescriptor"));
+    }
     let private = if let Some(phrase) = keyfile.get("secretPhrase") {
         let phrase = phrase
             .as_str()
             .ok_or_else(|| key_err("invalid hashed secretPhrase"))?;
-        Some(Keypair::from_mnemonic(phrase, crypto_type, None)?)
+        let keypair = Keypair::from_mnemonic(phrase, crypto_type, None)?;
+        match migrated_account {
+            Some(account) => Some(keypair.with_migrated_account(account)?),
+            None => Some(keypair),
+        }
     } else if let Some(seed) = keyfile
         .get("secretSeed")
         .or_else(|| keyfile.get("privateKey"))
@@ -336,7 +576,11 @@ fn deserialize_hashed(keyfile: &serde_json::Value, crypto_type: u8) -> Result<Ke
             hex::decode(seed.trim_start_matches("0x"))
                 .map_err(|_| key_err("invalid hashed master seed encoding"))?,
         );
-        Some(Keypair::from_seed(&seed, crypto_type)?)
+        let keypair = Keypair::from_seed(&seed, crypto_type)?;
+        match migrated_account {
+            Some(account) => Some(keypair.with_migrated_account(account)?),
+            None => Some(keypair),
+        }
     } else {
         None
     };
@@ -438,6 +682,7 @@ pub fn deserialize_keypair_from_keyfile_data(keyfile_data: &[u8]) -> Result<Keyp
     }
     if keyfile_dict.get("hashedDescriptor").is_some()
         || keyfile_dict.get("mldsaDescriptor").is_some()
+        || keyfile_dict.get("migratedAccountId").is_some()
     {
         return Err(key_err(
             "wallet descriptors require a hashed or post-quantum cryptoType",
@@ -544,7 +789,7 @@ mod tests {
         let encrypted = encrypt_keyfile_data(message, "test-password").unwrap();
         assert!(keyfile_data_is_encrypted_nacl(&encrypted));
         let decrypted = decrypt_keyfile_data(&encrypted, Some("test-password")).unwrap();
-        assert_eq!(decrypted, message);
+        assert_eq!(decrypted.as_slice(), message);
     }
 
     #[test]
@@ -564,7 +809,7 @@ mod tests {
         assert!(keyfile_data_is_encrypted_ansible(encrypted.as_bytes()));
         let decrypted = decrypt_keyfile_data(encrypted.as_bytes(), Some("test-password"))
             .expect("ansible decrypt");
-        assert_eq!(decrypted, original);
+        assert_eq!(decrypted.as_slice(), original);
     }
 
     #[test]
@@ -577,7 +822,7 @@ mod tests {
         let encrypted = fernet.encrypt(original);
         assert!(keyfile_data_is_encrypted_legacy(encrypted.as_bytes()));
         let decrypted = decrypt_keyfile_data(encrypted.as_bytes(), Some("test-password")).unwrap();
-        assert_eq!(decrypted, original);
+        assert_eq!(decrypted.as_slice(), original);
     }
 
     #[test]
@@ -913,5 +1158,137 @@ mod tests {
             .err()
             .expect("unknown fields must fail");
         assert!(error.to_string().contains("foo"));
+    }
+
+    #[test]
+    fn backup_replacement_restores_original_on_second_rename_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "bt_keyfile_backup_test_{}_{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("coldkey");
+        let temp = dir.join(".coldkey.tmp");
+        std::fs::write(&target, b"original-wallet").unwrap();
+        std::fs::write(&temp, b"new-wallet").unwrap();
+
+        let mut attempts = 0usize;
+        let err = replace_file_with_backup_using(&temp, &target, |src, dst| {
+            attempts += 1;
+            if attempts == 1 {
+                // Simulate Windows/non-Unix rename failing because target exists.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination exists",
+                ))
+            } else if attempts == 2 {
+                // Moving original target -> backup succeeds.
+                std::fs::rename(src, dst)
+            } else {
+                // Moving temp -> target fails; original must be restored from backup.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated rename failure",
+                ))
+            }
+        })
+        .expect_err("simulated second rename failure must error");
+        assert!(err.to_string().contains("simulated rename failure"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-wallet");
+
+        // Now verify the happy path replaces the file and removes the backup.
+        let mut happy_attempts = 0usize;
+        replace_file_with_backup_using(&temp, &target, |src, dst| {
+            happy_attempts += 1;
+            if happy_attempts == 1 {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination exists",
+                ))
+            } else {
+                std::fs::rename(src, dst)
+            }
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-wallet");
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(remaining.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrated_v1_hashed_keyfile_roundtrips_and_rejects_tampering() {
+        let legacy_account = [0x42; 32];
+        let seed = [0x99; 32];
+        for crypto_type in [CRYPTO_HASHED, crate::keys::CRYPTO_HASHED_ED25519] {
+            let migrated =
+                Keypair::from_migrated_seed(&seed, legacy_account, crypto_type, 42).unwrap();
+            assert_eq!(migrated.public_key_bytes(), legacy_account);
+            assert_eq!(migrated.migrated_account_id(), Some(legacy_account));
+
+            for original in [migrated.public_only().unwrap(), migrated] {
+                let bytes = serialized_keypair_to_keyfile_data(&original).unwrap();
+                let restored = deserialize_keypair_from_keyfile_data(&bytes).unwrap();
+                assert_eq!(restored.crypto_type(), crypto_type);
+                assert_eq!(restored.public_key_bytes(), legacy_account);
+                assert_eq!(restored.migrated_account_id(), Some(legacy_account));
+                assert_eq!(restored.ss58_address(), original.ss58_address());
+                assert_eq!(
+                    restored.hashed_descriptor().unwrap(),
+                    original.hashed_descriptor().unwrap()
+                );
+
+                // Tampered migratedAccountId or mismatched accountId must fail.
+                let mut tampered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                tampered["migratedAccountId"] = json!(format!("0x{}", "11".repeat(32)));
+                assert!(deserialize_keypair_from_keyfile_data(
+                    &serde_json::to_vec(&tampered).unwrap()
+                )
+                .is_err());
+
+                // All-zero migratedAccountId must fail.
+                let mut zero: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                zero["migratedAccountId"] = json!(format!("0x{}", "00".repeat(32)));
+                assert!(
+                    deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&zero).unwrap())
+                        .is_err()
+                );
+
+                // Missing hashedDescriptor with migratedAccountId must fail.
+                let mut missing_desc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                missing_desc
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("hashedDescriptor");
+                assert!(deserialize_keypair_from_keyfile_data(
+                    &serde_json::to_vec(&missing_desc).unwrap()
+                )
+                .is_err());
+            }
+        }
+
+        // Classical and PQ v2 keyfiles reject migratedAccountId.
+        let classical = Keypair::from_seed(&seed, CRYPTO_SR25519).unwrap();
+        let mut classical_json: serde_json::Value =
+            serde_json::from_slice(&serialized_keypair_to_keyfile_data(&classical).unwrap())
+                .unwrap();
+        classical_json["migratedAccountId"] = json!(format!("0x{}", hex::encode(legacy_account)));
+        assert!(deserialize_keypair_from_keyfile_data(
+            &serde_json::to_vec(&classical_json).unwrap()
+        )
+        .is_err());
+
+        let mldsa = Keypair::from_seed(&seed, crate::keys::CRYPTO_MLDSA65).unwrap();
+        let mut mldsa_json: serde_json::Value =
+            serde_json::from_slice(&serialized_keypair_to_keyfile_data(&mldsa).unwrap()).unwrap();
+        mldsa_json["migratedAccountId"] = json!(format!("0x{}", hex::encode(legacy_account)));
+        assert!(
+            deserialize_keypair_from_keyfile_data(&serde_json::to_vec(&mldsa_json).unwrap())
+                .is_err()
+        );
     }
 }

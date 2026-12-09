@@ -41,10 +41,11 @@ from tests.unit.test_mldsa_signing import OfflineCodec
 
 
 def mock_key(crypto_type=8):
+    off_curve_account = bytes([5]) * 32
     key = SimpleNamespace(
         crypto_type=crypto_type,
-        public_key=bytes([9]) * 32,
-        ss58_address=Keypair.create_from_uri("//Alice").ss58_address,
+        public_key=off_curve_account,
+        ss58_address=bittensor_core.ss58_encode(off_curve_account),
         hashed_descriptor=bytes((2, PQ_PROFILES[crypto_type])) + bytes([7]) * 64,
     )
     public_length, signature_length = pq_lengths(crypto_type)

@@ -381,3 +381,20 @@ def test_extension_registration_keeps_one_selected_account_through_execution(
         assert encrypt.await_args.args[1].ss58_address == ALICE
     else:
         assert fake.submissions[0][1] == ALICE
+
+
+async def test_pq_aura_rotation_waits_for_an_announced_shield_key():
+    from bittensor.result import BittensorError
+
+    chain = FakeSubstrate()
+    chain.seed("AdminUtils", "PqAuraFromSlot", [], 0)
+    executor = Executor(chain)
+    with pytest.raises(BittensorError, match=r"Retry when MevShield\.NextKey"):
+        await executor.submit_call(registration(), dev_wallet())
+    assert not chain.submissions
+
+    chain.mev_key = bytes(1184)
+    executor._submit_encrypted_call = AsyncMock(return_value=success_result())
+    await executor.submit_call(registration(), dev_wallet())
+    executor._submit_encrypted_call.assert_awaited_once()
+    assert not chain.submissions

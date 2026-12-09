@@ -545,7 +545,7 @@ impl Client {
         nonce: u64,
         period: Option<u64>,
     ) -> Result<(Vec<u8>, String), CoreError> {
-        let context = self.prepare_signing(signer, Some(nonce), period, false)?;
+        let context = self.prepare_signing(signer, Some(nonce), period)?;
         self.sign_prepared(call_data, signer, &context, 0)
     }
 
@@ -554,7 +554,6 @@ impl Client {
         signer: &Keypair,
         requested_nonce: Option<u64>,
         period: Option<u64>,
-        shielded: bool,
     ) -> Result<SigningContext, CoreError> {
         let runtime = self.runtime()?;
         let mut registered = None;
@@ -591,20 +590,29 @@ impl Client {
                     "runtime does not support post-quantum accounts".into(),
                 ));
             }
-            let state_hash = if shielded || mldsa {
-                self.finalized_head()?
-            } else {
-                self.block_hash(None)?
-            };
+            let state_hash = self.finalized_head()?;
             let query = |pallet, storage, params: &[Value]| {
                 self.query_with_runtime(&runtime, pallet, storage, params, Some(&state_hash))
             };
-            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true) {
-                return Err(CoreError::Policy(
-                    "hashed account authorization is not active".into(),
-                ));
-            }
             let address = [Value::str(signer.ss58_address())];
+            if query("AdminUtils", "HashedAccountsEnabled", &[])? != Value::Bool(true) {
+                let v1_exception = !mldsa
+                    && (matches!(query("PqKeys", "EcFrozen", &[]), Ok(Value::Bool(true)))
+                        || match storage_info(&runtime, "PqKeys", "MigratedAccounts") {
+                            Ok(info) => self
+                                .storage_raw(
+                                    &runtime.storage_key(&info, &address)?,
+                                    Some(&state_hash),
+                                )?
+                                .is_some(),
+                            Err(_) => false,
+                        });
+                if !v1_exception {
+                    return Err(CoreError::Policy(
+                        "hashed account authorization is not active".into(),
+                    ));
+                }
+            }
             let record = query(
                 "HashedAccounts",
                 if mldsa { "MlDsaAccounts" } else { "Accounts" },
@@ -892,7 +900,7 @@ impl Client {
         period: Option<u64>,
         wait_for_finalization: bool,
     ) -> Result<TxOutcome, CoreError> {
-        let context = self.prepare_signing(signer, nonce, period, false)?;
+        let context = self.prepare_signing(signer, nonce, period)?;
         let (extrinsic, hash) = self.sign_prepared(call_data, signer, &context, 0)?;
         self.submit_encoded(&extrinsic, hash, wait_for_finalization)
     }
@@ -936,7 +944,7 @@ impl Client {
         let next_key = self.query("MevShield", "NextKey", &[], None)?;
         let public_key = value_bytes(&next_key)
             .ok_or_else(|| CoreError::Rpc("MevShield.NextKey is unavailable".into()))?;
-        let context = self.prepare_signing(signer, None, Some(SHIELD_ERA_PERIOD), true)?;
+        let context = self.prepare_signing(signer, None, Some(SHIELD_ERA_PERIOD))?;
         let (inner, inner_hash) = self.sign_prepared(call_data, signer, &context, 1)?;
         let ciphertext = mlkem::seal(&public_key, &inner, true)?;
         let outer = context.runtime.compose_call(

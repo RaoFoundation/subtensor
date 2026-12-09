@@ -7,6 +7,7 @@ import pytest
 
 from bittensor._substrate import RpcSubstrate
 from bittensor._transport.interface import SubstrateConnection
+from bittensor.client import Client
 
 
 @pytest.mark.parametrize("value_hash,present", [(None, False), ("0x" + "00" * 32, True)])
@@ -53,3 +54,16 @@ async def test_storage_presence_adapter_preserves_the_requested_block():
     substrate._read = read
     assert await substrate.storage_exists("SubtensorModule", "Owner", ["hotkey"], "0xblock")
     raw.storage_exists.assert_awaited_once_with("SubtensorModule", "Owner", ["hotkey"], "0xblock")
+
+
+@pytest.mark.asyncio
+async def test_client_query_reads_the_exact_receipt_block():
+    substrate = AsyncMock()
+    client = Client("local", substrate=substrate)
+    receipt_hash = "0x" + "12" * 32
+    item = ("PqKeys", "PqKeyOf")
+    await client.query(item, ["owner"], block_hash=receipt_hash)
+    substrate.query.assert_awaited_once_with(*item, ["owner"], block_hash=receipt_hash)
+    substrate.block_hash.assert_not_awaited()
+    with pytest.raises(ValueError, match="only one"):
+        await client.query(item, block=1, block_hash=receipt_hash)

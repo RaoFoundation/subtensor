@@ -122,7 +122,74 @@ where
     pub approvals: BoundedVec<AccountId, MaxApprovals>,
 }
 
+/// Scoped evidence that the current inner call received both approvals.
+#[derive(Clone)]
+struct DualApproval<AccountId>(AccountId, AccountId, AccountId);
+
+struct DualApprovalGuard<AccountId: 'static>(Option<DualApproval<AccountId>>);
+
+impl<AccountId: 'static> Drop for DualApprovalGuard<AccountId> {
+    fn drop(&mut self) {
+        frame::deps::frame_support::dispatch_context::with_context::<DualApproval<AccountId>, _>(
+            |value| match self.0.take() {
+                Some(previous) => value.set(previous),
+                None => value.clear(),
+            },
+        );
+    }
+}
+
+/// True only during dispatch by a completed two-of-two multisig for these signatories.
+pub fn has_joint_approval<AccountId: Eq + 'static>(
+    origin: &AccountId,
+    first: &AccountId,
+    second: &AccountId,
+) -> bool {
+    frame::deps::frame_support::dispatch_context::with_context::<DualApproval<AccountId>, _>(
+        |value| {
+            value.get().is_some_and(|DualApproval(id, a, b)| {
+                id == origin && ((a == first && b == second) || (a == second && b == first))
+            })
+        },
+    )
+    .unwrap_or(false)
+}
+
+fn with_joint_approval<AccountId: Clone + 'static, R>(
+    id: &AccountId,
+    signatories: &[AccountId],
+    threshold: u16,
+    dispatch: impl FnOnce() -> R,
+) -> R {
+    use frame::deps::frame_support::dispatch_context::{run_in_context, with_context};
+    let [a, b] = signatories else {
+        return dispatch();
+    };
+    if threshold != 2 {
+        return dispatch();
+    }
+    run_in_context(|| {
+        let previous = with_context::<DualApproval<AccountId>, _>(|value| {
+            let previous = value.get().cloned();
+            value.set(DualApproval(id.clone(), a.clone(), b.clone()));
+            previous
+        })
+        .flatten();
+        let _guard = DualApprovalGuard(previous);
+        dispatch()
+    })
+}
+
 type CallHash = [u8; 32];
+
+/// Account policy controlling whether a multisig account may still accept
+/// new approvals or dispatch calls through its multisig signatory set.
+pub trait MultisigAccountPolicy<AccountId> {
+    fn allows_multisig_dispatch(_multisig: &AccountId) -> bool {
+        true
+    }
+}
+impl<AccountId> MultisigAccountPolicy<AccountId> for () {}
 
 enum CallOrHash<T: Config> {
     Call(<T as Config>::RuntimeCall),
@@ -175,6 +242,10 @@ pub mod pallet {
         /// Additional worst-case cost of bounded safe derivation. Use Weight::MAX
         /// until reference measurements establish this bound.
         type SafeDerivationWeight: Get<Weight>;
+
+        /// Policy restricting multisig dispatch once a multisig account acquires a
+        /// direct PQ/rotating key binding or governance recovery.
+        type AccountPolicy: MultisigAccountPolicy<Self::AccountId>;
 
         /// Query the current block number.
         ///
@@ -746,6 +817,10 @@ impl<T: Config> Pallet<T> {
         let signatories = Self::ensure_sorted_and_insert(other_signatories, who.clone())?;
 
         let id = Self::account_id_for(&signatories, 1, safe)?;
+        ensure!(
+            T::AccountPolicy::allows_multisig_dispatch(&id),
+            DispatchError::Other("MultisigAccountBound")
+        );
 
         let (call_len, call_hash) = call.using_encoded(|c| (c.len(), blake2_256(c)));
         let result = call.dispatch(RawOrigin::Signed(id.clone()).into());
@@ -863,9 +938,13 @@ impl<T: Config> Pallet<T> {
                     let remaining_unreserved = T::Currency::unreserve(&who, excess);
                     if !remaining_unreserved.is_zero() {
                         defensive!(
-								"Failed to unreserve for full amount for multisig. (Call Hash, Requested, Actual): ",
-								(call_hash, excess, excess.saturating_sub(remaining_unreserved))
-							);
+                            "Failed to unreserve for full amount for multisig. (Call Hash, Requested, Actual): ",
+                            (
+                                call_hash,
+                                excess,
+                                excess.saturating_sub(remaining_unreserved)
+                            )
+                        );
                     }
                 }
 
@@ -906,6 +985,10 @@ impl<T: Config> Pallet<T> {
         let signatories = Self::ensure_sorted_and_insert(other_signatories, who.clone())?;
 
         let id = Self::account_id_for(&signatories, threshold, safe)?;
+        ensure!(
+            T::AccountPolicy::allows_multisig_dispatch(&id),
+            DispatchError::Other("MultisigAccountBound")
+        );
 
         // Threshold > 1; this means it's a multi-step operation. We extract the `call_hash`.
         let (call_hash, call_len, maybe_call) = match call_or_hash {
@@ -948,7 +1031,9 @@ impl<T: Config> Pallet<T> {
                 <Multisigs<T>>::remove(&id, call_hash);
                 T::Currency::unreserve(&m.depositor, m.deposit);
 
-                let result = call.dispatch(RawOrigin::Signed(id.clone()).into());
+                let result = with_joint_approval(&id, &signatories, threshold, || {
+                    call.dispatch(RawOrigin::Signed(id.clone()).into())
+                });
                 Self::deposit_event(Event::MultisigExecuted {
                     approving: who,
                     timepoint,

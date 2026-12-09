@@ -414,7 +414,7 @@ class FakeSubstrate:
         return None if self.mev_key is None else (self.mev_key, self.block + 3)
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call=None
     ) -> HashedSigningSnapshot:
         from bittensor.hashed import descriptor_bytes, raw_bytes
         from bittensor.sp_core import PQ_CRYPTO_TYPES, is_stateless_pq
