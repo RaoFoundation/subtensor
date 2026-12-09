@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 
-use scale_info::{form::PortableForm, Field, TypeDef, TypeDefPrimitive, Variant};
+use scale_info::{form::PortableForm, Field, TypeDef, TypeDefPrimitive};
 
 use crate::codec::value::Value;
 use crate::error::CoreError;
@@ -233,7 +233,6 @@ impl Runtime {
                     .ok_or_else(|| {
                         CoreError::Codec(format!("no variant named {name:?} in type {id}"))
                     })?;
-                self.reject_legacy_swap_coldkey(id, chosen, &payload)?;
                 out.push(chosen.index);
                 if chosen.fields.is_empty() {
                     return Ok(());
@@ -321,6 +320,9 @@ impl Runtime {
                     "struct expects a dict, got {value}"
                 )));
             };
+            if let Some(key) = unknown_key(fields, entries) {
+                return Err(CoreError::Codec(format!("unknown struct field {key}")));
+            }
             for field in fields {
                 let name = field.name.as_deref().unwrap_or_default();
                 let item = entries
@@ -556,10 +558,14 @@ impl Runtime {
             .iter()
             .find(|v| v.name == function)
             .ok_or_else(|| CoreError::Codec(format!("call {pallet}.{function} not found")))?;
-        self.reject_legacy_swap_coldkey(calls_type, chosen, params)?;
         let mut out = vec![pallet_info.index, chosen.index];
         match params {
             Value::Dict(entries) => {
+                if let Some(key) = unknown_key(&chosen.fields, entries) {
+                    return Err(CoreError::Codec(format!(
+                        "unknown call param {key} for {pallet}.{function}"
+                    )));
+                }
                 for field in &chosen.fields {
                     let name = field.name.as_deref().unwrap_or_default();
                     let item = entries
@@ -594,32 +600,17 @@ impl Runtime {
         }
         Ok(out)
     }
+}
 
-    fn reject_legacy_swap_coldkey(
-        &self,
-        type_id: u32,
-        chosen: &Variant<PortableForm>,
-        params: &Value,
-    ) -> Result<(), CoreError> {
-        // The legacy Root call accepted these fields. Silently dropping
-        // either would turn the user's proposal into a signed self-swap.
-        if chosen.name != "swap_coldkey"
-            || chosen.fields.len() != 1
-            || self.pallet("SubtensorModule").and_then(|p| p.calls_type) != Some(type_id)
-        {
-            return Ok(());
-        }
-        if let Value::Dict(entries) = params {
-            if entries.iter().any(|(key, _)| {
-                matches!(key, Value::Str(name) if name == "old_coldkey" || name == "swap_cost")
-            }) {
-                return Err(CoreError::Codec(
-                    "legacy swap_coldkey parameters are invalid for an immediate self-swap".into(),
-                ));
-            }
-        }
-        Ok(())
-    }
+fn unknown_key<'a>(
+    fields: &[Field<PortableForm>],
+    entries: &'a [(Value, Value)],
+) -> Option<&'a Value> {
+    entries.iter().map(|(key, _)| key).find(|key| {
+        !fields
+            .iter()
+            .any(|f| matches!(key, Value::Str(s) if Some(s.as_str()) == f.name.as_deref()))
+    })
 }
 
 fn calculated_period(period: u64) -> u64 {

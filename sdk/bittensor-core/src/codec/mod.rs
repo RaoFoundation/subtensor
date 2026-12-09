@@ -270,7 +270,7 @@ mod corpus_tests {
             let error = rt
                 .compose_call("SubtensorModule", "swap_coldkey", &params)
                 .unwrap_err();
-            assert!(error.to_string().contains("legacy swap_coldkey parameters"));
+            assert!(error.to_string().contains("unknown call param"));
         }
         let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
         assert!(rt
@@ -332,7 +332,7 @@ mod corpus_tests {
                 proxy(nested_swap(params)),
             ] {
                 let error = result.unwrap_err();
-                assert!(error.to_string().contains("legacy swap_coldkey parameters"));
+                assert!(error.to_string().contains("unknown struct field"));
             }
         }
         let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
