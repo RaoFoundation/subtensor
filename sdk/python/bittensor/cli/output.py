@@ -1081,7 +1081,7 @@ class Output:
             else:
                 line.append_text(
                     self._linked_text(
-                        str(value),
+                        _single_line_text(str(value)),
                         _value_style(label, value),
                         _address_kind_for_key(label),
                         link_urls=link_urls,

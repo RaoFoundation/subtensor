@@ -550,3 +550,8 @@ def test_transaction_card_values_cannot_forge_rows(capsys):
     )
     rendered = capsys.readouterr().out
     assert "remark  hi\\x1b[2K\\r\\n  dest      \\u202e5Evil" in rendered
+
+
+def test_detail_values_cannot_clear_the_screen(capsys):
+    Output(json_mode=False)._print_fields({"name": "\x1b[2Jhi\u202e\n"})
+    assert "name  \\x1b[2Jhi\\u202e\\n" in capsys.readouterr().out
