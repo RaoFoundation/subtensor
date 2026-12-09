@@ -33,7 +33,13 @@ from .._live import guard_rich_input, pause_live_display, reset_live_pause, set_
 from ..balance import Balance
 from ..error_map import DISPATCH_ERRORS, NAME_TO_CODE
 from ..intents import Plan
-from ..result import SHIELD_TIMING_ERRORS, ChainError, ErrorCode, ExtrinsicResult
+from ..result import (
+    OUTCOME_UNKNOWN_HELP,
+    SHIELD_TIMING_ERRORS,
+    ChainError,
+    ErrorCode,
+    ExtrinsicResult,
+)
 from ..settings import (
     error_docs_url,
     explorer_account_url,
@@ -84,13 +90,6 @@ GLYPH_FACT = "·"  # an incidental progress fact
 # The dim divider that separates the review stages from the final
 # confirmation block. One width everywhere, so the cut always looks the same.
 RULE_WIDTH = 44
-
-# Help for a failure whose transaction may still land: the error's own retry
-# advice would invite a duplicate.
-_OUTCOME_UNKNOWN_HELP = (
-    "the outcome is unknown and the transaction may still land; check the account "
-    "or an explorer before resubmitting"
-)
 
 # print_json highlights through the console theme's json.* styles; rich's
 # defaults are loud (bold blue keys, green strings, red/green booleans).
@@ -2736,7 +2735,7 @@ class Output:
         ``note:`` adds the exact chain error, ``help:`` carries the fix, and the
         long-form explanation stays behind `btcli explain <code>`."""
         error = result.error
-        help = _OUTCOME_UNKNOWN_HELP if result.data.get("submission_outcome_unknown") else None
+        help = OUTCOME_UNKNOWN_HELP if result.data.get("submission_outcome_unknown") else None
         if error is not None:
             self.chain_error(error, explorer_url=result.explorer_url, help=help)
             return

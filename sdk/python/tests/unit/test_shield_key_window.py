@@ -307,12 +307,13 @@ def fork_aware_connection():
     return conn
 
 
-async def test_a_pruned_block_hides_the_extrinsic_instead_of_crashing():
+async def test_an_unreadable_block_is_not_reported_as_missing_the_extrinsic():
     conn = SubstrateConnection("ws://unused.invalid")
     conn._session.request = AsyncMock(return_value=None)
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
-    assert await substrate.find_extrinsic("0xinner", "0xpruned") is None
+    with pytest.raises(ChainError, match="unavailable"):
+        await substrate.find_extrinsic("0xinner", "0xpruned")
 
 
 async def test_a_hash_finalized_after_its_lookup_is_not_cached():
@@ -690,6 +691,9 @@ def test_an_unknown_outcome_does_not_advise_resubmitting(capsys, error):
     rendered = " ".join(capsys.readouterr().err.split())
     assert "help: the outcome is unknown" in rendered
     assert error.remediation not in rendered
+    Output(json_mode=True).result(result, "transfer")
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["remediation"].startswith("the outcome is unknown")
 
 
 def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
