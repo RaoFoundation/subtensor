@@ -691,6 +691,7 @@ jobs:
       !cancelled() &&
       github.event_name == 'workflow_dispatch' &&
       inputs.tweet == true &&
+      inputs.announce_dry_run != true &&
       needs.check.outputs.sha != '' &&
       (
         (needs.release.result == 'success' &&

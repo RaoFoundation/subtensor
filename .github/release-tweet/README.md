@@ -61,7 +61,7 @@ The reset endpoint requires `ADMIN_TOKEN`, never accepts a workflow OIDC token, 
 2. Set `RELEASE_TWEET_WORKER_URL` to `https://bittensor-release-tweet.inti-gate.workers.dev` as a repository or environment variable (not a secret).
 3. Load X credits and deploy/configure the Worker.
 4. Dispatch **Release Tweet Dry Run** with a version such as `v499`. It uses the same renderer as live posting: the final release's immutable tag target and committed runtime summary, the spec suffix, and the default upgrade-notes URL. The optional notes-URL input overrides only that final URL. It renders locally into the job summary and never requests an OIDC token or calls the Worker.
-5. To post, dispatch **Watch Mainnet Release** with `tweet: true`. The input defaults to `false`; scheduled runs never post.
+5. To post, dispatch **Watch Mainnet Release** with `tweet: true` and `announce_dry_run: false`. The tweet input defaults to `false`; scheduled runs and announcement-preview dispatches never post.
 
 Edit `template.md` to change the default wording. Its three sections always start separate tweets. The summary comes from the committed runtime release notes for the mainnet flow. Run the local checks with:
 
