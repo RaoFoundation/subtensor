@@ -1,6 +1,6 @@
 import { OidcError, verifyGithubOidc } from "./oidc.ts";
 import { validateTweets } from "./tweetlen.ts";
-import { postThread, refreshAccessToken, ThreadPostError, whoAmI, XError, type TokenPair, type XClient } from "./xapi.ts";
+import { postThread, type PostedTweet, refreshAccessToken, ThreadPostError, whoAmI, XError, type TokenPair, type XClient } from "./xapi.ts";
 
 export interface Env {
   TOKENS: KVNamespace;
@@ -10,6 +10,10 @@ export interface Env {
   GITHUB_REPOSITORY: string;
   GITHUB_ENVIRONMENT: string;
   OIDC_AUDIENCE: string;
+  /** Live posts are only accepted from this workflow file (path without @ref), e.g. RaoFoundation/subtensor/.github/workflows/watch-mainnet-release.yml */
+  LIVE_WORKFLOW: string;
+  /** Live posts are only accepted from this git ref, e.g. refs/heads/main */
+  LIVE_REF: string;
   X_USERNAME: string;
 }
 
@@ -104,11 +108,27 @@ function errorResponse(e: unknown): Response {
   return json({ error: "internal error" }, 500);
 }
 
+interface PostProgress {
+  done: boolean;
+  posted: PostedTweet[];
+}
+
+/** Live posting is only allowed from one workflow on one ref; dry runs only need a valid token for the repo and environment. */
+function liveAllowed(claims: Record<string, unknown>, env: Env): boolean {
+  const workflowRef = typeof claims.job_workflow_ref === "string" ? claims.job_workflow_ref : "";
+  return (
+    env.LIVE_WORKFLOW !== "" &&
+    workflowRef === `${env.LIVE_WORKFLOW}@${env.LIVE_REF}` &&
+    claims.ref === env.LIVE_REF
+  );
+}
+
 async function handleThread(request: Request, env: Env): Promise<Response> {
   const token = bearer(request);
   if (!token) return json({ error: "unauthorized" }, 401);
+  let claims: Record<string, unknown>;
   try {
-    await verifyGithubOidc(token, {
+    claims = await verifyGithubOidc(token, {
       audience: env.OIDC_AUDIENCE,
       repository: env.GITHUB_REPOSITORY,
       environment: env.GITHUB_ENVIRONMENT,
@@ -129,17 +149,37 @@ async function handleThread(request: Request, env: Env): Promise<Response> {
 
   if (body.dry_run === true) return json({ dry_run: true, would_post: check.tweets, count: check.tweets.length, key });
 
-  if (key) {
-    const previous = await env.TOKENS.get(key);
-    if (previous) return json({ error: "already posted for this key", posted: JSON.parse(previous) }, 409);
+  if (!liveAllowed(claims, env)) {
+    return json({ error: "forbidden", reason: "live posting is only allowed from the release workflow on the configured ref" }, 403);
+  }
+
+  // Progress is stored per key (one key per release) so a retry never repeats tweets: a finished key is refused, a partial one resumes.
+  // KV is eventually consistent and has no compare-and-set, so two simultaneous requests with one key are not excluded here;
+  // the release environment's required reviewers and a single workflow run are what keep that from happening.
+  if (!key) return json({ error: "a key (one per release) is required for live posts" }, 400);
+  let progress: PostProgress = { done: false, posted: [] };
+  const stored = await env.TOKENS.get(key);
+  if (stored) {
+    progress = JSON.parse(stored) as PostProgress;
+    if (progress.done) return json({ error: "already posted for this key", posted: progress.posted }, 409);
+    if (progress.posted.length >= check.tweets.length) {
+      return json({ error: "stored progress does not match this thread, use a new key", posted: progress.posted }, 409);
+    }
   }
   try {
     const pair = await refreshAndStore(env);
-    const posted = await postThread(pair.accessToken, check.tweets, env.X_USERNAME);
-    if (key) await env.TOKENS.put(key, JSON.stringify(posted), { expirationTtl: POSTED_TTL_SECONDS });
+    const save = async (posted: PostedTweet[], done: boolean) => {
+      await env.TOKENS.put(key, JSON.stringify({ done, posted }), { expirationTtl: POSTED_TTL_SECONDS });
+    };
+    const posted = await postThread(pair.accessToken, check.tweets, env.X_USERNAME, fetch, progress.posted, (p) =>
+      save(p, false),
+    );
+    await save(posted, true);
     return json({ posted });
   } catch (e) {
-    if (e instanceof ThreadPostError) return json({ error: e.message, posted: e.posted }, e.status === 402 ? 402 : 502);
+    if (e instanceof ThreadPostError) {
+      return json({ error: e.message, posted: e.posted, resumable: true }, e.status === 402 ? 402 : 502);
+    }
     return errorResponse(e);
   }
 }

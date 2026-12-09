@@ -711,13 +711,15 @@ jobs:
           git show "${SHA}:${notes}" | jq -er '.summary | select(length > 0)' > summary.txt
           gh release view "v${SPEC}" --repo "$GITHUB_REPOSITORY" --json url --jq .url > release-url.txt
       - name: Render the release thread
+        env:
+          SPEC: ${{ needs.check.outputs.spec_version }}
         run: |
           python3 .github/release-tweet/build-thread.py \
-            --version "v${{ needs.check.outputs.spec_version }}" \
-            --spec-version " (spec ${{ needs.check.outputs.spec_version }})" \
+            --version "v${SPEC}" \
+            --spec-version " (spec ${SPEC})" \
             --release-url "$(cat release-url.txt)" \
             --summary-file summary.txt \
-            --notes-url "https://docs.bittensor.com/releases/v${{ needs.check.outputs.spec_version }}-upgrade" \
+            --notes-url "https://docs.bittensor.com/releases/v${SPEC}-upgrade" \
             --output tweets.json
           jq -r 'to_entries[] | "Tweet \(.key + 1):\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
       - name: Send the thread to the release Worker
@@ -731,7 +733,7 @@ jobs:
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=bittensor-release-tweet")
           token=$(jq -er '.value' <<<"$response")
           echo "::add-mask::$token"
-          jq -n --rawfile tweets tweets.json --arg key "v${VERSION}-${GITHUB_RUN_ID}" \
+          jq -n --rawfile tweets tweets.json --arg key "v${VERSION}" \
             '{tweets: ($tweets | fromjson), key: $key}' > request.json
           status=$(curl -sS -o response.json -w '%{http_code}' \
             -X POST "$WORKER_URL/thread" \

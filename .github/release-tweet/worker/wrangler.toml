@@ -14,6 +14,9 @@ crons = ["0 12 * * 1"]
 GITHUB_REPOSITORY = "RaoFoundation/subtensor"
 GITHUB_ENVIRONMENT = "release"
 OIDC_AUDIENCE = "bittensor-release-tweet"
+# Live posts are only accepted from this workflow on this ref (dry runs from any workflow in the environment are fine).
+LIVE_WORKFLOW = "RaoFoundation/subtensor/.github/workflows/watch-mainnet-release.yml"
+LIVE_REF = "refs/heads/main"
 X_USERNAME = "bittensor"
 
 # Secrets (set with `wrangler secret put`, never committed):

@@ -16,11 +16,10 @@ export interface TokenPair {
 }
 
 export class XError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-  ) {
+  status: number;
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -72,12 +71,12 @@ export interface PostedTweet {
 }
 
 export class ThreadPostError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-    public posted: PostedTweet[],
-  ) {
+  status: number;
+  posted: PostedTweet[];
+  constructor(message: string, status: number, posted: PostedTweet[]) {
     super(message);
+    this.status = status;
+    this.posted = posted;
   }
 }
 
@@ -87,10 +86,12 @@ export async function postThread(
   tweets: string[],
   username: string,
   fetchFn: typeof fetch = fetch,
+  alreadyPosted: PostedTweet[] = [],
+  onPosted: (posted: PostedTweet[]) => Promise<void> = async () => {},
 ): Promise<PostedTweet[]> {
-  const posted: PostedTweet[] = [];
-  let previous: string | null = null;
-  for (const text of tweets) {
+  const posted: PostedTweet[] = [...alreadyPosted];
+  let previous: string | null = posted.length > 0 ? posted[posted.length - 1].id : null;
+  for (const text of tweets.slice(posted.length)) {
     const payload: Record<string, unknown> = { text };
     if (previous) payload.reply = { in_reply_to_tweet_id: previous };
     const res = await fetchFn(X_TWEETS_URL, {
@@ -111,6 +112,7 @@ export async function postThread(
     }
     previous = json.data.id;
     posted.push({ id: previous, url: `https://x.com/${username}/status/${previous}` });
+    await onPosted(posted);
   }
   return posted;
 }

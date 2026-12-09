@@ -11,10 +11,6 @@ on:
         description: "Optional link to release or upgrade notes."
         type: string
         required: false
-      send_dry_run:
-        description: "Validate the thread with the Worker in the release environment without posting."
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -37,12 +33,15 @@ jobs:
           gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json url,body --jq .url > release-url.txt
           gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body > summary.txt
       - name: Render the thread into the job summary
+        env:
+          VERSION: ${{ inputs.version }}
+          NOTES_URL: ${{ inputs.release_notes_url }}
         run: |
           python3 .github/release-tweet/build-thread.py \
-            --version "${{ inputs.version }}" \
+            --version "$VERSION" \
             --release-url "$(cat release-url.txt)" \
             --summary-file summary.txt \
-            --notes-url "${{ inputs.release_notes_url }}" \
+            --notes-url "$NOTES_URL" \
             --output tweets.json
           jq -r 'to_entries[] | "## Tweet \(.key + 1)\n\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
       - name: Save the rendered thread
@@ -50,38 +49,3 @@ jobs:
         with:
           name: release-tweet-thread
           path: tweets.json
-
-  validate:
-    name: Validate with Worker without posting
-    needs: render
-    if: inputs.send_dry_run == true
-    runs-on: ubuntu-latest
-    environment: release
-    permissions:
-      id-token: write
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-tweet-thread
-      - name: Request a dry run
-        env:
-          WORKER_URL: ${{ vars.RELEASE_TWEET_WORKER_URL }}
-        run: |
-          set -euo pipefail
-          [ -n "$WORKER_URL" ] || { echo "::error::Set the RELEASE_TWEET_WORKER_URL repository or release environment variable first."; exit 1; }
-          response=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=bittensor-release-tweet")
-          token=$(jq -er '.value' <<<"$response")
-          echo "::add-mask::$token"
-          jq -n --rawfile tweets tweets.json --arg key "dry-run-${{ inputs.version }}-${GITHUB_RUN_ID}" \
-            '{tweets: ($tweets | fromjson), key: $key, dry_run: true}' > request.json
-          status=$(curl -sS -o response.json -w '%{http_code}' \
-            -X POST "$WORKER_URL/thread" \
-            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-            --data @request.json)
-          cat response.json
-          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::error::Worker returned HTTP $status"; exit 1; }
