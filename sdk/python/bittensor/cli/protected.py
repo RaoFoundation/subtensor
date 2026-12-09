@@ -856,7 +856,7 @@ def _require_controller_swap_funds(
             return "the controller cannot pay the coldkey swap cost"
 
         multisig = cfg.get_multisig(wallet_name)
-        if multisig is not None and create_pure is None and allow_announcements == 0:
+        if multisig is not None and create_pure is None:
             return None
         public = (
             Keypair(ss58_address=controller)
@@ -917,8 +917,6 @@ def _require_controller_swap_funds(
                 return (
                     "the controller cannot fund pure proxy creation, allow announcements, "
                     "and the coldkey swap"
-                    if create_pure is not None
-                    else "the controller cannot fund the allow announcements and the coldkey swap"
                 )
         return None
 

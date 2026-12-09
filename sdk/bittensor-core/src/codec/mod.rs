@@ -261,6 +261,40 @@ mod corpus_tests {
         swap.fields
             .retain(|field| field.name.as_deref() == Some("new_coldkey"));
         assert_eq!(swap.fields.len(), 1);
+        let destination = golden()["ss58"][1]["address"].as_str().unwrap().to_owned();
+        for legacy in ["old_coldkey", "swap_cost"] {
+            let params = Value::record(vec![
+                ("new_coldkey".into(), Value::str(&destination)),
+                (legacy.into(), Value::Int(0)),
+            ]);
+            let error = rt
+                .compose_call("SubtensorModule", "swap_coldkey", &params)
+                .unwrap_err();
+            assert!(error.to_string().contains("legacy swap_coldkey parameters"));
+        }
+        let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
+        assert!(rt
+            .compose_call("SubtensorModule", "swap_coldkey", &params)
+            .is_ok());
+    }
+
+    // Nested calls must reject the legacy fields too, not drop them.
+    #[test]
+    fn nested_coldkey_swap_rejects_legacy_named_parameters() {
+        let mut rt = runtime();
+        let call_type = rt.pallet("SubtensorModule").unwrap().calls_type.unwrap();
+        let scale_info::TypeDef::Variant(variant) =
+            &mut rt.types.types[call_type as usize].ty.type_def
+        else {
+            panic!("Subtensor calls are variants");
+        };
+        let swap = variant
+            .variants
+            .iter_mut()
+            .find(|case| case.name == "swap_coldkey")
+            .unwrap();
+        swap.fields
+            .retain(|field| field.name.as_deref() == Some("new_coldkey"));
         let g = golden();
         let alice = g["ss58"][0]["address"].as_str().unwrap().to_owned();
         let destination = g["ss58"][1]["address"].as_str().unwrap().to_owned();
@@ -294,7 +328,6 @@ mod corpus_tests {
                 (legacy.into(), Value::Int(0)),
             ]);
             for result in [
-                rt.compose_call("SubtensorModule", "swap_coldkey", &params),
                 batch_all(nested_swap(params.clone())),
                 proxy(nested_swap(params)),
             ] {
@@ -303,9 +336,6 @@ mod corpus_tests {
             }
         }
         let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
-        assert!(rt
-            .compose_call("SubtensorModule", "swap_coldkey", &params)
-            .is_ok());
         assert!(batch_all(nested_swap(params.clone())).is_ok());
         assert!(proxy(nested_swap(params)).is_ok());
     }
