@@ -160,6 +160,11 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
         // buy-back of all of `q`, with no slippage bound, and the refund.
         let refund = before.proceeds + before.collateral - interest - cost;
         assert_eq!(close.refund, refund);
+        // The anti-squeeze cap: the buy-back's TAO above the proceeds is burned out of the
+        // pool. At a flat price that is the swap fee of the open's sale and the buy-back's
+        // margin.
+        let squeezed = cost - before.proceeds;
+        assert!(squeezed > 0 && squeezed < cost / 100);
         assert_eq!(
             lending_events(),
             vec![
@@ -168,6 +173,11 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
                     netuid,
                     tao: interest,
                     rate_bps: 2_000,
+                },
+                Event::ShortSqueezeBurned {
+                    who: alice(),
+                    netuid,
+                    tao: squeezed,
                 },
                 Event::ShortExpired {
                     who: alice(),
@@ -187,11 +197,11 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
         assert_eq!(balance(&custody_account), 0);
         assert_eq!(balance(&alice()), START_BALANCE - COLLATERAL + refund);
         // Invariant 6: all of `q` was bought and burned, and no other alpha: the 27
-        // charges on the way burned none. Invariant 7: the interest left issuance, and no
-        // other TAO, and no fee went to the block author.
+        // charges on the way burned none. Invariant 7: the interest and the squeezed TAO
+        // left issuance, and no other TAO, and no fee went to the block author.
         assert_eq!(alpha_issued, issued + Q);
         assert_eq!(alpha_issuance(netuid), alpha_issued - Q);
-        assert_eq!(tao_issuance(), tao_issued - interest);
+        assert_eq!(tao_issuance(), tao_issued - interest - squeezed);
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_invariants();
     });
@@ -465,6 +475,9 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
         // the buy-back of all of `q`, and the refund.
         let refund = before.proceeds + before.collateral - interest - cost;
         assert_eq!(close.refund, refund);
+        // The anti-squeeze cap burns the buy-back's TAO above the proceeds.
+        let squeezed = cost - before.proceeds;
+        assert!(squeezed > 0 && squeezed < cost / 100);
         assert_eq!(
             lending_events(),
             vec![
@@ -473,6 +486,11 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
                     netuid,
                     tao: interest,
                     rate_bps: 20_000,
+                },
+                Event::ShortSqueezeBurned {
+                    who: alice(),
+                    netuid,
+                    tao: squeezed,
                 },
                 Event::ShortExpired {
                     who: alice(),
@@ -488,12 +506,12 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
         assert_eq!(scheduled_charges(), 0);
         assert_eq!(scheduled_ends(), 0);
         // All of `q` was bought and burned, and no other alpha. Nothing is residual. The
-        // interest left issuance, and no other TAO.
+        // interest and the squeezed TAO left issuance, and no other TAO.
         assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(alpha_issuance(netuid), issued.1 - Q);
         assert_eq!(balance(&custody_account), 0);
         assert_eq!(balance(&alice()), holder + refund);
-        assert_eq!(tao_issuance(), issued.0 - interest);
+        assert_eq!(tao_issuance(), issued.0 - interest - squeezed);
         assert_invariants();
     });
 }

@@ -10,6 +10,7 @@ mod close;
 mod coldkey_swap;
 mod dissolution;
 mod expiry;
+mod expiry_squeeze;
 mod flat_rate;
 mod fuzz;
 mod interest;

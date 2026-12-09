@@ -574,6 +574,17 @@ pub mod pallet {
             paid: u64,
             refund: u64,
         },
+        /// The chain closed a short at its end (an expiry or an overdue retry) and its
+        /// buy-back put more TAO into the pool than the short took out of the pool at its
+        /// open (`cost` above the proceeds `P`; the lifted TAO goes back as it came out).
+        /// `tao`, the difference, was taken out of the pool's TAO reserve and burned: the
+        /// pool does not profit from the end of a losing short. The holder's cost and
+        /// refund are those of `ShortExpired`, unchanged.
+        ShortSqueezeBurned {
+            who: T::AccountId,
+            netuid: NetUid,
+            tao: u64,
+        },
     }
 
     #[pallet::error]

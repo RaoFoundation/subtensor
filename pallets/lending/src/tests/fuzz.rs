@@ -347,6 +347,11 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                         expected[at(netuid)].alpha_issuance -= minted * alpha_bought;
                         seen.short_ends += 1;
                     }
+                    // The chain's end of a short burns its buy-back's TAO above its
+                    // proceeds, out of the pool (the anti-squeeze cap).
+                    Event::ShortSqueezeBurned { tao, .. } => {
+                        tao_issued -= tao;
+                    }
                     // The interest of a short is burned as TAO, and burns no alpha.
                     Event::InterestCharged { tao, rate_bps, .. } => {
                         tao_issued -= tao;

@@ -338,6 +338,17 @@ impl<T: Config> Pallet<T> {
         TotalStake::<T>::mutate(|total| *total = total.saturating_add(tao));
     }
 
+    /// Takes up to `tao` out of the pool's TAO reserve with no alpha in: the reverse of
+    /// [`Self::lending_deposit_tao`]. The caller has already burned the same TAO from the
+    /// subnet account, so the reserve and the account stay in step. The price falls. Returns
+    /// the TAO taken, at most the reserve. It cannot fail.
+    pub fn lending_withdraw_tao(netuid: NetUid, tao: TaoBalance) -> TaoBalance {
+        let taken = tao.min(crate::SubnetTAO::<T>::get(netuid));
+        Self::decrease_provided_tao_reserve(netuid, taken);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_sub(taken));
+        taken
+    }
+
     /// The TAO a sale of `alpha` into the pool would pay now with no swap fee, by the
     /// swap's own simulation: after price impact, rounded down. This is `sale(A)` of a
     /// long: the sale that pays its interest is a trade the chain makes for lending, which
