@@ -310,7 +310,7 @@ def call(
 
     direct_swap = target == ".".join(coldkey_swap)
     if direct_swap and not app_ctx.dry_run:
-        confirm_swap(params.get("new_coldkey"))
+        confirm_swap(params.get("destination_coldkey"))
 
     async def _inspect(client):
         registration = False
@@ -319,7 +319,7 @@ def call(
         async for pair, decoded in iter_dispatch_calls(client._substrate, raw_call):
             registration |= pair in ACCOUNT_REGISTRATION_CALLS
             if pair == coldkey_swap:
-                destinations.append(_arg_value(decoded, "new_coldkey"))
+                destinations.append(_arg_value(decoded, "destination_coldkey"))
         return registration, list(dict.fromkeys(destinations))
 
     registration, swap_destinations = app_ctx.run(_inspect)

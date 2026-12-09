@@ -630,8 +630,8 @@ DESCRIPTIONS: dict[str, str] = {
         "not registered as a hotkey, and pick a fresh coldkey."
     ),
     "NewColdKeyIsSameWithOld": (
-        "swap_coldkey was called with `new_coldkey` equal to the signing coldkey, so there is "
-        "nothing to swap. Supply a different destination coldkey."
+        "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so "
+        "there is nothing to swap. Supply a different destination coldkey."
     ),
     "NewHotKeyIsSameWithOld": (
         "swap_hotkey was called with `new_hotkey` equal to the current hotkey, so there is "

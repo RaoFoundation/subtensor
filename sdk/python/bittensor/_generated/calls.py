@@ -655,9 +655,9 @@ class SubtensorModule:
         return Call('SubtensorModule', 'swap_basket_many', {'hotkey': hotkey, 'legs': legs})
 
     @staticmethod
-    def swap_coldkey(new_coldkey: 'AccountId32') -> Call:
-        "Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.  Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.  The `ColdkeySwapped` event is emitted on successful swap."
-        return Call('SubtensorModule', 'swap_coldkey', {'new_coldkey': new_coldkey})
+    def swap_coldkey(destination_coldkey: 'AccountId32') -> Call:
+        "Swaps the signing coldkey to `destination_coldkey` after charging the key swap cost.  The required field name differs from the former Root-only call so legacy named arguments fail to encode instead of changing which coldkey is swapped.  Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.  The `ColdkeySwapped` event is emitted on successful swap."
+        return Call('SubtensorModule', 'swap_coldkey', {'destination_coldkey': destination_coldkey})
 
     @staticmethod
     def swap_coldkey_announced(new_coldkey: 'AccountId32') -> Call:

@@ -928,7 +928,10 @@ mod dispatches {
             Self::do_swap_hotkey(origin, &hotkey, &new_hotkey, netuid, keep_stake)
         }
 
-        /// Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.
+        /// Swaps the signing coldkey to `destination_coldkey` after charging the key swap cost.
+        ///
+        /// The required field name differs from the former Root-only call so legacy
+        /// named arguments fail to encode instead of changing which coldkey is swapped.
         ///
         /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.
         ///
@@ -937,19 +940,19 @@ mod dispatches {
         #[pallet::weight((Pallet::<T>::swap_coldkey_declared_weight(), DispatchClass::Normal, Pays::Yes))]
         pub fn swap_coldkey(
             origin: OriginFor<T>,
-            new_coldkey: T::AccountId,
+            destination_coldkey: T::AccountId,
         ) -> DispatchResultWithPostInfo {
             let old_coldkey = ensure_signed(origin)?;
 
             let base = <T as crate::pallet::Config>::WeightInfo::swap_coldkey();
             ensure!(
-                old_coldkey != new_coldkey,
+                old_coldkey != destination_coldkey,
                 Self::fail_with_weight(Error::<T>::NewColdKeyIsSameWithOld, base)
             );
             Self::charge_swap_cost(&old_coldkey, Self::get_key_swap_cost()).map_err(|error| {
                 Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
             })?;
-            let work = Self::do_swap_coldkey_tracked(&old_coldkey, &new_coldkey).map_err(
+            let work = Self::do_swap_coldkey_tracked(&old_coldkey, &destination_coldkey).map_err(
                 |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
             )?;
 

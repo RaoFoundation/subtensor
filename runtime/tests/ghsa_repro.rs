@@ -34,7 +34,7 @@ fn swap_coldkey_announced() -> RuntimeCall {
 }
 fn swap_coldkey_legacy() -> RuntimeCall {
     RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey {
-        new_coldkey: acct(),
+        destination_coldkey: acct(),
     })
 }
 fn transfer_stake() -> RuntimeCall {

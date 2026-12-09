@@ -50,7 +50,7 @@ class SwapColdkey(Intent):
 
     async def build(self, substrate, wallet: Any):
         return await substrate.compose(
-            calls.SubtensorModule.swap_coldkey(new_coldkey=self.new_coldkey_ss58)
+            calls.SubtensorModule.swap_coldkey(destination_coldkey=self.new_coldkey_ss58)
         )
 
     async def preflight(
