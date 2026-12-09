@@ -71,7 +71,7 @@ describeSuite({
 
                 // Swap
                 const swapTx = api.tx.SubtensorModule.swap_coldkey({
-                    new_coldkey: newColdkey.address,
+                    destination_coldkey: newColdkey.address,
                 });
                 const swapResult = await sendTransaction(swapTx, oldColdkey);
                 expect(swapResult.success, `swap should succeed: ${swapResult.errorMessage ?? "unknown error"}`).toBe(
@@ -134,7 +134,7 @@ describeSuite({
                 const poorKey = generateKeyringPair("sr25519");
 
                 const swapTx = api.tx.SubtensorModule.swap_coldkey({
-                    new_coldkey: generateKeyringPair("sr25519").address,
+                    destination_coldkey: generateKeyringPair("sr25519").address,
                 });
                 const fee = (await swapTx.getPaymentInfo(poorKey.address)).partial_fee;
                 const swapCost = await api.constants.SubtensorModule.KeySwapCost();
@@ -155,7 +155,7 @@ describeSuite({
                 const coldkey = generateKeyringPair("sr25519");
                 await forceSetBalance(api, coldkey.address);
 
-                const swapTx = api.tx.SubtensorModule.swap_coldkey({ new_coldkey: coldkey.address });
+                const swapTx = api.tx.SubtensorModule.swap_coldkey({ destination_coldkey: coldkey.address });
                 const result = await sendTransaction(swapTx, coldkey);
                 expect(result.success, "swap should fail").toBe(false);
                 expect(result.errorMessage, "should fail with NewColdKeyIsSameWithOld").toContain(
@@ -232,7 +232,7 @@ describeSuite({
                 try {
                     await rootCall(delayCall(0));
                     const blocked = await sendTransaction(
-                        api.tx.SubtensorModule.swap_coldkey({ new_coldkey: destination.address }),
+                        api.tx.SubtensorModule.swap_coldkey({ destination_coldkey: destination.address }),
                         executor
                     );
                     expect(JSON.parse(blocked.errorMessage ?? "null")).toEqual(invalid(0));

@@ -262,7 +262,7 @@ def test_raw_swap_requires_destination_confirmation_even_with_yes(fake):
         "call",
         "SubtensorModule.swap_coldkey",
         "--args",
-        json.dumps({"new_coldkey": address}),
+        json.dumps({"destination_coldkey": address}),
         "--yes",
     )
     assert result.exit_code == 2, result.output
@@ -272,7 +272,7 @@ def test_raw_swap_requires_destination_confirmation_even_with_yes(fake):
 
 def test_nested_raw_swap_requires_destination_confirmation(fake):
     address = INTENT_SAMPLES["swap_coldkey"]["new_coldkey_ss58"]
-    child = {"SubtensorModule": {"swap_coldkey": {"new_coldkey": address}}}
+    child = {"SubtensorModule": {"swap_coldkey": {"destination_coldkey": address}}}
     result = invoke("call", "Utility.batch_all", "--args", json.dumps({"calls": [child]}), "--yes")
     assert result.exit_code == 2, result.output
     assert "--confirm-destination" in result.output

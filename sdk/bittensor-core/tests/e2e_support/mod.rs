@@ -873,7 +873,7 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             SignerRole::Coldkey,
             "SubtensorModule",
             "swap_coldkey",
-            record([("new_coldkey", s(bob_cold.clone()))]),
+            record([("destination_coldkey", s(bob_cold.clone()))]),
         )
         .spend(Spend::Unbounded)
         .affects_all_subnets(),

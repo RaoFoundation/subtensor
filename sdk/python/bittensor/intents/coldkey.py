@@ -127,7 +127,7 @@ class SwapColdkey(Intent):
     async def build(self, substrate, wallet: Any):
         try:
             return await substrate.compose(
-                calls.SubtensorModule.swap_coldkey(new_coldkey=self.new_coldkey_ss58)
+                calls.SubtensorModule.swap_coldkey(destination_coldkey=self.new_coldkey_ss58)
             )
         except ValueError as error:
             if 'missing call param "old_coldkey" for SubtensorModule.swap_coldkey' in str(error):

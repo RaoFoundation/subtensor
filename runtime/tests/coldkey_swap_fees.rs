@@ -40,7 +40,7 @@ fn fund(account: &AccountId) {
 
 fn swap(destination: AccountId) -> RuntimeCall {
     RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey {
-        new_coldkey: destination,
+        destination_coldkey: destination,
     })
 }
 

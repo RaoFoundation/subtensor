@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn coldkey_swap_pays_for_actual_weight_up_to_its_full_declaration() {
         let call = RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey {
-            new_coldkey: AccountId::from([2_u8; 32]),
+            destination_coldkey: AccountId::from([2_u8; 32]),
         });
         let declared = call.get_dispatch_info().call_weight;
         let light = Weight::from_parts(100_000_000_000, 0);

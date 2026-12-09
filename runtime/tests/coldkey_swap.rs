@@ -28,7 +28,7 @@ fn sudo_as_recovers_a_disputed_coldkey_and_reports_inner_failures() {
         ColdkeySwapDestinationReservations::<Runtime>::insert(&reserved, &source);
 
         let swap = RuntimeCall::SubtensorModule(Call::swap_coldkey {
-            new_coldkey: destination.clone(),
+            destination_coldkey: destination.clone(),
         });
         assert_noop!(
             swap.clone().dispatch(RuntimeOrigin::signed(source.clone())),
