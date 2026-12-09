@@ -180,6 +180,13 @@ Parameters marked * have their own extrinsics on chain rather than a name in
 `set-hyperparameter`; if the SDK doesn't expose one, use the
 [raw-call escape hatch](/docs/concepts/advanced).
 
+Burned registration through `btcli subnets register` uses the displayed
+price plus 5% as a fixed ceiling by default. This also applies to scripts
+using `--yes`. If a registration ahead of yours raises the price above
+the ceiling, the chain declines your registration instead of charging the
+new registration price. Scripts can set an explicit `--max-burn` in TAO.
+Normal transaction fees still apply.
+
 Owners may enable [proof-of-work registration](/docs/hyperparameters/network-pow-registration-allowed)
 so miners can join without upfront TAO. Use `btcli subnets register --netuid 42 --pow`;
 burn registration remains available when its own toggle is enabled. `difficulty` controls the proof threshold,

@@ -1701,7 +1701,57 @@ parameter_types! {
     pub const MaxContributors: u32 = 500;
 }
 
+pub struct CrowdloanFinalizationCalls;
+
+impl Contains<RuntimeCall> for CrowdloanFinalizationCalls {
+    fn contains(call: &RuntimeCall) -> bool {
+        use pallet_subtensor::Call as SubtensorCall;
+        use pallet_utility::Call as UtilityCall;
+
+        // Creation charges the stored call's dispatch weight. Only walk wrappers
+        // that include the child's weight or meter their entire encoded call.
+        // Execution enforces the policy even through opaque or unchecked wrappers.
+        match call {
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::register { .. }
+                | SubtensorCall::burned_register { .. }
+                | SubtensorCall::register_limit { .. },
+            ) => false,
+            RuntimeCall::Utility(
+                UtilityCall::batch { calls }
+                | UtilityCall::batch_all { calls }
+                | UtilityCall::force_batch { calls },
+            ) => calls.iter().all(Self::contains),
+            RuntimeCall::Utility(UtilityCall::if_else { main, fallback }) => {
+                Self::contains(main) && Self::contains(fallback)
+            }
+            RuntimeCall::Utility(
+                UtilityCall::as_derivative { call, .. }
+                | UtilityCall::as_safe_derivative { call, .. }
+                | UtilityCall::as_protected_derivative { call, .. }
+                | UtilityCall::dispatch_as { call, .. }
+                | UtilityCall::dispatch_as_fallible { call, .. },
+            )
+            | RuntimeCall::Proxy(
+                pallet_proxy::Call::proxy { call, .. }
+                | pallet_proxy::Call::proxy_announced { call, .. },
+            )
+            | RuntimeCall::Multisig(
+                pallet_multisig::Call::as_multi { call, .. }
+                | pallet_multisig::Call::as_multi_safe { call, .. }
+                | pallet_multisig::Call::as_multi_threshold_1 { call, .. }
+                | pallet_multisig::Call::as_multi_threshold_1_safe { call, .. },
+            )
+            | RuntimeCall::Sudo(
+                pallet_sudo::Call::sudo { call, .. } | pallet_sudo::Call::sudo_as { call, .. },
+            ) => Self::contains(call),
+            _ => true,
+        }
+    }
+}
+
 impl pallet_crowdloan::Config for Runtime {
+    type FinalizationCallFilter = CrowdloanFinalizationCalls;
     type PalletId = CrowdloanPalletId;
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;

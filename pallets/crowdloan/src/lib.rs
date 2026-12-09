@@ -19,8 +19,8 @@ use frame_support::{
         traits::{AccountIdConversion, Dispatchable, Zero},
     },
     traits::{
-        Bounded, Defensive, Get, IsSubType, QueryPreimage, StorePreimage, fungible, fungible::*,
-        tokens::Preservation,
+        Bounded, Contains, Defensive, Get, IsSubType, QueryPreimage, StorePreimage, fungible,
+        fungible::*, tokens::Preservation,
     },
 };
 use frame_system::pallet_prelude::*;
@@ -107,6 +107,9 @@ pub mod pallet {
             + From<frame_system::Call<Self>>
             + IsSubType<Call<Self>>
             + IsType<<Self as frame_system::Config>::RuntimeCall>;
+
+        /// Calls permitted as the finalization action stored at creation.
+        type FinalizationCallFilter: Contains<<Self as Config>::RuntimeCall>;
 
         /// The currency mechanism.
         type Currency: fungible::Balanced<Self::AccountId, Balance = TaoBalance>
@@ -298,6 +301,8 @@ pub mod pallet {
         MinimumContributionTooHigh,
         /// The finalization call did not spend the full amount raised.
         FundsNotSettled,
+        /// This call is not allowed during Crowdloan finalization.
+        FinalizationCallNotAllowed,
     }
 
     #[pallet::hooks]
@@ -380,6 +385,13 @@ pub mod pallet {
                 CurrencyOf::<T>::balance(&creator) >= deposit,
                 Error::<T>::InsufficientBalance
             );
+
+            if let Some(call) = &call {
+                ensure!(
+                    T::FinalizationCallFilter::contains(call),
+                    Error::<T>::FinalizationCallNotAllowed
+                );
+            }
 
             let crowdloan_id = NextCrowdloanId::<T>::get();
             let next_crowdloan_id = crowdloan_id.checked_add(1).ok_or(Error::<T>::Overflow)?;
@@ -672,10 +684,12 @@ pub mod pallet {
                     // Keep the creator's inherited filters (for example, proxy permissions).
                     // Reconstructing a signed origin would authorize the stored call more broadly
                     // than the account that is finalizing the crowdloan is allowed to act.
-                    stored_call
-                        .dispatch(origin)
-                        .map(|_| ())
-                        .map_err(|e| e.error)?;
+                    subtensor_runtime_common::crowdloan_context::with_finalization(|| {
+                        stored_call
+                            .dispatch(origin)
+                            .map(|_| ())
+                            .map_err(|e| e.error)
+                    })?;
 
                     // Clear the current crowdloan id
                     CurrentCrowdloanId::<T>::kill();

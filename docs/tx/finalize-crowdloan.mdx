@@ -13,7 +13,7 @@ dissolved.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.finalize`](/code/pallets/crowdloan/src/lib.rs#L623-L706) |
+| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.finalize`](/code/pallets/crowdloan/src/lib.rs#L635-L720) |
 
 ## Parameters
 
@@ -62,7 +62,7 @@ result = sub.execute_tool("finalize_crowdloan", {...}, wallet)
 
 ## On-chain implementation
 
-`Crowdloan.finalize` — [`pallets/crowdloan/src/lib.rs#L625`](/code/pallets/crowdloan/src/lib.rs#L623-L706):
+`Crowdloan.finalize` — [`pallets/crowdloan/src/lib.rs#L637`](/code/pallets/crowdloan/src/lib.rs#L635-L720):
 
 ```rust
 #[pallet::call_index(3)]
@@ -117,10 +117,12 @@ pub fn finalize(
             // Keep the creator's inherited filters (for example, proxy permissions).
             // Reconstructing a signed origin would authorize the stored call more broadly
             // than the account that is finalizing the crowdloan is allowed to act.
-            stored_call
-                .dispatch(origin)
-                .map(|_| ())
-                .map_err(|e| e.error)?;
+            subtensor_runtime_common::crowdloan_context::with_finalization(|| {
+                stored_call
+                    .dispatch(origin)
+                    .map(|_| ())
+                    .map_err(|e| e.error)
+            })?;
 
             // Clear the current crowdloan id
             CurrentCrowdloanId::<T>::kill();

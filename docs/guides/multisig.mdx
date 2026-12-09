@@ -323,6 +323,31 @@ btcli tx multisig-cancel \
   -w alice
 ```
 
+### Transition for burned registration
+
+Saved multisigs must use the same explicit `--max-burn` for every
+`btcli subnets register` approval, together with the same subnet and hotkey.
+The generated command uses `btcli tx burned-register --max-burn-tao`. The
+amount is the total registration ceiling, including any collateral.
+
+Cancel and recreate pending proposals that contain an uncapped
+`SubtensorModule.burned_register` or legacy `SubtensorModule.register`.
+A capped proposal can continue if every co-signer uses its exact original
+`limit_price` and the same remaining call arguments. The upgraded intent
+builds `register_limit`, so rebuilding a legacy intent changes its hash.
+Inspect the opening operation in `btcli multisig pending` and have its depositor
+cancel by the original call hash, threshold and timepoint. For example:
+
+```bash
+btcli call Multisig.cancel_as_multi -w alice \
+  --args '{"threshold":2,"other_signatories":["5CoSigner..."],"timepoint":{"height":5951841,"index":6},"call_hash":"0xORIGINAL_HASH"}'
+```
+
+Use `Multisig.cancel_as_multi_safe` for a safe-mode multisig. This also applies
+to an uncapped registration inside a batch or proxy wrapper. Use the opening
+hash of the whole call. Once cancelled, submit a new proposal with an explicit
+ceiling and have each signatory approve that same call.
+
 If the *opener's* key is the compromised one, the honest members can't cancel
 — but they don't need to: an operation below threshold never executes, and
 the attacker's deposit stays locked until they cancel it themselves. Just

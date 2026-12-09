@@ -2422,6 +2422,24 @@
         }
       ]
     },
+    "FinalizationCallNotAllowed": {
+      "code": "policy_violation",
+      "description": "A Crowdloan cannot finalize by burning TAO to register a hotkey. That cost comes from the creator, so submit the registration separately.",
+      "docs_url": "/docs/errors/chain/FinalizationCallNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/FinalizationCallNotAllowed/content.md",
+      "pallets": [
+        "Crowdloan"
+      ],
+      "sources": [
+        {
+          "pallet": "Crowdloan",
+          "path": "pallets/crowdloan/src/lib.rs",
+          "line": 300,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L300",
+          "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
     "FirstEmissionBlockNumberAlreadySet": {
       "code": "already_exists",
       "description": "`btcli hparams start` was issued for a subnet whose emissions have already been started. Check with `btcli hparams check-start`; if the subnet is already emitting, no action is needed.",
@@ -5824,7 +5842,7 @@
     },
     "RegistrationNotPermittedOnRootSubnet": {
       "code": "invalid_argument",
-      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
+      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `register_limit`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
       "docs_url": "/docs/errors/chain/RegistrationNotPermittedOnRootSubnet",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationNotPermittedOnRootSubnet/content.md",
       "pallets": [
@@ -5842,7 +5860,7 @@
     },
     "RegistrationPriceLimitExceeded": {
       "code": "limit_exceeded",
-      "description": "`burned_register` with a price limit failed because the subnet's current registration burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` storage or `btcli subnets list` and raise the limit or wait for the cost to decay.",
+      "description": "`register_limit` failed because the subnet's current registration cost exceeds the supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay.",
       "docs_url": "/docs/errors/chain/RegistrationPriceLimitExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationPriceLimitExceeded/content.md",
       "pallets": [

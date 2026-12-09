@@ -393,6 +393,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (27, 25): ErrorInfo('Crowdloan', 'MaximumContributionTooLow', 'The maximum contribution is too low.'),
     (27, 26): ErrorInfo('Crowdloan', 'MinimumContributionTooHigh', 'The minimum contribution is too high.'),
     (27, 27): ErrorInfo('Crowdloan', 'FundsNotSettled', 'The finalization call did not spend the full amount raised.'),
+    (27, 28): ErrorInfo('Crowdloan', 'FinalizationCallNotAllowed', 'This call is not allowed during Crowdloan finalization.'),
     (28, 0): ErrorInfo('Swap', 'FeeRateTooHigh', 'The fee rate is too high'),
     (28, 1): ErrorInfo('Swap', 'InsufficientInputAmount', 'The provided amount is insufficient for the swap.'),
     (28, 2): ErrorInfo('Swap', 'InsufficientLiquidity', 'The provided liquidity is insufficient for the operation.'),

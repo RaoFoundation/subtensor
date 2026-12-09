@@ -349,6 +349,13 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "(`--rate-tolerance 0.1` / rate_tolerance=0.1), or, for stake trades, disable "
         "protection entirely (`--no-slippage-protection` / slippage_protection=False)"
     ),
+    "RegistrationPriceLimitExceeded": (
+        "the current registration cost exceeds the limit (burned registration is protected "
+        "by default with a 5% tolerance); check `btcli subnets burn-cost <n>`, then retry, "
+        "raise the limit (`btcli subnets register --max-burn`, `btcli tx burned-register "
+        "--max-burn-tao` / max_burn_tao, or `--rate-tolerance` / rate_tolerance when no "
+        "maximum is given), or wait for the cost to decay"
+    ),
     "ColdkeySwapAnnounced": (
         "check `btcli wallet swap-check` for a pending swap or a recovery lock. "
         "A recovery lock without an announcement requires a root reset. "
