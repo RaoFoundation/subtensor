@@ -317,6 +317,42 @@ mod corpus_tests {
         );
     }
 
+    // Legacy Root swap inputs must not compose as an immediate signed swap on v500.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn immediate_coldkey_swap_rejects_legacy_named_parameters() {
+        let mut rt = runtime();
+        let call_type = rt.pallet("SubtensorModule").unwrap().calls_type.unwrap();
+        let scale_info::TypeDef::Variant(variant) =
+            &mut rt.types.types[call_type as usize].ty.type_def
+        else {
+            panic!("Subtensor calls are variants");
+        };
+        let swap = variant
+            .variants
+            .iter_mut()
+            .find(|case| case.name == "swap_coldkey")
+            .unwrap();
+        swap.fields
+            .retain(|field| field.name.as_deref() == Some("new_coldkey"));
+        assert_eq!(swap.fields.len(), 1);
+        let destination = golden()["ss58"][1]["address"].as_str().unwrap().to_owned();
+        for legacy in ["old_coldkey", "swap_cost"] {
+            let params = Value::record(vec![
+                ("new_coldkey".into(), Value::str(&destination)),
+                (legacy.into(), Value::Int(0)),
+            ]);
+            let error = rt
+                .compose_call("SubtensorModule", "swap_coldkey", &params)
+                .unwrap_err();
+            assert!(error.to_string().contains("legacy swap_coldkey parameters"));
+        }
+        let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
+        assert!(rt
+            .compose_call("SubtensorModule", "swap_coldkey", &params)
+            .is_ok());
+    }
+
     /// The definition of done for compose_call: every golden call vector
     /// (including the nested Sudo / Utility.batch / Proxy ones) reproduces
     /// byte-identically.

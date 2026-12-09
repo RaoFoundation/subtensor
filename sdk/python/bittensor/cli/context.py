@@ -38,6 +38,7 @@ from ..ledger import LedgerError, LedgerSigner
 from ..receiving import is_receiving_address, parse_recipient, receiving_address
 from ..result import (
     REMEDIATION,
+    SHIELD_TIMING_ERRORS,
     BittensorError,
     ChainError,
     ErrorCode,
@@ -150,9 +151,12 @@ _ALPHA_FEE_OPS = frozenset(
 )
 
 
-def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str]) -> bool:
-    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee."""
-    if proxy_for not in (None, "self"):
+def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str], account_registration: bool) -> bool:
+    """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee.
+
+    Registering an account batches the call, and a batch pays in TAO.
+    """
+    if proxy_for not in (None, "self") or account_registration:
         return False
     if getattr(intent, "claim", False):
         return False
@@ -461,16 +465,16 @@ class AppContext:
         return bool(default), False
 
     async def _prepare_two_stage_signer(self, signer) -> None:
-        """Tell the user a shielded submit needs two approvals (~90 seconds).
+        """Tell the user a shielded submit needs two approvals, each within ~20 s.
 
-        The executor sets ``two_stage`` and calls Vault ``warm_up`` as a
+        The executor sets ``shield_stage`` and calls Vault ``warm_up`` as a
         fallback. Warming Vault here too starts the camera before compose,
         so the 8-block era does not begin while the page is still opening.
         """
         if self.uses_vault_signer():
             self.output.message(
-                "MEV-shielded vault signing: two scans, ~90 seconds total — "
-                "have the phone unlocked with Vault's scanner open"
+                "MEV-shielded vault signing: two scans, each within ~20 seconds of "
+                "its QR — have the phone unlocked with Vault's scanner open"
             )
             warm_up = getattr(signer, "warm_up", None)
             if callable(warm_up):
@@ -478,14 +482,15 @@ class AppContext:
             return
         if self.uses_extension_signer():
             self.output.message(
-                "MEV-shielded extension signing: two approvals, ~90 seconds total — "
-                "have the extension unlocked"
+                "MEV-shielded extension signing: two approvals, each within "
+                "~20 seconds — have the extension unlocked"
             )
             return
         if self.uses_ledger_signer():
             self.output.message(
-                "MEV-shielded Ledger signing: two approvals on the device, "
-                "~90 seconds total — keep the Polkadot app open"
+                "MEV-shielded Ledger signing: two approvals on the device, each "
+                "within ~20 seconds; the second follows shortly — keep the "
+                "Polkadot app open"
             )
 
     def ledger_signer(self):
@@ -1489,7 +1494,16 @@ class AppContext:
 
                 async def _shield_fee_warning(client):
                     return await self._shield_outer_fee_shortfall(
-                        client, plan.signer_address, call=plan.call, intent=intent, wallet=wallet
+                        client,
+                        plan.signer_address,
+                        call=plan.call,
+                        intent=intent,
+                        wallet=wallet,
+                        proxy_for=proxy_for,
+                        proxy_type=force_proxy_type,
+                        account_registration=await contains_account_registration(
+                            client._substrate, plan.call
+                        ),
                     )
 
                 shortfall = self.run(_shield_fee_warning)
@@ -1527,6 +1541,9 @@ class AppContext:
                     shielded=False,
                 )
             except Exception as error:
+                if semantic_intent.op == "swap_coldkey":
+                    self.output.error(f"coldkey swap preflight failed: {error}")
+                    raise typer.Exit(1) from error
                 # Optional fee previews may fail, but an unknown recipient
                 # setup cost must not fall through to unlocking a wallet.
                 from ..hashed import has_receiving_setup_inputs
@@ -1619,11 +1636,12 @@ class AppContext:
                         wallet=wallet,
                         proxy_for=proxy_for,
                         proxy_type=force_proxy_type,
+                        account_registration=account_registration,
                     )
 
                 shortfall = self.run(_shield_fee_preflight)
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for)
+                    alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for, account_registration)
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         self.output.error(
                             "MEV-shielded submission needs free TAO for the outer carrier fee",
@@ -1866,8 +1884,10 @@ class AppContext:
                     False,
                 )
 
+        use_shield = shield
+
         async def _execute(client):
-            use_shield = shield
+            nonlocal use_shield
             if use_shield and await client.read("mev_shield_next_key") is None:
                 # The MevShield pallet isn't active here (e.g. localnet). A
                 # forced / required shield must fail loudly; the built-in
@@ -1904,13 +1924,20 @@ class AppContext:
                     fee_payer = None
                 shortfall = (
                     await self._shield_outer_fee_shortfall(
-                        client, fee_payer, intent=intent, wallet=signer, **options
+                        client,
+                        fee_payer,
+                        intent=intent,
+                        wallet=signer,
+                        account_registration=account_registration,
+                        **options,
                     )
                     if fee_payer is not None
                     else None
                 )
                 if shortfall is not None:
-                    alpha_eligible = _can_pay_fee_in_alpha(intent, options.get("proxy_for"))
+                    alpha_eligible = _can_pay_fee_in_alpha(
+                        intent, options.get("proxy_for"), account_registration
+                    )
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         raise BittensorError(
                             "MEV-shielded submission needs free TAO for the outer "
@@ -2097,15 +2124,28 @@ class AppContext:
             else self.output.result(result, summary)
         )
         if not rendered:
-            if shield and result.data.get("shielded") is not True:
-                # The failure happened at (or before) the encrypted pool
-                # submission. Outer carrier fees need free TAO; alpha fees only
-                # apply to the bare call.
+            if (
+                use_shield
+                and result.data.get("shielded") is not True
+                and result.error is not None
+                and result.error.name == "Payment"
+                and _can_pay_fee_in_alpha(intent, options.get("proxy_for"), account_registration)
+            ):
+                # The encrypted pool submission could not pay its carrier fee.
+                # Outer carrier fees need free TAO; alpha fees only apply to the
+                # bare call.
                 self.output.message(
                     "[dim]the submission was MEV-shielded; the outer carrier needs "
                     "free TAO (alpha fees only work unshielded) — retry with "
                     "--no-mev-shield[/dim]"
                 )
+            if (
+                use_shield
+                and result.error is not None
+                and result.error.name in SHIELD_TIMING_ERRORS
+                and not semantic_intent.mev_shield_required
+            ):
+                self.output.message("[dim]retry with --no-mev-shield to submit in the clear[/dim]")
             raise typer.Exit(1)
         if intent.verify:
             # The paired read that confirms the effect actually landed.
@@ -2346,6 +2386,7 @@ class AppContext:
         wallet=None,
         proxy_for=None,
         proxy_type=None,
+        account_registration: bool,
     ) -> Optional[str]:
         """Warning text when free TAO cannot cover a MevShield carrier fee.
 
@@ -2353,7 +2394,9 @@ class AppContext:
         cannot run). The outer ``submit_encrypted`` call has no netuid, so the
         fee pallet cannot fall back to alpha — unlike bare ``remove_stake``.
         """
-        alpha_eligible = intent is None or _can_pay_fee_in_alpha(intent, proxy_for)
+        alpha_eligible = intent is None or _can_pay_fee_in_alpha(
+            intent, proxy_for, account_registration
+        )
         try:
             free = await client.balances.get(fee_payer_ss58)
             if call is None:
@@ -2568,31 +2611,31 @@ class AppContext:
                 )
             else:
                 self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except BridgeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except LedgerError as error:
             self.output.error(
                 str(error),
                 help="check the device is connected, unlocked, and the Polkadot app is open",
             )
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except RuntimeError as error:
             if "different loop" in str(error).lower():
                 self.output.error("extension bridge connection lost", help="retry the command")
-                raise typer.Exit(1)
+                raise typer.Exit(1) from error
             raise
         except TypeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except (ConnectionError, TimeoutError, OSError) as error:
             detail = str(error).strip() or "the connection timed out without a response"
             self.output.error(f"could not reach {self.network}: {detail}")
-            raise typer.Exit(1)
-        except KeyboardInterrupt:
+            raise typer.Exit(1) from error
+        except KeyboardInterrupt as error:
             self.output.message("aborted.")
-            raise typer.Exit(130)
+            raise typer.Exit(130) from error
 
     def confirm(self, prompt: str, *, indent: int = 2) -> None:
         """Gate a state-changing action. ``--yes`` skips it; a non-interactive

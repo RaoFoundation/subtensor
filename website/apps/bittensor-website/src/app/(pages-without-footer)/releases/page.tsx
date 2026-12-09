@@ -25,12 +25,11 @@ const releases: Release[] = [
   {
     tag: 'v500',
     date: 'Proposed',
-    title: 'Post-Quantum Key Migration and PQ Consensus Authorities',
+    title: 'Post-Quantum Key Migration, PQ Consensus Authorities, and Immediate Coldkey Swaps',
     summary:
-      'Adds pallet-pq-keys for in-place post-quantum migration of Sr25519, Ed25519, Ledger, ' +
-      'and EVM H160 accounts using ML-DSA-65, SLH-DSA-SHAKE-128s, and P-384 rolling commitments ' +
-      'with atomic transitions, in-Wasm RISC Zero succinct recovery verification, reversible ' +
-      'root-controlled EC freeze, and pluggable PQ consensus authority keys.',
+      'Raises runtime spec to 500 (transaction_version 3), adds pallet-pq-keys for in-place ' +
+      'post-quantum migration and pluggable PQ consensus authorities, executes new coldkey swaps ' +
+      'immediately at call index 200, and pairs with Python SDK 11.3.10 / bittensor-core 0.1.17.',
     href: '/releases/v500-upgrade',
   },
   {

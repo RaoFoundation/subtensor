@@ -5,18 +5,49 @@ use super::claim_root::{fund_pool, register_on_root};
 use super::mock::*;
 use crate::{
     BasketRate, BasketShares, BurnIncreaseMult, ChainIdentityV2, CheckColdkeySwap,
-    ColdkeySwapAnnouncements, ColdkeySwapDisputes, ColdkeySwapV2PolicySnapshots, Error,
+    ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
+    ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots, Error,
     FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
     PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit,
-    SubnetMechanism, SubtokenEnabled, WeightCommits, Weights,
+    SubnetMechanism, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
-use frame_support::{assert_noop, assert_ok, traits::ExtendedDispatchable};
+use frame_support::{
+    assert_noop, assert_ok,
+    dispatch::{DispatchClass, GetDispatchInfo},
+    traits::ExtendedDispatchable,
+};
 use pallet_subtensor_proxy::{Announcements, Call as ProxyCall, Proxies};
 use sp_core::U256;
 use sp_runtime::traits::Hash;
 use sp_std::collections::btree_set::BTreeSet;
 use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, MechId, NetUid, ProxyType, TaoBalance, Token};
+
+// Legacy SDKs must not compose an immediate self-swap from the former Root call's named fields.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+#[allow(clippy::expect_used, clippy::panic)]
+fn coldkey_swap_metadata_requires_a_distinct_destination_field() {
+    use scale_info::{TypeDef, TypeInfo};
+
+    let metadata = crate::Call::<Test>::type_info();
+    let TypeDef::Variant(calls) = metadata.type_def else {
+        panic!("pallet calls must be variants");
+    };
+    let swap = calls
+        .variants
+        .iter()
+        .find(|call| call.name == "swap_coldkey")
+        .expect("the immediate coldkey swap must be exposed");
+    assert_eq!(
+        swap.fields
+            .iter()
+            .map(|field| field.name)
+            .collect::<Vec<_>>(),
+        [Some("destination_coldkey")]
+    );
+}
 
 // Owners must be able to rotate an active lock while refusing locked payments.
 // PROTECTED_REGRESSION: changes require explicit human approval.
@@ -42,11 +73,13 @@ fn coldkey_swap_moves_active_lock_without_payment_consent() {
             IdentitiesV2::<Test>::insert(destination, ChainIdentityV2::default());
             assert!(SubtensorModule::account_rejects_locked_alpha(&destination));
 
+            add_balance_to_coldkey_account(
+                &source,
+                ExistentialDeposit::get() + SubtensorModule::get_key_swap_cost(),
+            );
             assert_ok!(SubtensorModule::swap_coldkey(
-                RuntimeOrigin::root(),
-                source,
+                RuntimeOrigin::signed(source),
                 destination,
-                TaoBalance::ZERO,
             ));
             assert_eq!(
                 SubtensorModule::get_current_locked(&source, netuid),
@@ -91,10 +124,8 @@ fn paid_v491_v2_coldkey_swap_can_move_its_existing_lock() {
         ));
         ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
         ColdkeySwapV2PolicySnapshots::<Test>::insert(source, false);
-        assert_ok!(SubtensorModule::reserve_coldkey_swap_destination(
-            &source,
-            &destination,
-        ));
+        ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
+        ColdkeySwapReservedDestination::<Test>::insert(source, destination);
 
         assert_ok!(SubtensorModule::swap_coldkey_announced(
             RuntimeOrigin::signed(source),
@@ -147,10 +178,8 @@ fn paid_v491_v2_coldkey_swap_preserves_legacy_lock_admission_and_live_lock_terms
             ));
             ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
             ColdkeySwapV2PolicySnapshots::<Test>::insert(source, false);
-            assert_ok!(SubtensorModule::reserve_coldkey_swap_destination(
-                &source,
-                &destination,
-            ));
+            ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
+            ColdkeySwapReservedDestination::<Test>::insert(source, destination);
             let ed = ExistentialDeposit::get();
             add_balance_to_coldkey_account(&source, ed);
             add_balance_to_coldkey_account(&destination, ed);
@@ -201,10 +230,8 @@ fn paid_v491_v2_coldkey_swap_to_previously_blank_destination_moves_the_lock() {
         ));
         ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
         ColdkeySwapV2PolicySnapshots::<Test>::insert(source, true);
-        assert_ok!(SubtensorModule::reserve_coldkey_swap_destination(
-            &source,
-            &destination,
-        ));
+        ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
+        ColdkeySwapReservedDestination::<Test>::insert(source, destination);
         let identity = ChainIdentityV2 {
             name: b"Destination".to_vec(),
             ..Default::default()
@@ -257,11 +284,14 @@ fn paid_v491_hash_coldkey_swap_keeps_its_original_lock_admission() {
                 add_balance_to_coldkey_account(&source, ed);
                 ColdkeySwapAnnouncements::<Test>::insert(source, (System::block_number(), hash));
             } else {
-                add_balance_to_coldkey_account(&source, ed + SubtensorModule::get_key_swap_cost());
-                assert_ok!(SubtensorModule::announce_coldkey_swap(
-                    RuntimeOrigin::signed(source),
-                    hash,
-                ));
+                add_balance_to_coldkey_account(&source, ed);
+                ColdkeySwapAnnouncements::<Test>::insert(
+                    source,
+                    (
+                        System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get(),
+                        hash,
+                    ),
+                );
             }
             let (when, _) = ColdkeySwapAnnouncements::<Test>::get(source).expect("announced");
             System::set_block_number(when);
@@ -1805,4 +1835,68 @@ fn test_swap_weight_commits_allows_fresh_commit_and_reveal() {
             }
         });
     }
+}
+
+// A coldkey swap must fit a block at the theoretical maximum of subnets.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+#[allow(clippy::expect_used)]
+fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
+    new_test_ext(1).execute_with(|| {
+        let source = U256::from(4_301);
+        let destination = U256::from(4_302);
+        let hotkey = U256::from(4_303);
+        let netuid = add_dynamic_network(&hotkey, &source);
+        let staked = AlphaBalance::from(2_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey, &source, netuid, staked,
+        );
+        TotalNetworks::<Test>::put(GLOBAL_MAX_SUBNET_COUNT);
+
+        let max_extrinsic = BlockWeights::get()
+            .get(DispatchClass::Normal)
+            .max_extrinsic
+            .expect("normal extrinsics have a configured maximum");
+        let assert_fits = |call: crate::Call<Test>| {
+            let declared = RuntimeCall::SubtensorModule(call)
+                .get_dispatch_info()
+                .call_weight;
+            assert!(
+                declared.all_lte(max_extrinsic),
+                "declared {declared:?} exceeds max extrinsic {max_extrinsic:?}"
+            );
+            declared
+        };
+        assert_fits(crate::Call::announce_coldkey_swap_v2 {
+            new_coldkey: destination,
+        });
+        assert_fits(crate::Call::swap_coldkey {
+            destination_coldkey: destination,
+        });
+        let declared = assert_fits(crate::Call::swap_coldkey_announced {
+            new_coldkey: destination,
+        });
+
+        add_balance_to_coldkey_account(&source, ExistentialDeposit::get());
+        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
+            &source,
+            &destination,
+        ));
+        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(source).expect("announced");
+        System::set_block_number(when);
+        let actual =
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(source), destination)
+                .expect("swap succeeds")
+                .actual_weight
+                .expect("actual weight reported");
+        assert!(actual.all_lte(declared));
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &hotkey,
+                &destination,
+                netuid
+            ),
+            staked
+        );
+    });
 }

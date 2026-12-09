@@ -281,7 +281,10 @@ def sign_message_key(
 ) -> dict[str, str]:
     """Sign with an unlocked key; a classical hashed key needs its finalized generation."""
     if keypair.crypto_type in PQ_CRYPTO_TYPES:
-        raise ValueError("post-quantum arbitrary message signing is not supported")
+        raise ValueError(
+            "post-quantum arbitrary message signing is not supported; "
+            "a coldkey can publish the text on chain with `btcli tx remark`"
+        )
     if keypair.crypto_type in CLASSICAL_HASHED_CRYPTO_TYPES:
         if hashed_generation is None or hashed_generation < 1:
             raise ValueError(

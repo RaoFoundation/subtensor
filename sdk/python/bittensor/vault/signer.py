@@ -97,10 +97,9 @@ class VaultSigner:
         # Display-only transaction context for the page (set by the CLI).
         self.summary: Optional[str] = None
         # MEV-shielded flows sign two extrinsics back to back (the shielded
-        # transaction, then its encrypted carrier); the CLI flips this so the
-        # page can label the stages and the user knows a second scan follows.
-        self.two_stage: bool = False
-        self._sign_index = 0
+        # transaction, then its encrypted carrier). The executor sets the stage,
+        # 1 or 2, and 0 outside such a flow, so the page can label the scans.
+        self.shield_stage = 0
 
     @property
     def ss58_address(self) -> str:
@@ -174,14 +173,11 @@ class VaultSigner:
             # fall back to portal-metadata framing.
             frames, hashed = transaction_frames(unsigned)
         server = await self._ensure_server()
-        self._sign_index += 1
         stage = None
-        if self.two_stage:
-            stage = (
-                "scan 1 of 2 — the shielded transaction"
-                if self._sign_index == 1
-                else "scan 2 of 2 — the encrypted carrier"
-            )
+        if self.shield_stage == 1:
+            stage = "scan 1 of 2 — the shielded transaction"
+        elif self.shield_stage == 2:
+            stage = "scan 2 of 2 — the encrypted carrier"
         deadline = _era_seconds(unsigned.era)
         self._status(
             f"scan the QR at {server.http_url} with Polkadot Vault, approve, "
@@ -199,9 +195,12 @@ class VaultSigner:
             "specVersion": unsigned.spec_version,
             "nonce": unsigned.nonce,
             "hashed": hashed,
-            "deadlineSeconds": deadline,
+            # A shielded scan has about 20 s, far less than the era, so the
+            # page shows no era countdown for it.
+            "deadlineSeconds": None if stage else deadline,
             "text": self.summary,
             "stage": stage,
+            "shieldStage": self.shield_stage,
             "guideUrl": VAULT_GUIDE_URL,
         }
         try:
@@ -218,8 +217,8 @@ class VaultSigner:
     async def warm_up(self) -> None:
         """Open the page and start its camera before a time-critical flow.
 
-        MEV-shielded signing runs against an 8-block (~96 s) era: warming up
-        first means the countdown starts only once you are ready to scan.
+        MEV-shielded signing gives each scan about 20 s: warming up first
+        means the clock starts only once you are ready to scan.
         """
         server = await self._ensure_server()
         self._status(

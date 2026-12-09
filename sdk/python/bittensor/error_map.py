@@ -158,6 +158,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "AnnouncedColdkeyHashDoesNotMatch": _C.INVALID_ARGUMENT,
     "ColdkeySwapAlreadyDisputed": _C.ALREADY_EXISTS,
     "NewColdKeyIsHotkey": _C.INVALID_ARGUMENT,
+    "NewColdKeyIsSameWithOld": _C.INVALID_ARGUMENT,
     "InvalidChildkeyTake": _C.INVALID_ARGUMENT,
     "TxChildkeyTakeRateLimitExceeded": _C.RATE_LIMITED,
     "InvalidIdentity": _C.INVALID_ARGUMENT,
@@ -743,8 +744,7 @@ DISPATCH_ERRORS: dict[str, tuple[ErrorCode, str]] = {
         _C.INSUFFICIENT_BALANCE,
         "The signing account cannot cover the transaction fee (and tip). Fund the "
         "account with free TAO or lower the tip; check with `btcli wallet balance`. "
-        "MEV-shielded submissions charge the outer carrier in TAO only — if you "
-        "only hold staked alpha, retry with `--no-mev-shield`.",
+        "MEV-shielded submissions charge the outer carrier in TAO only.",
     ),
     "Future": (
         _C.TOO_EARLY,

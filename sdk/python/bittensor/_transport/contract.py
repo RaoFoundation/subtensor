@@ -68,6 +68,7 @@ class SignedExtrinsic:
     # Local reservation bookkeeping, never encoded into the transaction.
     signer_address: Optional[str] = None
     nonce: Optional[int] = None
+    mortal_era_deadline: Optional[int] = None
 
     @property
     def data_hex(self) -> str:

@@ -240,7 +240,7 @@ Coldkey swaps and ownership changes must support protected targets while retaini
 | Transfers and balances | Transfer variants, keep-alive/reaping behavior, descriptor funding, fees, reserves, refunds, locks, and existential-deposit edges behave normally. Protection survives zero balance. |
 | Staking and economics | Add/remove/move/transfer stake, limits, alpha fees, root claims, basket operations, and subnet administration preserve balances, ownership, fee selection, and error semantics. |
 | Neurons and subnet roles | Burn/PoW registration where applicable, hotkey association, weights/commit-reveal, children/delegation, subnet ownership, and role changes accept the permanent account and enforce owner security. |
-| Coldkey lifecycle | Announcement, dispute, execution, cancellation, stake/ownership movement, and restoration work with direct and qualifying composite PQ authorities. |
+| Coldkey lifecycle | Swap, execution of earlier announcements, dispute, cancellation, stake/ownership movement, and restoration work with direct and qualifying composite PQ authorities. New announcements are closed. |
 | Utility and proxy | Batch, batch-all, force-batch, supported nesting, derivative calls, immediate/delayed proxies, announcements, rejection, removal, and pure-proxy lifecycle preserve filters and inner outcomes. |
 | Multisig | All classical/v1/ML-DSA mixes, approval/execute/cancel paths, pinned bytes, deposits, and protected-authority use pass the requirements above. |
 | Scheduled/governance calls | Any path already available to an ordinary signed account remains available with the same origins, deposits, and filters. Root-only calls remain Root-only. |

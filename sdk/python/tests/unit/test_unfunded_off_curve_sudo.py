@@ -659,7 +659,13 @@ def test_executor_submit_encrypted_call_passes_call_to_prepare_hashed_snapshot()
 
     class _FakeSub:
         async def mev_next_key(self):
-            return b"\x00" * 1184
+            return b"\x00" * 1184, 13
+
+        async def block_number(self):
+            return 10
+
+        async def block_hash(self, _number=None):
+            return "0x" + "11" * 32
 
         async def prepare_hashed_snapshot(self, keypair, *, reserve_nonces=False, call=None):
             seen_calls.append(call)
@@ -672,7 +678,9 @@ def test_executor_submit_encrypted_call_passes_call_to_prepare_hashed_snapshot()
             return call
 
         async def submit(self, outer, keypair, **_kw):
-            return SimpleNamespace(success=False, data={}, fee=None)
+            from bittensor.result import ExtrinsicResult
+
+            return ExtrinsicResult(success=False)
 
     orig_enc = executor_mod._core.encrypt_mlkem768
     executor_mod._core.encrypt_mlkem768 = lambda _pk, _pt, include_key_hash=True: b"\x00" * 64

@@ -283,6 +283,7 @@
     "NetworkTxRateLimitExceeded",
     "NeuronNoValidatorPermit",
     "NewColdKeyIsHotkey",
+    "NewColdKeyIsSameWithOld",
     "NewHotKeyIsSameWithOld",
     "NewHotKeyNotCleanForRootSwap",
     "NoApprovalsNeeded",

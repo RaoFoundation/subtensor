@@ -31,7 +31,7 @@ from .sp_core import (
 _REGISTRATION_TARGETS = {
     "transfer": "dest_ss58",
     "transfer_all": "dest_ss58",
-    "announce_coldkey_swap": "new_coldkey_ss58",
+    "swap_coldkey": "new_coldkey_ss58",
     "swap_coldkey_announced": "new_coldkey_ss58",
     "swap_hotkey": "new_hotkey_ss58",
     "burned_register": "hotkey_ss58",
@@ -467,10 +467,10 @@ async def with_recipient_registration(
     same sponsor authorization. No mutation or private-key access occurs here,
     so plan/dry-run has the same call and fee as submission.
 
-    Coldkey operations with finalized destinations and fee-free PoW registration
-    use direct calls. Initial announcements may atomically register a new recipient.
-    Require the recipient's permanent registration in finalized state instead
-    of adding a batch that the lock rejects or that loses the PoW fee exemption.
+    Coldkey swaps already announced and fee-free PoW registration use direct
+    calls. Require the recipient's permanent registration in finalized state
+    instead of adding a batch that the lock rejects or that loses the PoW fee
+    exemption.
     Announced-proxy identities also use finalized checks: an outer batch would
     filter the guarded payment's inner batch and consume its announcement.
     """
@@ -543,15 +543,7 @@ async def with_recipient_registration(
         if kind is None or (requires_pq and kind not in ("mldsa", "derived")):
             raise ValueError("a hashed hotkey requires a registered hashed coldkey owner")
     finalized_hash = None
-    direct = intent.op in ("swap_coldkey_announced", "pow_register", "execute_proxy_announced")
-    if intent.op == "announce_coldkey_swap":
-        # Existing announcements lock out Utility.batch_all, even when it only
-        # checks registration. Keep first-use setup atomic, but require finality
-        # and a direct call once the destination has a permanent registration.
-        destination = recipients["new_coldkey_ss58"].account
-        storage = descriptor_storage(descriptors[destination])
-        direct = await substrate.query("HashedAccounts", storage, [destination]) is not None
-    if direct:
+    if intent.op in ("swap_coldkey_announced", "pow_register", "execute_proxy_announced"):
         operation = {
             "pow_register": "PoW registration",
             "execute_proxy_announced": "announced proxy execution",

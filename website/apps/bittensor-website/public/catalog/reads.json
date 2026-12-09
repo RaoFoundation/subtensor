@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3164,
-        "end_line": 3174,
-        "url": "/code/runtime/src/lib.rs#L3164-L3174",
+        "line": 3165,
+        "end_line": 3175,
+        "url": "/code/runtime/src/lib.rs#L3165-L3175",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -520,7 +520,7 @@
   {
     "name": "coldkey_swap_announcement",
     "summary": "A coldkey's swap state (execute block, new-key hash, dispute, recovery lock), or None.",
-    "description": "A coldkey's swap state (execute block, new-key hash, dispute, recovery lock), or None.\n\nThis is the `swap-check` status: `ColdkeySwapAnnouncements` stores the block\nat which the swap becomes executable and the BlakeTwo256 hash committed to.\n`import_source_policies` is the V2 policy snapshot committed with the\ndestination: True or False for V2, None for a legacy announcement. The hash,\nsnapshot and dispute state are read at the same block.\n`recovery_locked` is true after root `reset_coldkey_swap_keep_locked` (stored\ndispute block 0): the coldkey can only make swap calls until a successful swap or\na full reset, even when no announcement is pending.",
+    "description": "A coldkey's swap state (execute block, new-key hash, dispute, recovery lock), or None.\n\nThis is the `swap-check` status: `ColdkeySwapAnnouncements` stores the block\nat which the swap becomes executable and the BlakeTwo256 hash committed to.\n`import_source_policies` is the V2 policy snapshot committed with the\ndestination: True or False for V2, None for a legacy announcement. The hash,\nsnapshot and dispute state are read at the same block.\n`recovery_locked` is true after root `reset_coldkey_swap_keep_locked` (stored\ndispute block 0): new announcements are closed, so the coldkey stays locked until\nroot fully resets it.",
     "params": {
       "coldkey_ss58": "string"
     },
@@ -532,15 +532,6 @@
     "markdown_url": "/llms.mdx/docs/query/coldkey-swap-announcement/content.md",
     "python": "sub.balances.coldkey_swap_announcement(...)",
     "hits": [
-      {
-        "kind": "storage",
-        "container": "SubtensorModule",
-        "name": "ColdkeySwapV2PolicySnapshots",
-        "path": "pallets/subtensor/src/lib.rs",
-        "line": 4401,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4401",
-        "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
-      },
       {
         "kind": "storage",
         "container": "SubtensorModule",
@@ -557,6 +548,15 @@
         "path": "pallets/subtensor/src/lib.rs",
         "line": 2275,
         "url": "/code/pallets/subtensor/src/lib.rs#L2275",
+        "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
+      },
+      {
+        "kind": "storage",
+        "container": "SubtensorModule",
+        "name": "ColdkeySwapV2PolicySnapshots",
+        "path": "pallets/subtensor/src/lib.rs",
+        "line": 4401,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4401",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1114,9 +1114,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_hotkey_conviction",
         "path": "runtime/src/lib.rs",
-        "line": 2989,
-        "end_line": 2991,
-        "url": "/code/runtime/src/lib.rs#L2989-L2991",
+        "line": 2990,
+        "end_line": 2992,
+        "url": "/code/runtime/src/lib.rs#L2990-L2992",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1595,9 +1595,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_most_convicted_hotkey_on_subnet",
         "path": "runtime/src/lib.rs",
-        "line": 2993,
-        "end_line": 2995,
-        "url": "/code/runtime/src/lib.rs#L2993-L2995",
+        "line": 2994,
+        "end_line": 2996,
+        "url": "/code/runtime/src/lib.rs#L2994-L2996",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1932,9 +1932,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3176,
-        "end_line": 3204,
-        "url": "/code/runtime/src/lib.rs#L3176-L3204",
+        "line": 3177,
+        "end_line": 3205,
+        "url": "/code/runtime/src/lib.rs#L3177-L3205",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1961,9 +1961,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3206,
-        "end_line": 3234,
-        "url": "/code/runtime/src/lib.rs#L3206-L3234",
+        "line": 3207,
+        "end_line": 3235,
+        "url": "/code/runtime/src/lib.rs#L3207-L3235",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2042,9 +2042,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_owed",
         "path": "runtime/src/lib.rs",
-        "line": 3017,
-        "end_line": 3019,
-        "url": "/code/runtime/src/lib.rs#L3017-L3019",
+        "line": 3018,
+        "end_line": 3020,
+        "url": "/code/runtime/src/lib.rs#L3018-L3020",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2107,9 +2107,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_total_nav",
         "path": "runtime/src/lib.rs",
-        "line": 3029,
-        "end_line": 3031,
-        "url": "/code/runtime/src/lib.rs#L3029-L3031",
+        "line": 3030,
+        "end_line": 3032,
+        "url": "/code/runtime/src/lib.rs#L3030-L3032",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2670,9 +2670,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_subnet_emission_weights_v2",
         "path": "runtime/src/lib.rs",
-        "line": 2959,
-        "end_line": 2961,
-        "url": "/code/runtime/src/lib.rs#L2959-L2961",
+        "line": 2960,
+        "end_line": 2962,
+        "url": "/code/runtime/src/lib.rs#L2960-L2962",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2794,9 +2794,9 @@
         "container": "SubnetRegistrationRuntimeApi",
         "name": "get_network_registration_cost",
         "path": "runtime/src/lib.rs",
-        "line": 3000,
-        "end_line": 3002,
-        "url": "/code/runtime/src/lib.rs#L3000-L3002",
+        "line": 3001,
+        "end_line": 3003,
+        "url": "/code/runtime/src/lib.rs#L3001-L3003",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3197,9 +3197,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_validator_basket_nav",
         "path": "runtime/src/lib.rs",
-        "line": 3023,
-        "end_line": 3025,
-        "url": "/code/runtime/src/lib.rs#L3023-L3025",
+        "line": 3024,
+        "end_line": 3026,
+        "url": "/code/runtime/src/lib.rs#L3024-L3026",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]

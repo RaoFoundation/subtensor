@@ -1206,48 +1206,6 @@ impl<T: Config> Pallet<T> {
         Self::ensure_no_active_locks_with_limit(coldkey, crate::MAX_COLDKEY_SWAP_DEST_LOCKS)
     }
 
-    pub(crate) fn ensure_coldkey_swap_lock_modes_compatible(
-        source: &T::AccountId,
-        destination: &T::AccountId,
-    ) -> Result<(), Error<T>> {
-        if DecayingLock::<T>::iter_key_prefix(destination)
-            .next()
-            .is_none()
-        {
-            return Ok(());
-        }
-        let now = Self::get_current_block_as_u64();
-        let unlock_rate = UnlockRate::<T>::get();
-        let maturity_rate = MaturityRate::<T>::get();
-        let dissolving = Self::coldkey_swap_dissolving_subnets();
-        for netuid in Self::get_all_subnet_netuids() {
-            if dissolving.contains(&netuid) {
-                continue;
-            }
-            let Some(destination_decays) = DecayingLock::<T>::get(destination, netuid) else {
-                continue;
-            };
-            let source_perpetual = Self::is_perpetual_lock(source, netuid);
-            if destination_decays != source_perpetual {
-                continue;
-            }
-            let mut locks = Lock::<T>::iter_prefix((source, netuid));
-            if let Some((hotkey, lock)) = locks.next() {
-                let (rolled, _) = ConvictionModel::roll_forward_lock(
-                    lock,
-                    now,
-                    unlock_rate,
-                    maturity_rate,
-                    Self::is_subnet_owner_hotkey(netuid, &hotkey),
-                    source_perpetual,
-                );
-                ensure!(rolled.is_zero(), Error::<T>::AccountRejectsLockedAlpha);
-                ensure!(locks.next().is_none(), Error::<T>::ColdkeySwapTooHeavy);
-            }
-        }
-        Ok(())
-    }
-
     fn coldkey_swap_dissolving_subnets() -> BTreeSet<NetUid> {
         DissolveCleanupQueue::<T>::get().into_iter().collect()
     }

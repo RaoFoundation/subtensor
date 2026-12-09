@@ -4697,13 +4697,12 @@ fn test_failed_coldkey_swap_extrinsic_rolls_back_state_changes() {
             },
         );
 
+        add_balance_to_coldkey_account(
+            &old_coldkey,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
+        );
         crate::assert_noop_ignore_postinfo!(
-            SubtensorModule::swap_coldkey(
-                RuntimeOrigin::root(),
-                old_coldkey,
-                new_coldkey,
-                TaoBalance::ZERO,
-            ),
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(old_coldkey), new_coldkey),
             Error::<Test>::ActiveLockExists
         );
 

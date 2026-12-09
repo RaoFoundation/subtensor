@@ -570,6 +570,20 @@ impl Runtime {
         let mut out = vec![pallet_info.index, chosen.index];
         match params {
             Value::Dict(entries) => {
+                // The legacy Root call accepted these fields. Silently dropping
+                // either would turn the user's proposal into a signed self-swap.
+                if pallet == "SubtensorModule"
+                    && function == "swap_coldkey"
+                    && chosen.fields.len() == 1
+                    && entries.iter().any(|(key, _)| {
+                        matches!(key, Value::Str(name) if name == "old_coldkey" || name == "swap_cost")
+                    })
+                {
+                    return Err(CoreError::Codec(
+                        "legacy swap_coldkey parameters are invalid for an immediate self-swap"
+                            .into(),
+                    ));
+                }
                 for field in &chosen.fields {
                     let name = field.name.as_deref().unwrap_or_default();
                     let item = entries
