@@ -903,7 +903,7 @@ class RpcSubstrate:
             )
             upgraded = (
                 expected_spec_version is not None
-                and await self.spec_version() != expected_spec_version
+                and await self.spec_version(await self.block_hash()) != expected_spec_version
             )
             will_broadcast = not (expired or reorganized or upgraded)
         except Exception as error:

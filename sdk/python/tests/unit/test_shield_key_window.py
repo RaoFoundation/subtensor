@@ -931,6 +931,7 @@ async def test_shield_carrier_refuses_runtime_changed_during_signing(monkeypatch
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
     substrate._shield_carrier_has_time = AsyncMock(return_value=True)
+    substrate.block_hash = AsyncMock(return_value="0xupgraded")
     substrate.spec_version = AsyncMock(return_value=500)
     nonce = await substrate.reserve_nonce_pair(key.ss58_address)
     result = await substrate.submit(
@@ -945,6 +946,7 @@ async def test_shield_carrier_refuses_runtime_changed_during_signing(monkeypatch
         wait_for_finalization=False,
     )
     assert result.error.name == "ShieldRuntimeChanged"
+    substrate.spec_version.assert_awaited_once_with("0xupgraded")
     assert result.data["submission_not_broadcast"]
     assert conn.sign_without_nonce_tracking.await_args.kwargs["expected_spec_version"] == 499
     conn.submit_extrinsic.assert_not_awaited()

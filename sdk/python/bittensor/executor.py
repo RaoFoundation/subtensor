@@ -1608,6 +1608,8 @@ class Executor:
                 if snapshot is not None
                 else {"shield_nonce_reserved": True}
             )
+            if isinstance(call, tuple):
+                call = await self.substrate.compose(call)
             if isinstance(call, CallBytes):
                 signing_options["expected_spec_version"] = call.spec_version
             # The inner extrinsic must still be valid in its carrier's block.
