@@ -76,4 +76,25 @@ async def test_swap_preflight_detects_hotkey_escrow_and_live_reservation():
         "the destination is the protocol's beta escrow account",
         "the destination is reserved by another coldkey's swap announcement",
     ]
-    assert warnings == ["the destination has conviction-lock records; active locks reject the swap"]
+    assert warnings == []
+
+
+@pytest.mark.parametrize("conviction,blocked", [(99, False), (100, True)])
+async def test_swap_preflight_uses_rolled_lock_conviction(conviction, blocked):
+    from bittensor.intents.coldkey import swap_destination_preflight
+
+    chain = SimpleNamespace(
+        storage_exists=AsyncMock(return_value=False),
+        query=AsyncMock(return_value=None),
+        constant=AsyncMock(return_value=None),
+        query_map=AsyncMock(return_value=[((1, SOURCE), {"locked_mass": 500})]),
+        runtime_call=AsyncMock(
+            return_value={"locked_mass": 0, "conviction": {"bits": conviction << 64}}
+        ),
+    )
+    blocks, warnings = await swap_destination_preflight(chain, DESTINATION, SOURCE, "head")
+    assert bool(blocks) is blocked
+    assert warnings == []
+    chain.runtime_call.assert_awaited_once_with(
+        "StakeInfoRuntimeApi", "get_coldkey_lock", [DESTINATION, 1], "head"
+    )

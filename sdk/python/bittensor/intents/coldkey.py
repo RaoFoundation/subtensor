@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .._generated import calls
+from .._generated.runtime_apis import StakeInfoRuntimeApi
 from .._transport.errors import StorageFunctionNotFound
 from ..balance import Balance
 from ..hashed import raw_bytes
@@ -65,8 +66,32 @@ async def swap_destination_preflight(
         locks = await substrate.query_map("SubtensorModule", "Lock", [destination], block_hash)
     except StorageFunctionNotFound:
         locks = ()
-    if locks:
-        warnings.append("the destination has conviction-lock records; active locks reject the swap")
+    # Match the v500 scan bound and dust threshold in the pallet's admission check.
+    if len(locks) > 128:
+        blocks.append("the destination has too many conviction-lock records for one swap")
+    elif not blocks:
+        netuids = {int(key[0]) for key, _ in locks}
+        for netuid in sorted(netuids):
+            rolled = await substrate.runtime_call(
+                *StakeInfoRuntimeApi.get_coldkey_lock, [destination, netuid], block_hash
+            )
+            if rolled is not None:
+                conviction = rolled["conviction"]
+                conviction_rao = (
+                    int(conviction["bits"]) >> 64
+                    if isinstance(conviction, dict)
+                    else int(conviction)
+                )
+                if int(rolled["locked_mass"]) >= 100 or conviction_rao >= 100:
+                    blocks.append(
+                        f"the destination has an active conviction lock on subnet {netuid}"
+                    )
+                    break
+        if len(netuids) < len(locks):
+            # This runtime API projects only the first row per subnet.
+            warnings.append(
+                "the destination has multiple locks on a subnet; the chain checks all rows"
+            )
     return blocks, warnings
 
 
