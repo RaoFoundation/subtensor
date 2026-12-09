@@ -449,9 +449,6 @@ class FakeSubstrate:
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         pass
 
-    def clear_nonce_cache(self, address: str) -> None:
-        pass
-
     async def sign_extrinsic(
         self,
         call,

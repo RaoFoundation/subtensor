@@ -276,10 +276,6 @@ class Substrate(Protocol):
         """Release a known abandoned local reservation without clearing other signers."""
         ...
 
-    def clear_nonce_cache(self, address: str) -> None:
-        """Forget an account's locally tracked nonces; the next one comes from the chain."""
-        ...
-
     async def sign_extrinsic(
         self,
         call,
@@ -745,9 +741,6 @@ class RpcSubstrate:
 
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         self.raw.release_nonce_reservation(address, first, count)
-
-    def clear_nonce_cache(self, address: str) -> None:
-        self.raw.clear_nonce_cache_for_account(address)
 
     async def sign_extrinsic(
         self,

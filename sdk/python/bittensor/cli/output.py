@@ -85,6 +85,13 @@ GLYPH_FACT = "·"  # an incidental progress fact
 # confirmation block. One width everywhere, so the cut always looks the same.
 RULE_WIDTH = 44
 
+# Help for a failure whose transaction may still land: the error's own retry
+# advice would invite a duplicate.
+_OUTCOME_UNKNOWN_HELP = (
+    "the outcome is unknown and the transaction may still land; check the account "
+    "or an explorer before resubmitting"
+)
+
 # print_json highlights through the console theme's json.* styles; rich's
 # defaults are loud (bold blue keys, green strings, red/green booleans).
 # Restyle them like a kv block: dim keys and punctuation, plain values.
@@ -584,7 +591,7 @@ class Output:
                 self._out.print()
             self._out.print(Text(title, style=STYLE_SECTION))
             for row in rows:
-                key, value = str(row[0]), str(row[1])
+                key, value = str(row[0]), _single_line_text(str(row[1]))
                 dim = len(row) > 2 and row[2] == "dim"
                 line = Text("  ", overflow="ignore", no_wrap=True)
                 line.append(key.ljust(width), style=STYLE_KEY)
@@ -2678,10 +2685,11 @@ class Output:
         error: ChainError,
         *,
         explorer_url: Optional[str] = None,
+        help: Optional[str] = None,
     ) -> None:
         """Render a :class:`ChainError` with the same rustc diagnostic anatomy
         used for failed ``ExtrinsicResult``s (code bracket, name, description,
-        help, docs, explain tip)."""
+        help, docs, explain tip). ``help`` replaces the error's remediation."""
         message = error.message
         if self.json_mode:
             payload = error.to_dict()
@@ -2705,7 +2713,7 @@ class Output:
             self._sub_diag("note", f"error `{error.name}`")
         if error.description and error.description != message:
             self._sub_diag("note", error.description)
-        self._sub_diag("help", error.remediation)
+        self._sub_diag("help", help or error.remediation)
         if error.docs_url:
             self._sub_diag("see", error.docs_url)
         if explorer_url:
@@ -2728,8 +2736,9 @@ class Output:
         ``note:`` adds the exact chain error, ``help:`` carries the fix, and the
         long-form explanation stays behind `btcli explain <code>`."""
         error = result.error
+        help = _OUTCOME_UNKNOWN_HELP if result.data.get("submission_outcome_unknown") else None
         if error is not None:
-            self.chain_error(error, explorer_url=result.explorer_url)
+            self.chain_error(error, explorer_url=result.explorer_url, help=help)
             return
         message = result.message
         header = Text()
@@ -2740,6 +2749,8 @@ class Output:
         body.style = STYLE_MESSAGE
         header.append_text(body)
         self._err.print(header)
+        if help:
+            self._sub_diag("help", help)
         if result.explorer_url:
             self._sub_diag("see", result.explorer_url)
 

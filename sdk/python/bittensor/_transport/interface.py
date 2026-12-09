@@ -1316,8 +1316,10 @@ class SubstrateConnection:
         self, extrinsic_hash: str, block_hash: str, finalized: bool
     ) -> InclusionReport:
         """Locate the extrinsic in its block and resolve its outcome from events."""
-        codec = await self._runtimes.codec_at(block_hash)
         raw = await self._session.request("chain_getBlock", [block_hash])
+        if raw is None:
+            raise ExtrinsicNotFound(f"block {block_hash} not found; it may have been pruned")
+        codec = await self._runtimes.codec_at(block_hash)
         block = raw["block"]
         block_number = int(block["header"]["number"], 16)
         extrinsic_idx: Optional[int] = None
