@@ -27,7 +27,7 @@ X_USERNAME = "bittensor"
 binding = "TOKENS"
 id = "8d61f7df5f9646e2982994f2752d30f7"
 
-# Strongly consistent, single-threaded progress and serialization per release key.
+# Strongly consistent per-release progress and shared OAuth token rotation.
 [[durable_objects.bindings]]
 name = "RELEASE_THREADS"
 class_name = "ReleaseThread"
@@ -35,3 +35,11 @@ class_name = "ReleaseThread"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ReleaseThread"]
+
+[[durable_objects.bindings]]
+name = "RELEASE_TOKENS"
+class_name = "ReleaseTokens"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["ReleaseTokens"]

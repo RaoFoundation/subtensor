@@ -5,6 +5,7 @@ import { postThread, type PostedTweet, refreshAccessToken, ThreadPostError, whoA
 export interface Env {
   TOKENS: KVNamespace;
   RELEASE_THREADS: DurableObjectNamespace;
+  RELEASE_TOKENS: DurableObjectNamespace;
   X_CLIENT_ID: string;
   X_CLIENT_SECRET: string;
   ADMIN_TOKEN: string;
@@ -18,12 +19,8 @@ export interface Env {
   X_USERNAME: string;
 }
 
-// KV layout. The refresh token rotates on every use, so we always write the new one before doing anything else.
+// One Durable Object owns token rotation. KV only seeds/reseeds the initial token.
 const KEY_CURRENT = "refresh_token";
-const KEY_PREVIOUS = "refresh_token_prev";
-const KEY_REFRESHED_AT = "refreshed_at";
-const KEY_LOCK = "refresh_lock";
-const LOCK_TTL_SECONDS = 60; // KV minimum
 const POSTED_TTL_SECONDS = 60 * 60 * 24 * 30;
 
 function json(body: unknown, status = 200): Response {
@@ -54,53 +51,75 @@ function xClient(env: Env): XClient {
 
 class LockedError extends Error {}
 
-/**
- * Refreshes the access token and stores the rotated refresh token in KV before returning.
- * Tries the current token, then the previous one, then re-reads the current one (another refresh may have won the race).
- */
-export async function refreshAndStore(env: Env): Promise<TokenPair> {
-  if (await env.TOKENS.get(KEY_LOCK)) throw new LockedError("a token refresh is already in progress, retry shortly");
-  await env.TOKENS.put(KEY_LOCK, "1", { expirationTtl: LOCK_TTL_SECONDS });
-  try {
-    const first = await env.TOKENS.get(KEY_CURRENT);
-    if (!first) throw new XError("no refresh token stored in KV", 500);
-    const tried = new Set<string>();
-    const candidates: (() => Promise<string | null>)[] = [
-      async () => first,
-      () => env.TOKENS.get(KEY_PREVIOUS),
-      () => env.TOKENS.get(KEY_CURRENT),
-    ];
+interface StoredTokens {
+  current: string;
+  previous?: string;
+  refreshedAt?: string;
+  uncertain?: boolean;
+}
+
+/** The sole writer of rotating OAuth tokens, shared by live posts, admin checks, and cron. */
+export class ReleaseTokens {
+  private state: DurableObjectState;
+  private env: Env;
+  private operation: Promise<Response> | null = null;
+
+  constructor(state: DurableObjectState, env: Env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(): Promise<Response> {
+    if (this.operation) return json({ error: "a token refresh is already in progress" }, 409);
+    const operation = this.refresh();
+    this.operation = operation;
+    try {
+      return await operation;
+    } finally {
+      if (this.operation === operation) this.operation = null;
+    }
+  }
+
+  private async refresh(): Promise<Response> {
+    const stored = await this.state.storage.get<StoredTokens>("tokens");
+    if (stored?.uncertain) {
+      return json({ error: "the last refresh had an uncertain outcome; reconcile the X session before retrying" }, 409);
+    }
+    if (stored) await this.state.storage.put("tokens", { ...stored, uncertain: true });
+    const current = stored?.current ?? (await this.env.TOKENS.get(KEY_CURRENT));
+    if (!current) throw new XError("no refresh token stored in the Durable Object or seed KV", 500);
+    const candidates = [current, stored?.previous].filter((token): token is string => typeof token === "string");
     let lastError: unknown = null;
-    for (const next of candidates) {
-      const candidate = await next();
-      if (!candidate || tried.has(candidate)) continue;
-      tried.add(candidate);
+    for (const candidate of new Set(candidates)) {
       let pair: TokenPair;
       try {
-        pair = await refreshAccessToken(xClient(env), candidate);
-      } catch (e) {
-        lastError = e;
+        pair = await refreshAccessToken(xClient(this.env), candidate);
+      } catch (error) {
+        lastError = error;
         continue;
       }
-      // Persist the rotated token first; the old one is dead as soon as X answered.
-      let stored = false;
-      for (let attempt = 0; attempt < 4 && !stored; attempt++) {
-        try {
-          await env.TOKENS.put(KEY_PREVIOUS, candidate);
-          await env.TOKENS.put(KEY_CURRENT, pair.refreshToken);
-          await env.TOKENS.put(KEY_REFRESHED_AT, new Date().toISOString());
-          stored = true;
-        } catch (e) {
-          lastError = e;
-        }
-      }
-      if (!stored) throw new XError("refreshed but could not store the new refresh token in KV", 500);
-      return pair;
+      const next = { current: pair.refreshToken, previous: candidate, refreshedAt: new Date().toISOString() };
+      await this.state.storage.put("tokens", next);
+      return json(pair);
+    }
+    if (stored) {
+      // A definitive rejection of the current token leaves a safely retryable previous-token fallback.
+      await this.state.storage.put("tokens", { ...stored, uncertain: false });
     }
     throw lastError instanceof Error ? lastError : new XError("token refresh failed", 502);
-  } finally {
-    await env.TOKENS.delete(KEY_LOCK);
   }
+}
+
+export async function refreshAndStore(env: Env): Promise<TokenPair> {
+  const stub = env.RELEASE_TOKENS.get(env.RELEASE_TOKENS.idFromName("release-tokens"));
+  const response = await stub.fetch("https://release-tokens.internal/");
+  const body = (await response.json()) as Partial<TokenPair> & { error?: string };
+  if (!response.ok) {
+    if (response.status === 409) throw new LockedError(body.error ?? "a token refresh is already in progress");
+    throw new XError(body.error ?? "token refresh failed", 502);
+  }
+  if (!body.accessToken || !body.refreshToken) throw new XError("token refresh returned an unexpected response", 502);
+  return body as TokenPair;
 }
 
 function errorResponse(e: unknown): Response {
@@ -183,17 +202,16 @@ export class ReleaseThread {
     try {
       const pair = await refreshAndStore(this.env);
       const posted = await postThread(pair.accessToken, tweets, this.env.X_USERNAME, fetch, progress.posted, (p) =>
-        save(p, false), async (p) => {
+        save(p, p.length === tweets.length), async (p) => {
           const next = { tweets, progress: { done: false, posted: p, inFlight: true } };
           await this.state.storage.put("thread", next);
           stored.progress = next.progress;
         },
       );
-      await save(posted, true);
       return json({ posted });
     } catch (e) {
       if (e instanceof ThreadPostError) {
-        const uncertain = e.message.includes("uncertain outcome") || e.message.includes("progress write failed");
+        const uncertain = e.uncertain;
         const next = { tweets, progress: { ...progress, inFlight: false, posted: e.posted, needsReconciliation: uncertain } };
         await this.state.storage.put("thread", next);
         return json({ error: e.message, posted: e.posted, resumable: !uncertain }, e.status === 402 ? 402 : 502);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import worker, { ReleaseThread, type Env } from "../src/index.ts";
+import worker, { ReleaseThread, ReleaseTokens, type Env } from "../src/index.ts";
 import { resetJwksCache } from "../src/oidc.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -59,6 +59,7 @@ function makeEnv(): Env & { store: Map<string, string> } {
     store,
     TOKENS,
     RELEASE_THREADS,
+    RELEASE_TOKENS: null as unknown as DurableObjectNamespace,
     X_CLIENT_ID: "id",
     X_CLIENT_SECRET: "secret",
     ADMIN_TOKEN: "admin",
@@ -69,6 +70,18 @@ function makeEnv(): Env & { store: Map<string, string> } {
     LIVE_REF: "refs/heads/main",
     X_USERNAME: "bittensor",
   };
+  let tokens: ReleaseTokens | undefined;
+  const tokenValues = new Map<string, unknown>();
+  env.RELEASE_TOKENS = {
+    idFromName: () => "shared",
+    get: () => {
+      tokens ??= new ReleaseTokens({ storage: {
+        get: async (k: string) => tokenValues.get(k),
+        put: async (k: string, v: unknown) => void tokenValues.set(k, v),
+      } } as DurableObjectState, env);
+      return tokens;
+    },
+  } as unknown as DurableObjectNamespace;
   return env;
 }
 
@@ -92,7 +105,7 @@ function installFetch(calls: Calls) {
       const payload = JSON.parse(String(init?.body));
       if (calls.failOnPost !== null && calls.posts.length === calls.failOnPost) {
         calls.failOnPost = null;
-        return new Response(JSON.stringify({ title: "Boom" }), { status: 500 });
+        return new Response(JSON.stringify({ title: "Boom" }), { status: 400 });
       }
       calls.posts.push(payload.text);
       calls.replies.push(payload.reply?.in_reply_to_tweet_id);
@@ -165,8 +178,11 @@ test("live post rotates the token before posting and chains replies", async () =
   assert.equal(res.status, 200);
   assert.deepEqual(calls.posts, ["one", "two", "three"]);
   assert.deepEqual(calls.replies, [undefined, "101", "102"]);
-  assert.equal(env.store.get("refresh_token"), "rt-1");
-  assert.equal(env.store.get("refresh_token_prev"), "rt-0");
+  assert.equal(env.store.get("refresh_token"), "rt-0");
+  const tokens = env.RELEASE_TOKENS.get(env.RELEASE_TOKENS.idFromName("shared")) as ReleaseTokens;
+  const durableTokens = await (tokens as unknown as { state: DurableObjectState }).state.storage.get<{ current: string; previous: string }>("tokens");
+  assert.equal(durableTokens?.current, "rt-1");
+  assert.equal(durableTokens?.previous, "rt-0");
   const again = await post(env, { tweets: ["one", "two", "three"], key: "k" }, mint());
   assert.equal(again.status, 409);
   assert.equal(calls.posts.length, 3);
@@ -248,6 +264,23 @@ test("admin reset clears Durable Object progress and its KV mirror", async () =>
   assert.deepEqual(calls.posts, ["one", "one"]);
 });
 
+test("an ambiguous server response requires reconciliation before retrying", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const response = await original(url, init);
+    if (String(url).endsWith("/2/tweets")) return new Response(response.body, { status: 500 });
+    return response;
+  }) as typeof fetch;
+  const env = makeEnv();
+  const body = { tweets: ["one", "two"], key: "k" };
+  assert.equal((await post(env, body, mint())).status, 502);
+  assert.equal((await post(env, body, mint())).status, 409);
+  assert.deepEqual(calls.posts, ["one"]);
+});
+
 test("a lost post response stops for reconciliation instead of retrying", async () => {
   resetJwksCache();
   const calls: Calls = { posts: [], replies: [], failOnPost: null };
@@ -267,6 +300,44 @@ test("a lost post response stops for reconciliation instead of retrying", async 
   assert.equal((await post(env, body, mint())).status, 502);
   assert.equal((await post(env, body, mint())).status, 409);
   assert.deepEqual(calls.posts, ["one"]);
+});
+
+test("the last tweet ID and completion are one durable checkpoint", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 200);
+  const stub = env.RELEASE_THREADS.get("posted:k") as ReleaseThread;
+  const state = (stub as unknown as { state: DurableObjectState }).state;
+  const stored = await state.storage.get<{ progress: { done: boolean; posted: unknown[] } }>("thread");
+  assert.equal(stored?.progress.done, true);
+  assert.equal(stored?.progress.posted.length, 1);
+});
+
+test("the shared token object serializes refresh across callers", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const original = globalThis.fetch;
+  let releaseRefresh!: () => void;
+  let refreshStarted!: () => void;
+  const blocked = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  const started = new Promise<void>((resolve) => { refreshStarted = resolve; });
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/oauth2/token")) {
+      refreshStarted();
+      await blocked;
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  const stub = env.RELEASE_TOKENS.get("shared") as ReleaseTokens;
+  const pending = Promise.all([stub.fetch(), stub.fetch()]);
+  await started;
+  releaseRefresh();
+  const responses = await pending;
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
 });
 
 test("admin check needs the admin token", async () => {

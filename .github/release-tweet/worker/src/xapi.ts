@@ -73,10 +73,12 @@ export interface PostedTweet {
 export class ThreadPostError extends Error {
   status: number;
   posted: PostedTweet[];
-  constructor(message: string, status: number, posted: PostedTweet[]) {
+  uncertain: boolean;
+  constructor(message: string, status: number, posted: PostedTweet[], uncertain = false) {
     super(message);
     this.status = status;
     this.posted = posted;
+    this.uncertain = uncertain;
   }
 }
 
@@ -118,6 +120,7 @@ export async function postThread(
         `posting tweet ${posted.length + 1} of ${tweets.length} had an uncertain outcome; reconcile it on X before retrying`,
         502,
         posted,
+        true,
       );
     }
     let json: { data?: { id?: string }; title?: string; detail?: string } = {};
@@ -128,7 +131,10 @@ export async function postThread(
     }
     if (!res.ok || !json.data?.id) {
       const why = [json.title, json.detail].filter(Boolean).join(": ") || `http ${res.status}`;
-      throw new ThreadPostError(`posting tweet ${posted.length + 1} of ${tweets.length} failed: ${why}`, res.status, posted);
+      // A 4xx response establishes rejection; transport, 5xx, or malformed success may still have committed.
+      const uncertain = res.status >= 500 || (res.ok && !json.data?.id);
+      const outcome = uncertain ? "had an uncertain outcome; reconcile it on X before retrying" : `was rejected: ${why}`;
+      throw new ThreadPostError(`posting tweet ${posted.length + 1} of ${tweets.length} ${outcome}`, res.status, posted, uncertain);
     }
     previous = json.data.id;
     posted.push({ id: previous, url: `https://x.com/${username}/status/${previous}` });
@@ -139,6 +145,7 @@ export async function postThread(
         `progress write failed after tweet ${posted.length} was accepted; reconcile it on X before retrying`,
         502,
         posted,
+        true,
       );
     }
   }
