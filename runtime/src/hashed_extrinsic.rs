@@ -291,6 +291,35 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 if account != signer || xt.0.function.is_self_contained() {
                     return Err(InvalidTransaction::BadProof.into());
                 }
+                ensure_within_mandatory_block_length(
+                    address,
+                    signature,
+                    extension,
+                    xt.0.function.encoded_size(),
+                )?;
+                let expected_binding = match signature {
+                    Signature::PqMlDsa44 { signer, .. } => crate::PqKeys::has_bound_pq_scheme(
+                        signer,
+                        pallet_pq_keys::PqScheme::MlDsa44,
+                    ),
+                    Signature::PqMlDsa65 { signer, .. } => crate::PqKeys::has_bound_pq_scheme(
+                        signer,
+                        pallet_pq_keys::PqScheme::MlDsa65,
+                    ),
+                    Signature::PqSlhDsaShake128s { signer, .. } => {
+                        crate::PqKeys::has_bound_pq_scheme(
+                            signer,
+                            pallet_pq_keys::PqScheme::SlhDsaShake128s,
+                        )
+                    }
+                    Signature::PqMlDsa65Reveal { signer, .. } => {
+                        crate::PqKeys::has_committed_alg(signer, pallet_pq_keys::KeyAlg::MlDsa65)
+                    }
+                    _ => false,
+                };
+                if !expected_binding {
+                    return Err(InvalidTransaction::BadProof.into());
+                }
                 let payload = (
                     subtensor_hashed::MIGRATED_TX_DOMAIN,
                     account,
@@ -359,35 +388,44 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                     },
                 });
             }
-            if let Signature::P384Rolling { pubkey, sig, next } = signature {
+            if let Signature::P384Rolling { pubkey, sig, next } = &*signature {
                 if pallet_pq_keys::EcFrozen::<Runtime>::get() {
                     return Err(InvalidTransaction::Call.into());
                 }
-                if let Address::Id(account) = address {
+                if let Address::Id(account) = &*address {
+                    if xt.0.function.is_self_contained() || next.is_zero() {
+                        return Err(InvalidTransaction::BadProof.into());
+                    }
+                    ensure_within_mandatory_block_length(
+                        address,
+                        signature,
+                        extension,
+                        xt.0.function.encoded_size(),
+                    )?;
                     let next_commitment = pallet_pq_keys::KeyCommitment {
                         alg: pallet_pq_keys::KeyAlg::P384Rolling,
                         hash: *next,
                     };
-                    if xt.0.function.is_self_contained()
-                        || pallet_pq_keys::PqCommitmentOf::<Runtime>::get(&*account)
-                            == Some(next_commitment)
+                    let Some(current) = pallet_pq_keys::PqCommitmentOf::<Runtime>::get(account)
+                    else {
+                        return Err(InvalidTransaction::BadProof.into());
+                    };
+                    if current.alg != pallet_pq_keys::KeyAlg::P384Rolling
+                        || current.hash.is_zero()
+                        || current == next_commitment
                     {
                         return Err(InvalidTransaction::BadProof.into());
                     }
                     let payload = (
                         subtensor_hashed::MIGRATED_TX_DOMAIN,
-                        &*account,
+                        account,
                         &xt.0.function,
                         &extension.0,
                         extension.0.implicit()?,
-                    );
-                    if !crate::PqKeys::verify_p384_signature(
-                        account,
-                        pubkey,
-                        sig,
-                        &payload.encode(),
-                        *next,
-                    ) {
+                    )
+                        .encode();
+                    if !crate::PqKeys::verify_p384_signature(account, pubkey, sig, &payload, *next)
+                    {
                         return Err(InvalidTransaction::BadProof.into());
                     }
                     return Ok(CheckedExtrinsic {
@@ -412,12 +450,21 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                 sig,
                 next_alg,
                 next_hash,
-            } = signature
+            } = &*signature
             {
                 if pallet_pq_keys::EcFrozen::<Runtime>::get() {
                     return Err(InvalidTransaction::Call.into());
                 }
-                if let Address::Id(account) = address {
+                if let Address::Id(account) = &*address {
+                    if xt.0.function.is_self_contained() {
+                        return Err(InvalidTransaction::BadProof.into());
+                    }
+                    ensure_within_mandatory_block_length(
+                        address,
+                        signature,
+                        extension,
+                        xt.0.function.encoded_size(),
+                    )?;
                     let Some(alg) = pallet_pq_keys::KeyAlg::from_byte(*next_alg) else {
                         return Err(InvalidTransaction::BadProof.into());
                     };
@@ -425,25 +472,32 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                         alg,
                         hash: *next_hash,
                     };
-                    if xt.0.function.is_self_contained()
-                        || !pallet_pq_keys::supported_commitment(&next_commitment)
-                        || pallet_pq_keys::PqCommitmentOf::<Runtime>::get(&*account)
-                            == Some(next_commitment)
+                    if !pallet_pq_keys::supported_commitment(&next_commitment) {
+                        return Err(InvalidTransaction::BadProof.into());
+                    }
+                    let Some(current) = pallet_pq_keys::PqCommitmentOf::<Runtime>::get(account)
+                    else {
+                        return Err(InvalidTransaction::BadProof.into());
+                    };
+                    if current.alg != pallet_pq_keys::KeyAlg::P384Rolling
+                        || current.hash.is_zero()
+                        || current == next_commitment
                     {
                         return Err(InvalidTransaction::BadProof.into());
                     }
                     let payload = (
                         subtensor_hashed::MIGRATED_TX_DOMAIN,
-                        &*account,
+                        account,
                         &xt.0.function,
                         &extension.0,
                         extension.0.implicit()?,
-                    );
+                    )
+                        .encode();
                     if !crate::PqKeys::verify_p384_transition_signature(
                         account,
                         pubkey,
                         sig,
-                        &payload.encode(),
+                        &payload,
                         next_commitment,
                     ) {
                         return Err(InvalidTransaction::BadProof.into());

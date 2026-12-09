@@ -105,7 +105,7 @@ fn development_authority_suris(
         crate::pq_author_rpc::derive_role_suri(&base, label, role)
             .expect("valid development authority URI")
     };
-    (suri("aura"), suri("grandpa"))
+    (suri("aura").to_string(), suri("grandpa").to_string())
 }
 
 /// Disposable role-specific development keys derived by the same path as the node keystore.

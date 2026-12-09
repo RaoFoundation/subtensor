@@ -1014,7 +1014,7 @@ def submit_proof_package(
             if frozen and scheme == "p384-rolling":
                 raise ValueError(
                     "P-384 rolling migration is disabled while EcFrozen is active; "
-                    "migrate to ml-dsa-65 or slh-dsa-shake-128s"
+                    "migrate to hashed-sr25519, hashed-ed25519, or ml-dsa-65"
                 )
 
         if kind == "ledger":
@@ -2429,7 +2429,7 @@ def migrate_seed(
         if frozen and migration_type == "p384-rolling":
             raise ValueError(
                 "P-384 rolling migration is disabled while EcFrozen is active; "
-                "migrate to ml-dsa-65 or slh-dsa-shake-128s"
+                "migrate to hashed-sr25519, hashed-ed25519, or ml-dsa-65"
             )
         app_ctx.output.detail(
             "Derived PQ migration", {"address": target, "derivation_path": derivation_path}

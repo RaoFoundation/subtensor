@@ -3,12 +3,14 @@ name: PQ guest reproducibility
 on:
   pull_request:
     paths:
+      - .github/workflows/pq-guest-reproducibility.yml
       - tools/pq-migration-prover/**
       - sdk/bittensor-core/guests/**
       - pallets/pq-keys/src/risc0.rs
   push:
     branches: [main]
     paths:
+      - .github/workflows/pq-guest-reproducibility.yml
       - tools/pq-migration-prover/**
       - sdk/bittensor-core/guests/**
       - pallets/pq-keys/src/risc0.rs

@@ -377,3 +377,255 @@ def test_seed_migration_rejects_overlong_suri_path_before_creating_wallet(tmp_pa
             )
         assert exc.value.exit_code == 1
         assert not (tmp_path / "should_not_exist").exists()
+
+
+# Concurrent wallet saves must never allow a losing writer to unlink the successful writer's
+# encrypted signing key.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_concurrent_wallet_saves_never_delete_winners_secret_key(tmp_path, monkeypatch):
+    import threading
+
+    from bittensor import wallets
+    from bittensor.keyfiles import Keyfile
+
+    # 1. Two concurrent threads racing on an empty destination: exactly one succeeds,
+    #    one raises FileExistsError, and BOTH encrypted secret + public files remain intact.
+    dest = Wallet("race_wallet", path=str(tmp_path))
+    kp1 = wallets.Keypair.from_migrated_seed(
+        bytes([11]) * 32, bytes([0xCC]) * 32, wallets.CRYPTO_HASHED
+    )
+    kp2 = wallets.Keypair.from_migrated_seed(
+        bytes([22]) * 32, bytes([0xCC]) * 32, wallets.CRYPTO_HASHED
+    )
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+
+    def worker(kp, pw):
+        barrier.wait()
+        try:
+            pq_migration.save_migrated_rotating_wallet(kp, dest, pw, overwrite=False)
+            outcomes.append(pw)
+        except FileExistsError:
+            outcomes.append("exists")
+
+    t1 = threading.Thread(target=worker, args=(kp1, "pw1"))
+    t2 = threading.Thread(target=worker, args=(kp2, "pw2"))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert outcomes.count("exists") == 1
+    winner_pw = next(o for o in outcomes if o != "exists")
+    secret_path = Path(dest.coldkey_file.path)
+    pub_path = Path(dest.coldkeypub_file.path)
+    assert secret_path.is_file()
+    assert pub_path.is_file()
+    unlocked = dest.get_coldkey(password=winner_pw)
+    assert unlocked.ss58_address == kp1.ss58_address
+
+    # 2. Even if an external unlocked writer creates secret_path right before
+    #    _write_data(..., overwrite=False), FileExistsError must NOT unlink it.
+    dest2 = Wallet("external_race", path=str(tmp_path))
+    secret_path2 = Path(dest2.coldkey_file.path)
+    real_write = Keyfile._write_data
+
+    def simulate_external_winner(self, data, overwrite=False):
+        if Path(self.path) == secret_path2 and not overwrite:
+            secret_path2.parent.mkdir(parents=True, exist_ok=True)
+            secret_path2.write_bytes(b"winner-encrypted-secret")
+            raise FileExistsError(str(secret_path2))
+        return real_write(self, data, overwrite=overwrite)
+
+    monkeypatch.setattr(Keyfile, "_write_data", simulate_external_winner)
+    with pytest.raises(FileExistsError):
+        pq_migration.save_migrated_rotating_wallet(kp1, dest2, "pw1", overwrite=False)
+    assert secret_path2.read_bytes() == b"winner-encrypted-secret"
+
+
+# Migrated encrypted rotating hotkeys must unlock unattended through WalletSigner with an
+# explicit password or password_file without triggering an interactive prompt.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_encrypted_migrated_rotating_hotkey_signs_unattended_via_wallet_signer(
+    tmp_path, monkeypatch
+):
+    import getpass
+
+    from bittensor import signing, wallets
+
+    monkeypatch.setattr(
+        getpass, "getpass", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("prompted"))
+    )
+    wallet = Wallet("validator_hk", hotkey="miner_hk", path=str(tmp_path))
+    permanent = bytes([0x55]) * 32
+    kp = wallets.Keypair.from_migrated_seed(bytes([0x66]) * 32, permanent, wallets.CRYPTO_HASHED)
+    pq_migration.save_migrated_rotating_wallet(kp, wallet, "hotkey-secret", role="hotkey")
+    assert wallet.hotkey_file.is_encrypted()
+
+    # 1. Explicit password unlocks and signs without prompting.
+    signer = signing.WalletSigner(wallet, "hotkey", password="hotkey-secret")
+    gen0 = signer.at_generation(0)
+    assert gen0.ss58_address == kp.ss58_address
+    assert len(gen0.sign_hashed(b"unattended-hotkey-tx")) > 0
+    assert len(signer.at_generation(1).sign(b"unattended-hotkey-msg")) > 0
+
+    # 2. Password file unlocks and signs without prompting.
+    pw_file = tmp_path / "hk.pw"
+    pw_file.write_text("hotkey-secret\n")
+    signer2 = signing.WalletSigner(wallet, "hotkey", password_file=str(pw_file))
+    assert signer2.at_generation(0).ss58_address == kp.ss58_address
+
+    # 3. Wrong password fails cleanly with ValueError instead of prompting.
+    signer_bad = signing.WalletSigner(wallet, "hotkey", password="wrong")
+    with pytest.raises(ValueError, match="wrong password"):
+        signer_bad.at_generation(0)
+
+
+def test_resolve_h160_mapped_account_uses_finalized_head_and_propagates_errors():
+    import asyncio
+
+    h160 = "0x" + "ab" * 20
+    alias_account = ss58_encode(bytes([0x77]) * 32)
+    seen: list[tuple[str, str, list[str], str | None]] = []
+
+    class FinalizedSubstrate:
+        async def get_chain_finalised_head(self):
+            return "0x" + "11" * 32
+
+        async def query(self, module, storage_fn, params, *, block_hash=None):
+            seen.append((module, storage_fn, list(params), block_hash))
+            return alias_account
+
+    mapped, is_alias = asyncio.run(
+        pq_migration.resolve_h160_mapped_account(FinalizedSubstrate(), h160)
+    )
+    assert mapped == alias_account
+    assert is_alias is True
+    assert seen == [("HashedAccounts", "EvmAliases", [h160], "0x" + "11" * 32)]
+
+    class FailingSubstrate:
+        async def get_chain_finalised_head(self):
+            return "0x" + "22" * 32
+
+        async def query(self, module, storage_fn, params, *, block_hash=None):
+            raise ConnectionError("RPC unavailable")
+
+    with pytest.raises(ConnectionError, match="RPC unavailable"):
+        asyncio.run(pq_migration.resolve_h160_mapped_account(FailingSubstrate(), h160))
+
+
+def test_verify_hashed_authorization_preserves_legacy_five_arg_backend(monkeypatch):
+    from bittensor import sp_core
+
+    calls: list[tuple] = []
+
+    def legacy_five_arg(proof, payload, descriptor, generation, expected_commitment):
+        calls.append((proof, payload, descriptor, generation, expected_commitment))
+        return True
+
+    fake_backend = SimpleNamespace(verify_hashed_authorization=legacy_five_arg)
+    monkeypatch.setattr(sp_core, "_backend", fake_backend)
+
+    # Omitting account calls the 5-arg signature compatible with bittensor-core 0.1.17.
+    assert sp_core.verify_hashed_authorization(b"p", b"m", b"d", 0, b"c") is True
+    assert len(calls) == 1
+
+    # Passing an explicit account against an older 5-arg backend raises a clear RuntimeError.
+    with pytest.raises(RuntimeError, match="bittensor-core"):
+        sp_core.verify_hashed_authorization(b"p", b"m", b"d", 0, b"c", account=bytes(32))
+
+
+def test_rollback_isolates_secondary_errors_and_preserves_secret_permissions(tmp_path, monkeypatch):
+    import stat
+
+    from bittensor import wallets
+    from bittensor.keyfiles import Keyfile
+
+    dest = Wallet("rollback_mode", path=str(tmp_path))
+    kp1 = wallets.Keypair.from_migrated_seed(
+        bytes([1]) * 32, bytes([0xDD]) * 32, wallets.CRYPTO_HASHED
+    )
+    kp2 = wallets.Keypair.from_migrated_seed(
+        bytes([2]) * 32, bytes([0xDD]) * 32, wallets.CRYPTO_HASHED
+    )
+    pq_migration.save_migrated_rotating_wallet(kp1, dest, "pw1")
+    secret_path = Path(dest.coldkey_file.path)
+    pub_path = Path(dest.coldkeypub_file.path)
+    orig_secret = secret_path.read_bytes()
+    orig_pub = pub_path.read_bytes()
+
+    # Force Keyfile._write_data to fail on second write and on rollback so fallback runs.
+    # Also ensure one file's restore error neither skips the other nor masks the root error.
+    real_write = Keyfile._write_data
+    write_count = {"n": 0}
+
+    def fail_second_and_rollback(self, data, overwrite=False):
+        write_count["n"] += 1
+        if write_count["n"] == 1:
+            return real_write(self, data, overwrite=overwrite)
+        raise OSError("primary durability failure")
+
+    monkeypatch.setattr(Keyfile, "_write_data", fail_second_and_rollback)
+    # Remove secret file permission safeguard before fallback to verify 0o600 is enforced.
+    secret_path.chmod(0o644)
+    with pytest.raises(OSError, match="primary durability failure"):
+        pq_migration.save_migrated_rotating_wallet(kp2, dest, "pw2", overwrite=True)
+    assert secret_path.read_bytes() == orig_secret
+    assert pub_path.read_bytes() == orig_pub
+    assert stat.S_IMODE(secret_path.stat().st_mode) == 0o600
+
+    # Secondary exception restoring one file must not skip the other or mask the original error.
+    restored: list[Path] = []
+
+    def flaky_restore(path, contents, *, is_secret=False):
+        restored.append(path)
+        if path == pub_path:
+            raise OSError("secondary restore failure")
+        pq_migration._restore_wallet_file.__wrapped__ if hasattr(
+            pq_migration._restore_wallet_file, "__wrapped__"
+        ) else None
+
+    monkeypatch.setattr(pq_migration, "_restore_wallet_file", flaky_restore)
+    pq_migration._rollback_modified_files(
+        {pub_path, secret_path}, {pub_path: orig_pub, secret_path: orig_secret}, secret_path
+    )
+    assert set(restored) == {pub_path, secret_path}
+
+
+def test_pyo3_exposes_distinct_evm_path_and_default_evm_path():
+    str_path = bittensor_core.evm_path(0)
+    vec_path = bittensor_core.default_evm_path(0)
+    assert isinstance(str_path, str)
+    assert str_path == "m/44'/60'/0'/0/0"
+    assert isinstance(vec_path, list)
+    assert len(vec_path) == 5
+    assert all(isinstance(part, int) for part in vec_path)
+
+
+def test_recover_pq_rejects_ml_dsa_44_before_dry_run_or_mnemonic_generation(tmp_path, monkeypatch):
+    import typer
+
+    from bittensor.cli.commands import wallet as wallet_cmd
+
+    target = ss58_encode(bytes([0x99]) * 32)
+    for dry_run in (True, False):
+        ctx = SimpleNamespace(
+            wallet_path=str(tmp_path),
+            dry_run=dry_run,
+            output=Mock(),
+            run=Mock(side_effect=AssertionError("must reject before RPC")),
+            confirm=Mock(side_effect=AssertionError("must reject before confirm")),
+        )
+        cli_ctx = SimpleNamespace(obj=ctx)
+        monkeypatch.setattr(wallet_cmd, "ctx_of", lambda c: c.obj)
+        with pytest.raises(typer.Exit) as exc:
+            wallet_cmd.recover_pq(
+                cli_ctx,
+                target=target,
+                migration_type="ml-dsa-44",
+                pq_wallet_name="bad_rec",
+                prepare_only=True,
+            )
+        assert exc.value.exit_code == 2
+        ctx.output.mnemonic.assert_not_called()
+        ctx.output.detail.assert_not_called()
+        assert not (tmp_path / "bad_rec").exists()

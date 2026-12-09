@@ -14,7 +14,7 @@ hotkey that granted them. Check current delegations with
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.remove_proxy`](/code/pallets/proxy/src/lib.rs#L360-L371) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.remove_proxy`](/code/pallets/proxy/src/lib.rs#L365-L376) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("remove_proxy", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.remove_proxy` — [`pallets/proxy/src/lib.rs#L362`](/code/pallets/proxy/src/lib.rs#L360-L371):
+`Proxy.remove_proxy` — [`pallets/proxy/src/lib.rs#L367`](/code/pallets/proxy/src/lib.rs#L365-L376):
 
 ```rust
 #[pallet::call_index(2)]
@@ -82,6 +82,6 @@ pub fn remove_proxy(
 }
 ```
 
-Delegates to [`remove_proxy_delegate`](/code/pallets/proxy/src/lib.rs#L1251).
+Delegates to [`remove_proxy_delegate`](/code/pallets/proxy/src/lib.rs#L1260).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

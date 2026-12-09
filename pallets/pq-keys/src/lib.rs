@@ -150,12 +150,25 @@ pub struct KeyCommitment {
 }
 
 impl KeyAlg {
+    /// Non-colliding protocol tag shared by commitments, transitions, and ZK proof journals.
+    ///
+    /// Rotating V1 keys reserve bytes 3 (`Sr25519`) and 4 (`Ed25519`); `MlDsa44` maps to
+    /// `PQ_SCHEME_ML_DSA_44` (5) rather than its SCALE discriminant.
+    pub const fn protocol_byte(self) -> u8 {
+        match self {
+            Self::P384Rolling => 0,
+            Self::MlDsa65 => 1,
+            Self::SlhDsaShake128s => 2,
+            Self::MlDsa44 => crate::PQ_SCHEME_ML_DSA_44,
+        }
+    }
+
     pub fn from_byte(byte: u8) -> Option<Self> {
         match byte {
             0 => Some(Self::P384Rolling),
             1 => Some(Self::MlDsa65),
             2 => Some(Self::SlhDsaShake128s),
-            3 => Some(Self::MlDsa44),
+            crate::PQ_SCHEME_ML_DSA_44 => Some(Self::MlDsa44),
             _ => None,
         }
     }
@@ -1351,8 +1364,18 @@ pub mod pallet {
 
         pub fn is_non_ecc_pq_bound(account: &T::AccountId) -> bool {
             PqKeyOf::<T>::contains_key(account)
-                || PqCommitmentOf::<T>::get(account)
-                    .is_some_and(|commitment| commitment.alg == KeyAlg::MlDsa65)
+                || PqCommitmentOf::<T>::get(account).is_some_and(|commitment| {
+                    commitment.alg == KeyAlg::MlDsa65 && !commitment.hash.is_zero()
+                })
+        }
+
+        pub fn has_bound_pq_scheme(account: &T::AccountId, scheme: PqScheme) -> bool {
+            PqKeyOf::<T>::get(account).is_some_and(|bound| bound.scheme == scheme)
+        }
+
+        pub fn has_committed_alg(account: &T::AccountId, alg: KeyAlg) -> bool {
+            PqCommitmentOf::<T>::get(account)
+                .is_some_and(|commitment| commitment.alg == alg && !commitment.hash.is_zero())
         }
 
         pub fn is_migrated(account: &T::AccountId) -> bool {
@@ -2091,13 +2114,14 @@ pub mod pallet {
             payload: &[u8],
             next: sp_core::H256,
         ) -> bool {
-            if EcFrozen::<T>::get() {
+            if EcFrozen::<T>::get() || next.is_zero() {
                 return false;
             }
             let Some(commitment) = PqCommitmentOf::<T>::get(account) else {
                 return false;
             };
             commitment.alg == KeyAlg::P384Rolling
+                && !commitment.hash.is_zero()
                 && Self::h160_commitment_account(account, commitment).is_ok()
                 && next != commitment.hash
                 && key_commitment(KeyAlg::P384Rolling, public).hash == commitment.hash
@@ -2118,6 +2142,7 @@ pub mod pallet {
                 return false;
             };
             commitment.alg == KeyAlg::P384Rolling
+                && !commitment.hash.is_zero()
                 && Self::h160_commitment_account(account, commitment).is_ok()
                 && supported_commitment(&next)
                 && next != commitment
@@ -2126,7 +2151,7 @@ pub mod pallet {
                     public,
                     signature,
                     payload,
-                    next.alg as u8,
+                    next.alg.protocol_byte(),
                     &next.hash,
                 )
         }
@@ -2141,6 +2166,7 @@ pub mod pallet {
                 return false;
             };
             if commitment.alg != KeyAlg::MlDsa65
+                || commitment.hash.is_zero()
                 || Self::h160_commitment_account(account, commitment).is_err()
                 || key_commitment(KeyAlg::MlDsa65, public).hash != commitment.hash
                 || !valid_public_key(PqScheme::MlDsa65, public)

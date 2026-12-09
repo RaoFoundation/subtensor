@@ -596,3 +596,88 @@ fn unsupported_commitment_leaves_the_owner_free_to_migrate_and_reveal() {
         );
     });
 }
+
+#[test]
+fn zero_commitments_are_rejected_and_mldsa44_uses_non_colliding_protocol_tag() {
+    use crate::{KEY_ALG_HASHED_V1_SR25519, PQ_SCHEME_ML_DSA_44};
+
+    // #30: KeyAlg::MlDsa44 maps to PQ_SCHEME_ML_DSA_44 (5), never colliding with HashedV1 Sr25519 (3).
+    assert_eq!(KeyAlg::P384Rolling.protocol_byte(), 0);
+    assert_eq!(KeyAlg::MlDsa65.protocol_byte(), 1);
+    assert_eq!(KeyAlg::SlhDsaShake128s.protocol_byte(), 2);
+    assert_eq!(KeyAlg::MlDsa44.protocol_byte(), PQ_SCHEME_ML_DSA_44);
+    assert_ne!(KeyAlg::MlDsa44.protocol_byte(), KEY_ALG_HASHED_V1_SR25519);
+    assert_eq!(KeyAlg::from_byte(KEY_ALG_HASHED_V1_SR25519), None);
+    assert_eq!(
+        KeyAlg::from_byte(PQ_SCHEME_ML_DSA_44),
+        Some(KeyAlg::MlDsa44)
+    );
+
+    let sample = [0x44u8; 32];
+    let mut expected_preimage = Vec::new();
+    expected_preimage.extend_from_slice(crate::KEY_COMMITMENT_DOMAIN);
+    expected_preimage.push(PQ_SCHEME_ML_DSA_44);
+    expected_preimage.extend_from_slice(&sample);
+    assert_eq!(
+        key_commitment(KeyAlg::MlDsa44, &sample).hash,
+        sp_core::H256(sp_io::hashing::blake2_256(&expected_preimage))
+    );
+
+    // #13: Zero commitments are rejected across binding, rolling, transition, and readiness checks.
+    new_test_ext().execute_with(|| {
+        let owner = account(88);
+        let zero_ml = KeyCommitment {
+            alg: KeyAlg::MlDsa65,
+            hash: sp_core::H256::zero(),
+        };
+        let zero_p384 = KeyCommitment {
+            alg: KeyAlg::P384Rolling,
+            hash: sp_core::H256::zero(),
+        };
+        assert!(!supported_commitment(&zero_ml));
+        assert!(!supported_commitment(&zero_p384));
+        assert_noop!(
+            PqKeys::bind_with_commitment(RuntimeOrigin::signed(owner.clone()), zero_ml),
+            Error::<Test>::UnsupportedKeyAlgorithm
+        );
+        assert_noop!(
+            PqKeys::bind_with_commitment(RuntimeOrigin::signed(owner.clone()), zero_p384),
+            Error::<Test>::UnsupportedKeyAlgorithm
+        );
+
+        // Even if corrupted storage held a zero MlDsa65 commitment, it does not satisfy freeze readiness.
+        PqCommitmentOf::<Test>::insert(&owner, zero_ml);
+        assert!(!PqKeys::is_non_ecc_pq_bound(&owner));
+        PqCommitmentOf::<Test>::remove(&owner);
+
+        // P-384 rotation and transition reject a zero successor commitment.
+        let secret = derive_p384_scalar(&[77; 32], 0).unwrap();
+        let pub0 = p384_public_from_scalar(&secret);
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(owner.clone()),
+            key_commitment(KeyAlg::P384Rolling, &pub0),
+        ));
+        let sig_zero = sign_p384_rolling(&secret, b"payload", &sp_core::H256::zero()).unwrap();
+        assert!(!PqKeys::verify_p384_signature(
+            &owner,
+            &pub0,
+            &sig_zero,
+            b"payload",
+            sp_core::H256::zero(),
+        ));
+        let sig_trans_zero = sign_p384_rolling_transition(
+            &secret,
+            b"payload",
+            KeyAlg::MlDsa65.protocol_byte(),
+            &sp_core::H256::zero(),
+        )
+        .unwrap();
+        assert!(!PqKeys::verify_p384_transition_signature(
+            &owner,
+            &pub0,
+            &sig_trans_zero,
+            b"payload",
+            zero_ml,
+        ));
+    });
+}

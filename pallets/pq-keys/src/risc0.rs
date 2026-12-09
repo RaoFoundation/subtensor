@@ -90,8 +90,11 @@ fn decode_receipt_any(
     proof: &[u8],
     image_ids: &[[u8; 32]],
 ) -> Option<SuccinctReceipt<ReceiptClaim>> {
+    if journal.is_empty() {
+        return None;
+    }
     let (inner, encoded_journal) = decode_envelope(proof)?;
-    if !journal.is_empty() && encoded_journal.bytes.as_slice() != journal {
+    if encoded_journal.bytes.as_slice() != journal {
         return None;
     }
     let claim_digest = inner.claim.digest();
@@ -123,12 +126,15 @@ pub fn verify_image_any(journal: &[u8], proof: &[u8], image_ids: &[[u8; 32]]) ->
 
 /// Statement bytes are the protocol journal bytes, not SCALE enum discriminants.
 pub fn verify_statement(statement: u8, journal: &[u8], proof: &[u8]) -> bool {
-    let image_id = match statement {
-        0 | 1 => RISC0_MIGRATION_IMAGE_ID,
-        2 => RISC0_LEDGER_SEED_IMAGE_ID,
-        0x10 => RISC0_EVM_SEED_IMAGE_ID,
+    let (image_id, expected_len, statement_offset) = match statement {
+        0 | 1 => (RISC0_MIGRATION_IMAGE_ID, 98, 32),
+        2 => (RISC0_LEDGER_SEED_IMAGE_ID, 98, 32),
+        0x10 => (RISC0_EVM_SEED_IMAGE_ID, 86, 20),
         _ => return false,
     };
+    if journal.len() != expected_len || journal.get(statement_offset).copied() != Some(statement) {
+        return false;
+    }
     verify_image_any(
         journal,
         proof,

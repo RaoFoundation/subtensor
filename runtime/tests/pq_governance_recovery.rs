@@ -1376,3 +1376,609 @@ fn immediate_aura_swap_refreshes_and_clears_stale_mev_shield_keys() {
         assert_eq!(pallet_shield::NextKeyExpiresAt::<Runtime>::get(), None);
     });
 }
+
+// A third party associating an unowned address as its hotkey must not block the target
+// account from binding a PQ key before EcFrozen.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn hostile_hotkey_association_cannot_block_pre_freeze_pq_binding() {
+    use frame_support::assert_ok;
+
+    let sudo_pair = sr25519::Pair::from_seed(&[0xc1; 32]);
+    let sudo = AccountId::from(sudo_pair.public());
+    let attacker = AccountId::new([0xc2; 32]);
+    let victim = AccountId::new([0xc3; 32]);
+
+    new_ext(sudo).execute_with(|| {
+        let _ = Balances::make_free_balance_be(&attacker, TaoBalance::new(10_000_000_000));
+        let _ = Balances::make_free_balance_be(&victim, TaoBalance::new(10_000_000_000));
+        // Classical attacker associates victim as its hotkey without victim's consent.
+        assert_ok!(pallet_subtensor::Pallet::<Runtime>::try_associate_hotkey(
+            RuntimeOrigin::signed(attacker.clone()),
+            victim.clone(),
+        ));
+        assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&victim), attacker);
+        // Victim can still bind its own ML-DSA-65 commitment pre-freeze!
+        let pq_pub = ml_dsa_65_public_from_seed(&[0xc4; 32]);
+        let commitment = pallet_pq_keys::key_commitment(pallet_pq_keys::KeyAlg::MlDsa65, &pq_pub);
+        assert_ok!(PqKeys::bind_with_commitment(
+            RuntimeOrigin::signed(victim.clone()),
+            commitment,
+        ));
+        assert!(PqKeys::is_non_ecc_pq_bound(&victim));
+    });
+}
+
+// Nested hashed ML-DSA multisig Sudo approved by freeze readiness must be able to execute
+// its complete inner+outer approval sequence and reverse EcFrozen while HashedAccounts is paused.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn nested_hashed_mldsa_multisig_sudo_can_reverse_freeze_while_paused() {
+    use frame_support::assert_ok;
+    use node_subtensor_runtime::Multisig;
+
+    let make_mldsa = |tag: u8| {
+        (0u32..256)
+            .map(|attempt| {
+                let mut seed = [tag; 32];
+                seed[..4].copy_from_slice(&attempt.to_le_bytes());
+                let public = subtensor_hashed::mldsa::public_key_from_seed(&seed).unwrap();
+                let desc = subtensor_hashed::mldsa::Descriptor {
+                    version: 2,
+                    algorithm: subtensor_hashed::mldsa::ALGORITHM,
+                    initial_commitment: subtensor_hashed::mldsa::commitment(&public),
+                };
+                (seed, public, desc)
+            })
+            .find(|(_, _, desc)| {
+                subtensor_hashed::mldsa::rejects_legacy_public_keys(
+                    &subtensor_hashed::mldsa::account_id(desc),
+                )
+            })
+            .expect("admissible hashed ML-DSA account")
+    };
+
+    let (seed_a, pub_a, desc_a) = make_mldsa(0xd1);
+    let (seed_b, pub_b, desc_b) = make_mldsa(0xd2);
+    let (seed_c, pub_c, desc_c) = make_mldsa(0xd3);
+    let acct_a = AccountId::new(subtensor_hashed::mldsa::account_id(&desc_a));
+    let acct_b = AccountId::new(subtensor_hashed::mldsa::account_id(&desc_b));
+    let acct_c = AccountId::new(subtensor_hashed::mldsa::account_id(&desc_c));
+
+    let mut inner_members = vec![acct_a.clone(), acct_b.clone()];
+    inner_members.sort();
+    let inner_ms = Multisig::multi_account_id(&inner_members, 2);
+
+    let mut outer_members = vec![inner_ms.clone(), acct_c.clone()];
+    outer_members.sort();
+    let outer_ms = Multisig::multi_account_id(&outer_members, 2);
+
+    let sign_hashed_mldsa = |account: &AccountId,
+                             seed: &[u8; 32],
+                             public_key: [u8; 1952],
+                             desc: &subtensor_hashed::mldsa::Descriptor,
+                             call: RuntimeCall,
+                             nonce: u32| {
+        let ext = extension(nonce);
+        let payload = (&call, &ext, ext.implicit().expect("implicit")).encode();
+        let mut next_seed = *seed;
+        next_seed[31] ^= 0xff;
+        let next_pub = subtensor_hashed::mldsa::public_key_from_seed(&next_seed).unwrap();
+        let header = subtensor_hashed::mldsa::Header {
+            account: *account.as_ref(),
+            version: subtensor_hashed::mldsa::VERSION,
+            algorithm: desc.algorithm,
+            generation: 0,
+            public_key,
+            next_commitment: subtensor_hashed::mldsa::commitment(&next_pub),
+        };
+        let signed = header.sign(seed, &payload, &[7; 32]).unwrap();
+        UncheckedExtrinsic::new_signed(
+            call,
+            Address::Raw(signed.encode()),
+            Signature::Ed25519(sp_core::ed25519::Signature::from_raw(
+                subtensor_hashed::mldsa::CARRIER_SIGNATURE,
+            )),
+            ext,
+        )
+    };
+
+    new_ext(outer_ms.clone()).execute_with(|| {
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+        for acct in [&acct_a, &acct_b, &acct_c, &inner_ms, &outer_ms] {
+            let _ = Balances::make_free_balance_be(acct, TaoBalance::new(100_000_000_000));
+        }
+        register_hashed(desc_a);
+        register_hashed(desc_b);
+        register_hashed(desc_c);
+        assert_ok!(HashedAccounts::register_derived(
+            RuntimeOrigin::signed(inner_ms.clone()),
+            pallet_hashed_accounts::DerivedDescriptor::Multisig {
+                threshold: 2,
+                signatories: inner_members.clone().try_into().unwrap(),
+            },
+        ));
+        assert_ok!(HashedAccounts::register_derived(
+            RuntimeOrigin::signed(outer_ms.clone()),
+            pallet_hashed_accounts::DerivedDescriptor::Multisig {
+                threshold: 2,
+                signatories: outer_members.clone().try_into().unwrap(),
+            },
+        ));
+
+        // Pause HashedAccounts and freeze EC — readiness check approves nested multisig Sudo!
+        pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(false);
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert!(pallet_pq_keys::EcFrozen::<Runtime>::get());
+
+        // Construct the unfreeze call: outer_ms -> Sudo::sudo(PqKeys::set_ec_frozen(false)).
+        let unfreeze = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::PqKeys(pallet_pq_keys::Call::set_ec_frozen {
+                frozen: false,
+            })),
+        });
+        use frame_support::dispatch::GetDispatchInfo;
+        let open_outer_from_inner = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+            threshold: 2,
+            other_signatories: vec![acct_c.clone()],
+            maybe_timepoint: None,
+            call: Box::new(unfreeze.clone()),
+            max_weight: unfreeze.get_dispatch_info().call_weight,
+        });
+
+        // Step 1: Leaf A opens inner_ms approval for opening outer_ms (must NOT be rejected!).
+        let call_a = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+            threshold: 2,
+            other_signatories: vec![acct_b.clone()],
+            maybe_timepoint: None,
+            call: Box::new(open_outer_from_inner.clone()),
+            max_weight: open_outer_from_inner.get_dispatch_info().call_weight,
+        });
+        let xt_a = sign_hashed_mldsa(
+            &acct_a,
+            &seed_a,
+            pub_a,
+            &desc_a,
+            call_a,
+            System::account_nonce(&acct_a),
+        );
+        Executive::validate_transaction(
+            TransactionSource::External,
+            xt_a.clone(),
+            System::parent_hash(),
+        )
+        .expect("leaf A opening inner multisig validates while paused");
+        Executive::apply_extrinsic(xt_a)
+            .expect("leaf A applies")
+            .expect("leaf A dispatches");
+
+        let inner_tp = pallet_multisig::Multisigs::<Runtime>::iter_prefix(&inner_ms)
+            .next()
+            .expect("inner multisig pending")
+            .1
+            .when;
+        // Step 2: Leaf B completes inner_ms -> opens outer_ms!
+        let call_b = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+            threshold: 2,
+            other_signatories: vec![acct_a.clone()],
+            maybe_timepoint: Some(inner_tp),
+            call: Box::new(open_outer_from_inner.clone()),
+            max_weight: open_outer_from_inner.get_dispatch_info().call_weight,
+        });
+        let xt_b = sign_hashed_mldsa(
+            &acct_b,
+            &seed_b,
+            pub_b,
+            &desc_b,
+            call_b,
+            System::account_nonce(&acct_b),
+        );
+        Executive::apply_extrinsic(xt_b)
+            .expect("leaf B applies")
+            .expect("leaf B dispatches");
+
+        let outer_tp = pallet_multisig::Multisigs::<Runtime>::iter_prefix(&outer_ms)
+            .next()
+            .expect("outer multisig pending")
+            .1
+            .when;
+        // Step 3: Leaf C completes outer_ms -> executes Sudo::sudo(set_ec_frozen(false))!
+        let call_c = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+            threshold: 2,
+            other_signatories: vec![inner_ms.clone()],
+            maybe_timepoint: Some(outer_tp),
+            call: Box::new(unfreeze.clone()),
+            max_weight: unfreeze.get_dispatch_info().call_weight,
+        });
+        let xt_c = sign_hashed_mldsa(
+            &acct_c,
+            &seed_c,
+            pub_c,
+            &desc_c,
+            call_c,
+            System::account_nonce(&acct_c),
+        );
+        Executive::apply_extrinsic(xt_c)
+            .expect("leaf C applies")
+            .expect("leaf C dispatches");
+
+        assert!(
+            !pallet_pq_keys::EcFrozen::<Runtime>::get(),
+            "nested hashed ML-DSA multisig Sudo must reverse EcFrozen while paused"
+        );
+        assert_eq!(pallet_sudo::Key::<Runtime>::get(), Some(outer_ms));
+    });
+}
+
+#[test]
+fn former_sudo_parent_and_signatory_lose_sudo_exemptions_after_recovery() {
+    use frame_support::assert_ok;
+    use node_subtensor_runtime::{Multisig, Utility};
+
+    let parent_pair = sr25519::Pair::from_seed(&[0xe1; 32]);
+    let parent = AccountId::from(parent_pair.public());
+    let sig_a_pair = sr25519::Pair::from_seed(&[0xe2; 32]);
+    let sig_a = AccountId::from(sig_a_pair.public());
+    let sig_b_pair = sr25519::Pair::from_seed(&[0xe3; 32]);
+    let sig_b = AccountId::from(sig_b_pair.public());
+
+    let derived_sudo = Utility::derivative_account_id(parent.clone(), 0).unwrap();
+    let mut members = vec![sig_a.clone(), sig_b.clone()];
+    members.sort();
+    let ms_sudo = Multisig::multi_account_id(&members, 2);
+
+    let sudo_remark = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+        call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+            remark: vec![],
+        })),
+    });
+
+    // 1. Derivative Sudo: zero-balance parent loses Sudo fee/provider exemption after recovery.
+    new_ext(derived_sudo.clone()).execute_with(|| {
+        let deriv_call = RuntimeCall::Utility(pallet_subtensor_utility::Call::as_derivative {
+            index: 0,
+            call: Box::new(sudo_remark.clone()),
+        });
+        let xt = sr25519_signed(&parent_pair, deriv_call, 0);
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                xt.clone(),
+                System::parent_hash(),
+            )
+            .is_ok(),
+            "active derivative Sudo parent gets Sudo fee/provider waiver"
+        );
+        let recovered_pub = ml_dsa_65_public_from_seed(&[0xe4; 32])
+            .to_vec()
+            .try_into()
+            .unwrap();
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(derived_sudo.clone()),
+            PqScheme::MlDsa65,
+            recovered_pub,
+        ));
+        assert!(
+            Executive::validate_transaction(TransactionSource::External, xt, System::parent_hash())
+                .is_err(),
+            "former derivative Sudo parent must lose Sudo exemptions after recovery"
+        );
+    });
+
+    // 2. Multisig Sudo: zero-balance completing signatory loses Sudo fee exemption after recovery.
+    new_ext(ms_sudo.clone()).execute_with(|| {
+        let _ = Balances::make_free_balance_be(&sig_b, TaoBalance::new(100_000_000_000));
+        assert_ok!(Multisig::as_multi(
+            RuntimeOrigin::signed(sig_b.clone()),
+            2,
+            vec![sig_a.clone()],
+            None,
+            Box::new(sudo_remark.clone()),
+            frame_support::weights::Weight::zero(),
+        ));
+        let tp = Multisig::timepoint();
+        let ms_call = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+            threshold: 2,
+            other_signatories: vec![sig_b.clone()],
+            maybe_timepoint: Some(tp),
+            call: Box::new(sudo_remark),
+            max_weight: frame_support::weights::Weight::from_parts(5_000_000_000, 200_000),
+        });
+        let xt = sr25519_signed(&sig_a_pair, ms_call, 0);
+        assert!(
+            Executive::validate_transaction(
+                TransactionSource::External,
+                xt.clone(),
+                System::parent_hash(),
+            )
+            .is_ok(),
+            "active completing multisig Sudo signatory gets Sudo fee waiver"
+        );
+        let recovered_pub = ml_dsa_65_public_from_seed(&[0xe5; 32])
+            .to_vec()
+            .try_into()
+            .unwrap();
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(ms_sudo.clone()),
+            PqScheme::MlDsa65,
+            recovered_pub,
+        ));
+        assert!(
+            Executive::validate_transaction(TransactionSource::External, xt, System::parent_hash())
+                .is_err(),
+            "former multisig Sudo signatory must lose Sudo exemptions after recovery"
+        );
+    });
+}
+
+#[test]
+fn composite_accounts_retain_truncated_evm_route_during_freeze() {
+    use frame_support::assert_ok;
+    use node_subtensor_runtime::evm_origin::{
+        EnsureAddressTruncatedNonZero, EnsureWithdrawAddressTruncatedNonZero,
+    };
+    use pallet_evm::EnsureAddressOrigin;
+
+    let sudo = AccountId::new([0xf1; 32]);
+    let outer_pq = AccountId::new([0xf2; 32]);
+    let composite = AccountId::new([0xf3; 32]);
+    let composite_h160 = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&composite)[..20]);
+    let migrated_v1 = AccountId::new([0xf4; 32]);
+    let migrated_h160 = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&migrated_v1)[..20]);
+
+    new_ext(sudo.clone()).execute_with(|| {
+        bind_sudo_ml_dsa(&sudo, &[0xf5; 32]);
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+
+        // Classical context fails while frozen.
+        assert!(
+            EnsureAddressTruncatedNonZero::try_address_origin(
+                &composite_h160,
+                RuntimeOrigin::signed(composite.clone()),
+            )
+            .is_err()
+        );
+        // Safe derivative / multisig dispatched under outer PqKeys / HashedPq / HashedRotating succeeds.
+        for kind in [
+            pallet_pq_keys::PqAuthorization::PqKeys,
+            pallet_pq_keys::PqAuthorization::HashedPq,
+            pallet_pq_keys::PqAuthorization::HashedRotating,
+        ] {
+            pallet_pq_keys::with_pq_authorization_for(kind, Some(outer_pq.clone()), || {
+                assert_eq!(
+                    EnsureAddressTruncatedNonZero::try_address_origin(
+                        &composite_h160,
+                        RuntimeOrigin::signed(composite.clone()),
+                    )
+                    .ok(),
+                    Some(composite.clone())
+                );
+                assert_eq!(
+                    EnsureWithdrawAddressTruncatedNonZero::try_address_origin(
+                        &composite_h160,
+                        RuntimeOrigin::signed(composite.clone()),
+                    )
+                    .ok(),
+                    Some(composite.clone())
+                );
+            });
+        }
+        // Migrated V1 account retains its truncated EVM route even via proxy (dispatched != outer).
+        pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&migrated_v1, ());
+        assert_eq!(
+            EnsureAddressTruncatedNonZero::try_address_origin(
+                &migrated_h160,
+                RuntimeOrigin::signed(migrated_v1.clone()),
+            )
+            .ok(),
+            Some(migrated_v1)
+        );
+    });
+}
+
+#[test]
+fn oversized_and_unbound_pq_extrinsics_fail_early_before_payload_encoding() {
+    use sp_runtime::traits::Checkable;
+
+    let sudo = AccountId::new([0xf6; 32]);
+    let unbound = AccountId::new([0xf7; 32]);
+    let bound = AccountId::new([0xf8; 32]);
+    let ctx = frame_system::ChainContext::<Runtime>::default();
+
+    new_ext(sudo).execute_with(|| {
+        let pq_pub = ml_dsa_65_public_from_seed(&[0xf9; 32])
+            .to_vec()
+            .try_into()
+            .unwrap();
+        pallet_pq_keys::PqKeyOf::<Runtime>::insert(
+            &bound,
+            pallet_pq_keys::BoundPqKey {
+                scheme: PqScheme::MlDsa65,
+                public: pq_pub,
+            },
+        );
+        // Oversized remark exceeding mandatory block length must fail with ExhaustsResources.
+        let max_mandatory = *<Runtime as frame_system::Config>::BlockLength::get()
+            .max
+            .get(frame_support::dispatch::DispatchClass::Mandatory)
+            as usize;
+        let huge_call = RuntimeCall::System(frame_system::Call::remark {
+            remark: vec![0u8; max_mandatory + 1],
+        });
+        let huge_xt = UncheckedExtrinsic::new_signed(
+            huge_call.clone(),
+            Address::Id(bound.clone()),
+            Signature::PqMlDsa65 {
+                signer: bound.clone(),
+                sig: vec![0u8; 3309].try_into().unwrap(),
+            },
+            extension(0),
+        );
+        assert_eq!(
+            huge_xt.check(&ctx).err(),
+            Some(InvalidTransaction::ExhaustsResources.into())
+        );
+
+        let huge_p384 = UncheckedExtrinsic::new_signed(
+            huge_call,
+            Address::Id(bound.clone()),
+            Signature::P384Rolling {
+                pubkey: [0u8; 49],
+                sig: [0u8; 96],
+                next: H256::repeat_byte(1),
+            },
+            extension(0),
+        );
+        assert_eq!(
+            huge_p384.check(&ctx).err(),
+            Some(InvalidTransaction::ExhaustsResources.into())
+        );
+
+        // Unbound account fails early with BadProof.
+        let small_call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+        let unbound_xt = UncheckedExtrinsic::new_signed(
+            small_call,
+            Address::Id(unbound.clone()),
+            Signature::PqMlDsa65 {
+                signer: unbound,
+                sig: vec![0u8; 3309].try_into().unwrap(),
+            },
+            extension(0),
+        );
+        assert_eq!(
+            unbound_xt.check(&ctx).err(),
+            Some(InvalidTransaction::BadProof.into())
+        );
+    });
+}
+
+#[test]
+fn scheduled_and_cancelled_aura_rotations_refresh_mev_shield_keys() {
+    use frame_support::traits::OnInitialize;
+    use node_subtensor_runtime::{Aura, AuraPalletIntrf};
+    use pallet_admin_utils::AuraInterface;
+    use sp_consensus_aura::AURA_ENGINE_ID;
+    use sp_runtime::{Digest, DigestItem};
+    use subtensor_pq_consensus::PqAuthorityId;
+
+    let sudo = AccountId::new([0xfa; 32]);
+    new_ext(sudo).execute_with(|| {
+        let old_a = PqAuthorityId::Legacy([11; 32]);
+        let old_b = PqAuthorityId::Legacy([12; 32]);
+        let old_c = PqAuthorityId::Legacy([13; 32]);
+        let new_a = PqAuthorityId::Legacy([14; 32]);
+        let new_b = PqAuthorityId::Legacy([15; 32]);
+        let new_c = PqAuthorityId::Legacy([16; 32]);
+
+        let key_old_b: frame_support::BoundedVec<u8, _> = vec![0x31u8; 1184].try_into().unwrap();
+        let key_old_c: frame_support::BoundedVec<u8, _> = vec![0x32u8; 1184].try_into().unwrap();
+        let key_new_c: frame_support::BoundedVec<u8, _> = vec![0x42u8; 1184].try_into().unwrap();
+
+        Aura::change_authorities(
+            vec![old_a.clone(), old_b.clone(), old_c.clone()]
+                .try_into()
+                .unwrap(),
+        );
+        pallet_shield::AuthorKeys::<Runtime>::insert(&old_b, &key_old_b);
+        pallet_shield::AuthorKeys::<Runtime>::insert(&old_c, &key_old_c);
+        pallet_shield::AuthorKeys::<Runtime>::insert(&new_c, &key_new_c);
+
+        // Slot 3: N+1 = slot 4 (idx 1), N+2 = slot 5 (idx 2).
+        System::initialize(
+            &3,
+            &Default::default(),
+            &Digest {
+                logs: vec![DigestItem::PreRuntime(AURA_ENGINE_ID, 3u64.encode())],
+            },
+        );
+        Aura::on_initialize(3);
+        pallet_shield::PendingKey::<Runtime>::put(&key_old_b);
+        pallet_shield::NextKey::<Runtime>::put(&key_old_c);
+
+        // Scheduling activation at slot 5 (N+2) must immediately update NextKey to new_c
+        // while keeping PendingKey as old_b (slot 4 is still old roster).
+        assert!(AuraPalletIntrf::schedule_authorities_change(
+            sp_consensus_aura::Slot::from(5u64),
+            vec![new_a, new_b, new_c].try_into().unwrap(),
+        ));
+        assert_eq!(
+            pallet_shield::PendingKey::<Runtime>::get(),
+            Some(key_old_b.clone())
+        );
+        assert_eq!(pallet_shield::NextKey::<Runtime>::get(), Some(key_new_c));
+
+        // Cancelling the scheduled rotation must immediately restore NextKey to old_c.
+        AuraPalletIntrf::cancel_scheduled_authorities_change();
+        assert_eq!(pallet_shield::PendingKey::<Runtime>::get(), Some(key_old_b));
+        assert_eq!(pallet_shield::NextKey::<Runtime>::get(), Some(key_old_c));
+    });
+}
+
+#[test]
+fn ec_freeze_suspends_pre_freeze_proxy_announcements_and_limit_orders_for_frozen_owners() {
+    use frame_support::{assert_ok, traits::Contains};
+    use node_subtensor_runtime::AuthenticatedLimitOrderSignerFilter;
+    use sp_runtime::traits::Hash;
+
+    let sudo = AccountId::new([0xfb; 32]);
+    let owner = AccountId::new([0xfc; 32]);
+    let delegate = AccountId::new([0xfd; 32]);
+    let relayer = AccountId::new([0xfe; 32]);
+
+    new_ext(sudo.clone()).execute_with(|| {
+        bind_sudo_ml_dsa(&sudo, &[0xff; 32]);
+        for acct in [&owner, &delegate, &relayer] {
+            let _ = Balances::make_free_balance_be(acct, TaoBalance::new(100_000_000_000));
+        }
+        // Pre-freeze: classical owner adds a delayed proxy, delegate announces a call.
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(owner.clone()),
+            Address::Id(delegate.clone()),
+            ProxyType::Any,
+            1,
+        ));
+        let remark = RuntimeCall::System(frame_system::Call::remark {
+            remark: b"pre-freeze".to_vec(),
+        });
+        let call_hash = sp_runtime::traits::BlakeTwo256::hash_of(&remark);
+        assert_ok!(Proxy::announce(
+            RuntimeOrigin::signed(delegate.clone()),
+            Address::Id(owner.clone()),
+            call_hash,
+        ));
+        System::set_block_number(5);
+
+        // Before freeze, owner passes AuthenticatedLimitOrderSignerFilter.
+        assert!(AuthenticatedLimitOrderSignerFilter::contains(&owner));
+
+        // Enable EcFrozen: relayer CANNOT execute pre-freeze proxy announcement against frozen owner,
+        // and frozen owner CANNOT settle previously approved limit orders!
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        assert_noop!(
+            Proxy::proxy_announced(
+                RuntimeOrigin::signed(relayer.clone()),
+                Address::Id(delegate.clone()),
+                Address::Id(owner.clone()),
+                None,
+                Box::new(remark.clone()),
+            ),
+            pallet_subtensor_proxy::Error::<Runtime>::AccountPolicyViolation
+        );
+        assert!(!AuthenticatedLimitOrderSignerFilter::contains(&owner));
+        // Active PQ-bound Sudo still passes AuthenticatedLimitOrderSignerFilter during freeze.
+        assert!(AuthenticatedLimitOrderSignerFilter::contains(&sudo));
+
+        // Lifting EcFrozen restores execution.
+        assert_ok!(PqKeys::set_ec_frozen(RuntimeOrigin::root(), false));
+        assert!(AuthenticatedLimitOrderSignerFilter::contains(&owner));
+        assert_ok!(Proxy::proxy_announced(
+            RuntimeOrigin::signed(relayer),
+            Address::Id(delegate),
+            Address::Id(owner),
+            None,
+            Box::new(remark),
+        ));
+    });
+}

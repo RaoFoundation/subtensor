@@ -28,9 +28,14 @@ pub const P384_SIGNATURE_LEN: usize = 96;
 
 /// Commit to an algorithm-tagged public key without making the key an account identifier.
 pub fn key_commitment(alg: KeyAlg, public: &[u8]) -> KeyCommitment {
-    let mut input = Vec::new();
+    let mut input = Vec::with_capacity(
+        KEY_COMMITMENT_DOMAIN
+            .len()
+            .saturating_add(1)
+            .saturating_add(public.len()),
+    );
     input.extend_from_slice(KEY_COMMITMENT_DOMAIN);
-    input.push(alg as u8);
+    input.push(alg.protocol_byte());
     input.extend_from_slice(public);
     KeyCommitment {
         alg,
@@ -39,7 +44,7 @@ pub fn key_commitment(alg: KeyAlg, public: &[u8]) -> KeyCommitment {
 }
 
 pub fn supported_commitment(commitment: &KeyCommitment) -> bool {
-    matches!(commitment.alg, KeyAlg::P384Rolling | KeyAlg::MlDsa65)
+    !commitment.hash.is_zero() && matches!(commitment.alg, KeyAlg::P384Rolling | KeyAlg::MlDsa65)
 }
 
 pub fn valid_p384_public_key(public: &[u8; P384_PUBLIC_KEY_LEN]) -> bool {
@@ -48,7 +53,12 @@ pub fn valid_p384_public_key(public: &[u8; P384_PUBLIC_KEY_LEN]) -> bool {
 
 /// SHA-384 prehash with low-S canonical signatures. `next` is part of the signed payload.
 pub fn p384_signing_payload(payload: &[u8], next: &sp_core::H256) -> Vec<u8> {
-    let mut message = Vec::new();
+    let mut message = Vec::with_capacity(
+        P384_TRANSACTION_DOMAIN
+            .len()
+            .saturating_add(payload.len())
+            .saturating_add(32),
+    );
     message.extend_from_slice(P384_TRANSACTION_DOMAIN);
     message.extend_from_slice(payload);
     message.extend_from_slice(next.as_bytes());
@@ -61,7 +71,12 @@ pub fn p384_transition_signing_payload(
     next_alg: u8,
     next_hash: &sp_core::H256,
 ) -> Vec<u8> {
-    let mut message = Vec::new();
+    let mut message = Vec::with_capacity(
+        P384_TRANSITION_DOMAIN
+            .len()
+            .saturating_add(payload.len())
+            .saturating_add(33),
+    );
     message.extend_from_slice(P384_TRANSITION_DOMAIN);
     message.extend_from_slice(payload);
     message.push(next_alg);
@@ -69,14 +84,13 @@ pub fn p384_transition_signing_payload(
     message
 }
 
-fn verify_p384_prehash_message(
+fn verify_p384_prehash_digest(
     public: &[u8; P384_PUBLIC_KEY_LEN],
     signature: &[u8; P384_SIGNATURE_LEN],
-    message: &[u8],
+    digest: &[u8],
 ) -> bool {
     use p384::ecdsa::signature::hazmat::PrehashVerifier;
     use p384::elliptic_curve::scalar::IsHigh;
-    use sha2::{Digest, Sha384};
     let Ok(signature) = p384::ecdsa::Signature::from_slice(signature) else {
         return false;
     };
@@ -86,8 +100,7 @@ fn verify_p384_prehash_message(
     let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(public) else {
         return false;
     };
-    let digest = Sha384::digest(message);
-    key.verify_prehash(&digest, &signature).is_ok()
+    key.verify_prehash(digest, &signature).is_ok()
 }
 
 pub fn verify_p384_rolling(
@@ -96,7 +109,13 @@ pub fn verify_p384_rolling(
     payload: &[u8],
     next: &sp_core::H256,
 ) -> bool {
-    verify_p384_prehash_message(public, signature, &p384_signing_payload(payload, next))
+    use sha2::{Digest, Sha384};
+    let mut hasher = Sha384::new();
+    hasher.update(P384_TRANSACTION_DOMAIN);
+    hasher.update(payload);
+    hasher.update(next.as_bytes());
+    let digest = hasher.finalize();
+    verify_p384_prehash_digest(public, signature, &digest)
 }
 
 pub fn verify_p384_rolling_transition(
@@ -106,11 +125,14 @@ pub fn verify_p384_rolling_transition(
     next_alg: u8,
     next_hash: &sp_core::H256,
 ) -> bool {
-    verify_p384_prehash_message(
-        public,
-        signature,
-        &p384_transition_signing_payload(payload, next_alg, next_hash),
-    )
+    use sha2::{Digest, Sha384};
+    let mut hasher = Sha384::new();
+    hasher.update(P384_TRANSITION_DOMAIN);
+    hasher.update(payload);
+    hasher.update([next_alg]);
+    hasher.update(next_hash.as_bytes());
+    let digest = hasher.finalize();
+    verify_p384_prehash_digest(public, signature, &digest)
 }
 
 #[cfg(any(test, feature = "std", feature = "runtime-benchmarks"))]

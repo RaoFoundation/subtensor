@@ -311,3 +311,31 @@ fn rotating_wallet_receipt_is_exclusive_to_the_rotating_verifier() {
         statement, journal, receipt
     ));
 }
+
+#[test]
+fn verify_statement_rejects_mismatched_selector_and_empty_journal() {
+    use crate::risc0::{RISC0_MIGRATION_IMAGE_ID, verify_image, verify_statement};
+
+    let mini_receipt = include_bytes!("fixtures/r0-hashed-v1-mini-secret-succinct.borsh");
+    let mini_journal = include_bytes!("fixtures/r0-hashed-v1-mini-secret-journal.bin");
+    let ledger_receipt = include_bytes!("fixtures/r0-hashed-v1-ledger-succinct.borsh");
+    let ledger_journal = include_bytes!("fixtures/r0-hashed-v1-ledger-journal.bin");
+    let evm_receipt = include_bytes!("fixtures/r0-hashed-v1-evm-succinct.borsh");
+    let evm_journal = include_bytes!("fixtures/r0-hashed-v1-evm-journal.bin");
+
+    // Valid matching statement selectors succeed.
+    assert!(verify_statement(0, mini_journal, mini_receipt));
+    assert!(verify_statement(2, ledger_journal, ledger_receipt));
+    assert!(verify_statement(0x10, evm_journal, evm_receipt));
+
+    // Shared mnemonic image must reject mismatched statement selectors.
+    assert!(!verify_statement(1, mini_journal, mini_receipt));
+    assert!(!verify_statement(2, mini_journal, mini_receipt));
+    assert!(!verify_statement(0x10, mini_journal, mini_receipt));
+    assert!(!verify_statement(0, ledger_journal, ledger_receipt));
+    assert!(!verify_statement(0, evm_journal, evm_receipt));
+
+    // Empty journals are always rejected (no envelope-byte equality bypass).
+    assert!(!verify_image(&[], mini_receipt, RISC0_MIGRATION_IMAGE_ID));
+    assert!(!verify_statement(0, &[], mini_receipt));
+}

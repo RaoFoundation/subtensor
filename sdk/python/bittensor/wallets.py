@@ -132,8 +132,9 @@ def resolve_wallet_password(
     password_file: str | None = None,
     macos_prompt: bool = False,
     keychain: bool = False,
+    role: str = "coldkey",
 ) -> str | None:
-    """Resolve a coldkey password for non-interactive unlock.
+    """Resolve a wallet key password for non-interactive unlock.
 
     Precedence (first match wins):
     1. explicit ``password`` argument (SDK / tests)
@@ -149,13 +150,19 @@ def resolve_wallet_password(
     env_password = os.getenv("BT_WALLET_PASSWORD")
     if env_password:
         return env_password
-    native = resolve_key_password(
-        None,
-        env_var_name=wallet.coldkey_file.env_var_name(),
-        allow_prompt=False,
+    env_names = (
+        (wallet.hotkey_file.env_var_name(), wallet.coldkey_file.env_var_name())
+        if role == "hotkey"
+        else (wallet.coldkey_file.env_var_name(),)
     )
-    if native:
-        return native
+    for env_var_name in env_names:
+        native = resolve_key_password(
+            None,
+            env_var_name=env_var_name,
+            allow_prompt=False,
+        )
+        if native:
+            return native
     path = password_file or os.getenv("BT_WALLET_PASSWORD_FILE")
     if path:
         try:
@@ -178,7 +185,7 @@ def resolve_wallet_password(
         from .macos_password import prompt_password
 
         return prompt_password(
-            title=f"Unlock {wallet.name} coldkey",
+            title=f"Unlock {wallet.name} {role}",
             message=f"Enter the password for wallet {wallet.name!r}.",
         )
     return None
@@ -193,19 +200,27 @@ def signing_keypair(
     macos_prompt: bool = False,
     keychain: bool = False,
 ):
-    """Return the keypair that signs extrinsics, unlocking an encrypted coldkey if needed."""
+    """Return the extrinsic signing keypair, unlocking an encrypted key if needed."""
     if signer not in ("coldkey", "hotkey"):
         raise ValueError(f"signer must be 'coldkey' or 'hotkey', got {signer!r}")
     if signer == "hotkey":
-        return wallet.get_hotkey()
+        try:
+            hotkey_encrypted = wallet.hotkey_file.is_encrypted()
+        except OSError:
+            hotkey_encrypted = False
+        if not hotkey_encrypted and password is None and password_file is None:
+            return wallet.get_hotkey()
     pwd = resolve_wallet_password(
         wallet,
         password=password,
         password_file=password_file,
         macos_prompt=macos_prompt,
         keychain=keychain,
+        role=signer,
     )
     try:
+        if signer == "hotkey":
+            return wallet.get_hotkey(password=pwd)
         return wallet.get_coldkey(password=pwd)
     except WrongPasswordError as error:
         # Keep the message short — CLI layers add `help:` remediation. A long
@@ -214,7 +229,7 @@ def signing_keypair(
         if keychain:
             raise ValueError(
                 f"wrong password (keychain entry for wallet {wallet.name!r} "
-                "did not decrypt the coldkey)"
+                f"did not decrypt the {signer})"
             ) from error
         if macos_prompt and pwd is not None:
             raise ValueError(
@@ -223,7 +238,7 @@ def signing_keypair(
             ) from error
         raise ValueError("wrong password") from error
     except OSError as error:
-        raise ValueError(f"could not unlock coldkey: {error}") from error
+        raise ValueError(f"could not unlock {signer}: {error}") from error
 
 
 def sign_message(

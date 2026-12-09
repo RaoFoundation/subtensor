@@ -12,6 +12,7 @@ use sp_core::crypto::{ExposeSecret, SecretUri};
 use std::str::FromStr;
 use std::sync::Arc;
 use subtensor_pq_consensus::ConsensusSchemeId;
+use zeroize::Zeroizing;
 
 fn scheme_id(
     name: Option<&str>,
@@ -38,7 +39,7 @@ pub(crate) fn derive_role_suri(
     suri: &str,
     label: &str,
     role: &str,
-) -> Result<String, jsonrpsee::types::ErrorObject<'static>> {
+) -> Result<Zeroizing<String>, jsonrpsee::types::ErrorObject<'static>> {
     if suri.trim().is_empty() {
         return Err(error(
             "secret URI cannot be empty; omit suri to generate random keys",
@@ -50,10 +51,10 @@ pub(crate) fn derive_role_suri(
             "raw hex seed URIs do not support ///password suffixes",
         ));
     }
-    Ok(match suri.split_once("///") {
+    Ok(Zeroizing::new(match suri.split_once("///") {
         Some((base, pass)) => format!("{base}//{label}//{role}///{pass}"),
         None => format!("{suri}//{label}//{role}"),
-    })
+    }))
 }
 
 fn parse_account(
@@ -119,7 +120,7 @@ impl PqAuthor {
             .generate_ml(
                 sp_application_crypto::key_types::AURA,
                 scheme,
-                aura_suri.as_deref(),
+                aura_suri.as_ref().map(|s| s.as_str()),
             )
             .map_err(|source| error(format!("generate Aura key: {source}")))?;
         let grandpa = self
@@ -127,7 +128,7 @@ impl PqAuthor {
             .generate_ml(
                 sp_application_crypto::key_types::GRANDPA,
                 scheme,
-                grandpa_suri.as_deref(),
+                grandpa_suri.as_ref().map(|s| s.as_str()),
             )
             .map_err(error)?;
         if aura == grandpa {
@@ -203,11 +204,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            aura_suri,
+            aura_suri.as_str(),
             format!("{TEST_MNEMONIC}//ml-dsa-44//aura///my-pass")
         );
         assert_eq!(
-            grandpa_suri,
+            grandpa_suri.as_str(),
             format!("{TEST_MNEMONIC}//ml-dsa-44//grandpa///my-pass")
         );
 

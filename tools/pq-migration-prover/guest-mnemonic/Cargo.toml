@@ -28,9 +28,9 @@ panic = "abort"
 strip = "debuginfo"
 
 [patch.crates-io]
-k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.0" }
 # Immutable revs are used because Cargo forbids specifying tag and rev together.
 # Their corresponding reviewed tags are recorded in ../guest-build.toml.
+k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", rev = "f913b0aa4646e85d4a2095742ce86abf25bb1354" }
 sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", rev = "8631fabdea7bdffa97b11868e04e73491d8e5bcf" }
 curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
 crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }

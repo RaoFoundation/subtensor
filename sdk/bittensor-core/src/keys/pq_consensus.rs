@@ -87,6 +87,49 @@ fn decode_pq_authority(data: &mut &[u8]) -> Result<(u8, Vec<u8>), CoreError> {
     Ok((scheme, start[..consumed].to_vec()))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn ensure_secure_suri_endpoint(endpoint: &str) -> Result<(), CoreError> {
+    let Some((scheme, rest)) = endpoint.split_once("://") else {
+        return Err(CoreError::Rpc(
+            "refusing to send a secret URI over an unrecognized endpoint scheme".into(),
+        ));
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if matches!(scheme_lower.as_str(), "https" | "wss") {
+        return Ok(());
+    }
+    if !matches!(scheme_lower.as_str(), "http" | "ws") {
+        return Err(CoreError::Rpc(
+            "refusing to send a secret URI over an unsupported endpoint scheme".into(),
+        ));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split_once(']').map(|(h, _)| h).unwrap_or("")
+    } else {
+        host_port.split_once(':').map_or(host_port, |(h, _)| h)
+    };
+    if is_loopback_host(host) {
+        return Ok(());
+    }
+    Err(CoreError::Rpc(
+        "refusing to send a secret URI over an unencrypted non-loopback endpoint; use https://, wss://, or a loopback validator node".into(),
+    ))
+}
+
 impl PqConsensusKeys {
     pub fn decode(mut data: &[u8]) -> Result<Self, CoreError> {
         let (aura_scheme, aura) = decode_pq_authority(&mut data)?;
@@ -146,6 +189,14 @@ impl PqConsensusKeys {
         }
         if account.trim().is_empty() {
             return Err(CoreError::Rpc("payout account is required".into()));
+        }
+        if let Some(secret_uri) = suri {
+            if secret_uri.trim().is_empty() {
+                return Err(CoreError::Rpc(
+                    "secret URI cannot be empty; omit suri to generate random keys".into(),
+                ));
+            }
+            ensure_secure_suri_endpoint(client.endpoint())?;
         }
         let result = client.rpc_value(
             "author_generatePqConsensusKeys",
@@ -221,5 +272,40 @@ mod tests {
         let mut valid = encode_response(1, 0, 0);
         valid.push(0);
         assert!(PqConsensusKeys::decode(&valid).is_err());
+    }
+
+    #[test]
+    fn secret_uri_endpoint_policy_requires_tls_or_loopback() {
+        for allowed in [
+            "https://validator.example:443",
+            "wss://validator.example:9944",
+            "http://127.0.0.1:9944",
+            "http://127.0.0.2:9944/rpc",
+            "http://localhost:9944",
+            "http://[::1]:9944",
+            "ws://127.0.0.1:9944",
+            "ws://[::1]:9944",
+        ] {
+            assert!(
+                ensure_secure_suri_endpoint(allowed).is_ok(),
+                "expected secure/loopback endpoint to pass: {allowed}"
+            );
+        }
+        for rejected in [
+            "http://validator.example:9944",
+            "ws://validator.example:9944",
+            "http://10.0.0.5:9944",
+            "http://192.168.1.20:9944",
+            "http://localhost.evil.example:9944",
+            "http://user@10.0.0.5:9944",
+            "http://[2001:db8::1]:9944",
+            "ftp://127.0.0.1:9944",
+            "127.0.0.1:9944",
+        ] {
+            assert!(
+                ensure_secure_suri_endpoint(rejected).is_err(),
+                "expected plaintext remote or invalid endpoint to be rejected: {rejected}"
+            );
+        }
     }
 }

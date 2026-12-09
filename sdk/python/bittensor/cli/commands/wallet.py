@@ -2636,23 +2636,26 @@ def migrate_wallet(
         if migration_type == "p384-rolling":
             return (
                 "P-384 rolling keys are frozen while EcFrozen is active; rerun with --zk "
-                "(local wallet or --mnemonic-stdin) or --ledger using --type ml-dsa-65 "
-                "or --type slh-dsa-shake-128s, or request root governance recovery "
-                "(`btcli wallet recover-pq`) if the original seed is lost"
+                "(local wallet or --mnemonic-stdin) or --ledger using --type hashed-sr25519, "
+                "--type hashed-ed25519, or --type ml-dsa-65 (slh-dsa-shake-128s is supported "
+                "for pre-freeze direct binding and root governance recovery via "
+                "`btcli wallet recover-pq`)"
             )
         if generate_pq:
             return (
                 "proof migration (--zk / --ledger) requires proving knowledge of the original "
                 "seed, mnemonic, or mini secret and cannot be combined with --generate-pq; "
-                "rerun without --generate-pq using --zk or --ledger (ml-dsa-65 or "
-                "slh-dsa-shake-128s). Accounts without recoverable seed/mnemonic material "
-                "require root governance recovery (`btcli wallet recover-pq`)"
+                "rerun without --generate-pq using --zk or --ledger (hashed-sr25519, "
+                "hashed-ed25519, or ml-dsa-65). Accounts without recoverable seed/mnemonic "
+                "material require root governance recovery (`btcli wallet recover-pq`, which "
+                "supports ml-dsa-65 and slh-dsa-shake-128s)"
             )
         return (
             "rerun with --zk (local sr25519/ed25519 wallet or --mnemonic-stdin with "
-            "optional --derivation-path) or --ledger using --type ml-dsa-65 or "
-            "--type slh-dsa-shake-128s; if the original seed is lost, request root "
-            "governance recovery (`btcli wallet recover-pq`)"
+            "optional --derivation-path) or --ledger using --type hashed-sr25519, "
+            "--type hashed-ed25519, or --type ml-dsa-65; if the original seed is lost, "
+            "request root governance recovery (`btcli wallet recover-pq`, which supports "
+            "ml-dsa-65 and slh-dsa-shake-128s)"
         )
 
     async def check(client):
@@ -3370,6 +3373,12 @@ def recover_pq(
         except ValueError as error:
             app_ctx.output.error(str(error))
             raise typer.Exit(2)
+        if cli_scheme not in pq.GOVERNANCE_RECOVERY_SCHEMES:
+            app_ctx.output.error(
+                f"unsupported governance recovery PQ scheme: {cli_scheme!r} "
+                "(expected ml-dsa-65 or slh-dsa-shake-128s)"
+            )
+            raise typer.Exit(2)
 
         if target_kind == "Native":
             mapped_ss58 = target_display
@@ -3585,6 +3594,13 @@ def recover_pq(
                     f"not {target_display}"
                 )
                 raise typer.Exit(2)
+
+    if cli_scheme not in pq.GOVERNANCE_RECOVERY_SCHEMES:
+        app_ctx.output.error(
+            f"unsupported governance recovery PQ scheme: {cli_scheme!r} "
+            "(expected ml-dsa-65 or slh-dsa-shake-128s)"
+        )
+        raise typer.Exit(2)
 
     replacing_existing = any(
         record is not None

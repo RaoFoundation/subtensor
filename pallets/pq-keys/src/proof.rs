@@ -62,12 +62,7 @@ pub enum MigrationProofStatement {
 }
 
 fn key_alg_byte(alg: KeyAlg) -> u8 {
-    match alg {
-        KeyAlg::P384Rolling => PQ_SCHEME_P384_ROLLING,
-        KeyAlg::MlDsa65 => PQ_SCHEME_ML_DSA_65,
-        KeyAlg::SlhDsaShake128s => PQ_SCHEME_SLH_DSA_SHAKE_128S,
-        KeyAlg::MlDsa44 => PQ_SCHEME_ML_DSA_44,
-    }
+    alg.protocol_byte()
 }
 
 fn pq_scheme_byte(scheme: PqScheme) -> u8 {

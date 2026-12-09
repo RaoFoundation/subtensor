@@ -67,6 +67,11 @@ pub trait ProxyAccountPolicy<AccountId>:
     /// Invalidate authorizations from an older grant after a successful new grant.
     fn on_grant(_real: &AccountId, _delegate: &AccountId) {}
 
+    /// Whether an already-announced proxy call for `real` via `delegate` may execute now.
+    fn allows_announced_execution(_real: &AccountId, _delegate: &AccountId) -> bool {
+        true
+    }
+
     fn requires_protection(_account: &AccountId) -> bool {
         false
     }
@@ -613,6 +618,10 @@ pub mod pallet {
             let delegate = T::Lookup::lookup(delegate)?;
             let real = T::Lookup::lookup(real)?;
             let def = Self::find_proxy(&real, &delegate, force_proxy_type)?;
+            ensure!(
+                T::AccountPolicy::allows_announced_execution(&real, &delegate),
+                Error::<T>::AccountPolicyViolation
+            );
 
             let call_hash = T::CallHasher::hash_of(&call);
             let now = T::BlockNumberProvider::current_block_number();

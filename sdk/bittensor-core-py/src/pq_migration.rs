@@ -463,7 +463,7 @@ fn ledger_path(account: u32, index: u32) -> PyResult<Vec<u32>> {
 
 #[pyfunction]
 #[pyo3(signature = (index=0))]
-fn evm_path(index: u32) -> PyResult<Vec<u32>> {
+fn default_evm_path(index: u32) -> PyResult<Vec<u32>> {
     keys::default_evm_path(index)
         .map(|path| path.to_vec())
         .map_err(to_py_err)
@@ -1105,7 +1105,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bip39_seed_from_mnemonic, module)?)?;
     module.add_function(wrap_pyfunction!(parse_bip32_path, module)?)?;
     module.add_function(wrap_pyfunction!(ledger_path, module)?)?;
-    module.add_function(wrap_pyfunction!(evm_path, module)?)?;
+    module.add_function(wrap_pyfunction!(default_evm_path, module)?)?;
     module.add_function(wrap_pyfunction!(derive_ledger_address, module)?)?;
     module.add_function(wrap_pyfunction!(derive_evm_address, module)?)?;
     module.add_function(wrap_pyfunction!(derive_ledger_pq_seed, module)?)?;

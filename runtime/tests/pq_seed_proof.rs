@@ -27,6 +27,17 @@ fn new_test_ext() -> sp_io::TestExternalities {
         System::set_block_number(1);
         pallet_evm_chain_id::ChainId::<Runtime>::put(964);
         pallet_evm::DisableWhitelistCheck::<Runtime>::put(true);
+        // Seed a PQ-bound Sudo account so `PqKeys::set_ec_frozen(true)` passes freeze readiness.
+        let sudo = AccountId::new([0x53; 32]);
+        let sudo_pub = pallet_pq_keys::ml_dsa_65_public_from_seed(&[0x53; 32]);
+        pallet_sudo::Key::<Runtime>::put(sudo.clone());
+        pallet_pq_keys::PqKeyOf::<Runtime>::insert(
+            &sudo,
+            pallet_pq_keys::BoundPqKey {
+                scheme: pallet_pq_keys::PqScheme::MlDsa65,
+                public: sudo_pub.to_vec().try_into().expect("bounded ML-DSA-65 pub"),
+            },
+        );
     });
     ext
 }

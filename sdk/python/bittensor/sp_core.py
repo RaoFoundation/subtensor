@@ -233,11 +233,23 @@ def verify_hashed_authorization(
     produced by an in-place migrated wallet whose permanent account differs from
     ``account_id(descriptor)``.
     """
-    return bool(
-        _backend.verify_hashed_authorization(
-            proof, payload, descriptor, generation, expected_commitment, account
+    if account is None:
+        return bool(
+            _backend.verify_hashed_authorization(
+                proof, payload, descriptor, generation, expected_commitment
+            )
         )
-    )
+    try:
+        return bool(
+            _backend.verify_hashed_authorization(
+                proof, payload, descriptor, generation, expected_commitment, account
+            )
+        )
+    except TypeError as error:
+        raise RuntimeError(
+            "verifying an in-place migrated hashed authorization with an explicit `account` "
+            "requires a newer `bittensor-core` native extension"
+        ) from error
 
 
 def verify_mldsa_authorization(

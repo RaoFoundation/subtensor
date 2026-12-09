@@ -29,6 +29,7 @@ serde = { workspace = true, features = ["derive"] }
 hex.workspace = true
 hex-literal.workspace = true
 tokio = { workspace = true, features = ["time", "rt", "net"] }
+zeroize = "1"
 
 # Storage import
 memmap2.workspace = true

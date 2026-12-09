@@ -13,6 +13,7 @@ use subtensor_pq_consensus::{
     PqConsensusScheme as _,
     slh_dsa::{self, Pair, Public, Signature},
 };
+use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub struct PqKeystore {
@@ -20,7 +21,7 @@ pub struct PqKeystore {
 }
 
 enum PqSigningKey {
-    Canonical(Vec<u8>),
+    Canonical(Zeroizing<Vec<u8>>),
     LegacySlh(Pair),
 }
 
@@ -62,7 +63,7 @@ impl PqKeystore {
         scheme: ConsensusSchemeId,
         suri: &str,
         password: Option<&str>,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         if suri.trim().is_empty() {
             return Err(Error::ValidationError(
                 "secret URI cannot be empty; omit seed to generate random keys".into(),
@@ -70,31 +71,28 @@ impl PqKeystore {
         }
         let (sr_pair, raw_seed) = sp_core::sr25519::Pair::from_string_with_seed(suri, password)
             .map_err(|_| Error::ValidationError("invalid PQ secret URI".into()))?;
-        let mini: [u8; 32] = match raw_seed {
-            Some(seed) => seed,
+        let mini: Zeroizing<[u8; 32]> = match raw_seed {
+            Some(seed) => Zeroizing::new(seed),
             None => {
                 // Soft derivation junctions return a 64-byte expanded sr25519 secret
                 // (`scalar || nonce`) whose upper 32 nonce bytes are freshly randomized
                 // by schnorrkel on every soft step; hash only the deterministic 32-byte
                 // scalar with domain separation so soft URIs re-derive identically.
-                let mut raw = sr_pair.to_raw_vec();
+                let raw = Zeroizing::new(sr_pair.to_raw_vec());
                 let Some(scalar) = raw.get(..32) else {
-                    raw.fill(0);
                     return Err(Error::ValidationError("invalid expanded PQ secret".into()));
                 };
-                let mut input = Vec::with_capacity(38 + 32);
+                let mut input = Zeroizing::new(Vec::with_capacity(38 + 32));
                 input.extend_from_slice(b"bittensor/pq-consensus/soft-secret/v1");
                 input.extend_from_slice(scalar);
-                let derived = sp_core::hashing::blake2_256(&input);
-                raw.fill(0);
-                input.fill(0);
-                derived
+                Zeroizing::new(sp_core::hashing::blake2_256(&input))
             }
         };
         if scheme == ConsensusSchemeId::SlhDsaShake128s {
-            Ok(subtensor_pq_consensus::derive_seed(&mini).to_vec())
+            let derived = Zeroizing::new(subtensor_pq_consensus::derive_seed(&mini));
+            Ok(Zeroizing::new(derived.to_vec()))
         } else {
-            Ok(mini.to_vec())
+            Ok(Zeroizing::new(mini.to_vec()))
         }
     }
 
@@ -108,8 +106,11 @@ impl PqKeystore {
         &self,
         public: &[u8],
         key_type: KeyTypeId,
-    ) -> Result<Option<String>, Error> {
-        Ok(self.inner.key_phrase_by_type(public, key_type)?)
+    ) -> Result<Option<Zeroizing<String>>, Error> {
+        Ok(self
+            .inner
+            .key_phrase_by_type(public, key_type)?
+            .map(Zeroizing::new))
     }
 
     #[cfg(test)]
@@ -146,9 +147,11 @@ impl PqKeystore {
             // derived mini-secret as a raw URI so a keystore password cannot alter it.
             let (_, seed) = sp_core::sr25519::Pair::from_string_with_seed(&suri, None)
                 .map_err(|_| Error::ValidationError("invalid development key seed".into()))?;
-            let seed = seed
-                .ok_or_else(|| Error::ValidationError("missing development mini-secret".into()))?;
-            let raw = format!("0x{}", hex::encode(seed));
+            let seed =
+                Zeroizing::new(seed.ok_or_else(|| {
+                    Error::ValidationError("missing development mini-secret".into())
+                })?);
+            let raw = Zeroizing::new(format!("0x{}", hex::encode(*seed)));
             let secret = Self::derive_pq_secret(scheme, &raw, None)?;
             let public = scheme
                 .public_from_seed(&secret)
@@ -172,8 +175,8 @@ impl PqKeystore {
     ) -> Result<PqAuthorityId, Error> {
         let ml_type = ml_storage_key_type(key_type)
             .ok_or_else(|| Error::ValidationError("invalid PQ key type".into()))?;
-        let (suri, secret) =
-            self.with_password(|password| -> Result<(String, Vec<u8>), Error> {
+        let (suri, secret) = self.with_password(
+            |password| -> Result<(Zeroizing<String>, Zeroizing<Vec<u8>>), Error> {
                 let suri = match seed {
                     Some(seed) => {
                         if seed.trim().is_empty() {
@@ -182,13 +185,16 @@ impl PqKeystore {
                                     .into(),
                             ));
                         }
-                        seed.to_owned()
+                        Zeroizing::new(seed.to_owned())
                     }
-                    None => sp_core::sr25519::Pair::generate_with_phrase(password).1,
+                    None => {
+                        Zeroizing::new(sp_core::sr25519::Pair::generate_with_phrase(password).1)
+                    }
                 };
                 let secret = Self::derive_pq_secret(scheme, &suri, password)?;
                 Ok((suri, secret))
-            })?;
+            },
+        )?;
         let public = scheme
             .public_from_seed(&secret)
             .ok_or_else(|| Error::ValidationError("invalid PQ secret".into()))?;
@@ -298,11 +304,11 @@ impl PqKeystore {
     pub fn generate_new(&self, key_type: KeyTypeId, seed: Option<&str>) -> Result<Public, Error> {
         let (pair, phrase) = self.with_password(|password| match seed {
             Some(seed) => Pair::from_string(seed, password)
-                .map(|pair| (pair, seed.to_owned()))
+                .map(|pair| (pair, Zeroizing::new(seed.to_owned())))
                 .map_err(|_| Error::ValidationError("invalid SLH secret URI".into())),
             None => {
                 let (pair, phrase, _) = Pair::generate_with_phrase(password);
-                Ok((pair, phrase))
+                Ok((pair, Zeroizing::new(phrase)))
             }
         })?;
         let public = pair.public();

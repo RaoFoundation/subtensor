@@ -263,9 +263,13 @@ where
                     None => {
                         AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20]
                             && (!frozen
-                                || pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(&who)
-                                || pallet_pq_keys::is_hashed_pq_authorized_account(&who)
-                                || pallet_pq_keys::is_hashed_rotating_authorized_account(&who))
+                                || pallet_pq_keys::Pallet::<crate::Runtime>::is_non_ecc_pq_bound(
+                                    &who,
+                                )
+                                || pallet_pq_keys::Pallet::<crate::Runtime>::is_migrated(&who)
+                                || pallet_pq_keys::is_pq_keys_authorization()
+                                || pallet_pq_keys::is_hashed_pq_authorization()
+                                || pallet_pq_keys::is_hashed_rotating_authorization())
                     }
                 } =>
             {

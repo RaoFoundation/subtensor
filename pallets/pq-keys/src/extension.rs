@@ -70,6 +70,11 @@ pub fn is_hashed_pq_authorization() -> bool {
         .unwrap_or(false)
 }
 
+pub fn is_hashed_rotating_authorization() -> bool {
+    pq_authorization::with(|(authorized, _)| *authorized == PqAuthorization::HashedRotating)
+        .unwrap_or(false)
+}
+
 pub fn is_hashed_pq_authorized_account(account: &sp_runtime::AccountId32) -> bool {
     pq_authorization::with(|(authorized, signer)| {
         *authorized == PqAuthorization::HashedPq

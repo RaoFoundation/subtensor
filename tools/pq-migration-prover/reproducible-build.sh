@@ -108,7 +108,7 @@ for guest in guests:
     patch_manifest = manifest if "patch" in manifest else tomllib.loads((root / "guest/Cargo.toml").read_text())
     patches = patch_manifest["patch"]["crates-io"]
     locked_sources = {package["name"]: package.get("source", "") for package in lock["package"]}
-    for name in ("sha2", "curve25519_dalek", "crypto_bigint"):
+    for name in ("k256", "sha2", "curve25519_dalek", "crypto_bigint"):
         key = name.replace("_", "-")
         expected_rev = pins[name + "_rev"]
         if expected_rev not in locked_sources.get(key, ""):

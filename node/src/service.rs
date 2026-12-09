@@ -63,12 +63,18 @@ fn warp_sync_provider(
     let warp_sync_config = grandpa_warp_sync::config(genesis_hash, chain_type);
     log::warn!("{}", warp_sync_config.log_message());
     let initial_set_id = warp_sync_config.one_time_initial_set_id(trusted_checkpoint.is_some());
-    let inner = sc_consensus_grandpa::warp_proof::NetworkProvider::new(
+    let required_checkpoint = trusted_checkpoint
+        .as_ref()
+        .map(|checkpoint| checkpoint.block);
+    let mut inner = sc_consensus_grandpa::warp_proof::NetworkProvider::new(
         backend,
         authority_set,
         warp_sync_config.into_hard_forks(trusted_checkpoint),
     )
     .with_verified_state_import();
+    if let Some(block) = required_checkpoint {
+        inner = inner.with_required_checkpoint(block);
+    }
     let provider: Arc<dyn WarpSyncProvider<Block>> = match initial_set_id {
         Some(initial_set_id) => Arc::new(grandpa_warp_sync::InitialSetIdProvider::new(
             inner,

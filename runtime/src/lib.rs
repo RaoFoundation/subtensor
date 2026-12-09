@@ -1315,11 +1315,16 @@ impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf
         activate_at: pallet_admin_utils::Slot,
         new: BoundedVec<AuraId, ConstU32<32>>,
     ) -> bool {
-        Aura::schedule_authorities_change(activate_at, new)
+        let scheduled = Aura::schedule_authorities_change(activate_at, new);
+        if scheduled {
+            MevShield::on_authorities_changed();
+        }
+        scheduled
     }
 
     fn cancel_scheduled_authorities_change() {
         Aura::cancel_scheduled_authorities_change();
+        MevShield::on_authorities_changed();
     }
 
     fn pending_authorities() -> Option<(pallet_admin_utils::Slot, BoundedVec<AuraId, ConstU32<32>>)>
@@ -1732,7 +1737,9 @@ pub struct LimitOrderSignerFilter;
 pub struct AuthenticatedLimitOrderSignerFilter;
 impl frame_support::traits::Contains<AccountId> for AuthenticatedLimitOrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
-        !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
+        (!pallet_pq_keys::EcFrozen::<Runtime>::get()
+            || hashed_auth::account_active_during_freeze(signer))
+            && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
             && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(signer)
     }
 }

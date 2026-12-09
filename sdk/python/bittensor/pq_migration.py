@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import bittensor_core
 
 from . import wallets
 from .sp_core import Keypair, decrypt_keyfile_data, keyfile_data_is_encrypted, ss58_decode
-from .wallet import Wallet
+from .wallet import Wallet, _wallet_directory_lock
 
 PQ_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "ml-dsa-44", "p384-rolling")
 EC_BIND_SCHEMES = ("ml-dsa-65", "slh-dsa-shake-128s", "ml-dsa-44")
@@ -878,7 +879,7 @@ async def verify_binding(substrate, signer) -> None:
     signer.crypto_type = _PQ_VERSION[signer.scheme]
 
 
-def _restore_wallet_file(path: Path, contents: bytes | None) -> None:
+def _restore_wallet_file(path: Path, contents: bytes | None, *, is_secret: bool = False) -> None:
     """Best-effort rollback of a wallet file, even if durability fsync keeps failing."""
     from .keyfiles import Keyfile
 
@@ -888,7 +889,27 @@ def _restore_wallet_file(path: Path, contents: bytes | None) -> None:
     try:
         Keyfile(str(path))._write_data(contents, overwrite=True)
     except Exception:
-        path.write_bytes(contents)
+        mode = 0o600 if is_secret else 0o644
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(str(path), flags, mode)
+        try:
+            os.write(fd, contents)
+        finally:
+            os.close(fd)
+        if is_secret:
+            os.chmod(path, 0o600)
+    else:
+        if is_secret:
+            os.chmod(path, 0o600)
+
+
+def _rollback_modified_files(
+    modified: set[Path], previous: dict[Path, bytes | None], secret_path: Path
+) -> None:
+    """Restore every modified path independently without masking the original error."""
+    for path in modified:
+        with contextlib.suppress(Exception):
+            _restore_wallet_file(path, previous[path], is_secret=(path == secret_path))
 
 
 def save_wallet(
@@ -914,57 +935,77 @@ def save_wallet(
     secret_file, public_file = _role_files(destination, role)
     public_path = Path(public_file.path)
     secret_path = Path(secret_file.path)
-    previous = {
-        path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
-    }
-    public_overwrite = source is destination or overwrite
-    if (
-        not overwrite
-        and source is not destination
-        and (public_path.exists() or secret_path.exists())
-    ):
-        raise FileExistsError(
-            f"refusing to overwrite existing PQ wallet files at {secret_file.path}"
-        )
-    modified: set[Path] = set()
-    try:
-        modified.add(public_path)
-        if role == "coldkey":
-            destination._set_coldkeypub(pub, overwrite=public_overwrite)
-        else:
-            public_path.parent.mkdir(parents=True, exist_ok=True)
-            secret_path.parent.mkdir(parents=True, exist_ok=True)
-            destination._set_hotkeypub(pub, overwrite=public_overwrite)
-        modified.add(secret_path)
-        key.save(
-            secret_file.path,
-            password,
-            ss58_decode(address),
-            overwrite,
-        )
-        data = json.loads(public_path.read_text())
-        if pq_key_type == "p384-rolling":
-            rolling = key.p384_rolling_keypair(0)
-            data.pop("pqPublicKey", None)
-            data.update(
-                pqInitialCommitment="0x" + bytes(rolling.commitment).hex(),
-                pqTransitionCommitment=commitment(bytes(key.public_key), "MlDsa65"),
-                pqKeyType=pq_key_type,
+    lock_dir = Path(destination.coldkey_file.path).parent
+    with _wallet_directory_lock(lock_dir):
+        previous = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (public_path, secret_path)
+        }
+        public_overwrite = source is destination or overwrite
+        if (
+            not overwrite
+            and source is not destination
+            and (public_path.exists() or secret_path.exists())
+        ):
+            raise FileExistsError(
+                f"refusing to overwrite existing PQ wallet files at {secret_file.path}"
             )
-        else:
-            data.pop("pqInitialCommitment", None)
-            data.pop("pqTransitionCommitment", None)
-            data.update(
-                pqPublicKey="0x" + bytes(key.public_key).hex(),
-                pqKeyType=pq_key_type,
-            )
-        if extra_public_metadata:
-            data.update(extra_public_metadata)
-        Keyfile(str(public_path))._write_data(json.dumps(data).encode(), overwrite=True)
-    except BaseException:
-        for path in modified:
-            _restore_wallet_file(path, previous[path])
-        raise
+        modified: set[Path] = set()
+        try:
+            try:
+                if role == "coldkey":
+                    destination._set_coldkeypub(pub, overwrite=public_overwrite)
+                else:
+                    public_path.parent.mkdir(parents=True, exist_ok=True)
+                    secret_path.parent.mkdir(parents=True, exist_ok=True)
+                    destination._set_hotkeypub(pub, overwrite=public_overwrite)
+            except FileExistsError:
+                raise
+            except BaseException:
+                if public_overwrite or previous[public_path] is not None or public_path.exists():
+                    modified.add(public_path)
+                raise
+            else:
+                modified.add(public_path)
+
+            try:
+                key.save(
+                    secret_file.path,
+                    password,
+                    ss58_decode(address),
+                    overwrite,
+                )
+            except FileExistsError:
+                raise
+            except BaseException:
+                if overwrite or previous[secret_path] is not None or secret_path.exists():
+                    modified.add(secret_path)
+                raise
+            else:
+                modified.add(secret_path)
+
+            data = json.loads(public_path.read_text())
+            if pq_key_type == "p384-rolling":
+                rolling = key.p384_rolling_keypair(0)
+                data.pop("pqPublicKey", None)
+                data.update(
+                    pqInitialCommitment="0x" + bytes(rolling.commitment).hex(),
+                    pqTransitionCommitment=commitment(bytes(key.public_key), "MlDsa65"),
+                    pqKeyType=pq_key_type,
+                )
+            else:
+                data.pop("pqInitialCommitment", None)
+                data.pop("pqTransitionCommitment", None)
+                data.update(
+                    pqPublicKey="0x" + bytes(key.public_key).hex(),
+                    pqKeyType=pq_key_type,
+                )
+            if extra_public_metadata:
+                data.update(extra_public_metadata)
+            Keyfile(str(public_path))._write_data(json.dumps(data).encode(), overwrite=True)
+        except BaseException:
+            _rollback_modified_files(modified, previous, secret_path)
+            raise
 
 
 def migration_transaction_payload(account: bytes, payload: bytes) -> bytes:
@@ -1043,30 +1084,52 @@ def save_migrated_rotating_wallet(
     secret_file, public_file = _role_files(destination, role)
     public_path = Path(public_file.path)
     secret_path = Path(secret_file.path)
-    previous = {
-        path: path.read_bytes() if path.exists() else None for path in (public_path, secret_path)
-    }
-    if not overwrite and (public_path.exists() or secret_path.exists()):
-        raise FileExistsError(f"refusing to overwrite existing wallet files at {secret_file.path}")
-    modified: set[Path] = set()
-    try:
-        public_path.parent.mkdir(parents=True, exist_ok=True)
-        secret_path.parent.mkdir(parents=True, exist_ok=True)
-        secret_plain = bytes(serialized_keypair_to_keyfile_data(rotating_keypair))
-        encrypted = bytes(encrypt_keyfile_data(secret_plain, password))
-        modified.add(secret_path)
-        Keyfile(str(secret_path))._write_data(encrypted, overwrite=overwrite)
+    lock_dir = Path(destination.coldkey_file.path).parent
+    with _wallet_directory_lock(lock_dir):
+        previous = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (public_path, secret_path)
+        }
+        if not overwrite and (public_path.exists() or secret_path.exists()):
+            raise FileExistsError(
+                f"refusing to overwrite existing wallet files at {secret_file.path}"
+            )
+        modified: set[Path] = set()
+        try:
+            public_path.parent.mkdir(parents=True, exist_ok=True)
+            secret_path.parent.mkdir(parents=True, exist_ok=True)
+            secret_plain = bytes(serialized_keypair_to_keyfile_data(rotating_keypair))
+            encrypted = bytes(encrypt_keyfile_data(secret_plain, password))
+            try:
+                Keyfile(str(secret_path))._write_data(encrypted, overwrite=overwrite)
+            except FileExistsError:
+                raise
+            except BaseException:
+                if overwrite or previous[secret_path] is not None or secret_path.exists():
+                    modified.add(secret_path)
+                raise
+            else:
+                modified.add(secret_path)
 
-        pub_kp = rotating_keypair.public_only()
-        pub_data = json.loads(bytes(serialized_keypair_to_keyfile_data(pub_kp)).decode("utf-8"))
-        if extra_public_metadata:
-            pub_data.update(extra_public_metadata)
-        modified.add(public_path)
-        Keyfile(str(public_path))._write_data(json.dumps(pub_data).encode("utf-8"), overwrite=True)
-    except BaseException:
-        for path in modified:
-            _restore_wallet_file(path, previous[path])
-        raise
+            pub_kp = rotating_keypair.public_only()
+            pub_data = json.loads(bytes(serialized_keypair_to_keyfile_data(pub_kp)).decode("utf-8"))
+            if extra_public_metadata:
+                pub_data.update(extra_public_metadata)
+            try:
+                Keyfile(str(public_path))._write_data(
+                    json.dumps(pub_data).encode("utf-8"), overwrite=True
+                )
+            except FileExistsError:
+                raise
+            except BaseException:
+                if overwrite or previous[public_path] is not None or public_path.exists():
+                    modified.add(public_path)
+                raise
+            else:
+                modified.add(public_path)
+        except BaseException:
+            _rollback_modified_files(modified, previous, secret_path)
+            raise
 
 
 def runtime_pq_scheme(scheme: str) -> str:
@@ -1148,8 +1211,11 @@ def build_governance_recover_call(target: str, scheme: str, pq_public: bytes | s
 
 
 async def resolve_h160_mapped_account(substrate: Any, address: str) -> tuple[str, bool]:
-    """Resolve an H160 to its active native account, honoring ``HashedAccounts.EvmAliases``.
+    """Resolve an H160 to its active native account at a finalized block, honoring
+    ``HashedAccounts.EvmAliases``.
 
+    Propagates RPC/storage lookup errors instead of falling back to the legacy mapping
+    so governance recovery cannot save a wallet for the wrong native account.
     Returns ``(mapped_ss58, is_evm_alias)``.
     """
     from .evm.addresses import normalize_h160
@@ -1159,13 +1225,22 @@ async def resolve_h160_mapped_account(substrate: Any, address: str) -> tuple[str
     h160_hex = normalize_h160(address)
     h160_bytes = bytes.fromhex(h160_hex[2:])
     legacy = ss58_encode(hashlib.blake2b(b"evm:" + h160_bytes, digest_size=32).digest(), 42)
-    try:
-        if hasattr(substrate, "query"):
+    if not hasattr(substrate, "query"):
+        raise RuntimeError(
+            "cannot resolve HashedAccounts.EvmAliases: substrate client has no query method"
+        )
+    block_hash = None
+    if hasattr(substrate, "get_chain_finalised_head"):
+        block_hash = await substrate.get_chain_finalised_head()
+    if block_hash is not None:
+        try:
+            alias_owner = await substrate.query(
+                "HashedAccounts", "EvmAliases", [h160_hex], block_hash=block_hash
+            )
+        except TypeError:
             alias_owner = await substrate.query("HashedAccounts", "EvmAliases", [h160_hex])
-        else:
-            alias_owner = None
-    except Exception:
-        alias_owner = None
+    else:
+        alias_owner = await substrate.query("HashedAccounts", "EvmAliases", [h160_hex])
     resolved_alias = normalize_account_value(alias_owner)
     if resolved_alias is not None:
         return resolved_alias, True

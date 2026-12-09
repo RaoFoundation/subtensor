@@ -397,7 +397,9 @@ fn classify_sudo_call_inner(
             if delegate_id != origin {
                 return SudoOverrideMode::None;
             }
-            if !HashedProxyPolicy::contains(&(real_id.clone(), delegate_id.clone())) {
+            if !HashedProxyPolicy::contains(&(real_id.clone(), delegate_id.clone()))
+                || !<HashedProxyPolicy as crate::pallet_proxy::ProxyAccountPolicy<AccountId>>::allows_announced_execution(real_id, delegate_id)
+            {
                 return SudoOverrideMode::None;
             }
             let Some(def) = crate::pallet_proxy::Proxies::<Runtime>::get(real_id)
@@ -496,6 +498,12 @@ fn classify_sudo_call_inner(
                 else {
                     return SudoOverrideMode::None;
                 };
+                if !<HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                    AccountId,
+                >>::allows_derived_dispatch(&child)
+                {
+                    return SudoOverrideMode::None;
+                }
                 classify_sudo_call_inner(
                     &child,
                     inner,
@@ -519,6 +527,12 @@ fn classify_sudo_call_inner(
                 else {
                     return SudoOverrideMode::None;
                 };
+                if !<HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                    AccountId,
+                >>::allows_derived_dispatch(&child)
+                {
+                    return SudoOverrideMode::None;
+                }
                 let expected_descriptor = pallet_hashed_accounts::DerivedDescriptor::Derivative {
                     parent: origin.clone(),
                     index: *index,
@@ -555,6 +569,12 @@ fn classify_sudo_call_inner(
                 else {
                     return SudoOverrideMode::None;
                 };
+                if !<HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                    AccountId,
+                >>::allows_derived_dispatch(&child)
+                {
+                    return SudoOverrideMode::None;
+                }
                 classify_sudo_call_inner(
                     &child,
                     inner,
@@ -569,26 +589,30 @@ fn classify_sudo_call_inner(
         },
         RuntimeCall::Multisig(ms_call) => {
             let max_sigs = crate::MaxSignatories::get() as usize;
-            let resolve_multisig =
-                |other: &[AccountId], threshold: u16, safe: bool| -> Option<AccountId> {
-                    if other.is_empty()
-                        || other.len() >= max_sigs
-                        || threshold == 0
-                        || !other.windows(2).all(|w| matches!(w, [a, b] if a < b))
-                        || other.binary_search(origin).is_ok()
-                    {
-                        return None;
-                    }
-                    let mut members = Vec::with_capacity(other.len().saturating_add(1));
-                    members.extend_from_slice(other);
-                    members.push(origin.clone());
-                    members.sort();
-                    if safe {
-                        crate::Multisig::safe_multi_account_id(&members, threshold).ok()
-                    } else {
-                        Some(crate::Multisig::multi_account_id(&members, threshold))
-                    }
+            let resolve_multisig = |other: &[AccountId],
+                                    threshold: u16,
+                                    safe: bool|
+             -> Option<AccountId> {
+                if other.is_empty()
+                    || other.len() >= max_sigs
+                    || threshold == 0
+                    || !other.windows(2).all(|w| matches!(w, [a, b] if a < b))
+                    || other.binary_search(origin).is_ok()
+                {
+                    return None;
+                }
+                let mut members = Vec::with_capacity(other.len().saturating_add(1));
+                members.extend_from_slice(other);
+                members.push(origin.clone());
+                members.sort();
+                let ms_id = if safe {
+                    crate::Multisig::safe_multi_account_id(&members, threshold).ok()?
+                } else {
+                    crate::Multisig::multi_account_id(&members, threshold)
                 };
+                <HashedMultisigPolicy as pallet_multisig::MultisigAccountPolicy<AccountId>>::allows_multisig_dispatch(&ms_id)
+                        .then_some(ms_id)
+            };
             match ms_call {
                 pallet_multisig::Call::as_multi {
                     threshold,
@@ -623,11 +647,7 @@ fn classify_sudo_call_inner(
                         pq_outer_kind,
                         outer_signer,
                     );
-                    if inner_mode.is_full() {
-                        ms_mode
-                    } else {
-                        SudoOverrideMode::None
-                    }
+                    combine_sudo_modes(ms_mode, inner_mode)
                 }
                 pallet_multisig::Call::as_multi_threshold_1 {
                     other_signatories,
@@ -679,11 +699,7 @@ fn classify_sudo_call_inner(
                         pq_outer_kind,
                         outer_signer,
                     );
-                    if inner_mode.is_full() {
-                        ms_mode
-                    } else {
-                        SudoOverrideMode::None
-                    }
+                    combine_sudo_modes(ms_mode, inner_mode)
                 }
                 pallet_multisig::Call::as_multi_threshold_1_safe {
                     other_signatories,
@@ -1415,15 +1431,17 @@ fn can_authorize_during_freeze(account: &AccountId, depth: u8, remaining: &mut u
             threshold,
             signatories,
         } => {
-            signatories
-                .iter()
-                .filter(|signer| can_authorize_during_freeze(signer, depth + 1, remaining))
-                .take(usize::from(threshold))
-                .count()
-                == usize::from(threshold)
+            <HashedMultisigPolicy as pallet_multisig::MultisigAccountPolicy<AccountId>>::allows_multisig_dispatch(account)
+                && signatories
+                    .iter()
+                    .filter(|signer| can_authorize_during_freeze(signer, depth + 1, remaining))
+                    .take(usize::from(threshold))
+                    .count()
+                    == usize::from(threshold)
         }
         DerivedDescriptor::Derivative { parent, .. } => {
-            can_authorize_during_freeze(&parent, depth + 1, remaining)
+            <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<AccountId>>::allows_derived_dispatch(account)
+                && can_authorize_during_freeze(&parent, depth + 1, remaining)
         }
         DerivedDescriptor::PureProxy { .. } => {
             // The original grant may have been removed or replaced. An active
@@ -1439,6 +1457,21 @@ fn can_authorize_during_freeze(account: &AccountId, depth: u8, remaining: &mut u
                 })
         }
     }
+}
+
+/// Whether `account` retains an active signing or derived-PQ control route while
+/// `EcFrozen` is enabled (so it can still manage or cancel pre-existing authorizations).
+pub(crate) fn account_active_during_freeze(account: &AccountId) -> bool {
+    if crate::PqKeys::is_non_ecc_pq_bound(account)
+        || crate::PqKeys::is_migrated(account)
+        || crate::HashedAccounts::is_registered(account)
+        || crate::HashedAccounts::is_registered_mldsa(account)
+        || crate::HashedAccounts::is_stateless_pq_authority(account)
+    {
+        return true;
+    }
+    let mut remaining = pallet_hashed_accounts::MAX_DERIVED_NODES;
+    can_authorize_during_freeze(account, 0, &mut remaining)
 }
 
 /// External committed accounts include rolling ECC signers. Only non-ECC
@@ -1935,22 +1968,31 @@ mod pq_migration_policy_tests {
 pub struct OnHashedRegistered;
 
 /// Read-only authority preconditions checked before installing a PQ identity.
-/// Every existing delegate or hotkey owner must already have a permanent floor.
+/// Every existing delegate must already have a permanent floor.
+///
+/// `check_hotkey_owner` is enabled when registering a new `HashedAccounts` PQ
+/// identity, and skipped for pre-freeze `PqKeys` binding on an existing account
+/// because any third party can associate an unowned address as a hotkey without
+/// the target's consent (`Owner[account]`), while `SubtensorModule` enforces
+/// hotkey owner policy at use time.
 fn check_pq_authority_ready_inner(
     account: &AccountId,
     allow_self_proxy: bool,
     check_alias: bool,
+    check_hotkey_owner: bool,
 ) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
-    ensure!(
-        pallet_subtensor::Owner::<Runtime>::try_get(account)
-            .ok()
-            .is_none_or(|owner| crate::HashedAccounts::authority_meets(
-                &owner,
-                SecurityFloor::PqRequired
-            )),
-        DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
-    );
+    if check_hotkey_owner {
+        ensure!(
+            pallet_subtensor::Owner::<Runtime>::try_get(account)
+                .ok()
+                .is_none_or(|owner| crate::HashedAccounts::authority_meets(
+                    &owner,
+                    SecurityFloor::PqRequired
+                )),
+            DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
+        );
+    }
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
         proxies.iter().all(|proxy| {
@@ -2009,11 +2051,11 @@ fn check_pq_authority_ready_inner(
 }
 
 fn check_pq_authority_preconditions(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, false)
+    check_pq_authority_ready_inner(account, false, false, false)
 }
 
 fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, true)
+    check_pq_authority_ready_inner(account, false, true, true)
 }
 
 /// Reject, rather than silently erase, alternate control routes when installing
@@ -2245,7 +2287,7 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
             subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
             DispatchError::Other("OnCurveStatelessPqRequiresRegistration")
         );
-        check_pq_authority_ready_inner(account, true, false)
+        check_pq_authority_ready_inner(account, true, false, true)
     }
 
     fn on_sponsored_deposit(
@@ -2696,6 +2738,12 @@ impl frame_support::traits::Contains<(AccountId, AccountId)> for HashedProxyPoli
     }
 }
 impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
+    fn allows_announced_execution(real: &AccountId, delegate: &AccountId) -> bool {
+        if !pallet_pq_keys::EcFrozen::<Runtime>::get() {
+            return true;
+        }
+        account_active_during_freeze(real) && account_active_during_freeze(delegate)
+    }
     fn requires_protection(account: &AccountId) -> bool {
         crate::HashedAccounts::requires_pq_derived_protection(account)
     }

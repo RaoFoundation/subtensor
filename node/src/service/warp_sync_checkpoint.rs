@@ -285,6 +285,52 @@ fn verify_recovery_justification(
         .map_err(|e| ServiceError::Other(format!("invalid recovery quorum or signing set: {e}")))
 }
 
+fn grandpa_authorities_at(
+    context: &WarpSyncCheckpointRpcContext,
+    at_hash: sp_core::H256,
+    block_number: u32,
+) -> Result<AuthorityList, ServiceError> {
+    let runtime_api = context.client.runtime_api();
+    let pq_api_version = runtime_api
+        .api_version::<dyn GrandpaApi<Block>>(at_hash)
+        .map_err(|error| ServiceError::Other(error.to_string()))?;
+    let authorities = if pq_api_version.is_some_and(|version| version >= 3) {
+        runtime_api
+            .pq_grandpa_authorities(at_hash)
+            .map_err(|error| ServiceError::Other(error.to_string()))?
+    } else {
+        let raw = context
+            .client
+            .executor()
+            .call(
+                at_hash,
+                "GrandpaApi_grandpa_authorities",
+                &[],
+                sp_api::CallContext::Offchain,
+            )
+            .map_err(|error| ServiceError::Other(error.to_string()))?;
+        PqAuthorityId::decode_legacy_weighted_authorities(&raw).ok_or_else(|| {
+            ServiceError::Other(format!(
+                "failed to decode legacy GRANDPA authorities at #{block_number}"
+            ))
+        })?
+    };
+    validate_authorities(&authorities)?;
+    Ok(authorities)
+}
+
+/// Resolve which GRANDPA set ID signed finalized block `number`.
+///
+/// `AuthoritySetChanges` stores `(ended_set_id, transition_block)` sorted by block number.
+/// If `number` is strictly after the last recorded transition it belongs to `current_set_id`;
+/// otherwise it belongs to the first recorded set whose transition block is `>= number`.
+fn resolve_signing_set_id(current_set_id: SetId, changes: &[(SetId, u32)], number: u32) -> SetId {
+    match changes.iter().find(|(_, end_block)| *end_block >= number) {
+        Some((historical_set_id, _)) => *historical_set_id,
+        None => current_set_id,
+    }
+}
+
 fn generate_recovery_checkpoint(
     context: &WarpSyncCheckpointRpcContext,
     hash: sp_core::H256,
@@ -316,11 +362,28 @@ fn generate_recovery_checkpoint(
                 "select a finalized block with a retained GRANDPA justification".into(),
             )
         })?;
-    let (set_id, authorities) = context.authority_set.current_authority_list();
+    let (current_set_id, current_authorities) = context.authority_set.current_authority_list();
+    let changes = authority_change_records(&context.authority_set.authority_set_changes())?;
+    let target_set_id = resolve_signing_set_id(current_set_id, &changes, number);
+    let authorities = if target_set_id == current_set_id {
+        current_authorities
+    } else {
+        grandpa_authorities_at(context, hash, number).map_err(|e| {
+            ServiceError::Other(format!(
+                "cannot resolve historical GRANDPA voters for set {target_set_id} at #{number} \
+                 (archive state at #{number} is required after a subsequent rotation): {e}"
+            ))
+        })?
+    };
     Ok(GeneratedGrandpaWarpSyncCheckpoint {
         chain_spec_id: context.chain_spec.id().into(),
         genesis_hash: context.client.info().genesis_hash,
-        grandpa_warp_sync_checkpoint: recovery_checkpoint(&header, set_id, &authorities, &proof)?,
+        grandpa_warp_sync_checkpoint: recovery_checkpoint(
+            &header,
+            target_set_id,
+            &authorities,
+            &proof,
+        )?,
     })
 }
 
@@ -944,5 +1007,18 @@ mod tests {
 
         let authorities = vec![(sp_consensus_grandpa::AuthorityId::Legacy([7; 32]), 0)];
         assert!(validate_authorities(&authorities).is_err());
+    }
+
+    #[test]
+    fn resolves_historical_signing_set_id_after_later_rotations() {
+        let changes = vec![(5u64, 100u32), (6u64, 200u32)];
+        // Block 50 was finalized in historical set 5 even though current set is 7.
+        assert_eq!(resolve_signing_set_id(7, &changes, 50), 5);
+        // Block 150 was finalized in historical set 6.
+        assert_eq!(resolve_signing_set_id(7, &changes, 150), 6);
+        // Block 201 is after all recorded transitions, so it uses current set 7.
+        assert_eq!(resolve_signing_set_id(7, &changes, 201), 7);
+        // Empty transition history uses the current set.
+        assert_eq!(resolve_signing_set_id(3, &[], 42), 3);
     }
 }

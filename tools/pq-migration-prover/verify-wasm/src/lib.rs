@@ -38,7 +38,13 @@ pub extern "C" fn pq_verify(ptr: *const u8, len: usize) -> bool {
         offset = end;
         Some(out)
     };
-    let result = (|| Some(risc0::verify_statement(*read()?.first()?, read()?, read()?)))();
+    let result = (|| {
+        let statement = read()?;
+        if statement.len() != 1 {
+            return None;
+        }
+        Some(risc0::verify_statement(statement[0], read()?, read()?))
+    })();
     if offset != len {
         return false;
     }
