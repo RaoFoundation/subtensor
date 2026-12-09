@@ -1650,7 +1650,7 @@ fn swap_into_the_escrow(coldkey: U256) -> RuntimeCall {
         SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
     );
     RuntimeCall::SubtensorModule(crate::Call::swap_coldkey {
-        new_coldkey: SubtensorModule::get_beta_escrow_account_id(),
+        destination_coldkey: SubtensorModule::get_beta_escrow_account_id(),
     })
 }
 

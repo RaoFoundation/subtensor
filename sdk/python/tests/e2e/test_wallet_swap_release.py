@@ -222,7 +222,7 @@ async def test_coldkey_swap_direction(source, destination):
         # Registered rotating coldkeys cannot weaken their authority floor.
         allowed = not requires_registration(old) or destination not in (0, 1)
         executed = await run.submit(
-            bt.calls.SubtensorModule.swap_coldkey(new_coldkey=new.ss58_address),
+            bt.calls.SubtensorModule.swap_coldkey(destination_coldkey=new.ss58_address),
             old,
             success=allowed,
             error=None if allowed else "HotkeyOwnerPolicyViolation",

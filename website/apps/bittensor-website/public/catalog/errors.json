@@ -4383,7 +4383,7 @@
     },
     "NewColdKeyIsSameWithOld": {
       "code": "invalid_argument",
-      "description": "swap_coldkey was called with `new_coldkey` equal to the signing coldkey, so there is nothing to swap. Supply a different destination coldkey.",
+      "description": "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so there is nothing to swap. Supply a different destination coldkey.",
       "docs_url": "/docs/errors/chain/NewColdKeyIsSameWithOld",
       "markdown_url": "/llms.mdx/docs/errors/chain/NewColdKeyIsSameWithOld/content.md",
       "pallets": [
