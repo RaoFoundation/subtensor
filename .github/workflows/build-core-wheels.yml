@@ -109,8 +109,10 @@ jobs:
           for patch in evm-gasometer hickory-dns risc0-circuit-rv32im risc0-zkvm sc-informant; do
             cp -a "../../vendor/$patch" "$source_dir/$package/vendor/"
           done
-          # The included Frontier crates inherit package and dependency settings.
+          # The included Frontier and Polkadot SDK crates inherit workspace
+          # package and dependency settings from their root manifests.
           cp ../../vendor/frontier/Cargo.toml "$source_dir/$package/vendor/frontier/"
+          cp ../../vendor/polkadot-sdk/Cargo.toml "$source_dir/$package/vendor/polkadot-sdk/"
           cargo metadata --offline --format-version 1 \
             --manifest-path "$source_dir/$package/Cargo.toml" >/dev/null
           tar -czf "$source_dir/repacked.tar.gz" -C "$source_dir" "$package"

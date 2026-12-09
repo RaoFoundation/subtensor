@@ -227,15 +227,15 @@ step "no untracked generated files" untracked_generated
 
 fmt_check() { # CI also treats a rustfmt ICE that exits 0 as a failure
   local out status=0
-  out=$(cargo fmt --check --all 2>&1) || status=$?
-  out=$(grep -v "can't set \`imports_granularity" <<<"$out" || true) # harmless vendor/frontier noise
+  # Check all workspace members without descending into excluded vendored trees.
+  out=$(cargo fmt --check 2>&1) || status=$?
   grep -qiE "panicked at|internal compiler error" <<<"$out" && status=1
   [[ -z "$out" ]] || echo "$out"
   (( status == 0 )) && echo "rustfmt clean"
   return "$status"
 }
 if [[ $rust == true ]]; then
-  step "cargo fmt --check --all" fmt_check
+  step "cargo fmt --check" fmt_check
   step "rust CI path ownership" .github/scripts/test-rust-ci-paths.sh
   if need zepter "cargo install --locked zepter"; then
     step "zepter feature propagation" zepter run check

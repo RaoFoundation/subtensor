@@ -37,7 +37,7 @@ members = [
 	"support/*",
 	"chain-extensions",
 ]
-exclude = ["eco-tests", "vendor/w3f-bls", "vendor/frontier", "vendor/sc-informant", "vendor/fips204", "vendor/fips205", "vendor/risc0-zkvm", "vendor/risc0-circuit-rv32im", "vendor/hickory-dns/hickory-proto-0.24.4", "vendor/hickory-dns/hickory-proto-0.25.2"]
+exclude = ["eco-tests", "vendor/w3f-bls", "vendor/frontier", "vendor/polkadot-sdk", "vendor/sc-informant", "vendor/fips204", "vendor/fips205", "vendor/risc0-zkvm", "vendor/risc0-circuit-rv32im", "vendor/hickory-dns/hickory-proto-0.24.4", "vendor/hickory-dns/hickory-proto-0.25.2"]
 resolver = "2"
 
 [workspace.package]
@@ -61,7 +61,7 @@ pallet-alpha-assets = { path = "pallets/alpha-assets", default-features = false 
 node-subtensor-runtime = { path = "runtime", default-features = false }
 pallet-admin-utils = { path = "pallets/admin-utils", default-features = false }
 pallet-pq-keys = { path = "pallets/pq-keys", default-features = false }
-subtensor-pq-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+subtensor-pq-consensus = { path = "vendor/polkadot-sdk/substrate/primitives/pq-consensus", default-features = false }
 pallet-limit-orders = { path = "pallets/limit-orders", default-features = false }
 pallet-commitments = { path = "pallets/commitments", default-features = false }
 pallet-crowdloan = { path = "pallets/crowdloan", default-features = false }
@@ -82,8 +82,8 @@ subtensor-hashed = { default-features = false, path = "primitives/hashed" }
 subtensor-swap-interface = { default-features = false, path = "primitives/swap-interface" }
 subtensor-transaction-fee = { default-features = false, path = "pallets/transaction-fee" }
 subtensor-chain-extensions = { default-features = false, path = "chain-extensions" }
-stp-shield = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-stc-shield = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+stp-shield = { path = "vendor/polkadot-sdk/substrate/primitives/shield", default-features = false }
+stc-shield = { path = "vendor/polkadot-sdk/substrate/client/shield", default-features = false }
 
 ed25519-dalek = { version = "2.1.0", default-features = false }
 async-trait = "0.1"
@@ -141,123 +141,127 @@ num_enum = { version = "0.7.4", default-features = false }
 environmental = { version = "1.1.4", default-features = false }
 tokio = { version = "1.38", default-features = false }
 
-frame = { package = "polkadot-sdk-frame", git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-support = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-system = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-executive = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-system-rpc-runtime-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-system-benchmarking = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-try-runtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-benchmarking = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-benchmarking-cli = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-frame-metadata-hash-extension = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+# Polkadot SDK
+# Vendored from RaoFoundation/polkadot-sdk at rev d81dd1696de3f17962fa158a9b2edcd715bc0087.
+# `sc-informant` inside vendor/polkadot-sdk redirects to vendor/sc-informant to preserve
+# the tracing-subscriber 0.3.20 log-formatting fix.
+frame = { package = "polkadot-sdk-frame", path = "vendor/polkadot-sdk/substrate/frame", default-features = false }
+frame-support = { path = "vendor/polkadot-sdk/substrate/frame/support", default-features = false }
+frame-system = { path = "vendor/polkadot-sdk/substrate/frame/system", default-features = false }
+frame-executive = { path = "vendor/polkadot-sdk/substrate/frame/executive", default-features = false }
+frame-system-rpc-runtime-api = { path = "vendor/polkadot-sdk/substrate/frame/system/rpc/runtime-api", default-features = false }
+frame-system-benchmarking = { path = "vendor/polkadot-sdk/substrate/frame/system/benchmarking", default-features = false }
+frame-try-runtime = { path = "vendor/polkadot-sdk/substrate/frame/try-runtime", default-features = false }
+frame-benchmarking = { path = "vendor/polkadot-sdk/substrate/frame/benchmarking", default-features = false }
+frame-benchmarking-cli = { path = "vendor/polkadot-sdk/substrate/utils/frame/benchmarking-cli", default-features = false }
+frame-metadata-hash-extension = { path = "vendor/polkadot-sdk/substrate/frame/metadata-hash-extension", default-features = false }
 frame-metadata = { version = "23.0.0", default-features = false }
 
 pallet-subtensor-proxy = { path = "pallets/proxy", default-features = false }
 pallet-subtensor-utility = { path = "pallets/utility", default-features = false }
-pallet-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-balances = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-grandpa = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-insecure-randomness-collective-flip = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+pallet-babe = { path = "vendor/polkadot-sdk/substrate/frame/babe", default-features = false }
+pallet-aura = { path = "vendor/polkadot-sdk/substrate/frame/aura", default-features = false }
+pallet-balances = { path = "vendor/polkadot-sdk/substrate/frame/balances", default-features = false }
+pallet-grandpa = { path = "vendor/polkadot-sdk/substrate/frame/grandpa", default-features = false }
+pallet-insecure-randomness-collective-flip = { path = "vendor/polkadot-sdk/substrate/frame/insecure-randomness-collective-flip", default-features = false }
 pallet-multisig = { path = "pallets/multisig", default-features = false }
-pallet-preimage = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-safe-mode = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-scheduler = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-sudo = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-timestamp = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-transaction-payment = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-transaction-payment-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-transaction-payment-rpc-runtime-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-root-testing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-contracts = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+pallet-preimage = { path = "vendor/polkadot-sdk/substrate/frame/preimage", default-features = false }
+pallet-safe-mode = { path = "vendor/polkadot-sdk/substrate/frame/safe-mode", default-features = false }
+pallet-scheduler = { path = "vendor/polkadot-sdk/substrate/frame/scheduler", default-features = false }
+pallet-sudo = { path = "vendor/polkadot-sdk/substrate/frame/sudo", default-features = false }
+pallet-timestamp = { path = "vendor/polkadot-sdk/substrate/frame/timestamp", default-features = false }
+pallet-transaction-payment = { path = "vendor/polkadot-sdk/substrate/frame/transaction-payment", default-features = false }
+pallet-transaction-payment-rpc = { path = "vendor/polkadot-sdk/substrate/frame/transaction-payment/rpc", default-features = false }
+pallet-transaction-payment-rpc-runtime-api = { path = "vendor/polkadot-sdk/substrate/frame/transaction-payment/rpc/runtime-api", default-features = false }
+pallet-root-testing = { path = "vendor/polkadot-sdk/substrate/frame/root-testing", default-features = false }
+pallet-contracts = { path = "vendor/polkadot-sdk/substrate/frame/contracts", default-features = false }
 
 # NPoS
-frame-election-provider-support = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-authority-discovery = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-authorship = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-bags-list = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-election-provider-multi-phase = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-fast-unstake = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-nomination-pools = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-nomination-pools-runtime-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-session = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-staking = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-staking-runtime-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-staking-reward-fn = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-staking-reward-curve = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-pallet-offences = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+frame-election-provider-support = { path = "vendor/polkadot-sdk/substrate/frame/election-provider-support", default-features = false }
+pallet-authority-discovery = { path = "vendor/polkadot-sdk/substrate/frame/authority-discovery", default-features = false }
+pallet-authorship = { path = "vendor/polkadot-sdk/substrate/frame/authorship", default-features = false }
+pallet-bags-list = { path = "vendor/polkadot-sdk/substrate/frame/bags-list", default-features = false }
+pallet-election-provider-multi-phase = { path = "vendor/polkadot-sdk/substrate/frame/election-provider-multi-phase", default-features = false }
+pallet-fast-unstake = { path = "vendor/polkadot-sdk/substrate/frame/fast-unstake", default-features = false }
+pallet-nomination-pools = { path = "vendor/polkadot-sdk/substrate/frame/nomination-pools", default-features = false }
+pallet-nomination-pools-runtime-api = { path = "vendor/polkadot-sdk/substrate/frame/nomination-pools/runtime-api", default-features = false }
+pallet-session = { path = "vendor/polkadot-sdk/substrate/frame/session", default-features = false }
+pallet-staking = { path = "vendor/polkadot-sdk/substrate/frame/staking", default-features = false }
+pallet-staking-runtime-api = { path = "vendor/polkadot-sdk/substrate/frame/staking/runtime-api", default-features = false }
+pallet-staking-reward-fn = { path = "vendor/polkadot-sdk/substrate/frame/staking/reward-fn", default-features = false }
+pallet-staking-reward-curve = { path = "vendor/polkadot-sdk/substrate/frame/staking/reward-curve", default-features = false }
+pallet-offences = { path = "vendor/polkadot-sdk/substrate/frame/offences", default-features = false }
 
-sc-basic-authorship = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-cli = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-client-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-babe-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-grandpa = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-grandpa-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-epochs = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-chain-spec-derive = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-chain-spec = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-slots = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-executor = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-network = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-offchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-rpc-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-service = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-telemetry = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-transaction-pool = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-transaction-pool-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-consensus-manual-seal = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sc-network-sync = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+sc-basic-authorship = { path = "vendor/polkadot-sdk/substrate/client/basic-authorship", default-features = false }
+sc-cli = { path = "vendor/polkadot-sdk/substrate/client/cli", default-features = false }
+sc-client-api = { path = "vendor/polkadot-sdk/substrate/client/api", default-features = false }
+sc-consensus = { path = "vendor/polkadot-sdk/substrate/client/consensus/common", default-features = false }
+sc-consensus-aura = { path = "vendor/polkadot-sdk/substrate/client/consensus/aura", default-features = false }
+sc-consensus-babe = { path = "vendor/polkadot-sdk/substrate/client/consensus/babe", default-features = false }
+sc-consensus-babe-rpc = { path = "vendor/polkadot-sdk/substrate/client/consensus/babe/rpc", default-features = false }
+sc-consensus-grandpa = { path = "vendor/polkadot-sdk/substrate/client/consensus/grandpa", default-features = false }
+sc-consensus-grandpa-rpc = { path = "vendor/polkadot-sdk/substrate/client/consensus/grandpa/rpc", default-features = false }
+sc-consensus-epochs = { path = "vendor/polkadot-sdk/substrate/client/consensus/epochs", default-features = false }
+sc-chain-spec-derive = { path = "vendor/polkadot-sdk/substrate/client/chain-spec/derive", default-features = false }
+sc-chain-spec = { path = "vendor/polkadot-sdk/substrate/client/chain-spec", default-features = false }
+sc-consensus-slots = { path = "vendor/polkadot-sdk/substrate/client/consensus/slots", default-features = false }
+sc-executor = { path = "vendor/polkadot-sdk/substrate/client/executor", default-features = false }
+sc-keystore = { path = "vendor/polkadot-sdk/substrate/client/keystore", default-features = false }
+sc-network = { path = "vendor/polkadot-sdk/substrate/client/network", default-features = false }
+sc-offchain = { path = "vendor/polkadot-sdk/substrate/client/offchain", default-features = false }
+sc-rpc = { path = "vendor/polkadot-sdk/substrate/client/rpc", default-features = false }
+sc-rpc-api = { path = "vendor/polkadot-sdk/substrate/client/rpc-api", default-features = false }
+sc-service = { path = "vendor/polkadot-sdk/substrate/client/service", default-features = false }
+sc-telemetry = { path = "vendor/polkadot-sdk/substrate/client/telemetry", default-features = false }
+sc-transaction-pool = { path = "vendor/polkadot-sdk/substrate/client/transaction-pool", default-features = false }
+sc-transaction-pool-api = { path = "vendor/polkadot-sdk/substrate/client/transaction-pool/api", default-features = false }
+sc-consensus-manual-seal = { path = "vendor/polkadot-sdk/substrate/client/consensus/manual-seal", default-features = false }
+sc-network-sync = { path = "vendor/polkadot-sdk/substrate/client/network/sync", default-features = false }
 
-sp-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-authority-discovery = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-arithmetic = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-block-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-blockchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-staking = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-consensus-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-consensus-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-consensus-slots = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-npos-elections = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-consensus-grandpa = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-genesis-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-core = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-inherents = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-io = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-keyring = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-offchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-runtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-session = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-std = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-storage = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-timestamp = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-tracing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-transaction-pool = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-version = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-weights = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-crypto-hashing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-application-crypto = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-debug-derive = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-externalities = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-runtime-interface = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+sp-api = { path = "vendor/polkadot-sdk/substrate/primitives/api", default-features = false }
+sp-authority-discovery = { path = "vendor/polkadot-sdk/substrate/primitives/authority-discovery", default-features = false }
+sp-arithmetic = { path = "vendor/polkadot-sdk/substrate/primitives/arithmetic", default-features = false }
+sp-block-builder = { path = "vendor/polkadot-sdk/substrate/primitives/block-builder", default-features = false }
+sp-blockchain = { path = "vendor/polkadot-sdk/substrate/primitives/blockchain", default-features = false }
+sp-staking = { path = "vendor/polkadot-sdk/substrate/primitives/staking", default-features = false }
+sp-consensus = { path = "vendor/polkadot-sdk/substrate/primitives/consensus/common", default-features = false }
+sp-consensus-aura = { path = "vendor/polkadot-sdk/substrate/primitives/consensus/aura", default-features = false }
+sp-consensus-babe = { path = "vendor/polkadot-sdk/substrate/primitives/consensus/babe", default-features = false }
+sp-consensus-slots = { path = "vendor/polkadot-sdk/substrate/primitives/consensus/slots", default-features = false }
+sp-npos-elections = { path = "vendor/polkadot-sdk/substrate/primitives/npos-elections", default-features = false }
+sp-consensus-grandpa = { path = "vendor/polkadot-sdk/substrate/primitives/consensus/grandpa", default-features = false }
+sp-genesis-builder = { path = "vendor/polkadot-sdk/substrate/primitives/genesis-builder", default-features = false }
+sp-core = { path = "vendor/polkadot-sdk/substrate/primitives/core", default-features = false }
+sp-inherents = { path = "vendor/polkadot-sdk/substrate/primitives/inherents", default-features = false }
+sp-io = { path = "vendor/polkadot-sdk/substrate/primitives/io", default-features = false }
+sp-keyring = { path = "vendor/polkadot-sdk/substrate/primitives/keyring", default-features = false }
+sp-offchain = { path = "vendor/polkadot-sdk/substrate/primitives/offchain", default-features = false }
+sp-rpc = { path = "vendor/polkadot-sdk/substrate/primitives/rpc", default-features = false }
+sp-runtime = { path = "vendor/polkadot-sdk/substrate/primitives/runtime", default-features = false }
+sp-session = { path = "vendor/polkadot-sdk/substrate/primitives/session", default-features = false }
+sp-std = { path = "vendor/polkadot-sdk/substrate/primitives/std", default-features = false }
+sp-storage = { path = "vendor/polkadot-sdk/substrate/primitives/storage", default-features = false }
+sp-timestamp = { path = "vendor/polkadot-sdk/substrate/primitives/timestamp", default-features = false }
+sp-tracing = { path = "vendor/polkadot-sdk/substrate/primitives/tracing", default-features = false }
+sp-transaction-pool = { path = "vendor/polkadot-sdk/substrate/primitives/transaction-pool", default-features = false }
+sp-version = { path = "vendor/polkadot-sdk/substrate/primitives/version", default-features = false }
+sp-weights = { path = "vendor/polkadot-sdk/substrate/primitives/weights", default-features = false }
+sp-crypto-hashing = { path = "vendor/polkadot-sdk/substrate/primitives/crypto/hashing", default-features = false }
+sp-application-crypto = { path = "vendor/polkadot-sdk/substrate/primitives/application-crypto", default-features = false }
+sp-debug-derive = { path = "vendor/polkadot-sdk/substrate/primitives/debug-derive", default-features = false }
+sp-externalities = { path = "vendor/polkadot-sdk/substrate/primitives/externalities", default-features = false }
+sp-runtime-interface = { path = "vendor/polkadot-sdk/substrate/primitives/runtime-interface", default-features = false }
 
-substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-substrate-build-script-utils = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+substrate-bip39 = { path = "vendor/polkadot-sdk/substrate/utils/substrate-bip39", default-features = false }
+substrate-build-script-utils = { path = "vendor/polkadot-sdk/substrate/utils/build-script-utils", default-features = false }
 substrate-fixed = { git = "https://github.com/encointer/substrate-fixed.git", tag = "v0.6.0", default-features = false }
-substrate-frame-rpc-system = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-substrate-wasm-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-substrate-prometheus-endpoint = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+substrate-frame-rpc-system = { path = "vendor/polkadot-sdk/substrate/utils/frame/rpc/system", default-features = false }
+substrate-wasm-builder = { path = "vendor/polkadot-sdk/substrate/utils/wasm-builder", default-features = false }
+substrate-prometheus-endpoint = { path = "vendor/polkadot-sdk/substrate/utils/prometheus", default-features = false }
 
-polkadot-sdk = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+polkadot-sdk = { path = "vendor/polkadot-sdk/umbrella", default-features = false }
 
-runtime-common = { package = "polkadot-runtime-common", git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+runtime-common = { package = "polkadot-runtime-common", path = "vendor/polkadot-sdk/polkadot/runtime/common", default-features = false }
 
 # Frontier
 # Vendored via `git subtree` from RaoFoundation/frontier
@@ -298,8 +302,8 @@ pallet-hotfix-sufficients = { path = "vendor/frontier/frame/hotfix-sufficients",
 
 #DRAND
 pallet-drand = { path = "pallets/drand", default-features = false }
-sp-crypto-ec-utils = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
-sp-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087", default-features = false }
+sp-crypto-ec-utils = { path = "vendor/polkadot-sdk/substrate/primitives/crypto/ec-utils", default-features = false }
+sp-keystore = { path = "vendor/polkadot-sdk/substrate/primitives/keystore", default-features = false }
 w3f-bls = { path = "vendor/w3f-bls", default-features = false }
 ark-crypto-primitives = { version = "0.4.0", default-features = false }
 ark-scale = { version = "0.0.11", default-features = false }
@@ -363,118 +367,3 @@ zstd-safe = { git = "https://github.com/gztensor/zstd-safe", rev = "42cc34ef6abe
 # versions pinned by libp2p and litep2p; upstream 280c0e5c4e3002d73ba0762835ef82272d1d33a6.
 hickory-proto-0244 = { path = "vendor/hickory-dns/hickory-proto-0.24.4", package = "hickory-proto" }
 hickory-proto-0252 = { path = "vendor/hickory-dns/hickory-proto-0.25.2", package = "hickory-proto" }
-
-[patch."https://github.com/RaoFoundation/polkadot-sdk.git"]
-sc-informant = { path = "vendor/sc-informant" }
-
-# The RaoFoundation/frontier fork still pins polkadot-sdk to the
-# github.com/opentensor/polkadot-sdk remote at the same rev this workspace
-# consumes from github.com/RaoFoundation/polkadot-sdk. Cargo treats the two
-# git URLs as distinct sources, producing duplicate frame-system / frame-support
-# / sp-* crates. That duplication makes T::AccountId ambiguous across two
-# identical-but-distinct frame_system copies in any pallet that depends on both
-# (e.g. pallet-admin-utils via pallet-evm-chain-id), breaking the benchmark
-# build. Redirect the frontier-side polkadot-sdk crates to the RaoFoundation
-# remote at the same rev so the whole graph resolves to a single copy.
-[patch."https://github.com/opentensor/polkadot-sdk"]
-binary-merkle-tree = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-cumulus-primitives-core = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-cumulus-primitives-proof-size-hostfunction = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-cumulus-primitives-storage-weight-reclaim = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-fork-tree = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-frame-benchmarking = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-frame-support = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-frame-support-procedural = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-frame-support-procedural-tools = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-frame-support-procedural-tools-derive = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-frame-system = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-polkadot-core-primitives = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-polkadot-parachain-primitives = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-polkadot-primitives = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-allocator = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-block-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-chain-spec = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-chain-spec-derive = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-client-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-client-db = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-consensus-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-consensus-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-consensus-epochs = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-consensus-slots = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-executor = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-executor-common = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-executor-polkavm = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-executor-wasmtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-informant = { path = "vendor/sc-informant" }
-sc-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-mixnet = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-network = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-network-common = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-network-light = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-network-sync = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-network-transactions = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-network-types = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-rpc-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-rpc-server = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-rpc-spec-v2 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-service = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-state-db = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-sysinfo = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-telemetry = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-tracing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-tracing-proc-macro = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-transaction-pool = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-transaction-pool-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sc-utils = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-api-proc-macro = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-application-crypto = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-arithmetic = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-authority-discovery = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-block-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-blockchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-consensus = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-consensus-aura = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-consensus-babe = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-consensus-grandpa = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-consensus-slots = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-core = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-crypto-hashing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-crypto-hashing-proc-macro = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-database = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-debug-derive = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-externalities = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-genesis-builder = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-inherents = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-io = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-keystore = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-maybe-compressed-blob = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-metadata-ir = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-mixnet = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-offchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-panic-handler = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-rpc = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-runtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-runtime-interface = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-runtime-interface-proc-macro = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-session = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-staking = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-state-machine = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-statement-store = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-std = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-storage = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-timestamp = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-tracing = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-transaction-pool = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-transaction-storage-proof = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-trie = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-version = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-version-proc-macro = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-wasm-interface = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-sp-weights = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-staging-xcm = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-substrate-bip39 = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-substrate-prometheus-endpoint = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
-xcm-procedural = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "d81dd1696de3f17962fa158a9b2edcd715bc0087" }
