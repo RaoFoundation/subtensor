@@ -90,6 +90,7 @@ fn stored_registration_from_before_the_rule_can_still_be_refunded() {
             0,
             minimum,
         ));
+        pallet_subtensor::NetworksAdded::<Runtime>::insert(NetUid::from(1), true);
         let stored = Preimage::bound(registration_call()).unwrap();
         Crowdloans::<Runtime>::mutate(0, |loan| {
             let loan = loan.as_mut().unwrap();

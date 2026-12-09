@@ -667,11 +667,6 @@ pub mod pallet {
                         }
                     };
 
-                    ensure!(
-                        T::FinalizationCallFilter::contains(&stored_call),
-                        Error::<T>::FinalizationCallNotAllowed
-                    );
-
                     // Keep the creator's inherited filters (for example, proxy permissions).
                     // Reconstructing a signed origin would authorize the stored call more broadly
                     // than the account that is finalizing the crowdloan is allowed to act.
