@@ -41,6 +41,7 @@ from .intents import build as build_intent
 from .intents._money import UNBOUNDED, gamma_from_units
 from .intents.base import BuiltCall, IntentPreflight
 from .intents.proxy import check_proxy_type
+from .intents.registration import needs_explicit_burn_limit
 from .multisig import merge_approval_metadata, multisig_deposit_rao
 from .receiving import account_for_read, coerce_payment_address
 from .registration_sponsorship import (
@@ -57,7 +58,11 @@ from .result import (
     chain_error_from_dispatch,
 )
 from .settings import DEFAULT_ERA_PERIOD, MEV_SHIELD_ERA_PERIOD
-from .shielding import contains_account_registration, registration_shield_default
+from .shielding import (
+    burned_registration_requires_shield,
+    contains_account_registration,
+    registration_shield_default,
+)
 from .signing import (
     WalletLike,
     as_wallet,
@@ -280,7 +285,9 @@ async def _compose_nested_intent_call(substrate, intent, wallet, *, wrapper: str
     Dispatch wrappers must propagate the metadata: an outer atomic batch must
     reject an inner guarded batch before a proxy or multisig consumes approval.
     """
-    call, extras = await _compose_intent_call(substrate, intent, wallet)
+    call, extras = await _compose_intent_call(
+        substrate, intent, wallet, announced=wrapper == "announced proxy"
+    )
     if extras.get("hashed_registration"):
         raise ValueError(
             "register the hashed recipient first using a direct sponsor wallet; "
@@ -296,8 +303,22 @@ async def _compose_intent_call(
     *,
     proxy_for: Optional[str] = None,
     proxy_type: Optional[str] = None,
+    announced: bool = False,
 ) -> tuple[Any, dict]:
     """Compose semantic call -> sudo -> proxy -> execution adapter."""
+    # Older announced payloads may still need to be reconstructed for replay.
+    if (
+        not announced
+        and intent.op
+        in {
+            "batch",
+            "multisig_execute",
+            "multisig_threshold_1",
+            "multisig_approve",
+        }
+        and needs_explicit_burn_limit(intent)
+    ):
+        raise ValueError("this burned registration requires an explicit max_burn_tao")
     proxy_for = await account_for_read(substrate, proxy_for)
     extras: dict = {"proxy_for": proxy_for} if proxy_for is not None else {}
     semantic = await _coerce_addresses(substrate, intent.semantic_intent())
@@ -1558,6 +1579,7 @@ class Executor:
         period: int,
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
+        expected_spec_version: Optional[int] = None,
     ) -> ExtrinsicResult:
         """Encrypt ``call`` as a shielded inner extrinsic and submit the carrier."""
         try:
@@ -1568,6 +1590,7 @@ class Executor:
                 period=period,
                 wait_for_inclusion=wait_for_inclusion,
                 wait_for_finalization=wait_for_finalization,
+                expected_spec_version=expected_spec_version,
             )
         finally:
             if hasattr(keypair, "shield_stage"):
@@ -1582,6 +1605,7 @@ class Executor:
         period: int,
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
+        expected_spec_version: Optional[int] = None,
     ) -> ExtrinsicResult:
         address = keypair.ss58_address
         owns_pair = False
@@ -1611,7 +1635,14 @@ class Executor:
             if isinstance(call, tuple):
                 call = await self.substrate.compose(call)
             if isinstance(call, CallBytes):
+                if expected_spec_version is not None and call.spec_version != expected_spec_version:
+                    raise ValueError(
+                        f"Inner call differs from reviewed runtime specVersion "
+                        f"{expected_spec_version}; regenerate and review the proposal"
+                    )
                 signing_options["expected_spec_version"] = call.spec_version
+            elif expected_spec_version is not None:
+                signing_options["expected_spec_version"] = expected_spec_version
             # The inner extrinsic must still be valid in its carrier's block.
             # Pin one best-chain era for both approvals, including across a reorg.
             best = await self.substrate.block_number()
@@ -1669,6 +1700,11 @@ class Executor:
                     {"ciphertext": ciphertext},
                 )
             )
+            if expected_spec_version is not None and outer.spec_version != expected_spec_version:
+                raise ValueError(
+                    f"Carrier runtime specVersion {outer.spec_version} differs from reviewed "
+                    f"{expected_spec_version}; regenerate and review the proposal"
+                )
             if hasattr(keypair, "shield_stage"):
                 keypair.shield_stage = 2
         except BaseException as error:
@@ -1981,6 +2017,10 @@ class Executor:
         """
         self._enforce_raw_call(policy)
         composed = await self.substrate.compose(call)
+        if await burned_registration_requires_shield(self.substrate, composed):
+            if shielded is False:
+                raise ValueError("burned registration must be submitted MEV-shielded")
+            shielded = True
         if shielded is None:
             shielded = await registration_shield_default(self.substrate, composed)
         keypair = resolve_signer(wallet, signer)

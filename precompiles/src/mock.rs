@@ -311,6 +311,7 @@ impl pallet_evm::Config for Runtime {
 }
 
 impl pallet_crowdloan::Config for Runtime {
+    type FinalizationCallFilter = frame_support::traits::Everything;
     type PalletId = CrowdloanPalletId;
     type Currency = Balances;
     type RuntimeCall = RuntimeCall;

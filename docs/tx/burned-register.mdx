@@ -10,8 +10,10 @@ coldkey and assigns the hotkey a UID. When the subnet's collateral lock
 share (p) is zero, the full cost is burned/recycled. When p > 0, the
 `(1 - p)` share is burned and the `p` share is staked to the hotkey and
 locked as miner collateral (released only through earned emission). The
-exact TAO charge is only known at execution time, so a configured spend
-cap blocks this call until raised. Fails with
+call fails with `RegistrationPriceLimitExceeded` instead of paying a cost
+above `max_burn_tao`; when that is omitted, the limit is the current cost
+plus `rate_tolerance` (5% by default). A configured spend cap blocks the
+call unless `max_burn_tao` bounds it. Fails with
 `SubNetRegistrationDisabled` while the subnet's `registration_allowed`
 toggle is off. On a full subnet, registering evicts the non-immune neuron
 with the lowest emission (ties broken by older registration block, then
@@ -21,7 +23,7 @@ period ends. Use `root_register` instead for the root network
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.burned_register`](/code/pallets/subtensor/src/macros/dispatches.rs#L852-L860) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.register_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L2766-L2775) |
 
 ## Parameters
 
@@ -29,6 +31,8 @@ period ends. Use `root_register` instead for the root network
 | --- | --- | --- | --- |
 | `netuid` | integer | yes | Subnet to register on. |
 | `hotkey_ss58` | string | no | Hotkey that receives the UID; defaults to the wallet's hotkey. |
+| `max_burn_tao` | number | no | Maximum registration cost accepted, burn plus collateral requirement; the call fails rather than paying more. Defaults to the current cost plus `rate_tolerance`. |
+| `rate_tolerance` | number | no | Maximum cost rise accepted when `max_burn_tao` is omitted, as a fraction (0.05 = 5%). Ignored when `max_burn_tao` is given. |
 
 Address parameters (`--hotkey`, `--coldkey`, `--dest`, ...) accept a raw ss58
 address, an address-book or proxy-book name, or a local wallet/hotkey name.
@@ -71,20 +75,21 @@ result = sub.execute_tool("burned_register", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.burned_register` — [`pallets/subtensor/src/macros/dispatches.rs#L854`](/code/pallets/subtensor/src/macros/dispatches.rs#L852-L860):
+`SubtensorModule.register_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L2768`](/code/pallets/subtensor/src/macros/dispatches.rs#L2766-L2775):
 
 ```rust
-#[pallet::call_index(7)]
-#[pallet::weight(<T as crate::pallet::Config>::WeightInfo::burned_register().saturating_add(Pallet::<T>::hotkey_owner_policy_weight().saturating_mul(1)))]
-pub fn burned_register(
+#[pallet::call_index(134)]
+#[pallet::weight((<T as Config>::WeightInfo::register_limit().saturating_add(Pallet::<T>::hotkey_owner_policy_weight()), DispatchClass::Normal, Pays::Yes))]
+pub fn register_limit(
     origin: OriginFor<T>,
     netuid: NetUid,
     hotkey: T::AccountId,
+    limit_price: u64,
 ) -> DispatchResultWithPostInfo {
-    Self::do_register_with_post_info(origin, netuid, hotkey)
+    Self::do_register_limit_with_post_info(origin, netuid, hotkey, limit_price)
 }
 ```
 
-Delegates to [`do_register_with_post_info`](/code/pallets/subtensor/src/subnets/registration.rs#L279).
+Delegates to [`do_register_limit_with_post_info`](/code/pallets/subtensor/src/subnets/registration.rs#L438).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
