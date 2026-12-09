@@ -268,19 +268,27 @@ fn the_hook_moves_nothing_and_fails_when_the_destination_holds_a_position() {
     });
 }
 
-// The request with the destination in clear (`announce_coldkey_swap_v2`) is refused before
-// the fee, and nothing is announced.
+// The request with the destination in clear is the signed `swap_coldkey`, which swaps at
+// once since PR #3397. A destination that holds a position is refused: nothing moves and no
+// fee is kept. The announce calls are closed and store nothing.
 #[test]
+#[allow(deprecated)]
 fn a_request_with_a_destination_that_holds_a_position_is_refused() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(bob(), netuid);
         let before = balance(&alice());
-        assert_noop!(
-            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(alice()), bob()),
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(alice()), bob()),
             pallet_subtensor::Error::<Test>::ColdkeySwapDestinationHasLendingPositions
         );
+        assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
         assert_eq!(balance(&alice()), before);
+        assert_noop!(
+            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(alice()), bob()),
+            pallet_subtensor::Error::<Test>::Deprecated
+        );
         assert!(!ColdkeySwapAnnouncements::<Test>::contains_key(alice()));
     });
 }
@@ -294,12 +302,9 @@ fn a_swap_carried_out_onto_a_holder_reverts_whole() {
         let netuid = long_subnet();
         open_standard(alice(), netuid);
         fund(&fresh(), START_BALANCE);
-        // The request: the destination holds nothing yet.
-        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
-            RuntimeOrigin::signed(alice()),
-            fresh()
-        ));
-        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(alice()).unwrap();
+        // The request, made before the announce calls closed: the destination holds nothing
+        // yet.
+        let when = restore_v2_coldkey_swap_announcement(alice(), fresh());
         // The destination opens a short of its own during the delay.
         open_standard(fresh(), netuid);
         System::set_block_number(when);
@@ -670,6 +675,62 @@ fn a_destination_with_a_position_of_either_side_is_refused() {
         assert!(lending_events().is_empty());
         assert!(long(alice(), netuid).is_some());
         assert!(long(bob(), netuid).is_none());
+        assert_invariants();
+    });
+}
+
+// An announcement of the legacy form (`announce_coldkey_swap`, a bare hash of the
+// destination) made before PR #3397 can still be carried out by `swap_coldkey_announced`.
+// It meets the same lending check: onto a holder it is refused and nothing moves.
+#[test]
+fn a_legacy_announcement_carried_out_onto_a_holder_is_refused() {
+    use sp_runtime::traits::Hash;
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        open_standard(bob(), netuid);
+        let when =
+            System::block_number() + pallet_subtensor::ColdkeySwapAnnouncementDelay::<Test>::get();
+        ColdkeySwapAnnouncements::<Test>::insert(
+            alice(),
+            (
+                when,
+                <Test as frame_system::Config>::Hashing::hash_of(&bob()),
+            ),
+        );
+        System::set_block_number(when);
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err_ignore_postinfo!(
+            SubtensorModule::swap_coldkey_announced(RuntimeOrigin::signed(alice()), bob()),
+            pallet_subtensor::Error::<Test>::ColdkeySwapDestinationHasLendingPositions
+        );
+        assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
+        assert!(position(alice(), netuid).is_some());
+        assert!(position(bob(), netuid).is_some());
+        assert_invariants();
+    });
+}
+
+// Through the signed `swap_coldkey` a holder with open positions moves them all to a
+// destination that holds none, and the lending accounting stays whole.
+#[test]
+fn a_signed_swap_moves_every_position_to_a_fresh_destination() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        fund(&alice(), START_BALANCE);
+        let short = position(alice(), netuid).unwrap();
+        assert_ok!(SubtensorModule::swap_coldkey(
+            RuntimeOrigin::signed(alice()),
+            fresh()
+        ));
+        assert_eq!(position(alice(), netuid), None);
+        assert_eq!(position(fresh(), netuid), Some(short));
+        assert!(HolderPositions::<Test>::get(alice()).is_empty());
+        assert_eq!(
+            HolderPositions::<Test>::get(fresh()).to_vec(),
+            vec![(Side::Short, netuid)]
+        );
         assert_invariants();
     });
 }

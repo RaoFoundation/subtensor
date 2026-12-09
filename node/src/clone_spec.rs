@@ -27,7 +27,7 @@ use jsonrpsee::{
     rpc_params,
 };
 use serde_json::{Value, json};
-use sp_runtime::codec::Encode;
+use sp_runtime::codec::{DecodeAll, Encode};
 
 use crate::cli::CloneStateCmd;
 
@@ -376,6 +376,68 @@ fn patch_raw_chainspec_file(
     Ok(())
 }
 
+fn decode_top_hex(top: &serde_json::Map<String, Value>, key: &str) -> Option<Vec<u8>> {
+    let hex_str = top.get(key)?.as_str()?;
+    hex::decode(hex_str.strip_prefix("0x").unwrap_or(hex_str)).ok()
+}
+
+/// Detect whether the exported state uses V500+ scheme-tagged `PqAuthorityId` storage
+/// (`true`) or pre-V500 raw 32-byte keys (`false`).
+///
+/// Because every `PqAuthorityId` encodes to at least 33 bytes (discriminant + key) while
+/// pre-V500 authorities encode to exactly 32 bytes, non-empty `Aura::Authorities` and
+/// `Grandpa::Authorities` encodings are mutually exclusive. When neither key is present,
+/// fall back to the embedded runtime version in `:code` (defaulting to V500+ tagged).
+fn exported_state_uses_tagged_authorities(top: &serde_json::Map<String, Value>) -> bool {
+    if let Some(raw) = decode_top_hex(top, &storage_key("Aura", "Authorities")) {
+        if let Ok(tagged) = Vec::<subtensor_pq_consensus::PqAuthorityId>::decode_all(&mut &raw[..])
+            && !tagged.is_empty()
+        {
+            return true;
+        }
+        if let Ok(legacy) = Vec::<[u8; 32]>::decode_all(&mut &raw[..])
+            && !legacy.is_empty()
+        {
+            return false;
+        }
+    }
+    if let Some(raw) = decode_top_hex(top, &storage_key("Grandpa", "Authorities")) {
+        if let Ok(tagged) =
+            Vec::<(subtensor_pq_consensus::PqAuthorityId, u64)>::decode_all(&mut &raw[..])
+            && !tagged.is_empty()
+        {
+            return true;
+        }
+        if let Ok(legacy) = Vec::<([u8; 32], u64)>::decode_all(&mut &raw[..])
+            && !legacy.is_empty()
+        {
+            return false;
+        }
+    }
+    if let Some(wasm) = decode_top_hex(top, &to_hex(b":code")) {
+        struct RawCodeFetcher<'a>(&'a [u8]);
+        impl sp_core::traits::FetchRuntimeCode for RawCodeFetcher<'_> {
+            fn fetch_runtime_code(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+                Some(std::borrow::Cow::Borrowed(self.0))
+            }
+        }
+        let fetcher = RawCodeFetcher(&wasm);
+        let runtime_code = sp_core::traits::RuntimeCode {
+            code_fetcher: &fetcher,
+            hash: sp_io::hashing::blake2_256(&wasm).to_vec(),
+            heap_pages: None,
+        };
+        let executor = sc_executor::WasmExecutor::<crate::client::HostFunctions>::builder().build();
+        let mut ext = sp_io::TestExternalities::default();
+        if let Ok(version) =
+            sc_executor::RuntimeVersionOf::runtime_version(&executor, &mut ext.ext(), &runtime_code)
+        {
+            return version.spec_version >= 500;
+        }
+    }
+    true
+}
+
 fn patch_raw_spec(spec: &mut Value, validators: &[&'static str]) -> CloneResult<()> {
     let sudo = validators
         .first()
@@ -386,20 +448,39 @@ fn patch_raw_spec(spec: &mut Value, validators: &[&'static str]) -> CloneResult<
         .and_then(Value::as_object_mut)
         .ok_or_else(|| "missing or invalid genesis.raw.top".to_string())?;
 
-    let aura_keys = validators
-        .iter()
-        .map(|seed| crate::chain_spec::authority_keys_from_seed(seed).0)
-        .collect::<Vec<_>>();
+    let use_tagged = exported_state_uses_tagged_authorities(top);
+    let (aura_encoded, grandpa_encoded) = if use_tagged {
+        let aura_keys = validators
+            .iter()
+            .map(|seed| crate::chain_spec::authority_keys_from_seed(seed).0)
+            .collect::<Vec<_>>();
+        let grandpa_entries = validators
+            .iter()
+            .map(|seed| (crate::chain_spec::authority_keys_from_seed(seed).1, 1u64))
+            .collect::<Vec<_>>();
+        (aura_keys.encode(), grandpa_entries.encode())
+    } else {
+        let aura_keys = validators
+            .iter()
+            .map(|seed| crate::chain_spec::get_from_seed::<sp_core::sr25519::Public>(seed))
+            .collect::<Vec<_>>();
+        let grandpa_entries = validators
+            .iter()
+            .map(|seed| {
+                (
+                    crate::chain_spec::get_from_seed::<sp_core::ed25519::Public>(seed),
+                    1u64,
+                )
+            })
+            .collect::<Vec<_>>();
+        (aura_keys.encode(), grandpa_entries.encode())
+    };
+
     top.insert(
         storage_key("Aura", "Authorities"),
-        Value::String(to_hex(&aura_keys.encode())),
+        Value::String(to_hex(&aura_encoded)),
     );
-
-    let grandpa_entries = validators
-        .iter()
-        .map(|seed| (crate::chain_spec::authority_keys_from_seed(seed).1, 1u64))
-        .collect::<Vec<_>>();
-    let grandpa_encoded = grandpa_entries.encode();
+    top.remove(&storage_key("Aura", "PendingAuthorities"));
 
     top.insert(
         storage_key("Grandpa", "Authorities"),
@@ -425,6 +506,23 @@ fn patch_raw_spec(spec: &mut Value, validators: &[&'static str]) -> CloneResult<
     top.remove(&storage_key("Grandpa", "NextForced"));
     top.remove(&storage_key("Grandpa", "Stalled"));
     remove_by_prefix(top, &storage_key("Grandpa", "SetIdSession"));
+
+    // Reset coupled PQ consensus activation, staged rotations, authority mappings,
+    // and Shield keys so a clone exported after PQ activation can author and finalize
+    // cleanly with the classical development validators installed above.
+    top.remove(&storage_key("AdminUtils", "PqAuraFromSlot"));
+    top.remove(&storage_key("AdminUtils", "PqGrandpaFromSetId"));
+    top.remove(&storage_key("AdminUtils", "PqPreviousActivation"));
+    top.remove(&storage_key("AdminUtils", "PqAuthorityRegistrations"));
+    top.remove(&storage_key("AdminUtils", "PendingAuraAccounts"));
+    top.remove(&storage_key("AdminUtils", "PendingGrandpaRotation"));
+    remove_by_prefix(top, &storage_key("AdminUtils", "AuthorityAccount"));
+    top.remove(&storage_key("MevShield", "CurrentKey"));
+    top.remove(&storage_key("MevShield", "PendingKey"));
+    top.remove(&storage_key("MevShield", "NextKey"));
+    top.remove(&storage_key("MevShield", "PendingKeyExpiresAt"));
+    top.remove(&storage_key("MevShield", "NextKeyExpiresAt"));
+    remove_by_prefix(top, &storage_key("MevShield", "AuthorKeys"));
 
     top.insert(
         storage_key("Sudo", "Key"),
@@ -504,6 +602,7 @@ fn clear_top_level(spec: &mut Value) {
         object.insert("bootNodes".into(), json!([]));
         object.insert("codeSubstitutes".into(), json!({}));
         object.insert("chainType".into(), json!("Local"));
+        object.remove("grandpaWarpSyncCheckpoint");
     }
 }
 
@@ -663,6 +762,179 @@ mod tests {
             err.to_string()
                 .contains("missing or invalid genesis.raw.top"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn patch_raw_spec_preserves_pre_v500_raw_authority_encoding() {
+        let mut spec = make_minimal_spec();
+        let top = spec
+            .pointer_mut("/genesis/raw/top")
+            .and_then(Value::as_object_mut)
+            .expect("top");
+        // Seed pre-V500 raw 32-byte Aura and Grandpa authorities.
+        let legacy_aura = vec![[0x11u8; 32], [0x22u8; 32]].encode();
+        let legacy_grandpa = vec![([0x33u8; 32], 1u64), ([0x44u8; 32], 1u64)].encode();
+        top.insert(
+            storage_key("Aura", "Authorities"),
+            Value::String(to_hex(&legacy_aura)),
+        );
+        top.insert(
+            storage_key("Grandpa", "Authorities"),
+            Value::String(to_hex(&legacy_grandpa)),
+        );
+
+        patch_raw_spec(&mut spec, &["Alice", "Bob"]).expect("patch pre-V500 spec");
+        let top = spec
+            .pointer("/genesis/raw/top")
+            .and_then(Value::as_object)
+            .expect("top");
+
+        let aura_raw = decode_top_hex(top, &storage_key("Aura", "Authorities")).expect("aura");
+        let expected_aura = vec![
+            crate::chain_spec::get_from_seed::<sp_core::sr25519::Public>("Alice"),
+            crate::chain_spec::get_from_seed::<sp_core::sr25519::Public>("Bob"),
+        ]
+        .encode();
+        assert_eq!(aura_raw, expected_aura);
+
+        let grandpa_raw =
+            decode_top_hex(top, &storage_key("Grandpa", "Authorities")).expect("grandpa");
+        let expected_grandpa = vec![
+            (
+                crate::chain_spec::get_from_seed::<sp_core::ed25519::Public>("Alice"),
+                1u64,
+            ),
+            (
+                crate::chain_spec::get_from_seed::<sp_core::ed25519::Public>("Bob"),
+                1u64,
+            ),
+        ]
+        .encode();
+        assert_eq!(grandpa_raw, expected_grandpa);
+    }
+
+    #[test]
+    fn patch_raw_spec_resets_coupled_pq_consensus_and_shield_state() {
+        use subtensor_pq_consensus::{ConsensusSchemeId, PqAuthorityId};
+
+        let mut spec = make_minimal_spec();
+        let top = spec
+            .pointer_mut("/genesis/raw/top")
+            .and_then(Value::as_object_mut)
+            .expect("top");
+        let pq_pub = ConsensusSchemeId::MlDsa44
+            .public_from_seed(&[0x55; 32])
+            .expect("pq pub");
+        let pq_id = PqAuthorityId::new(ConsensusSchemeId::MlDsa44, pq_pub).expect("pq id");
+        top.insert(
+            storage_key("Aura", "Authorities"),
+            Value::String(to_hex(&vec![pq_id.clone()].encode())),
+        );
+        top.insert(
+            storage_key("Aura", "PendingAuthorities"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            storage_key("Grandpa", "Authorities"),
+            Value::String(to_hex(&vec![(pq_id, 1u64)].encode())),
+        );
+        top.insert(
+            storage_key("AdminUtils", "PqAuraFromSlot"),
+            Value::String("0x0a00000000000000".into()),
+        );
+        top.insert(
+            storage_key("AdminUtils", "PqGrandpaFromSetId"),
+            Value::String("0x0200000000000000".into()),
+        );
+        top.insert(
+            storage_key("AdminUtils", "PqPreviousActivation"),
+            Value::String("0x0000".into()),
+        );
+        top.insert(
+            storage_key("AdminUtils", "PqAuthorityRegistrations"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            storage_key("AdminUtils", "PendingAuraAccounts"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            storage_key("AdminUtils", "PendingGrandpaRotation"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            format!("{}cafe", storage_key("AdminUtils", "AuthorityAccount")),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            storage_key("MevShield", "CurrentKey"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            storage_key("MevShield", "PendingKey"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            storage_key("MevShield", "NextKey"),
+            Value::String("0x01".into()),
+        );
+        top.insert(
+            format!("{}beef", storage_key("MevShield", "AuthorKeys")),
+            Value::String("0x01".into()),
+        );
+
+        patch_raw_spec(&mut spec, &["Alice"]).expect("patch PQ-activated V500 spec");
+        let top = spec
+            .pointer("/genesis/raw/top")
+            .and_then(Value::as_object)
+            .expect("top");
+
+        let aura_raw = decode_top_hex(top, &storage_key("Aura", "Authorities")).expect("aura");
+        assert_eq!(
+            aura_raw,
+            vec![crate::chain_spec::authority_keys_from_seed("Alice").0].encode()
+        );
+        for removed in [
+            storage_key("Aura", "PendingAuthorities"),
+            storage_key("AdminUtils", "PqAuraFromSlot"),
+            storage_key("AdminUtils", "PqGrandpaFromSetId"),
+            storage_key("AdminUtils", "PqPreviousActivation"),
+            storage_key("AdminUtils", "PqAuthorityRegistrations"),
+            storage_key("AdminUtils", "PendingAuraAccounts"),
+            storage_key("AdminUtils", "PendingGrandpaRotation"),
+            storage_key("MevShield", "CurrentKey"),
+            storage_key("MevShield", "PendingKey"),
+            storage_key("MevShield", "NextKey"),
+        ] {
+            assert!(!top.contains_key(&removed), "stale key remained: {removed}");
+        }
+        assert!(
+            top.keys()
+                .all(|k| !k.starts_with(&storage_key("AdminUtils", "AuthorityAccount")))
+        );
+        assert!(
+            top.keys()
+                .all(|k| !k.starts_with(&storage_key("MevShield", "AuthorKeys")))
+        );
+    }
+
+    #[test]
+    fn patch_raw_spec_strips_source_warp_sync_checkpoint() {
+        let mut spec = make_minimal_spec();
+        spec.as_object_mut().expect("object").insert(
+            "grandpaWarpSyncCheckpoint".into(),
+            json!({
+                "finalizedBlockHeader": "0x01",
+                "grandpaAuthoritySet": "0x02"
+            }),
+        );
+
+        patch_raw_spec(&mut spec, &["Alice"]).expect("patch should succeed");
+
+        assert!(
+            spec.get("grandpaWarpSyncCheckpoint").is_none(),
+            "patched clone spec must not inherit source chain's warp sync checkpoint"
         );
     }
 }

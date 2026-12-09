@@ -1,0 +1,39 @@
+name: provenance
+
+on:
+  push:
+    tags:
+      - '*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      matrix:
+        rust:
+          - 1.85
+        target:
+          - thumbv7em-none-eabi
+          - x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-01
+        with:
+          toolchain: ${{ matrix.rust }}
+          targets: ${{ matrix.target }}
+      - run: cargo build --target ${{ matrix.target }} --release --no-default-features --features "slh-dsa-sha2-128s slh-dsa-shake-128s slh-dsa-sha2-128f slh-dsa-shake-128f slh-dsa-sha2-192s slh-dsa-shake-192s slh-dsa-sha2-192f slh-dsa-shake-192f slh-dsa-sha2-256s slh-dsa-shake-256s slh-dsa-sha2-256f slh-dsa-shake-256f"
+      - name: Attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: '${{ github.workspace }}/target/*/release/libfips205.rlib'
+      - name: 'Upload Artifact'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}--libfips205.rlib
+          path: '${{ github.workspace }}/target/*/release/libfips205.rlib'
+          retention-days: 60

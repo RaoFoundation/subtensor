@@ -68,7 +68,6 @@
     "add-collateral",
     "add-stake",
     "add-stake-limit",
-    "announce-coldkey-swap",
     "associate-evm-key",
     "associate-hotkey",
     "burned-register",
@@ -123,6 +122,7 @@
     "start-call",
     "swap-basket",
     "swap-basket-many",
+    "swap-coldkey",
     "swap-coldkey-announced",
     "swap-hotkey",
     "swap-stake",
@@ -133,6 +133,8 @@
     "unstake-all-alpha",
     "update-symbol",
     "withdraw-gamma",
+    "---System---",
+    "remark",
     "---Utility---",
     "batch"
   ]

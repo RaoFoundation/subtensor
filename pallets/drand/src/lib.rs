@@ -119,6 +119,19 @@ pub mod crypto {
     };
     app_crypto!(sr25519, KEY_TYPE);
 
+    /// Adapter for runtimes whose general transaction signature is not `MultiSignature`.
+    /// The wrapped public key and signature are the same drand sr25519 types as `TestAuthId`.
+    pub struct RuntimeAuthId;
+
+    impl
+        frame_system::offchain::AppCrypto<MultiSigner, subtensor_runtime_common::SubtensorSignature>
+        for RuntimeAuthId
+    {
+        type RuntimeAppPublic = Public;
+        type GenericSignature = sp_core::sr25519::Signature;
+        type GenericPublic = sp_core::sr25519::Public;
+    }
+
     pub struct TestAuthId;
 
     // implemented for runtime

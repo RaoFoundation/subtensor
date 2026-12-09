@@ -72,7 +72,20 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
     }
 
     fn is_ethereum_authority_allowed(address: H160) -> bool {
-        hashed_owner(&address).is_none()
+        ensure_legacy_ethereum_allowed(&address).is_ok()
+    }
+
+    fn ensure_ethereum_authority_allowed(address: H160) -> Result<(), TransactionValidityError> {
+        ensure_legacy_ethereum_allowed(&address)
+    }
+
+    fn authority_check_weight() -> Weight {
+        // EvmAliases + MigratedH160 + MigratedAccounts + PqKeyOfH160 + PqCommitmentOfH160 + PqKeyOf + PqCommitmentOf + EcFrozen
+        <crate::Runtime as frame_system::Config>::DbWeight::get().reads(8)
+    }
+
+    fn allow_contract_origin(address: H160) -> bool {
+        pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
     }
 
     fn into_account_id(address: H160) -> AccountId32 {
@@ -98,18 +111,21 @@ fn legacy_backing_account(address: H160) -> AccountId32 {
     pallet_evm::HashedAddressMapping::<BlakeTwo256>::into_account_id(address)
 }
 
-/// Check freshness before changing an alias's backing account. The caller must
-/// run this inside the same storage transaction as the permanent alias binding.
-/// Pure TAO and gamma balance donations are swept, so they cannot prevent
-/// registration.
-/// Previously used addresses must instead use a fresh Hashed key.
-pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
+/// Read-only check verifying that `account`'s derived 20-byte EVM alias has no
+/// conflicting EVM, staking, hotkey, PQ-binding, or gamma state before claiming it.
+pub fn check_hashed_alias_available(account: &AccountId32) -> DispatchResult {
     let address = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(account)[..20]);
     ensure!(
         !address.is_zero(),
         DispatchError::Other("HashedEvmZeroAlias")
     );
     let backing = legacy_backing_account(address);
+    ensure!(
+        !pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address),
+        DispatchError::Other("HashedEvmPqBound")
+    );
     let state = frame_system::Account::<crate::Runtime>::get(&backing);
     ensure!(
         state.nonce == 0
@@ -149,8 +165,6 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
             .is_none(),
         DispatchError::Other("HashedEvmAliasAlreadyUsed")
     );
-    // Gamma deposits are indexed per subnet. Gamma balances are funds like TAO and
-    // move with it.
     for netuid in pallet_subtensor::Pallet::<crate::Runtime>::get_all_subnet_netuids() {
         ensure!(
             !pallet_subtensor::ColdkeyGammaHotkeys::<crate::Runtime>::contains_key(
@@ -158,6 +172,23 @@ pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
             ),
             DispatchError::Other("HashedEvmAliasAlreadyUsed")
         );
+    }
+    Ok(())
+}
+
+/// Check freshness before changing an alias's backing account. The caller must
+/// run this inside the same storage transaction as the permanent alias binding.
+/// Pure TAO and gamma balance donations are swept, so they cannot prevent
+/// registration.
+/// Previously used addresses must instead use a fresh Hashed key.
+pub fn prepare_hashed_alias(account: &AccountId32) -> DispatchResult {
+    check_hashed_alias_available(account)?;
+    let address = H160::from_slice(&AsRef::<[u8; 32]>::as_ref(account)[..20]);
+    let backing = legacy_backing_account(address);
+    let state = frame_system::Account::<crate::Runtime>::get(&backing);
+    // Gamma deposits are indexed per subnet. Gamma balances are funds like TAO and
+    // move with it.
+    for netuid in pallet_subtensor::Pallet::<crate::Runtime>::get_all_subnet_netuids() {
         pallet_subtensor::Pallet::<crate::Runtime>::move_gamma_balance(netuid, &backing, account)?;
     }
     if !state.data.free.is_zero() {
@@ -186,6 +217,22 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
     if hashed_owner(address).is_some() {
         return Err(InvalidTransaction::BadSigner.into());
     }
+    // Custom codes are stable client-facing transaction validation errors.
+    // 220: this H160 now requires its bound or committed PQ authorization.
+    // 221: all Ethereum ECDSA authorization is frozen by governance.
+    let mapped = legacy_backing_account(*address);
+    if pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
+        || pallet_pq_keys::MigratedAccounts::<crate::Runtime>::contains_key(&mapped)
+        || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+        || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
+        || pallet_pq_keys::PqKeyOf::<crate::Runtime>::contains_key(&mapped)
+        || pallet_pq_keys::PqCommitmentOf::<crate::Runtime>::contains_key(&mapped)
+    {
+        return Err(InvalidTransaction::Custom(220).into());
+    }
+    if pallet_pq_keys::EcFrozen::<crate::Runtime>::get() {
+        return Err(InvalidTransaction::Custom(221).into());
+    }
     Ok(())
 }
 
@@ -200,21 +247,65 @@ where
     type Success = AccountId32;
 
     fn try_address_origin(address: &H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
-        if address.is_zero() {
+        if address.is_zero()
+            || pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
+            || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::contains_key(address)
+            || pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(address)
+        {
             return Err(origin);
         }
         let owner = hashed_owner(address);
+        let frozen = pallet_pq_keys::EcFrozen::<crate::Runtime>::get();
         origin.into().and_then(|o| match o {
             RawOrigin::Signed(who)
                 if match &owner {
                     Some(owner) => &who == owner,
-                    None => AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20],
+                    None => {
+                        AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20]
+                            && (!frozen
+                                || pallet_pq_keys::Pallet::<crate::Runtime>::is_non_ecc_pq_bound(
+                                    &who,
+                                )
+                                || pallet_pq_keys::Pallet::<crate::Runtime>::is_migrated(&who)
+                                || pallet_pq_keys::is_pq_keys_authorization()
+                                || pallet_pq_keys::is_hashed_pq_authorization()
+                                || pallet_pq_keys::is_hashed_rotating_authorization())
+                    }
                 } =>
             {
                 Ok(who)
             }
             r => Err(OuterOrigin::from(r)),
         })
+    }
+}
+
+/// Withdraw origin for `pallet_evm::Call::withdraw`.
+///
+/// Registered `EvmAliases` owners always retain permission to sweep delayed TAO
+/// payouts that land in `legacy_backing_account(address)` even after `PqKeyOfH160`
+/// or `MigratedH160` is installed (outer extrinsic authentication already enforces
+/// the owner's active PQ or rotating key). Non-alias H160 addresses continue to
+/// enforce the full `EnsureAddressTruncatedNonZero` rules.
+pub struct EnsureWithdrawAddressTruncatedNonZero;
+
+impl<OuterOrigin> EnsureAddressOrigin<OuterOrigin> for EnsureWithdrawAddressTruncatedNonZero
+where
+    OuterOrigin: Into<Result<RawOrigin<AccountId32>, OuterOrigin>> + From<RawOrigin<AccountId32>>,
+{
+    type Success = AccountId32;
+
+    fn try_address_origin(address: &H160, origin: OuterOrigin) -> Result<AccountId32, OuterOrigin> {
+        if address.is_zero() {
+            return Err(origin);
+        }
+        if let Some(owner) = hashed_owner(address) {
+            return origin.into().and_then(|o| match o {
+                RawOrigin::Signed(who) if who == owner => Ok(who),
+                r => Err(OuterOrigin::from(r)),
+            });
+        }
+        EnsureAddressTruncatedNonZero::try_address_origin(address, origin)
     }
 }
 
@@ -226,8 +317,16 @@ impl crate::transaction_payment_wrapper::GasPaidExecution<crate::RuntimeCall> fo
                 pallet_evm::Call::call { .. }
                     | pallet_evm::Call::create { .. }
                     | pallet_evm::Call::create2 { .. }
+            ) | crate::RuntimeCall::PqKeys(
+                pallet_pq_keys::Call::evm_call { .. }
+                    | pallet_pq_keys::Call::evm_create { .. }
+                    | pallet_pq_keys::Call::evm_create2 { .. }
             )
         )
+    }
+
+    fn retains_authorization_fee() -> bool {
+        pallet_pq_keys::is_pq_keys_authorization()
     }
 }
 

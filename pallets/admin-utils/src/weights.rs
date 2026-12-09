@@ -38,6 +38,22 @@ use core::marker::PhantomData;
 pub trait WeightInfo {
 	fn swap_authorities(a: u32, ) -> Weight;
 	fn schedule_grandpa_change(a: u32, ) -> Weight;
+
+	fn register_pq_authority() -> Weight;
+	fn activate_pq_consensus(n: u32, ) -> Weight;
+	fn cancel_pq_consensus_activation() -> Weight;
+	/// Conservative pre-benchmark envelope reusing `activate_pq_consensus` until reference benchmarks run.
+	fn force_activate_pq_consensus(n: u32, ) -> Weight {
+		Self::activate_pq_consensus(n)
+	}
+	/// Conservative pre-benchmark envelope reusing `cancel_pq_consensus_activation` until reference benchmarks run.
+	fn clear_pq_authority_registrations() -> Weight {
+		Self::cancel_pq_consensus_activation()
+	}
+	/// Conservative pre-benchmark envelope reusing `cancel_pq_consensus_activation` until reference benchmarks run.
+	fn remove_pq_authority() -> Weight {
+		Self::cancel_pq_consensus_activation()
+	}
 	fn sudo_set_default_take() -> Weight;
 	fn sudo_set_serving_rate_limit() -> Weight;
 	fn sudo_set_max_difficulty() -> Weight;
@@ -186,6 +202,84 @@ pub trait WeightInfo {
 /// Weights for `pallet_admin_utils` using the Substrate node and recommended hardware.
 pub struct SubstrateWeight<T>(PhantomData<T>);
 impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
+	/// Storage: `AdminUtils::PqAuthorityRegistrations` (r:1 w:1)
+	/// Proof: `AdminUtils::PqAuthorityRegistrations` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::AuthorityAccount` (r:0 w:1)
+	/// Proof: `AdminUtils::AuthorityAccount` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn register_pq_authority() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `42`
+		//  Estimated: `1527`
+		// Minimum execution time: 390_534_000 picoseconds.
+		Weight::from_parts(407_344_000, 1527)
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
+	/// Storage: `AdminUtils::PqGrandpaSignalAt` (r:1 w:1)
+	/// Proof: `AdminUtils::PqGrandpaSignalAt` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Aura::CurrentSlot` (r:1 w:0)
+	/// Proof: `Aura::CurrentSlot` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Grandpa::CurrentSetId` (r:1 w:1)
+	/// Proof: `Grandpa::CurrentSetId` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Aura::Authorities` (r:1 w:1)
+	/// Proof: `Aura::Authorities` (`max_values`: Some(1), `max_size`: Some(82977), added: 83472, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqAuthorityRegistrations` (r:1 w:1)
+	/// Proof: `AdminUtils::PqAuthorityRegistrations` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::AuthorityAccount` (r:32 w:0)
+	/// Proof: `AdminUtils::AuthorityAccount` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Grandpa::PendingChange` (r:1 w:1)
+	/// Proof: `Grandpa::PendingChange` (`max_values`: Some(1), `max_size`: Some(83246), added: 83741, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqAuraFromSlot` (r:1 w:1)
+	/// Proof: `AdminUtils::PqAuraFromSlot` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqGrandpaFromSetId` (r:1 w:1)
+	/// Proof: `AdminUtils::PqGrandpaFromSetId` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqPreviousAuraAuthorities` (r:0 w:1)
+	/// Proof: `AdminUtils::PqPreviousAuraAuthorities` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqPreviousActivation` (r:0 w:1)
+	/// Proof: `AdminUtils::PqPreviousActivation` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// The range of component `n` is `[1, 32]`.
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn activate_pq_consensus(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `314 + n * (4065 ±0)`
+		//  Estimated: `84731 + n * (6540 ±0)`
+		// Minimum execution time: 48_270_000 picoseconds.
+		Weight::from_parts(48_270_000, 84731)
+			// Standard Error: 921_793
+			.saturating_add(Weight::from_parts(33_245_335, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(8_u64))
+			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(9_u64))
+			.saturating_add(Weight::from_parts(0, 6540).saturating_mul(n.into()))
+	}
+	/// Storage: `AdminUtils::PqGrandpaSignalAt` (r:1 w:1)
+	/// Proof: `AdminUtils::PqGrandpaSignalAt` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Grandpa::CurrentSetId` (r:1 w:1)
+	/// Proof: `Grandpa::CurrentSetId` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Grandpa::PendingChange` (r:1 w:1)
+	/// Proof: `Grandpa::PendingChange` (`max_values`: Some(1), `max_size`: Some(83246), added: 83741, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqPreviousAuraAuthorities` (r:1 w:1)
+	/// Proof: `AdminUtils::PqPreviousAuraAuthorities` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqPreviousActivation` (r:1 w:1)
+	/// Proof: `AdminUtils::PqPreviousActivation` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Aura::Authorities` (r:0 w:1)
+	/// Proof: `Aura::Authorities` (`max_values`: Some(1), `max_size`: Some(82977), added: 83472, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqAuraFromSlot` (r:0 w:1)
+	/// Proof: `AdminUtils::PqAuraFromSlot` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqGrandpaFromSetId` (r:0 w:1)
+	/// Proof: `AdminUtils::PqGrandpaFromSetId` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn cancel_pq_consensus_activation() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1764`
+		//  Estimated: `84731`
+		// Minimum execution time: 26_980_000 picoseconds.
+		Weight::from_parts(27_170_000, 84731)
+			.saturating_add(T::DbWeight::get().reads(5_u64))
+			.saturating_add(T::DbWeight::get().writes(8_u64))
+	}
+
 	/// Reference CI run 38318619464, 50 steps / 20 repeats: r 0, w 1.
 	/// Storage: `AdminUtils::HashedAccountsEnabled` (r:0 w:1).
 	fn sudo_set_hashed_accounts_enabled() -> Weight {
@@ -3143,5 +3237,83 @@ impl WeightInfo for () {
 		Weight::from_parts(32_919_000, 4440)
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+
+	/// Storage: `AdminUtils::PqAuthorityRegistrations` (r:1 w:1)
+	/// Proof: `AdminUtils::PqAuthorityRegistrations` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::AuthorityAccount` (r:0 w:1)
+	/// Proof: `AdminUtils::AuthorityAccount` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn register_pq_authority() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `42`
+		//  Estimated: `1527`
+		// Minimum execution time: 390_534_000 picoseconds.
+		Weight::from_parts(407_344_000, 1527)
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+	}
+	/// Storage: `AdminUtils::PqGrandpaSignalAt` (r:1 w:1)
+	/// Proof: `AdminUtils::PqGrandpaSignalAt` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Aura::CurrentSlot` (r:1 w:0)
+	/// Proof: `Aura::CurrentSlot` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Grandpa::CurrentSetId` (r:1 w:1)
+	/// Proof: `Grandpa::CurrentSetId` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Aura::Authorities` (r:1 w:1)
+	/// Proof: `Aura::Authorities` (`max_values`: Some(1), `max_size`: Some(82977), added: 83472, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqAuthorityRegistrations` (r:1 w:1)
+	/// Proof: `AdminUtils::PqAuthorityRegistrations` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::AuthorityAccount` (r:32 w:0)
+	/// Proof: `AdminUtils::AuthorityAccount` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Grandpa::PendingChange` (r:1 w:1)
+	/// Proof: `Grandpa::PendingChange` (`max_values`: Some(1), `max_size`: Some(83246), added: 83741, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqAuraFromSlot` (r:1 w:1)
+	/// Proof: `AdminUtils::PqAuraFromSlot` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqGrandpaFromSetId` (r:1 w:1)
+	/// Proof: `AdminUtils::PqGrandpaFromSetId` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqPreviousAuraAuthorities` (r:0 w:1)
+	/// Proof: `AdminUtils::PqPreviousAuraAuthorities` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqPreviousActivation` (r:0 w:1)
+	/// Proof: `AdminUtils::PqPreviousActivation` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// The range of component `n` is `[1, 32]`.
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn activate_pq_consensus(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `314 + n * (4065 ±0)`
+		//  Estimated: `84731 + n * (6540 ±0)`
+		// Minimum execution time: 48_270_000 picoseconds.
+		Weight::from_parts(48_270_000, 84731)
+			// Standard Error: 921_793
+			.saturating_add(Weight::from_parts(33_245_335, 0).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(8_u64))
+			.saturating_add(RocksDbWeight::get().reads((1_u64).saturating_mul(n.into())))
+			.saturating_add(RocksDbWeight::get().writes(9_u64))
+			.saturating_add(Weight::from_parts(0, 6540).saturating_mul(n.into()))
+	}
+	/// Storage: `AdminUtils::PqGrandpaSignalAt` (r:1 w:1)
+	/// Proof: `AdminUtils::PqGrandpaSignalAt` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Grandpa::CurrentSetId` (r:1 w:1)
+	/// Proof: `Grandpa::CurrentSetId` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Grandpa::PendingChange` (r:1 w:1)
+	/// Proof: `Grandpa::PendingChange` (`max_values`: Some(1), `max_size`: Some(83246), added: 83741, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqPreviousAuraAuthorities` (r:1 w:1)
+	/// Proof: `AdminUtils::PqPreviousAuraAuthorities` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqPreviousActivation` (r:1 w:1)
+	/// Proof: `AdminUtils::PqPreviousActivation` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Aura::Authorities` (r:0 w:1)
+	/// Proof: `Aura::Authorities` (`max_values`: Some(1), `max_size`: Some(82977), added: 83472, mode: `MaxEncodedLen`)
+	/// Storage: `AdminUtils::PqAuraFromSlot` (r:0 w:1)
+	/// Proof: `AdminUtils::PqAuraFromSlot` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `AdminUtils::PqGrandpaFromSetId` (r:0 w:1)
+	/// Proof: `AdminUtils::PqGrandpaFromSetId` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// bb-server c7a.4xlarge, not reference hardware; measured 10 steps / 3 repeats.
+	fn cancel_pq_consensus_activation() -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1764`
+		//  Estimated: `84731`
+		// Minimum execution time: 26_980_000 picoseconds.
+		Weight::from_parts(27_170_000, 84731)
+			.saturating_add(RocksDbWeight::get().reads(5_u64))
+			.saturating_add(RocksDbWeight::get().writes(8_u64))
 	}
 }

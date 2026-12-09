@@ -5,7 +5,9 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
+from ._transport.errors import StorageFunctionNotFound
 from .fee_filters import _arg_value, _call_dict
+from .result import BittensorError
 
 ACCOUNT_REGISTRATION_CALLS = frozenset(
     {
@@ -39,8 +41,8 @@ _SINGLE_CALL_WRAPPERS = frozenset(
 )
 
 
-async def contains_account_registration(substrate, call: Any) -> bool:
-    """Recognize registration in builders, decoded calls and composed SCALE calls."""
+async def iter_dispatch_calls(substrate, call: Any):
+    """Read the calls a builder or composed RuntimeCall can dispatch."""
     decoded = _call_dict(call)
     if decoded is None and isinstance(call, dict) and len(call) == 1:
         # RuntimeCall enum input: {"Utility": {"batch_all": {"calls": [...]}}}.
@@ -56,11 +58,10 @@ async def contains_account_registration(substrate, call: Any) -> bool:
     if decoded is None:
         data = getattr(call, "data", call)
         if not isinstance(data, (bytes, bytearray, str)):
-            return False
+            return
         decoded = await substrate.decode_scale("Call", data)
     pair = (decoded["call_module"], decoded["call_function"])
-    if pair in ACCOUNT_REGISTRATION_CALLS:
-        return True
+    yield pair, decoded
     children = []
     if pair in _SINGLE_CALL_WRAPPERS:
         children = [_arg_value(decoded, "call")]
@@ -69,9 +70,30 @@ async def contains_account_registration(substrate, call: Any) -> bool:
     elif pair[0] == "Utility" and pair[1] in {"batch", "batch_all", "force_batch"}:
         children = _arg_value(decoded, "calls") or []
     for child in children:
-        if child is not None and await contains_account_registration(substrate, child):
+        if child is not None:
+            async for nested in iter_dispatch_calls(substrate, child):
+                yield nested
+
+
+async def contains_account_registration(substrate, call: Any) -> bool:
+    """Recognize registration in builders, decoded calls and composed SCALE calls."""
+    async for pair, _decoded in iter_dispatch_calls(substrate, call):
+        if pair in ACCOUNT_REGISTRATION_CALLS:
             return True
     return False
+
+
+async def ensure_shield_fallback_allowed(substrate) -> None:
+    """During and after a scheduled PQ Aura rotation, wait for a fresh announcement."""
+    try:
+        scheduled = await substrate.storage_exists("AdminUtils", "PqAuraFromSlot")
+    except StorageFunctionNotFound:
+        return  # Runtimes predating PQ Aura have no activation slot.
+    if scheduled:
+        raise BittensorError(
+            "MEV Shield has no announced key for the upcoming PQ Aura author. "
+            "Retry when MevShield.NextKey is available, or explicitly choose unshielded submission."
+        )
 
 
 async def registration_shield_default(substrate, call: Any) -> bool:
@@ -80,6 +102,7 @@ async def registration_shield_default(substrate, call: Any) -> bool:
         return False
     if await substrate.mev_next_key() is not None:
         return True
+    await ensure_shield_fallback_allowed(substrate)
     warnings.warn(
         "MEV Shield is not active on this network; submitting account registration "
         "unshielded. Pass shielded=True to require encrypted submission.",

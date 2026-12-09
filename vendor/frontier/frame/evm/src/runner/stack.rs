@@ -100,7 +100,7 @@ where
 			));
 			let authority = item.authorizing_address().ok();
 			if let Some(authority) = authority {
-				weight = weight.saturating_add(T::AddressMapping::extra_read_weight());
+				weight = weight.saturating_add(T::AddressMapping::authority_check_weight());
 				if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
 					return Err(RunnerError {
 						error: Error::<T>::Undefined,
@@ -291,8 +291,13 @@ where
 		// we will skip the checks for the EIP-3607.
 		//
 		// EIP-3607: https://eips.ethereum.org/EIPS/eip-3607
-		// Do not allow transactions for which `tx.sender` has any code deployed.
-		if is_transactional && !<AccountCodes<T>>::get(source).is_empty() {
+		// Do not allow transactions for which `tx.sender` has any code deployed,
+		// unless the runtime explicitly authorizes contract-origin execution
+		// (e.g. a governance-recovered PQ-bound contract wallet).
+		if is_transactional
+			&& !<AccountCodes<T>>::get(source).is_empty()
+			&& !T::AddressMapping::allow_contract_origin(source)
+		{
 			return Err(RunnerError {
 				error: Error::<T>::TransactionMustComeFromEOA,
 				weight,
@@ -570,7 +575,8 @@ where
 		Self::check_authorization_size(authorization_list.len())?;
 		let mut policy_weight = Weight::zero();
 		for authority in authorization_list.iter().filter_map(|item| item.3) {
-			policy_weight = policy_weight.saturating_add(T::AddressMapping::extra_read_weight());
+			policy_weight =
+				policy_weight.saturating_add(T::AddressMapping::authority_check_weight());
 			if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
 				return Err(RunnerError {
 					error: Error::<T>::Undefined,

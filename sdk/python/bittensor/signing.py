@@ -39,7 +39,7 @@ from __future__ import annotations
 from typing import Any, Optional, Protocol, Union, runtime_checkable
 
 from .ledger import LedgerSigner  # noqa: F401  (re-export: hardware signing backend)
-from .sp_core import REGISTERED_CRYPTO_TYPES, is_stateless_pq, ss58_decode
+from .sp_core import is_hashed_account_key, is_stateless_pq, ss58_decode
 from .wallet import Wallet
 from .wallets import signing_keypair
 
@@ -145,7 +145,7 @@ def _signer_identity(signer) -> tuple[bytes, bytes, int, Optional[bytes]]:
     """Snapshot public authority before an unlock or generation-selection hook."""
     crypto_type = signer.crypto_type
     descriptor = None
-    if crypto_type in REGISTERED_CRYPTO_TYPES:
+    if is_hashed_account_key(signer):
         try:
             descriptor = bytes(signer.hashed_descriptor)
         except (AttributeError, ValueError):
@@ -285,6 +285,17 @@ def resolve_signer(
     """
     wallet = as_wallet(wallet)
     if isinstance(wallet, Wallet):
+        from .pq_migration import PqMigrationSigner, is_pq_wallet
+
+        if is_pq_wallet(wallet, role):
+            return PqMigrationSigner(
+                wallet,
+                role=role,
+                password=password,
+                password_file=password_file,
+                macos_prompt=macos_prompt,
+                keychain=keychain,
+            )
         return WalletSigner(
             wallet,
             role,
@@ -298,8 +309,28 @@ def resolve_signer(
     if getattr(wallet, "uses_extension_signing", False):
         return wallet
     if isinstance(wallet, KeyedWallet):
-        expected = _signer_identity(public_view(wallet, role))
-        keypair = wallet.coldkey if role == "coldkey" else wallet.hotkey
+        public = public_view(wallet, role)
+        candidate = wallet.coldkey if role == "coldkey" else wallet.hotkey
+        if getattr(candidate, "is_pq_migration", False):
+            if public is None:
+                raise ValueError(
+                    f"unlocked PQ migration signer requires a matching public {role} view"
+                )
+            keypair = candidate
+            try:
+                key_account = bytes(ss58_decode(keypair.ss58_address))
+                pub_account = bytes(ss58_decode(public.ss58_address))
+                key_pub = bytes(keypair.public_key)
+                pub_key = bytes(public.public_key)
+            except (AttributeError, TypeError, ValueError) as error:
+                raise ValueError(
+                    "unlocked signing identity does not match the public wallet"
+                ) from error
+            if key_account != pub_account or key_pub != pub_key:
+                raise ValueError("unlocked signing identity does not match the public wallet")
+            return keypair
+        expected = _signer_identity(public)
+        keypair = candidate
         _check_signer_identity(keypair, expected)
         return keypair
     raise TypeError(

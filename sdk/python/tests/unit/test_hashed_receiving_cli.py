@@ -379,10 +379,34 @@ def test_coldkey_swap_preserves_contact_receiving_address(wallet_path, monkeypat
     config.add_address({"name": "replacement", "address": address})
     submitted = []
     monkeypatch.setattr(AppContext, "submit", lambda self, intent: submitted.append(intent))
-    result = _invoke("wallet", "announce-coldkey-swap", "--new-coldkey", "replacement")
+    result = _invoke(
+        "wallet", "swap-coldkey", "--new-coldkey", "replacement", "--confirm-destination", address
+    )
     assert result.exit_code == 0, result.output
     assert submitted[0].new_coldkey_ss58 == address
     assert submitted[0].hashed_descriptor is None
+
+
+def test_coldkey_swap_offers_controller_funding_from_its_events(wallet_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bittensor.cli import protected
+
+    address = receiving_address(_public())
+    config.add_address({"name": "replacement", "address": address})
+    events = [{"event": {"module_id": "SubtensorModule", "event_id": "ColdkeySwapped"}}]
+    monkeypatch.setattr(
+        AppContext, "submit", lambda self, intent: SimpleNamespace(success=True, events=events)
+    )
+    offered = []
+    monkeypatch.setattr(
+        protected, "offer_post_migration_funding", lambda _ctx, seen, **_: offered.append(seen)
+    )
+    result = _invoke(
+        "wallet", "swap-coldkey", "--new-coldkey", "replacement", "--confirm-destination", address
+    )
+    assert result.exit_code == 0, result.output
+    assert offered == [events]
 
 
 @pytest.mark.parametrize("shape", ["plain", "multiaddress", "nested"])
@@ -1243,3 +1267,49 @@ def test_root_wallet_selection_does_not_trust_stale_display_address(wallet_path)
         "position-owner",
         wallet.coldkeypub.ss58_address,
     )
+
+
+# Multisig deposits belong to the quorum containing the registered H160 alias owner.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_multisig_add_pins_finalized_h160_owner_for_offline_derivation(wallet_path, monkeypatch):
+    from bittensor._transport.codec import multisig_account, ss58_encode
+    from bittensor.cli import multisig_helpers
+    from tests.harness.samples import BOB
+
+    raw = bytes(range(32))
+    owner = ss58_encode(raw, 42)
+    h160 = "0x" + raw[:20].hex()
+    substrate = FakeSubstrate()
+    substrate.seed("HashedAccounts", "EvmAliases", [h160], owner)
+    monkeypatch.setattr(
+        "bittensor.cli.context.Client", lambda network, **kw: Client(network, substrate=substrate)
+    )
+    result = _invoke(
+        "multisig", "add", "pinned-team", "--threshold", "2", "--signatories", f"{h160},{BOB}"
+    )
+    assert result.exit_code == 0, result.output
+    expected = multisig_account([owner, BOB], 2, account_mode="safe").ss58_address
+    assert json.loads(result.output)["multisig_address"] == expected
+    assert config.get_multisig("pinned-team")["signatories"] == [owner, BOB]
+    assert (
+        multisig_helpers.derive_saved_multisig_address(_context(wallet_path), "pinned-team")
+        == expected
+    )
+
+
+def test_multisig_add_rejects_inconsistent_owner_without_saving(wallet_path, monkeypatch):
+    from tests.harness.samples import ALICE, BOB
+
+    h160 = "0x" + "ab" * 20
+    config.add_address({"name": "evm-member", "address": h160})
+    substrate = FakeSubstrate()
+    substrate.seed("HashedAccounts", "EvmAliases", [h160], ALICE)
+    monkeypatch.setattr(
+        "bittensor.cli.context.Client", lambda network, **kw: Client(network, substrate=substrate)
+    )
+    result = _invoke(
+        "multisig", "add", "team", "--threshold", "2", "--signatories", f"evm-member,{BOB}"
+    )
+    assert result.exit_code == 1
+    assert "Invalid native AccountId" in result.output
+    assert config.get_multisig("team") is None

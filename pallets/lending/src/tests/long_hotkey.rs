@@ -23,7 +23,7 @@ use pallet_subtensor::{
     subnets::dissolution::DissolveCleanupPhase,
 };
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
@@ -152,6 +152,19 @@ fn reserve_as_coldkey_swap_destination(address: U256) {
         RuntimeOrigin::signed(announcer()),
         address,
     ));
+    assert_noop!(
+        SubtensorModule::create_account_if_non_existent(&hank(), &address),
+        SubtensorError::<Test>::ColdkeySwapDestinationReserved
+    );
+}
+
+/// A coldkey-swap announcement made before PR #3397 closed the announce calls reserves
+/// `address`: while it lives, the address cannot become a hotkey account, of Hank or of
+/// anyone. Same reservation as [`reserve_as_coldkey_swap_destination`], without the closed
+/// call.
+fn reserve_by_open_announcement(address: U256) {
+    ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
+    restore_v2_coldkey_swap_announcement(announcer(), address);
     assert_noop!(
         SubtensorModule::create_account_if_non_existent(&hank(), &address),
         SubtensorError::<Test>::ColdkeySwapDestinationReserved
@@ -341,7 +354,7 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 let opened = kind.position(hank(), netuid).unwrap();
                 let expiry = Lending::long_expires_at(opened.opened_at);
                 retire_validator_hotkey();
-                reserve_as_coldkey_swap_destination(validator());
+                reserve_by_open_announcement(validator());
                 if owner_row_missing {
                     Owner::<Test>::remove(owner);
                 } else {
@@ -413,7 +426,7 @@ fn the_owner_hotkey_is_not_put_on_the_list_of_a_holder_that_opted_out() {
             let owner = owner_hotkey(netuid);
             kind.open(hank(), netuid, validator());
             retire_validator_hotkey();
-            reserve_as_coldkey_swap_destination(validator());
+            reserve_by_open_announcement(validator());
             assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
                 RuntimeOrigin::signed(hank()),
                 true,
@@ -511,12 +524,7 @@ fn regression_a_coldkey_swap_into_an_opted_out_account_is_refused_while_a_long_u
 
             let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
             assert_err_ignore_postinfo!(
-                SubtensorModule::swap_coldkey(
-                    RuntimeOrigin::root(),
-                    hank(),
-                    victim(),
-                    TaoBalance::from(0_u64),
-                ),
+                SubtensorModule::swap_coldkey(RuntimeOrigin::signed(hank()), victim()),
                 SubtensorError::<Test>::AccountRejectsStakingHotkeyGrowth
             );
             // The refused swap changed nothing.
@@ -547,10 +555,8 @@ fn a_coldkey_swap_moves_the_long_and_the_hotkey_it_uses_together() {
             kind.open(hank(), netuid, validator());
 
             assert_ok!(SubtensorModule::swap_coldkey(
-                RuntimeOrigin::root(),
-                hank(),
+                RuntimeOrigin::signed(hank()),
                 fresh,
-                TaoBalance::from(0_u64),
             ));
 
             assert!(kind.position(hank(), netuid).is_none());

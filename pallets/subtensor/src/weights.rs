@@ -165,6 +165,8 @@ pub trait WeightInfo {
 	fn lock_stake() -> Weight;
 	fn move_lock() -> Weight;
 	fn associate_evm_key() -> Weight;
+	/// Same association storage path, without the legacy ECDSA recovery.
+	fn associate_pq_evm_key() -> Weight { Self::associate_evm_key() }
 	fn trigger_epoch() -> Weight;
 	fn check_coldkey_swap_extension() -> Weight;
 	fn check_weights_extension() -> Weight;

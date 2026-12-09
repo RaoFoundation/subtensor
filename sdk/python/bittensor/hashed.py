@@ -20,12 +20,18 @@ from .receiving import (
     is_receiving_address,
     parse_recipient,
 )
-from .sp_core import Keypair, is_stateless_pq, is_stateless_pq_descriptor, requires_registration
+from .sp_core import (
+    Keypair,
+    is_off_curve,
+    is_stateless_pq,
+    is_stateless_pq_descriptor,
+    requires_registration,
+)
 
 _REGISTRATION_TARGETS = {
     "transfer": "dest_ss58",
     "transfer_all": "dest_ss58",
-    "announce_coldkey_swap": "new_coldkey_ss58",
+    "swap_coldkey": "new_coldkey_ss58",
     "swap_coldkey_announced": "new_coldkey_ss58",
     "swap_hotkey": "new_hotkey_ss58",
     "burned_register": "hotkey_ss58",
@@ -117,7 +123,18 @@ async def is_pq_required(substrate, account: str, *, block_hash=None) -> bool:
     if await substrate.constant("HashedAccounts", "MlDsaRegistrationDeposit") is None:
         return False
     kind, _ = await protected_account_record(substrate, account, block_hash=block_hash)
-    return kind in ("mldsa", "derived")
+    if kind in ("mldsa", "derived"):
+        return True
+    for storage in ("PqKeyOf", "PqCommitmentOf"):
+        try:
+            if (
+                await substrate.query("PqKeys", storage, [account], block_hash=block_hash)
+                is not None
+            ):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 async def compose_derivative(substrate, parent, index: int, call, *, account_mode=None):
@@ -450,10 +467,10 @@ async def with_recipient_registration(
     same sponsor authorization. No mutation or private-key access occurs here,
     so plan/dry-run has the same call and fee as submission.
 
-    Coldkey operations with finalized destinations and fee-free PoW registration
-    use direct calls. Initial announcements may atomically register a new recipient.
-    Require the recipient's permanent registration in finalized state instead
-    of adding a batch that the lock rejects or that loses the PoW fee exemption.
+    Coldkey swaps already announced and fee-free PoW registration use direct
+    calls. Require the recipient's permanent registration in finalized state
+    instead of adding a batch that the lock rejects or that loses the PoW fee
+    exemption.
     Announced-proxy identities also use finalized checks: an outer batch would
     filter the guarded payment's inner batch and consume its announcement.
     """
@@ -495,6 +512,7 @@ async def with_recipient_registration(
                 raise ValueError("hashed descriptor does not match the destination address")
             if is_stateless_pq_descriptor(descriptor):
                 await _require_receiving_support(substrate, descriptor)
+            if is_stateless_pq_descriptor(descriptor) and is_off_curve(bytes(public.public_key)):
                 recipients.pop(parameter, None)
             else:
                 recipients[parameter] = typed or Recipient(address, address, descriptor)
@@ -503,7 +521,8 @@ async def with_recipient_registration(
             public = Keypair.from_hashed_descriptor(recipient.descriptor)
             if public.ss58_address != recipient.account:
                 raise ValueError("hashed descriptor does not match the destination address")
-            del recipients[name]
+            if is_off_curve(bytes(public.public_key)):
+                del recipients[name]
     if not recipients:
         return (await atomic_calls(substrate, call) if as_calls else call), {}
     descriptors: dict[str, bytes] = {}
@@ -524,15 +543,7 @@ async def with_recipient_registration(
         if kind is None or (requires_pq and kind not in ("mldsa", "derived")):
             raise ValueError("a hashed hotkey requires a registered hashed coldkey owner")
     finalized_hash = None
-    direct = intent.op in ("swap_coldkey_announced", "pow_register", "execute_proxy_announced")
-    if intent.op == "announce_coldkey_swap":
-        # Existing announcements lock out Utility.batch_all, even when it only
-        # checks registration. Keep first-use setup atomic, but require finality
-        # and a direct call once the destination has a permanent registration.
-        destination = recipients["new_coldkey_ss58"].account
-        storage = descriptor_storage(descriptors[destination])
-        direct = await substrate.query("HashedAccounts", storage, [destination]) is not None
-    if direct:
+    if intent.op in ("swap_coldkey_announced", "pow_register", "execute_proxy_announced"):
         operation = {
             "pow_register": "PoW registration",
             "execute_proxy_announced": "announced proxy execution",

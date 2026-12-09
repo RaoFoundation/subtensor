@@ -142,6 +142,16 @@ class NeuronInfoRuntimeApi:
 class OffchainWorkerApi:
     offchain_worker = Method('OffchainWorkerApi', 'offchain_worker')
 
+class PqConsensusApi:
+    pq_aura_from_slot = Method('PqConsensusApi', 'pq_aura_from_slot')
+    pending_aura_authorities = Method('PqConsensusApi', 'pending_aura_authorities')
+    aura_authorities = Method('PqConsensusApi', 'aura_authorities')
+
+class PqGrandpaConsensusApi:
+    pq_aura_from_slot = Method('PqGrandpaConsensusApi', 'pq_aura_from_slot')
+    pq_grandpa_from_set_id = Method('PqGrandpaConsensusApi', 'pq_grandpa_from_set_id')
+    pq_grandpa_authorities = Method('PqGrandpaConsensusApi', 'pq_grandpa_authorities')
+
 class ProxyFilterRuntimeApi:
     get_proxy_types = Method('ProxyFilterRuntimeApi', 'get_proxy_types')
     get_proxy_filters = Method('ProxyFilterRuntimeApi', 'get_proxy_filters')

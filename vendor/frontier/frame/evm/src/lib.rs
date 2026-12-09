@@ -982,6 +982,30 @@ pub trait AddressMapping<A> {
 	fn is_ethereum_authority_allowed(_address: H160) -> bool {
 		true
 	}
+
+	/// Validate whether an ECDSA signer may control this address, preserving
+	/// runtime-specific transaction validity errors.
+	fn ensure_ethereum_authority_allowed(
+		address: H160,
+	) -> Result<(), sp_runtime::transaction_validity::TransactionValidityError> {
+		if Self::is_ethereum_authority_allowed(address) {
+			Ok(())
+		} else {
+			Err(sp_runtime::transaction_validity::InvalidTransaction::BadSigner.into())
+		}
+	}
+
+	/// Storage read weight for checking whether an Ethereum authority is allowed.
+	fn authority_check_weight() -> Weight {
+		Self::extra_read_weight()
+	}
+
+	/// Whether a transactional EVM call may originate from an address that
+	/// already has contract bytecode deployed (explicit runtime exception to
+	/// EIP-3607, e.g. for governance-recovered contract wallets).
+	fn allow_contract_origin(_address: H160) -> bool {
+		false
+	}
 }
 
 /// Identity address mapping.

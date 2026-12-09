@@ -291,17 +291,25 @@ pub(crate) fn sign_internal<
             inv_ntt(&cs2_hat)
         };
 
+        // Steps 20, 21 and 26 add and subtract secret coefficients: `y` is within ±γ1 and the
+        // `inv_ntt()` results are in [0, q), so nothing nears the limits of an i32. The arithmetic
+        // wraps, as in `partial_reduce32()`, so that a release build with overflow checks on has
+        // no overflow-check branch on these values.
+        //
         // 20: z ← y + ⟨⟨c_s_1⟩⟩    ▷ Signer’s response
         z = core::array::from_fn(|l| {
             R(core::array::from_fn(|n| {
-                partial_reduce32(y[l].0[n] + c_s_1[l].0[n])
+                partial_reduce32(y[l].0[n].wrapping_add(c_s_1[l].0[n]))
             }))
         });
 
         // 21: r0 ← LowBits(w − ⟨⟨c_s_2⟩⟩)
         let r0: [R; K] = core::array::from_fn(|k| {
             R(core::array::from_fn(|n| {
-                low_bits(gamma2, partial_reduce32(w[k].0[n] - c_s_2[k].0[n]))
+                low_bits(
+                    gamma2,
+                    partial_reduce32(w[k].0[n].wrapping_sub(c_s_2[k].0[n])),
+                )
             }))
         });
 
@@ -333,8 +341,12 @@ pub(crate) fn sign_internal<
             R(core::array::from_fn(|n| {
                 i32::from(make_hint(
                     gamma2,
-                    Q - c_t_0[k].0[n], // no reduce
-                    partial_reduce32(w[k].0[n] - c_s_2[k].0[n] + c_t_0[k].0[n]),
+                    Q.wrapping_sub(c_t_0[k].0[n]), // no reduce
+                    partial_reduce32(
+                        w[k].0[n]
+                            .wrapping_sub(c_s_2[k].0[n])
+                            .wrapping_add(c_t_0[k].0[n]),
+                    ),
                 ))
             }))
         });
@@ -612,30 +624,16 @@ pub(crate) fn private_to_public_key<const K: usize, const L: usize>(
         }))
     }));
     // correct each coeff such that they are centered around 0
-    let s_2: [R; K] = core::array::from_fn(|k| {
-        R(core::array::from_fn(|n| {
-            if s_2[k].0[n] > (Q / 2) {
-                s_2[k].0[n] - Q
-            } else {
-                s_2[k].0[n]
-            }
-        }))
-    });
+    let s_2: [R; K] =
+        core::array::from_fn(|k| R(core::array::from_fn(|n| center_mod(s_2[k].0[n]))));
 
     let t_0: [R; K] = inv_ntt(&core::array::from_fn(|k| {
         T(core::array::from_fn(|n| {
             mont_reduce(i64::from(t_0_hat_mont[k].0[n]))
         }))
     }));
-    let sk_t_0: [R; K] = core::array::from_fn(|k| {
-        R(core::array::from_fn(|n| {
-            if t_0[k].0[n] > (Q / 2) {
-                t_0[k].0[n] - Q
-            } else {
-                t_0[k].0[n]
-            }
-        }))
-    });
+    let sk_t_0: [R; K] =
+        core::array::from_fn(|k| R(core::array::from_fn(|n| center_mod(t_0[k].0[n]))));
 
     // 5: t ← NTT−1(cap_a_hat ◦ NTT(s_1)) + s_2    ▷ Compute t = As1 + s2
     let t: [R; K] = {

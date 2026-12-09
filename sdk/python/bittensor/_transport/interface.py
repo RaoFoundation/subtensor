@@ -11,19 +11,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import replace
+from functools import partial
 from hashlib import blake2b
+from itertools import islice
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from ..mldsa import supports_fixed_profile
 from ..sp_core import (
+    CRYPTO_ECDSA,
+    ECDSA_SIGNATURE_LEN,
     FALCON_CRYPTO_TYPES,
     PQ_CRYPTO_TYPES,
     PQ_PROFILES,
-    REGISTERED_CRYPTO_TYPES,
+    is_hashed_account_key,
     is_stateless_pq,
     pq_lengths,
+    rejects_legacy_public_keys,
 )
+from ..sp_core import ss58_decode as _ss58_decode_bytes
 from .codec import is_valid_ss58_address as _is_valid_ss58_address
 from .codec import multisig_account as _multisig_account
 from .codec import ss58_decode as _ss58_decode
@@ -44,11 +52,14 @@ from .errors import (
     ExtrinsicSubmissionRejected,
     MaxRetriesExceeded,
     RpcPolicyRejection,
+    StorageFunctionNotFound,
     SubstrateRequestException,
 )
 from .extrinsics import (
     IMMORTAL,
+    FinalizedNonceEvidence,
     NonceCache,
+    NonceInclusion,
     hashed_proof_length,
     resolve_outcome,
     shielded_ciphertext_size,
@@ -110,6 +121,70 @@ def _require_spec_version(codec, expected: Optional[int]) -> None:
             f"Signing runtime specVersion {codec.spec_version} differs from reviewed {expected}; "
             "regenerate and review the proposal"
         )
+
+
+class _PqQuoteKeypair:
+    """Non-mutating public-only proxy for quoting PQ migration signature sizes."""
+
+    is_pq_migration = True
+    is_p384_rolling = False
+    is_p384_transition = False
+
+    def __init__(self, keypair: Any, *, crypto_type: int, reveal: bool):
+        self.ss58_address = keypair.ss58_address
+        raw_pub = getattr(keypair, "public_key", None)
+        self.public_key = (
+            bytes(raw_pub)
+            if raw_pub is not None
+            else bytes(_ss58_decode_bytes(keypair.ss58_address))
+        )
+        self.crypto_type = crypto_type
+        self.is_pq_commitment_reveal = reveal
+        self.is_p384_rolling = crypto_type in (4, 7)
+        self.is_p384_transition = crypto_type == 7
+        self.scheme = getattr(keypair, "scheme", "ml-dsa-65")
+
+
+def _fee_placeholder_signature(keypair: Any) -> bytes:
+    """Build a valid-shape dummy signature/proof matching the signer's wire size."""
+    if is_hashed_account_key(keypair):
+        return bytes(64)
+    if getattr(keypair, "is_pq_migration", False):
+        if (
+            getattr(keypair, "is_p384_transition", False)
+            or getattr(keypair, "crypto_type", None) == 7
+        ):
+            return bytes(49 + 96 + 1 + 32)
+        if getattr(keypair, "is_p384_rolling", False) or getattr(keypair, "crypto_type", None) == 4:
+            return bytes(49 + 96 + 32)
+        raw_pub = getattr(keypair, "public_key", None)
+        account = (
+            bytes(raw_pub)
+            if raw_pub is not None
+            else bytes(_ss58_decode_bytes(keypair.ss58_address))
+        )
+        if (
+            getattr(keypair, "is_pq_commitment_reveal", False)
+            or getattr(keypair, "crypto_type", None) == 5
+        ):
+            # Valid SCALE: signer(32) || compact(1952) || pubkey(1952) || compact(3309) || sig(3309)
+            return (
+                account
+                + ((1952 << 2) | 1).to_bytes(2, "little")
+                + bytes(1952)
+                + ((3309 << 2) | 1).to_bytes(2, "little")
+                + bytes(3309)
+            )
+        if getattr(keypair, "crypto_type", None) == 3:
+            return account + bytes(3309)
+        if getattr(keypair, "crypto_type", None) == 6:
+            return account + bytes(7856)
+        if getattr(keypair, "crypto_type", None) == 8:
+            return account + bytes(2420)
+        raise ValueError("unsupported PQ migration signature variant for fee estimation")
+    if getattr(keypair, "crypto_type", None) == CRYPTO_ECDSA:
+        return bytes(ECDSA_SIGNATURE_LEN)
+    return bytes(64)
 
 
 class QueryMapResult:
@@ -174,6 +249,9 @@ class QueryMapResult:
         return item
 
 
+_SUDO_CALL_CONTEXT: ContextVar[Any] = ContextVar("_sudo_call_context", default=None)
+
+
 class SubstrateConnection:
     def __init__(
         self,
@@ -198,7 +276,12 @@ class SubstrateConnection:
             connect_factory=connect_factory,
         )
         self._runtimes = RuntimeManager(self._session, ss58_format=ss58_format)
-        self._nonces = NonceCache(self._session)
+        self._nonces = NonceCache(
+            self._session,
+            self._finalized_account_state,
+            self.get_finalized_block_number,
+            self._finalized_inclusion_nonce,
+        )
         self._block_hash_by_number: LRUCache = LRUCache(max_size=512)
         self._block_number_by_hash: LRUCache = LRUCache(max_size=512)
         # Finalized height, re-probed at most every _FINALIZED_TTL seconds;
@@ -269,12 +352,14 @@ class SubstrateConnection:
         cached = self._block_hash_by_number.get(block_id)
         if cached is not None:
             return cached
+        # Only finalized number->hash mappings are cached: a hash above the
+        # finalized head can still be reorged away. Finality is read first so a
+        # block finalized after the lookup cannot cache the fork it replaced.
+        finalized = await self._known_finalized_height()
         block_hash = await self._session.request("chain_getBlockHash", [block_id])
         if block_hash is None:
             raise BlockNotFound(f"no block at height {block_id}")
-        # Only finalized number->hash mappings are cached: a hash above the
-        # finalized head can still be reorged away.
-        if block_id <= await self._known_finalized_height():
+        if block_id <= finalized:
             self._block_hash_by_number.set(block_id, block_hash)
             self._block_number_by_hash.set(block_hash, block_id)
         return block_hash
@@ -304,8 +389,8 @@ class SubstrateConnection:
             raise BlockNotFound(f"no header for {block_hash}")
         number = int(header["number"], 16)
         if block_hash is not None:
+            # Not number->hash: the hash may be on a fork.
             self._block_number_by_hash.set(block_hash, number)
-            self._block_hash_by_number.set(number, block_hash)
         return number
 
     # -- storage reads -----------------------------------------------------------------
@@ -601,9 +686,11 @@ class SubstrateConnection:
         if era == IMMORTAL:
             return era, await self.genesis_hash()
         if isinstance(era, dict):
+            era = dict(era)
             if "current" not in era and "phase" not in era:
-                era = dict(era)
                 era["current"] = await self.get_finalized_block_number()
+            if birth_hash := era.pop("birth_hash", None):
+                return era, birth_hash
             codec = await self._runtimes.codec_at(None)
             birth = codec.era_birth(era, era.get("current"))
             return era, await self.get_block_hash(birth)
@@ -622,6 +709,7 @@ class SubstrateConnection:
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         expected_spec_version: Optional[int] = None,
+        nonce_reserved: bool = False,
     ) -> SignedExtrinsic:
         """Sign a composed call at the current runtime, for submission.
 
@@ -638,33 +726,46 @@ class SubstrateConnection:
                 if hashed_signing_snapshot is not None
                 else await self.get_chain_finalised_head()
             )
-            # An unsupported or disabled runtime must not consume a local nonce reservation.
-            codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            # An unsupported, disabled, or unregistered on-curve fixed-PQ signer must not
+            # consume a local nonce reservation.
+            codec = await self._stateless_mldsa_codec(
+                block_hash,
+                keypair.crypto_type,
+                signer_address=keypair.ss58_address,
+                call=call,
+                pq_outer_signer=self._is_off_curve_pq_outer_signer(keypair),
+            )
             _require_spec_version(codec, expected_spec_version)
-            if hashed_signing_snapshot is not None:
-                expected = hashed_signing_snapshot.nonce + hashed_generation_offset
-                if nonce is not None and nonce != expected:
-                    raise ValueError("Shield nonce does not match its pinned signing snapshot")
-                nonce = expected
-            elif hashed_generation_offset:
-                raise ValueError("a Shield nonce offset requires a signing snapshot")
-            elif nonce is None:
-                nonce = await self._nonces.next_for(keypair.ss58_address)
-            else:
-                self._nonces.pin(keypair.ss58_address, nonce)
-            return await self._sign_stateless_mldsa(
+            registration_checked = False
+            if hashed_signing_snapshot is None and signature is None:
+                await self._check_stateless_pq_registration(
+                    keypair, block_hash, call=call, codec=codec
+                )
+                registration_checked = True
+            sign = partial(
+                self._sign_stateless_mldsa,
                 call,
                 keypair,
                 era=era,
-                nonce=nonce,
                 tip=tip,
                 tip_asset_id=tip_asset_id,
                 signature=signature,
                 signing_snapshot=hashed_signing_snapshot,
                 block_hash=block_hash,
                 expected_spec_version=expected_spec_version,
+                _registration_checked=registration_checked,
             )
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+            if hashed_signing_snapshot is not None:
+                expected = hashed_signing_snapshot.nonce + hashed_generation_offset
+                if nonce is not None and nonce != expected:
+                    raise ValueError("Shield nonce does not match its pinned signing snapshot")
+                return await sign(nonce=expected)
+            if hashed_generation_offset:
+                raise ValueError("a Shield nonce offset requires a signing snapshot")
+            return await self._sign_with_reserved_nonce(
+                keypair.ss58_address, nonce, sign, nonce_reserved=nonce_reserved
+            )
+        if is_hashed_account_key(keypair):
             return await self._sign_hashed(
                 call,
                 keypair,
@@ -679,25 +780,59 @@ class SubstrateConnection:
             )
         if hashed_generation_offset or hashed_signing_snapshot is not None:
             raise ValueError("a generation offset or snapshot is only valid for hashed accounts")
+        sign = partial(
+            self.sign_without_nonce_tracking,
+            call,
+            keypair,
+            era=era,
+            tip=tip,
+            tip_asset_id=tip_asset_id,
+            signature=signature,
+            expected_spec_version=expected_spec_version,
+        )
+        return await self._sign_with_reserved_nonce(
+            keypair.ss58_address, nonce, sign, nonce_reserved=nonce_reserved
+        )
+
+    async def _sign_with_reserved_nonce(
+        self,
+        address: str,
+        nonce: int | None,
+        sign: Callable[..., Awaitable[SignedExtrinsic]],
+        *,
+        nonce_reserved: bool,
+    ) -> SignedExtrinsic:
+        if nonce_reserved:
+            if nonce is None:
+                raise ValueError("a reserved nonce must be provided for signing")
+            return await sign(nonce=nonce)
+
+        replacement = None
         if nonce is None:
-            nonce = await self._nonces.next_for(keypair.ss58_address)
+            nonce = await self._nonces.reserve(address, managed=True)
+            owns_nonce = True
         else:
-            self._nonces.pin(keypair.ss58_address, nonce)
+            owns_nonce = await self._nonces.pin_if_unreserved(address, nonce)
+            if not owns_nonce:
+                replacement = self._nonces.track_nonce_replacement(address, nonce)
         try:
-            return await self.sign_without_nonce_tracking(
-                call,
-                keypair,
-                era=era,
-                nonce=nonce,
-                tip=tip,
-                tip_asset_id=tip_asset_id,
-                signature=signature,
-                expected_spec_version=expected_spec_version,
-            )
-        except _SigningRuntimeMismatch:
-            # No signature was created; don't leave a gap in the local nonce cache.
-            self._nonces.release(keypair.ss58_address, nonce, 1)
+            extrinsic = await sign(nonce=nonce)
+        except BaseException:
+            if owns_nonce:
+                self._nonces.release(address, nonce, 1)
+            elif replacement is not None:
+                self._nonces.finish_nonce_replacement(
+                    address, nonce, replacement, None, rejected=True
+                )
             raise
+        deadline = extrinsic.mortal_era_deadline
+        if owns_nonce:
+            self._nonces.track_mortal_submission(address, nonce, 1, deadline).finish()
+        elif replacement is not None:
+            self._nonces.finish_nonce_replacement(
+                address, nonce, replacement, deadline, rejected=False
+            )
+        return extrinsic
 
     async def sign_without_nonce_tracking(
         self,
@@ -727,7 +862,7 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+        if is_hashed_account_key(keypair):
             return await self._sign_hashed(
                 call,
                 keypair,
@@ -738,6 +873,14 @@ class SubstrateConnection:
                 signature=signature,
                 expected_spec_version=expected_spec_version,
             )
+        if (
+            getattr(keypair, "is_pq_migration", False)
+            and signature is None
+            and not getattr(keypair, "_skip_verify_binding", False)
+        ):
+            from ..pq_migration import verify_binding
+
+            await verify_binding(self, keypair)
         codec = await self._runtimes.codec_at(None)
         _require_spec_version(codec, expected_spec_version)
         era, era_block_hash = await self._normalize_era(era)
@@ -754,7 +897,566 @@ class SubstrateConnection:
             signature=signature,
         )
 
-    async def _stateless_mldsa_codec(self, block_hash: str, crypto_type: int = 8):
+    @staticmethod
+    def _combine_sudo_modes(left: str, right: str) -> str:
+        if left == "full" and right == "full":
+            return "full"
+        if left == "none" or right == "none":
+            return "none"
+        return "disabled_pause_only"
+
+    async def _sudo_override_mode_at(
+        self,
+        signer_address: Optional[str],
+        block_hash: str,
+        *,
+        call: Any = None,
+        codec: Any = None,
+        pq_outer_signer: bool = False,
+        rotating_pq_outer_signer: bool = False,
+    ) -> str:
+        if not signer_address:
+            return "none"
+        try:
+            sudo_key = await self.query("Sudo", "Key", block_hash=block_hash)
+        except Exception:
+            return "none"
+        if not sudo_key:
+            return "none"
+        candidates: list[Any] = []
+        if call is not None:
+            candidates.append(call)
+        ctx_call = _SUDO_CALL_CONTEXT.get()
+        if ctx_call is not None and ctx_call is not call:
+            candidates.append(ctx_call)
+        if not candidates:
+            return "none"
+        best = "none"
+        try:
+            active_codec = codec if codec is not None else await self._runtimes.codec_at(block_hash)
+            for candidate in candidates:
+                decoded = await self._decode_call_dict(candidate, active_codec)
+                if decoded is None:
+                    continue
+                mode = await self._call_targets_sudo(
+                    signer_address,
+                    decoded,
+                    str(sudo_key),
+                    block_hash,
+                    active_codec,
+                    (),
+                    0,
+                    outer_signer=signer_address,
+                    pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
+                )
+                if mode == "full":
+                    return "full"
+                if mode == "disabled_pause_only":
+                    best = "disabled_pause_only"
+            return best
+        except Exception:
+            return "none"
+
+    async def _is_sudo_key_at(
+        self,
+        signer_address: Optional[str],
+        block_hash: str,
+        *,
+        call: Any = None,
+        codec: Any = None,
+        pq_outer_signer: bool = False,
+        rotating_pq_outer_signer: bool = False,
+    ) -> bool:
+        return (
+            await self._sudo_override_mode_at(
+                signer_address,
+                block_hash,
+                call=call,
+                codec=codec,
+                pq_outer_signer=pq_outer_signer,
+                rotating_pq_outer_signer=rotating_pq_outer_signer,
+            )
+            == "full"
+        )
+
+    async def _decode_call_dict(self, call: Any, codec: Any) -> Optional[dict]:
+        if isinstance(call, dict) and "call_module" in call and "call_function" in call:
+            return call
+        if isinstance(call, str) and call.startswith("0x"):
+            raw = bytes.fromhex(call[2:])
+        elif hasattr(call, "data"):
+            raw = bytes(call.data)
+        elif isinstance(call, (bytes, bytearray, memoryview)):
+            raw = bytes(call)
+        else:
+            return None
+        decoded = codec.decode_call(raw)
+        return decoded if isinstance(decoded, dict) else None
+
+    @staticmethod
+    def _ss58_from_arg(value: Any) -> Optional[str]:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            return SubstrateConnection._ss58_from_arg(value.get("Id"))
+        return None
+
+    @staticmethod
+    def _proxy_filters_allow(filters: tuple[str, ...], call_dict: dict) -> bool:
+        module = call_dict.get("call_module")
+        func = call_dict.get("call_function")
+        for proxy_type in filters:
+            if proxy_type == "Any":
+                continue
+            if (
+                proxy_type == "SudoUncheckedSetCode"
+                and module == "Sudo"
+                and func == "sudo_unchecked_weight"
+            ):
+                args = {a["name"]: a["value"] for a in (call_dict.get("call_args") or [])}
+                nested = args.get("call")
+                if (
+                    isinstance(nested, dict)
+                    and nested.get("call_module") == "System"
+                    and nested.get("call_function") == "set_code"
+                ):
+                    continue
+            return False
+        return True
+
+    @staticmethod
+    def _derivative_ss58(origin_ss58: str, index: int, *, safe: bool) -> Optional[str]:
+        who = bytes.fromhex(_ss58_decode(origin_ss58))
+        idx_bytes = int(index).to_bytes(2, "little")
+        if not safe:
+            digest = blake2b(b"modlpy/utilisuba" + who + idx_bytes, digest_size=32).digest()
+            return _ss58_encode(digest, SS58_FORMAT)
+        domain = b"subtensor/safe-derivative/v1"
+        prefix = bytes([len(domain) << 2]) + domain + who + idx_bytes
+        for attempt in range(64):
+            cand = blake2b(prefix + bytes((attempt,)), digest_size=32).digest()
+            if rejects_legacy_public_keys(cand):
+                return _ss58_encode(cand, SS58_FORMAT)
+        return None
+
+    async def _is_direct_any_sudo_delegate(
+        self, origin: str, sudo_key: str, block_hash: str
+    ) -> bool:
+        proxies_val = await self.query("Proxy", "Proxies", [sudo_key], block_hash=block_hash)
+        grants = (proxies_val or ([], 0))[0] or []
+        return any(
+            g.get("delegate") == origin
+            and g.get("proxy_type") == "Any"
+            and int(g.get("delay", 0)) == 0
+            for g in grants
+        )
+
+    async def _multisig_call_mode(
+        self,
+        origin: str,
+        ms_address: str,
+        threshold: int,
+        args: dict[str, Any],
+        raw_inner: Any,
+        inner: dict,
+        block_hash: str,
+        codec: Any,
+    ) -> str:
+        maybe_tp = args.get("maybe_timepoint")
+        tp: Optional[tuple[int, int]] = None
+        if isinstance(maybe_tp, dict) and "height" in maybe_tp and "index" in maybe_tp:
+            tp = (int(maybe_tp["height"]), int(maybe_tp["index"]))
+        elif maybe_tp is not None:
+            return "none"
+
+        call_hash_hex: Optional[str] = None
+        raw_hash = inner.get("call_hash")
+        if isinstance(raw_hash, str) and raw_hash.startswith("0x") and len(raw_hash) == 66:
+            call_hash_hex = raw_hash.lower()
+        elif isinstance(raw_hash, (bytes, bytearray, memoryview)) and len(raw_hash) == 32:
+            call_hash_hex = "0x" + bytes(raw_hash).hex()
+        elif hasattr(raw_inner, "call_hash"):
+            call_hash_hex = "0x" + bytes(raw_inner.call_hash).hex()
+        elif hasattr(raw_inner, "data"):
+            call_hash_hex = "0x" + blake2b(bytes(raw_inner.data), digest_size=32).hexdigest()
+        elif isinstance(raw_inner, (bytes, bytearray, memoryview)):
+            call_hash_hex = "0x" + blake2b(bytes(raw_inner), digest_size=32).hexdigest()
+        elif hasattr(codec, "call_hash"):
+            try:
+                inner_params = {a["name"]: a["value"] for a in (inner.get("call_args") or [])}
+                composed = (
+                    codec.compose_call(inner["call_module"], inner["call_function"], inner_params)
+                    if hasattr(codec, "compose_call")
+                    else raw_inner
+                )
+                call_hash_hex = "0x" + bytes(codec.call_hash(composed)).hex()
+            except Exception:
+                call_hash_hex = None
+        if call_hash_hex is None:
+            return "none"
+
+        pending = await self.query(
+            "Multisig", "Multisigs", [ms_address, call_hash_hex], block_hash=block_hash
+        )
+        if pending is None:
+            pending = await self.query(
+                "Multisig",
+                "Multisigs",
+                [ms_address, bytes.fromhex(call_hash_hex[2:])],
+                block_hash=block_hash,
+            )
+        if pending is None:
+            return "disabled_pause_only" if tp is None else "none"
+        if tp is None:
+            return "none"
+        when = pending.get("when")
+        if (
+            not isinstance(when, dict)
+            or (int(when.get("height", -1)), int(when.get("index", -1))) != tp
+        ):
+            return "none"
+        approvals_list = pending.get("approvals") or []
+        existing = len(approvals_list)
+        already_approved = origin in {str(a) for a in approvals_list}
+        approvals = existing + 1 if (not already_approved and existing < threshold) else existing
+        if approvals >= threshold:
+            max_weight = args.get("max_weight")
+            if (
+                isinstance(max_weight, dict)
+                and "ref_time" in max_weight
+                and "proof_size" in max_weight
+            ):
+                return "full"
+            return "none"
+        if already_approved:
+            return "none"
+        return "disabled_pause_only"
+
+    @staticmethod
+    def _is_off_curve_pq_outer_signer(keypair: Any) -> bool:
+        pk = getattr(keypair, "public_key", None)
+        if not isinstance(pk, (bytes, bytearray, memoryview)) or len(pk) != 32:
+            return False
+        return rejects_legacy_public_keys(bytes(pk))
+
+    async def _requires_pq_derived_protection(self, origin: str, block_hash: str) -> bool:
+        for storage in ("MlDsaAccounts", "DerivedAuthorities"):
+            try:
+                if (
+                    await self.query("HashedAccounts", storage, [origin], block_hash=block_hash)
+                    is not None
+                ):
+                    return True
+            except Exception:
+                continue
+        for storage in ("PqKeyOf", "PqCommitmentOf"):
+            try:
+                if await self.query("PqKeys", storage, [origin], block_hash=block_hash) is not None:
+                    return True
+            except Exception:
+                continue
+        return False
+
+    async def _is_known_pq_parent(self, origin: str, block_hash: str) -> bool:
+        if await self._requires_pq_derived_protection(origin, block_hash):
+            return True
+        try:
+            return (
+                await self.query(
+                    "HashedAccounts", "StatelessPqAuthorities", [origin], block_hash=block_hash
+                )
+                is not None
+            )
+        except Exception:
+            return False
+
+    async def _can_reserve_registration_deposit(
+        self, origin: str, block_hash: str, codec: Any
+    ) -> bool:
+        if (
+            await self.query("AdminUtils", "HashedAccountsEnabled", block_hash=block_hash)
+            is not True
+        ):
+            return False
+        deposit = await self.query(
+            "HashedAccounts", "HashedAccountRegistrationDeposit", block_hash=block_hash
+        )
+        if deposit is None:
+            deposit = codec.constant("HashedAccounts", "MlDsaRegistrationDeposit")
+        deposit_rao = max(0, int(deposit or 0))
+        if deposit_rao == 0:
+            return True
+        account = await self.query("System", "Account", [origin], block_hash=block_hash)
+        data = (account or {}).get("data") or {}
+        free = int(data.get("free", 0))
+        frozen = int(data.get("frozen", 0))
+        ed = int(codec.constant("Balances", "ExistentialDeposit") or 0)
+        return free >= deposit_rao + max(frozen, ed)
+
+    async def _call_targets_sudo(
+        self,
+        origin: str,
+        call_dict: dict,
+        sudo_key: str,
+        block_hash: str,
+        codec: Any,
+        proxy_filters: tuple[str, ...],
+        depth: int = 0,
+        *,
+        outer_signer: str = "",
+        pq_outer_signer: bool = False,
+        rotating_pq_outer_signer: bool = False,
+    ) -> str:
+        if depth >= 8 or not self._proxy_filters_allow(proxy_filters, call_dict):
+            return "none"
+        module = call_dict.get("call_module")
+        func = call_dict.get("call_function")
+        args = {a["name"]: a["value"] for a in (call_dict.get("call_args") or [])}
+
+        if module == "Sudo":
+            return "full" if origin == sudo_key else "none"
+        if module == "MevShield" and func == "submit_encrypted":
+            if (
+                depth == 0
+                and not proxy_filters
+                and (
+                    origin == sudo_key
+                    or await self._is_direct_any_sudo_delegate(origin, sudo_key, block_hash)
+                )
+            ):
+                return "full"
+            return "none"
+        if module == "Utility":
+            if func in ("batch", "batch_all", "force_batch"):
+                calls = args.get("calls") or []
+                if not calls:
+                    return "none"
+                acc = "full"
+                for raw_inner in calls:
+                    inner = await self._decode_call_dict(raw_inner, codec)
+                    if inner is None:
+                        return "none"
+                    mode = await self._call_targets_sudo(
+                        origin,
+                        inner,
+                        sudo_key,
+                        block_hash,
+                        codec,
+                        proxy_filters,
+                        depth + 1,
+                        outer_signer=outer_signer,
+                        pq_outer_signer=pq_outer_signer,
+                        rotating_pq_outer_signer=rotating_pq_outer_signer,
+                    )
+                    acc = self._combine_sudo_modes(acc, mode)
+                    if acc == "none":
+                        return "none"
+                return acc
+            if func == "if_else":
+                main = await self._decode_call_dict(args.get("main"), codec)
+                fallback = await self._decode_call_dict(args.get("fallback"), codec)
+                if main is None or fallback is None:
+                    return "none"
+                m = await self._call_targets_sudo(
+                    origin,
+                    main,
+                    sudo_key,
+                    block_hash,
+                    codec,
+                    proxy_filters,
+                    depth + 1,
+                    outer_signer=outer_signer,
+                    pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
+                )
+                f = await self._call_targets_sudo(
+                    origin,
+                    fallback,
+                    sudo_key,
+                    block_hash,
+                    codec,
+                    proxy_filters,
+                    depth + 1,
+                    outer_signer=outer_signer,
+                    pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
+                )
+                return self._combine_sudo_modes(m, f)
+            if func in ("as_derivative", "as_protected_derivative", "as_safe_derivative"):
+                index = int(args["index"])
+                if func == "as_derivative":
+                    if (
+                        rotating_pq_outer_signer and origin == outer_signer
+                    ) or await self._requires_pq_derived_protection(origin, block_hash):
+                        return "none"
+                elif func == "as_protected_derivative":
+                    allowed_parent = (
+                        (pq_outer_signer or rotating_pq_outer_signer) and origin == outer_signer
+                    ) or await self._is_known_pq_parent(origin, block_hash)
+                    if not allowed_parent:
+                        return "none"
+                child = self._derivative_ss58(origin, index, safe=(func == "as_safe_derivative"))
+                inner = await self._decode_call_dict(args.get("call"), codec)
+                if child is None or inner is None:
+                    return "none"
+                existing_derived = None
+                if func == "as_protected_derivative":
+                    existing_derived = await self.query(
+                        "HashedAccounts", "DerivedAuthorities", [child], block_hash=block_hash
+                    )
+                    if existing_derived is not None:
+                        desc = (
+                            existing_derived.get("descriptor")
+                            if isinstance(existing_derived, dict)
+                            else None
+                        )
+                        if desc != {"Derivative": {"parent": origin, "index": index}}:
+                            return "none"
+                inner_mode = await self._call_targets_sudo(
+                    child,
+                    inner,
+                    sudo_key,
+                    block_hash,
+                    codec,
+                    proxy_filters,
+                    depth + 1,
+                    outer_signer=outer_signer,
+                    pq_outer_signer=pq_outer_signer,
+                    rotating_pq_outer_signer=rotating_pq_outer_signer,
+                )
+                if (
+                    func == "as_protected_derivative"
+                    and existing_derived is None
+                    and inner_mode != "full"
+                    and not await self._can_reserve_registration_deposit(origin, block_hash, codec)
+                ):
+                    return "none"
+                return inner_mode
+            return "none"
+        if module == "Multisig" and func in (
+            "as_multi",
+            "as_multi_safe",
+            "as_multi_threshold_1",
+            "as_multi_threshold_1_safe",
+        ):
+            others = [self._ss58_from_arg(a) for a in (args.get("other_signatories") or [])]
+            if any(o is None for o in others):
+                return "none"
+            other_addrs = [str(o) for o in others]
+            other_keys = [bytes.fromhex(_ss58_decode(o)) for o in other_addrs]
+            if not other_keys or origin in other_addrs:
+                return "none"
+            if any(other_keys[i] >= other_keys[i + 1] for i in range(len(other_keys) - 1)):
+                return "none"
+            safe = func.endswith("_safe")
+            threshold_1 = "threshold_1" in func
+            threshold = 1 if threshold_1 else int(args.get("threshold", 0))
+            if not threshold_1 and threshold < 2:
+                return "none"
+            if threshold < 1 or threshold > len(other_addrs) + 1:
+                return "none"
+            ms_acct = _multisig_account(
+                [origin, *other_addrs],
+                threshold,
+                SS58_FORMAT,
+                account_mode="safe" if safe else "legacy",
+            )
+            raw_inner = args.get("call")
+            inner = await self._decode_call_dict(raw_inner, codec)
+            if inner is None:
+                return "none"
+            inner_mode = await self._call_targets_sudo(
+                ms_acct.ss58_address,
+                inner,
+                sudo_key,
+                block_hash,
+                codec,
+                (),
+                depth + 1,
+                outer_signer=outer_signer,
+                pq_outer_signer=pq_outer_signer,
+                rotating_pq_outer_signer=rotating_pq_outer_signer,
+            )
+            if threshold_1:
+                return inner_mode
+            if inner_mode == "none":
+                return "none"
+            ms_mode = await self._multisig_call_mode(
+                origin, ms_acct.ss58_address, threshold, args, raw_inner, inner, block_hash, codec
+            )
+            return self._combine_sudo_modes(ms_mode, inner_mode)
+        if module == "Proxy" and func in ("proxy", "proxy_announced"):
+            real = self._ss58_from_arg(args.get("real"))
+            if not real:
+                return "none"
+            if func == "proxy_announced":
+                delegate_arg = self._ss58_from_arg(args.get("delegate"))
+                if delegate_arg != origin:
+                    return "none"
+            force_type = args.get("force_proxy_type")
+            proxies_val = await self.query("Proxy", "Proxies", [real], block_hash=block_hash)
+            grants = (proxies_val or ([], 0))[0] or []
+            matched = next(
+                (
+                    g
+                    for g in grants
+                    if g.get("delegate") == origin
+                    and (force_type is None or g.get("proxy_type") == force_type)
+                ),
+                None,
+            )
+            if matched is None:
+                return "none"
+            delay = int(matched.get("delay", 0))
+            inner = await self._decode_call_dict(args.get("call"), codec)
+            if inner is None:
+                return "none"
+            if func == "proxy":
+                if delay != 0:
+                    return "none"
+            else:
+                inner_hash = str(inner.get("call_hash") or "").lower()
+                anns_val = await self.query(
+                    "Proxy", "Announcements", [origin], block_hash=block_hash
+                )
+                anns = (anns_val or ([], 0))[0] or []
+                now = int(await self.get_block_number(block_hash))
+                valid_from = await self.query(
+                    "Proxy", "AnnouncementValidFrom", block_hash=block_hash
+                )
+                if not any(
+                    ann.get("real") == real
+                    and str(ann.get("call_hash") or "").lower() == inner_hash
+                    and (valid_from is None or int(ann.get("height", -1)) >= int(valid_from))
+                    and now - int(ann.get("height", now + 1)) >= delay
+                    for ann in anns
+                ):
+                    return "none"
+            next_filters = (*proxy_filters, str(matched.get("proxy_type")))
+            return await self._call_targets_sudo(
+                real,
+                inner,
+                sudo_key,
+                block_hash,
+                codec,
+                next_filters,
+                depth + 1,
+                outer_signer=outer_signer,
+                pq_outer_signer=pq_outer_signer,
+                rotating_pq_outer_signer=rotating_pq_outer_signer,
+            )
+        return "none"
+
+    async def _stateless_mldsa_codec(
+        self,
+        block_hash: str,
+        crypto_type: int = 8,
+        *,
+        signer_address: Optional[str] = None,
+        call: Any = None,
+        pq_outer_signer: bool = False,
+    ):
         if not block_hash:
             raise SubstrateRequestException("could not resolve finalized runtime")
         codec = await self._runtimes.codec_at(block_hash)
@@ -769,12 +1471,57 @@ class SubstrateConnection:
             raise SubstrateRequestException(
                 "runtime does not support this standard post-quantum account profile"
             )
-        if (
-            await self.query("AdminUtils", "HashedAccountsEnabled", block_hash=block_hash)
-            is not True
+        if await self.query(
+            "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
+        ) is not True and (
+            await self._sudo_override_mode_at(
+                signer_address,
+                block_hash,
+                call=call,
+                codec=codec,
+                pq_outer_signer=pq_outer_signer,
+            )
+            not in ("disabled_pause_only", "full")
         ):
             raise SubstrateRequestException("post-quantum authorization is disabled on this chain")
         return codec
+
+    async def _check_stateless_pq_registration(
+        self,
+        keypair: Any,
+        block_hash: str,
+        *,
+        call: Any = None,
+        codec: Any = None,
+    ) -> None:
+        from ..hashed import descriptor_bytes
+
+        if rejects_legacy_public_keys(bytes(keypair.public_key)):
+            return
+        state = await self.query(
+            "HashedAccounts",
+            "MlDsaAccounts",
+            [keypair.ss58_address],
+            block_hash=block_hash,
+        )
+        if state is None:
+            if not await self._is_sudo_key_at(
+                keypair.ss58_address, block_hash, call=call, codec=codec
+            ):
+                raise SubstrateRequestException(
+                    "hashed account is not registered; fund or swap to its local wallet "
+                    "name from an existing wallet, or have a sponsor register its public "
+                    "descriptor"
+                )
+            return
+        try:
+            matches = descriptor_bytes(state["descriptor"]) == bytes(keypair.hashed_descriptor)
+        except (KeyError, TypeError, ValueError) as error:
+            raise SubstrateRequestException(
+                "registered hashed account does not match this wallet"
+            ) from error
+        if not matches:
+            raise SubstrateRequestException("registered hashed account does not match this wallet")
 
     async def _normalize_era_at(self, era, block_hash, codec):
         if not era or era == IMMORTAL:
@@ -784,6 +1531,8 @@ class SubstrateConnection:
         era = dict(era)
         if "current" not in era and "phase" not in era:
             era["current"] = await self.get_block_number(block_hash)
+        if birth_hash := era.pop("birth_hash", None):
+            return era, birth_hash
         birth = codec.era_birth(era, era.get("current"))
         return era, await self.get_block_hash(birth)
 
@@ -800,6 +1549,7 @@ class SubstrateConnection:
         signing_snapshot=None,
         block_hash=None,
         expected_spec_version: Optional[int] = None,
+        _registration_checked: bool = False,
     ):
         if not 0 <= nonce < 2**32 - 1:
             raise ValueError("standard post-quantum nonce is exhausted or invalid")
@@ -808,8 +1558,16 @@ class SubstrateConnection:
             if signing_snapshot is not None
             else block_hash or await self.get_chain_finalised_head()
         )
-        codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+        codec = await self._stateless_mldsa_codec(
+            block_hash,
+            keypair.crypto_type,
+            signer_address=keypair.ss58_address,
+            call=call,
+            pq_outer_signer=self._is_off_curve_pq_outer_signer(keypair),
+        )
         _require_spec_version(codec, expected_spec_version)
+        if signing_snapshot is None and signature is None and not _registration_checked:
+            await self._check_stateless_pq_registration(keypair, block_hash, call=call, codec=codec)
         if signing_snapshot is not None and (
             signing_snapshot.address != keypair.ss58_address
             or signing_snapshot.crypto_type != keypair.crypto_type
@@ -848,14 +1606,23 @@ class SubstrateConnection:
             signature=signature,
         )
 
-    async def _hashed_snapshot_at(self, keypair, block_hash: str) -> HashedSigningSnapshot:
+    async def _hashed_snapshot_at(
+        self, keypair, block_hash: str, *, call: Any = None
+    ) -> HashedSigningSnapshot:
         from ..hashed import descriptor_bytes, raw_bytes
 
         if not block_hash:
             raise SubstrateRequestException("could not resolve finalized account authority block")
         if is_stateless_pq(keypair):
-            await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            codec = await self._stateless_mldsa_codec(
+                block_hash,
+                keypair.crypto_type,
+                signer_address=keypair.ss58_address,
+                call=call,
+                pq_outer_signer=self._is_off_curve_pq_outer_signer(keypair),
+            )
             descriptor = bytes(keypair.hashed_descriptor)
+            await self._check_stateless_pq_registration(keypair, block_hash, call=call, codec=codec)
             account = await self.query(
                 "System", "Account", [keypair.ss58_address], block_hash=block_hash
             )
@@ -882,8 +1649,36 @@ class SubstrateConnection:
         master_enabled = await self.query(
             "AdminUtils", "HashedAccountsEnabled", block_hash=block_hash
         )
+        sudo_mode: Optional[str] = None
         if master_enabled is not True:
-            raise SubstrateRequestException("hashed accounts are not enabled on this chain")
+            sudo_mode = await self._sudo_override_mode_at(
+                keypair.ss58_address,
+                block_hash,
+                call=call,
+                codec=codec,
+                pq_outer_signer=mldsa,
+                rotating_pq_outer_signer=mldsa,
+            )
+            if sudo_mode not in ("disabled_pause_only", "full"):
+                migrated_v1 = False
+                if not mldsa:
+                    try:
+                        migrated_v1 = await self.storage_exists(
+                            "PqKeys",
+                            "MigratedAccounts",
+                            [keypair.ss58_address],
+                            block_hash=block_hash,
+                        )
+                    except (AttributeError, KeyError, StorageFunctionNotFound):
+                        migrated_v1 = False
+                frozen_v1 = False
+                if not mldsa and not migrated_v1:
+                    with suppress(AttributeError, KeyError, StorageFunctionNotFound):
+                        frozen_v1 = (
+                            await self.query("PqKeys", "EcFrozen", block_hash=block_hash) is True
+                        )
+                if not (migrated_v1 or frozen_v1):
+                    raise SubstrateRequestException("hashed accounts are not enabled on this chain")
         state, account = await asyncio.gather(
             self.query(
                 "HashedAccounts",
@@ -894,6 +1689,59 @@ class SubstrateConnection:
             self.query("System", "Account", [keypair.ss58_address], block_hash=block_hash),
         )
         if state is None:
+            from ..hashed import quote_hashed_registration_deposit
+
+            free_balance = int(((account or {}).get("data") or {}).get("free", 0))
+            off_curve = rejects_legacy_public_keys(bytes(keypair.public_key))
+            if sudo_mode is None:
+                sudo_mode = await self._sudo_override_mode_at(
+                    keypair.ss58_address,
+                    block_hash,
+                    call=call,
+                    codec=codec,
+                    pq_outer_signer=mldsa,
+                    rotating_pq_outer_signer=mldsa,
+                )
+            if sudo_mode == "full":
+                descriptor = bytes(keypair.hashed_descriptor)
+                return HashedSigningSnapshot(
+                    block_hash,
+                    keypair.ss58_address,
+                    keypair.crypto_type,
+                    descriptor,
+                    0,
+                    descriptor[2:],
+                    int((account or {}).get("nonce", 0)),
+                    0,
+                )
+            if master_enabled is not True:
+                raise SubstrateRequestException("hashed accounts are not enabled on this chain")
+            if (
+                off_curve
+                and free_balance > 0
+                and codec.constant("HashedAccounts", "OffCurveAutoRegister") is True
+            ):
+                legacy_constant = "MlDsaRegistrationDeposit" if mldsa else "RegistrationDeposit"
+                quote = await quote_hashed_registration_deposit(
+                    self, legacy_constant, block_hash=block_hash
+                )
+                if free_balance >= quote.amount_rao:
+                    descriptor = bytes(keypair.hashed_descriptor)
+                    return HashedSigningSnapshot(
+                        block_hash,
+                        keypair.ss58_address,
+                        keypair.crypto_type,
+                        descriptor,
+                        0,
+                        descriptor[2:],
+                        int((account or {}).get("nonce", 0)),
+                        quote.amount_rao,
+                    )
+                raise SubstrateRequestException(
+                    "unregistered off-curve hashed account has insufficient free balance "
+                    f"({free_balance} rao) for the first-spend registration deposit "
+                    f"({quote.amount_rao} rao)"
+                )
             raise SubstrateRequestException(
                 "hashed account is not registered; fund or swap to its local wallet name "
                 "from an existing wallet, or have a sponsor register its public descriptor"
@@ -922,18 +1770,18 @@ class SubstrateConnection:
         )
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call: Any = None
     ) -> HashedSigningSnapshot:
         """Pin both Shield proofs to finalized authority before signing either."""
-        if keypair.crypto_type not in REGISTERED_CRYPTO_TYPES:
+        if not is_hashed_account_key(keypair):
             raise ValueError("a signing snapshot requires a hashed account")
         finalized = await self.get_chain_finalised_head()
         if not finalized:
             raise SubstrateRequestException("could not resolve finalized hashed authority")
-        snapshot = await self._hashed_snapshot_at(keypair, finalized)
+        snapshot = await self._hashed_snapshot_at(keypair, finalized, call=call)
         if is_stateless_pq(keypair):
             nonce = (
-                await self._nonces.reserve(keypair.ss58_address, 2)
+                await self._nonces.reserve(keypair.ss58_address, 2, managed=True)
                 if reserve_nonces
                 else await self._nonces.next_for(keypair.ss58_address, use_cache=False)
             )
@@ -972,10 +1820,12 @@ class SubstrateConnection:
         block_hash = (
             signing_snapshot.block_hash
             if signing_snapshot is not None
-            else (await self.get_chain_finalised_head() if mldsa else await self.get_chain_head())
+            else await self.get_chain_finalised_head()
         )
-        snapshot = await self._hashed_snapshot_at(keypair, block_hash)
-        if signing_snapshot is not None and snapshot != signing_snapshot:
+        if not block_hash:
+            raise SubstrateRequestException("could not resolve finalized hashed signing state")
+        snapshot = await self._hashed_snapshot_at(keypair, block_hash, call=call)
+        if signing_snapshot is not None and not snapshot.same_authority(signing_snapshot):
             raise SubstrateRequestException(
                 "hashed signing snapshot does not match the pinned account authority"
             )
@@ -1068,12 +1918,14 @@ class SubstrateConnection:
         if public.crypto_type not in PQ_CRYPTO_TYPES:
             raise ValueError("offline post-quantum preparation requires a post-quantum descriptor")
         if is_stateless_pq(public):
-            snapshot = await self._hashed_snapshot_at(public, await self.get_chain_finalised_head())
+            snapshot = await self._hashed_snapshot_at(
+                public, await self.get_chain_finalised_head(), call=call
+            )
             snapshot = replace(
                 snapshot, nonce=await self._nonces.next_for(public.ss58_address, use_cache=False)
             )
         else:
-            snapshot = await self.prepare_hashed_snapshot(public)
+            snapshot = await self.prepare_hashed_snapshot(public, call=call)
         codec = await self._runtimes.codec_at(snapshot.block_hash)
         era, era_block_hash = (
             await self._normalize_era_at(era, snapshot.block_hash, codec)
@@ -1099,14 +1951,18 @@ class SubstrateConnection:
         prepared.validate()
         public = Keypair.from_hashed_descriptor(prepared.authority.descriptor)
         if is_stateless_pq(public):
-            current = await self._hashed_snapshot_at(public, await self.get_chain_finalised_head())
+            current = await self._hashed_snapshot_at(
+                public,
+                await self.get_chain_finalised_head(),
+                call=prepared.unsigned.call_data,
+            )
             if prepared.authority.nonce < current.nonce:
                 raise SubstrateRequestException(
                     "post-quantum transaction nonce has already been consumed"
                 )
             current = replace(current, nonce=prepared.authority.nonce)
         else:
-            current = await self.prepare_hashed_snapshot(public)
+            current = await self.prepare_hashed_snapshot(public, call=prepared.unsigned.call_data)
         previous = prepared.authority
         if (current.descriptor, current.generation, current.commitment, current.nonce) != (
             previous.descriptor,
@@ -1131,6 +1987,7 @@ class SubstrateConnection:
         tip: int = 0,
         tip_asset_id: Optional[int] = None,
         metadata_hash: Optional[bytes] = None,
+        pq_migration: bool = False,
     ) -> UnsignedExtrinsic:
         """Build an :class:`UnsignedExtrinsic` for out-of-process signing.
 
@@ -1142,8 +1999,12 @@ class SubstrateConnection:
 
         ``metadata_hash`` enables the ``CheckMetadataHash`` extension with the
         given RFC-0078 digest, for devices that verify the runtime before
-        signing.
+        signing. Pass ``pq_migration=True`` with ``crypto_type`` in
+        ``(3, 4, 5, 6, 7, 8)`` to prepare an account-bound PQ migration extrinsic
+        for an external PQ signer.
         """
+        if pq_migration and crypto_type not in (3, 4, 5, 6, 7, 8):
+            raise ValueError("pq_migration=True requires crypto_type in (3, 4, 5, 6, 7, 8)")
         codec = await self._runtimes.codec_at(None)
         if nonce is None:
             nonce = await self._nonces.next_for(address, use_cache=False)
@@ -1161,6 +2022,7 @@ class SubstrateConnection:
             genesis_hash=await self.genesis_hash(),
             era_block_hash=era_block_hash,
             metadata_hash=metadata_hash,
+            _pq_migration=pq_migration,
         )
 
     async def attach_signature(
@@ -1197,6 +2059,14 @@ class SubstrateConnection:
         data_hex, extrinsic_hash = extrinsic.data_hex, extrinsic.extrinsic_hash
         signer_address, nonce = extrinsic.signer_address, extrinsic.nonce
         nonce_token = self._nonces.token(signer_address) if signer_address is not None else None
+        account_token = (
+            self._nonces.account_token(signer_address) if signer_address is not None else None
+        )
+        receipt_tokens = (
+            self._nonces.receipt_tokens(signer_address, nonce)
+            if signer_address is not None and nonce is not None
+            else (None, None)
+        )
         if not (wait_for_inclusion or wait_for_finalization):
             result = await _submit_once(
                 lambda: self._session.request("author_submitExtrinsic", [data_hex])
@@ -1231,7 +2101,16 @@ class SubstrateConnection:
             )
         report = await self._resolve_inclusion(extrinsic_hash, block_hash, finalized)
         if signer_address is not None and nonce is not None:
-            await self._nonces.included(signer_address, nonce, nonce_token)
+            await self._nonces.included(
+                signer_address,
+                nonce,
+                nonce_token,
+                finalized=finalized,
+                account_token=account_token,
+                receipt_tokens=receipt_tokens,
+                block_number=report.block_number,
+                block_hash=block_hash,
+            )
         return report
 
     async def resolve_extrinsic(
@@ -1283,6 +2162,62 @@ class SubstrateConnection:
             error_message=outcome["error_message"],
         )
 
+    async def _is_mldsa_commitment_unrevealed(
+        self, keypair: Any, *, block_hash: Optional[str] = None
+    ) -> bool:
+        if not getattr(keypair, "is_pq_migration", False):
+            return False
+        if (
+            getattr(keypair, "is_p384_rolling", False)
+            or getattr(keypair, "scheme", None) == "slh-dsa-shake-128s"
+            or getattr(keypair, "crypto_type", None) not in (3, 5)
+        ):
+            return False
+        stored = await self.query(
+            "PqKeys", "PqCommitmentOf", [keypair.ss58_address], block_hash=block_hash
+        )
+        if not isinstance(stored, dict):
+            return False
+        alg = stored.get("alg")
+        if isinstance(alg, dict):
+            alg = next(iter(alg), None)
+        return alg in ("MlDsa65", "mlDsa65")
+
+    async def _resolve_transitioned_mldsa_variant(
+        self, keypair: Any, *, block_hash: Optional[str] = None
+    ) -> Optional[int]:
+        """Return 5 (committed) or 3 (revealed) if a rolling wallet transitioned to MlDsa65."""
+        if not getattr(keypair, "is_pq_migration", False) or getattr(
+            keypair, "is_p384_transition", False
+        ):
+            return None
+        try:
+            stored = await self.query(
+                "PqKeys", "PqCommitmentOf", [keypair.ss58_address], block_hash=block_hash
+            )
+        except AttributeError:
+            return None
+        if isinstance(stored, dict):
+            alg = stored.get("alg")
+            if isinstance(alg, dict):
+                alg = next(iter(alg), None)
+            if alg in ("MlDsa65", "mlDsa65"):
+                return 5
+            return None
+        try:
+            bound = await self.query(
+                "PqKeys", "PqKeyOf", [keypair.ss58_address], block_hash=block_hash
+            )
+        except AttributeError:
+            return None
+        if isinstance(bound, dict) and bound.get("public") is not None:
+            scheme = bound.get("scheme")
+            if isinstance(scheme, dict):
+                scheme = next(iter(scheme), None)
+            if scheme in ("MlDsa65", "mlDsa65"):
+                return 3
+        return None
+
     async def get_shielded_payment_info(self, call: Any, keypair: Keypair, *, period: int) -> dict:
         """Quote the real carrier tier without signing or disclosing the inner call.
 
@@ -1294,7 +2229,13 @@ class SubstrateConnection:
         era = {"period": period}
         if is_stateless_pq(keypair):
             block_hash = await self.get_chain_finalised_head()
-            codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
+            codec = await self._stateless_mldsa_codec(
+                block_hash,
+                keypair.crypto_type,
+                signer_address=keypair.ss58_address,
+                call=call,
+                pq_outer_signer=self._is_off_curve_pq_outer_signer(keypair),
+            )
             era, _ = await self._normalize_era_at(era, block_hash, codec)
             inner = await self._sign_stateless_mldsa(
                 call,
@@ -1313,14 +2254,50 @@ class SubstrateConnection:
             return await self.get_payment_info(
                 outer, keypair, nonce=nonce, era=era, _block_hash=block_hash
             )
+        inner_keypair: Any = keypair
+        outer_keypair: Any = keypair
+        outer_pq_reveal: Optional[bool] = None
+        is_p384_transition = getattr(keypair, "is_p384_transition", False) or (
+            getattr(keypair, "is_pq_migration", False)
+            and getattr(keypair, "crypto_type", None) == 7
+        )
+        is_p384_rolling = not is_p384_transition and (
+            getattr(keypair, "is_p384_rolling", False)
+            or (
+                getattr(keypair, "is_pq_migration", False)
+                and getattr(keypair, "crypto_type", None) == 4
+            )
+        )
+        if is_p384_transition:
+            # Outer carrier advances rolling commitment (v4); decrypted inner runs v7 transition.
+            outer_keypair = _PqQuoteKeypair(keypair, crypto_type=4, reveal=False)
+        elif is_p384_rolling:
+            transitioned = await self._resolve_transitioned_mldsa_variant(keypair)
+            if transitioned is not None:
+                outer_pq_reveal = transitioned == 5
+                inner_keypair = _PqQuoteKeypair(keypair, crypto_type=3, reveal=False)
+        elif (
+            getattr(keypair, "is_pq_migration", False)
+            and getattr(keypair, "scheme", None) != "slh-dsa-shake-128s"
+            and getattr(keypair, "crypto_type", None) in (3, 5)
+        ):
+            # When an ML-DSA commitment is unrevealed, outer (nonce) performs the v5 reveal
+            # and inner (nonce + 1) runs post-reveal as standard v3.
+            outer_pq_reveal = await self._is_mldsa_commitment_unrevealed(keypair)
+            inner_keypair = _PqQuoteKeypair(keypair, crypto_type=3, reveal=False)
+        inner_placeholder = _fee_placeholder_signature(inner_keypair)
         inner = await self.sign_without_nonce_tracking(
-            call, keypair, nonce=nonce + 1, era=era, signature=bytes(64)
+            call, inner_keypair, nonce=nonce + 1, era=era, signature=inner_placeholder
         )
         size = shielded_ciphertext_size(len(inner.data))
         outer = await self.compose_call(
             "MevShield", "submit_encrypted", {"ciphertext": bytes(size)}
         )
-        return await self.get_payment_info(outer, keypair, nonce=nonce, era=era)
+        if outer_pq_reveal is not None:
+            return await self.get_payment_info(
+                outer, outer_keypair, nonce=nonce, era=era, _pq_reveal=outer_pq_reveal
+            )
+        return await self.get_payment_info(outer, outer_keypair, nonce=nonce, era=era)
 
     async def get_payment_info(
         self,
@@ -1330,6 +2307,7 @@ class SubstrateConnection:
         nonce: Optional[int] = None,
         era: Optional[dict | str] = None,
         _block_hash: Optional[str] = None,
+        _pq_reveal: Optional[bool] = None,
     ) -> dict:
         """Fee/weight estimation for a call (no valid signature required)."""
         if nonce is None:
@@ -1347,9 +2325,42 @@ class SubstrateConnection:
                 block_hash=block_hash,
             )
         else:
-            block_hash = None
+            block_hash = _block_hash
+            effective_keypair: Any = keypair
+            if (
+                getattr(keypair, "is_pq_migration", False)
+                and getattr(keypair, "is_p384_rolling", False)
+                and not getattr(keypair, "is_p384_transition", False)
+            ):
+                if _pq_reveal is not None:
+                    effective_keypair = _PqQuoteKeypair(
+                        keypair, crypto_type=5 if _pq_reveal else 3, reveal=_pq_reveal
+                    )
+                else:
+                    transitioned = await self._resolve_transitioned_mldsa_variant(
+                        keypair, block_hash=block_hash
+                    )
+                    if transitioned is not None:
+                        effective_keypair = _PqQuoteKeypair(
+                            keypair, crypto_type=transitioned, reveal=transitioned == 5
+                        )
+            elif (
+                getattr(keypair, "is_pq_migration", False)
+                and not getattr(keypair, "is_p384_rolling", False)
+                and getattr(keypair, "scheme", None) != "slh-dsa-shake-128s"
+                and getattr(keypair, "crypto_type", None) in (3, 5)
+            ):
+                reveal = (
+                    _pq_reveal
+                    if _pq_reveal is not None
+                    else await self._is_mldsa_commitment_unrevealed(keypair, block_hash=block_hash)
+                )
+                effective_keypair = _PqQuoteKeypair(
+                    keypair, crypto_type=5 if reveal else 3, reveal=reveal
+                )
+            placeholder = _fee_placeholder_signature(effective_keypair)
             extrinsic = await self.sign_without_nonce_tracking(
-                call, keypair, nonce=nonce, era=era, signature=b"\x00" * 64
+                call, effective_keypair, nonce=nonce, era=era, signature=placeholder
             )
         codec = await self._runtimes.codec_at(block_hash)
         length = len(extrinsic.data)
@@ -1368,6 +2379,75 @@ class SubstrateConnection:
 
     async def get_account_next_index(self, address: str, *, use_cache: bool = True) -> int:
         return await self._nonces.next_for(address, use_cache=use_cache)
+
+    async def reserve_nonces(self, address: str, count: int) -> int:
+        return await self._nonces.reserve(address, count, managed=True)
+
+    async def _finalized_account_state(self, address: str) -> tuple[int, int]:
+        finalized = await self.get_chain_finalised_head()
+        if not finalized:
+            raise SubstrateRequestException("could not resolve finalized account nonce")
+        height = await self.get_block_number(finalized)
+        account = await self.query("System", "Account", [address], block_hash=finalized)
+        return height, int((account or {}).get("nonce", 0))
+
+    async def _finalized_inclusion_nonce(
+        self, address: str, candidates: list[NonceInclusion]
+    ) -> FinalizedNonceEvidence:
+        finalized_hash = await self.get_chain_finalised_head()
+        if not finalized_hash:
+            return FinalizedNonceEvidence()
+        finalized = await self.get_block_number(finalized_hash)
+        orphaned = []
+        eligible = (inclusion for inclusion in candidates if inclusion.block_number <= finalized)
+        # An unusually deep fork can leave many orphaned receipts. Process a
+        # bounded prefix per reservation and remove those confirmed as orphaned.
+        for inclusion in islice(eligible, 8):
+            canonical_hash = await self._session.request(
+                "chain_getBlockHash", [inclusion.block_number]
+            )
+            if canonical_hash is None:
+                continue
+            if canonical_hash != inclusion.block_hash:
+                orphaned.append(inclusion.block_hash)
+                continue
+            account = await self.query("System", "Account", [address], block_hash=finalized_hash)
+            nonce = int((account or {}).get("nonce", 0))
+            return FinalizedNonceEvidence(tuple(orphaned), (inclusion, finalized, nonce))
+        return FinalizedNonceEvidence(tuple(orphaned))
+
+    def shield_inner_observer(
+        self, address: str, nonce: int
+    ) -> Callable[[int, str, bool], Awaitable[None]]:
+        token = self._nonces.token(address)
+        account_token = self._nonces.account_token(address)
+        receipt_tokens = self._nonces.receipt_tokens(address, nonce)
+
+        async def included(block_number: int, block_hash: str, finalized: bool) -> None:
+            await self._nonces.included(
+                address,
+                nonce,
+                token,
+                finalized=finalized,
+                account_token=account_token,
+                receipt_tokens=receipt_tokens,
+                block_number=block_number,
+                block_hash=block_hash,
+            )
+
+        return included
+
+    def track_mortal_nonces(self, address: str, first: int, count: int, deadline: int | None):
+        return self._nonces.track_mortal_submission(address, first, count, deadline)
+
+    def track_nonce_replacement(self, address: str, nonce: int):
+        return self._nonces.track_nonce_replacement(address, nonce)
+
+    def finish_nonce_replacement(self, address, nonce, tracking, deadline, *, rejected: bool):
+        self._nonces.finish_nonce_replacement(address, nonce, tracking, deadline, rejected=rejected)
+
+    async def pin_unreserved_nonce(self, address: str, nonce: int) -> bool:
+        return await self._nonces.pin_if_unreserved(address, nonce)
 
     def clear_nonce_cache_for_account(self, address: str) -> None:
         self._nonces.clear(address)
@@ -1395,6 +2475,7 @@ class SubstrateConnection:
         nonce: Optional[int] = None,
         expected_timepoint=...,
         expected_spec_version: Optional[int] = None,
+        nonce_reserved: bool = False,
     ) -> SignedExtrinsic:
         """One signatory's approval of ``call`` for a multisig account.
 
@@ -1406,9 +2487,6 @@ class SubstrateConnection:
         _require_spec_version(codec, expected_spec_version)
         if expected_spec_version is not None:
             _require_spec_version(call, expected_spec_version)
-        if max_weight is None:
-            payment_info = await self.get_payment_info(call, keypair)
-            max_weight = payment_info["weight"]
         pending = await self.query(
             "Multisig",
             "Multisigs",
@@ -1429,6 +2507,30 @@ class SubstrateConnection:
         function = "as_multi" if multisig_account.threshold > 1 else "as_multi_threshold_1"
         if multisig_account.account_mode == "safe":
             function += "_safe"
+        if max_weight is None:
+            probe_args: list[dict[str, Any]] = [
+                {"name": "other_signatories", "value": other_signatories},
+                {"name": "call", "value": call},
+            ]
+            if multisig_account.threshold > 1:
+                probe_args.extend(
+                    [
+                        {"name": "threshold", "value": multisig_account.threshold},
+                        {"name": "maybe_timepoint", "value": maybe_timepoint},
+                        {"name": "max_weight", "value": {"ref_time": 0, "proof_size": 0}},
+                    ]
+                )
+            as_multi_probe = {
+                "call_module": "Multisig",
+                "call_function": function,
+                "call_args": probe_args,
+            }
+            token = _SUDO_CALL_CONTEXT.set(as_multi_probe)
+            try:
+                payment_info = await self.get_payment_info(call, keypair)
+            finally:
+                _SUDO_CALL_CONTEXT.reset(token)
+            max_weight = payment_info["weight"]
         params = {"other_signatories": other_signatories, "call": call}
         if multisig_account.threshold > 1:
             params.update(
@@ -1450,6 +2552,8 @@ class SubstrateConnection:
                 "expected_spec_version": expected_spec_version,
             }
         )
+        if nonce_reserved:
+            guard["nonce_reserved"] = True
         return await self.create_signed_extrinsic(as_multi, keypair, era=era, nonce=nonce, **guard)
 
     # -- addresses ---------------------------------------------------------------------------------

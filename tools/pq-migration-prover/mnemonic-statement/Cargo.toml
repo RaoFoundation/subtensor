@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "pq-mnemonic-statement"
+version = "0.1.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+blake2 = { version = "0.10.6", default-features = false }
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["zeroize"] }
+hmac = { version = "0.12.1", default-features = false }
+parity-bip39 = { version = "2.0.1", default-features = false, features = ["std"] }
+pbkdf2 = { version = "0.12.2", default-features = false }
+pq-seed-statement = { path = "../seed-statement" }
+rand_core = { version = "0.6.4", default-features = false }
+schnorrkel = { version = "0.11.5", default-features = false }
+sha2 = { version = "0.10.9", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["derive"] }

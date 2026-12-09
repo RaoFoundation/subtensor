@@ -50,6 +50,7 @@ class Timestamp:
 
 class Aura:
     Authorities = Item('Aura', 'Authorities', 'BoundedVec')
+    PendingAuthorities = Item('Aura', 'PendingAuthorities', '(Slot, BoundedVec)')
     CurrentSlot = Item('Aura', 'CurrentSlot', 'Slot')
 
 class Grandpa:
@@ -451,6 +452,13 @@ class Commitments:
 
 class AdminUtils:
     HashedAccountsEnabled = Item('AdminUtils', 'HashedAccountsEnabled', 'bool')
+    PqAuraFromSlot = Item('AdminUtils', 'PqAuraFromSlot', 'Slot')
+    PqGrandpaFromSetId = Item('AdminUtils', 'PqGrandpaFromSetId', 'u64')
+    AuthorityAccount = Item('AdminUtils', 'AuthorityAccount', 'AccountId32')
+    PqAuthorityRegistrations = Item('AdminUtils', 'PqAuthorityRegistrations', 'BoundedVec')
+    PqPreviousActivation = Item('AdminUtils', 'PqPreviousActivation', '(Option<Slot>, Option<u64>)')
+    PendingAuraAccounts = Item('AdminUtils', 'PendingAuraAccounts', '(Slot, BoundedVec)')
+    PendingGrandpaRotation = Item('AdminUtils', 'PendingGrandpaRotation', '(u32, Vec<(PqAuthorityId, u64)>, bool)')
     PrecompileEnable = Item('AdminUtils', 'PrecompileEnable', 'bool')
 
 class SafeMode:
@@ -548,6 +556,25 @@ class HashedAccounts:
     EvmAliases = Item('HashedAccounts', 'EvmAliases', 'AccountId32')
     MlDsaAccounts = Item('HashedAccounts', 'MlDsaAccounts', 'MlDsaAccountRecord')
     DerivedAuthorities = Item('HashedAccounts', 'DerivedAuthorities', 'DerivedAuthorityRecord')
+    VerifiedDerivedPq = Item('HashedAccounts', 'VerifiedDerivedPq', '()')
+    DerivedPqVerification = Item('HashedAccounts', 'DerivedPqVerification', '(u8, Option<AccountId32>, bool)')
+    StatelessPqAuthorities = Item('HashedAccounts', 'StatelessPqAuthorities', '()')
+
+class PqKeys:
+    PqKeyOf = Item('PqKeys', 'PqKeyOf', 'BoundPqKey')
+    PqKeyOfH160 = Item('PqKeys', 'PqKeyOfH160', 'BoundPqKey')
+    PqCommitmentOf = Item('PqKeys', 'PqCommitmentOf', 'KeyCommitment')
+    PqCommitmentOfH160 = Item('PqKeys', 'PqCommitmentOfH160', 'KeyCommitment')
+    PqCommitmentAccountOfH160 = Item('PqKeys', 'PqCommitmentAccountOfH160', 'AccountId32')
+    PqCommitmentH160OfAccount = Item('PqKeys', 'PqCommitmentH160OfAccount', 'H160')
+    CommitmentIndexRepair = Item('PqKeys', 'CommitmentIndexRepair', 'Option<H160>')
+    BindingH160OfAccount = Item('PqKeys', 'BindingH160OfAccount', 'H160')
+    BindingIndexProgress = Item('PqKeys', 'BindingIndexProgress', 'H160IndexProgress')
+    EcFrozen = Item('PqKeys', 'EcFrozen', 'bool')
+    MigrationsThisBlock = Item('PqKeys', 'MigrationsThisBlock', 'u32')
+    MigrationsBlockNumber = Item('PqKeys', 'MigrationsBlockNumber', 'u32')
+    MigratedAccounts = Item('PqKeys', 'MigratedAccounts', '()')
+    MigratedH160 = Item('PqKeys', 'MigratedH160', 'AccountId32')
 
 class Lending:
     IsShortingEnabled = Item('Lending', 'IsShortingEnabled', 'bool')

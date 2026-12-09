@@ -22,9 +22,11 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "AccountRejectsLockedAlpha": (
         "Locked alpha was being transferred to a coldkey whose `AccountFlags` do not have the "
-        "accept-locked-alpha bit set, e.g. during a lock transfer or coldkey swap of locks. "
-        "Check the destination coldkey's `AccountFlags` storage and have the recipient opt in "
-        "to receiving locked alpha before retrying."
+        "accept-locked-alpha bit set, e.g. during a lock transfer, or a coldkey swap would merge "
+        "a lock into a destination whose `DecayingLock` mode on that subnet differs from the "
+        "source's. For a transfer, have the "
+        "recipient opt in to receiving locked alpha; for a swap, pick a destination without a "
+        "conflicting lock mode. Then retry."
     ),
     "ActiveLockExists": (
         "The destination coldkey already holds a lock with nonzero locked mass on that subnet, "
@@ -79,10 +81,9 @@ DESCRIPTIONS: dict[str, str] = {
         "retrying with a larger amount."
     ),
     "AnnouncedColdkeyHashDoesNotMatch": (
-        "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli wallet swap-coldkey`) "
-        "hashes to a different value than the hash committed in the earlier "
-        "`announce_coldkey_swap` (`btcli wallet announce-coldkey-swap`). Use the same new "
-        "coldkey you announced; check status with `btcli wallet swap-check`."
+        "The `new_coldkey` passed to `swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) "
+        "hashes to a different value than the hash committed in the earlier announcement. Use "
+        "the same new coldkey you announced; check status with `btcli wallet swap-check`."
     ),
     "AutoEpochAlreadyImminent": (
         "`trigger_epoch` was called when the next automatic epoch is closer than the "
@@ -236,16 +237,15 @@ DESCRIPTIONS: dict[str, str] = {
         "further dispute action is needed."
     ),
     "ColdkeySwapAnnounced": (
-        "The coldkey has a pending swap announcement, so all but a small allow-list of "
-        "extrinsics are blocked until the swap completes or is cleared. Check status with "
-        "`btcli wallet swap-check`, then finish with `btcli wallet swap-coldkey` or clear "
-        "via `btcli tx clear-coldkey-swap-announcement`. A gamma transfer that would open a "
+        "The coldkey has a pending swap announcement or a recovery lock, so most "
+        "extrinsics are blocked. Check status with `btcli wallet swap-check`. A recovery "
+        "lock without an announcement requires a root reset. A gamma transfer that would open a "
         "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapAnnouncementNotFound": (
         "`swap_coldkey_announced`, `dispute_coldkey_swap`, or `clear_coldkey_swap_announcement` "
-        "was called for a coldkey with no pending announcement. Announce first with "
-        "`btcli wallet announce-coldkey-swap` (`btcli wallet swap-check` shows status)."
+        "was called for a coldkey with no pending announcement. Use "
+        "`btcli wallet swap-check` to check the account's swap and recovery-lock status."
     ),
     "ColdkeySwapClearTooEarly": (
         "The swap announcement cannot be cleared until the reannouncement delay after the "
@@ -260,13 +260,12 @@ DESCRIPTIONS: dict[str, str] = {
         "deposit for such a coldkey fails the same way; send to its balance or an open deposit."
     ),
     "ColdkeySwapReannouncedTooEarly": (
-        "`announce_coldkey_swap` was called again before the reannouncement delay after the "
-        "previous announcement's execution block elapsed. Compare the current block with the "
-        "stored announcement time plus `ColdkeySwapReannouncementDelay` and retry later."
+        "Deprecated. Announcements are closed: swap in one call with `swap_coldkey` "
+        "(`btcli wallet swap-coldkey`)."
     ),
     "ColdkeySwapTooEarly": (
-        "`swap_coldkey_announced` (`btcli wallet swap-coldkey`) was executed before the "
-        "announcement delay had elapsed since `announce_coldkey_swap`. Check remaining "
+        "`swap_coldkey_announced` (`btcli tx swap-coldkey-announced`) was executed before the "
+        "announcement delay had elapsed. Check remaining "
         "blocks with `btcli wallet swap-check` and wait until then."
     ),
     "CommitPayloadTooLarge": (
@@ -312,12 +311,14 @@ DESCRIPTIONS: dict[str, str] = {
         "`TxDelegateTakeRateLimit` storage item and retry later."
     ),
     "Deprecated": (
-        "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, the "
-        "swap pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut "
-        "setters `sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by "
+        "The extrinsic has been removed and always fails, e.g. `schedule_swap_coldkey`, "
+        "`announce_coldkey_swap` and `announce_coldkey_swap_v2` (coldkey swap announcements are "
+        "closed; swaps announced earlier can still be executed, disputed or cleared), the swap "
+        "pallet's user-liquidity calls, `sudo_set_total_issuance`, or the owner-cut setters "
+        "`sudo_set_subnet_owner_cut` / `sudo_set_owner_cut_enabled` (replaced by "
         "`sudo_set_subnet_emission_weights`, `btcli subnets emission`). Migrate to the "
-        "replacement call noted in the deprecation (for coldkey swaps, "
-        "`btcli wallet announce-coldkey-swap` then `btcli wallet swap-coldkey`)."
+        "replacement call noted in the deprecation (for coldkey swaps, `swap_coldkey`, "
+        "`btcli wallet swap-coldkey`)."
     ),
     "DisabledTemporarily": (
         "The operation has been temporarily switched off in the runtime, usually as a hotfix "
@@ -627,6 +628,10 @@ DESCRIPTIONS: dict[str, str] = {
         "The proposed new coldkey in a coldkey swap is already an existing hotkey account, "
         "which is not allowed. Check the `Owner` storage for the candidate key to confirm it is "
         "not registered as a hotkey, and pick a fresh coldkey."
+    ),
+    "NewColdKeyIsSameWithOld": (
+        "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so "
+        "there is nothing to swap. Supply a different destination coldkey."
     ),
     "NewHotKeyIsSameWithOld": (
         "swap_hotkey was called with `new_hotkey` equal to the current hotkey, so there is "
@@ -1083,10 +1088,13 @@ DESCRIPTIONS: dict[str, str] = {
         "the coldkey already stakes through, or unstake from unused hotkeys first."
     ),
     "ColdkeySwapTooHeavy": (
-        "The coldkey stakes through more hotkeys, or holds more stake positions, than one "
-        "coldkey swap can move, or the two coldkeys together hold more than 128 gamma deposits. "
-        "Unstake from or move stake off unused hotkeys and subnets, or move gamma into fewer "
-        "deposits and close empty ones, to consolidate, then retry the swap."
+        "The coldkey swap needs more work than one call allows: the coldkey stakes through too "
+        "many hotkeys, holds too many stake positions or pending network registrations, the "
+        "destination has more than 128 lock rows, the two coldkeys together hold more than 128 "
+        "gamma deposits, the network registration queue is too long, or the swap's work leaves "
+        "too little of its weight for the walk over every subnet. Unstake from or move stake off "
+        "unused hotkeys and subnets, or move gamma into fewer deposits and close empty ones, to "
+        "consolidate, then retry the swap."
     ),
     "TaoUsdPriceUnavailable": (
         "Gamma cannot be minted because the TAO/USD price is unusable: there is no feed, or "
@@ -1145,7 +1153,7 @@ DESCRIPTIONS: dict[str, str] = {
     "ColdkeySwapDestinationReserved": (
         "This account is reserved as the destination of an in-flight coldkey-swap "
         "announcement, so it cannot be registered as a hotkey and another coldkey cannot "
-        "announce to it until that announcement is executed, cleared, released by the "
+        "swap into it until that announcement is executed, cleared, released by the "
         "destination, reset by root, or the reservation TTL expires. Wait for the "
         "reservation to clear, have the destination call "
         "`release_own_coldkey_swap_destination_reservation`, or choose a different account. A "

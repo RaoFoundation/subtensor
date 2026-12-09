@@ -199,6 +199,8 @@ def main_callback(
     wallet_name: str = typer.Option(
         config_default("wallet", "default"),
         "--wallet",
+        "--wallet.name",
+        "--wallet-name",
         "-w",
         envvar="BT_WALLET",
         help="Coldkey wallet name.",

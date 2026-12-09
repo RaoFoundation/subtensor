@@ -21,7 +21,7 @@ payout: the claim pays 100% of the basket.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.unstake_all`](/code/pallets/subtensor/src/macros/dispatches.rs#L1276-L1291), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L345-L399) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.unstake_all`](/code/pallets/subtensor/src/macros/dispatches.rs#L1280-L1295), [`SubtensorModule.claim_root_with_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L2237-L2285), [`Utility.batch_all`](/code/pallets/utility/src/lib.rs#L357-L411) |
 
 ## Parameters
 
@@ -71,7 +71,7 @@ result = sub.execute_tool("unstake_all", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.unstake_all` — [`pallets/subtensor/src/macros/dispatches.rs#L1278`](/code/pallets/subtensor/src/macros/dispatches.rs#L1276-L1291):
+`SubtensorModule.unstake_all` — [`pallets/subtensor/src/macros/dispatches.rs#L1282`](/code/pallets/subtensor/src/macros/dispatches.rs#L1280-L1295):
 
 ```rust
 #[pallet::call_index(83)]
@@ -92,9 +92,9 @@ pub fn unstake_all(
 }
 ```
 
-Delegates to [`do_unstake_all_tracked`](/code/pallets/subtensor/src/staking/remove_stake.rs#L147), [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1802), [`unstake_all_actual_weight`](/code/pallets/subtensor/src/staking/remove_stake.rs#L301).
+Delegates to [`do_unstake_all_tracked`](/code/pallets/subtensor/src/staking/remove_stake.rs#L147), [`fail_with_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1822), [`unstake_all_actual_weight`](/code/pallets/subtensor/src/staking/remove_stake.rs#L301).
 
-`SubtensorModule.claim_root_with_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L2218`](/code/pallets/subtensor/src/macros/dispatches.rs#L2214-L2262):
+`SubtensorModule.claim_root_with_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L2241`](/code/pallets/subtensor/src/macros/dispatches.rs#L2237-L2285):
 
 ```rust
 #[pallet::call_index(148)]
@@ -108,7 +108,7 @@ pub fn claim_root_with_hotkey(
     let coldkey: T::AccountId = ensure_signed(origin)?;
     // Admission failures keep the declared envelope (see `claim_root`).
     // The declaration was sized before this transaction ran. It does not cover a
-    // row that a trade or a key swap added to the fund since then.
+    // row that a trade or a hotkey swap added to the fund since then.
     ensure!(
         !Self::basket_rows_opened_in_current_transaction(&hotkey),
         Error::<T>::RootClaimTooHeavy
@@ -148,9 +148,9 @@ pub fn claim_root_with_hotkey(
 }
 ```
 
-Delegates to [`basket_rows_opened_in_current_transaction`](/code/pallets/subtensor/src/staking/claim_root.rs#L1538), [`root_claim_hotkey_work`](/code/pallets/subtensor/src/staking/claim_root.rs#L1273), [`root_claim_hotkey_sizing_weight`](/code/pallets/subtensor/src/staking/claim_root.rs#L1387).
+Delegates to [`basket_rows_opened_in_current_transaction`](/code/pallets/subtensor/src/staking/claim_root.rs#L1528), [`root_claim_hotkey_work`](/code/pallets/subtensor/src/staking/claim_root.rs#L1272), [`root_claim_hotkey_sizing_weight`](/code/pallets/subtensor/src/staking/claim_root.rs#L1386).
 
-`Utility.batch_all` — [`pallets/utility/src/lib.rs#L351`](/code/pallets/utility/src/lib.rs#L345-L399):
+`Utility.batch_all` — [`pallets/utility/src/lib.rs#L363`](/code/pallets/utility/src/lib.rs#L357-L411):
 
 ```rust
         #[pallet::call_index(2)]
@@ -210,6 +210,6 @@ Delegates to [`basket_rows_opened_in_current_transaction`](/code/pallets/subtens
         }
 ```
 
-Delegates to [`batched_calls_limit`](/code/pallets/utility/src/lib.rs#L170).
+Delegates to [`batched_calls_limit`](/code/pallets/utility/src/lib.rs#L178).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

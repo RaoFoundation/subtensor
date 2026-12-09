@@ -34,7 +34,7 @@ from ..balance import Balance
 from ..error_descriptions.lending import LENDING_OP_GROUPS, LendingErrorGuide
 from ..error_map import DISPATCH_ERRORS, NAME_TO_CODE
 from ..intents import Plan
-from ..result import ChainError, ErrorCode, ExtrinsicResult
+from ..result import SHIELD_TIMING_ERRORS, ChainError, ErrorCode, ExtrinsicResult
 from ..settings import (
     error_docs_url,
     explorer_account_url,
@@ -360,6 +360,11 @@ class Output:
         # many spaces so a bad answer's error stays inside the prompt's visual
         # block instead of breaking out to column 0 (see prompt_block()).
         self._prompt_indent = 0
+        # Optional machine-readable fields merged into JSON error payloads
+        # emitted inside a scoped operation (e.g. a newly generated PQ recovery
+        # phrase that must still be returned if an RPC call times out).
+        self._extra_error_data: dict[str, Any] = {}
+        self._extra_error_emitted = False
         # Local names for ss58 addresses seen this invocation (wallet names,
         # address-book contacts). Used to render "name (ss58)" in human output;
         # JSON output always carries the raw addresses.
@@ -790,6 +795,19 @@ class Output:
         else:
             self._out.print(payload, soft_wrap=True)
 
+    @contextlib.contextmanager
+    def with_error_data(self, data: dict[str, Any]):
+        """Attach extra machine-readable fields to any JSON error emitted in this scope."""
+        previous = dict(self._extra_error_data)
+        previous_emitted = self._extra_error_emitted
+        self._extra_error_data = {**previous, **data}
+        self._extra_error_emitted = False
+        try:
+            yield
+        finally:
+            self._extra_error_data = previous
+            self._extra_error_emitted = previous_emitted
+
     def error(
         self,
         text: str,
@@ -811,6 +829,9 @@ class Output:
                 payload["help"] = help
             if see:
                 payload["see"] = see
+            if self._extra_error_data:
+                payload.update(self._extra_error_data)
+                self._extra_error_emitted = True
             payload.update(data or {})
             self._err.print_json(_json.dumps(payload))
             return
@@ -2701,6 +2722,9 @@ class Output:
                 payload["guide"] = guide.to_dict(netuid=netuid, group=group)
             if explorer_url:
                 payload["explorer_url"] = explorer_url
+            if self._extra_error_data:
+                payload.update(self._extra_error_data)
+                self._extra_error_emitted = True
             self._err.print_json(_json.dumps(payload))
             return
         if guide:
@@ -2715,8 +2739,11 @@ class Output:
         body.style = STYLE_MESSAGE
         header.append_text(body)
         self._err.print(header)
-        if error.name:
+        known_name = error.name in NAME_TO_CODE or error.name in DISPATCH_ERRORS
+        if known_name:
             self._sub_diag("note", f"the chain rejected the call with `{error.name}`")
+        elif error.name:
+            self._sub_diag("note", f"error `{error.name}`")
         if error.description and error.description != message:
             self._sub_diag("note", error.description)
         self._sub_diag("help", error.remediation)
@@ -2724,9 +2751,9 @@ class Output:
             self._sub_diag("see", error.docs_url)
         if explorer_url:
             self._sub_diag("see", explorer_url)
-        if error.name and (error.name in NAME_TO_CODE or error.name in DISPATCH_ERRORS):
+        if known_name:
             explain_target = error.name
-        elif error.code is not ErrorCode.UNKNOWN:
+        elif error.code is not ErrorCode.UNKNOWN and error.name not in SHIELD_TIMING_ERRORS:
             explain_target = error.code.value
         else:
             explain_target = None

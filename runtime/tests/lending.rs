@@ -229,7 +229,7 @@ fn the_pallet_keeps_its_index_and_its_call_indices() {
         ),
     ];
     for (call, index) in calls {
-        assert_eq!(call.encode()[..2], [34, index]);
+        assert_eq!(call.encode()[..2], [35, index]);
     }
 }
 
@@ -759,12 +759,15 @@ fn a_coldkey_swap_onto_a_holder_of_shorts_is_refused() {
     });
 }
 
-// The two points of a coldkey swap in the runtime. At the request, with the destination in
-// clear (`announce_coldkey_swap_v2`), a destination that holds an open position is refused.
-// When the swap is carried out (`swap_coldkey_announced`), a destination that opened a
-// position in between stops the whole swap, and nothing moves.
+// The coldkey-swap paths of the runtime since PR #3397. The signed `swap_coldkey` names the
+// destination in clear and swaps at once: a destination that holds an open position is
+// refused, and nothing moves or is charged. The announce calls are closed and store nothing.
+// An announcement made before PR #3397 is still carried out by `swap_coldkey_announced`: a
+// destination that opened a position in between stops the whole swap, and nothing moves.
 #[test]
+#[allow(deprecated)]
 fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out() {
+    use sp_runtime::traits::Hash;
     new_test_ext().execute_with(|| {
         let netuid = enabled_market();
         fund(&bob(), START);
@@ -772,22 +775,48 @@ fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out()
         open(&alice(), netuid);
         open(&bob(), netuid);
 
-        // The request names a destination that holds a short: refused, and nothing is
-        // announced or charged.
+        // The signed swap names a destination that holds a short: refused, and nothing is
+        // swapped or charged.
         let held = balance(&alice());
-        assert_noop!(
-            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(alice()), bob()),
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(alice()), bob()),
             pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
         );
+        assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
         assert_eq!(balance(&alice()), held);
 
-        // The request names a destination that holds nothing: accepted.
-        assert_ok!(SubtensorModule::announce_coldkey_swap_v2(
-            RuntimeOrigin::signed(alice()),
-            carol()
-        ));
-        let (when, _) =
-            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::get(alice()).unwrap();
+        // The announce calls are closed: nothing is announced or reserved.
+        assert_noop!(
+            SubtensorModule::announce_coldkey_swap_v2(RuntimeOrigin::signed(alice()), carol()),
+            pallet_subtensor::Error::<Runtime>::Deprecated
+        );
+        assert_noop!(
+            SubtensorModule::announce_coldkey_swap(
+                RuntimeOrigin::signed(alice()),
+                <Runtime as frame_system::Config>::Hashing::hash_of(&carol()),
+            ),
+            pallet_subtensor::Error::<Runtime>::Deprecated
+        );
+        assert!(!pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(alice()));
+
+        // An announcement made before the calls closed, to a destination that held nothing.
+        let when = System::block_number()
+            + pallet_subtensor::ColdkeySwapAnnouncementDelay::<Runtime>::get();
+        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
+            alice(),
+            (
+                when,
+                <Runtime as frame_system::Config>::Hashing::hash_of(&(
+                    b"coldkey-swap-v2-policy",
+                    &carol(),
+                    false,
+                )),
+            ),
+        );
+        pallet_subtensor::ColdkeySwapV2PolicySnapshots::<Runtime>::insert(alice(), false);
+        pallet_subtensor::ColdkeySwapDestinationReservations::<Runtime>::insert(carol(), alice());
+        pallet_subtensor::ColdkeySwapReservedDestination::<Runtime>::insert(alice(), carol());
         // The destination opens a short before the swap is carried out.
         open(&carol(), netuid);
         System::set_block_number(when);
@@ -829,6 +858,62 @@ fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out()
             Api::position(carol(), netuid).map(|view| view.position),
             before.0.map(|view| view.position)
         );
+        assert_ok!(Lending::do_try_state());
+    });
+}
+
+// The PQ-key paths of PR #3397 bind or replace the key of an account in place: the account
+// keeps its id, so no lending position moves and no lending check is passed by. Governance
+// recovery leaves every position where it was, and the signed swap of the recovered holder
+// onto another holder is still refused.
+#[test]
+fn a_pq_key_recovery_leaves_lending_positions_in_place() {
+    new_test_ext().execute_with(|| {
+        let netuid = enabled_market();
+        fund(&bob(), START);
+        open(&alice(), netuid);
+        open(&bob(), netuid);
+        let positions = (Api::position(alice(), netuid), Api::position(bob(), netuid));
+        let holders = (
+            pallet_lending::HolderPositions::<Runtime>::get(alice()).to_vec(),
+            pallet_lending::HolderPositions::<Runtime>::get(bob()).to_vec(),
+        );
+
+        // Both holders get a PQ key, so their account policies match and the swap between
+        // them reaches the lending check.
+        for (who, seed) in [(alice(), [0x21; 32]), (bob(), [0x22; 32])] {
+            let pq_public: frame_support::BoundedVec<u8, _> =
+                pallet_pq_keys::ml_dsa_65_public_from_seed(&seed)
+                    .to_vec()
+                    .try_into()
+                    .unwrap();
+            assert_ok!(node_subtensor_runtime::PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                pallet_pq_keys::RecoveryTarget::Native(who),
+                pallet_pq_keys::PqScheme::MlDsa65,
+                pq_public,
+            ));
+        }
+        assert!(node_subtensor_runtime::PqKeys::is_bound(&alice()));
+        assert!(node_subtensor_runtime::PqKeys::is_bound(&bob()));
+
+        assert_eq!(
+            (Api::position(alice(), netuid), Api::position(bob(), netuid)),
+            positions
+        );
+        assert_eq!(
+            (
+                pallet_lending::HolderPositions::<Runtime>::get(alice()).to_vec(),
+                pallet_lending::HolderPositions::<Runtime>::get(bob()).to_vec(),
+            ),
+            holders
+        );
+        let state = sp_io::storage::root(sp_runtime::StateVersion::V1);
+        assert_err_ignore_postinfo!(
+            SubtensorModule::swap_coldkey(RuntimeOrigin::signed(alice()), bob()),
+            pallet_subtensor::Error::<Runtime>::ColdkeySwapDestinationHasLendingPositions
+        );
+        assert_eq!(state, sp_io::storage::root(sp_runtime::StateVersion::V1));
         assert_ok!(Lending::do_try_state());
     });
 }

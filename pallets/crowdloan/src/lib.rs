@@ -145,6 +145,11 @@ pub mod pallet {
         // The maximum number of contributors that can contribute to a crowdloan.
         #[pallet::constant]
         type MaxContributors: Get<u32>;
+
+        /// Filter runtime calls that may be stored or dispatched on crowdloan finalization.
+        fn is_finalization_call_allowed(_call: &<Self as Config>::RuntimeCall) -> bool {
+            true
+        }
     }
 
     /// A map of crowdloan ids to their information.
@@ -384,8 +389,13 @@ pub mod pallet {
             let funds_account = Self::funds_account(crowdloan_id);
             frame_system::Pallet::<T>::inc_providers(&funds_account);
 
-            // If the call is provided, bound it and store it in the preimage storage
+            // If the call is provided, ensure it is allowed for crowdloan finalization,
+            // then bound it and store it in the preimage storage.
             let call = if let Some(call) = call {
+                ensure!(
+                    T::is_finalization_call_allowed(&call),
+                    Error::<T>::InvalidFinalizationConfig
+                );
                 Some(T::Preimages::bound(*call)?)
             } else {
                 None
@@ -654,6 +664,10 @@ pub mod pallet {
                             return Err(Error::<T>::CallUnavailable)?;
                         }
                     };
+                    ensure!(
+                        T::is_finalization_call_allowed(&stored_call),
+                        Error::<T>::InvalidFinalizationConfig
+                    );
 
                     // Keep the creator's inherited filters (for example, proxy permissions).
                     // Reconstructing a signed origin would authorize the stored call more broadly

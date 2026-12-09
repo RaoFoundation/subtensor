@@ -207,6 +207,13 @@ impl Keypair {
         if !descriptor.is_supported() {
             return Err(crypto_err("unsupported post-quantum account descriptor"));
         }
+        if descriptor.is_stateless()
+            && !mldsa::rejects_legacy_public_keys(&mldsa::account_id(&descriptor))
+        {
+            return Err(crypto_err(
+                "on-curve fixed post-quantum descriptor requires explicit opt-in",
+            ));
+        }
         Ok(Self {
             inner: KeypairInner::Mldsa(MldsaKeypair {
                 descriptor,

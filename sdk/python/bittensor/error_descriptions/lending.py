@@ -190,7 +190,7 @@ DESCRIPTIONS: dict[str, str] = {
 # first: a stable code, what happened, why, and what to do next, in plain words.
 #
 # A code is `LEND-E` and the error's index in the `Lending` pallet's metadata,
-# three digits wide: `LEND-E003` is `Lending.PositionExists`, module error 34/3.
+# three digits wide: `LEND-E003` is `Lending.PositionExists`, module error 35/3.
 # The chain cannot reorder its error variants without breaking the encoding,
 # so the codes stay stable. A test checks every code against the generated
 # error table, and that every variant of the pallet has a guide.

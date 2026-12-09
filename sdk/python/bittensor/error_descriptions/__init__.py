@@ -26,6 +26,7 @@ from .lending import DESCRIPTIONS as _LENDING
 from .limit_orders import DESCRIPTIONS as _LIMIT_ORDERS
 from .mev_shield import DESCRIPTIONS as _MEV_SHIELD
 from .multisig import DESCRIPTIONS as _MULTISIG
+from .pq_keys import DESCRIPTIONS as _PQ_KEYS
 from .preimage import DESCRIPTIONS as _PREIMAGE
 from .proxy import DESCRIPTIONS as _PROXY
 from .safe_mode import DESCRIPTIONS as _SAFE_MODE
@@ -52,6 +53,7 @@ for _part in (
     _LIMIT_ORDERS,
     _MEV_SHIELD,
     _MULTISIG,
+    _PQ_KEYS,
     _PREIMAGE,
     _PROXY,
     _SAFE_MODE,

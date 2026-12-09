@@ -370,8 +370,15 @@ class SyncClient:
     def wait_for_epoch(self, netuid: int, *, timeout=None):
         return self._call(self._client.wait_for_epoch(netuid, timeout=timeout))
 
-    def query(self, item, params: Optional[list] = None, *, block: Optional[int] = None):
-        return self._call(self._client.query(item, params, block=block))
+    def query(
+        self,
+        item,
+        params: Optional[list] = None,
+        *,
+        block: Optional[int] = None,
+        block_hash: Optional[str] = None,
+    ):
+        return self._call(self._client.query(item, params, block=block, block_hash=block_hash))
 
     def query_map(self, item, params: Optional[list] = None, *, block: Optional[int] = None):
         return self._call(self._client.query_map(item, params, block=block))

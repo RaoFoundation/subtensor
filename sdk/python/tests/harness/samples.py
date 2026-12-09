@@ -168,7 +168,7 @@ INTENT_SAMPLES: dict[str, dict] = {
             {"op": "add_stake", "hotkey_ss58": BOB_HOT, "netuid": 1, "amount_tao": 1.0},
         ]
     },
-    "announce_coldkey_swap": {"new_coldkey_ss58": BOB},
+    "swap_coldkey": {"new_coldkey_ss58": BOB},
     "swap_coldkey_announced": {"new_coldkey_ss58": BOB},
     "clear_coldkey_swap_announcement": {},
     "release_own_coldkey_swap_destination_reservation": {},
@@ -290,6 +290,7 @@ INTENT_SAMPLES: dict[str, dict] = {
     "evm_withdraw": {"amount_tao": 1.0},
     "associate_hotkey": {"hotkey_ss58": BOB_HOT},
     "disassociate_hotkey": {"hotkey_ss58": BOB_HOT},
+    "remark": {"remark": "subnet 1 channel claim"},
     "associate_evm_key": {
         "netuid": 1,
         "evm_key": "0x" + "11" * 20,

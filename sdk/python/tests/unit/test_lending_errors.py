@@ -29,7 +29,7 @@ from bittensor.result import ChainError, chain_error_from_dispatch
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import BOB_HOT
 
-LENDING_PALLET_INDEX = 34
+LENDING_PALLET_INDEX = 35
 
 # The code of every Lending error. A code is the error's index in the pallet's
 # metadata; it is printed to users and searched for, so it must never change.

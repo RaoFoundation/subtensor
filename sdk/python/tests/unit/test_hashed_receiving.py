@@ -16,7 +16,7 @@ from bittensor.hashed import (
     with_recipient_registration,
 )
 from bittensor.intents import Batch, Transfer, TransferAll
-from bittensor.intents.coldkey import AnnounceColdkeySwap, SwapColdkeyAnnounced
+from bittensor.intents.coldkey import SwapColdkey, SwapColdkeyAnnounced
 from bittensor.intents.evm import FundEvmKey
 from bittensor.intents.multisig import (
     MultisigApprove,
@@ -464,10 +464,27 @@ async def test_registered_batch_flattens_guards_and_deduplicates_reserve(setup):
     assert not one.violations
 
 
-@pytest.mark.parametrize("intent_type", [SwapColdkeyAnnounced, AnnounceColdkeySwap])
 @pytest.mark.parametrize("form", ["typed", "local"])
-async def test_coldkey_swap_uses_finalized_registration_without_a_batch(
-    setup, monkeypatch, form, intent_type
+async def test_coldkey_swap_to_registered_destination_checks_its_registration(
+    setup, monkeypatch, form
+):
+    chain, wallet, key, address = setup
+    registered(chain, key)
+    if form == "local":
+        address = key.ss58_address
+        monkeypatch.setattr(
+            "bittensor.hashed._local_descriptor", lambda *_: bytes(key.hashed_descriptor)
+        )
+    plan = await Executor(chain).plan(SwapColdkey(address), wallet)
+    guard, swap = plan.call.params["calls"]
+    assert guard.function == "check_registered"
+    assert swap == await SwapColdkey(key.ss58_address).build(chain, wallet)
+    assert (await Executor(chain).execute(SwapColdkey(address), wallet)).success
+
+
+@pytest.mark.parametrize("form", ["typed", "local"])
+async def test_announced_coldkey_swap_uses_finalized_registration_without_a_batch(
+    setup, monkeypatch, form
 ):
     chain, wallet, key, address = setup
     registered(chain, key)
@@ -478,15 +495,11 @@ async def test_coldkey_swap_uses_finalized_registration_without_a_batch(
         )
     chain.query = AsyncMock(wraps=chain.query)
     finalized_hash = await chain.block_hash(await chain.finalized_block_number())
-    intent = intent_type(address)
+    intent = SwapColdkeyAnnounced(address)
     plan = await Executor(chain).plan(intent, wallet)
     assert plan.call.module == "SubtensorModule"
-    assert plan.call.function == (
-        "announce_coldkey_swap_v2"
-        if intent_type is AnnounceColdkeySwap
-        else "swap_coldkey_announced"
-    )
-    assert plan.call == await intent_type(key.ss58_address).build(chain, wallet)
+    assert plan.call.function == "swap_coldkey_announced"
+    assert plan.call == await SwapColdkeyAnnounced(key.ss58_address).build(chain, wallet)
     assert plan.extras["hashed_registration_finalized_at"] == finalized_hash
     assert "hashed_registration_guards" not in plan.extras
     assert "hashed_registration_max_deposit_rao" not in plan.extras
@@ -497,10 +510,9 @@ async def test_coldkey_swap_uses_finalized_registration_without_a_batch(
     assert chain.last_call == plan.call
 
 
-@pytest.mark.parametrize("intent_type", [SwapColdkeyAnnounced, AnnounceColdkeySwap])
 @pytest.mark.parametrize("finalized_state", ["missing", "mismatch", "unavailable"])
-async def test_coldkey_swap_rejects_unverified_finalized_destination(
-    setup, finalized_state, intent_type
+async def test_announced_coldkey_swap_rejects_unverified_finalized_destination(
+    setup, finalized_state
 ):
     chain, wallet, key, address = setup
     # A matching best-head registration is insufficient: it may be reorged out.
@@ -528,12 +540,11 @@ async def test_coldkey_swap_rejects_unverified_finalized_destination(
         "unavailable": (RuntimeError, "finalized state unavailable"),
     }[finalized_state]
     with pytest.raises(error, match=message):
-        await Executor(chain).execute(intent_type(address), wallet)
+        await Executor(chain).execute(SwapColdkeyAnnounced(address), wallet)
     assert not chain.submissions
 
 
-@pytest.mark.parametrize("intent_type", [SwapColdkeyAnnounced, AnnounceColdkeySwap])
-async def test_coldkey_swap_missing_finalized_hash_cannot_fall_back_to_head(setup, intent_type):
+async def test_announced_coldkey_swap_missing_finalized_hash_cannot_fall_back_to_head(setup):
     chain, wallet, key, address = setup
     registered(chain, key)
     block_hash = chain.block_hash
@@ -543,34 +554,32 @@ async def test_coldkey_swap_missing_finalized_hash_cannot_fall_back_to_head(setu
 
     chain.block_hash = AsyncMock(side_effect=missing_finalized_hash)
     with pytest.raises(ValueError, match="could not verify finalized"):
-        await Executor(chain).execute(intent_type(address), wallet)
+        await Executor(chain).execute(SwapColdkeyAnnounced(address), wallet)
     assert not chain.submissions
 
 
-@pytest.mark.parametrize("intent_type", [SwapColdkeyAnnounced, AnnounceColdkeySwap])
-async def test_hashed_coldkey_swap_cannot_be_rewrapped_in_a_batch(setup, intent_type):
+async def test_hashed_announced_coldkey_swap_cannot_be_rewrapped_in_a_batch(setup):
     chain, wallet, key, address = setup
     registered(chain, key)
     with pytest.raises(ValueError, match="submit the coldkey swap directly"):
-        await Executor(chain).execute(Batch([intent_type(address)]), wallet)
+        await Executor(chain).execute(Batch([SwapColdkeyAnnounced(address)]), wallet)
     assert not chain.submissions
 
 
-async def test_first_coldkey_announcement_keeps_atomic_registration_setup(setup):
+async def test_first_coldkey_swap_keeps_atomic_registration_setup(setup):
     chain, wallet, key, address = setup
-    plan = await Executor(chain).plan(AnnounceColdkeySwap(address), wallet)
-    guard, announcement = plan.call.params["calls"]
+    plan = await Executor(chain).plan(SwapColdkey(address), wallet)
+    guard, swap = plan.call.params["calls"]
     assert guard.function == "register"
-    assert announcement.function == "announce_coldkey_swap_v2"
-    assert announcement.params == {"new_coldkey": key.ss58_address}
+    assert swap.function == "swap_coldkey"
+    assert swap.params == {"destination_coldkey": key.ss58_address}
 
 
 async def test_classical_coldkey_swap_does_not_require_hashed_registration(setup):
     chain, wallet, _, _ = setup
-    chain.finalized_block_number = AsyncMock(side_effect=AssertionError("unexpected lookup"))
-    plan = await Executor(chain).plan(SwapColdkeyAnnounced(BOB), wallet)
-    assert plan.call.function == "swap_coldkey_announced"
-    assert plan.call.params == {"new_coldkey": BOB}
+    plan = await Executor(chain).plan(SwapColdkey(BOB), wallet)
+    assert plan.call.function == "swap_coldkey"
+    assert plan.call.params == {"destination_coldkey": BOB}
 
 
 @pytest.mark.parametrize("operation", ["move_swap", "claim_unstake"])

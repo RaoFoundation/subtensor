@@ -158,6 +158,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "AnnouncedColdkeyHashDoesNotMatch": _C.INVALID_ARGUMENT,
     "ColdkeySwapAlreadyDisputed": _C.ALREADY_EXISTS,
     "NewColdKeyIsHotkey": _C.INVALID_ARGUMENT,
+    "NewColdKeyIsSameWithOld": _C.INVALID_ARGUMENT,
     "InvalidChildkeyTake": _C.INVALID_ARGUMENT,
     "TxChildkeyTakeRateLimitExceeded": _C.RATE_LIMITED,
     "InvalidIdentity": _C.INVALID_ARGUMENT,
@@ -382,6 +383,15 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "CollateralLockShareTooHigh": _C.INVALID_ARGUMENT,
     "CollateralDrainRatioOutOfBounds": _C.INVALID_ARGUMENT,
     "GrandpaChangeDelayMustBeZero": _C.INVALID_ARGUMENT,
+    "InvalidPqProofOfPossession": _C.INVALID_ARGUMENT,
+    "IncompletePqAuthoritySet": _C.INVALID_ARGUMENT,
+    "DuplicatePqAuthority": _C.ALREADY_EXISTS,
+    "PqConsensusAlreadyActivated": _C.ALREADY_EXISTS,
+    "PqAuraSlotNotInFuture": _C.INVALID_ARGUMENT,
+    "PqGrandpaSignalNotInFuture": _C.INVALID_ARGUMENT,
+    "PqConsensusChangeAlreadySignaled": _C.ALREADY_EXISTS,
+    "PqConsensusAuthorityChangeForbidden": _C.POLICY_VIOLATION,
+    "PqGrandpaSetIdOverflow": _C.LIMIT_EXCEEDED,
     # ── SafeMode ────────────────────────────────────────────────────────
     "Entered": _C.ALREADY_EXISTS,
     "Exited": _C.ALREADY_EXISTS,
@@ -563,6 +573,29 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BuyLongingDisabled": _C.DISABLED,
     "BuyBackUnderfilled": _C.INSUFFICIENT_LIQUIDITY,
     "StableSubnetNotAllowed": _C.DISABLED,
+    # ── PqKeys ────────────────────────────────────────────────────────────
+    "AlreadyBound": _C.ALREADY_EXISTS,
+    "MigrationLimitReached": _C.LIMIT_EXCEEDED,
+    "InvalidMigrationProof": _C.INVALID_ARGUMENT,
+    "InvalidPublicKey": _C.INVALID_ARGUMENT,
+    "InvalidPqSignature": _C.INVALID_ARGUMENT,
+    "EcFrozen": _C.DISABLED,
+    "InvalidEthereumSignature": _C.INVALID_ARGUMENT,
+    "IncompatibleEvmMapping": _C.POLICY_VIOLATION,
+    "UnboundH160": _C.NOT_REGISTERED,
+    "UnsupportedKeyAlgorithm": _C.INVALID_ARGUMENT,
+    "InvalidKeyCommitment": _C.INVALID_ARGUMENT,
+    "CommitmentMismatch": _C.INVALID_ARGUMENT,
+    "RepeatedRollingCommitment": _C.INVALID_ARGUMENT,
+    "RollingSignatureNotPrepared": _C.NOT_AUTHORIZED,
+    "RevealAlreadyBound": _C.ALREADY_EXISTS,
+    "BindingNotAllowed": _C.POLICY_VIOLATION,
+    "AccountStateRequired": _C.POLICY_VIOLATION,
+    "SudoNotPqProtected": _C.POLICY_VIOLATION,
+    "MigrationNotActive": _C.DISABLED,
+    "InvalidRotatingDescriptor": _C.INVALID_ARGUMENT,
+    "SudoKeyUnset": _C.NOT_FOUND,
+    "BindingIndexRepairPending": _C.TOO_EARLY,
 }
 
 # ── Pool-rejection custom codes ──────────────────────────────────────────
@@ -734,8 +767,7 @@ DISPATCH_ERRORS: dict[str, tuple[ErrorCode, str]] = {
         _C.INSUFFICIENT_BALANCE,
         "The signing account cannot cover the transaction fee (and tip). Fund the "
         "account with free TAO or lower the tip; check with `btcli wallet balance`. "
-        "MEV-shielded submissions charge the outer carrier in TAO only — if you "
-        "only hold staked alpha, retry with `--no-mev-shield`.",
+        "MEV-shielded submissions charge the outer carrier in TAO only.",
     ),
     "Future": (
         _C.TOO_EARLY,

@@ -14,8 +14,12 @@ use std::time::{Duration, Instant};
 
 use bittensor_core::client::{as_str, as_u128, field, value_bytes};
 use bittensor_core::codec::Value;
+use bittensor_core::keys::Keypair;
+#[cfg(feature = "pq-prover")]
+use bittensor_core::keys::{CRYPTO_HASHED, CRYPTO_MLDSA65_FIXED, CRYPTO_SR25519};
 use bittensor_core::transaction::{Executor, IntentCall, Policy, SignerRole, Spend, Wallet};
 use bittensor_core::CoreError;
+#[cfg(feature = "pq-prover")]
 use codec::Encode;
 use e2e_support::*;
 
@@ -99,7 +103,6 @@ macro_rules! intent_plan_test {
 intent_plan_test!(intent_add_proxy, "add_proxy");
 intent_plan_test!(intent_add_stake, "add_stake");
 intent_plan_test!(intent_add_stake_limit, "add_stake_limit");
-intent_plan_test!(intent_announce_coldkey_swap, "announce_coldkey_swap");
 intent_plan_test!(intent_associate_evm_key, "associate_evm_key");
 intent_plan_test!(intent_associate_hotkey, "associate_hotkey");
 intent_plan_test!(intent_batch, "batch");
@@ -160,6 +163,7 @@ intent_plan_test!(intent_set_take, "set_take");
 intent_plan_test!(intent_set_weights, "set_weights");
 intent_plan_test!(intent_stake_burn, "stake_burn");
 intent_plan_test!(intent_start_call, "start_call");
+intent_plan_test!(intent_swap_coldkey, "swap_coldkey");
 intent_plan_test!(intent_swap_coldkey_announced, "swap_coldkey_announced");
 intent_plan_test!(intent_swap_hotkey, "swap_hotkey");
 intent_plan_test!(intent_swap_stake, "swap_stake");
@@ -461,6 +465,199 @@ fn test_compose_nested_sudo_call() {
     assert_eq!(as_u128(&after), Some(before.saturating_add(1)));
 }
 
+// PROTECTED_REGRESSION: payments and signing retain the original funded AccountId after the default migration; changes require explicit human approval.
+#[cfg(feature = "pq-prover")]
+fn default_rotating_migration_preserves_received_funds_and_authorizes_during_freeze(
+    ctx: &TestContext,
+) {
+    const MNEMONIC: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+    let account = Keypair::from_mnemonic(MNEMONIC, CRYPTO_SR25519, None).expect("mnemonic account");
+    let address = account.public_key_bytes();
+    let mini = bittensor_core::keys::mini_secret_from_mnemonic(MNEMONIC, None).unwrap();
+    let base = bittensor_core::keys::derive_hashed_v1_migration_seed(&mini);
+    let algorithm = bittensor_core::keys::hashed_v1_alg_byte(CRYPTO_HASHED).unwrap();
+    let master = bittensor_core::keys::scope_hashed_v1_migration_seed(
+        &base,
+        &address,
+        &ctx.client.genesis_hash(),
+        algorithm,
+    )
+    .expect("derive scoped migration master");
+    let rotating = Keypair::from_migrated_seed(&master, address, CRYPTO_HASHED, 42).unwrap();
+    let commitment = rotating.hashed_commitment(0).unwrap();
+    let runtime = ctx.client.runtime().expect("local runtime metadata");
+    let fund = runtime
+        .compose_call(
+            "Balances",
+            "transfer_keep_alive",
+            &record([
+                ("dest", s(account.ss58_address())),
+                ("value", u128v(amount_tao(10))),
+            ]),
+        )
+        .expect("compose funding transfer");
+    let funded = ctx
+        .client
+        .submit(&fund, &ctx.alice.coldkey, None, None, true)
+        .expect("fund migration account");
+    assert_success(&funded);
+
+    // Use a funded PQ Sudo so freeze preserves a usable governance path.
+    let root = Keypair::from_seed(&[42; 32], CRYPTO_MLDSA65_FIXED).unwrap();
+    let submit = |module, name, args: Value, signer: &Keypair, sudo: bool| {
+        let inner = runtime.compose_call(module, name, &args).unwrap();
+        let call = if sudo {
+            runtime
+                .compose_call("Sudo", "sudo", &record([("call", bytes(inner))]))
+                .unwrap()
+        } else {
+            inner
+        };
+        assert_success(&ctx.client.submit(&call, signer, None, None, true).unwrap());
+    };
+    submit(
+        "AdminUtils",
+        "sudo_set_hashed_accounts_enabled",
+        record([("enabled", Value::Bool(true))]),
+        &ctx.alice.coldkey,
+        true,
+    );
+    submit(
+        "Balances",
+        "transfer_keep_alive",
+        record([
+            ("dest", s(root.ss58_address())),
+            ("value", u128v(amount_tao(3))),
+        ]),
+        &ctx.alice.coldkey,
+        false,
+    );
+    submit(
+        "Sudo",
+        "set_key",
+        record([("new", s(root.ss58_address()))]),
+        &ctx.alice.coldkey,
+        false,
+    );
+    submit(
+        "PqKeys",
+        "set_ec_frozen",
+        record([("frozen", Value::Bool(true))]),
+        &root,
+        true,
+    );
+    assert_eq!(
+        ctx.client.query("PqKeys", "EcFrozen", &[], None).unwrap(),
+        Value::Bool(true)
+    );
+    let proof = bittensor_core::pq_prover::migrate_proof(
+        &mini,
+        algorithm,
+        &commitment,
+        ctx.client.genesis_hash(),
+    )
+    .expect("local mnemonic migration proof");
+    let migrate = runtime
+        .compose_call(
+            "PqKeys",
+            "migrate_with_proof",
+            &record([
+                ("address", s(account.ss58_address())),
+                (
+                    "descriptor",
+                    record([
+                        ("version", u128v(1)),
+                        ("scheme", s("Sr25519")),
+                        ("initial_commitment", bytes(commitment.to_vec())),
+                    ]),
+                ),
+                ("proof", bytes(proof)),
+            ]),
+        )
+        .expect("compose mnemonic migration");
+    let mut unsigned = vec![4u8];
+    unsigned.extend_from_slice(&migrate);
+    let mut encoded = Vec::new();
+    codec::Compact(u32::try_from(unsigned.len()).expect("extrinsic length"))
+        .encode_to(&mut encoded);
+    encoded.extend_from_slice(&unsigned);
+    let unsigned = encoded;
+    let hash = format!("0x{}", hex::encode(sp_core::hashing::blake2_256(&unsigned)));
+    let result = ctx
+        .client
+        .submit_encoded(&unsigned, hash, true)
+        .expect("submit mnemonic migration");
+    assert_success(&result);
+
+    let transfer = runtime
+        .compose_call(
+            "Balances",
+            "transfer_keep_alive",
+            &record([
+                ("dest", s(ctx.bob.coldkey.ss58_address())),
+                ("value", u128v(amount_tao(1))),
+            ]),
+        )
+        .expect("compose transfer");
+    let nonce = ctx
+        .client
+        .account_next_index(&account.ss58_address())
+        .expect("migration account nonce");
+    let rejected = ctx
+        .client
+        .submit(&transfer, &account, Some(nonce), None, true)
+        .expect("classical authorization rejection");
+    assert!(
+        !rejected.success,
+        "migrated account accepted EC authorization"
+    );
+    assert_eq!(
+        ctx.client
+            .account_next_index(&account.ss58_address())
+            .expect("unchanged nonce"),
+        nonce
+    );
+    let descriptor_account =
+        Keypair::from_hashed_descriptor(&rotating.authorization_descriptor().unwrap(), 42)
+            .unwrap()
+            .ss58_address();
+    let previous = ctx.client.balance_rao(&account.ss58_address()).unwrap();
+    let wrong_balance = ctx.client.balance_rao(&descriptor_account).unwrap();
+    submit(
+        "Balances",
+        "transfer_keep_alive",
+        record([
+            ("dest", s(rotating.hashed_receiving_address().unwrap())),
+            ("value", u128v(amount_tao(1))),
+        ]),
+        &root,
+        false,
+    );
+    assert_eq!(
+        ctx.client.balance_rao(&account.ss58_address()).unwrap(),
+        previous + amount_tao(1)
+    );
+    assert_eq!(
+        ctx.client.balance_rao(&descriptor_account).unwrap(),
+        wrong_balance
+    );
+    let bob_before = ctx
+        .client
+        .balance_rao(&ctx.bob.coldkey.ss58_address())
+        .unwrap();
+    assert_success(
+        &ctx.client
+            .submit(&transfer, &rotating, None, None, true)
+            .unwrap(),
+    );
+    assert_eq!(
+        ctx.client
+            .balance_rao(&ctx.bob.coldkey.ss58_address())
+            .unwrap(),
+        bob_before + amount_tao(1)
+    );
+}
+
 #[test]
 fn test_regular_commitment_stays_readable() {
     let ctx = TestContext::new();
@@ -651,21 +848,11 @@ fn test_timelocked_commitment_reveals_plaintext() {
 }
 
 #[test]
-fn test_coldkey_swap_announcement_flow() {
+fn test_coldkey_swap() {
     let ctx = TestContext::new();
     let swapper = random_wallet();
     let new_cold = random_wallet().coldkey.ss58_address();
     let swapper_address = swapper.coldkey.ss58_address();
-    let before = ctx
-        .client
-        .query(
-            "SubtensorModule",
-            "ColdkeySwapAnnouncements",
-            &[s(swapper_address.clone())],
-            None,
-        )
-        .expect("announcement read");
-    assert!(matches!(before, Value::Null));
 
     let funding = transfer(swapper_address.clone(), amount_tao(2));
     let funded = ctx
@@ -674,65 +861,27 @@ fn test_coldkey_swap_announcement_flow() {
         .expect("fund swapper");
     assert_success(&funded);
 
-    let public =
-        bittensor_core::keys::public_key_from_ss58(&new_cold).expect("new coldkey public key");
-    let hash = sp_core::hashing::blake2_256(&(b"coldkey-swap-v2-policy", public, true).encode());
-    // Intent path uses cleartext V2; on-chain announcement stores the
-    // destination-and-policy commitment.
-    let announce = IntentCall::new(
-        "announce_coldkey_swap",
+    let swap = IntentCall::new(
+        "swap_coldkey",
         SignerRole::Coldkey,
         "SubtensorModule",
-        "announce_coldkey_swap_v2",
-        record([("new_coldkey", s(new_cold.clone()))]),
+        "swap_coldkey",
+        record([("destination_coldkey", s(new_cold.clone()))]),
     );
     let result = Executor::new(&ctx.client)
-        .execute(&announce, &swapper)
-        .expect("announcement submits");
+        .execute(&swap, &swapper)
+        .expect("coldkey swap submits");
     assert_success(&result);
-    let announcement = ctx
+    let successor = ctx
         .client
         .query(
             "SubtensorModule",
-            "ColdkeySwapAnnouncements",
-            &[s(swapper_address.clone())],
+            "ColdkeySuccessor",
+            &[s(swapper_address)],
             None,
         )
-        .expect("announcement read");
-    assert!(!matches!(announcement, Value::Null));
-    assert!(
-        tuple(&announcement)
-            .first()
-            .and_then(as_u128)
-            .unwrap_or_default()
-            > 0
-    );
-    assert_eq!(
-        value_bytes(&tuple(&announcement)[1]).as_deref(),
-        Some(hash.as_slice())
-    );
-    let disputed = ctx
-        .client
-        .query(
-            "SubtensorModule",
-            "ColdkeySwapDisputes",
-            &[s(swapper_address.clone())],
-            None,
-        )
-        .expect("coldkey swap dispute read");
-    assert_eq!(as_u128(&disputed).unwrap_or_default(), 0);
-
-    let early = IntentCall::new(
-        "swap_coldkey_announced",
-        SignerRole::Coldkey,
-        "SubtensorModule",
-        "swap_coldkey_announced",
-        record([("new_coldkey", s(new_cold))]),
-    );
-    let result = Executor::new(&ctx.client)
-        .execute(&early, &swapper)
-        .expect("early swap submits");
-    assert!(!result.success);
+        .expect("coldkey successor read");
+    assert_eq!(as_str(&successor), Some(new_cold.as_str()));
 }
 
 #[test]
@@ -1601,6 +1750,8 @@ fn test_transfer_moves_exactly_the_amount() {
         ctx.client.balance_rao(&bob).expect("Bob balance") - before,
         amount_tao(3)
     );
+    #[cfg(feature = "pq-prover")]
+    default_rotating_migration_preserves_received_funds_and_authorizes_during_freeze(&ctx);
 }
 
 #[test]

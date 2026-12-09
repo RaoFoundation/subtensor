@@ -364,6 +364,7 @@ parameter_types! {
 
 parameter_types! {
     pub static ProtectedOwnerAccounts: Vec<U256> = Vec::new();
+    pub static BlockedEthereumAuthorities: Vec<sp_core::H160> = Vec::new();
 }
 
 pub struct MockHotkeyOwnerPolicy;
@@ -378,6 +379,17 @@ impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
     }
     fn weight() -> Weight {
         Weight::zero()
+    }
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_pq_evm_account(address: sp_core::H160) -> Option<U256> {
+        Some(U256::from_big_endian(address.as_bytes()))
+    }
+    #[cfg(feature = "runtime-benchmarks")]
+    fn allows_pq_evm_association(who: &U256, hotkey: &U256, address: sp_core::H160) -> bool {
+        who == hotkey && Some(*who) == Self::benchmark_pq_evm_account(address)
+    }
+    fn allows_ethereum_authority(address: &sp_core::H160) -> bool {
+        !BlockedEthereumAuthorities::get().contains(address)
     }
 }
 
@@ -933,6 +945,7 @@ pub fn init_logs_for_tests() {
 // Build genesis storage according to the mock runtime.
 pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
     ProtectedOwnerAccounts::set(Vec::new());
+    BlockedEthereumAuthorities::set(Vec::new());
     init_logs_for_tests();
     let t = frame_system::GenesisConfig::<Test>::default()
         .build_storage()

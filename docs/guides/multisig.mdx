@@ -85,6 +85,8 @@ btcli addresses list
 
 ## Mixing signing schemes
 
+When a member is an H160, `btcli multisig add` reads its native owner at a finalized block and saves the resulting SS58 address. For offline derivation, use that SS58 address. Existing presets that contain raw H160 members need their owner addresses pinned before use.
+
 Members can use Sr25519 or Ed25519 independently, with either
 standard accounts or hashed rotating accounts. For example:
 
@@ -335,8 +337,7 @@ especially — funding the multisig is **not** a migration. A
 stake, conviction locks, hotkey registrations, and subnet ownership are
 separate on-chain state that stays with the old coldkey.
 ([`transfer-stake`](/docs/tx/transfer-stake) moves a stake position, but
-still not ownership.) The tool that moves *everything* is the announced
-**coldkey swap**:
+still not ownership.) The tool that moves *everything* is the **coldkey swap**:
 
 ```bash
 # 1. Verify the destination first: every member derives the same address,
@@ -344,20 +345,18 @@ still not ownership.) The tool that moves *everything* is the announced
 #    hotkeys, or locks.
 btcli multisig show team-treasury
 
-# 2. Announce, committing to the multisig address. Costs 0.1 TAO and locks
-#    the old coldkey for the chain's delay (36,000 blocks, ~5 days) — only
-#    swap-related calls go through while it's pending.
-btcli tx announce-coldkey-swap --new-coldkey 5Fmulti...sigAddress -w old-owner
-
-# 3. After the delay, execute. Balance, stake, locks, hotkeys, registrations,
-#    and subnet ownership all move to the multisig. Irreversible.
-btcli tx swap-coldkey-announced --new-coldkey 5Fmulti...sigAddress -w old-owner
+# 2. Swap to the multisig address. Costs 0.1 TAO; balance, stake, locks,
+#    hotkeys, registrations, and subnet ownership all move to the multisig at
+#    once. Irreversible.
+btcli tx swap-coldkey --new-coldkey 5Fmulti...sigAddress -w old-owner
 ```
 
-The delay exists so the real owner can catch a thief's announcement
-([`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) freezes the key);
-check a pending one with the
-[`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read.
+New announcements are closed. A swap announced earlier is finished with
+[`swap-coldkey-announced`](/docs/tx/swap-coldkey-announced) after its delay;
+check it with the
+[`coldkey-swap-announcement`](/docs/query/coldkey-swap-announcement) read, and
+use [`dispute-coldkey-swap`](/docs/tx/dispute-coldkey-swap) to freeze one you
+did not make.
 After the swap, every owner action goes through the multisig approval round —
 for routine operations like hyperparameter changes, grant a scoped proxy from
 the multisig instead (next section).
@@ -453,6 +452,40 @@ the other three, and the executing approval surfaces `multisig_call_hash` and
 pending = await client.read("multisig", account_ss58=ms.address, call_hash="0x...")
 # → timepoint (when), approvals so far, depositor, reserved deposit
 ```
+
+### Associate a migrated Ethereum address with a validator hotkey
+
+Use the mapped native account of the migrated H160 and the registered validator hotkey as the two members. Both sign the same subnet, hotkey and H160 through their own wallets. The first signer needs free TAO for the multisig deposit and fee. The second signer pays the execution fee. Use the Python SDK against a runtime exposing `SubtensorModule.associate_pq_evm_key`.
+
+```python
+from bittensor import calls
+from bittensor.signing import public_view
+
+# client is a connected asynchronous client. mapped_wallet holds the H160
+# migration key. validator_wallet has the hotkey registered at (netuid, uid).
+mapped = public_view(mapped_wallet, "coldkey").ss58_address
+hotkey = public_view(validator_wallet, "hotkey").ss58_address
+call = calls.SubtensorModule.associate_pq_evm_key(
+    netuid=netuid, hotkey=hotkey, evm_key=h160,
+)
+
+if mapped == hotkey:
+    result = await client.submit_call(call, mapped_wallet, wait_for_finalization=True)
+    result.raise_for_failure()
+else:
+    quorum = await client.multisig([mapped, hotkey], 2, account_mode="safe")
+    opened = await quorum.approve(call, mapped_wallet, wait_for_finalization=True)
+    opened.raise_for_failure()
+    executed = await quorum.approve(
+        call, validator_wallet, signer="hotkey", wait_for_finalization=True,
+    )
+    executed.raise_for_failure()
+
+association = await client.read("associated_evm_key", netuid=netuid, uid=uid)
+assert association and association["evm_address"].lower() == h160.lower()
+```
+
+The two approvals can come from different devices. Each operator composes the identical inner call and derives the same safe multisig from the two public addresses. The subnet association rate limit and maximum number of UIDs per H160 apply to this call.
 
 ## Deposits and limits
 
