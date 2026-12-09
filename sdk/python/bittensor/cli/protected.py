@@ -25,7 +25,7 @@ from ..intents import (
 )
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
-from ..settings import BLOCKTIME
+from ..settings import BLOCKTIME, DEFAULT_ERA_PERIOD
 from ..timelock import format_duration
 from .context import AppContext
 
@@ -2982,6 +2982,13 @@ def _cancel_one(app_ctx: AppContext, row: dict[str, Any]) -> bool:
         return False
 
     if row.get("status") == "submitting" and not _announcement_still_on_chain(app_ctx, row):
+        expires = int(row["announced_at_block"]) + DEFAULT_ERA_PERIOD
+        if app_ctx.run(lambda c: c.block()) <= expires:
+            app_ctx.output.error(
+                f"#{row['index']}: not on chain yet, but the submission can still land "
+                f"until block {expires}; retry the cancel after that block"
+            )
+            return False
         if getattr(app_ctx, "dry_run", False):
             app_ctx.output.message(f"#{row['index']}: would mark unconfirmed announcement failed")
             return True

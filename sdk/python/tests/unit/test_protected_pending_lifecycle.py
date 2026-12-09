@@ -14,6 +14,7 @@ from bittensor import protected_account as pa
 from bittensor import proxy_announcements as ann
 from bittensor._transport.contract import CallBytes
 from bittensor.cli import protected
+from bittensor.settings import DEFAULT_ERA_PERIOD
 from tests.harness.samples import ALICE, ALICE_HOT, BOB, BOB_HOT
 
 GENESIS = "0x" + "e1" * 32
@@ -481,8 +482,9 @@ def test_execute_dry_run_handles_unsaved_not_ready_discovery(lifecycle):
     assert ann.load_announcements() == []
 
 
-def test_cancel_submitting_not_on_chain_marks_failed_without_tx(lifecycle):
-    ctx, _chain, _record, messages, _errors = lifecycle
+@pytest.mark.parametrize("expired", [False, True])
+def test_cancel_submitting_not_on_chain_waits_for_the_era(lifecycle, expired):
+    ctx, chain, _record, messages, errors = lifecycle
     row = ann.add_announcement(
         controller_wallet="old",
         genesis_hash=GENESIS,
@@ -498,10 +500,14 @@ def test_cancel_submitting_not_on_chain_marks_failed_without_tx(lifecycle):
     )
     ctx.submit = lambda *_a, **_kw: pytest.fail("must not submit remove_announcement")
 
-    assert protected._cancel_one(ctx, row)
-    assert _saved(row)["status"] == "failed"
-    assert len(messages) == 1
-    assert "not on chain" in messages[0]
+    async def _block():
+        return 100 + DEFAULT_ERA_PERIOD + int(expired)
+
+    chain.block = _block
+
+    assert protected._cancel_one(ctx, row) is expired
+    assert _saved(row)["status"] == ("failed" if expired else "submitting")
+    assert "not on chain" in (messages if expired else errors)[0]
 
 
 def test_execute_index_before_delay_errors_and_exits_1(lifecycle):
