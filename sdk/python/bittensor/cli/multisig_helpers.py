@@ -16,6 +16,7 @@ from .. import wallets
 from .._generated import storage as st
 from .._transport.codec import multisig_account
 from ..account_mode import validate_account_mode
+from ..hashed import compose_decoded
 from ..receiving import is_receiving_address, parse_recipient
 from ..result import ChainError, ExtrinsicResult
 from ..wallets import is_bittensor_address
@@ -1069,9 +1070,9 @@ async def fetch_call_from_timepoint(
         if spec is None:
             return None
         spec["account_mode"] = "safe" if outer.get("call_function") == "as_multi_safe" else "legacy"
-        spec["call_data"] = hex_bytes(getattr(inner, "data", b""))
-        if hasattr(inner, "call_hash"):
-            spec["call_hash"] = hex_bytes(inner.call_hash)
+        composed = await compose_decoded(client._substrate, inner)
+        spec["call_data"] = hex_bytes(composed.data)
+        spec["call_hash"] = hex_bytes(composed.call_hash)
         return spec
     if outer.get("call_function") in ("approve_as_multi", "approve_as_multi_safe"):
         return None

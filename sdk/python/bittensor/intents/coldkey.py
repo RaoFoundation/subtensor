@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 from .._generated import calls
 from ..balance import Balance
+from ..sp_core import ss58_decode
 from ._money import UNBOUNDED, Spend
 from .base import Intent, IntentPreflight
 from .registry import register
@@ -69,6 +70,21 @@ class SwapColdkey(Intent):
         ]
         preview.facts.extend(facts)
         preview.effects.extend(f"{key}: {value}" for key, value in facts)
+        payer = ss58_decode(fee_payer)
+        if payer != ss58_decode(dispatch_origin):
+            # A rejected proxy grant is charged the swap's full declared weight.
+            delegations, _deposit = await substrate.query(
+                "Proxy", "Proxies", [dispatch_origin], block_hash
+            ) or ([], 0)
+            grants = {
+                (str(d["proxy_type"]), int(d["delay"]))
+                for d in delegations
+                if ss58_decode(str(d["delegate"])) == payer
+            }
+            if grants and ("Any", 0) not in grants:
+                preview.blocks.append(
+                    "a proxied coldkey swap needs an Any proxy grant with delay 0"
+                )
         return preview
 
     def summary(self) -> str:

@@ -630,18 +630,23 @@ async def atomic_calls(substrate, call: Any) -> list[Any]:
         decoded = await substrate.decode_scale("Call", call.data)
     if (decoded.get("call_module"), decoded.get("call_function")) != ("Utility", "batch_all"):
         if isinstance(call, dict):
-            call = await substrate.compose(
-                calls.Call(
-                    decoded["call_module"],
-                    decoded["call_function"],
-                    {arg["name"]: _call_variants(arg["value"]) for arg in decoded["call_args"]},
-                )
-            )
+            call = await compose_decoded(substrate, decoded)
         return [call]
     flattened = []
     for child in _arg_value(decoded, "calls"):
         flattened.extend(await atomic_calls(substrate, child))
     return flattened
+
+
+async def compose_decoded(substrate, decoded: dict) -> Any:
+    """Re-encode a call the transport decoded into display dictionaries."""
+    return await substrate.compose(
+        calls.Call(
+            decoded["call_module"],
+            decoded["call_function"],
+            {arg["name"]: _call_variants(arg["value"]) for arg in decoded["call_args"]},
+        )
+    )
 
 
 def _call_variants(value: Any) -> Any:

@@ -454,6 +454,8 @@ def run_fund(app_ctx: AppContext, *, from_wallet: str) -> None:
     """Fund the controller using a separate wallet after its coldkey migration."""
     record = _get_protected_record(app_ctx)
     if record is None:
+        wallet_name = require_wallet_name(app_ctx)
+        app_ctx.output.error(f"wallet {wallet_name!r} does not control a local protected account")
         raise typer.Exit(2)
     # The swap would sweep the top-up into the pure account.
     swap_status = (record.get("coldkey_swap") or {}).get("status")
@@ -1682,7 +1684,7 @@ def run_protect(
 
     allow_key_ss58 = None
     if allow_key:
-        allow_key_ss58 = app_ctx.resolve_address("coldkey_ss58", allow_key)
+        allow_key_ss58 = app_ctx.resolve_address("allow_key", allow_key)
 
     existing = _get_protected_record(app_ctx, wallet_name)
     if swap_block is not None and (existing is None or not pa.protected_setup_pending(existing)):
@@ -2970,6 +2972,20 @@ def _cancel_one(app_ctx: AppContext, row: dict[str, Any]) -> bool:
             )
         return False
 
+    if row.get("status") == "submitting" and not _announcement_still_on_chain(app_ctx, row):
+        if getattr(app_ctx, "dry_run", False):
+            app_ctx.output.message(f"#{row['index']}: would mark unconfirmed announcement failed")
+            return True
+        ann.mark_status(
+            row["controller_wallet"],
+            int(row["index"]),
+            "failed",
+            genesis_hash=row.get("genesis_hash"),
+        )
+        _clear_pending_allow_after_cancel(row)
+        app_ctx.output.message(f"#{row['index']}: not on chain; marked failed locally")
+        return True
+
     record = pa.get_by_controller(
         row["controller_wallet"], genesis_hash=row.get("genesis_hash")
     ) or {
@@ -3068,7 +3084,7 @@ def run_execute_protected(
                 "(checked local store and on-chain Proxy.Announcements)"
             )
             raise typer.Exit(1)
-        _execute_one(app_ctx, row, current, fee_payer=fee_payer)
+        _execute_one(app_ctx, row, current, fee_payer=fee_payer, require_ready=True)
         return
 
     def _idx(row: dict[str, Any]) -> Optional[int]:
@@ -3137,6 +3153,7 @@ def _execute_one(
     current_block: int,
     *,
     fee_payer: Optional[str] = None,
+    require_ready: bool = False,
 ) -> None:
     if row.get("plaintext_missing") or not row.get("inner_op"):
         app_ctx.output.error(
@@ -3159,9 +3176,11 @@ def _execute_one(
         return
     executable_at = int(row["executable_at_block"])
     if current_block < executable_at:
-        app_ctx.output.message(
-            f"#{row['index']} not ready — {_eta_for_block(executable_at, current_block)}"
-        )
+        detail = f"#{row['index']} not ready — {_eta_for_block(executable_at, current_block)}"
+        if require_ready:
+            app_ctx.output.error(detail)
+            raise typer.Exit(1)
+        app_ctx.output.message(detail)
         return
     record = pa.get_by_controller(
         row["controller_wallet"], genesis_hash=row.get("genesis_hash")
