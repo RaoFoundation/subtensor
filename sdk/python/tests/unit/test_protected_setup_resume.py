@@ -924,7 +924,7 @@ def test_upfront_swap_fee_is_checked_before_creating_pure_proxy(setup_context):
 def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balance_offset):
     ctx, chain = setup_context
     chain.free = (
-        EXISTENTIAL_DEPOSIT
+        2 * EXISTENTIAL_DEPOSIT
         + KEY_SWAP_COST
         + SWAP_FEE
         + PURE_PROXY_BASE
@@ -947,7 +947,7 @@ def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balan
 def test_initial_budget_includes_allow_announcement_fee_and_reserve(setup_context, shortfall):
     ctx, chain = setup_context
     chain.free = (
-        EXISTENTIAL_DEPOSIT
+        2 * EXISTENTIAL_DEPOSIT
         + KEY_SWAP_COST
         + SWAP_FEE
         + PURE_PROXY_BASE

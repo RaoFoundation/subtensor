@@ -839,7 +839,9 @@ def _require_controller_swap_funds(
         account = await view.query(st.System.Account, [controller])
         data = (account or {}).get("data") or {}
         free = int(data.get("free", 0))
-        minimum = int(existential) + int(cost)
+        # The proxy deposit keeps the controller alive, so the swap leaves it the
+        # existential deposit and must send at least as much to open the pure account.
+        minimum = 2 * int(existential) + int(cost)
         if free < minimum:
             return "the controller cannot pay the coldkey swap cost"
 
