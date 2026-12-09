@@ -379,3 +379,87 @@ async def test_long_open_takes_a_collateral_of_your_own(op, method):
     # --alpha already names the alpha to lock.
     with pytest.raises(ValueError, match="--alpha or --collateral"):
         build(op, {"netuid": 1, "hotkey_ss58": BOB_HOT, "alpha": 1, "collateral": 1})
+
+
+class _View:
+    @staticmethod
+    def balance(rao: int, netuid: int) -> int:
+        return rao
+
+
+def _short_info(**position) -> dict:
+    return {
+        "netuid": 3,
+        "position": {
+            "q": 10,
+            "proceeds": 20,
+            "collateral": 30,
+            "opened_at": 1,
+            "charge_by": 2,
+            "overdue": False,
+            **position,
+        },
+        "notional": 40,
+        "rate_bps": 1_800,
+        "ends_from": 5,
+        "ends_by": 6,
+        "custody": "custody",
+    }
+
+
+@pytest.mark.parametrize(
+    ("position", "kind", "lifted"),
+    [
+        ({"kind": "Lift", "lifted_tao": 7}, "lift", 7),
+        ({"kind": {"Lift": None}, "lifted_tao": 7}, "lift", 7),
+        ({"kind": "Mint", "lifted_tao": 0}, "mint", 0),
+        ({}, "mint", 0),
+    ],
+)
+def test_a_short_reports_its_kind_and_the_tao_it_lifted(position, kind, lifted):
+    from bittensor.cli.commands.lending import _short_fields
+    from bittensor.reads.lending import _short_record
+
+    short = _short_record(_View(), "alice", _short_info(**position))
+    assert (short["kind"], short["lifted_tao"]) == (kind, lifted)
+    fields = _short_fields(
+        short, {"interest_tao": 0, "buyback_cost_tao": 1, "refund_tao": 2}, 0, 12.0
+    )
+    assert fields["kind"] == ("lifted from the pool" if kind == "lift" else "minted")
+    assert ("lifted from the pool" in fields["locked"]) == (kind == "lift")
+
+
+@pytest.mark.parametrize("kind, variant", [("lift", "Lift"), ("MINT", "Mint")])
+async def test_set_short_funding_sends_the_chain_kind(kind, variant):
+    intent = build("set_short_funding", {"kind": kind})
+    assert intent.wraps[0] == ("Lending", "set_short_funding")
+    call = await intent.build(FakeSubstrate(), dev_wallet())
+    params = call.params if hasattr(call, "params") else call[2]
+    assert params == {"kind": variant}
+
+
+def test_set_short_funding_rejects_an_unknown_kind():
+    with pytest.raises(Exception, match="lift, mint"):
+        build("set_short_funding", {"kind": "borrow"})
+
+
+@pytest.mark.parametrize("stored, shown", [(None, "lift"), ("Lift", "lift"), ("Mint", "mint")])
+async def test_lending_params_reports_the_funding_of_new_shorts(stored, shown):
+    fake = FakeSubstrate()
+    if stored is not None:
+        fake.seed("Lending", "ShortFunding", [], stored)
+    params = await (await Client("local", substrate=fake).at()).read("lending_params")
+    assert params["short_funding"] == shown
+
+
+async def test_lending_params_on_a_runtime_without_the_switch_reports_minted_shorts():
+    fake = FakeSubstrate()
+    fake.missing_storage.add(("Lending", "ShortFunding"))
+    params = await (await Client("local", substrate=fake).at()).read("lending_params")
+    assert params["short_funding"] == "mint"
+
+
+def test_set_short_funding_has_a_root_command():
+    result = runner.invoke(app, ["set-short-funding", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--kind" in result.output

@@ -14,7 +14,8 @@ import asyncio
 from typing import Any, Optional
 
 from .._generated import runtime_apis as api
-from .._transport.errors import RuntimeApiNotFound
+from .._generated import storage as st
+from .._transport.errors import RuntimeApiNotFound, StorageFunctionNotFound
 from ..balance import Balance
 from ..hyperparams import FIXED128_ONE, U64_MAX
 from ..result import BittensorError, chain_error_from_dispatch
@@ -56,14 +57,34 @@ def _spot_price(value: Any) -> float:
     return int(bits or 0) / FIXED128_ONE
 
 
+def _short_kind(value: Any) -> str:
+    """The funding of a short (`Lift` or `Mint`) in lower case. A runtime from before
+    lift-funded shorts reports none: its shorts are all minted."""
+    if isinstance(value, dict):
+        value = next(iter(value), None)
+    return str(value or "Mint").lower()
+
+
+async def _short_funding(view) -> str:
+    """The funding of new shorts, `lift` or `mint`. The switch defaults to `lift`; a
+    runtime from before lift-funded shorts has no switch and mints every short."""
+    try:
+        value = await view.query(st.Lending.ShortFunding, [])
+    except StorageFunctionNotFound:
+        return "mint"
+    return _short_kind(value or "Lift")
+
+
 def _short_record(view, coldkey: str, info: dict) -> dict:
     position = info["position"]
     netuid = int(info["netuid"])
     return {
         "netuid": netuid,
         "coldkey": coldkey,
+        "kind": _short_kind(position.get("kind")),
         "amount_alpha": view.balance(int(position["q"]), netuid),
         "proceeds_tao": view.balance(int(position["proceeds"]), 0),
+        "lifted_tao": view.balance(int(position.get("lifted_tao") or 0), 0),
         "collateral_tao": view.balance(int(position["collateral"]), 0),
         "debt_value_tao": view.balance(int(info["notional"]), 0),
         "rate_bps": int(info["rate_bps"]),
@@ -101,7 +122,9 @@ async def lending_params(view) -> dict:
 
     `shorting_enabled`, `longing_enabled` (borrows) and `buy_longing_enabled`
     (buying longs) are the three root switches. A switch stops new opens only:
-    open positions still close, pay interest and expire.
+    open positions still close, pay interest and expire. `short_funding` is how
+    new shorts are funded: `lift` (out of the pool, the default) or `mint`. Open
+    shorts keep the kind they opened with.
 
     The parameter groups, with rates and shares in basis points (bps; 10,000 bps
     are 100%) and durations in blocks:
@@ -123,12 +146,14 @@ async def lending_params(view) -> dict:
       capped by that side's cap. A change of a parameter is live at once.
     """
     view = await view.at()
-    params, long_params = await asyncio.gather(
+    params, long_params, short_funding = await asyncio.gather(
         lending_runtime(view, api.LendingRuntimeApi.params, []),
         lending_runtime(view, api.LendingRuntimeApi.long_params, []),
+        _short_funding(view),
     )
     return {
         "shorting_enabled": bool(params["is_shorting_enabled"]),
+        "short_funding": short_funding,
         "longing_enabled": bool(long_params["is_longing_enabled"]),
         "buy_longing_enabled": bool(long_params["is_buy_longing_enabled"]),
         "short": _ints(params["short"]),
@@ -193,19 +218,21 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
 async def short_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]:
     """The short a coldkey holds on a subnet, or None.
 
-    A coldkey holds at most one short on a subnet. `amount_alpha` is the alpha the
-    short owes. `proceeds_tao` (the TAO its sale paid) and `collateral_tao` are
-    locked in the `custody` account; interest is taken from the collateral, so it
-    falls. The interest is burned as TAO; it does not touch the pool and does not
-    lower `amount_alpha`. `debt_value_tao` is the alpha owed at the spot price now.
-    `rate_bps` is its yearly rate now, in bps. `opened_at`, `charge_by`,
-    `ends_from` and `ends_by` are block numbers. The next interest charge is at
-    a random block, at the latest `charge_by`; no one knows the block ahead of
-    time. The chain does not end the short before `ends_from`. From that block
-    to `ends_by`, at a random block, the chain closes the short in full with no
-    price bound, if the locked TAO can pay for the whole buy-back. If it cannot,
-    the short stays open and `overdue` is true: the short then pays the highest
-    rate, and the chain tries the close again at each interest charge, until
+    A coldkey holds at most one short on a subnet. `kind` is `lift` (the alpha it
+    sold was lifted out of the pool with `lifted_tao` of TAO, which custody holds
+    for the pool and every end returns) or `mint` (the alpha was minted).
+    `amount_alpha` is the alpha the short owes. `proceeds_tao` (the TAO its sale
+    paid) and `collateral_tao` are locked in the `custody` account; interest is
+    taken from the collateral, so it falls. The interest is burned as TAO; it does
+    not touch the pool and does not lower `amount_alpha`. `debt_value_tao` is the
+    alpha owed at the spot price now. `rate_bps` is its yearly rate now, in bps.
+    `opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers. The next
+    interest charge is at a random block, at the latest `charge_by`; no one knows
+    the block ahead of time. The chain does not end the short before `ends_from`.
+    From that block to `ends_by`, at a random block, the chain closes the short in
+    full with no price bound, if the locked TAO can pay for the whole buy-back. If
+    it cannot, the short stays open and `overdue` is true: the short then pays the
+    highest rate, and the chain tries the close again at each interest charge, until
     the close goes through or the short defaults.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.position, [coldkey_ss58, netuid])

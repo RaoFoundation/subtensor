@@ -1,4 +1,4 @@
-"""Lending intents of the chain's root: the three switches and the parameter groups.
+"""Lending intents of the chain's root: the switches and the parameter groups.
 
 Each intent builds the inner call the chain accepts from its root origin only.
 ``Executor`` nests it in ``Sudo.sudo`` from ``origin = "root"``. Every intent here
@@ -135,6 +135,51 @@ class SetBuyLongingEnabled(_SetSwitch):
     async def build(self, substrate, wallet: Any):
         return await substrate.compose(
             calls.Lending.set_is_buy_longing_enabled(enabled=self.enabled)
+        )
+
+
+# The funding of new shorts, by its name in btcli, and the chain's `ShortKind` variant.
+SHORT_FUNDING_KINDS = {"lift": "Lift", "mint": "Mint"}
+
+
+@register
+@dataclass
+class SetShortFunding(Intent):
+    """Choose how new shorts are funded (root only).
+
+    Sets the ``ShortFunding`` switch, which is ``lift`` at launch. A ``lift``
+    short takes its alpha and the matching TAO out of the subnet pool and puts
+    both back when it closes, so it creates no alpha. A ``mint`` short creates
+    its alpha and burns it when it closes. Open shorts keep the kind they opened
+    with. Verify the effect afterwards with the ``lending_params`` read
+    (``short_funding``).
+    """
+
+    signer = "coldkey"
+    origin = "root"
+    verify = "lending_params"
+    op = "set_short_funding"
+    wraps = (("Lending", "set_short_funding"), ("Sudo", "sudo"))
+    cli_example = "btcli lending set-short-funding --kind mint"
+
+    kind: str = field(
+        metadata={"help": "lift (out of the pool, the default) or mint (newly created alpha)."}
+    )
+
+    def __post_init__(self):
+        self.kind = str(self.kind).strip().lower()
+        if self.kind not in SHORT_FUNDING_KINDS:
+            raise BittensorError(
+                f"{self.op}: kind must be one of {', '.join(SHORT_FUNDING_KINDS)}, "
+                f"got {self.kind!r}"
+            )
+
+    def summary(self) -> str:
+        return f"fund new shorts by {'lifting from the pool' if self.kind == 'lift' else 'minting'}"
+
+    async def build(self, substrate, wallet: Any):
+        return await substrate.compose(
+            calls.Lending.set_short_funding(kind=SHORT_FUNDING_KINDS[self.kind])
         )
 
 

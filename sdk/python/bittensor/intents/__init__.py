@@ -58,6 +58,7 @@ from .lending_admin import (
     SetLendingParams,
     SetLongingEnabled,
     SetLongParams,
+    SetShortFunding,
     SetShortingEnabled,
     SetShortParams,
 )
@@ -227,6 +228,7 @@ __all__ = [
     "SetRejectStakingHotkeyGrowth",
     "SetRootClaimThreshold",
     "SetService",
+    "SetShortFunding",
     "SetShortParams",
     "SetShortingEnabled",
     "SetSubnetEmissionEnabled",

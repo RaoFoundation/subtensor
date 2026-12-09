@@ -255,6 +255,11 @@ def show_params(ctx: typer.Context):
         "new borrows": _switch(params["longing_enabled"]),
         "new longs": _switch(params["buy_longing_enabled"]),
         "shorts": {
+            "funding of new shorts": (
+                "lifted from the pool"
+                if params.get("short_funding", "mint") == "lift"
+                else "minted"
+            ),
             "collateral and sale TAO needed": f"{_times(short['cover_bps'])} the short's value",
             "cap on all shorts": f"{_percent(short['max_short_share_bps'])} of the pool TAO",
             "longest duration": _blocks(short["max_short_duration_blocks"], seconds),
@@ -300,7 +305,7 @@ def list_positions(ctx: typer.Context, coldkey_ss58: Optional[str] = _coldkey_op
     now, shorts, borrows, longs, seconds = app_ctx.run(_op)
     rows = [
         [
-            "short",
+            f"short ({short.get('kind', 'mint')})",
             short["netuid"],
             str(short["amount_alpha"]),
             str(short["collateral_tao"]),
@@ -364,11 +369,13 @@ def _short_fields(short: dict, close: Any, now: int, seconds: float) -> dict[str
             f"interest {close['interest_tao']}, buy-back ~{close['buyback_cost_tao']}, "
             f"you get back ~{close['refund_tao']}"
         )
+    locked = f"{short['collateral_tao']} of collateral and {short['proceeds_tao']} of proceeds"
+    if short.get("kind") == "lift":
+        locked += f", and {short['lifted_tao']} lifted from the pool, which goes back to it"
     return {
+        "kind": "lifted from the pool" if short.get("kind") == "lift" else "minted",
         "owes": f"{short['amount_alpha']}, worth {short['debt_value_tao']} now",
-        "locked": (
-            f"{short['collateral_tao']} of collateral and {short['proceeds_tao']} of proceeds"
-        ),
+        "locked": locked,
         "interest rate": _yearly(short["rate_bps"]),
         "next charge": _by_block(short["charge_by"], now, seconds),
         "ended by the chain": _short_end(short, now, seconds),
@@ -694,6 +701,17 @@ _ROOT_HELP = {
             "btcli lending set-buy-longing-enabled --no-enabled",
         ],
     ),
+    "set_short_funding": (
+        "Choose how new shorts are funded. A lift short (the default) takes its alpha "
+        "and the matching TAO out of the subnet pool and puts both back when it closes, "
+        "so it creates no alpha; a mint short creates its alpha and burns it when it "
+        "closes. Shorts that are already open keep their kind.",
+        [
+            "btcli lending params",
+            "btcli lending set-short-funding --kind mint",
+            "btcli lending set-short-funding --kind lift",
+        ],
+    ),
     "set_short_params": (
         "Change the settings of shorts: how much collateral a short must lock (cover, "
         "in basis points; 10,000 = 1 times), the share of a pool all shorts may take, "
@@ -731,6 +749,7 @@ for _alias, _op in (
     ("set-shorting-enabled", "set_shorting_enabled"),
     ("set-longing-enabled", "set_longing_enabled"),
     ("set-buy-longing-enabled", "set_buy_longing_enabled"),
+    ("set-short-funding", "set_short_funding"),
     ("set-short-params", "set_short_params"),
     ("set-long-params", "set_long_params"),
     ("set-lending-params", "set_lending_params"),
