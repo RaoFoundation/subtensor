@@ -66,8 +66,8 @@ export default function Page() {
             Use <code>btcli wallet swap-check</code> to check an existing announcement or recovery
             lock. For a locked account, governance can fully reset the lock or authorize a direct{' '}
             <code>Sudo.sudo_as</code> swap from the affected coldkey. The source needs the key swap
-            cost plus the existential deposit in free TAO. Fund it separately if needed, submit
-            the swap as the direct inner call, and check <code>SudoAsDone</code> and{' '}
+            cost plus the existential deposit in free TAO. Fund it separately if needed, submit the
+            swap as the direct inner call, and check <code>SudoAsDone</code> and{' '}
             <code>ColdkeySwapped</code> for success.
           </p>
         </section>
@@ -78,11 +78,12 @@ export default function Page() {
           </h2>
           <p>
             Raw call previews may show text beginning with <code>0x</code> as hex so multisig
-            co-signers can reproduce the original call bytes. Identity views decode text for display.
+            co-signers can reproduce the original call bytes. Identity views decode text for
+            display.
           </p>
           <p>
             Bumps <code>bittensor</code> to <code>11.3.10</code> (requiring{' '}
-            <code>bittensor-core&gt;=0.1.16</code>) and <code>bittensor-core</code> to{' '}
+            <code>bittensor-core&gt;=0.1.17</code>) and <code>bittensor-core</code> to{' '}
             <code>0.1.17</code> for the paired V500 release train.
           </p>
           <p>
@@ -92,7 +93,7 @@ export default function Page() {
           </p>
           <Code
             language='bash'
-            code={`# Install SDK 11.3.10 (pulls bittensor-core >= 0.1.16)
+            code={`# Install SDK 11.3.10 (pulls bittensor-core >= 0.1.17)
 uv pip install "bittensor==11.3.10"
 btcli --version`}
           />

@@ -27,8 +27,9 @@ const releases: Release[] = [
     date: 'Proposed',
     title: 'Runtime and Python SDK',
     summary:
-      'Raises the runtime spec to 500 without changing calls, migrations, or parameters ' +
-      'relative to V499, and ships Python SDK 11.3.10 / bittensor-core 0.1.17.',
+      'Raises the runtime spec to 500 and the transaction version to 3, makes new coldkey ' +
+      'swaps execute immediately in one signed call while earlier announcements keep their ' +
+      'delay and dispute procedure, and ships Python SDK 11.3.10 / bittensor-core 0.1.17.',
     href: '/releases/v500-upgrade',
   },
   {
