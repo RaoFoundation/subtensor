@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import worker, { type Env } from "../src/index.ts";
+import worker, { ReleaseThread, type Env } from "../src/index.ts";
 import { resetJwksCache } from "../src/oidc.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -34,9 +34,27 @@ function makeEnv(): Env & { store: Map<string, string> } {
     put: async (k: string, v: string) => void store.set(k, v),
     delete: async (k: string) => void store.delete(k),
   } as unknown as KVNamespace;
-  return {
+  const threads = new Map<string, ReleaseThread>();
+  const RELEASE_THREADS = {
+    idFromName: (key: string) => key,
+    get: (key: string) => {
+      if (!threads.has(key)) {
+        const values = new Map<string, unknown>();
+        const state = {
+          storage: {
+            get: async (k: string) => values.get(k),
+            put: async (k: string, v: unknown) => void values.set(k, v),
+          },
+        } as DurableObjectState;
+        threads.set(key, new ReleaseThread(state, env));
+      }
+      return threads.get(key)!;
+    },
+  } as unknown as DurableObjectNamespace;
+  const env = {
     store,
     TOKENS,
+    RELEASE_THREADS,
     X_CLIENT_ID: "id",
     X_CLIENT_SECRET: "secret",
     ADMIN_TOKEN: "admin",
@@ -47,6 +65,7 @@ function makeEnv(): Env & { store: Map<string, string> } {
     LIVE_REF: "refs/heads/main",
     X_USERNAME: "bittensor",
   };
+  return env;
 }
 
 interface Calls {
@@ -161,6 +180,38 @@ test("a partial failure resumes instead of repeating tweets", async () => {
   assert.equal(retry.status, 200);
   assert.deepEqual(calls.posts, ["one", "two", "three"]);
   assert.equal(calls.replies[2], "102");
+});
+
+test("concurrent posts for one key serialize instead of duplicating", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const body = { tweets: ["one", "two"], key: "k" };
+  const responses = await Promise.all([post(env, body, mint()), post(env, body, mint())]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
+  assert.deepEqual(calls.posts, ["one", "two"]);
+});
+
+test("a lost post response stops for reconciliation instead of retrying", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const original = globalThis.fetch;
+  let failed = false;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const response = await original(url, init);
+    if (String(url).endsWith("/2/tweets") && !failed) {
+      failed = true;
+      throw new Error("connection lost after X accepted the post");
+    }
+    return response;
+  }) as typeof fetch;
+  const env = makeEnv();
+  const body = { tweets: ["one", "two"], key: "k" };
+  assert.equal((await post(env, body, mint())).status, 502);
+  assert.equal((await post(env, body, mint())).status, 409);
+  assert.deepEqual(calls.posts, ["one"]);
 });
 
 test("admin check needs the admin token", async () => {

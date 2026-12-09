@@ -26,3 +26,12 @@ X_USERNAME = "bittensor"
 [[kv_namespaces]]
 binding = "TOKENS"
 id = "8d61f7df5f9646e2982994f2752d30f7"
+
+# Strongly consistent, single-threaded progress and serialization per release key.
+[[durable_objects.bindings]]
+name = "RELEASE_THREADS"
+class_name = "ReleaseThread"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReleaseThread"]

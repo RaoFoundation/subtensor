@@ -94,12 +94,22 @@ export async function postThread(
   for (const text of tweets.slice(posted.length)) {
     const payload: Record<string, unknown> = { text };
     if (previous) payload.reply = { in_reply_to_tweet_id: previous };
-    const res = await fetchFn(X_TWEETS_URL, {
-      method: "POST",
-      headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const raw = await res.text();
+    let res: Response;
+    let raw: string;
+    try {
+      res = await fetchFn(X_TWEETS_URL, {
+        method: "POST",
+        headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      raw = await res.text();
+    } catch {
+      throw new ThreadPostError(
+        `posting tweet ${posted.length + 1} of ${tweets.length} had an uncertain outcome; reconcile it on X before retrying`,
+        502,
+        posted,
+      );
+    }
     let json: { data?: { id?: string }; title?: string; detail?: string } = {};
     try {
       json = JSON.parse(raw);
@@ -112,7 +122,15 @@ export async function postThread(
     }
     previous = json.data.id;
     posted.push({ id: previous, url: `https://x.com/${username}/status/${previous}` });
-    await onPosted(posted);
+    try {
+      await onPosted(posted);
+    } catch (error) {
+      throw new ThreadPostError(
+        `progress write failed after tweet ${posted.length} was accepted; reconcile it on X before retrying`,
+        502,
+        posted,
+      );
+    }
   }
   return posted;
 }
