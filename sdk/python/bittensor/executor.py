@@ -22,7 +22,7 @@ import bittensor_core as _core
 from ._generated import calls as generated_calls
 from ._pinned import pinned_inputs
 from ._substrate import Substrate
-from ._transport.contract import UnsignedExtrinsic
+from ._transport.contract import CallBytes, UnsignedExtrinsic
 from ._transport.extrinsics import MAX_SHIELDED_CIPHERTEXT_BYTES
 from ._transport.utils.receipt import nested_dispatch_error
 from .balance import Balance
@@ -1608,6 +1608,8 @@ class Executor:
                 if snapshot is not None
                 else {"shield_nonce_reserved": True}
             )
+            if isinstance(call, CallBytes):
+                signing_options["expected_spec_version"] = call.spec_version
             # The inner extrinsic must still be valid in its carrier's block.
             # Pin one best-chain era for both approvals, including across a reorg.
             best = await self.substrate.block_number()
@@ -1692,10 +1694,14 @@ class Executor:
         try:
             # An inclusion-only failure can be retracted. Keep the signed
             # inner nonce reserved until finality makes it safe to reuse.
+            # The proposer can still dispatch a whitelisted inner call when
+            # Safe Mode filters the carrier's dispatch.
+            filtered = result.error is not None and result.error.name == "CallFiltered"
+            follow_inner = result.success or (filtered and result.block_hash is not None)
             release_inner = (
-                wait_for_finalization and not result.success and result.block_hash is not None
+                wait_for_finalization and not follow_inner and result.block_hash is not None
             )
-            if result.success:
+            if follow_inner:
                 result = replace(
                     result,
                     data={
@@ -1708,7 +1714,7 @@ class Executor:
                         else None,
                     },
                 )
-            if result.success and (wait_for_inclusion or wait_for_finalization):
+            if follow_inner and (wait_for_inclusion or wait_for_finalization):
                 result = await self._resolve_shielded_inner(
                     result,
                     inner_hash,
@@ -1718,7 +1724,7 @@ class Executor:
                 result = _with_nested_dispatch_failure(result)
                 release_inner = (
                     result.error is not None and result.error.name == "ShieldInnerExpired"
-                )
+                ) or result.data.get("shield_inner_expired", False)
             if owns_pair and release_inner:
                 self.substrate.release_nonce_reservation(address, nonce + 1, 1)
             if result._record_shield_inner is not None:
@@ -1906,6 +1912,33 @@ class Executor:
                 )
             scanned[block] = block_hash
             block += 1
+        carrier_hash = outer.data.get("shield_carrier_extrinsic_hash")
+        canonical_carrier_block = scanned.get(included_at)
+        if carrier_hash and canonical_carrier_block != outer.block_hash:
+            canonical_carrier = (
+                await self.substrate.find_extrinsic(carrier_hash, canonical_carrier_block)
+                if canonical_carrier_block
+                else None
+            )
+            if canonical_carrier is None:
+                message = "the Shield carrier was reorganized out before the inner era expired"
+                return ExtrinsicResult(
+                    success=False,
+                    message=message,
+                    error=ChainError(message, "ShieldCarrierReorged", ErrorCode.EXPIRED),
+                    data={
+                        **outer.data,
+                        "shield_carrier_fee_rao": None,
+                        "shield_inner_fee_rao": 0,
+                        "submission_outcome_unknown": True,
+                    },
+                )
+            outer = replace(canonical_carrier, data=outer.data)
+        if not outer.success:
+            return replace(
+                outer,
+                data={**outer.data, "shield_inner_fee_rao": 0, "shield_inner_expired": True},
+            )
         message = (
             "the MEV shield accepted the encrypted submission, but the decrypted "
             f"extrinsic ({inner_hash}) was not included before its era expired"

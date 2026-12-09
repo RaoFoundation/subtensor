@@ -760,6 +760,7 @@ def _controller_migrated(
     async def _scan(client):
         try:
             current = int(await client.block())
+            finalized = await client._substrate.finalized_block_number()
         except Exception:
             return None
         floor = max(0, start_block)
@@ -775,8 +776,8 @@ def _controller_migrated(
             except Exception:
                 return None
             if _has_coldkey_swapped_event(events or [], controller_ss58, pure_ss58):
-                return True
-        return None if stop > floor else False
+                return True if height <= finalized else None
+        return None if stop > floor or finalized < floor else False
 
     return app_ctx.run(_scan)
 
@@ -890,7 +891,12 @@ def _require_controller_swap_funds(
     error = app_ctx.run(_read)
     if error:
         app_ctx.output.error(
-            error, help=f"fund it, then re-run `btcli proxy protect --wallet {wallet_name}`"
+            error,
+            help=(
+                f"if the swap already ran, resume with `btcli proxy protect "
+                f"--wallet {wallet_name} --swap-block BLOCK`; otherwise fund the controller "
+                "and retry"
+            ),
         )
         raise typer.Exit(2)
 
@@ -2212,7 +2218,9 @@ def _protect_create(
             return
     # Require a successful ColdkeySwapped event for this source and destination
     # before treating a lost-receipt, multisig, or legacy-announced swap as done.
-    if swap_status in ("announced", "submitted", "awaiting_approval"):
+    if swap_status in ("announced", "submitted", "awaiting_approval") or (
+        swap_status == "pending" and existing is not None
+    ):
         migrated = _controller_migrated(app_ctx, record, controller_ss58, str(pure_ss58))
         if migrated is None:
             app_ctx.output.error(

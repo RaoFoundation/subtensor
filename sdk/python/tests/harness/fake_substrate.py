@@ -462,9 +462,12 @@ class FakeSubstrate:
         era_start: Optional[int] = None,
         era_start_hash: Optional[str] = None,
         hashed_generation_offset: int = 0,
+        expected_spec_version: int | None = None,
         shield_nonce_reserved: bool = False,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
+        if expected_spec_version is not None and expected_spec_version != self.runtime_spec_version:
+            raise ValueError("signing runtime changed")
         if hashed_signing_snapshot is not None:
             if self._nonces[keypair.ss58_address] != hashed_signing_snapshot.nonce:
                 raise ValueError("hashed signing snapshot has a stale nonce")

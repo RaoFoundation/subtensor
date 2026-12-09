@@ -58,8 +58,9 @@ export default function Page() {
             account’s proxy configuration.
           </p>
           <p>
-            New swaps reserve an inclusion fee based on the maximum swap weight and refund unused
-            weight after execution. The separate key swap charge remains 0.1 TAO.
+            New swaps reserve an inclusion fee based on the maximum swap weight. If the swapping
+            coldkey paid the fee, the unused part goes to the destination after a successful swap.
+            The separate key swap charge is 0.1 TAO.
           </p>
           <p>
             Use <code>btcli wallet swap-check</code> to check an existing announcement or recovery
@@ -75,6 +76,10 @@ export default function Page() {
           <h2 className={styles.subtitle}>
             Python SDK 11.3.10 and <code>bittensor-core</code> 0.1.17
           </h2>
+          <p>
+            Raw call previews may show text beginning with <code>0x</code> as hex so multisig
+            co-signers can reproduce the original call bytes. Identity views decode text for display.
+          </p>
           <p>
             Bumps <code>bittensor</code> to <code>11.3.10</code> (requiring{' '}
             <code>bittensor-core&gt;=0.1.16</code>) and <code>bittensor-core</code> to{' '}

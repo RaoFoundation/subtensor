@@ -286,6 +286,7 @@ class Substrate(Protocol):
         era_start: Optional[int] = None,
         era_start_hash: Optional[str] = None,
         hashed_generation_offset: int = 0,
+        expected_spec_version: int | None = None,
         shield_nonce_reserved: bool = False,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
@@ -351,6 +352,7 @@ class Substrate(Protocol):
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
         shield_key: Optional[bytes] = None,
+        expected_spec_version: int | None = None,
         shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
@@ -753,6 +755,7 @@ class RpcSubstrate:
         era_start: Optional[int] = None,
         era_start_hash: Optional[str] = None,
         hashed_generation_offset: int = 0,
+        expected_spec_version: int | None = None,
         shield_nonce_reserved: bool = False,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
@@ -761,10 +764,15 @@ class RpcSubstrate:
         Used to build the inner extrinsic for MEV-shielded submission, which is
         encrypted and carried inside ``MevShield.submit_encrypted``.
         """
+        guard = (
+            {}
+            if expected_spec_version is None
+            else {"expected_spec_version": expected_spec_version}
+        )
         try:
             if shield_nonce_reserved:
                 extrinsic = await self.raw.sign_without_nonce_tracking(
-                    call, keypair, nonce=nonce, era=_era(period, era_start, era_start_hash)
+                    call, keypair, nonce=nonce, era=_era(period, era_start, era_start_hash), **guard
                 )
             else:
                 extrinsic = await self.raw.create_signed_extrinsic(
@@ -773,6 +781,7 @@ class RpcSubstrate:
                     nonce=nonce,
                     era=_era(period, era_start, era_start_hash),
                     hashed_generation_offset=hashed_generation_offset,
+                    **guard,
                     **(
                         {"hashed_signing_snapshot": hashed_signing_snapshot}
                         if hashed_signing_snapshot is not None
@@ -812,6 +821,7 @@ class RpcSubstrate:
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
         shield_key: Optional[bytes] = None,
+        expected_spec_version: int | None = None,
         shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
@@ -833,6 +843,11 @@ class RpcSubstrate:
         ordinary_classical = classical and not shielded and hashed_signing_snapshot is None
         reservation = None
         replacement = None
+        guard = (
+            {}
+            if expected_spec_version is None
+            else {"expected_spec_version": expected_spec_version}
+        )
         will_broadcast = False
         if hashed_signing_snapshot is not None and stateless:
             reservation = (hashed_signing_snapshot.nonce, 2)
@@ -856,7 +871,7 @@ class RpcSubstrate:
                 shield_nonce_reserved or ordinary_classical or explicit_nonce
             ):
                 extrinsic = await self.raw.sign_without_nonce_tracking(
-                    call, keypair, nonce=nonce, era=era
+                    call, keypair, nonce=nonce, era=era, **guard
                 )
             else:
                 extrinsic = await self.raw.create_signed_extrinsic(
@@ -864,6 +879,7 @@ class RpcSubstrate:
                     keypair,
                     nonce=nonce,
                     era=era,
+                    **guard,
                     **({"nonce_reserved": True} if reservation is not None and stateless else {}),
                     **(
                         {"hashed_signing_snapshot": hashed_signing_snapshot}
@@ -881,7 +897,11 @@ class RpcSubstrate:
                 and era_start_hash is not None
                 and await self.block_hash(era_start) != era_start_hash
             )
-            will_broadcast = not (expired or reorganized)
+            upgraded = (
+                expected_spec_version is not None
+                and await self.spec_version() != expected_spec_version
+            )
+            will_broadcast = not (expired or reorganized or upgraded)
         except Exception as error:
             # This includes timing RPC failures after signing. The author RPC
             # has not been called, so the caller can safely release its queue entry.
@@ -907,9 +927,12 @@ class RpcSubstrate:
         finally:
             if not will_broadcast and replacement is not None and nonce is not None:
                 self.raw.finish_nonce_replacement(address, nonce, replacement, None, rejected=True)
-        if expired or reorganized:
+        if expired or reorganized or upgraded:
             self._abandon_nonce(address, reservation)
-            if reorganized:
+            if upgraded:
+                reason = "the signing runtime changed before the Shield carrier was submitted"
+                name = "ShieldRuntimeChanged"
+            elif reorganized:
                 reason = "the block used to sign the Shield transaction was reorganized"
                 name = "ShieldEraReorged"
             else:
@@ -922,7 +945,7 @@ class RpcSubstrate:
                 error=ChainError(message, name, ErrorCode.EXPIRED),
                 data={"submission_not_broadcast": True},
             )
-        return await self._submit_and_report(
+        result = await self._submit_and_report(
             extrinsic,
             signer_address=address,
             wait_for_inclusion=wait_for_inclusion,
@@ -933,6 +956,10 @@ class RpcSubstrate:
             else None,
         )
 
+        if shielded and isinstance(extrinsic, SignedExtrinsic):
+            result.data["shield_carrier_extrinsic_hash"] = extrinsic.extrinsic_hash
+        return result
+
     async def _shield_carrier_has_time(
         self, expires_at: int, shield_key: Optional[bytes] = None
     ) -> bool:
@@ -941,30 +968,25 @@ class RpcSubstrate:
         remaining = expires_at - 1 - height
         if remaining <= 0:
             return False
-        timestamp = await self.query("Timestamp", "Now", block_hash=head)
-        slot_seconds = await self.block_time()
-        head_slot = int((timestamp / 1000) // slot_seconds)
-        deadline = (head_slot + remaining) * slot_seconds
-        margin = min(2.0, slot_seconds / 4)
-        now = time.time()
-        if shield_key is None:
-            return now < deadline - margin
-        if now >= deadline - margin:
-            # Refresh immediately if the final slot is still ahead. Once its
-            # boundary has passed, allow a short propagation delay before
-            # deciding whether the slot was missed.
-            if deadline <= now < deadline + margin / 2:
-                await asyncio.sleep(deadline + margin / 2 - now)
-            head = await self.block_hash()
-            height = await self.raw.get_block_number(head)
-            remaining = expires_at - 1 - height
-            if remaining not in (1, 2):
-                return False
-            sync = await self.raw.rpc_request("system_syncState")
-            if int(sync.get("highestBlock") or height) > height:
-                return False
-        elif remaining not in (1, 2):
+        if remaining not in (1, 2):
             return False
+        # The key was selected at height expires_at - 3 for that block's
+        # second following Aura slot. A missed slot must not move the deadline
+        # forward when the next block finally imports.
+        selection = (
+            head if remaining == 2 or shield_key is None else await self.block_hash(expires_at - 3)
+        )
+        if not selection:
+            return False
+        timestamp = await self.query("Timestamp", "Now", block_hash=selection)
+        slot_seconds = await self.block_time()
+        selection_slot = int((timestamp / 1000) // slot_seconds)
+        deadline = (selection_slot + (2 if shield_key is not None else remaining)) * slot_seconds
+        margin = min(2.0, slot_seconds / 4)
+        if time.time() >= deadline - margin:
+            return False
+        if shield_key is None:
+            return True
         item = "PendingKey" if remaining == 1 else "NextKey"
         value = await self.query("MevShield", item, block_hash=head)
         if value is None:
@@ -972,7 +994,7 @@ class RpcSubstrate:
         current_key = (
             bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
         )
-        return current_key == shield_key
+        return current_key == shield_key and time.time() < deadline - margin
 
     async def prepare(
         self,
@@ -1106,7 +1128,10 @@ class RpcSubstrate:
             )
         else:
             result = self._result_from_report(report, waited)
-            if tracking is not None and track_inner is not None and result.success:
+            may_have_inner = result.success or (
+                result.error is not None and result.error.name == "CallFiltered"
+            )
+            if tracking is not None and track_inner is not None and may_have_inner:
                 result = replace(
                     result,
                     _finish_shield_receipt=tracking.finish,

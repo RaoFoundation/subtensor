@@ -53,6 +53,7 @@ class _SetupChain:
         self.fail_second_round = False
         self.free = 10**12
         self.current_block = 100
+        self.finalized_block = None
         self.block_events: dict[int, list[dict]] = {
             100: [
                 {
@@ -77,6 +78,9 @@ class _SetupChain:
 
     async def block(self):
         return self.current_block
+
+    async def finalized_block_number(self):
+        return self.current_block if self.finalized_block is None else self.finalized_block
 
     async def spec_version(self):
         return 500
@@ -925,3 +929,24 @@ def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balan
         _protect(ctx)
         assert len(_submitted(chain, "create_pure_proxy")) == 1
         assert len(_submitted(chain, "swap_coldkey")) == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "submitted"])
+def test_protect_waits_for_a_matching_swap_to_finalize(setup_context, status):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    record = _record()
+    pa.upsert_protected({**record, "coldkey_swap": {"status": status}})
+    chain.swap_coldkey(block=102)
+    chain.finalized_block = 101
+    chain.free = 10**12
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert pa.protected_setup_pending(_record())
+    assert not _submitted(chain, "swap_coldkey")
+    chain.finalized_block = 102
+    _protect(ctx)
+    assert not pa.protected_setup_pending(_record())
+    assert not _submitted(chain, "swap_coldkey")

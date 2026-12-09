@@ -17,6 +17,7 @@ import pytest
 
 import bittensor as bt
 from bittensor.hashed import registration_descriptor_value
+from bittensor.settings import DEFAULT_ERA_PERIOD
 from bittensor.sp_core import Keypair, requires_registration
 from tests.e2e.test_wallet_types import alice_submission
 from tests.harness.samples import dev_wallet
@@ -268,6 +269,16 @@ async def test_coldkey_swap_direction(source, destination):
                 new,
             )
             assert 0 < await run.stake(new, hot, netuid) < amount
+        # The re-created account starts at nonce zero. Wait out its old signed
+        # era before testing whether it can still manage the transferred hotkey.
+        assert executed.extrinsic_id is not None
+        swap_height = int(executed.extrinsic_id.split("-")[0])
+        async with asyncio.timeout(240):
+            while (
+                await client._substrate.finalized_block_number() < swap_height + DEFAULT_ERA_PERIOD
+            ):
+                await asyncio.sleep(1)
+
         # Give the retired coldkey fees so rejection proves lost ownership,
         # rather than merely failing transaction payment on its drained account.
         await run.fund(old)

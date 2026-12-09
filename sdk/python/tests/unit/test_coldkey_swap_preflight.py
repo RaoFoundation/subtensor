@@ -57,3 +57,23 @@ async def test_swap_status_after_storage_retirement_and_on_rpc_failure():
     view.query.side_effect = OSError("RPC unavailable")
     with pytest.raises(OSError, match="RPC unavailable"):
         await coldkey_swap_announcement(view, SOURCE)
+
+
+async def test_swap_preflight_detects_hotkey_escrow_and_live_reservation():
+    chain = SimpleNamespace(
+        storage_exists=AsyncMock(return_value=True),
+        query=AsyncMock(side_effect=[DESTINATION, (10, "0x00"), 5]),
+        constant=AsyncMock(return_value="0x73756274656e7372"),
+        block_number=AsyncMock(return_value=15),
+        query_map=AsyncMock(return_value=[((1, SOURCE), {"locked_mass": 100})]),
+    )
+    escrow = ss58_encode((b"modlsubtensrbeta/esc").ljust(32, b"\0"))
+    from bittensor.intents.coldkey import swap_destination_preflight
+
+    blocks, warnings = await swap_destination_preflight(chain, escrow, SOURCE, "head")
+    assert blocks == [
+        "the destination is a registered hotkey",
+        "the destination is the protocol's beta escrow account",
+        "the destination is reserved by another coldkey's swap announcement",
+    ]
+    assert warnings == ["the destination has conviction-lock records; active locks reject the swap"]

@@ -254,3 +254,26 @@ def test_query_from_sample(name: str, fake_reads: FakeSubstrate):
     assert result.exit_code == 0, result.output
     assert "Traceback" not in result.output
     json.loads(result.output)
+
+
+def test_raw_swap_requires_destination_confirmation_even_with_yes(fake):
+    address = INTENT_SAMPLES["swap_coldkey"]["new_coldkey_ss58"]
+    result = invoke(
+        "call",
+        "SubtensorModule.swap_coldkey",
+        "--args",
+        json.dumps({"new_coldkey": address}),
+        "--yes",
+    )
+    assert result.exit_code == 2, result.output
+    assert "--confirm-destination" in result.output
+    assert not fake.submissions
+
+
+def test_nested_raw_swap_requires_destination_confirmation(fake):
+    address = INTENT_SAMPLES["swap_coldkey"]["new_coldkey_ss58"]
+    child = {"SubtensorModule": {"swap_coldkey": {"new_coldkey": address}}}
+    result = invoke("call", "Utility.batch_all", "--args", json.dumps({"calls": [child]}), "--yes")
+    assert result.exit_code == 2, result.output
+    assert "--confirm-destination" in result.output
+    assert not fake.submissions
