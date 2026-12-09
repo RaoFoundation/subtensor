@@ -30,7 +30,7 @@ from ..intents.base import BuiltCall
 from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
-from ..settings import BLOCKTIME
+from ..settings import BLOCKTIME, DEFAULT_ERA_PERIOD
 from ..sp_core import Keypair
 from ..timelock import format_duration
 from .context import AppContext
@@ -777,6 +777,11 @@ def _controller_migrated(
                 return None
             if _has_coldkey_swapped_event(events or [], controller_ss58, pure_ss58):
                 return True if height <= finalized else None
+        swap = record.get("coldkey_swap") or {}
+        submitted_at = swap.get("submitted_at_block") if swap.get("status") == "submitted" else None
+        if submitted_at is not None and finalized < int(submitted_at) + DEFAULT_ERA_PERIOD:
+            # Without a receipt, the first submission may still be in the pool.
+            return None
         return None if stop > floor or finalized < floor else False
 
     return app_ctx.run(_scan)

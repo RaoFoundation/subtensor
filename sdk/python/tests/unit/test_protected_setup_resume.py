@@ -950,3 +950,19 @@ def test_protect_waits_for_a_matching_swap_to_finalize(setup_context, status):
     _protect(ctx)
     assert not pa.protected_setup_pending(_record())
     assert not _submitted(chain, "swap_coldkey")
+
+
+def test_protect_keeps_a_missing_receipt_pending_while_its_signature_can_land(setup_context):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    record = _record()
+    pa.upsert_protected(
+        {**record, "coldkey_swap": {"status": "submitted", "submitted_at_block": 100}}
+    )
+    chain.current_block = 101
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"]["status"] == "submitted"
+    assert not _submitted(chain, "swap_coldkey")
