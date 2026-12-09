@@ -306,6 +306,13 @@ _SUBSTRING_FALLBACK: tuple[tuple[str, ErrorCode], ...] = (
     ("invalid transaction", ErrorCode.INVALID_ARGUMENT),
 )
 
+# Help for a failure whose transaction may still land: the error's own retry
+# advice would invite a duplicate.
+OUTCOME_UNKNOWN_HELP = (
+    "the outcome is unknown and the transaction may still land; check the account "
+    "or an explorer before resubmitting"
+)
+
 # Remediation overrides keyed by the exact chain error name; more specific
 # than the per-code defaults above.
 SHIELD_TIMING_ERRORS = frozenset(
@@ -815,6 +822,8 @@ class ExtrinsicResult:
             payload["fee_tao"] = self.fee.tao
         if self.error is not None:
             payload["error"] = self.error.to_dict()
+            if self.data.get("submission_outcome_unknown"):
+                payload["error"]["remediation"] = OUTCOME_UNKNOWN_HELP
         if self.data:
             payload["data"] = self.data
         return payload
