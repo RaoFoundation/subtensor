@@ -711,6 +711,45 @@ async def test_slot_boundary_rechecks_key_and_rpc_sync(
         substrate.query.assert_awaited_with("MevShield", "PendingKey", block_hash="0xlatest")
 
 
+@pytest.mark.parametrize("changed_key", [False, True])
+async def test_carrier_checks_exact_key_even_before_final_slot_margin(monkeypatch, changed_key):
+    key = Keypair.create_from_seed(bytes([7]) * 32)
+    conn, _ = connection(key, pending=5)
+    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
+    conn.submit_extrinsic = AsyncMock()
+    conn.get_block_number = AsyncMock(return_value=101)
+    conn.rpc_request = AsyncMock()
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    substrate.block_hash = AsyncMock(
+        side_effect=lambda number=None: "0xera" if number == 99 else "0xbest"
+    )
+    substrate.query = AsyncMock(side_effect=[1213000, b"replacement" if changed_key else b"key"])
+    substrate.block_time = AsyncMock(return_value=12)
+    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1218)
+
+    nonce = await substrate.reserve_nonce_pair(key.ss58_address)
+    receipt = await substrate.submit(
+        b"carrier",
+        key,
+        nonce=nonce,
+        era_start=99,
+        era_start_hash="0xera",
+        shield_key_expires_at=103,
+        shield_key=b"key",
+        shield_nonce_reserved=True,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+
+    assert receipt.success is not changed_key
+    substrate.query.assert_awaited_with("MevShield", "PendingKey", block_hash="0xbest")
+    assert conn.submit_extrinsic.await_count == int(not changed_key)
+    conn.rpc_request.assert_not_awaited()
+    if changed_key:
+        assert receipt.data["submission_not_broadcast"]
+
+
 async def test_carrier_refreshes_and_broadcasts_before_the_final_slot(monkeypatch):
     key = Keypair.create_from_seed(bytes([7]) * 32)
     conn, _ = connection(key, pending=5)

@@ -947,23 +947,23 @@ class RpcSubstrate:
         deadline = (head_slot + remaining) * slot_seconds
         margin = min(2.0, slot_seconds / 4)
         now = time.time()
-        if now < deadline - margin:
-            return True
         if shield_key is None:
-            return False
-
-        # Refresh immediately if the final slot is still ahead. Once its
-        # boundary has passed, allow a short propagation delay before deciding
-        # whether the slot was missed and the key remains eligible.
-        if deadline <= now < deadline + margin / 2:
-            await asyncio.sleep(deadline + margin / 2 - now)
-        head = await self.block_hash()
-        height = await self.raw.get_block_number(head)
-        remaining = expires_at - 1 - height
-        if remaining not in (1, 2):
-            return False
-        sync = await self.raw.rpc_request("system_syncState")
-        if int(sync.get("highestBlock") or height) > height:
+            return now < deadline - margin
+        if now >= deadline - margin:
+            # Refresh immediately if the final slot is still ahead. Once its
+            # boundary has passed, allow a short propagation delay before
+            # deciding whether the slot was missed.
+            if deadline <= now < deadline + margin / 2:
+                await asyncio.sleep(deadline + margin / 2 - now)
+            head = await self.block_hash()
+            height = await self.raw.get_block_number(head)
+            remaining = expires_at - 1 - height
+            if remaining not in (1, 2):
+                return False
+            sync = await self.raw.rpc_request("system_syncState")
+            if int(sync.get("highestBlock") or height) > height:
+                return False
+        elif remaining not in (1, 2):
             return False
         item = "PendingKey" if remaining == 1 else "NextKey"
         value = await self.query("MevShield", item, block_hash=head)
