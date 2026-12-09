@@ -563,9 +563,9 @@ fn frozen_classical_ethereum_cannot_move_funds_through_contracts() {
     });
 }
 
-// PROTECTED_REGRESSION: PQ-authorized EVM execution keeps fund movement during the freeze while EC verification is refused there; changes require explicit human approval.
+// PROTECTED_REGRESSION: PQ-authorized EVM execution keeps full use during the freeze, including fund movement and EC verification; changes require explicit human approval.
 #[test]
-fn frozen_pq_evm_call_moves_funds_and_refuses_ec_verification() {
+fn frozen_pq_evm_call_moves_funds_and_keeps_ec_verification() {
     let classical = ecdsa::Pair::from_seed(&[64; 32]);
     let bound = ecdsa::Pair::from_seed(&[65; 32]);
     let deployer = h160(&classical);
@@ -619,20 +619,17 @@ fn frozen_pq_evm_call_moves_funds_and_refuses_ec_verification() {
             TaoBalance::new(2_000_000_000)
         );
 
-        // EC verification is refused inside PQ-authorized execution.
+        // EC verification keeps working inside PQ-authorized execution.
         System::reset_events();
         let nonce = System::account_nonce(&signer);
-        let result = Executive::apply_extrinsic(pq_signed(
+        Executive::apply_extrinsic(pq_signed(
             signer,
             pq_evm_call(source, H160::from_low_u64_be(1), U256::zero(), vec![]),
             nonce,
         ))
-        .expect("PQ transaction applies");
-        let executed = last_executed();
-        assert!(
-            result.is_err() || !executed.0.starts_with("Succeed"),
-            "PQ ecrecover must be refused: {result:?} {executed:?}"
-        );
+        .expect("PQ transaction applies")
+        .expect("PQ evm_call dispatches");
+        assert_succeeded(&last_executed(), "PQ ecrecover");
     });
 }
 

@@ -1500,10 +1500,6 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
 }
 
 impl subtensor_precompiles::EcFreezePolicy for Runtime {
-    fn ecc_precompiles_frozen() -> bool {
-        evm_origin::pq_authorized_execution() && pallet_pq_keys::EcFrozen::<Runtime>::get()
-    }
-
     fn value_movement_frozen() -> bool {
         evm_origin::classical_value_movement_frozen()
     }

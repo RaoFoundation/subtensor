@@ -289,10 +289,6 @@ parameter_types! {
 }
 
 impl crate::EcFreezePolicy for Runtime {
-    fn ecc_precompiles_frozen() -> bool {
-        MockEcFrozen::get() && MockPqAuthorized::get()
-    }
-
     fn value_movement_frozen() -> bool {
         MockEcFrozen::get() && !MockPqAuthorized::get()
     }
