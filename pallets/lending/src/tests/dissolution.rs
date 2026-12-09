@@ -520,7 +520,10 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
         assert!(lending_events().is_empty());
         // No staker is walked for a subnet with nothing to settle.
         assert_eq!(
-            Lending::settle_at_dissolution(netuid, counted_alpha(netuid)),
+            Lending::dissolution_weight(&Lending::dissolve_positions(
+                netuid,
+                counted_alpha(netuid)
+            )),
             <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 8)
         );
         // The whole cleanup ends and leaves nothing of lending behind.

@@ -416,6 +416,20 @@ fn the_emission_set_is_the_coinbases_own_filter_on_a_live_subnet() {
 }
 
 #[test]
+fn a_dissolution_counts_pool_alpha_only_after_the_tao_in_refund_deployment() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = pool_subnet();
+        let registered = NetworkRegisteredAt::<Test>::get(netuid);
+        TaoInRefundDeploymentBlock::<Test>::put(registered - 1);
+        assert!(SubtensorModule::dissolution_counts_pool_alpha(netuid));
+        TaoInRefundDeploymentBlock::<Test>::put(registered);
+        assert!(!SubtensorModule::dissolution_counts_pool_alpha(netuid));
+        TaoInRefundDeploymentBlock::<Test>::put(registered + 1);
+        assert!(!SubtensorModule::dissolution_counts_pool_alpha(netuid));
+    });
+}
+
+#[test]
 fn a_subnet_is_dissolving_from_its_flag_to_the_end_of_its_cleanup() {
     new_test_ext(1).execute_with(|| {
         let netuid = pool_subnet();
@@ -483,7 +497,7 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
     );
     assert_eq!(
         <() as LendingInterface<U256>>::on_dissolve(NetUid::from(1), 1_000),
-        Weight::zero()
+        (Weight::zero(), 0)
     );
 }
 
