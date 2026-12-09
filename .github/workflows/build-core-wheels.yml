@@ -12,7 +12,8 @@ name: Build bittensor-core wheels
 #
 # Callers: release-train.yml (rc channel, and the stable wheels it publishes
 # once its mainnet upgrade executes), watch-mainnet-release.yml (stable
-# retries), and publish-python-stable.yml (stable, with no runtime upgrade).
+# retries), publish-python-stable.yml (stable, with no runtime upgrade), and
+# check-core-wheels.yml (pull requests; build only, nothing is published).
 # Each job uploads its output as a <artifact-prefix>-* artifact; the caller's
 # publish job downloads them next to the SDK wheel and pushes everything in
 # one `uv publish`. A caller that builds twice in one run (the release train
@@ -132,12 +133,21 @@ jobs:
       # image's gcc is too old for ring's ARMv8 assembly (#error "ARM
       # assembler must define __ARM_ARCH"); the 2_28 image carries a modern
       # gcc. x86_64 stays on auto (manylinux2014) for the wider glibc floor.
+      #
+      # The RISC Zero prover (default `pq-prover` feature) carries C++ kernels
+      # that the aarch64 cross gcc cannot build (`std::inclusive_scan`
+      # missing), so the aarch64 wheel ships without local proof generation.
+      # The SDK detects the missing prover and reports it instead of failing.
+      # pyo3/extension-module is listed again because CLI features replace
+      # the pyproject [tool.maturin] features.
       - name: Build wheel (manylinux)
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: sdk/bittensor-core-py
           command: build
-          args: --release --out ../../dist
+          args: >-
+            --release --out ../../dist
+            ${{ matrix.target == 'aarch64' && '--no-default-features --features ledger,pyo3/extension-module' || '' }}
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.target == 'aarch64' && '2_28' || 'auto' }}
           before-script-linux: |
@@ -199,12 +209,16 @@ jobs:
           rustup toolchain install # reads rust-toolchain.toml
           rustup target add ${{ matrix.target }}
 
+      # Apple clang rejects risc0-sys's C++ when targeting x86_64, so the
+      # Intel wheel ships without the RISC Zero prover (see the Linux note).
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: sdk/bittensor-core-py
           command: build
-          args: --release --out ../../dist
+          args: >-
+            --release --out ../../dist
+            ${{ matrix.target == 'x86_64-apple-darwin' && '--no-default-features --features ledger,pyo3/extension-module' || '' }}
           target: ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
