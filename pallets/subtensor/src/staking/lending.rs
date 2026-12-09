@@ -1,7 +1,9 @@
 //! What lending needs from this pallet, and what this pallet asks of lending.
 //!
 //! The first half is the pool adapter of `pallet_lending`: the two swap legs of a short (the
-//! mint-and-sell of an open; the buy-and-burn of a close, of an expiry and of a default),
+//! mint-and-sell of a minted open or the lift-and-sell of a lift-funded one; the
+//! buy-and-burn, or the buy-and-return of a lift-funded short, of a close, of an expiry
+//! and of a default),
 //! the staker yield the base rate reads, and the two subnet states
 //! an open reads. Both legs go through [`Pallet::swap_alpha_for_tao`] and
 //! [`Pallet::swap_tao_for_alpha`], the swaps every stake and unstake runs.
@@ -147,6 +149,93 @@ impl<T: Config> Pallet<T> {
         );
         Self::settle_alpha_fee_to_author(netuid, swap.fee_to_block_author)?;
         Ok(swap.amount_paid_out)
+    }
+
+    /// The first leg of a lift-funded short: lifts `alpha` and `tao` out of the pool's
+    /// reserves (the caller chooses them in the pool's ratio, as for a long, so the lift
+    /// does not move the price) and sells the alpha back into the pool with the swap an
+    /// unstake runs. Returns the TAO the sale paid. The lifted TAO and the proceeds stay on
+    /// the subnet account for the caller to move ([`Self::transfer_tao_from_subnet`]).
+    ///
+    /// Nothing is minted: the lift moves the alpha from the reserve to the outstanding
+    /// alpha and the sale moves it back, so alpha issuance is unchanged. The swap's fee
+    /// alpha is settled as for any sale. A sale the pool fills only in part is refused.
+    pub fn lending_lift_and_sell(
+        netuid: NetUid,
+        alpha: AlphaBalance,
+        tao: TaoBalance,
+    ) -> Result<TaoBalance, DispatchError> {
+        ensure!(
+            Self::get_subnet_account_id(netuid).is_some(),
+            Error::<T>::SubnetNotExists
+        );
+        Self::decrease_provided_tao_reserve(netuid, tao);
+        TotalStake::<T>::mutate(|total| *total = total.saturating_sub(tao));
+        Self::decrease_provided_alpha_reserve(netuid, alpha);
+        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(alpha));
+        let swap = Self::swap_alpha_for_tao(
+            netuid,
+            alpha,
+            T::SwapInterface::min_price::<TaoBalance>(),
+            false,
+        )?;
+        ensure!(
+            swap.amount_paid_in.saturating_add(swap.fee_paid) == alpha,
+            Error::<T>::LendingSwapNotFilled
+        );
+        Self::settle_alpha_fee_to_author(netuid, swap.fee_to_block_author)?;
+        Ok(swap.amount_paid_out)
+    }
+
+    /// The buying leg of the end of a lift-funded short: buys alpha with `tao` of `from`
+    /// through the swap a stake runs and puts all the alpha it bought back into the pool's
+    /// reserve, where the short's lift took it from. Returns the alpha counted against the
+    /// short, at most `max_alpha`. Fees as for [`Self::lending_buy_and_burn`].
+    ///
+    /// Nothing is burned: alpha issuance is unchanged.
+    pub fn lending_buy_and_return(
+        netuid: NetUid,
+        from: &T::AccountId,
+        tao: TaoBalance,
+        max_alpha: AlphaBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let subnet_account =
+            Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
+        Self::transfer_tao(from, &subnet_account, tao)?;
+        Self::lending_buy_and_return_deposited(netuid, tao, max_alpha, fee_free)
+    }
+
+    /// The swap of [`Self::lending_buy_and_return`] once `tao` is already on the subnet
+    /// account.
+    pub fn lending_buy_and_return_deposited(
+        netuid: NetUid,
+        tao: TaoBalance,
+        max_alpha: AlphaBalance,
+        fee_free: bool,
+    ) -> Result<AlphaBalance, DispatchError> {
+        if tao.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let swap = Self::swap_tao_for_alpha(
+            netuid,
+            tao,
+            T::SwapInterface::max_price::<TaoBalance>(),
+            fee_free,
+        )?;
+        ensure!(
+            swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
+            Error::<T>::LendingSwapNotFilled
+        );
+        // The bought alpha and any alpha above `max_alpha` go back into the reserve.
+        Self::lending_deposit_alpha(netuid, swap.amount_paid_out);
+        if !swap.fee_to_block_author.is_zero() {
+            Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
+        }
+        Ok(swap.amount_paid_out.min(max_alpha))
     }
 
     /// The buying leg of a short: buys alpha with `tao` of `from` through the swap a stake
