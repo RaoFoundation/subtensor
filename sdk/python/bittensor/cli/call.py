@@ -55,17 +55,21 @@ import typer
 
 from .. import calls
 from ..executor import nest_origin_wrappers
+from ..fee_filters import _arg_value
+from ..intents.coldkey import swap_destination_preflight
+from ..receiving import parse_recipient
 from ..shielding import (
     ACCOUNT_REGISTRATION_CALLS,
     UNCAPPED_BURNED_REGISTRATION_CALLS,
     burned_registration_requires_shield,
-    contains_call,
+    iter_dispatch_calls,
 )
+from ..sp_core import ss58_decode
 from . import multisig_helpers as ms_helpers
 from .call_names import resolve_builder_params
 from .context import ctx_of
 from .globals import with_tx_globals
-from .prompt import replay_command
+from .prompt import interactive, replay_command
 
 _MAX_SHOWN = 80  # truncate long param values (e.g. a wasm blob) in dry-run output
 
@@ -222,6 +226,9 @@ def call(
         help="Other signers only: wallet names, address-book names, or ss58 "
         "(comma/space-separated); your -w wallet coldkey is added.",
     ),
+    confirm_destination: Optional[str] = typer.Option(
+        None, "--confirm-destination", help="Independently confirm a coldkey-swap destination."
+    ),
     expected_call_hash: Optional[str] = typer.Option(
         None,
         "--expected-call-hash",
@@ -285,24 +292,54 @@ def call(
     account_mode = getattr(app_ctx, "multisig_account_mode", "legacy")
     builder = _resolve_builder(target)
     params = resolve_builder_params(app_ctx, target, _load_params(args, args_file))
+    coldkey_swap = ("SubtensorModule", "swap_coldkey")
     shield_default, shield_required = _shield_policy_for_target(target)
 
-    async def _registration_policy(client):
-        call = builder(**params)
-        substrate = client._substrate
+    def confirm_swap(destination):
+        confirmation = confirm_destination
+        if confirmation is None and interactive(app_ctx):
+            app_ctx.output.message(f"This irreversible swap moves ownership to {destination}.")
+            confirmation = typer.prompt("Retype the destination address", err=True)
         try:
-            registration_required = await burned_registration_requires_shield(substrate, call)
+            confirmed = (
+                isinstance(destination, str)
+                and confirmation is not None
+                and (
+                    ss58_decode(parse_recipient(confirmation.strip()).account)
+                    == ss58_decode(parse_recipient(destination).account)
+                )
+            )
+        except ValueError:
+            confirmed = False
+        if not confirmed:
+            raise typer.BadParameter(
+                "pass the full matching coldkey swap address", param_hint="--confirm-destination"
+            )
+
+    direct_swap = target == ".".join(coldkey_swap)
+    if direct_swap and not app_ctx.dry_run:
+        confirm_swap(params.get("destination_coldkey"))
+
+    async def _inspect(client):
+        registration = False
+        destinations = []
+        raw_call = builder(**params)
+        async for pair, decoded in iter_dispatch_calls(client._substrate, raw_call):
+            registration |= pair in ACCOUNT_REGISTRATION_CALLS
+            if pair == coldkey_swap:
+                destinations.append(_arg_value(decoded, "destination_coldkey"))
+        try:
+            required = await burned_registration_requires_shield(client._substrate, raw_call)
         except ValueError as error:
             raise typer.BadParameter(str(error), param_hint="TARGET") from error
-        required = shield_required or registration_required
-        default = (
-            required
-            or shield_default
-            or await contains_call(substrate, call, ACCOUNT_REGISTRATION_CALLS)
-        )
-        return default, required
+        return registration, required, list(dict.fromkeys(destinations))
 
-    shield_default, shield_required = app_ctx.run(_registration_policy)
+    registration, registration_required, swap_destinations = app_ctx.run(_inspect)
+    if not direct_swap and not app_ctx.dry_run:
+        for destination in swap_destinations:
+            confirm_swap(destination)
+    shield_required = shield_required or registration_required
+    shield_default = shield_default or registration or shield_required
     shield, shield_forced = app_ctx.resolve_mev_shield(
         default=shield_default, required=shield_required, op=target
     )
@@ -430,6 +467,22 @@ def call(
         Proxy.proxy (outermost, so the sudo origin can itself be the proxied
         account).
         """
+        if swap_destinations:
+            source = proxy_for if direct_swap else None
+            if direct_swap and source is None and via_multisig:
+                source = await _multisig_address(client, sigs, threshold, account_mode=account_mode)
+            if direct_swap and source is None and not app_ctx.uses_external_signer():
+                source = app_ctx.resolve_account(f"{signer}_ss58", None)
+            substrate = client._substrate
+            block_hash = await substrate.block_hash()
+            for destination in swap_destinations:
+                blocks, warnings = await swap_destination_preflight(
+                    substrate, destination, source, block_hash
+                )
+                for warning in warnings:
+                    app_ctx.output.message(warning)
+                if blocks:
+                    raise typer.BadParameter(". ".join(blocks), param_hint="--args")
         return await nest_origin_wrappers(
             client._substrate,
             builder(**params),

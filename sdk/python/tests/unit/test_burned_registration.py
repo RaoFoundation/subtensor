@@ -229,7 +229,8 @@ async def test_shield_signs_both_envelopes_at_the_reviewed_runtime(monkeypatch):
 
 
 @pytest.mark.parametrize("capped", [False, True])
-async def test_raw_crowdloan_validates_the_stored_registration(capped):
+@pytest.mark.parametrize("batched", [False, True])
+async def test_raw_crowdloan_validates_the_stored_registration(capped, batched):
     from bittensor.shielding import burned_registration_requires_shield
 
     chain = FakeSubstrate()
@@ -238,28 +239,23 @@ async def test_raw_crowdloan_validates_the_stored_registration(capped):
         if capped
         else calls.SubtensorModule.burned_register(netuid=1, hotkey=BOB_HOT)
     )
+    if batched:
+        inner = calls.Utility.batch_all(calls=[inner])
     call = calls.Crowdloan.create(
         deposit=1, min_contribution=1, cap=2, end=200, call=inner, target_address=None
     )
-    if capped:
-        assert await burned_registration_requires_shield(chain, call)
-    else:
-        with pytest.raises(ValueError, match="register_limit"):
-            await burned_registration_requires_shield(chain, call)
+    with pytest.raises(
+        ValueError, match="Crowdloan finalization cannot include burned registration"
+    ):
+        await burned_registration_requires_shield(chain, call)
 
 
 @pytest.mark.parametrize("batched", [False, True])
-async def test_semantic_crowdloan_registration_uses_shield(monkeypatch, batched):
-    chain = FakeSubstrate()
-    chain.seed_default("System", "Account", {"data": {"free": 10**12, "frozen": 0}})
-    executor = Executor(chain)
-    submit = AsyncMock(return_value=success_result())
-    monkeypatch.setattr(executor, "_submit_encrypted_call", submit)
+def test_semantic_crowdloan_registration_uses_shield(batched):
     registration = BurnedRegister(1, BOB_HOT, max_burn_tao=2)
-    intent = CreateCrowdloan(1, 1, 2, 200, call=registration.to_dict())
-    if batched:
-        intent = Batch([intent])
+    stored = Batch([registration]) if batched else registration
 
-    assert (await executor.execute(intent, dev_wallet(), shielded=False)).success
-    submit.assert_awaited_once()
-    assert not chain.submissions
+    with pytest.raises(
+        ValueError, match="Crowdloan finalization cannot include burned registration"
+    ):
+        CreateCrowdloan(1, 1, 2, 200, call=stored.to_dict())

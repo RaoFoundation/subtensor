@@ -13,7 +13,7 @@ export async function sudoSwapColdkey(
     const keyring = new Keyring({ type: "sr25519" });
     const alice = keyring.addFromUri("//Alice");
     const internalCall = api.tx.SubtensorModule.swap_coldkey({
-        new_coldkey: newAddress,
+        destination_coldkey: newAddress,
     });
     const tx = api.tx.Sudo.sudo_as({ who: MultiAddress.Id(oldAddress), call: internalCall.decodedCall });
     await waitForTransactionWithRetry(api, tx, alice, "sudo_swap_coldkey");

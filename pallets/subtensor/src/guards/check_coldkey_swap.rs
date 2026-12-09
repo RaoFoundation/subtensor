@@ -17,10 +17,10 @@ use sp_std::marker::PhantomData;
 /// * Otherwise, only swap-related calls and MEV-protected calls (`submit_encrypted`)
 ///   are allowed through.
 ///
-/// After a root reset that keeps the lock, announcement, dispute, swap execution, and
-/// `submit_encrypted` are allowed, even while there is no announcement. Clearing an
-/// announcement cannot unlock the key. An active dispute still blocks every call,
-/// including `submit_encrypted`.
+/// After a root reset that keeps the lock, the signer can submit encrypted transactions
+/// and remove its own proxy announcements. New swaps and announcements remain blocked
+/// by the extension or the dispatchable. Root resolves the lock by fully resetting the
+/// swap or recovering the account through a direct `sudo_as` swap.
 ///
 /// Root origin bypasses this extension entirely.
 /// Non-signed origins pass through.

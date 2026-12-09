@@ -17,6 +17,7 @@ import pytest
 
 import bittensor as bt
 from bittensor.hashed import registration_descriptor_value
+from bittensor.settings import DEFAULT_ERA_PERIOD
 from bittensor.sp_core import Keypair, requires_registration
 from tests.e2e.test_wallet_types import alice_submission
 from tests.harness.samples import dev_wallet
@@ -221,7 +222,7 @@ async def test_coldkey_swap_direction(source, destination):
         # Registered rotating coldkeys cannot weaken their authority floor.
         allowed = not requires_registration(old) or destination not in (0, 1)
         executed = await run.submit(
-            bt.calls.SubtensorModule.swap_coldkey(new_coldkey=new.ss58_address),
+            bt.calls.SubtensorModule.swap_coldkey(destination_coldkey=new.ss58_address),
             old,
             success=allowed,
             error=None if allowed else "HotkeyOwnerPolicyViolation",
@@ -241,19 +242,23 @@ async def test_coldkey_swap_direction(source, destination):
         assert await run.stake(old, hot, 1) == 0
         assert await run.stake(new, hot, 1) == alpha
         debited = 0
+        refunded = 0
         for event in executed.events:
             if event["module_id"] != "Balances":
                 continue
             attributes = event["attributes"]
+            if attributes.get("who") == new.ss58_address and event["event_id"] == "Deposit":
+                refunded += attributes["amount"]
             if attributes.get("who") != old.ss58_address:
                 continue
             if event["event_id"] == "Withdraw":
                 debited += attributes["amount"]
             elif event["event_id"] == "Deposit":
                 debited -= attributes["amount"]
+        assert refunded > 0
         assert (await run.balance(old))["data"]["free"] == 0
         assert (await run.balance(new))["data"]["free"] == (
-            new_before["data"]["free"] + old_before["data"]["free"] - debited
+            new_before["data"]["free"] + old_before["data"]["free"] - debited + refunded
         )
         await run.prove_spending(new)
         for netuid, amount in [(0, held), (1, alpha)]:
@@ -264,6 +269,16 @@ async def test_coldkey_swap_direction(source, destination):
                 new,
             )
             assert 0 < await run.stake(new, hot, netuid) < amount
+        # The re-created account starts at nonce zero. Wait out its old signed
+        # era before testing whether it can still manage the transferred hotkey.
+        assert executed.extrinsic_id is not None
+        swap_height = int(executed.extrinsic_id.split("-")[0])
+        async with asyncio.timeout(240):
+            while (
+                await client._substrate.finalized_block_number() < swap_height + DEFAULT_ERA_PERIOD
+            ):
+                await asyncio.sleep(1)
+
         # Give the retired coldkey fees so rejection proves lost ownership,
         # rather than merely failing transaction payment on its drained account.
         await run.fund(old)

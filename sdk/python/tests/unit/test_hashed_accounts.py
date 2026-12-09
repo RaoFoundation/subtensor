@@ -542,7 +542,7 @@ async def test_local_funding_and_migration_register_atomically_without_unlocking
     )
     assert operation.function == ("swap_coldkey" if swap else "transfer_keep_alive")
     if swap:
-        assert operation.params == {"new_coldkey": address}
+        assert operation.params == {"destination_coldkey": address}
     assert plan.extras["hashed_registration_deposit_rao"] == 200_000_000
     assert any("reserve" in effect for effect in plan.effects)
     assert substrate.submissions == []
@@ -606,6 +606,7 @@ async def test_executor_reserves_next_generation_only_for_shield_inner(monkeypat
         nonce=1,
         period=8,
         era_start=100,
+        era_start_hash=await substrate.block_hash(100),
         hashed_generation_offset=1,
         hashed_signing_snapshot=substrate.submissions[0][2]["hashed_signing_snapshot"],
     )

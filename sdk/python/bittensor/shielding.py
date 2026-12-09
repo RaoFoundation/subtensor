@@ -23,6 +23,9 @@ UNCAPPED_BURNED_REGISTRATION_CALLS = frozenset(
 CAPPED_BURNED_REGISTRATION_CALLS = frozenset({("SubtensorModule", "register_limit")})
 
 
+BURNED_REGISTRATION_CALLS = UNCAPPED_BURNED_REGISTRATION_CALLS | CAPPED_BURNED_REGISTRATION_CALLS
+
+
 # Only recurse through RuntimeCall arguments, never arbitrary descriptor/data fields.
 _SINGLE_CALL_WRAPPERS = frozenset(
     {
@@ -45,13 +48,8 @@ _SINGLE_CALL_WRAPPERS = frozenset(
 )
 
 
-async def contains_account_registration(substrate, call: Any) -> bool:
-    """Recognize registration in builders, decoded calls and composed SCALE calls."""
-    return await contains_call(substrate, call, ACCOUNT_REGISTRATION_CALLS)
-
-
-async def contains_call(substrate, call: Any, targets: frozenset[tuple[str, str]]) -> bool:
-    """Match the call or any RuntimeCall argument against a set of pallet/function pairs."""
+async def iter_dispatch_calls(substrate, call: Any):
+    """Read the calls a builder or composed RuntimeCall can dispatch."""
     decoded = _call_dict(call)
     if decoded is None and isinstance(call, dict) and len(call) == 1:
         # RuntimeCall enum input: {"Utility": {"batch_all": {"calls": [...]}}}.
@@ -67,37 +65,49 @@ async def contains_call(substrate, call: Any, targets: frozenset[tuple[str, str]
     if decoded is None:
         data = getattr(call, "data", call)
         if not isinstance(data, (bytes, bytearray, str)):
-            return False
+            return
         decoded = await substrate.decode_scale("Call", data)
     pair = (decoded["call_module"], decoded["call_function"])
-    if pair in targets:
-        return True
+    yield pair, decoded
     children = []
     if pair in _SINGLE_CALL_WRAPPERS:
-        children = [_arg_value(decoded, "call")]
-    elif pair == ("Crowdloan", "create") and targets in (
-        UNCAPPED_BURNED_REGISTRATION_CALLS,
-        CAPPED_BURNED_REGISTRATION_CALLS,
-    ):
-        # Creation stores the call for dispatch under the creator on finalization.
         children = [_arg_value(decoded, "call")]
     elif pair == ("Utility", "if_else"):
         children = [_arg_value(decoded, "main"), _arg_value(decoded, "fallback")]
     elif pair[0] == "Utility" and pair[1] in {"batch", "batch_all", "force_batch"}:
         children = _arg_value(decoded, "calls") or []
     for child in children:
-        if child is not None and await contains_call(substrate, child, targets):
+        if child is not None:
+            async for nested in iter_dispatch_calls(substrate, child):
+                yield nested
+
+
+async def contains_account_registration(substrate, call: Any) -> bool:
+    """Recognize registration in builders, decoded calls and composed SCALE calls."""
+    async for pair, _decoded in iter_dispatch_calls(substrate, call):
+        if pair in ACCOUNT_REGISTRATION_CALLS:
             return True
     return False
 
 
 async def burned_registration_requires_shield(substrate, call: Any) -> bool:
     """Require a capped registration when submitting fresh raw calls."""
-    if await contains_call(substrate, call, UNCAPPED_BURNED_REGISTRATION_CALLS):
-        raise ValueError(
-            "use SubtensorModule.register_limit with limit_price in RAO for burned registration"
-        )
-    return await contains_call(substrate, call, CAPPED_BURNED_REGISTRATION_CALLS)
+    required = False
+    async for pair, decoded in iter_dispatch_calls(substrate, call):
+        if pair == ("Crowdloan", "create"):
+            stored_call = _arg_value(decoded, "call")
+            if stored_call is not None:
+                async for nested, _ in iter_dispatch_calls(substrate, stored_call):
+                    if nested in BURNED_REGISTRATION_CALLS:
+                        raise ValueError(
+                            "Crowdloan finalization cannot include burned registration"
+                        )
+        if pair in UNCAPPED_BURNED_REGISTRATION_CALLS:
+            raise ValueError(
+                "use SubtensorModule.register_limit with limit_price in RAO for burned registration"
+            )
+        required |= pair in CAPPED_BURNED_REGISTRATION_CALLS
+    return required
 
 
 async def registration_shield_default(substrate, call: Any) -> bool:

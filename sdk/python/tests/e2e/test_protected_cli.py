@@ -201,6 +201,24 @@ async def test_cli_protected_migration_cancel_execute_and_rotate(tmp_path, multi
             await client.read("stake", coldkey_ss58=controller_address, hotkey_ss58=hot, netuid=0)
         ).rao == 0
         before_funding = await run.cli(controller, "proxy", "show")
+        if not before_funding["controller_funding"]["low"]:
+            # Post-dispatch fee refunds return to the original fee payer. Set up
+            # the low-balance case explicitly if the refund covered the warning budget.
+            funding = before_funding["controller_funding"]
+            balance = min(funding["warning_rao"] - 1, funding["existential_deposit_rao"])
+            result = await client.submit_call(
+                bt.calls.Sudo.sudo(
+                    call=await client.compose(
+                        bt.calls.Balances.force_set_balance(
+                            who=controller_address, new_free=balance
+                        )
+                    )
+                ),
+                dev_wallet(),
+                shielded=False,
+            )
+            assert result.success, result.to_dict()
+            before_funding = await run.cli(controller, "proxy", "show")
         assert before_funding["controller_funding"]["low"]
         await run.cli(controller, "proxy", "fund", "--from-wallet", "reserve")
         shown = await run.cli(controller, "proxy", "show")

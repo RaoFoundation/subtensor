@@ -3,15 +3,16 @@
 
 use codec::Encode;
 use fp_evm::{Context, ExitError, PrecompileFailure, PrecompileResult};
+use frame_support::dispatch::DispatchClass;
 use node_subtensor_runtime::{BuildStorage, Runtime, RuntimeGenesisConfig, System};
-use pallet_evm::{AddressMapping, BalanceConverter, PrecompileSet};
+use pallet_evm::{AddressMapping, BalanceConverter, GasWeightMapping, PrecompileSet};
 use precompile_utils::solidity::encode_with_selector;
 use precompile_utils::testing::MockHandle;
 use sp_core::{H160, H256, U256};
 use sp_runtime::traits::{Hash, StaticLookup};
 use std::collections::BTreeSet;
 use subtensor_precompiles::{
-    BalanceTransferPrecompile, PrecompileExt, Precompiles, ProxyPrecompile,
+    BalanceTransferPrecompile, NeuronPrecompile, PrecompileExt, Precompiles, ProxyPrecompile,
 };
 use subtensor_runtime_common::{ProxyType, TaoBalance, Token};
 
@@ -63,6 +64,46 @@ fn addr_from_index(index: u64) -> H160 {
 fn selector_u32(signature: &str) -> u32 {
     let hash = sp_io::hashing::keccak_256(signature.as_bytes());
     u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]])
+}
+
+#[test]
+fn evm_coldkey_swap_fits_the_normal_transaction_gas_limit() {
+    new_test_ext().execute_with(|| {
+        let caller = addr_from_index(0xa401);
+        let source = <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(caller);
+        let destination = H256::repeat_byte(42);
+        let destination_account = AccountId::from(destination.0);
+        let amount = TaoBalance::new(1_000_000_000);
+        let cost = pallet_subtensor::Pallet::<Runtime>::get_key_swap_cost();
+        add_balance_to_coldkey_account(&source, amount);
+
+        let precompile = addr_from_index(NeuronPrecompile::<Runtime>::INDEX);
+        let mut handle = MockHandle::new(
+            precompile,
+            Context {
+                address: precompile,
+                caller,
+                apparent_value: U256::zero(),
+            },
+        );
+        handle.input = encode_with_selector(selector_u32("swapColdkey(bytes32)"), (destination,));
+        let weights: frame_system::limits::BlockWeights =
+            <Runtime as frame_system::Config>::BlockWeights::get();
+        let max_weight = weights.get(DispatchClass::Normal).max_extrinsic.unwrap();
+        let max_gas = <Runtime as pallet_evm::Config>::GasWeightMapping::weight_to_gas(max_weight);
+        // Leave room for EVM transaction intrinsic and calldata gas.
+        handle.gas_limit = max_gas.saturating_sub(22_000);
+        assert!(
+            Precompiles::<Runtime>::new()
+                .execute(&mut handle)
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(
+            pallet_balances::Pallet::<Runtime>::free_balance(&destination_account),
+            amount.saturating_sub(cost)
+        );
+    });
 }
 
 #[test]

@@ -511,11 +511,13 @@ def build_tx_app() -> typer.Typer:
     """Assemble the `tx` group with one generated subcommand per registered intent,
     grouped in --help by the pallet each intent dispatches to (privileged intents
     are grouped by the origin the chain demands instead)."""
+    from .commands.wallet import swap_coldkey
+
     app = typer.Typer(no_args_is_help=True, help="Submit transactions (generated from intents).")
     for op, intent_cls in sorted(
         REGISTRY.items(), key=lambda item: (_help_panel(item[1]), item[0])
     ):
         app.command(op.replace("_", "-"), rich_help_panel=_help_panel(intent_cls))(
-            _make_command(intent_cls)
+            swap_coldkey if op == "swap_coldkey" else _make_command(intent_cls)
         )
     return app

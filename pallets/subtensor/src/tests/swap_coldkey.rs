@@ -42,6 +42,29 @@ fn run_to_block(n: u64) {
 }
 
 #[test]
+fn retired_swap_coldkey_index_rejects_the_legacy_call() {
+    use codec::Decode;
+
+    let old_coldkey = U256::from(1);
+    let new_coldkey = U256::from(2);
+    let legacy_without_cost = (71u8, old_coldkey, new_coldkey).encode();
+    let legacy_with_cost = (71u8, old_coldkey, new_coldkey, TaoBalance::new(1)).encode();
+    for legacy in [legacy_without_cost, legacy_with_cost] {
+        assert!(Call::<Test>::decode(&mut legacy.as_slice()).is_err());
+    }
+
+    let current = Call::<Test>::swap_coldkey {
+        destination_coldkey: new_coldkey,
+    }
+    .encode();
+    assert_eq!(current.first(), Some(&200));
+    assert!(matches!(
+        Call::<Test>::decode(&mut current.as_slice()),
+        Ok(Call::swap_coldkey { destination_coldkey: decoded }) if decoded == new_coldkey
+    ));
+}
+
+#[test]
 fn coldkey_swap_during_dissolution_does_not_recreate_lock_conviction() {
     new_test_ext(1).execute_with(|| {
         let source = U256::from(5001);
@@ -284,7 +307,9 @@ fn test_swap_coldkey_bounded_and_priced_per_position() {
         StakingHotkeys::<Test>::insert(who, real_list);
 
         // Declared weight covers the admitted bound.
-        let call = RuntimeCall::SubtensorModule(crate::Call::swap_coldkey { new_coldkey });
+        let call = RuntimeCall::SubtensorModule(crate::Call::swap_coldkey {
+            destination_coldkey: new_coldkey,
+        });
         let declared = call.get_dispatch_info().call_weight;
         let per_position = <Test as crate::Config>::WeightInfo::transfer_stake();
         assert!(
@@ -1737,7 +1762,9 @@ fn test_swap_coldkey_refused_for_a_coldkey_with_an_announcement_or_dispute() {
                     RuntimeCall,
                 >>::dispatch_with_extension(
                     RuntimeOrigin::signed(who),
-                    RuntimeCall::SubtensorModule(crate::Call::swap_coldkey { new_coldkey }),
+                    RuntimeCall::SubtensorModule(crate::Call::swap_coldkey {
+                        destination_coldkey: new_coldkey
+                    }),
                 ),
                 error
             );

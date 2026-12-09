@@ -153,9 +153,13 @@ extrinsic is `Proxy.proxy(...)` or `Multisig.as_multi(...)` when those
 are set. Vault, Ledger, and the browser extension each sign that inner
 call and then the carrier — two approvals, each within about 20 seconds.
 The carrier is encrypted to a short-lived key, and the inner call must
-still be valid when the carrier lands. If an approval is too slow, the
-SDK broadcasts nothing, so no fee is charged. The extension bridge labels
-the approvals "1 of 2" and "2 of 2".
+still be valid when the carrier lands. The SDK checks the best block's
+height and slot timing before broadcast. `ShieldKeyExpired` and
+`ShieldInnerExpiredBeforeBroadcast` mean nothing was broadcast and no fee
+was charged. `ShieldInnerExpired` means the carrier landed and paid its
+fee, but the inner call expired without inclusion. Near the expected slot
+boundary the SDK refreshes the head and checks whether the key is still eligible
+before broadcasting. The extension bridge labels the approvals "1 of 2" and "2 of 2".
 
 Shielding is for coldkey-signed operations. The chain accepts a shielded
 wrapper from any signed origin, but the SDK and CLI refuse to shield

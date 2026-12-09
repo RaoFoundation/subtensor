@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 import typer
 
+from bittensor import Balance
 from bittensor import config as cfg
 from bittensor import protected_account as pa
 from bittensor import proxy_announcements as ann
@@ -23,6 +24,10 @@ from bittensor.sp_core import Keypair
 GENESIS = "0x" + "e1" * 32
 EXISTENTIAL_DEPOSIT = 500
 KEY_SWAP_COST = 10**8
+SWAP_FEE = 628_138_775
+PURE_PROXY_BASE = 100_000
+PURE_PROXY_FACTOR = 20_000
+PURE_PROXY_FEE = 60_000
 
 
 class _SetupChain:
@@ -48,6 +53,7 @@ class _SetupChain:
         self.fail_second_round = False
         self.free = 10**12
         self.current_block = 100
+        self.finalized_block = None
         self.block_events: dict[int, list[dict]] = {
             100: [
                 {
@@ -72,6 +78,23 @@ class _SetupChain:
 
     async def block(self):
         return self.current_block
+
+    async def finalized_block_number(self):
+        return self.current_block if self.finalized_block is None else self.finalized_block
+
+    async def spec_version(self):
+        return 500
+
+    async def compose(self, call):
+        return call
+
+    async def estimate_fee(self, call, public):
+        assert public.ss58_address == self.controller
+        pallet, function = tuple(call)[:2]
+        if (pallet, function) == ("Proxy", "create_pure"):
+            return Balance.from_rao(PURE_PROXY_FEE)
+        assert (pallet, function) == ("SubtensorModule", "swap_coldkey")
+        return Balance.from_rao(SWAP_FEE)
 
     async def events(self, block_hash):
         height = int(str(block_hash), 16)
@@ -106,11 +129,15 @@ class _SetupChain:
     async def at(self, block=None):
         return self
 
-    async def constant(self, item):
-        if (item[0], item[1]) == ("SubtensorModule", "KeySwapCost"):
-            return KEY_SWAP_COST
-        assert (item[0], item[1]) == ("Balances", "ExistentialDeposit")
-        return EXISTENTIAL_DEPOSIT
+    async def constant(self, item, name=None):
+        key = tuple(item)[:2] if name is None else (item, name)
+        return {
+            ("SubtensorModule", "KeySwapCost"): KEY_SWAP_COST,
+            ("Balances", "ExistentialDeposit"): EXISTENTIAL_DEPOSIT,
+            ("HashedAccounts", "MlDsaRegistrationDeposit"): None,
+            ("Proxy", "ProxyDepositBase"): PURE_PROXY_BASE,
+            ("Proxy", "ProxyDepositFactor"): PURE_PROXY_FACTOR,
+        }[key]
 
     def swap_coldkey(self, *, old=None, new=None, block=None, failed=False):
         # The pure proxy's reserved deposit keeps the controller alive.
@@ -249,7 +276,8 @@ def setup_context(tmp_path, monkeypatch):
     monkeypatch.setenv("BTCLI_PROTECTED_PATH", str(tmp_path / "protected.json"))
     monkeypatch.setenv("BTCLI_PROXY_ANNOUNCEMENTS_PATH", str(tmp_path / "announcements.json"))
     monkeypatch.setenv("BTCLI_PROXIES_PATH", str(tmp_path / "proxies.json"))
-    controller = Keypair.create_from_seed(bytes([111]) * 32, 1).ss58_address
+    public = Keypair.create_from_seed(bytes([111]) * 32, 1)
+    controller = public.ss58_address
     chain = _SetupChain(controller)
     output = SimpleNamespace(messages=[], errors=[], json_mode=True)
     output.message = output.messages.append
@@ -264,7 +292,7 @@ def setup_context(tmp_path, monkeypatch):
         output=output,
     )
     monkeypatch.setattr(ctx, "run", lambda fn: asyncio.run(fn(chain)))
-    monkeypatch.setattr(ctx, "wallet", lambda: SimpleNamespace())
+    monkeypatch.setattr(ctx, "wallet", lambda: SimpleNamespace(coldkeypub=public))
     monkeypatch.setattr(ctx, "resolve_address", lambda _param, value: value or controller)
     monkeypatch.setattr(ctx, "submit", chain.submit)
     monkeypatch.setattr(prompt, "confirm_wallet", lambda *_a, **_kw: "owner")
@@ -656,7 +684,8 @@ def test_unfunded_controller_is_not_mistaken_for_a_migrated_one(setup_context, f
         _protect(ctx)
     assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
     assert not _submitted(chain, "swap_coldkey")
-    assert _record()["coldkey_swap"] == {"status": "pending"}
+    assert not _submitted(chain, "create_pure_proxy")
+    assert _record() is None
 
 
 @pytest.mark.parametrize("status", ["announced", "submitted"])
@@ -805,3 +834,135 @@ def test_unreadable_block_history_fails_closed_without_marking_swapped_or_resubm
     assert not _submitted(chain, "swap_coldkey")
     assert pa.protected_setup_pending(_record())
     assert _record()["coldkey_swap"]["status"] == "submitted"
+
+
+# A lost coldkey swap receipt must not permanently block protected-account setup.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+def test_resume_uses_a_finalized_swap_block_outside_the_scan_window(setup_context, monkeypatch):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.swap_coldkey(block=103)
+    chain.current_block = 2_000
+    monkeypatch.setattr(chain, "finalized_block_number", chain.block, raising=False)
+
+    protected_cli.run_protect(
+        ctx, delay_raw=None, allow=[], disallow=[], allow_key=None, swap_block=103
+    )
+
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"]["status"] == "swapped"
+    assert not pa.protected_setup_pending(_record())
+
+
+@pytest.mark.parametrize(
+    ("block", "error"),
+    [
+        (99, "the supplied block must be at or after the start of this setup's swap"),
+        (103, "block 103 has no successful ColdkeySwapped for this setup"),
+        (2_001, "block 2001 is not finalized"),
+    ],
+)
+def test_resume_rejects_unverified_swap_block(setup_context, monkeypatch, block, error):
+    ctx, chain = setup_context
+    chain.swap_approval_only = True
+    _protect(ctx)
+    chain.current_block = 2_000
+    monkeypatch.setattr(chain, "finalized_block_number", chain.block, raising=False)
+    before = _record()
+
+    with pytest.raises(typer.Exit) as exc:
+        protected_cli.run_protect(
+            ctx, delay_raw=None, allow=[], disallow=[], allow_key=None, swap_block=block
+        )
+
+    assert exc.value.exit_code == 2
+    assert ctx.output.errors[-1] == error
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record() == before
+
+
+def test_protect_rejects_pre_v500_before_creating_a_pure_proxy(setup_context, monkeypatch):
+    ctx, chain = setup_context
+
+    async def spec_version():
+        return 498
+
+    monkeypatch.setattr(chain, "spec_version", spec_version)
+    with pytest.raises(typer.Exit) as exc:
+        _protect(ctx)
+
+    assert exc.value.exit_code == 2
+    assert "require runtime v500" in ctx.output.errors[-1]
+    assert not chain.submitted
+    assert not pa.load_protected()
+
+
+def test_upfront_swap_fee_is_checked_before_creating_pure_proxy(setup_context):
+    ctx, chain = setup_context
+    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST + SWAP_FEE - 1
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert "upfront fee" in ctx.output.errors[-1]
+    assert not chain.submitted
+    assert _record() is None
+
+
+@pytest.mark.parametrize("balance_offset", [-1, 0])
+def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balance_offset):
+    ctx, chain = setup_context
+    chain.free = (
+        EXISTENTIAL_DEPOSIT
+        + KEY_SWAP_COST
+        + SWAP_FEE
+        + PURE_PROXY_BASE
+        + PURE_PROXY_FACTOR
+        + PURE_PROXY_FEE
+        + balance_offset
+    )
+    if balance_offset < 0:
+        with pytest.raises(typer.Exit):
+            _protect(ctx)
+        assert "pure proxy creation and the coldkey swap" in ctx.output.errors[-1]
+        assert not chain.submitted
+    else:
+        _protect(ctx)
+        assert len(_submitted(chain, "create_pure_proxy")) == 1
+        assert len(_submitted(chain, "swap_coldkey")) == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "submitted"])
+def test_protect_waits_for_a_matching_swap_to_finalize(setup_context, status):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    record = _record()
+    pa.upsert_protected({**record, "coldkey_swap": {"status": status}})
+    chain.swap_coldkey(block=102)
+    chain.finalized_block = 101
+    chain.free = 10**12
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert pa.protected_setup_pending(_record())
+    assert not _submitted(chain, "swap_coldkey")
+    chain.finalized_block = 102
+    _protect(ctx)
+    assert not pa.protected_setup_pending(_record())
+    assert not _submitted(chain, "swap_coldkey")
+
+
+def test_protect_keeps_a_missing_receipt_pending_while_its_signature_can_land(setup_context):
+    ctx, chain = setup_context
+    chain.fail_swap = True
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    record = _record()
+    pa.upsert_protected(
+        {**record, "coldkey_swap": {"status": "submitted", "submitted_at_block": 100}}
+    )
+    chain.current_block = 101
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert _record()["coldkey_swap"]["status"] == "submitted"
+    assert not _submitted(chain, "swap_coldkey")

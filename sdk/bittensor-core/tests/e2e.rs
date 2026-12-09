@@ -668,7 +668,7 @@ fn test_coldkey_swap() {
         SignerRole::Coldkey,
         "SubtensorModule",
         "swap_coldkey",
-        record([("new_coldkey", s(new_cold.clone()))]),
+        record([("destination_coldkey", s(new_cold.clone()))]),
     );
     let result = Executor::new(&ctx.client)
         .execute(&swap, &swapper)

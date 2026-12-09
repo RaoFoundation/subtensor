@@ -236,7 +236,7 @@ def has_burned_registration(spec: dict, *, implicit_only: bool = False) -> bool:
             has_burned_registration(child, implicit_only=implicit_only)
             for child in spec.get("intents", ())
         )
-    if op in {"create_crowdloan", "multisig_execute", "multisig_threshold_1", "multisig_approve"}:
+    if op in {"multisig_execute", "multisig_threshold_1", "multisig_approve"}:
         return has_burned_registration(spec.get("call") or {}, implicit_only=implicit_only)
     return False
 
@@ -249,7 +249,6 @@ def needs_explicit_burn_limit(intent: Intent) -> bool:
             {"op": "batch", "intents": intent.intents}, implicit_only=True
         )
     if intent.op in {
-        "create_crowdloan",
         "multisig_execute",
         "multisig_threshold_1",
         "multisig_approve",
