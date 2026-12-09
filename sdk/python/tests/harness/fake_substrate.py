@@ -107,7 +107,7 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
             "max_long_share_bps": 100,
             "max_long_duration_blocks": 50_400,
             "apr_bps": 1_800,
-            "rate_cap_bps": 1_800,
+            "rate_cap_bps": 20_000,
         },
     },
     ("LendingRuntimeApi", "market"): {

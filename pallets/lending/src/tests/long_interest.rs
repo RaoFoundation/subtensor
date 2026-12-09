@@ -997,3 +997,51 @@ fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it() {
         });
     }
 }
+
+// A fresh chain caps the long rate at 200%, the short cap: a staker yield above the 18% long
+// APR passes through to longs up to that cap, exactly as it does to shorts. Before the
+// change a long was held at 18% whatever the yield.
+#[test]
+fn a_fresh_chain_caps_the_long_rate_at_the_short_cap_and_passes_a_high_yield_through() {
+    new_test_ext().execute_with(|| {
+        let fresh = crate::LongParamsStore::<Test>::get();
+        assert_eq!((fresh.apr_bps, fresh.rate_cap_bps), (1_800, 20_000));
+        assert_eq!(
+            fresh.rate_cap_bps,
+            crate::params::LendingParams::default().rate_cap_bps
+        );
+        let netuid = long_subnet();
+        // Both sides at their launch parameters.
+        crate::LongParamsStore::<Test>::put(fresh.clone());
+        LendingParamsStore::<Test>::put(crate::params::LendingParams::default());
+        let rates = || {
+            let market = Lending::market_view(netuid).unwrap();
+            (
+                market.staker_yield_bps,
+                market.base_rate_bps,
+                market.long_base_rate_bps,
+            )
+        };
+        set_root_proportion(netuid, 0.0);
+        assert_eq!(rates(), (0, 1_800, 1_800));
+        // 25.66%, 100% and 180% a year: above the 18% APR, each is the rate of both sides.
+        for (proportion, expected) in [(0.1283, 2_566), (0.5, 10_000), (0.9, 18_000)] {
+            set_root_proportion(netuid, proportion);
+            let (yield_bps, short_rate, long_rate) = rates();
+            assert!(
+                yield_bps.abs_diff(expected) <= 1,
+                "{proportion}: {yield_bps}"
+            );
+            assert_eq!((short_rate, long_rate), (yield_bps, yield_bps));
+            assert_eq!(Lending::long_base_rate_bps(netuid), yield_bps);
+        }
+        // The cap still binds: under a lower long cap the long rate stops there and the
+        // short rate does not.
+        crate::LongParamsStore::<Test>::put(crate::params::LongParams {
+            rate_cap_bps: 5_000,
+            ..fresh
+        });
+        let (yield_bps, short_rate, long_rate) = rates();
+        assert_eq!((short_rate, long_rate), (yield_bps, 5_000));
+    });
+}

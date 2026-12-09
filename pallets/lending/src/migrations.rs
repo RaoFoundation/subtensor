@@ -1,8 +1,10 @@
 //! Parameter-group initialization and the independent-long-rate migration.
 //!
 //! The live parameter groups are stored values, not in-code defaults. Missing groups are
-//! initialized at genesis and at runtime upgrades. An existing three-field `LongParams`
-//! value gains the stored shared APR and rate cap, preserving long interest exactly.
+//! initialized at genesis and at runtime upgrades; a missing `LongParams` gets the long
+//! defaults, an 18% APR and a 200% rate cap (the short cap's default). An existing
+//! three-field `LongParams` value gains the stored shared APR and rate cap, preserving long
+//! interest exactly, or the long defaults when no shared parameters are stored.
 //! Already-migrated five-field values and all other settings are left alone.
 //!
 //! Version 3 adds lift-funded shorts. Every short stored before it was minted: it gains
@@ -94,13 +96,16 @@ struct LegacyLongParams {
 }
 
 impl LegacyLongParams {
-    fn with_rates(self, lending: &LendingParams) -> LongParams {
+    /// The long parameters with the APR and cap of the stored shared parameters, or the
+    /// long defaults (18% APR, 200% cap) when none are stored.
+    fn with_rates(self, lending: Option<&LendingParams>) -> LongParams {
+        let defaults = LongParams::default();
         LongParams {
             dump_cover_bps: self.dump_cover_bps,
             max_long_share_bps: self.max_long_share_bps,
             max_long_duration_blocks: self.max_long_duration_blocks,
-            apr_bps: lending.apr_bps,
-            rate_cap_bps: lending.rate_cap_bps,
+            apr_bps: lending.map_or(defaults.apr_bps, |lending| lending.apr_bps),
+            rate_cap_bps: lending.map_or(defaults.rate_cap_bps, |lending| lending.rate_cap_bps),
         }
     }
 }
@@ -146,8 +151,8 @@ pub fn initialize<T: Config>() -> Weight {
         writes = writes.saturating_add(1);
     } else if let Some(old) = legacy_long::<T>() {
         reads = reads.saturating_add(1);
-        let lending = LendingParamsStore::<T>::get();
-        LongParamsStore::<T>::put(old.with_rates(&lending));
+        let lending = LendingParamsStore::<T>::try_get().ok();
+        LongParamsStore::<T>::put(old.with_rates(lending.as_ref()));
         writes = writes.saturating_add(2);
     } else {
         reads = reads.saturating_add(1);
@@ -198,7 +203,7 @@ pub fn before<T: Config>() -> Before {
         ),
         lending: LendingParamsStore::<T>::exists().then(LendingParamsStore::<T>::get),
         long: legacy_long::<T>().map_or_else(LongParamsStore::<T>::get, |old| {
-            old.with_rates(&LendingParamsStore::<T>::get())
+            old.with_rates(LendingParamsStore::<T>::try_get().ok().as_ref())
         }),
         funding: ShortFunding::<T>::exists().then(ShortFunding::<T>::get),
         positions: expected_positions::<T>(),

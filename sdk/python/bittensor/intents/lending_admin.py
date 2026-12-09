@@ -409,7 +409,7 @@ class SetLongParams(_SetGroup):
         default=None,
         metadata={
             "help": (
-                "Highest yearly long rate in bps (1,800 = 18%). From `apr_bps` to "
+                "Highest yearly long rate in bps (20,000 = 200%). From `apr_bps` to "
                 f"10,000,000. {UNCHANGED_HELP}"
             )
         },

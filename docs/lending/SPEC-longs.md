@@ -167,7 +167,7 @@ The rate formula is symmetric with shorts in `SPEC-v2.3.md` section 7, with the 
 
 `base = min(max(apr, y), cap)`
 
-with long `apr_bps` = **18%** and long `rate_cap_bps` = **18%** at launch. The cap therefore keeps both kinds of long at 18% until root raises it (**FILL-IN**). The stored `yield_margin_bps` remains for storage/API compatibility but does not contribute. The cap is also the rate used for dump-cover headroom and settlement.
+with long `apr_bps` = **18%** and long `rate_cap_bps` = **200%** at launch, the default of the short cap (update 44). A staker yield above 18% therefore passes through to both kinds of long up to the cap, exactly as it does to shorts. The stored `yield_margin_bps` remains for storage/API compatibility but does not contribute. The cap is also the rate used for dump-cover headroom and settlement.
 
 `y` is a simple approximation of the subnet's staker yield, chosen on 2026-12-03 (decision 34), the same as for shorts (v2.3 section 7):
 
@@ -176,7 +176,7 @@ with long `apr_bps` = **18%** and long `rate_cap_bps` = **18%** at launch. The c
 * `r` is the subnet's root proportion, the chain's own `root_proportion(netuid)`: `w × T_root / (w × T_root + alpha issuance of the subnet)`, with `w` the TAO weight and `T_root` the TAO on the root subnet. It is a fraction from 0 to 1.
 * `y` reads nothing else: no emission, no emission-set check, no `SubnetAlphaOut` and no validator share.
 * `y_bps` is rounded to the nearest bps. It is at most 20,000.
-* Examples: `r = 12.83%` gives `y = 25.66%`; `r = 96%` gives `y = 192%`. The launch long cap leaves `base = 18%` in both cases. If root raises the cap enough, the base equals the yield.
+* Examples: `r = 12.83%` gives `y = 25.66%`; `r = 96%` gives `y = 192%`. Under the launch long cap of 200% the base equals the yield in both cases, as for a short.
 
 The parameters `apr_bps` and `rate_cap_bps` are in `LongParams` and set by `set_long_params`, independently of shorts. `charge_interval_blocks` and `min_notional` remain shared in `LendingParams`. **FILL-IN:** `y` reads current storage and has no trailing window.
 
@@ -386,7 +386,7 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | `min_notional` | 10 TAO (shared with shorts) | 0.1 – 10,000 TAO | `set_lending_params` |
 | `apr_bps` | 1,800 (18%), independent long rate | 1 – 10,000 | `set_long_params` |
 | `yield_margin_bps` | 500 (5 pts), stored but ignored by both sides | 0 – 10,000 | `set_lending_params` |
-| `rate_cap_bps` | 1,800 (18%), independent long rate; FILL-IN: yield cannot raise the launch rate | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_long_params` |
+| `rate_cap_bps` | 20,000 (200%), the short cap's default; independent of shorts (update 44) | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_long_params` |
 | `charge_interval_blocks` | 1,800, shared | 1 – 7,200 | `set_lending_params` |
 
 There are no per-block work budgets (decision 41): `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and `set_work_budgets` are removed.
@@ -497,7 +497,7 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 30. **One expiry queue (2026-12-03; the order inside a block is restated by decision 40 and FILL-IN 32).** Expiries run in one queue across shorts and longs, oldest `opened_at` first. Shorts no longer go first (section 9; v2.3 section 9).
 31. **Dissolving subnet (2026-12-03).** Closes are refused on both sides, and the deregistration settlement charges no interest at all: the interest that accrued since the last charge is simply not paid. Shorts pay into the pot first. Then the collateral of the longs splits the pot like stake: a long gets its share minus its debt, in TAO, and the lifted alpha is not in the split. The interest charge is removed from the dissolution path (section 10).
 32. **Coldkey swap (2026-12-03).** A swap is refused at the request if the new coldkey has any open lending position. When the swap is carried out, a new coldkey with any open position stops the whole swap, which reverts. Otherwise all positions move from the old coldkey to the new one (section 11; v2.3 section 11).
-33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the short default stays 20,000 (200%), and update 38 gives the independent long cap an 18% default. The other bounds are unchanged (sections 7 and 14).
+33. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the short default stays 20,000 (200%), and update 38 gave the independent long cap an 18% default, raised to 200% by update 44. The other bounds are unchanged (sections 7 and 14).
 34. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate was then `min(max(apr, y + m), cap)`; update 38 removes the margin from both sides' formulas (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
 
 35. **Choices kept as coded (2026-12-04).** Decisions 23 to 34 and section 19 list choices that Jacob had not stated. Jacob reviewed them and decided on 2026-12-04 UTC to keep each of the choices below as it is coded. No code changed with this decision.
@@ -547,6 +547,9 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
       * *The dump cover off.* With `dump_cover_bps = 0` nothing but the lift cap limits a lift. At a cap of 900% and no cover, longs with next to no collateral could take nine tenths of a pool's TAO and keep it. The risk of turning the cover off grows with the cap.
       * *A refused end and a raise.* A long whose end was refused (FILL-IN 23) has no scheduled end. If root raises the duration, that long is not due any more and is not retried until it is due again. The try-state check "position with no scheduled end" would report it.
 43. **The interest of a short is burned as TAO (2026-12-07).** Decided by Jacob (`SPEC-v2.3.md`, update 37). Nothing changes for a long: its interest was already burned as TAO, after a sale of collateral. The two differ in one way: the interest of a short leaves its TAO collateral and never reaches the pool; the interest of a long is alpha sold into the pool for TAO, and that TAO is burned.
+44. **The long rate cap defaults to 200% (2026-12-09).** Ordered by the owner. The default `rate_cap_bps` of `LongParams` is 20,000 (200%), the default of the short cap; the long `apr_bps` stays 1,800 (18%). A long pays `min(cap, max(18%, y))`, exactly as a short does, so a staker yield above 18% now passes through to longs up to the cap. Section 7 and section 14 say so.
+    * The migration writes the long defaults, with the 200% cap, on a chain that stores no long parameters. On a chain whose long parameters are of the old three-field layout it copies `apr_bps` and `rate_cap_bps` of the stored shared parameters (`LendingParams`, the short side's group), as before; when no shared parameters are stored it uses the long defaults, 18% and 200%. Stored five-field long parameters are left alone. The short side does not change: its cap defaults to 20,000.
+    * The cover of a long holds the interest of its whole duration at the rate cap (section 4), so at the default parameters the interest headroom of a long's cover is about 11 times what it was at 18%.
 
 ## 19. Open points for Jacob
 

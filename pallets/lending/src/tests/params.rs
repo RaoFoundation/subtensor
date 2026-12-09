@@ -47,7 +47,7 @@ fn the_launch_parameters_are_the_spec_defaults() {
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
                 apr_bps: 1_800,
-                rate_cap_bps: 1_800,
+                rate_cap_bps: 20_000,
             }
         );
         assert_eq!(
@@ -161,6 +161,52 @@ fn the_long_rate_migration_copies_the_stored_short_apr_and_cap_exactly() {
         // The compatibility margin is preserved and does not enter the new long rate.
         assert_eq!(LendingParamsStore::<Test>::get().yield_margin_bps, 900);
         assert_eq!(LongParamsStore::<Test>::get().base_rate_bps(2_000), 3_700);
+    });
+}
+
+// The long-rate migration with nothing to copy from. A chain that stores no long
+// parameters gets the long defaults, and a chain whose long parameters are of the old
+// three-field layout but that stores no shared parameters gets the long default APR and
+// cap: either way the long cap is 200%.
+#[test]
+fn the_long_rate_migration_with_no_stored_shared_parameters_caps_longs_at_200_percent() {
+    let empty = || {
+        sp_io::TestExternalities::new(
+            frame_system::GenesisConfig::<Test>::default()
+                .build_storage()
+                .unwrap(),
+        )
+    };
+    empty().execute_with(|| {
+        assert!(!LongParamsStore::<Test>::exists() && !LendingParamsStore::<Test>::exists());
+        Lending::on_runtime_upgrade();
+        assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
+        assert_eq!(LongParamsStore::<Test>::get().rate_cap_bps, 20_000);
+        assert_eq!(LongParamsStore::<Test>::get().apr_bps, 1_800);
+    });
+    empty().execute_with(|| {
+        frame_support::storage::unhashed::put(
+            &LongParamsStore::<Test>::hashed_key(),
+            &(40_000u32, 100u32, 50_400u32),
+        );
+        assert!(!LendingParamsStore::<Test>::exists());
+        #[cfg(feature = "try-runtime")]
+        let before = migrations::before::<Test>();
+        Lending::on_runtime_upgrade();
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(migrations::ensure_initialized::<Test>(before));
+        assert_eq!(
+            LongParamsStore::<Test>::get(),
+            LongParams {
+                dump_cover_bps: 40_000,
+                max_long_share_bps: 100,
+                max_long_duration_blocks: 50_400,
+                apr_bps: 1_800,
+                rate_cap_bps: 20_000,
+            }
+        );
+        // The short side gets its own defaults, unchanged.
+        assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
     });
 }
 

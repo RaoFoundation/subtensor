@@ -247,7 +247,7 @@ fn genesis_starts_with_the_launch_parameters_and_both_switches_off() {
                 max_long_share_bps: 100,
                 max_long_duration_blocks: 50_400,
                 apr_bps: 1_800,
-                rate_cap_bps: 1_800,
+                rate_cap_bps: 20_000,
             }
         );
         assert_eq!(params.short, ShortParams::default());

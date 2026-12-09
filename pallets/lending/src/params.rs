@@ -141,6 +141,8 @@ pub struct LongParams {
     pub rate_cap_bps: u32,
 }
 
+/// The default long cap, 20,000 bps (200%), is the default short cap: a long pays
+/// `min(cap, max(apr, staker yield))` as a short does.
 impl Default for LongParams {
     fn default() -> Self {
         Self {
@@ -148,7 +150,7 @@ impl Default for LongParams {
             max_long_share_bps: 100,
             max_long_duration_blocks: 50_400,
             apr_bps: 1_800,
-            rate_cap_bps: 1_800,
+            rate_cap_bps: 20_000,
         }
     }
 }
