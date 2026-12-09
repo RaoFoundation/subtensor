@@ -1182,6 +1182,12 @@ async def _authorized_wallet(client: Any, app_ctx: Any, name: str, password_stdi
                 "on-chain HashedAccounts.EvmAliases owner does not match this PQ wallet"
             )
     if not is_pq_wallet(wallet) and is_hashed_account_key(wallet.coldkeypub):
+        bound_h160 = await client.query(("PqKeys", "PqKeyOfH160"), [h160])
+        bound_native = await client.query(("PqKeys", "PqKeyOf"), [mapped_ss58])
+        if bound_h160 is not None or bound_native is not None:
+            raise ValueError(
+                "this H160 has been superseded by a PQ key binding; use the bound PQ wallet"
+            )
         migrated_h160 = await client.query(("PqKeys", "MigratedH160"), [h160])
         migrated_native = await client.query(("PqKeys", "MigratedAccounts"), [mapped_ss58])
         hashed_account = await client.query(("HashedAccounts", "Accounts"), [mapped_ss58])

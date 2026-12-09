@@ -396,4 +396,26 @@ mod tests {
             "RPC parse error must never echo secret URI material: {rendered}"
         );
     }
+
+    #[test]
+    fn rejects_raw_hex_seed_on_password_protected_keystore() {
+        let (_, account_ss58) = test_account();
+        let dir = tempfile::tempdir().unwrap();
+        let password = Some(sp_core::crypto::SecretString::from(
+            "node-keystore-pw".to_owned(),
+        ));
+        let keystore = Arc::new(PqKeystore::new(Arc::new(
+            LocalKeystore::open(dir.path(), password).unwrap(),
+        )));
+        let rpc = PqAuthor::new(keystore);
+        let hex_seed = format!("0x{}", hex::encode([0x42u8; 32]));
+        let err = rpc
+            .generate_keys_inner(Some(&hex_seed), Some("ml-dsa-44"), &account_ss58)
+            .unwrap_err();
+        assert!(
+            err.message().contains("keystore password"),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }

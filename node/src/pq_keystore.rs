@@ -5,8 +5,9 @@
 //! their async reactors.
 
 use codec::Encode;
-use sp_core::crypto::{ByteArray, ExposeSecret, KeyTypeId, Pair as _};
+use sp_core::crypto::{ByteArray, ExposeSecret, KeyTypeId, Pair as _, SecretUri};
 use sp_keystore::{Error, Keystore};
+use std::str::FromStr;
 use std::sync::Arc;
 use subtensor_pq_consensus::{
     AURA_CONTEXT, ConsensusSchemeId, GRANDPA_CONTEXT, POP_CONTEXT, PQ_CRYPTO_ID, PqAuthorityId,
@@ -167,6 +168,27 @@ impl PqKeystore {
         Ok(())
     }
 
+    fn ensure_suri_respects_password(suri: &str, password: Option<&str>) -> Result<(), Error> {
+        let parsed = SecretUri::from_str(suri)
+            .map_err(|_| Error::ValidationError("invalid PQ secret URI".into()))?;
+        let phrase = parsed.phrase.expose_secret();
+        if phrase.starts_with("0x") || phrase.starts_with("0X") {
+            if password.is_some() {
+                return Err(Error::ValidationError(
+                    "raw hex seed URIs cannot be imported when a keystore password is configured; \
+                     use a BIP-39 mnemonic phrase or omit the seed to generate password-protected keys"
+                        .into(),
+                ));
+            }
+            if parsed.password.is_some() {
+                return Err(Error::ValidationError(
+                    "raw hex seed URIs do not support ///password suffixes".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn generate_ml(
         &self,
         key_type: KeyTypeId,
@@ -185,6 +207,7 @@ impl PqKeystore {
                                     .into(),
                             ));
                         }
+                        Self::ensure_suri_respects_password(seed, password)?;
                         Zeroizing::new(seed.to_owned())
                     }
                     None => {
@@ -289,6 +312,7 @@ impl PqKeystore {
 
     pub fn insert(&self, key_type: KeyTypeId, suri: &str, public: &Public) -> Result<(), Error> {
         let pair = self.with_password(|password| {
+            Self::ensure_suri_respects_password(suri, password)?;
             Pair::from_string(suri, password)
                 .map_err(|_| Error::ValidationError("invalid SLH secret URI".into()))
         })?;
@@ -303,9 +327,12 @@ impl PqKeystore {
     #[allow(dead_code)]
     pub fn generate_new(&self, key_type: KeyTypeId, seed: Option<&str>) -> Result<Public, Error> {
         let (pair, phrase) = self.with_password(|password| match seed {
-            Some(seed) => Pair::from_string(seed, password)
-                .map(|pair| (pair, Zeroizing::new(seed.to_owned())))
-                .map_err(|_| Error::ValidationError("invalid SLH secret URI".into())),
+            Some(seed) => {
+                Self::ensure_suri_respects_password(seed, password)?;
+                Pair::from_string(seed, password)
+                    .map(|pair| (pair, Zeroizing::new(seed.to_owned())))
+                    .map_err(|_| Error::ValidationError("invalid SLH secret URI".into()))
+            }
             None => {
                 let (pair, phrase, _) = Pair::generate_with_phrase(password);
                 Ok((pair, Zeroizing::new(phrase)))
@@ -510,7 +537,10 @@ impl Keystore for PqKeystore {
                 let authority = PqAuthorityId::from_raw_vec(public).ok_or(())?;
                 let scheme = authority.scheme().ok_or(())?;
                 let secret = self
-                    .with_password(|password| Self::derive_pq_secret(scheme, suri, password))
+                    .with_password(|password| {
+                        Self::ensure_suri_respects_password(suri, password)?;
+                        Self::derive_pq_secret(scheme, suri, password)
+                    })
                     .map_err(|_| ())?;
                 if scheme.public_from_seed(&secret).as_deref() != Some(authority.raw_public_bytes())
                 {
@@ -1302,5 +1332,73 @@ mod tests {
             let again = store.generate_ml(AURA, scheme, Some(suri)).unwrap();
             assert_eq!(aura, again);
         }
+    }
+
+    #[test]
+    fn raw_hex_seed_imports_are_rejected_on_password_protected_keystore()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let password = Some(SecretString::from("validator-keystore-pass".to_owned()));
+        let store = PqKeystore::new(Arc::new(LocalKeystore::open(dir.path(), password.clone())?));
+        let raw_seed = format!("0x{}", hex::encode([0x42u8; 32]));
+        let raw_seed_with_path = format!("{raw_seed}//ml-dsa-44//aura");
+
+        for scheme in ALL_PQ_SCHEMES {
+            for candidate in [&raw_seed, &raw_seed_with_path] {
+                let err = store
+                    .generate_ml(AURA, scheme, Some(candidate))
+                    .expect_err("raw hex seed must be rejected when keystore password is set");
+                assert!(
+                    err.to_string().contains("keystore password"),
+                    "unexpected error for {scheme:?}: {err}"
+                );
+            }
+        }
+        // Keystore::insert (ML and SLH) and legacy generate_new must also reject raw seeds.
+        let secret = PqKeystore::derive_pq_secret(ConsensusSchemeId::MlDsa44, &raw_seed, None)?;
+        let ml_pub = PqAuthorityId::new(
+            ConsensusSchemeId::MlDsa44,
+            ConsensusSchemeId::MlDsa44
+                .public_from_seed(&secret)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(Keystore::insert(&store, ML_AURA_KEY_TYPE, &raw_seed, &ml_pub.encode()).is_err());
+        let slh_raw_seed = format!("0x{}", hex::encode([0x42u8; 48]));
+        let slh_pair = Pair::from_string(&slh_raw_seed, None).unwrap();
+        assert!(
+            store
+                .insert(AURA, &slh_raw_seed, &slh_pair.public())
+                .is_err()
+        );
+        assert!(store.generate_new(AURA, Some(&slh_raw_seed)).is_err());
+        // No files should have been persisted to disk.
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+
+        // Mnemonic import and random generation succeed and actually require the password to sign.
+        let mnemonic = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+        let imported = store.generate_ml(AURA, ConsensusSchemeId::MlDsa44, Some(mnemonic))?;
+        let random_key = store.generate_ml(GRANDPA, ConsensusSchemeId::MlDsa44, None)?;
+        assert!(store.has_keys(&[(imported.encode(), AURA), (random_key.encode(), GRANDPA)]));
+
+        // Reopening the same directory without the password must NOT be able to sign.
+        let passwordless = PqKeystore::new(Arc::new(LocalKeystore::open(dir.path(), None)?));
+        assert!(
+            passwordless
+                .sign_with(AURA, PQ_CRYPTO_ID, &imported.to_raw_vec(), b"seal")
+                .is_err()
+        );
+        assert!(
+            passwordless
+                .sign_with(GRANDPA, PQ_CRYPTO_ID, &random_key.to_raw_vec(), b"vote")
+                .is_err()
+        );
+
+        // Passwordless keystore still permits explicit raw-seed imports without ///password.
+        let open_dir = tempfile::tempdir()?;
+        let open_store = PqKeystore::new(Arc::new(LocalKeystore::open(open_dir.path(), None)?));
+        let open_key = open_store.generate_ml(AURA, ConsensusSchemeId::MlDsa44, Some(&raw_seed))?;
+        assert_eq!(open_key, ml_pub);
+        Ok(())
     }
 }

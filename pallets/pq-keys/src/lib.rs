@@ -1211,22 +1211,34 @@ pub mod pallet {
                     );
                     let had_native_binding = Self::is_bound(&account);
                     PqCommitmentOf::<T>::remove(&account);
+                    MigratedAccounts::<T>::remove(&account);
                     let mut synced_h160 = None;
                     let commitment_address = PqCommitmentH160OfAccount::<T>::take(&account);
-                    if let Some(committed_h160) =
-                        BindingH160OfAccount::<T>::get(&account).or(commitment_address)
+                    let binding_h160 = BindingH160OfAccount::<T>::get(&account);
+                    if let Some(prev_h160) = binding_h160
+                        && MigratedH160::<T>::get(prev_h160).as_ref() == Some(&account)
+                    {
+                        MigratedH160::<T>::remove(prev_h160);
+                    }
+                    if let Some(committed_h160) = binding_h160.or(commitment_address)
                         && !committed_h160.is_zero()
                         && !Self::is_evm_precompile(committed_h160)
                         && T::EvmAddressMapping::into_account_id(committed_h160) == account
                     {
                         PqCommitmentOfH160::<T>::remove(committed_h160);
                         PqCommitmentAccountOfH160::<T>::remove(committed_h160);
+                        MigratedH160::<T>::remove(committed_h160);
                         PqKeyOfH160::<T>::insert(committed_h160, &bound);
                         Self::index_binding_address(&account, committed_h160);
                         synced_h160 = Some(committed_h160);
                     }
                     let truncated =
                         sp_core::H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&account)[..20]);
+                    let truncated_was_migrated =
+                        MigratedH160::<T>::get(truncated).as_ref() == Some(&account);
+                    if truncated_was_migrated {
+                        MigratedH160::<T>::remove(truncated);
+                    }
                     let mut synced_alias = None;
                     if !truncated.is_zero()
                         && !Self::is_evm_precompile(truncated)
@@ -1234,7 +1246,7 @@ pub mod pallet {
                         && T::EvmAddressMapping::into_account_id(truncated) == account
                         && (PqKeyOfH160::<T>::contains_key(truncated)
                             || PqCommitmentOfH160::<T>::contains_key(truncated)
-                            || MigratedH160::<T>::get(truncated).as_ref() == Some(&account))
+                            || truncated_was_migrated)
                     {
                         PqCommitmentOfH160::<T>::remove(truncated);
                         PqCommitmentAccountOfH160::<T>::remove(truncated);
@@ -1286,6 +1298,21 @@ pub mod pallet {
                     let had_native_binding = Self::is_bound(&account);
                     PqCommitmentOf::<T>::remove(&account);
                     PqCommitmentOfH160::<T>::remove(address);
+                    MigratedAccounts::<T>::remove(&account);
+                    MigratedH160::<T>::remove(address);
+                    if let Some(prev_h160) = BindingH160OfAccount::<T>::get(&account)
+                        && prev_h160 != address
+                        && MigratedH160::<T>::get(prev_h160).as_ref() == Some(&account)
+                    {
+                        MigratedH160::<T>::remove(prev_h160);
+                    }
+                    let truncated =
+                        sp_core::H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&account)[..20]);
+                    if truncated != address
+                        && MigratedH160::<T>::get(truncated).as_ref() == Some(&account)
+                    {
+                        MigratedH160::<T>::remove(truncated);
+                    }
                     if let Some(prev_account) = PqCommitmentAccountOfH160::<T>::take(address)
                         && PqCommitmentH160OfAccount::<T>::get(&prev_account) == Some(address)
                     {
@@ -1379,11 +1406,13 @@ pub mod pallet {
         }
 
         pub fn is_migrated(account: &T::AccountId) -> bool {
-            MigratedAccounts::<T>::contains_key(account)
+            MigratedAccounts::<T>::contains_key(account) && !Self::is_bound(account)
         }
 
         pub fn is_h160_migrated(address: &sp_core::H160) -> bool {
             MigratedH160::<T>::contains_key(address)
+                && !PqKeyOfH160::<T>::contains_key(address)
+                && !PqCommitmentOfH160::<T>::contains_key(address)
         }
 
         fn ensure_can_migrate_h160_to_rotating(

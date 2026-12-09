@@ -1232,3 +1232,78 @@ fn binding_index_resumes_a_partial_page_scan_across_runtime_upgrades() {
         assert_eq!(StorageVersion::get::<PqKeys>(), StorageVersion::new(1));
     });
 }
+
+#[test]
+fn governance_recover_clears_migrated_v1_flags_for_native_and_h160() {
+    use pallet_evm::AddressMapping;
+
+    new_test_ext().execute_with(|| {
+        let replacement: frame_support::BoundedVec<_, MaxPublicKeyLen> =
+            key(21).0.try_into().unwrap();
+        let mapped = <Test as Config>::EvmAddressMapping::into_account_id;
+
+        // 1. Native V1 migrated account -> Native governance recovery clears MigratedAccounts.
+        let native = account(81);
+        MigratedAccounts::<Test>::insert(&native, ());
+        assert!(PqKeys::is_migrated(&native));
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(native.clone()),
+            PqScheme::MlDsa65,
+            replacement.clone(),
+        ));
+        assert!(!MigratedAccounts::<Test>::contains_key(&native));
+        assert!(!PqKeys::is_migrated(&native));
+        assert_eq!(PqKeyOf::<Test>::get(&native).unwrap().public, replacement);
+
+        // 2. H160 V1 migrated account -> Native recovery clears both MigratedAccounts and MigratedH160.
+        let h160_native = sp_core::H160::repeat_byte(0x41);
+        let mapped_native = mapped(h160_native);
+        MigratedAccounts::<Test>::insert(&mapped_native, ());
+        MigratedH160::<Test>::insert(h160_native, &mapped_native);
+        BindingH160OfAccount::<Test>::insert(&mapped_native, h160_native);
+        assert!(PqKeys::is_migrated(&mapped_native));
+        assert!(PqKeys::is_h160_migrated(&h160_native));
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(mapped_native.clone()),
+            PqScheme::MlDsa65,
+            replacement.clone(),
+        ));
+        assert!(!MigratedAccounts::<Test>::contains_key(&mapped_native));
+        assert!(!MigratedH160::<Test>::contains_key(h160_native));
+        assert!(!PqKeys::is_migrated(&mapped_native));
+        assert!(!PqKeys::is_h160_migrated(&h160_native));
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(h160_native).unwrap().public,
+            replacement
+        );
+
+        // 3. H160 V1 migrated account -> H160 recovery clears both MigratedAccounts and MigratedH160.
+        let h160_target = sp_core::H160::repeat_byte(0x42);
+        let mapped_target = mapped(h160_target);
+        MigratedAccounts::<Test>::insert(&mapped_target, ());
+        MigratedH160::<Test>::insert(h160_target, &mapped_target);
+        BindingH160OfAccount::<Test>::insert(&mapped_target, h160_target);
+        assert_ok!(PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::H160(h160_target),
+            PqScheme::MlDsa65,
+            replacement.clone(),
+        ));
+        assert!(!MigratedAccounts::<Test>::contains_key(&mapped_target));
+        assert!(!MigratedH160::<Test>::contains_key(h160_target));
+        assert!(!PqKeys::is_migrated(&mapped_target));
+        assert!(!PqKeys::is_h160_migrated(&h160_target));
+        assert_eq!(
+            PqKeyOfH160::<Test>::get(h160_target).unwrap().public,
+            replacement
+        );
+
+        // 4. Defense-in-depth: is_migrated / is_h160_migrated return false if a PQ key exists.
+        MigratedAccounts::<Test>::insert(&mapped_target, ());
+        MigratedH160::<Test>::insert(h160_target, &mapped_target);
+        assert!(!PqKeys::is_migrated(&mapped_target));
+        assert!(!PqKeys::is_h160_migrated(&h160_target));
+    });
+}

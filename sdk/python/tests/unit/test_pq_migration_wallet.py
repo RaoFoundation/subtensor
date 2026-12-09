@@ -1175,3 +1175,121 @@ def test_pre_freeze_mldsa44_binding_uses_chain_genesis(tmp_path, monkeypatch):
     assert call.params["scheme"] == "MlDsa44"
     assert len(call.params["pq_signature"]) == 2420
     assert pq.wallet_scheme(Wallet("dest", path=str(tmp_path))) == "ml-dsa-44"
+
+
+def test_pq_status_prefers_recovered_pq_binding_over_defunct_v1_migration(tmp_path, monkeypatch):
+    import asyncio
+
+    import bittensor_core
+    from typer.testing import CliRunner
+
+    from bittensor import seed_migration
+    from bittensor.cli.commands import wallet as commands
+    from bittensor.cli.main import app
+    from bittensor.sp_core import ss58_encode
+
+    source = Wallet("v1-src", path=str(tmp_path))
+    mini = bytes([0x55]) * 32
+    source.regenerate_coldkey(seed=mini, use_password=False, suppress=True)
+    address = source.coldkeypub.ss58_address
+    account_bytes = bytes(source.coldkeypub.public_key)
+
+    recovered_key = pq.keypair_class("ml-dsa-65").generate()
+    recovered_pub = bytes(recovered_key.public_key)
+    recovered_wallet = Wallet("v1-recovered", path=str(tmp_path))
+    pq.save_wallet(recovered_key, source, recovered_wallet, "pw", pq_key_type="ml-dsa-65")
+
+    rot_seed = bytes(bittensor_core.derive_hashed_v1_migration_seed(mini))
+    rot_kp = bittensor_core.Keypair.from_migrated_seed(
+        rot_seed, account_bytes, wallets.CRYPTO_HASHED
+    )
+    desc_bytes = bytes(rot_kp.hashed_descriptor)
+
+    class _FakeNativeSubstrate:
+        async def query(self, module, storage, params=None, **_kw):
+            if (module, storage) == ("PqKeys", "PqKeyOf"):
+                return {"scheme": "MlDsa65", "public": recovered_pub}
+            if (module, storage) == ("PqKeys", "MigratedAccounts"):
+                return ()
+            if (module, storage) == ("HashedAccounts", "Accounts"):
+                return {
+                    "descriptor": pq.rotating_descriptor_dict(desc_bytes),
+                    "generation": 2,
+                }
+            return None
+
+    class _FakeClient:
+        def __init__(self, raw):
+            self._substrate = SimpleNamespace(raw=raw)
+
+        async def query(self, item, params=None):
+            return await self._substrate.raw.query(item.container, item.name, params)
+
+    client = _FakeClient(_FakeNativeSubstrate())
+    details: list[tuple[str, dict]] = []
+    ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: recovered_wallet,
+        resolve_address=lambda _field, explicit=None: explicit or address,
+        dry_run=False,
+        output=SimpleNamespace(detail=lambda title, fields: details.append((title, fields))),
+        run=lambda callback: asyncio.run(callback(client)),
+    )
+    monkeypatch.setattr(commands, "ctx_of", lambda _: ctx)
+    monkeypatch.setattr(commands, "_unlock_options", lambda _: {})
+    monkeypatch.setattr(commands, "confirm_wallet", lambda *args, **kwargs: None)
+    result = CliRunner().invoke(app, ["wallet", "pq-status"])
+    assert result.exit_code == 0, result.exception
+    assert len(details) == 1
+    fields = details[0][1]
+    assert fields["address"] == address
+    assert fields["bound"] is True
+    assert fields["migrated"] is False
+    assert fields["scheme"] == "ml-dsa-65"
+    assert fields["pq_fingerprint"] == pq.fingerprint(recovered_pub)
+    assert fields["local_wallet_match"] is True
+    assert fields["rotating_scheme"] is None
+    assert fields["rotating_descriptor"] is None
+
+    # EVM pq-status must also prefer PqKeyOfH160 / PqKeyOf over defunct V1 records.
+    h160_bytes = bytes([0x66]) * 20
+    h160_hex = "0x" + h160_bytes.hex()
+    mapped_bytes = bytes(bittensor_core.evm_mapped_account(h160_bytes))
+    mapped_ss58 = ss58_encode(mapped_bytes)
+    evm_rot_kp = bittensor_core.Keypair.from_migrated_seed(
+        rot_seed, mapped_bytes, wallets.CRYPTO_HASHED
+    )
+    evm_desc_bytes = bytes(evm_rot_kp.hashed_descriptor)
+
+    class _FakeEvmSubstrate:
+        async def query(self, module, storage, params=None, **_kw):
+            if (module, storage) in (("PqKeys", "PqKeyOfH160"), ("PqKeys", "PqKeyOf")):
+                return {"scheme": "MlDsa65", "public": recovered_pub}
+            if (module, storage) == ("PqKeys", "MigratedH160"):
+                return mapped_ss58
+            if (module, storage) == ("PqKeys", "MigratedAccounts"):
+                return ()
+            if (module, storage) == ("HashedAccounts", "Accounts"):
+                return {
+                    "descriptor": pq.rotating_descriptor_dict(evm_desc_bytes),
+                    "generation": 1,
+                }
+            return None
+
+    evm_details: list[tuple[str, dict]] = []
+    evm_client = SimpleNamespace(_substrate=SimpleNamespace(raw=_FakeEvmSubstrate()))
+    evm_ctx = SimpleNamespace(
+        output=SimpleNamespace(detail=lambda title, fields: evm_details.append((title, fields))),
+        run=lambda callback: asyncio.run(callback(evm_client)),
+    )
+    seed_migration.h160_status(evm_ctx, h160_hex)
+    assert len(evm_details) == 1
+    evm_fields = evm_details[0][1]
+    assert evm_fields["bound"] is True
+    assert evm_fields["migrated"] is False
+    assert evm_fields["scheme"] == "MlDsa65"
+    assert evm_fields["pq_fingerprint"] == pq.fingerprint(recovered_pub)
+    assert evm_fields["rotating_scheme"] is None
+    assert evm_fields["rotating_descriptor"] is None
+    assert "use PQ-signed evm_call" in evm_fields["note"]
+    assert "HashedAccounts V1" not in evm_fields["note"]

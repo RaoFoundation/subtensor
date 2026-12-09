@@ -2817,7 +2817,6 @@ def h160_status(app_ctx, address: str):
         if isinstance(hashed_account, dict) and hashed_account.get("generation") is not None
         else None
     )
-    migrated_active = migrated_h160 and migrated_native and rotating_desc is not None
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
@@ -2830,6 +2829,21 @@ def h160_status(app_ctx, address: str):
         and pq.public_bytes(mirrored.get("public")) == public
     )
     committed = isinstance(commitment, dict)
+    pq_bound_active = (
+        public is not None
+        or committed
+        or (isinstance(mirrored, dict) and mirrored.get("public") is not None)
+        or isinstance(mirrored_commitment, dict)
+    )
+    migrated_active = (
+        bool(migrated_h160)
+        and bool(migrated_native)
+        and rotating_desc is not None
+        and not pq_bound_active
+    )
+    active_rotating_desc = None if pq_bound_active else rotating_desc
+    active_rotating_scheme = None if pq_bound_active else rotating_scheme
+    active_rotating_generation = None if pq_bound_active else rotating_generation
     commitments_equal = committed and commitment == mirrored_commitment
     commitment_links_match = committed and h160_commitment_links_match(
         link_account, link_h160, mapped_ss58, address
@@ -2933,10 +2947,10 @@ def h160_status(app_ctx, address: str):
             "evm_alias": is_evm_alias,
             "is_contract": has_contract_code,
             "migrated": migrated_active,
-            "rotating_scheme": rotating_scheme,
-            "rotating_generation": rotating_generation,
-            "rotating_descriptor": "0x" + rotating_desc.hex()
-            if rotating_desc is not None
+            "rotating_scheme": active_rotating_scheme,
+            "rotating_generation": active_rotating_generation,
+            "rotating_descriptor": "0x" + active_rotating_desc.hex()
+            if active_rotating_desc is not None
             else None,
             "bound": migrated_active or public is not None or committed,
             "scheme": (

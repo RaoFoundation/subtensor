@@ -3851,12 +3851,18 @@ def pq_status(
         if isinstance(hashed_account, dict) and hashed_account.get("generation") is not None
         else None
     )
-    migrated_active = migrated_flag is not None and rotating_desc is not None
     public = (
         pq.public_bytes(bound["public"])
         if isinstance(bound, dict) and bound.get("public") is not None
         else None
     )
+    pq_bound_active = public is not None or isinstance(commitment, dict)
+    migrated_active = (
+        migrated_flag is not None and rotating_desc is not None and not pq_bound_active
+    )
+    active_rotating_desc = None if pq_bound_active else rotating_desc
+    active_rotating_scheme = None if pq_bound_active else rotating_scheme
+    active_rotating_generation = None if pq_bound_active else rotating_generation
     commit_alg = None
     if isinstance(commitment, dict):
         raw_alg = commitment.get("alg")
@@ -3977,9 +3983,11 @@ def pq_status(
         "address": address,
         "bound": migrated_active or public is not None or commitment is not None,
         "migrated": migrated_active,
-        "rotating_scheme": rotating_scheme,
-        "rotating_generation": rotating_generation,
-        "rotating_descriptor": "0x" + rotating_desc.hex() if rotating_desc is not None else None,
+        "rotating_scheme": active_rotating_scheme,
+        "rotating_generation": active_rotating_generation,
+        "rotating_descriptor": (
+            "0x" + active_rotating_desc.hex() if active_rotating_desc is not None else None
+        ),
         "scheme": scheme,
         "algorithm": commit_alg,
         "commitment": commitment.get("hash") if isinstance(commitment, dict) else None,
