@@ -241,19 +241,23 @@ async def test_coldkey_swap_direction(source, destination):
         assert await run.stake(old, hot, 1) == 0
         assert await run.stake(new, hot, 1) == alpha
         debited = 0
+        refunded = 0
         for event in executed.events:
             if event["module_id"] != "Balances":
                 continue
             attributes = event["attributes"]
+            if attributes.get("who") == new.ss58_address and event["event_id"] == "Deposit":
+                refunded += attributes["amount"]
             if attributes.get("who") != old.ss58_address:
                 continue
             if event["event_id"] == "Withdraw":
                 debited += attributes["amount"]
             elif event["event_id"] == "Deposit":
                 debited -= attributes["amount"]
+        assert refunded > 0
         assert (await run.balance(old))["data"]["free"] == 0
         assert (await run.balance(new))["data"]["free"] == (
-            new_before["data"]["free"] + old_before["data"]["free"] - debited
+            new_before["data"]["free"] + old_before["data"]["free"] - debited + refunded
         )
         await run.prove_spending(new)
         for netuid, amount in [(0, held), (1, alpha)]:

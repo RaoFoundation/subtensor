@@ -29,6 +29,7 @@ from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
 from ..settings import BLOCKTIME
+from ..sp_core import Keypair
 from ..timelock import format_duration
 from .context import AppContext
 
@@ -821,8 +822,11 @@ def _verify_protected_swap_block(
         raise typer.Exit(2)
 
 
-def _controller_can_pay_swap(app_ctx: AppContext, controller_ss58: str) -> bool:
-    """Whether the controller's free balance covers the coldkey swap cost and stays alive."""
+def _require_controller_swap_funds(
+    app_ctx: AppContext, controller_ss58: str, destination: str, wallet_name: str
+) -> None:
+    from .. import config as cfg
+
     controller = _account_identity(controller_ss58)
 
     async def _read(client):
@@ -831,9 +835,30 @@ def _controller_can_pay_swap(app_ctx: AppContext, controller_ss58: str) -> bool:
         cost = await view.constant(constants.SubtensorModule.KeySwapCost)
         account = await view.query(st.System.Account, [controller])
         free = int((account or {}).get("data", {}).get("free", 0))
-        return free >= int(existential) + int(cost)
+        minimum = int(existential) + int(cost)
+        if free < minimum:
+            return "the controller cannot pay the coldkey swap cost"
+        if cfg.get_multisig(wallet_name) is not None:
+            # The executing member pays the outer fee; the controller pays the swap cost.
+            return None
+        public = (
+            Keypair(ss58_address=controller)
+            if app_ctx.uses_external_signer()
+            else app_ctx.wallet().coldkeypub
+        )
+        substrate = client._substrate
+        call = await SwapColdkey(new_coldkey_ss58=destination).build(substrate, None)
+        fee = await substrate.estimate_fee(call, public)
+        if free < minimum + fee.rao:
+            return f"the controller cannot cover the coldkey swap's upfront fee ({fee})"
+        return None
 
-    return app_ctx.run(_read)
+    error = app_ctx.run(_read)
+    if error:
+        app_ctx.output.error(
+            error, help=f"fund it, then re-run `btcli proxy protect --wallet {wallet_name}`"
+        )
+        raise typer.Exit(2)
 
 
 def _mark_announcement_from_submit(
@@ -1971,6 +1996,8 @@ def _protect_create(
         }
 
     if not pure_ss58:
+        # A same-length placeholder gives the fee quote before a destination exists.
+        _require_controller_swap_funds(app_ctx, controller_ss58, controller_ss58, wallet_name)
 
         def _save_creation_receipt(result):
             nonlocal pure_ss58, create_meta
@@ -2169,16 +2196,8 @@ def _protect_create(
             record = {**record, "coldkey_swap": {"status": swap_status}}
             pa.upsert_protected(record)
 
-    # A swap that fails for want of its cost can still leave the controller looking migrated,
-    # so an owed swap starts only from a controller that can pay it.
-    if swap_status != "swapped" and not _controller_can_pay_swap(app_ctx, controller_ss58):
-        app_ctx.output.error(
-            "the controller cannot pay the coldkey swap cost",
-            help=f"fund it, then re-run `btcli proxy protect --wallet {wallet_name}`",
-        )
-        raise typer.Exit(2)
-
     if swap_status != "swapped":
+        _require_controller_swap_funds(app_ctx, controller_ss58, pure_ss58, wallet_name)
         app_ctx.output.message(
             "[bold red]WARNING: the coldkey migration moves ALL available TAO to the pure "
             "account. Its controller will need a separate top-up AFTER migration to pay "

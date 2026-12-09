@@ -720,6 +720,33 @@ async def test_unwatched_finalized_progress_recovers_from_a_later_account_reset(
     assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 5]
 
 
+async def test_unwatched_reaping_releases_an_expired_nonce_below_the_next_candidate():
+    conn = SubstrateConnection("ws://unused.invalid")
+    request = conn._session.request = AsyncMock(return_value="0xsubmitted")
+    request_nonce = AsyncMock(return_value=0)
+    finalized_height = AsyncMock(return_value=104)
+    conn._nonces = NonceCache(
+        SimpleNamespace(request=request_nonce),
+        finalized_account=AsyncMock(return_value=(105, 0)),
+        finalized_height=finalized_height,
+    )
+    for nonce in range(3):
+        assert await conn._nonces.reserve("account", managed=True) == nonce
+        deadline = 105 if nonce == 2 else 112
+        conn._nonces.track_mortal_submission("account", nonce, 1, deadline).finish()
+        tx = SignedExtrinsic(b"test", "0x1", "account", nonce, mortal_era_deadline=deadline)
+        await conn.submit_extrinsic(tx, wait_for_inclusion=False, wait_for_finalization=False)
+
+    request.assert_awaited_with("author_submitExtrinsic", ["0x74657374"])
+    # No account nonce advanced in a sample: the last transaction reaped the
+    # account, which has since been funded again. A newer signer owns nonce 3.
+    assert await conn._nonces.reserve("account", managed=True) == 3
+    finalized_height.return_value = 105
+    assert await conn.get_account_next_index("account") == 2
+    finalized_height.return_value = 112
+    assert [await conn.get_account_next_index("account") for _ in range(3)] == [0, 1, 4]
+
+
 @pytest.mark.parametrize("deadline", [None, 110])
 async def test_finalized_nonce_cleanup_keeps_live_signatures_through_reaping(deadline, monkeypatch):
     request = AsyncMock(return_value=3)

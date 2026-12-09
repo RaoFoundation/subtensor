@@ -28,7 +28,6 @@ import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import blake2b
-from itertools import chain
 from typing import Any, Optional
 from weakref import WeakValueDictionary
 
@@ -478,8 +477,14 @@ class NonceCache:
     ) -> int:
         if self._finalized_height is None:
             return observed
+        owners = self._mortal.get(address, {})
+        replacements = self._replacements.get(address, {})
+        # An unwatched transaction can reap the account without leaving an
+        # inclusion receipt. Its reserved nonce may sit below the next candidate.
         deadlines = (
-            self._reusable_after(address, nonce) for nonce in chain((observed,), candidate)
+            self._reusable_after(address, nonce)
+            for nonce in owners.keys() | replacements.keys()
+            if observed <= nonce < candidate.stop
         )
         blocked_until = min(
             (deadline for deadline in deadlines if deadline is not None), default=None
@@ -500,8 +505,6 @@ class NonceCache:
                     self._forget_expired_consumed_nonces(address, consumed_before, account_height)
         except SubstrateRequestException:
             return observed
-        owners = self._mortal.get(address, {})
-        replacements = self._replacements.get(address, {})
         for nonce in owners.keys() | replacements.keys():
             deadline = self._reusable_after(address, nonce)
             if nonce >= observed and deadline is not None and deadline <= finalized:

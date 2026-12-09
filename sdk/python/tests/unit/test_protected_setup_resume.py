@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 import typer
 
+from bittensor import Balance
 from bittensor import config as cfg
 from bittensor import protected_account as pa
 from bittensor import proxy_announcements as ann
@@ -23,6 +24,7 @@ from bittensor.sp_core import Keypair
 GENESIS = "0x" + "e1" * 32
 EXISTENTIAL_DEPOSIT = 500
 KEY_SWAP_COST = 10**8
+SWAP_FEE = 628_138_775
 
 
 class _SetupChain:
@@ -75,6 +77,14 @@ class _SetupChain:
 
     async def spec_version(self):
         return 500
+
+    async def compose(self, call):
+        return call
+
+    async def estimate_fee(self, call, public):
+        assert tuple(call)[:2] == ("SubtensorModule", "swap_coldkey")
+        assert public.ss58_address == self.controller
+        return Balance.from_rao(SWAP_FEE)
 
     async def events(self, block_hash):
         height = int(str(block_hash), 16)
@@ -252,7 +262,8 @@ def setup_context(tmp_path, monkeypatch):
     monkeypatch.setenv("BTCLI_PROTECTED_PATH", str(tmp_path / "protected.json"))
     monkeypatch.setenv("BTCLI_PROXY_ANNOUNCEMENTS_PATH", str(tmp_path / "announcements.json"))
     monkeypatch.setenv("BTCLI_PROXIES_PATH", str(tmp_path / "proxies.json"))
-    controller = Keypair.create_from_seed(bytes([111]) * 32, 1).ss58_address
+    public = Keypair.create_from_seed(bytes([111]) * 32, 1)
+    controller = public.ss58_address
     chain = _SetupChain(controller)
     output = SimpleNamespace(messages=[], errors=[], json_mode=True)
     output.message = output.messages.append
@@ -267,7 +278,7 @@ def setup_context(tmp_path, monkeypatch):
         output=output,
     )
     monkeypatch.setattr(ctx, "run", lambda fn: asyncio.run(fn(chain)))
-    monkeypatch.setattr(ctx, "wallet", lambda: SimpleNamespace())
+    monkeypatch.setattr(ctx, "wallet", lambda: SimpleNamespace(coldkeypub=public))
     monkeypatch.setattr(ctx, "resolve_address", lambda _param, value: value or controller)
     monkeypatch.setattr(ctx, "submit", chain.submit)
     monkeypatch.setattr(prompt, "confirm_wallet", lambda *_a, **_kw: "owner")
@@ -659,7 +670,8 @@ def test_unfunded_controller_is_not_mistaken_for_a_migrated_one(setup_context, f
         _protect(ctx)
     assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
     assert not _submitted(chain, "swap_coldkey")
-    assert _record()["coldkey_swap"] == {"status": "pending"}
+    assert not _submitted(chain, "create_pure_proxy")
+    assert _record() is None
 
 
 @pytest.mark.parametrize("status", ["announced", "submitted"])
@@ -870,3 +882,13 @@ def test_protect_rejects_pre_v500_before_creating_a_pure_proxy(setup_context, mo
     assert "require runtime v500" in ctx.output.errors[-1]
     assert not chain.submitted
     assert not pa.load_protected()
+
+
+def test_upfront_swap_fee_is_checked_before_creating_pure_proxy(setup_context):
+    ctx, chain = setup_context
+    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST + SWAP_FEE - 1
+    with pytest.raises(typer.Exit):
+        _protect(ctx)
+    assert "upfront fee" in ctx.output.errors[-1]
+    assert not chain.submitted
+    assert _record() is None
