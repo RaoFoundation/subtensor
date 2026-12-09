@@ -683,11 +683,21 @@ jobs:
   tweet-thread:
     name: Post release thread to X
     needs: [check, release]
+    # A manual dispatch retries posting when an earlier scheduled watcher
+    # finalized the release. The finalized release target, immutable tag,
+    # mainnet mirror, and on-chain code hash were checked by `check`.
     if: >-
-      success() &&
+      always() &&
+      !cancelled() &&
       github.event_name == 'workflow_dispatch' &&
       inputs.tweet == true &&
-      needs.release.outputs.finalized == 'true'
+      needs.check.outputs.sha != '' &&
+      (
+        (needs.release.result == 'success' &&
+         needs.release.outputs.finalized == 'true') ||
+        (needs.check.outputs.release_needed == 'false' &&
+         needs.release.result == 'skipped')
+      )
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 10
@@ -698,29 +708,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Read the release summary
+      - name: Revalidate finalized runtime
+        env:
+          EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
+          EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
+        run: .github/scripts/mainnet-finalized-runtime.sh
+      - name: Render the finalized release thread
         env:
           GH_TOKEN: ${{ github.token }}
           SPEC: ${{ needs.check.outputs.spec_version }}
           SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$SHA"
-          notes=".github/release-notes/runtime/${SPEC}.json"
-          git cat-file -e "${SHA}:${notes}" || { echo "Missing ${notes} at ${SHA}"; exit 1; }
-          git show "${SHA}:${notes}" | jq -er '.summary | select(length > 0)' > summary.txt
-          gh release view "v${SPEC}" --repo "$GITHUB_REPOSITORY" --json url --jq .url > release-url.txt
-      - name: Render the release thread
-        env:
-          SPEC: ${{ needs.check.outputs.spec_version }}
-        run: |
-          python3 .github/release-tweet/build-thread.py \
-            --version "v${SPEC}" \
-            --spec-version " (spec ${SPEC})" \
-            --release-url "$(cat release-url.txt)" \
-            --summary-file summary.txt \
-            --notes-url "https://docs.bittensor.com/releases/v${SPEC}-upgrade" \
-            --output tweets.json
+          .github/release-tweet/render-release-thread.sh "$SPEC" "$SHA"
           jq -r 'to_entries[] | "Tweet \(.key + 1):\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
       - name: Send the thread to the release Worker
         env:
