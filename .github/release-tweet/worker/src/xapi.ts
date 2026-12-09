@@ -112,6 +112,7 @@ export async function postThread(
       res = await fetchFn(X_TWEETS_URL, {
         method: "POST",
         headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+        redirect: "manual",
         body: JSON.stringify(payload),
       });
       raw = await res.text();
@@ -132,7 +133,7 @@ export async function postThread(
     if (!res.ok || !json.data?.id) {
       const why = [json.title, json.detail].filter(Boolean).join(": ") || `http ${res.status}`;
       // A 4xx response establishes rejection; transport, 5xx, or malformed success may still have committed.
-      const uncertain = res.status >= 500 || (res.ok && !json.data?.id);
+      const uncertain = res.status < 400 || res.status >= 500 || (res.ok && !json.data?.id);
       const outcome = uncertain ? "had an uncertain outcome; reconcile it on X before retrying" : `was rejected: ${why}`;
       throw new ThreadPostError(`posting tweet ${posted.length + 1} of ${tweets.length} ${outcome}`, res.status, posted, uncertain);
     }

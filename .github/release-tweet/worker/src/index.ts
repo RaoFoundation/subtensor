@@ -69,25 +69,34 @@ export class ReleaseTokens {
     this.env = env;
   }
 
-  async fetch(): Promise<Response> {
+  async fetch(request?: Request | string): Promise<Response> {
     if (this.operation) return json({ error: "a token refresh is already in progress" }, 409);
-    const operation = this.refresh();
+    const reset = typeof request === "string" ? false : request?.method === "DELETE";
+    const operation = this.refresh(reset);
     this.operation = operation;
     try {
       return await operation;
+    } catch (error) {
+      return errorResponse(error);
     } finally {
       if (this.operation === operation) this.operation = null;
     }
   }
 
-  private async refresh(): Promise<Response> {
+  private async refresh(reset = false): Promise<Response> {
+    if (reset) {
+      await this.state.storage.delete("tokens");
+      return json({ reset: true });
+    }
     const stored = await this.state.storage.get<StoredTokens>("tokens");
     if (stored?.uncertain) {
       return json({ error: "the last refresh had an uncertain outcome; reconcile the X session before retrying" }, 409);
     }
-    if (stored) await this.state.storage.put("tokens", { ...stored, uncertain: true });
     const current = stored?.current ?? (await this.env.TOKENS.get(KEY_CURRENT));
     if (!current) throw new XError("no refresh token stored in the Durable Object or seed KV", 500);
+    // Persist even the KV-seeded first attempt before contacting X.
+    const pending = { current, previous: stored?.previous, uncertain: true };
+    await this.state.storage.put("tokens", pending);
     const candidates = [current, stored?.previous].filter((token): token is string => typeof token === "string");
     let lastError: unknown = null;
     for (const candidate of new Set(candidates)) {
@@ -95,6 +104,9 @@ export class ReleaseTokens {
       try {
         pair = await refreshAccessToken(xClient(this.env), candidate);
       } catch (error) {
+        if (!(error instanceof XError) || error.status < 400 || error.status >= 500) {
+          throw new XError("token refresh had an uncertain outcome; reconcile and reseed the X session", 502);
+        }
         lastError = error;
         continue;
       }
@@ -102,10 +114,8 @@ export class ReleaseTokens {
       await this.state.storage.put("tokens", next);
       return json(pair);
     }
-    if (stored) {
-      // A definitive rejection of the current token leaves a safely retryable previous-token fallback.
-      await this.state.storage.put("tokens", { ...stored, uncertain: false });
-    }
+    // Every candidate was definitively rejected; the durable marker can be cleared safely.
+    await this.state.storage.put("tokens", { current, previous: stored?.previous, uncertain: false });
     throw lastError instanceof Error ? lastError : new XError("token refresh failed", 502);
   }
 }
@@ -312,6 +322,12 @@ export default {
     const { pathname } = new URL(request.url);
     if (pathname === "/thread" && ["POST", "DELETE"].includes(request.method)) return handleThread(request, env);
     if (pathname === "/admin/check" && request.method === "POST") return handleAdminCheck(request, env);
+    if (pathname === "/admin/reseed" && request.method === "POST") {
+      const token = bearer(request);
+      if (!token || !env.ADMIN_TOKEN || !(await secretEquals(token, env.ADMIN_TOKEN))) return json({ error: "unauthorized" }, 401);
+      if (!(await env.TOKENS.get(KEY_CURRENT))) return json({ error: "put a fresh refresh_token in seed KV first" }, 400);
+      return env.RELEASE_TOKENS.get(env.RELEASE_TOKENS.idFromName("release-tokens")).fetch(new Request("https://release-tokens.internal/", { method: "DELETE" }));
+    }
     if (pathname === "/healthz" && request.method === "GET") return json({ ok: true });
     return json({ error: "not found" }, 404);
   },

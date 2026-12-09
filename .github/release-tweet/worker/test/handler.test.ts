@@ -78,6 +78,7 @@ function makeEnv(): Env & { store: Map<string, string> } {
       tokens ??= new ReleaseTokens({ storage: {
         get: async (k: string) => tokenValues.get(k),
         put: async (k: string, v: unknown) => void tokenValues.set(k, v),
+        delete: async (k: string) => void tokenValues.delete(k),
       } } as DurableObjectState, env);
       return tokens;
     },
@@ -315,8 +316,42 @@ test("the last tweet ID and completion are one durable checkpoint", async () => 
   assert.equal(stored?.progress.posted.length, 1);
 });
 
-test("the shared token object serializes refresh across callers", async () => {
+test("an ambiguous token refresh holds until an admin reseeds", async () => {
   resetJwksCache();
+  installFetch({ posts: [], replies: [], failOnPost: null });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/oauth2/token")) throw new Error("response lost after rotation");
+    return original(url, init);
+  }) as typeof fetch;
+  const env = makeEnv();
+  const stub = env.RELEASE_TOKENS.get("shared") as ReleaseTokens;
+  assert.equal((await stub.fetch()).status, 502);
+  assert.equal((await stub.fetch()).status, 409);
+  const reseed = await worker.fetch(new Request("https://w/admin/reseed", { method: "POST", headers: { authorization: "Bearer admin" } }), env);
+  assert.equal(reseed.status, 200);
+  assert.equal((await stub.fetch()).status, 502);
+});
+
+test("a tweet-create redirect is uncertain, not a rejection", async () => {
+  resetJwksCache();
+  installFetch({ posts: [], replies: [], failOnPost: null });
+  const original = globalThis.fetch;
+  let createRedirect = "";
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/2/tweets")) {
+      createRedirect = String(init?.redirect);
+      return new Response(null, { status: 302, headers: { location: "https://example.com/not-x" } });
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  const env = makeEnv();
+  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 502);
+  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 409);
+  assert.equal(createRedirect, "manual");
+});
+
+test("the shared token object serializes refresh across callers", async () => {  resetJwksCache();
   const calls: Calls = { posts: [], replies: [], failOnPost: null };
   installFetch(calls);
   const env = makeEnv();

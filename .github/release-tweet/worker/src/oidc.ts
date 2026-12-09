@@ -20,10 +20,15 @@ interface Jwk {
 
 const CLOCK_SKEW_SECONDS = 60;
 const JWKS_TTL_MS = 10 * 60 * 1000;
+const UNKNOWN_KID_REFRESH_COOLDOWN_MS = 60 * 1000;
 let jwksCache: { fetchedAt: number; keys: Jwk[] } | null = null;
+let jwksRefresh: Promise<Jwk[]> | null = null;
+let lastUnknownKidRefreshAt = -Infinity;
 
 export function resetJwksCache(): void {
   jwksCache = null;
+  jwksRefresh = null;
+  lastUnknownKidRefreshAt = -Infinity;
 }
 
 function b64urlToBytes(s: string): Uint8Array {
@@ -43,12 +48,26 @@ function parseJson(bytes: Uint8Array): Record<string, unknown> {
 async function getKeys(fetchFn: FetchFn, forceRefresh: boolean): Promise<Jwk[]> {
   const now = Date.now();
   if (!forceRefresh && jwksCache && now - jwksCache.fetchedAt < JWKS_TTL_MS) return jwksCache.keys;
-  const res = await fetchFn(GITHUB_JWKS_URL);
-  if (!res.ok) throw new Error(`jwks fetch failed: ${res.status}`);
-  const body = (await res.json()) as { keys?: Jwk[] };
-  if (!Array.isArray(body.keys)) throw new Error("jwks malformed");
-  jwksCache = { fetchedAt: now, keys: body.keys };
-  return body.keys;
+  if (forceRefresh && now - lastUnknownKidRefreshAt < UNKNOWN_KID_REFRESH_COOLDOWN_MS) {
+    if (jwksCache) return jwksCache.keys;
+    throw new Error("unknown-key refresh is cooling down");
+  }
+  if (jwksRefresh) return jwksRefresh;
+  if (forceRefresh) lastUnknownKidRefreshAt = now;
+  const operation = (async () => {
+    const res = await fetchFn(GITHUB_JWKS_URL);
+    if (!res.ok) throw new Error(`jwks fetch failed: ${res.status}`);
+    const body = (await res.json()) as { keys?: Jwk[] };
+    if (!Array.isArray(body.keys)) throw new Error("jwks malformed");
+    jwksCache = { fetchedAt: Date.now(), keys: body.keys };
+    return body.keys;
+  })();
+  jwksRefresh = operation;
+  try {
+    return await operation;
+  } finally {
+    if (jwksRefresh === operation) jwksRefresh = null;
+  }
 }
 
 export class OidcError extends Error {}

@@ -31,7 +31,19 @@ npx wrangler secret put X_CLIENT_SECRET
 npx wrangler secret put ADMIN_TOKEN
 ```
 
-The initial X refresh token must be stored under `refresh_token` in the configured KV namespace by the Worker operator.
+The initial X refresh token must be stored under `refresh_token` in the configured KV namespace by the Worker operator. If the token object reports an uncertain refresh, revoke the old X session and obtain a fresh refresh token. Replace the KV seed, clear the old token-object state with the admin-only reseed endpoint, then run the read-only admin check before allowing a live post:
+
+```sh
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'https://bittensor-release-tweet.inti-gate.workers.dev/admin/reseed'
+
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'https://bittensor-release-tweet.inti-gate.workers.dev/admin/check'
+```
+
+The reseed endpoint requires a nonempty KV seed and never calls X or posts. `/admin/check` then refreshes through the shared object and performs only the read-only `/users/me` request.
 
 To deliberately repost or reset a release after manually reconciling its visible X thread, clear both the Durable Object state and its `posted:v<spec>` KV mirror with the admin-only endpoint. Do not merely delete the KV key; it is not authoritative. This permits duplicate public posts, so use it only after the old thread has been accounted for:
 
