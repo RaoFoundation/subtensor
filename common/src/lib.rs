@@ -23,6 +23,7 @@ pub use transaction_error::*;
 
 use frame_support::weights::WeightMeter;
 
+pub mod crowdloan_context;
 mod currency;
 mod evm_context;
 mod proxy;
