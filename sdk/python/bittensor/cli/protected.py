@@ -837,8 +837,10 @@ def _require_controller_swap_funds(
     wallet_name: str,
     *,
     create_pure: CreatePureProxy | None = None,
+    allow_announcements: int = 0,
 ) -> None:
     from .. import config as cfg
+    from ..protected_funding import announcement_reserve
 
     controller = _account_identity(controller_ss58)
 
@@ -854,7 +856,7 @@ def _require_controller_swap_funds(
             return "the controller cannot pay the coldkey swap cost"
 
         multisig = cfg.get_multisig(wallet_name)
-        if multisig is not None and create_pure is None:
+        if multisig is not None and create_pure is None and allow_announcements == 0:
             return None
         public = (
             Keypair(ss58_address=controller)
@@ -891,6 +893,33 @@ def _require_controller_swap_funds(
                 minimum += (await substrate.estimate_fee(call, public)).rao
             if free < minimum:
                 return "the controller cannot fund both pure proxy creation and the coldkey swap"
+
+        if allow_announcements > 0:
+            existing_announcements = await view.query(st.Proxy.Announcements, [controller])
+            pending, deposit = existing_announcements or ([], 0)
+            ann_base = int(await view.constant(constants.Proxy.AnnouncementDepositBase))
+            ann_factor = int(await view.constant(constants.Proxy.AnnouncementDepositFactor))
+            minimum += announcement_reserve(
+                announcement_count=len(pending),
+                announcement_deposit=int(deposit),
+                deposit_base=ann_base,
+                deposit_factor=ann_factor,
+                additional=allow_announcements,
+            )
+            if multisig is None:
+                announce_call = await AnnounceProxyCall(
+                    real_ss58=destination, call_hash="0x" + "00" * 32
+                ).build(substrate, None)
+                minimum += (
+                    allow_announcements * (await substrate.estimate_fee(announce_call, public)).rao
+                )
+            if free < minimum:
+                return (
+                    "the controller cannot fund pure proxy creation, allow announcements, "
+                    "and the coldkey swap"
+                    if create_pure is not None
+                    else "the controller cannot fund the allow announcements and the coldkey swap"
+                )
         return None
 
     error = app_ctx.run(_read)
@@ -2044,7 +2073,12 @@ def _protect_create(
         create_pure = CreatePureProxy(proxy_type="Any", delay=delay_blocks, index=0)
         # A same-length placeholder gives the fee quote before a destination exists.
         _require_controller_swap_funds(
-            app_ctx, controller_ss58, controller_ss58, wallet_name, create_pure=create_pure
+            app_ctx,
+            controller_ss58,
+            controller_ss58,
+            wallet_name,
+            create_pure=create_pure,
+            allow_announcements=len(allow_types),
         )
 
         def _save_creation_receipt(result):

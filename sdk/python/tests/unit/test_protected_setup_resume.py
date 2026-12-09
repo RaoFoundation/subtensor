@@ -28,6 +28,9 @@ SWAP_FEE = 628_138_775
 PURE_PROXY_BASE = 100_000
 PURE_PROXY_FACTOR = 20_000
 PURE_PROXY_FEE = 60_000
+ANNOUNCE_BASE = 36_000
+ANNOUNCE_FACTOR = 68_000
+ANNOUNCE_FEE = 40_000
 
 
 class _SetupChain:
@@ -38,6 +41,7 @@ class _SetupChain:
         )
         self.grants = []
         self.announcements = []
+        self.announcement_deposit = 0
         self.payloads = {}
         self.submitted = []
         self.fail_allow = None
@@ -93,6 +97,8 @@ class _SetupChain:
         pallet, function = tuple(call)[:2]
         if (pallet, function) == ("Proxy", "create_pure"):
             return Balance.from_rao(PURE_PROXY_FEE)
+        if (pallet, function) == ("Proxy", "announce"):
+            return Balance.from_rao(ANNOUNCE_FEE)
         assert (pallet, function) == ("SubtensorModule", "swap_coldkey")
         return Balance.from_rao(SWAP_FEE)
 
@@ -120,6 +126,8 @@ class _SetupChain:
         assert params == [self.controller]
         if (item[0], item[1]) == ("System", "Account"):
             return {"data": {"free": self.free}}
+        if (item[0], item[1]) == ("Proxy", "Announcements"):
+            return (deepcopy(self.announcements), self.announcement_deposit)
         assert (item[0], item[1]) in (
             ("SubtensorModule", "StakingHotkeys"),
             ("SubtensorModule", "OwnedHotkeys"),
@@ -137,6 +145,8 @@ class _SetupChain:
             ("HashedAccounts", "MlDsaRegistrationDeposit"): None,
             ("Proxy", "ProxyDepositBase"): PURE_PROXY_BASE,
             ("Proxy", "ProxyDepositFactor"): PURE_PROXY_FACTOR,
+            ("Proxy", "AnnouncementDepositBase"): ANNOUNCE_BASE,
+            ("Proxy", "AnnouncementDepositFactor"): ANNOUNCE_FACTOR,
         }[key]
 
     def swap_coldkey(self, *, old=None, new=None, block=None, failed=False):
@@ -214,6 +224,8 @@ class _SetupChain:
             self.announcements.append(
                 {"real": self.pure, "call_hash": intent.call_hash, "height": 100}
             )
+            new_deposit = ANNOUNCE_BASE + ANNOUNCE_FACTOR * len(self.announcements)
+            self.announcement_deposit = max(self.announcement_deposit, new_deposit)
             if self.lose_allow_receipt is not None and self.lose_allow_receipt == payload.get(
                 "proxy_type"
             ):
@@ -928,6 +940,33 @@ def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balan
     else:
         _protect(ctx)
         assert len(_submitted(chain, "create_pure_proxy")) == 1
+        assert len(_submitted(chain, "swap_coldkey")) == 1
+
+
+@pytest.mark.parametrize("shortfall", [ANNOUNCE_BASE + ANNOUNCE_FACTOR + ANNOUNCE_FEE, 1, 0])
+def test_initial_budget_includes_allow_announcement_fee_and_reserve(setup_context, shortfall):
+    ctx, chain = setup_context
+    chain.free = (
+        EXISTENTIAL_DEPOSIT
+        + KEY_SWAP_COST
+        + SWAP_FEE
+        + PURE_PROXY_BASE
+        + PURE_PROXY_FACTOR
+        + PURE_PROXY_FEE
+        + ANNOUNCE_BASE
+        + ANNOUNCE_FACTOR
+        + ANNOUNCE_FEE
+        - shortfall
+    )
+    if shortfall > 0:
+        with pytest.raises(typer.Exit):
+            _protect(ctx, allow=["weights"])
+        assert "allow announcements" in ctx.output.errors[-1]
+        assert not chain.submitted
+    else:
+        _protect(ctx, allow=["weights"])
+        assert len(_submitted(chain, "create_pure_proxy")) == 1
+        assert len(_submitted(chain, "announce_proxy_call")) == 1
         assert len(_submitted(chain, "swap_coldkey")) == 1
 
 
