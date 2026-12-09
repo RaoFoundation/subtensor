@@ -352,7 +352,10 @@ impl Contains<RuntimeCall> for NoNestingCallFilter {
 
 impl frame_system::Config for Runtime {
     // The basic call filter to use in dispatchable.
-    type BaseCallFilter = InsideBoth<SafeMode, NoNestingCallFilter>;
+    type BaseCallFilter = InsideBoth<
+        SafeMode,
+        InsideBoth<NoNestingCallFilter, evm_origin::FrozenClassicalEvmCallFilter>,
+    >;
     // Block & extrinsics weights: base values and limits.
     type BlockWeights = BlockWeights;
     // The maximum length of a block (in bytes).
@@ -1497,8 +1500,12 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
 }
 
 impl subtensor_precompiles::EcFreezePolicy for Runtime {
-    fn is_ec_frozen() -> bool {
-        pallet_pq_keys::EcFrozen::<Runtime>::get()
+    fn ecc_precompiles_frozen() -> bool {
+        evm_origin::pq_authorized_execution() && pallet_pq_keys::EcFrozen::<Runtime>::get()
+    }
+
+    fn value_movement_frozen() -> bool {
+        evm_origin::classical_value_movement_frozen()
     }
 }
 
@@ -1612,7 +1619,9 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         match self {
             RuntimeCall::Ethereum(call) => call.check_self_contained().map(|result| {
                 result.and_then(|info| {
-                    evm_origin::ensure_legacy_ethereum_allowed(&info).map(|()| info)
+                    evm_origin::ensure_legacy_ethereum_allowed(&info)?;
+                    evm_origin::ensure_frozen_call_value_allowed(call)?;
+                    Ok(info)
                 })
             }),
             _ => None,
@@ -1628,6 +1637,8 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         match self {
             RuntimeCall::Ethereum(call) => {
                 if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else if let Err(error) = evm_origin::ensure_frozen_call_value_allowed(call) {
                     Some(Err(error))
                 } else {
                     call.validate_self_contained(info, dispatch_info, len)
@@ -1646,6 +1657,8 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         match self {
             RuntimeCall::Ethereum(call) => {
                 if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else if let Err(error) = evm_origin::ensure_frozen_call_value_allowed(call) {
                     Some(Err(error))
                 } else {
                     call.pre_dispatch_self_contained(info, dispatch_info, len)

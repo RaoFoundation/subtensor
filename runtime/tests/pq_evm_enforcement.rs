@@ -299,7 +299,9 @@ fn bound_and_frozen_ethereum_transactions_are_rejected_in_both_phases() {
             node_subtensor_runtime::RuntimeOrigin::root(),
             true
         ));
-        assert_ethereum_allowed(ethereum_call(&unbound, 0), Some(221));
+        // The freeze only stops value movement: a zero-value classical transaction
+        // stays admissible (value-carrying ones get 221, see pq_evm_freeze_scope).
+        assert_ethereum_allowed_at(ethereum_call(&unbound, 0), None, None);
         assert_ethereum_allowed(ethereum_call(&pair, 0), Some(220));
     });
 }

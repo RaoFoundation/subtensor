@@ -101,7 +101,7 @@ where
 			let authority = item.authorizing_address().ok();
 			if let Some(authority) = authority {
 				weight = weight.saturating_add(T::AddressMapping::authority_check_weight());
-				if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
+				if !T::AddressMapping::is_ethereum_delegation_allowed(authority) {
 					return Err(RunnerError {
 						error: Error::<T>::Undefined,
 						weight,
@@ -577,7 +577,7 @@ where
 		for authority in authorization_list.iter().filter_map(|item| item.3) {
 			policy_weight =
 				policy_weight.saturating_add(T::AddressMapping::authority_check_weight());
-			if !T::AddressMapping::is_ethereum_authority_allowed(authority) {
+			if !T::AddressMapping::is_ethereum_delegation_allowed(authority) {
 				return Err(RunnerError {
 					error: Error::<T>::Undefined,
 					weight: policy_weight,
@@ -1461,6 +1461,12 @@ where
 	fn transfer(&mut self, transfer: Transfer) -> Result<(), ExitError> {
 		// Reserved in the external resource meter by the calling opcode or
 		// transaction admission before entering the recipient's CALL frame.
+		// Single choke point for native value movement inside the EVM: the
+		// transaction value, CALL / CALLCODE, CREATE / CREATE2 endowments and
+		// SELFDESTRUCT beneficiary payouts all arrive here at any call depth.
+		if !transfer.value.is_zero() && !T::AddressMapping::is_value_transfer_allowed() {
+			return Err(ExitError::Other("native value transfer is frozen".into()));
+		}
 		let source = T::AddressMapping::into_account_id(transfer.source);
 		let target = T::AddressMapping::into_account_id(transfer.target);
 

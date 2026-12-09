@@ -83,9 +83,22 @@ mod mock;
 #[cfg(test)]
 mod bls12381_tests;
 
-/// Runtime-supplied ECC emergency-freeze status for gating elliptic-curve EVM precompiles.
+/// Runtime-supplied EC emergency-freeze policy for EVM execution.
+///
+/// Runtime calls dispatched by precompiles are filtered by the runtime itself
+/// (its base call filter applies the native freeze allowlist), and native value
+/// transfers are stopped at the EVM transfer choke point. This trait only covers
+/// precompile behaviour that does not go through runtime call dispatch.
 pub trait EcFreezePolicy {
-    fn is_ec_frozen() -> bool;
+    /// Elliptic-curve verification precompiles are disabled. True during the freeze
+    /// for PQ-authorized execution only: there a forged classical signature checked
+    /// by a contract could otherwise authorize fund movement the PQ transaction is
+    /// allowed to make. Classical execution keeps them because it cannot move funds.
+    fn ecc_precompiles_frozen() -> bool;
+
+    /// The running execution may not move or authorize movement of TAO or alpha
+    /// (EC freeze active and the transaction was not PQ-authorized).
+    fn value_movement_frozen() -> bool;
 }
 
 pub struct Precompiles<R>(PhantomData<R>);
@@ -181,7 +194,7 @@ where
         Self(Default::default())
     }
 
-    /// Elliptic-curve cryptographic precompiles disabled during an emergency EC freeze.
+    /// Elliptic-curve cryptographic precompiles gated by `EcFreezePolicy::ecc_precompiles_frozen`.
     pub fn is_ecc_precompile(address: H160) -> bool {
         address == hash(1)
             || address == hash(7)
@@ -322,7 +335,7 @@ where
                 ),
             }));
         }
-        if Self::is_ecc_precompile(code_address) && R::is_ec_frozen() {
+        if Self::is_ecc_precompile(code_address) && R::ecc_precompiles_frozen() {
             return Some(Err(PrecompileFailure::Revert {
                 exit_status: fp_evm::ExitRevert::Reverted,
                 output: b"ECC precompiles are frozen".to_vec(),
@@ -1115,88 +1128,219 @@ mod ecc_freeze_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
-    use crate::mock::{MockEcFrozen, Runtime, addr_from_index, execute_precompile, new_test_ext};
+    use crate::mock::{
+        MockEcFrozen, MockPqAuthorized, Runtime, addr_from_index, execute_precompile, new_test_ext,
+    };
+    use precompile_utils::prelude::Address;
+    use precompile_utils::solidity::encode_with_selector;
 
-    // ECC EVM precompiles must revert while EcFrozen is active while non-ECC
-    // precompiles (SHA-256, Identity, SHA3-FIPS-256, Modexp) remain usable.
-    // PROTECTED_REGRESSION: changes require explicit human approval.
-    #[test]
-    fn ec_freeze_blocks_all_ecc_precompiles_and_preserves_non_ecc_precompiles() {
-        new_test_ext().execute_with(|| {
-            let precompiles = Precompiles::<Runtime>::new();
-            let caller = addr_from_index(0xdead);
-            let ecc_indices: &[u64] = &[
-                1,    // ECRecover
-                7,    // Bn128Mul
-                8,    // Bn128Pairing
-                9,    // Bn128Add
-                11,   // Bls12381G1Add
-                12,   // Bls12381G1MultiExp
-                13,   // Bls12381G2Add
-                14,   // Bls12381G2MultiExp
-                15,   // Bls12381Pairing
-                16,   // Bls12381MapG1
-                17,   // Bls12381MapG2
-                1025, // ECRecoverPublicKey
-                1026, // Ed25519Verify
-                1027, // Sr25519Verify
-            ];
+    const ECC_INDICES: &[u64] = &[
+        1,    // ECRecover
+        7,    // Bn128Mul
+        8,    // Bn128Pairing
+        9,    // Bn128Add
+        11,   // Bls12381G1Add
+        12,   // Bls12381G1MultiExp
+        13,   // Bls12381G2Add
+        14,   // Bls12381G2MultiExp
+        15,   // Bls12381Pairing
+        16,   // Bls12381MapG1
+        17,   // Bls12381MapG2
+        1025, // ECRecoverPublicKey
+        1026, // Ed25519Verify
+        1027, // Sr25519Verify
+    ];
 
-            // Unfrozen: representative ECC precompile (ECRecover on empty input) succeeds.
-            MockEcFrozen::set(false);
-            let unfrozen_ecrecover = execute_precompile(
-                &precompiles,
-                addr_from_index(1),
+    fn assert_ecc_frozen(precompiles: &Precompiles<Runtime>, frozen: bool) {
+        let caller = addr_from_index(0xdead);
+        for &index in ECC_INDICES {
+            let result = execute_precompile(
+                precompiles,
+                addr_from_index(index),
                 caller,
                 vec![],
                 U256::zero(),
             )
-            .expect("ECRecover is registered");
-            assert!(
-                unfrozen_ecrecover.is_ok(),
-                "unfrozen ECRecover should not fail: {unfrozen_ecrecover:?}"
-            );
+            .expect("ECC precompile remains registered");
+            match result {
+                Err(PrecompileFailure::Revert { output, .. }) if frozen => assert_eq!(
+                    output, b"ECC precompiles are frozen",
+                    "unexpected revert payload for precompile 0x{index:x}"
+                ),
+                Err(PrecompileFailure::Revert { ref output, .. })
+                    if output.as_slice() == b"ECC precompiles are frozen" =>
+                {
+                    panic!("precompile 0x{index:x} must not be frozen: {result:?}")
+                }
+                other if frozen => {
+                    panic!("expected freeze revert for precompile 0x{index:x}, got {other:?}")
+                }
+                _ => {}
+            }
+        }
+    }
 
-            // Frozen: every ECC precompile reverts with the freeze message.
+    // During the EC freeze, classical EVM execution cannot move funds, so EC
+    // verification precompiles keep working for it (Safes, permits). PQ-authorized
+    // execution can move funds, so a forged classical signature must not be able to
+    // authorize that: EC precompiles revert there. Non-ECC precompiles always work.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    fn ec_freeze_gates_ecc_precompiles_by_authorization_and_preserves_non_ecc_precompiles() {
+        new_test_ext().execute_with(|| {
+            let precompiles = Precompiles::<Runtime>::new();
+            let caller = addr_from_index(0xdead);
+
+            // Unfrozen: ECRecover on empty input succeeds and nothing is gated.
+            MockEcFrozen::set(false);
+            for pq in [false, true] {
+                MockPqAuthorized::set(pq);
+                let unfrozen_ecrecover = execute_precompile(
+                    &precompiles,
+                    addr_from_index(1),
+                    caller,
+                    vec![],
+                    U256::zero(),
+                )
+                .expect("ECRecover is registered");
+                assert!(
+                    unfrozen_ecrecover.is_ok(),
+                    "unfrozen ECRecover should not fail: {unfrozen_ecrecover:?}"
+                );
+                assert_ecc_frozen(&precompiles, false);
+            }
+
             MockEcFrozen::set(true);
-            for &index in ecc_indices {
-                let addr = addr_from_index(index);
-                let result = execute_precompile(&precompiles, addr, caller, vec![], U256::zero())
-                    .expect("ECC precompile remains registered");
-                match result {
-                    Err(PrecompileFailure::Revert { output, .. }) => {
-                        assert_eq!(
-                            output, b"ECC precompiles are frozen",
-                            "unexpected revert payload for precompile 0x{index:x}"
-                        );
-                    }
-                    other => {
-                        panic!("expected freeze revert for precompile 0x{index:x}, got {other:?}")
-                    }
+            // Frozen + classical execution: EC verification still works.
+            MockPqAuthorized::set(false);
+            assert!(
+                execute_precompile(
+                    &precompiles,
+                    addr_from_index(1),
+                    caller,
+                    vec![],
+                    U256::zero()
+                )
+                .unwrap()
+                .is_ok()
+            );
+            assert_ecc_frozen(&precompiles, false);
+            // Frozen + PQ-authorized execution: every EC precompile reverts.
+            MockPqAuthorized::set(true);
+            assert_ecc_frozen(&precompiles, true);
+
+            // Non-ECC precompiles remain callable in both cases.
+            for pq in [false, true] {
+                MockPqAuthorized::set(pq);
+                for (index, input) in [
+                    (2u64, b"hello".to_vec()),    // Sha256
+                    (4u64, b"identity".to_vec()), // Identity
+                    (1024u64, b"sha3".to_vec()),  // Sha3FIPS256
+                ] {
+                    let res = execute_precompile(
+                        &precompiles,
+                        addr_from_index(index),
+                        caller,
+                        input,
+                        U256::zero(),
+                    )
+                    .expect("non-ECC precompile is registered");
+                    assert!(
+                        res.is_ok(),
+                        "non-ECC precompile 0x{index:x} must still work during EcFrozen: {res:?}"
+                    );
                 }
             }
 
-            // Non-ECC precompiles remain callable while ECC is frozen.
-            for (index, input) in [
-                (2u64, b"hello".to_vec()),    // Sha256
-                (4u64, b"identity".to_vec()), // Identity
-                (1024u64, b"sha3".to_vec()),  // Sha3FIPS256
-            ] {
-                let res = execute_precompile(
+            MockEcFrozen::set(false);
+            MockPqAuthorized::set(false);
+        });
+    }
+
+    fn selector(signature: &str) -> u32 {
+        u32::from_be_bytes(
+            sp_io::hashing::keccak_256(signature.as_bytes())[..4]
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    // Stake allowances are the only precompile state that authorizes fund movement
+    // without a runtime call dispatch, so they carry their own freeze gate.
+    #[test]
+    fn ec_freeze_blocks_classical_stake_allowance_grants_only() {
+        new_test_ext().execute_with(|| {
+            let precompiles = Precompiles::<Runtime>::new();
+            let staking = addr_from_index(StakingPrecompileV2::<Runtime>::INDEX);
+            let approver = addr_from_index(0x7001);
+            let spender = Address(addr_from_index(0x7002));
+            let netuid = U256::from(1);
+            let call = |signature: &str, amount: u64| {
+                execute_precompile(
                     &precompiles,
-                    addr_from_index(index),
-                    caller,
-                    input,
+                    staking,
+                    approver,
+                    encode_with_selector(
+                        selector(signature),
+                        (spender, netuid, U256::from(amount)),
+                    ),
                     U256::zero(),
                 )
-                .expect("non-ECC precompile is registered");
-                assert!(
-                    res.is_ok(),
-                    "non-ECC precompile 0x{index:x} must still work during EcFrozen: {res:?}"
-                );
+                .expect("staking precompile is registered")
+            };
+            let allowance = || {
+                execute_precompile(
+                    &precompiles,
+                    staking,
+                    approver,
+                    encode_with_selector(
+                        selector("allowance(address,address,uint256)"),
+                        (Address(approver), spender, netuid),
+                    ),
+                    U256::zero(),
+                )
+                .unwrap()
+                .unwrap()
+                .output
+            };
+            let encoded = |amount: u64| U256::from(amount).to_big_endian().to_vec();
+
+            assert!(call("approve(address,uint256,uint256)", 100).is_ok());
+            assert_eq!(allowance(), encoded(100));
+
+            MockEcFrozen::set(true);
+            MockPqAuthorized::set(false);
+            for signature in [
+                "approve(address,uint256,uint256)",
+                "increaseAllowance(address,uint256,uint256)",
+            ] {
+                match call(signature, 5) {
+                    Err(PrecompileFailure::Revert { output, .. }) => assert!(
+                        output
+                            .windows(b"stake allowances are frozen".len())
+                            .any(|w| w == b"stake allowances are frozen"),
+                        "{signature}: {output:?}"
+                    ),
+                    other => {
+                        panic!("{signature} must be frozen for classical execution: {other:?}")
+                    }
+                }
             }
+            assert_eq!(allowance(), encoded(100));
+            // Reducing exposure is never frozen.
+            assert!(call("decreaseAllowance(address,uint256,uint256)", 40).is_ok());
+            assert_eq!(allowance(), encoded(60));
+            assert!(call("approve(address,uint256,uint256)", 0).is_ok());
+            assert_eq!(allowance(), encoded(0));
+
+            // PQ-authorized execution keeps full functionality during the freeze.
+            MockPqAuthorized::set(true);
+            assert!(call("approve(address,uint256,uint256)", 7).is_ok());
+            assert!(call("increaseAllowance(address,uint256,uint256)", 3).is_ok());
+            assert_eq!(allowance(), encoded(10));
 
             MockEcFrozen::set(false);
+            MockPqAuthorized::set(false);
         });
     }
 }

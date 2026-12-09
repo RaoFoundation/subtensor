@@ -1017,7 +1017,7 @@ impl<T: Config> Pallet<T> {
 		if let Transaction::EIP7702(transaction) = transaction {
 			for item in &transaction.authorization_list {
 				if let Ok(authority) = item.authorizing_address() {
-					T::AddressMapping::ensure_ethereum_authority_allowed(authority)?;
+					T::AddressMapping::ensure_ethereum_delegation_allowed(authority)?;
 				}
 			}
 		}

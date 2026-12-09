@@ -285,11 +285,16 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
 
 parameter_types! {
     pub static MockEcFrozen: bool = false;
+    pub static MockPqAuthorized: bool = false;
 }
 
 impl crate::EcFreezePolicy for Runtime {
-    fn is_ec_frozen() -> bool {
-        MockEcFrozen::get()
+    fn ecc_precompiles_frozen() -> bool {
+        MockEcFrozen::get() && MockPqAuthorized::get()
+    }
+
+    fn value_movement_frozen() -> bool {
+        MockEcFrozen::get() && !MockPqAuthorized::get()
     }
 }
 

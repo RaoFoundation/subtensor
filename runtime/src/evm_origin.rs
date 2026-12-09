@@ -7,6 +7,8 @@
 //! A registered Hashed binds its truncated alias to the complete 32-byte account.
 //! A different legacy key with the same 20-byte prefix must never control it.
 //! Ethereum ECDSA authorization is also disabled for every bound alias.
+//! During the EC freeze, classical EVM execution keeps fund-neutral work but
+//! cannot move native value or dispatch calls outside the native freeze allowlist.
 
 use codec::MaxEncodedLen;
 use frame_support::{
@@ -77,6 +79,18 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
 
     fn ensure_ethereum_authority_allowed(address: H160) -> Result<(), TransactionValidityError> {
         ensure_legacy_ethereum_allowed(&address)
+    }
+
+    fn is_ethereum_delegation_allowed(address: H160) -> bool {
+        ensure_unfrozen_legacy_ethereum_allowed(&address).is_ok()
+    }
+
+    fn ensure_ethereum_delegation_allowed(address: H160) -> Result<(), TransactionValidityError> {
+        ensure_unfrozen_legacy_ethereum_allowed(&address)
+    }
+
+    fn is_value_transfer_allowed() -> bool {
+        !classical_value_movement_frozen()
     }
 
     fn authority_check_weight() -> Weight {
@@ -219,7 +233,10 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
     }
     // Custom codes are stable client-facing transaction validation errors.
     // 220: this H160 now requires its bound or committed PQ authorization.
-    // 221: all Ethereum ECDSA authorization is frozen by governance.
+    // 221: the EC freeze rejects this ECDSA use (value or EIP-7702 delegation).
+    // The freeze itself does not reject a classical signer here: during the
+    // freeze it may still run fund-neutral EVM work, and value movement is
+    // stopped by `classical_value_movement_frozen`.
     let mapped = legacy_backing_account(*address);
     if pallet_pq_keys::MigratedH160::<crate::Runtime>::contains_key(address)
         || pallet_pq_keys::MigratedAccounts::<crate::Runtime>::contains_key(&mapped)
@@ -230,10 +247,81 @@ pub fn ensure_legacy_ethereum_allowed(address: &H160) -> Result<(), TransactionV
     {
         return Err(InvalidTransaction::Custom(220).into());
     }
+    Ok(())
+}
+
+/// ECDSA uses that grant lasting authority are still rejected during the EC freeze:
+/// EIP-7702 code delegation (a delegated EOA could later be drained by a
+/// PQ-authorized call) and EVM-key association.
+pub fn ensure_unfrozen_legacy_ethereum_allowed(
+    address: &H160,
+) -> Result<(), TransactionValidityError> {
+    ensure_legacy_ethereum_allowed(address)?;
     if pallet_pq_keys::EcFrozen::<crate::Runtime>::get() {
         return Err(InvalidTransaction::Custom(221).into());
     }
     Ok(())
+}
+
+/// The current dispatch was authorized by a post-quantum (or hashed rotating) route.
+/// Ethereum ECDSA transactions, RPC simulation and anything else run without one.
+pub fn pq_authorized_execution() -> bool {
+    pallet_pq_keys::is_pq_keys_authorization()
+        || pallet_pq_keys::is_hashed_pq_authorization()
+        || pallet_pq_keys::is_hashed_rotating_authorization()
+}
+
+/// During the EC freeze, execution that is not PQ-authorized must not move or
+/// authorize movement of TAO or alpha. This is keyed to the outer transaction's
+/// authorization, not `msg.sender`, so contracts cannot launder it.
+pub fn classical_value_movement_frozen() -> bool {
+    !pq_authorized_execution() && pallet_pq_keys::EcFrozen::<crate::Runtime>::get()
+}
+
+/// A classical Ethereum transaction cannot carry native value during the freeze.
+/// Execution enforces the same rule at the EVM transfer choke point; this rejects
+/// it before admission so the signer is not charged for a doomed transaction.
+pub fn ensure_frozen_ethereum_value_allowed(
+    transaction: &pallet_ethereum::Transaction,
+) -> Result<(), TransactionValidityError> {
+    let value = match transaction {
+        pallet_ethereum::Transaction::Legacy(t) => t.value,
+        pallet_ethereum::Transaction::EIP2930(t) => t.value,
+        pallet_ethereum::Transaction::EIP1559(t) => t.value,
+        pallet_ethereum::Transaction::EIP7702(t) => t.value,
+    };
+    if !value.is_zero() && pallet_pq_keys::EcFrozen::<crate::Runtime>::get() {
+        return Err(InvalidTransaction::Custom(221).into());
+    }
+    Ok(())
+}
+
+/// `ensure_frozen_ethereum_value_allowed` for a self-contained Ethereum call.
+pub fn ensure_frozen_call_value_allowed(
+    call: &pallet_ethereum::Call<crate::Runtime>,
+) -> Result<(), TransactionValidityError> {
+    match call {
+        pallet_ethereum::Call::transact { transaction } => {
+            ensure_frozen_ethereum_value_allowed(transaction)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Every runtime call a precompile dispatches (the generic Dispatch precompile and
+/// the shared subtensor dispatch helper both run inside `with_evm_context`) passes
+/// the native `FrozenEcAllowedCalls` allowlist while a classical transaction runs
+/// during the freeze, so EVM and native classical authority are identical.
+pub struct FrozenClassicalEvmCallFilter;
+
+impl frame_support::traits::Contains<crate::RuntimeCall> for FrozenClassicalEvmCallFilter {
+    fn contains(call: &crate::RuntimeCall) -> bool {
+        !subtensor_runtime_common::is_in_evm()
+            || !classical_value_movement_frozen()
+            || <crate::proxy_filters::FrozenEcAllowedCalls as frame_support::traits::Contains<
+                crate::RuntimeCall,
+            >>::contains(call)
+    }
 }
 
 /// Legacy addresses use the existing prefix rule. Protected addresses require
