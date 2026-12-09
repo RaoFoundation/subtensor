@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 500,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v500-upgrade/page.tsx",
+  "public_path": "/releases/v500-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V500 raises the runtime spec version from 499 to 500 and the transaction version from 2 to 3. New coldkey swaps execute immediately at call index 200. Earlier announcements retain their delay and dispute procedure. Publish the paired SDK after runtime activation. Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
+}

@@ -14,7 +14,7 @@ the origin's, and a move that empties the origin closes it.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3236-L3246) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3148-L3158) |
 
 ## Parameters
 
@@ -72,7 +72,7 @@ result = sub.execute_tool("move_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.move_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3238`](/code/pallets/subtensor/src/macros/dispatches.rs#L3236-L3246):
+`SubtensorModule.move_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3150`](/code/pallets/subtensor/src/macros/dispatches.rs#L3148-L3158):
 
 ```rust
 #[pallet::call_index(160)]

@@ -22,10 +22,11 @@ import bittensor_core as _core
 from ._generated import calls as generated_calls
 from ._pinned import pinned_inputs
 from ._substrate import Substrate
-from ._transport.contract import UnsignedExtrinsic
+from ._transport.contract import CallBytes, UnsignedExtrinsic
 from ._transport.extrinsics import MAX_SHIELDED_CIPHERTEXT_BYTES
 from ._transport.utils.receipt import nested_dispatch_error
 from .balance import Balance
+from .error_map import ErrorCode
 from .fee_filters import COLDKEY_FEE_WARNING, charges_coldkey_fee
 from .hashed import (
     descriptor_bytes,
@@ -52,6 +53,7 @@ from .result import (
     ChainError,
     ExtrinsicResult,
     PolicyError,
+    RpcConnectionError,
     chain_error_from_dispatch,
 )
 from .settings import DEFAULT_ERA_PERIOD, MEV_SHIELD_ERA_PERIOD
@@ -80,8 +82,9 @@ _TRANSIENT_SUBSTRINGS = (
 )
 
 # Allow transient RPC/head lag while keeping both shielded-receipt polling
-# phases bounded by the inner extrinsic's mortal era.
-_SHIELDED_POLL_ATTEMPTS_PER_BLOCK = 4
+# phases bounded: ~4 block-times of slack per block of a shield era, which
+# also covers finality lagging the head.
+_SHIELDED_MAX_POLLS = 4 * (MEV_SHIELD_ERA_PERIOD + 1)
 _SHIELDED_FINALITY_RPC_RETRIES = 4
 
 
@@ -213,16 +216,52 @@ def _carrier_options(
     return {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type}
 
 
+async def _next_block(substrate: Substrate, inner_end: int) -> None:
+    """Wait up to two block times for the next block, unless a carrier landing
+    three blocks after it would miss the inner era ending at ``inner_end``.
+
+    The wait only lines the key read up with a block's arrival; a chain that
+    produces no block in time, or a head read that fails, leaves the key read
+    where it is. Polling sees every new head, which a stalled subscription would not.
+    """
+
+    async def wait(interval: float) -> None:
+        head = await substrate.block_number()
+        if head + 3 >= inner_end:
+            return
+        while True:
+            await asyncio.sleep(interval)
+            if await substrate.block_number() > head:
+                return
+
+    with contextlib.suppress(asyncio.TimeoutError, ChainError, RpcConnectionError):
+        block_time = await substrate.block_time()
+        # About once a second on mainnet's 12-second blocks.
+        await asyncio.wait_for(wait(block_time / 12), 2 * block_time)
+
+
+@contextlib.contextmanager
+def _confirm_no_broadcast_on_failure():
+    """The enclosed preparation must not call the author RPC."""
+    try:
+        yield
+    except BaseException as error:
+        error.submission_not_broadcast = True
+        raise
+
+
 async def _prepare_shielded_signer(keypair) -> None:
     """Label two-stage signers and warm up Vault before the 8-block era starts.
 
-    Vault and the extension set ``two_stage`` so their UI can say "1 of 2".
-    Vault's ``warm_up`` opens the page and camera before the first QR, so the
-    mortal era does not start while the user is still unlocking the phone.
-    Ledger has no extra hook — it just prompts twice.
+    Signers a person approves (Vault, the extension, Ledger) have
+    ``shield_stage``: the approval being asked for, 1 or 2, and 0 outside a
+    shielded submission. Vault and the extension use it so their UI can say
+    "1 of 2". Vault's ``warm_up`` opens the page and camera before the first
+    QR, so the mortal era does not start while the user is still unlocking
+    the phone.
     """
-    if hasattr(keypair, "two_stage"):
-        keypair.two_stage = True
+    if hasattr(keypair, "shield_stage"):
+        keypair.shield_stage = 1
     warm_up = getattr(keypair, "warm_up", None)
     if not callable(warm_up):
         return
@@ -1505,14 +1544,15 @@ class Executor:
         ``on_registration_sponsorship`` consent as :meth:`execute`, before
         signing either the inner transaction or its carrier.
         """
-        validate_registration_deposit_limit(max_registration_deposit)
-        _carrier_options(proxied_carrier, proxy_for, proxy_type)
-        wallet = as_wallet(wallet)
-        proxy_for = await account_for_read(self.substrate, proxy_for)
-        intent = await _coerce_addresses(self.substrate, intent)
-        call, extras = await _compose_intent_call(
-            self.substrate, intent, wallet, proxy_for=proxy_for, proxy_type=proxy_type
-        )
+        with _confirm_no_broadcast_on_failure():
+            validate_registration_deposit_limit(max_registration_deposit)
+            _carrier_options(proxied_carrier, proxy_for, proxy_type)
+            wallet = as_wallet(wallet)
+            proxy_for = await account_for_read(self.substrate, proxy_for)
+            intent = await _coerce_addresses(self.substrate, intent)
+            call, extras = await _compose_intent_call(
+                self.substrate, intent, wallet, proxy_for=proxy_for, proxy_type=proxy_type
+            )
         return await self._submit_shielded_prepared(
             intent,
             wallet,
@@ -1553,37 +1593,38 @@ class Executor:
         carrier_proxy_type=None,
     ) -> ExtrinsicResult:
         """Submit the already selected call; never rebuild after selecting its route."""
-        semantic_intent = await _coerce_addresses(self.substrate, intent.semantic_intent())
-        dispatch_origin, fee_payer = _intent_accounts(self.substrate, intent, wallet, proxy_for)
-        preflight = await self._preflight(
-            intent,
-            wallet,
-            proxy_for=proxy_for,
-            call=call,
-            extras=extras,
-            period=period,
-        )
-        await self._quote_submission(
-            preflight,
-            intent,
-            wallet,
-            call,
-            shielded=True,
-            period=period,
-            carrier_real=carrier_real,
-            carrier_proxy_type=carrier_proxy_type,
-        )
-        self._enforce(intent, preflight.estimated_fee, policy, preflight.blocks, extras)
+        with _confirm_no_broadcast_on_failure():
+            semantic_intent = await _coerce_addresses(self.substrate, intent.semantic_intent())
+            dispatch_origin, fee_payer = _intent_accounts(self.substrate, intent, wallet, proxy_for)
+            preflight = await self._preflight(
+                intent,
+                wallet,
+                proxy_for=proxy_for,
+                call=call,
+                extras=extras,
+                period=period,
+            )
+            await self._quote_submission(
+                preflight,
+                intent,
+                wallet,
+                call,
+                shielded=True,
+                period=period,
+                carrier_real=carrier_real,
+                carrier_proxy_type=carrier_proxy_type,
+            )
+            self._enforce(intent, preflight.estimated_fee, policy, preflight.blocks, extras)
 
-        await authorize_registration_sponsorship(
-            extras,
-            fee_payer,
-            max_registration_deposit=max_registration_deposit,
-            on_registration_sponsorship=on_registration_sponsorship,
-        )
+            await authorize_registration_sponsorship(
+                extras,
+                fee_payer,
+                max_registration_deposit=max_registration_deposit,
+                on_registration_sponsorship=on_registration_sponsorship,
+            )
 
-        keypair = resolve_signer(wallet, intent.signer)
-        _require_planned_signer(keypair, expected_signer_address or fee_payer)
+            keypair = resolve_signer(wallet, intent.signer)
+            _require_planned_signer(keypair, expected_signer_address or fee_payer)
         result = await self._submit_encrypted_call(
             call,
             keypair,
@@ -1642,38 +1683,108 @@ class Executor:
         ``carrier_real`` wraps the carrier in ``Proxy.proxy`` for that account
         (see :func:`compose_shield_carrier`).
         """
-        pubkey = await self.substrate.mev_next_key()
-        for _ in range(2):
-            if pubkey:
-                break
-            await asyncio.sleep(await self.substrate.block_time())
-            pubkey = await self.substrate.mev_next_key()
-        if not pubkey:
-            raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
-
-        await _prepare_shielded_signer(keypair)
-        snapshot = (
-            await self.substrate.prepare_hashed_snapshot(
-                keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
-            )
-            if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
-            else None
-        )
-        nonce = (
-            snapshot.nonce
-            if snapshot is not None
-            else await self.substrate.account_next_index(keypair.ss58_address)
-        )
-        inner_options = {"nonce": nonce + 1, "period": period}
-        if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
-            # The inner call consumes n+1 after its carrier. Rotating accounts
-            # also advance generation; standard MS always signs at generation zero.
-            inner_options["hashed_generation_offset"] = 1
-            inner_options["hashed_signing_snapshot"] = snapshot
         try:
-            inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
-                call, keypair, **inner_options
+            return await self._submit_shielded_pair(
+                call,
+                keypair,
+                extras,
+                period=period,
+                wait_for_inclusion=wait_for_inclusion,
+                wait_for_finalization=wait_for_finalization,
+                carrier_real=carrier_real,
+                carrier_proxy_type=carrier_proxy_type,
             )
+        finally:
+            if hasattr(keypair, "shield_stage"):
+                keypair.shield_stage = 0
+
+    async def _submit_shielded_pair(
+        self,
+        call,
+        keypair,
+        extras: dict,
+        *,
+        period: int,
+        wait_for_inclusion: bool,
+        wait_for_finalization: bool,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
+    ) -> ExtrinsicResult:
+        address = keypair.ss58_address
+        owns_pair = False
+        nonce = None
+        try:
+            # Find a missing Shield before anything is signed.
+            await self._shield_key()
+            await _prepare_shielded_signer(keypair)
+            snapshot = (
+                await self.substrate.prepare_hashed_snapshot(
+                    keypair, **({"reserve_nonces": True} if is_stateless_pq(keypair) else {})
+                )
+                if keypair.crypto_type in REGISTERED_CRYPTO_TYPES
+                else None
+            )
+            owns_pair = snapshot is None or is_stateless_pq(keypair)
+            nonce = (
+                snapshot.nonce
+                if snapshot is not None
+                else await self.substrate.reserve_nonce_pair(address)
+            )
+            signing_options: dict[str, Any] = (
+                {"hashed_signing_snapshot": snapshot}
+                if snapshot is not None
+                else {"shield_nonce_reserved": True}
+            )
+            if isinstance(call, tuple):
+                call = await self.substrate.compose(call)
+            if isinstance(call, CallBytes):
+                signing_options["expected_spec_version"] = call.spec_version
+            # The inner extrinsic must still be valid in its carrier's block.
+            # Pin one best-chain era for both approvals, including across a reorg.
+            best = await self.substrate.block_number()
+            era_period = min(65536, max(4, 1 << (period - 1).bit_length()))
+            quantum = max(1, era_period >> 12)
+            era_start = best - best % quantum
+            era_start_hash = await self.substrate.block_hash(era_start)
+            inner_end = era_start + era_period
+            _, key_expires_at = await self._shield_key()
+            # Key expiries only grow, so a carrier that could not land with the
+            # first key never asks anyone to approve the inner extrinsic.
+            if key_expires_at - 1 < inner_end:
+                inner_bytes, inner_hash = await self.substrate.sign_extrinsic(
+                    call,
+                    keypair,
+                    nonce=nonce + 1,
+                    period=period,
+                    era_start=era_start,
+                    era_start_hash=era_start_hash,
+                    # The inner call follows the carrier's nonce and, for
+                    # rotating accounts, its key generation.
+                    hashed_generation_offset=int(snapshot is not None),
+                    **signing_options,
+                )
+                # The key is accepted in one block only, so read it after the inner
+                # approval. A person approves the carrier next: reading the key as a
+                # block arrives gives that approval the whole window, when the inner
+                # extrinsic outlives a carrier landing three blocks on.
+                if hasattr(keypair, "shield_stage"):
+                    await _next_block(self.substrate, inner_end)
+                pubkey, key_expires_at = await self._shield_key()
+            if key_expires_at - 1 >= inner_end:
+                if owns_pair:
+                    self.substrate.release_nonce_reservation(address, nonce, 2)
+                message = (
+                    "the shielded transaction would expire before its carrier could land; "
+                    "nothing was broadcast — submit again"
+                )
+                return ExtrinsicResult(
+                    success=False,
+                    message=message,
+                    error=ChainError(
+                        message, "ShieldInnerExpiredBeforeBroadcast", ErrorCode.EXPIRED
+                    ),
+                    data={"submission_not_broadcast": True},
+                )
             ciphertext = _core.encrypt_mlkem768(pubkey, inner_bytes, include_key_hash=True)
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
             if len(ciphertext) > limit:
@@ -1684,54 +1795,120 @@ class Executor:
                 real=carrier_real,
                 proxy_type=carrier_proxy_type,
             )
-        except BaseException:
-            if is_stateless_pq(keypair):
-                self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
+            if hasattr(keypair, "shield_stage"):
+                keypair.shield_stage = 2
+        except BaseException as error:
+            if owns_pair and nonce is not None:
+                self.substrate.release_nonce_reservation(address, nonce, 2)
+            error.submission_not_broadcast = True
             raise
         result = await self.substrate.submit(
             outer,
             keypair,
             nonce=nonce,
             period=period,
+            # The carrier expires with its inner extrinsic, so it cannot land without it.
+            era_start=era_start,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
-            **({"hashed_signing_snapshot": snapshot} if snapshot is not None else {}),
+            shield_key_expires_at=key_expires_at,
+            shield_key=pubkey,
+            era_start_hash=era_start_hash,
+            **signing_options,
         )
-        release_reservation = not result.success and not result.data.get(
-            "submission_outcome_unknown", False
-        )
-        if result.success:
-            result = replace(
-                result,
-                data={
-                    **result.data,
-                    **extras,
-                    "shielded": True,
-                    "inner_extrinsic_hash": inner_hash,
-                    **({"shield_carrier_real": carrier_real} if carrier_real is not None else {}),
-                    "shield_carrier_fee_rao": result.fee.rao if result.fee is not None else None,
-                },
+        finish_receipt = result._finish_shield_receipt
+        if finish_receipt is not None:
+            result = replace(result, _finish_shield_receipt=None)
+        try:
+            # An inclusion-only failure can be retracted. Keep the signed
+            # inner nonce reserved until finality makes it safe to reuse.
+            # The proposer can still dispatch a whitelisted inner call when
+            # Safe Mode filters the carrier's dispatch.
+            filtered = result.error is not None and result.error.name == "CallFiltered"
+            follow_inner = result.success or (filtered and result.block_hash is not None)
+            release_inner = (
+                wait_for_finalization and not follow_inner and result.block_hash is not None
             )
-        if result.success and (wait_for_inclusion or wait_for_finalization):
-            result = await self._resolve_shielded_inner(
-                result,
-                inner_hash,
-                period,
-                wait_for_finalization=wait_for_finalization,
-            )
-            result = _with_nested_dispatch_failure(result)
-            release_reservation = (
-                result.error is not None and result.error.name == "ShieldInnerExpired"
-            )
-        if release_reservation and is_stateless_pq(keypair):
-            self.substrate.release_nonce_reservation(keypair.ss58_address, nonce, 2)
-        return result
+            if follow_inner:
+                result = replace(
+                    result,
+                    data={
+                        **result.data,
+                        **extras,
+                        "shielded": True,
+                        "inner_extrinsic_hash": inner_hash,
+                        **(
+                            {"shield_carrier_real": carrier_real}
+                            if carrier_real is not None
+                            else {}
+                        ),
+                        "shield_carrier_fee_rao": result.fee.rao
+                        if result.fee is not None
+                        else None,
+                    },
+                )
+            if follow_inner and (wait_for_inclusion or wait_for_finalization):
+                result = await self._resolve_shielded_inner(
+                    result,
+                    inner_hash,
+                    inner_end - 1,
+                    wait_for_finalization=wait_for_finalization,
+                )
+                result = _with_nested_dispatch_failure(result)
+                release_inner = (
+                    result.error is not None and result.error.name == "ShieldInnerExpired"
+                ) or result.data.get("shield_inner_expired", False)
+            if owns_pair and release_inner:
+                self.substrate.release_nonce_reservation(address, nonce + 1, 1)
+            if result._record_shield_inner is not None:
+                result = replace(result, _record_shield_inner=None)
+            return result
+        finally:
+            if finish_receipt is not None:
+                finish_receipt()
+
+    async def _shield_key(self) -> tuple[bytes, int]:
+        """The Shield's ``NextKey`` and its expiry, waiting up to two blocks for one."""
+        next_key = await self.substrate.mev_next_key()
+        for _ in range(2):
+            if next_key:
+                break
+            await asyncio.sleep(await self.substrate.block_time())
+            next_key = await self.substrate.mev_next_key()
+        if not next_key:
+            raise ChainError("MEV Shield NextKey not available; is the MevShield pallet active?")
+        return next_key
+
+    async def _await_finalized(self, height: int, subject: str, poll_interval: float) -> None:
+        """Poll until ``height`` is finalized; ``subject`` names it in errors."""
+        rpc_failures = 0
+        for attempt in range(_SHIELDED_MAX_POLLS):
+            if attempt:
+                await asyncio.sleep(poll_interval)
+            try:
+                finalized = await asyncio.wait_for(
+                    self.substrate.finalized_block_number(), timeout=max(1.0, poll_interval)
+                )
+            except Exception as error:
+                rpc_failures += 1
+                if rpc_failures >= _SHIELDED_FINALITY_RPC_RETRIES:
+                    message = (
+                        f"could not verify {subject} finalization after "
+                        f"{_SHIELDED_FINALITY_RPC_RETRIES} consecutive finalized-head "
+                        f"RPC attempts ({error})"
+                    )
+                    raise ChainError(message) from error
+            else:
+                if finalized >= height:
+                    return
+                rpc_failures = 0
+        raise ChainError(f"{subject} did not finalize after {_SHIELDED_MAX_POLLS} polls")
 
     async def _resolve_shielded_inner(
         self,
         outer: ExtrinsicResult,
         inner_hash: str,
-        period: int,
+        deadline: int,
         *,
         wait_for_finalization: bool = False,
     ) -> ExtrinsicResult:
@@ -1742,20 +1919,39 @@ class Executor:
         Scan from the carrier's block until the inner hash is found and return
         its receipt (success flag, block, extrinsic id, error) merged with the
         carrier's shield metadata and both fees. If the inner extrinsic has not appeared by
-        the end of its mortal era, report the submission failed rather than
-        letting the carrier's success stand in for it.
+        ``deadline``, the last block of its mortal era, report the submission failed
+        rather than letting the carrier's success stand in for it.
         """
         included_at = _result_block(outer)
         if included_at is None:
             return outer  # inclusion was not awaited; nothing to follow
-        # The inner extrinsic's era opened at signing, one or two blocks before
-        # the carrier's inclusion; past included_at + period it cannot land.
-        deadline = included_at + max(1, int(period))
         block = included_at
+        scanned: dict[int, str] = {}
         # Bounded so a wedged node (block_hash never resolving) cannot hang the
-        # follow-up forever: ~4 block-times of slack per remaining block.
-        waits_left = _SHIELDED_POLL_ATTEMPTS_PER_BLOCK * (deadline - included_at + 1)
-        while block <= deadline:
+        # follow-up forever.
+        waits_left = _SHIELDED_MAX_POLLS
+        while True:
+            if block > deadline:
+                await self._await_finalized(
+                    deadline, "shielded inner expiration", await self.substrate.block_time()
+                )
+                # A block scanned on a fork may have been replaced by one that
+                # includes the inner extrinsic; scan again from the first such
+                # height, or from one that cannot be checked now.
+                for height, scanned_hash in scanned.items():
+                    try:
+                        if await self.substrate.block_hash(height) != scanned_hash:
+                            break
+                    except Exception:
+                        break
+                else:
+                    break
+                waits_left -= 1
+                if waits_left <= 0:
+                    raise ChainError(
+                        "could not determine whether the shielded inner transaction expired"
+                    )
+                block = height
             try:
                 block_hash = await self.substrate.block_hash(block)
             except Exception:
@@ -1764,45 +1960,18 @@ class Executor:
                 # Chain head has not reached this height yet.
                 waits_left -= 1
                 if waits_left <= 0:
-                    break
+                    raise ChainError(
+                        "could not determine whether the shielded inner transaction expired"
+                    )
                 await asyncio.sleep(await self.substrate.block_time())
                 continue
             inner = await self.substrate.find_extrinsic(inner_hash, block_hash)
             if inner is not None:
                 if wait_for_finalization:
-                    max_finalization_polls = _SHIELDED_POLL_ATTEMPTS_PER_BLOCK * (
-                        deadline - included_at + 1
-                    )
-                    finalization_polls_left = max_finalization_polls
-                    finalization_rpc_failures = 0
                     poll_interval = await self.substrate.block_time()
-                    while finalization_polls_left > 0:
-                        try:
-                            finalized = await asyncio.wait_for(
-                                self.substrate.finalized_block_number(),
-                                timeout=max(1.0, poll_interval),
-                            )
-                        except Exception as error:
-                            finalization_rpc_failures += 1
-                            if finalization_rpc_failures >= _SHIELDED_FINALITY_RPC_RETRIES:
-                                message = (
-                                    "could not verify shielded inner extrinsic finalization "
-                                    f"after {_SHIELDED_FINALITY_RPC_RETRIES} consecutive "
-                                    f"finalized-head RPC attempts ({error})"
-                                )
-                                raise ChainError(message) from error
-                        else:
-                            finalization_rpc_failures = 0
-                            if finalized >= block:
-                                break
-                        finalization_polls_left -= 1
-                        if finalization_polls_left <= 0:
-                            message = (
-                                f"shielded inner extrinsic at block {block} did not finalize "
-                                f"after {max_finalization_polls} polls"
-                            )
-                            raise ChainError(message)
-                        await asyncio.sleep(poll_interval)
+                    await self._await_finalized(
+                        block, f"shielded inner extrinsic at block {block}", poll_interval
+                    )
 
                     # Finality applies to the canonical block at this height.
                     # Re-resolve after a reorg instead of returning a receipt
@@ -1857,6 +2026,9 @@ class Executor:
                         if inner is None:
                             block += 1
                             continue
+                        block_hash = canonical_hash
+                if outer._record_shield_inner is not None:
+                    await outer._record_shield_inner(block, block_hash, wait_for_finalization)
                 return replace(
                     inner,
                     fee=(
@@ -1871,17 +2043,35 @@ class Executor:
                         "shield_inner_fee_rao": inner.fee.rao if inner.fee is not None else None,
                     },
                 )
+            scanned[block] = block_hash
             block += 1
-        if block <= deadline:
-            raise ChainError("could not determine whether the shielded inner transaction expired")
-        try:
-            finalized = await self.substrate.finalized_block_number()
-        except Exception as error:
-            raise ChainError(
-                "could not verify shielded inner expiration against finalized state"
-            ) from error
-        if finalized < deadline:
-            raise ChainError("shielded inner expiration is not yet finalized")
+        carrier_hash = outer.data.get("shield_carrier_extrinsic_hash")
+        canonical_carrier_block = scanned.get(included_at)
+        if carrier_hash and canonical_carrier_block != outer.block_hash:
+            canonical_carrier = (
+                await self.substrate.find_extrinsic(carrier_hash, canonical_carrier_block)
+                if canonical_carrier_block
+                else None
+            )
+            if canonical_carrier is None:
+                message = "the Shield carrier was reorganized out before the inner era expired"
+                return ExtrinsicResult(
+                    success=False,
+                    message=message,
+                    error=ChainError(message, "ShieldCarrierReorged", ErrorCode.EXPIRED),
+                    data={
+                        **outer.data,
+                        "shield_carrier_fee_rao": None,
+                        "shield_inner_fee_rao": 0,
+                        "submission_outcome_unknown": True,
+                    },
+                )
+            outer = replace(canonical_carrier, data=outer.data)
+        if not outer.success:
+            return replace(
+                outer,
+                data={**outer.data, "shield_inner_fee_rao": 0, "shield_inner_expired": True},
+            )
         message = (
             "the MEV shield accepted the encrypted submission, but the decrypted "
             f"extrinsic ({inner_hash}) was not included before its era expired"
@@ -1890,7 +2080,7 @@ class Executor:
             outer,
             success=False,
             message=message,
-            error=ChainError(message, "ShieldInnerExpired"),
+            error=ChainError(message, "ShieldInnerExpired", ErrorCode.EXPIRED),
             data={
                 **outer.data,
                 "shield_carrier_fee_rao": outer.fee.rao if outer.fee is not None else None,

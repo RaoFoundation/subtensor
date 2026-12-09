@@ -78,9 +78,9 @@ async def test_proxied_carrier_wraps_carrier_and_keeps_inner_proxy(client, subst
     signed: list = []
     original_sign = substrate.sign_extrinsic
 
-    async def capture_sign(call, keypair, *, nonce, period):
-        signed.append((call, keypair.ss58_address, nonce, period))
-        return await original_sign(call, keypair, nonce=nonce, period=period)
+    async def capture_sign(call, keypair, **options):
+        signed.append((call, keypair.ss58_address, options["nonce"], options["period"]))
+        return await original_sign(call, keypair, **options)
 
     monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
     start = substrate._nonces[delegate]
@@ -106,7 +106,7 @@ async def test_proxied_carrier_wraps_carrier_and_keeps_inner_proxy(client, subst
 
     [(outer, outer_signer, options)] = substrate.submissions
     assert outer_signer == delegate
-    assert options == {"nonce": start, "period": 8}
+    assert (options["nonce"], options["period"]) == (start, 8)
     assert _pair(outer) == ("Proxy", "proxy")
     assert outer.params["real"] == BOB
     assert outer.params["force_proxy_type"] == "Transfer"

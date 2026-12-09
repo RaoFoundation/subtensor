@@ -33,7 +33,7 @@ from .._live import guard_rich_input, pause_live_display, reset_live_pause, set_
 from ..balance import Balance
 from ..error_map import DISPATCH_ERRORS, NAME_TO_CODE
 from ..intents import Plan
-from ..result import ChainError, ErrorCode, ExtrinsicResult
+from ..result import SHIELD_TIMING_ERRORS, ChainError, ErrorCode, ExtrinsicResult
 from ..settings import (
     error_docs_url,
     explorer_account_url,
@@ -2698,8 +2698,11 @@ class Output:
         body.style = STYLE_MESSAGE
         header.append_text(body)
         self._err.print(header)
-        if error.name:
+        known_name = error.name in NAME_TO_CODE or error.name in DISPATCH_ERRORS
+        if known_name:
             self._sub_diag("note", f"the chain rejected the call with `{error.name}`")
+        elif error.name:
+            self._sub_diag("note", f"error `{error.name}`")
         if error.description and error.description != message:
             self._sub_diag("note", error.description)
         self._sub_diag("help", error.remediation)
@@ -2707,9 +2710,9 @@ class Output:
             self._sub_diag("see", error.docs_url)
         if explorer_url:
             self._sub_diag("see", explorer_url)
-        if error.name and (error.name in NAME_TO_CODE or error.name in DISPATCH_ERRORS):
+        if known_name:
             explain_target = error.name
-        elif error.code is not ErrorCode.UNKNOWN:
+        elif error.code is not ErrorCode.UNKNOWN and error.name not in SHIELD_TIMING_ERRORS:
             explain_target = error.code.value
         else:
             explain_target = None

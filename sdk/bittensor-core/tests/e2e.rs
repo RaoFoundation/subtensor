@@ -16,7 +16,6 @@ use bittensor_core::client::{as_str, as_u128, field, value_bytes};
 use bittensor_core::codec::Value;
 use bittensor_core::transaction::{Executor, IntentCall, Policy, SignerRole, Spend, Wallet};
 use bittensor_core::CoreError;
-use codec::Encode;
 use e2e_support::*;
 
 fn value_list(value: &Value) -> &[Value] {
@@ -99,7 +98,6 @@ macro_rules! intent_plan_test {
 intent_plan_test!(intent_add_proxy, "add_proxy");
 intent_plan_test!(intent_add_stake, "add_stake");
 intent_plan_test!(intent_add_stake_limit, "add_stake_limit");
-intent_plan_test!(intent_announce_coldkey_swap, "announce_coldkey_swap");
 intent_plan_test!(intent_associate_evm_key, "associate_evm_key");
 intent_plan_test!(intent_associate_hotkey, "associate_hotkey");
 intent_plan_test!(intent_batch, "batch");
@@ -160,6 +158,7 @@ intent_plan_test!(intent_set_take, "set_take");
 intent_plan_test!(intent_set_weights, "set_weights");
 intent_plan_test!(intent_stake_burn, "stake_burn");
 intent_plan_test!(intent_start_call, "start_call");
+intent_plan_test!(intent_swap_coldkey, "swap_coldkey");
 intent_plan_test!(intent_swap_coldkey_announced, "swap_coldkey_announced");
 intent_plan_test!(intent_swap_hotkey, "swap_hotkey");
 intent_plan_test!(intent_swap_stake, "swap_stake");
@@ -651,21 +650,11 @@ fn test_timelocked_commitment_reveals_plaintext() {
 }
 
 #[test]
-fn test_coldkey_swap_announcement_flow() {
+fn test_coldkey_swap() {
     let ctx = TestContext::new();
     let swapper = random_wallet();
     let new_cold = random_wallet().coldkey.ss58_address();
     let swapper_address = swapper.coldkey.ss58_address();
-    let before = ctx
-        .client
-        .query(
-            "SubtensorModule",
-            "ColdkeySwapAnnouncements",
-            &[s(swapper_address.clone())],
-            None,
-        )
-        .expect("announcement read");
-    assert!(matches!(before, Value::Null));
 
     let funding = transfer(swapper_address.clone(), amount_tao(2));
     let funded = ctx
@@ -674,65 +663,27 @@ fn test_coldkey_swap_announcement_flow() {
         .expect("fund swapper");
     assert_success(&funded);
 
-    let public =
-        bittensor_core::keys::public_key_from_ss58(&new_cold).expect("new coldkey public key");
-    let hash = sp_core::hashing::blake2_256(&(b"coldkey-swap-v2-policy", public, true).encode());
-    // Intent path uses cleartext V2; on-chain announcement stores the
-    // destination-and-policy commitment.
-    let announce = IntentCall::new(
-        "announce_coldkey_swap",
+    let swap = IntentCall::new(
+        "swap_coldkey",
         SignerRole::Coldkey,
         "SubtensorModule",
-        "announce_coldkey_swap_v2",
-        record([("new_coldkey", s(new_cold.clone()))]),
+        "swap_coldkey",
+        record([("destination_coldkey", s(new_cold.clone()))]),
     );
     let result = Executor::new(&ctx.client)
-        .execute(&announce, &swapper)
-        .expect("announcement submits");
+        .execute(&swap, &swapper)
+        .expect("coldkey swap submits");
     assert_success(&result);
-    let announcement = ctx
+    let successor = ctx
         .client
         .query(
             "SubtensorModule",
-            "ColdkeySwapAnnouncements",
-            &[s(swapper_address.clone())],
+            "ColdkeySuccessor",
+            &[s(swapper_address)],
             None,
         )
-        .expect("announcement read");
-    assert!(!matches!(announcement, Value::Null));
-    assert!(
-        tuple(&announcement)
-            .first()
-            .and_then(as_u128)
-            .unwrap_or_default()
-            > 0
-    );
-    assert_eq!(
-        value_bytes(&tuple(&announcement)[1]).as_deref(),
-        Some(hash.as_slice())
-    );
-    let disputed = ctx
-        .client
-        .query(
-            "SubtensorModule",
-            "ColdkeySwapDisputes",
-            &[s(swapper_address.clone())],
-            None,
-        )
-        .expect("coldkey swap dispute read");
-    assert_eq!(as_u128(&disputed).unwrap_or_default(), 0);
-
-    let early = IntentCall::new(
-        "swap_coldkey_announced",
-        SignerRole::Coldkey,
-        "SubtensorModule",
-        "swap_coldkey_announced",
-        record([("new_coldkey", s(new_cold))]),
-    );
-    let result = Executor::new(&ctx.client)
-        .execute(&early, &swapper)
-        .expect("early swap submits");
-    assert!(!result.success);
+        .expect("coldkey successor read");
+    assert_eq!(as_str(&successor), Some(new_cold.as_str()));
 }
 
 #[test]

@@ -206,6 +206,10 @@ DEPRECATED_FUNCTIONS: dict[str, dict[str, str]] = {
         "getRank": "always returns 0 on chain; derive standing from getIncentive",
         "getTrust": "always returns 0 on chain; trust is no longer computed",
     },
+    "neuron": {
+        "announceColdkeySwap": "always fails on chain; use swapColdkey",
+        "announceColdkeySwapV2": "always fails on chain; use swapColdkey",
+    },
 }
 
 # For state-changing functions: the substrate role the caller's ss58 mirror
@@ -240,6 +244,7 @@ CALLER_ROLES: dict[str, dict[str, str]] = {
         "serveAxon": "hotkey (must be the registered hotkey)",
         "serveAxonTls": "hotkey (must be the registered hotkey)",
         "servePrometheus": "hotkey (must be the registered hotkey)",
+        "swapColdkey": "coldkey (moves everything it owns to the new coldkey)",
     },
     "subnet": {
         "registerNetwork": "subnet owner coldkey (becomes the owner)",

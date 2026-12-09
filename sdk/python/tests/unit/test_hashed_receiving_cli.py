@@ -379,10 +379,34 @@ def test_coldkey_swap_preserves_contact_receiving_address(wallet_path, monkeypat
     config.add_address({"name": "replacement", "address": address})
     submitted = []
     monkeypatch.setattr(AppContext, "submit", lambda self, intent: submitted.append(intent))
-    result = _invoke("wallet", "announce-coldkey-swap", "--new-coldkey", "replacement")
+    result = _invoke(
+        "wallet", "swap-coldkey", "--new-coldkey", "replacement", "--confirm-destination", address
+    )
     assert result.exit_code == 0, result.output
     assert submitted[0].new_coldkey_ss58 == address
     assert submitted[0].hashed_descriptor is None
+
+
+def test_coldkey_swap_offers_controller_funding_from_its_events(wallet_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bittensor.cli import protected
+
+    address = receiving_address(_public())
+    config.add_address({"name": "replacement", "address": address})
+    events = [{"event": {"module_id": "SubtensorModule", "event_id": "ColdkeySwapped"}}]
+    monkeypatch.setattr(
+        AppContext, "submit", lambda self, intent: SimpleNamespace(success=True, events=events)
+    )
+    offered = []
+    monkeypatch.setattr(
+        protected, "offer_post_migration_funding", lambda _ctx, seen, **_: offered.append(seen)
+    )
+    result = _invoke(
+        "wallet", "swap-coldkey", "--new-coldkey", "replacement", "--confirm-destination", address
+    )
+    assert result.exit_code == 0, result.output
+    assert offered == [events]
 
 
 @pytest.mark.parametrize("shape", ["plain", "multiaddress", "nested"])

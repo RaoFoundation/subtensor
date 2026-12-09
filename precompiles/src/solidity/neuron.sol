@@ -239,11 +239,10 @@ interface INeuron {
         uint64 blockNumber,
         bytes calldata signature
     ) external;
-    /// @notice Legacy announce: `newColdkeyHash` is BlakeTwo256 of the destination.
-    ///         Prefer `announceColdkeySwapV2` for cleartext validation + reservation.
+    function swapColdkey(bytes32 newColdkey) external;
+    /// @notice Deprecated: new announcements are closed; use `swapColdkey`.
     function announceColdkeySwap(bytes32 newColdkeyHash) external;
-    /// @notice Cleartext announce: `newColdkey` is the destination account.
-    ///         Validated and reserved before the announcement fee is charged.
+    /// @notice Deprecated: new announcements are closed; use `swapColdkey`.
     function announceColdkeySwapV2(bytes32 newColdkey) external;
     function executeAnnouncedColdkeySwap(bytes32 newColdkey) external;
     function disputeColdkeySwap() external;

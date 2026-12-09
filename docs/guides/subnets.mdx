@@ -62,11 +62,11 @@ ownership model: the chain creates the lease owner account and grants the
 beneficiary a scoped `SubnetLeaseBeneficiary` proxy.
 
 If the subnet is already owned by a single coldkey, adopting this setup is a
-one-time ownership migration via the announced **coldkey swap**. Sending TAO to
+one-time ownership migration via a **coldkey swap**. Sending TAO to
 the multisig address is not enough: balance, stake, conviction locks, and
 subnet ownership are separate on-chain state, and a plain
 [`transfer`](/docs/tx/transfer) moves only the first. The full procedure —
-verifying the derived address, what the swap moves, and the delay — is in
+verifying the derived address and what the swap moves — is in
 [Migrate an existing account to a multisig](/docs/guides/multisig#migrate-an-existing-account-to-a-multisig);
 [Wallet key rotation](/docs/concepts/wallets#key-rotation-and-recovery) covers
 what a coldkey swap does and doesn't move.
