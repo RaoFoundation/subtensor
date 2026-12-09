@@ -191,8 +191,18 @@ test("concurrent posts for one key serialize instead of duplicating", async () =
   const calls: Calls = { posts: [], replies: [], failOnPost: null };
   installFetch(calls);
   const env = makeEnv();
+  const original = globalThis.fetch;
+  let releasePost!: () => void;
+  const blocked = new Promise<void>((resolve) => { releasePost = resolve; });
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/2/tweets")) await blocked;
+    return original(url, init);
+  }) as typeof fetch;
   const body = { tweets: ["one", "two"], key: "k" };
-  const responses = await Promise.all([post(env, body, mint()), post(env, body, mint())]);
+  const pending = [post(env, body, mint()), post(env, body, mint())];
+  await new Promise((resolve) => setImmediate(resolve));
+  releasePost();
+  const responses = await Promise.all(pending);
   assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
   assert.deepEqual(calls.posts, ["one", "two"]);
 });
