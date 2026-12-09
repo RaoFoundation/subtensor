@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import time
 from dataclasses import replace
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Protocol, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Protocol, TypedDict, TypeVar
 
 from ._transport import SubstrateConnection
 from ._transport.contract import (
@@ -80,6 +80,10 @@ def _public_request_error(error: SubstrateRequestException) -> Exception:
     if isinstance(error, (RpcPolicyRejection, MaxRetriesExceeded)):
         return _public_rpc_error(error)
     return chain_error_from_substrate_request(error)
+
+
+class _SigningRuntime(TypedDict, total=False):
+    expected_spec_version: int
 
 
 class Substrate(Protocol):
@@ -764,7 +768,7 @@ class RpcSubstrate:
         Used to build the inner extrinsic for MEV-shielded submission, which is
         encrypted and carried inside ``MevShield.submit_encrypted``.
         """
-        guard = (
+        guard: _SigningRuntime = (
             {}
             if expected_spec_version is None
             else {"expected_spec_version": expected_spec_version}
@@ -843,7 +847,7 @@ class RpcSubstrate:
         ordinary_classical = classical and not shielded and hashed_signing_snapshot is None
         reservation = None
         replacement = None
-        guard = (
+        guard: _SigningRuntime = (
             {}
             if expected_spec_version is None
             else {"expected_spec_version": expected_spec_version}

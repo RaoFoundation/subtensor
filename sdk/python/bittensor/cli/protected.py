@@ -2232,10 +2232,8 @@ def _protect_create(
                 "cannot verify whether the coldkey migration completed from chain events",
                 help=(
                     f"if the swap completed, run `btcli proxy protect --wallet {wallet_name} "
-                    "--swap-block BLOCK` against an archive endpoint. If the swap did not run, "
-                    f"use `btcli wallet swap-coldkey --new-coldkey {pure_ss58} "
-                    f"--confirm-destination {pure_ss58} --wallet {wallet_name}` and re-run "
-                    f"`btcli proxy protect --wallet {wallet_name}`"
+                    "--swap-block BLOCK` against an archive endpoint. If the outcome "
+                    "is still unknown, wait for finality before retrying"
                 ),
             )
             raise typer.Exit(2)

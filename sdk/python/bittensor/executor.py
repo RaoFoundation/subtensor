@@ -1603,7 +1603,7 @@ class Executor:
                 if snapshot is not None
                 else await self.substrate.reserve_nonce_pair(address)
             )
-            signing_options = (
+            signing_options: dict[str, Any] = (
                 {"hashed_signing_snapshot": snapshot}
                 if snapshot is not None
                 else {"shield_nonce_reserved": True}
