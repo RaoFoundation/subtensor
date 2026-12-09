@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
+from functools import partial
 from hashlib import blake2b
+from itertools import islice
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
 from ..mldsa import supports_fixed_profile
@@ -48,7 +50,9 @@ from .errors import (
 )
 from .extrinsics import (
     IMMORTAL,
+    FinalizedNonceEvidence,
     NonceCache,
+    NonceInclusion,
     hashed_proof_length,
     resolve_outcome,
     shielded_ciphertext_size,
@@ -198,7 +202,12 @@ class SubstrateConnection:
             connect_factory=connect_factory,
         )
         self._runtimes = RuntimeManager(self._session, ss58_format=ss58_format)
-        self._nonces = NonceCache(self._session)
+        self._nonces = NonceCache(
+            self._session,
+            self._finalized_account_state,
+            self.get_finalized_block_number,
+            self._finalized_inclusion_nonce,
+        )
         self._block_hash_by_number: LRUCache = LRUCache(max_size=512)
         self._block_number_by_hash: LRUCache = LRUCache(max_size=512)
         # Finalized height, re-probed at most every _FINALIZED_TTL seconds;
@@ -603,9 +612,11 @@ class SubstrateConnection:
         if era == IMMORTAL:
             return era, await self.genesis_hash()
         if isinstance(era, dict):
+            era = dict(era)
             if "current" not in era and "phase" not in era:
-                era = dict(era)
                 era["current"] = await self.get_finalized_block_number()
+            if birth_hash := era.pop("birth_hash", None):
+                return era, birth_hash
             codec = await self._runtimes.codec_at(None)
             birth = codec.era_birth(era, era.get("current"))
             return era, await self.get_block_hash(birth)
@@ -624,6 +635,7 @@ class SubstrateConnection:
         hashed_generation_offset: int = 0,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         expected_spec_version: Optional[int] = None,
+        nonce_reserved: bool = False,
     ) -> SignedExtrinsic:
         """Sign a composed call at the current runtime, for submission.
 
@@ -643,28 +655,27 @@ class SubstrateConnection:
             # An unsupported or disabled runtime must not consume a local nonce reservation.
             codec = await self._stateless_mldsa_codec(block_hash, keypair.crypto_type)
             _require_spec_version(codec, expected_spec_version)
-            if hashed_signing_snapshot is not None:
-                expected = hashed_signing_snapshot.nonce + hashed_generation_offset
-                if nonce is not None and nonce != expected:
-                    raise ValueError("Shield nonce does not match its pinned signing snapshot")
-                nonce = expected
-            elif hashed_generation_offset:
-                raise ValueError("a Shield nonce offset requires a signing snapshot")
-            elif nonce is None:
-                nonce = await self._nonces.next_for(keypair.ss58_address)
-            else:
-                self._nonces.pin(keypair.ss58_address, nonce)
-            return await self._sign_stateless_mldsa(
+            sign = partial(
+                self._sign_stateless_mldsa,
                 call,
                 keypair,
                 era=era,
-                nonce=nonce,
                 tip=tip,
                 tip_asset_id=tip_asset_id,
                 signature=signature,
                 signing_snapshot=hashed_signing_snapshot,
                 block_hash=block_hash,
                 expected_spec_version=expected_spec_version,
+            )
+            if hashed_signing_snapshot is not None:
+                expected = hashed_signing_snapshot.nonce + hashed_generation_offset
+                if nonce is not None and nonce != expected:
+                    raise ValueError("Shield nonce does not match its pinned signing snapshot")
+                return await sign(nonce=expected)
+            if hashed_generation_offset:
+                raise ValueError("a Shield nonce offset requires a signing snapshot")
+            return await self._sign_with_reserved_nonce(
+                keypair.ss58_address, nonce, sign, nonce_reserved=nonce_reserved
             )
         if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
             return await self._sign_hashed(
@@ -681,25 +692,59 @@ class SubstrateConnection:
             )
         if hashed_generation_offset or hashed_signing_snapshot is not None:
             raise ValueError("a generation offset or snapshot is only valid for hashed accounts")
+        sign = partial(
+            self.sign_without_nonce_tracking,
+            call,
+            keypair,
+            era=era,
+            tip=tip,
+            tip_asset_id=tip_asset_id,
+            signature=signature,
+            expected_spec_version=expected_spec_version,
+        )
+        return await self._sign_with_reserved_nonce(
+            keypair.ss58_address, nonce, sign, nonce_reserved=nonce_reserved
+        )
+
+    async def _sign_with_reserved_nonce(
+        self,
+        address: str,
+        nonce: int | None,
+        sign: Callable[..., Awaitable[SignedExtrinsic]],
+        *,
+        nonce_reserved: bool,
+    ) -> SignedExtrinsic:
+        if nonce_reserved:
+            if nonce is None:
+                raise ValueError("a reserved nonce must be provided for signing")
+            return await sign(nonce=nonce)
+
+        replacement = None
         if nonce is None:
-            nonce = await self._nonces.next_for(keypair.ss58_address)
+            nonce = await self._nonces.reserve(address, managed=True)
+            owns_nonce = True
         else:
-            self._nonces.pin(keypair.ss58_address, nonce)
+            owns_nonce = await self._nonces.pin_if_unreserved(address, nonce)
+            if not owns_nonce:
+                replacement = self._nonces.track_nonce_replacement(address, nonce)
         try:
-            return await self.sign_without_nonce_tracking(
-                call,
-                keypair,
-                era=era,
-                nonce=nonce,
-                tip=tip,
-                tip_asset_id=tip_asset_id,
-                signature=signature,
-                expected_spec_version=expected_spec_version,
-            )
-        except _SigningRuntimeMismatch:
-            # No signature was created; don't leave a gap in the local nonce cache.
-            self._nonces.release(keypair.ss58_address, nonce, 1)
+            extrinsic = await sign(nonce=nonce)
+        except BaseException:
+            if owns_nonce:
+                self._nonces.release(address, nonce, 1)
+            elif replacement is not None:
+                self._nonces.finish_nonce_replacement(
+                    address, nonce, replacement, None, rejected=True
+                )
             raise
+        deadline = extrinsic.mortal_era_deadline
+        if owns_nonce:
+            self._nonces.track_mortal_submission(address, nonce, 1, deadline).finish()
+        elif replacement is not None:
+            self._nonces.finish_nonce_replacement(
+                address, nonce, replacement, deadline, rejected=False
+            )
+        return extrinsic
 
     async def sign_without_nonce_tracking(
         self,
@@ -786,6 +831,8 @@ class SubstrateConnection:
         era = dict(era)
         if "current" not in era and "phase" not in era:
             era["current"] = await self.get_block_number(block_hash)
+        if birth_hash := era.pop("birth_hash", None):
+            return era, birth_hash
         birth = codec.era_birth(era, era.get("current"))
         return era, await self.get_block_hash(birth)
 
@@ -935,7 +982,7 @@ class SubstrateConnection:
         snapshot = await self._hashed_snapshot_at(keypair, finalized)
         if is_stateless_pq(keypair):
             nonce = (
-                await self._nonces.reserve(keypair.ss58_address, 2)
+                await self._nonces.reserve(keypair.ss58_address, 2, managed=True)
                 if reserve_nonces
                 else await self._nonces.next_for(keypair.ss58_address, use_cache=False)
             )
@@ -1199,6 +1246,14 @@ class SubstrateConnection:
         data_hex, extrinsic_hash = extrinsic.data_hex, extrinsic.extrinsic_hash
         signer_address, nonce = extrinsic.signer_address, extrinsic.nonce
         nonce_token = self._nonces.token(signer_address) if signer_address is not None else None
+        account_token = (
+            self._nonces.account_token(signer_address) if signer_address is not None else None
+        )
+        receipt_tokens = (
+            self._nonces.receipt_tokens(signer_address, nonce)
+            if signer_address is not None and nonce is not None
+            else (None, None)
+        )
         if not (wait_for_inclusion or wait_for_finalization):
             result = await _submit_once(
                 lambda: self._session.request("author_submitExtrinsic", [data_hex])
@@ -1233,7 +1288,16 @@ class SubstrateConnection:
             )
         report = await self._resolve_inclusion(extrinsic_hash, block_hash, finalized)
         if signer_address is not None and nonce is not None:
-            await self._nonces.included(signer_address, nonce, nonce_token)
+            await self._nonces.included(
+                signer_address,
+                nonce,
+                nonce_token,
+                finalized=finalized,
+                account_token=account_token,
+                receipt_tokens=receipt_tokens,
+                block_number=report.block_number,
+                block_hash=block_hash,
+            )
         return report
 
     async def resolve_extrinsic(
@@ -1371,6 +1435,75 @@ class SubstrateConnection:
     async def get_account_next_index(self, address: str, *, use_cache: bool = True) -> int:
         return await self._nonces.next_for(address, use_cache=use_cache)
 
+    async def reserve_nonces(self, address: str, count: int) -> int:
+        return await self._nonces.reserve(address, count, managed=True)
+
+    async def _finalized_account_state(self, address: str) -> tuple[int, int]:
+        finalized = await self.get_chain_finalised_head()
+        if not finalized:
+            raise SubstrateRequestException("could not resolve finalized account nonce")
+        height = await self.get_block_number(finalized)
+        account = await self.query("System", "Account", [address], block_hash=finalized)
+        return height, int((account or {}).get("nonce", 0))
+
+    async def _finalized_inclusion_nonce(
+        self, address: str, candidates: list[NonceInclusion]
+    ) -> FinalizedNonceEvidence:
+        finalized_hash = await self.get_chain_finalised_head()
+        if not finalized_hash:
+            return FinalizedNonceEvidence()
+        finalized = await self.get_block_number(finalized_hash)
+        orphaned = []
+        eligible = (inclusion for inclusion in candidates if inclusion.block_number <= finalized)
+        # An unusually deep fork can leave many orphaned receipts. Process a
+        # bounded prefix per reservation and remove those confirmed as orphaned.
+        for inclusion in islice(eligible, 8):
+            canonical_hash = await self._session.request(
+                "chain_getBlockHash", [inclusion.block_number]
+            )
+            if canonical_hash is None:
+                continue
+            if canonical_hash != inclusion.block_hash:
+                orphaned.append(inclusion.block_hash)
+                continue
+            account = await self.query("System", "Account", [address], block_hash=finalized_hash)
+            nonce = int((account or {}).get("nonce", 0))
+            return FinalizedNonceEvidence(tuple(orphaned), (inclusion, finalized, nonce))
+        return FinalizedNonceEvidence(tuple(orphaned))
+
+    def shield_inner_observer(
+        self, address: str, nonce: int
+    ) -> Callable[[int, str, bool], Awaitable[None]]:
+        token = self._nonces.token(address)
+        account_token = self._nonces.account_token(address)
+        receipt_tokens = self._nonces.receipt_tokens(address, nonce)
+
+        async def included(block_number: int, block_hash: str, finalized: bool) -> None:
+            await self._nonces.included(
+                address,
+                nonce,
+                token,
+                finalized=finalized,
+                account_token=account_token,
+                receipt_tokens=receipt_tokens,
+                block_number=block_number,
+                block_hash=block_hash,
+            )
+
+        return included
+
+    def track_mortal_nonces(self, address: str, first: int, count: int, deadline: int | None):
+        return self._nonces.track_mortal_submission(address, first, count, deadline)
+
+    def track_nonce_replacement(self, address: str, nonce: int):
+        return self._nonces.track_nonce_replacement(address, nonce)
+
+    def finish_nonce_replacement(self, address, nonce, tracking, deadline, *, rejected: bool):
+        self._nonces.finish_nonce_replacement(address, nonce, tracking, deadline, rejected=rejected)
+
+    async def pin_unreserved_nonce(self, address: str, nonce: int) -> bool:
+        return await self._nonces.pin_if_unreserved(address, nonce)
+
     def clear_nonce_cache_for_account(self, address: str) -> None:
         self._nonces.clear(address)
 
@@ -1397,6 +1530,7 @@ class SubstrateConnection:
         nonce: Optional[int] = None,
         expected_timepoint=...,
         expected_spec_version: Optional[int] = None,
+        nonce_reserved: bool = False,
     ) -> SignedExtrinsic:
         """One signatory's approval of ``call`` for a multisig account.
 
@@ -1452,6 +1586,8 @@ class SubstrateConnection:
                 "expected_spec_version": expected_spec_version,
             }
         )
+        if nonce_reserved:
+            guard["nonce_reserved"] = True
         return await self.create_signed_extrinsic(as_multi, keypair, era=era, nonce=nonce, **guard)
 
     # -- addresses ---------------------------------------------------------------------------------

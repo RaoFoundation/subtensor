@@ -713,7 +713,7 @@ async def test_reviewed_spec_is_enforced_by_multisig_payload_codec(
     monkeypatch, wrapper_version, signing_version, expected_result
 ):
     from bittensor._transport import interface
-    from bittensor._transport.contract import CallBytes
+    from bittensor._transport.contract import CallBytes, SignedExtrinsic
 
     wrapper = Mock(spec_version=wrapper_version)
     wrapper.call_hash.return_value = bytes(32)
@@ -721,10 +721,13 @@ async def test_reviewed_spec_is_enforced_by_multisig_payload_codec(
     signing = Mock(spec_version=signing_version)
     connection = interface.SubstrateConnection("ws://unused.invalid")
     connection._runtimes = SimpleNamespace(codec_at=AsyncMock(side_effect=[wrapper, signing]))
-    connection._nonces = SimpleNamespace(next_for=AsyncMock(return_value=0), release=Mock())
+    connection._nonces = SimpleNamespace(
+        reserve=AsyncMock(return_value=0), release=Mock(), track_mortal_submission=Mock()
+    )
     connection.query = AsyncMock(return_value=None)
     connection.genesis_hash = AsyncMock(return_value="0x" + "00" * 32)
-    sign = AsyncMock(return_value="test receipt")
+    signed = SignedExtrinsic(b"reviewed approval", "0x01")
+    sign = AsyncMock(return_value=signed)
     monkeypatch.setattr(interface, "_sign_and_assemble", sign)
 
     async def approve():
@@ -746,6 +749,6 @@ async def test_reviewed_spec_is_enforced_by_multisig_payload_codec(
                 dev_wallet().coldkey.ss58_address, 0, 1
             )
     else:
-        assert await approve() == "test receipt"
+        assert await approve() is signed
         assert sign.await_args.args[0].spec_version == 496
         connection._nonces.release.assert_not_called()

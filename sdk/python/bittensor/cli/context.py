@@ -38,6 +38,7 @@ from ..ledger import LedgerError, LedgerSigner
 from ..receiving import is_receiving_address, parse_recipient, receiving_address
 from ..result import (
     REMEDIATION,
+    SHIELD_TIMING_ERRORS,
     BittensorError,
     ChainError,
     ErrorCode,
@@ -2113,6 +2114,13 @@ class AppContext:
                     "free TAO (alpha fees only work unshielded) — retry with "
                     "--no-mev-shield[/dim]"
                 )
+            if (
+                use_shield
+                and result.error is not None
+                and result.error.name in SHIELD_TIMING_ERRORS
+                and not semantic_intent.mev_shield_required
+            ):
+                self.output.message("[dim]retry with --no-mev-shield to submit in the clear[/dim]")
             raise typer.Exit(1)
         if intent.verify:
             # The paired read that confirms the effect actually landed.
@@ -2566,31 +2574,31 @@ class AppContext:
                 )
             else:
                 self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except BridgeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except LedgerError as error:
             self.output.error(
                 str(error),
                 help="check the device is connected, unlocked, and the Polkadot app is open",
             )
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except RuntimeError as error:
             if "different loop" in str(error).lower():
                 self.output.error("extension bridge connection lost", help="retry the command")
-                raise typer.Exit(1)
+                raise typer.Exit(1) from error
             raise
         except TypeError as error:
             self.output.error(str(error))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from error
         except (ConnectionError, TimeoutError, OSError) as error:
             detail = str(error).strip() or "the connection timed out without a response"
             self.output.error(f"could not reach {self.network}: {detail}")
-            raise typer.Exit(1)
-        except KeyboardInterrupt:
+            raise typer.Exit(1) from error
+        except KeyboardInterrupt as error:
             self.output.message("aborted.")
-            raise typer.Exit(130)
+            raise typer.Exit(130) from error
 
     def confirm(self, prompt: str, *, indent: int = 2) -> None:
         """Gate a state-changing action. ``--yes`` skips it; a non-interactive

@@ -443,6 +443,9 @@ class FakeSubstrate:
             self._nonces[keypair.ss58_address],
         )
 
+    async def reserve_nonce_pair(self, address: str) -> int:
+        return self._nonces[address]
+
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         pass
 
@@ -457,7 +460,9 @@ class FakeSubstrate:
         nonce: int,
         period: int,
         era_start: Optional[int] = None,
+        era_start_hash: Optional[str] = None,
         hashed_generation_offset: int = 0,
+        shield_nonce_reserved: bool = False,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
         if hashed_signing_snapshot is not None:
@@ -488,14 +493,19 @@ class FakeSubstrate:
         nonce: Optional[int] = None,
         period: Optional[int] = None,
         era_start: Optional[int] = None,
+        era_start_hash: Optional[str] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
         shield_key_expires_at: Optional[int] = None,
+        shield_key: Optional[bytes] = None,
+        shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
         options = {"nonce": nonce, "period": period}
         if era_start is not None:
             options["era_start"] = era_start
+        if era_start_hash is not None:
+            options["era_start_hash"] = era_start_hash
         if shield_key_expires_at is not None:
             options["shield_key_expires_at"] = shield_key_expires_at
         if hashed_signing_snapshot is not None:
