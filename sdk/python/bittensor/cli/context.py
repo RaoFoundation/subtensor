@@ -29,8 +29,10 @@ from ..client import Client
 from ..extension.client import BridgeError
 from ..intents.base import Intent
 from ..intents.registration import (
+    BurnedRegister,
     ClaimRootWithHotkey,
     _registration_split_suffix,
+    needs_explicit_burn_limit,
     neuron_registration_split,
 )
 from ..intents.staking import _root_claimable_rao
@@ -1266,6 +1268,25 @@ class AppContext:
             )
             raise typer.Exit(2)
 
+        if needs_explicit_burn_limit(intent) and (
+            intent.op != "burned_register" or cfg.get_multisig(self.wallet_name) is not None
+        ):
+            self.output.error(
+                "this burned registration requires an explicit maximum cost",
+                help="use --max-burn with subnets register, --max-burn-tao with "
+                "tx burned-register, or max_burn_tao in the inner call; all co-signers "
+                "must use the same amount",
+            )
+            raise typer.Exit(2)
+
+        burned_registration_split = None
+        if isinstance(intent, BurnedRegister) and (not self.dry_run or intent.max_burn_tao is None):
+            burned_registration_split = self.run(
+                lambda client: neuron_registration_split(client._substrate, intent.netuid)
+            )
+            burn, lock = burned_registration_split
+            intent = intent.pin_limit(burn + lock)
+
         rounds_plan = self._plan_signatory_rounds(intent)
         if rounds_plan is not None:
             # Each round re-enters submit; the command's display context
@@ -1420,7 +1441,7 @@ class AppContext:
             async def _neuron_reg_preview(client):
                 return await neuron_registration_split(client._substrate, netuid)
 
-            burn, lock = self.run(_neuron_reg_preview)
+            burn, lock = burned_registration_split or self.run(_neuron_reg_preview)
             summary += f" — {_registration_split_suffix(burn, lock)}"
             recycled = semantic_intent.op == "root_register"
             neuron_reg_cost = f"{burn} {'recycled' if recycled else 'burned'}"
@@ -1733,6 +1754,10 @@ class AppContext:
             # are skipped under --yes, and the card renders in every human
             # session.
             card_extras.append(("cost", neuron_reg_cost))
+        if isinstance(semantic_intent, BurnedRegister) and semantic_intent.max_burn_tao is not None:
+            card_extras.append(
+                ("maximum registration cost", f"{semantic_intent.max_burn_tao.decimal:,.9f} TAO")
+            )
 
         if self.uses_extension_signer():
             # Preflight selected the account and closed only its signer handle.

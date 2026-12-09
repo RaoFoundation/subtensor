@@ -285,11 +285,12 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
 
 parameter_types! {
     pub static MockEcFrozen: bool = false;
+    pub static MockPqAuthorized: bool = false;
 }
 
 impl crate::EcFreezePolicy for Runtime {
-    fn is_ec_frozen() -> bool {
-        MockEcFrozen::get()
+    fn value_movement_frozen() -> bool {
+        MockEcFrozen::get() && !MockPqAuthorized::get()
     }
 }
 
@@ -321,6 +322,7 @@ impl pallet_evm::Config for Runtime {
 }
 
 impl pallet_crowdloan::Config for Runtime {
+    type FinalizationCallFilter = frame_support::traits::Everything;
     type PalletId = CrowdloanPalletId;
     type Currency = Balances;
     type RuntimeCall = RuntimeCall;

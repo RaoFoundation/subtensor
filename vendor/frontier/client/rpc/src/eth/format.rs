@@ -42,7 +42,8 @@ impl Geth {
 						.into()
 				}
 				InvalidTransaction::Custom(221) => {
-					"Ethereum ECDSA transactions are frozen (221)".into()
+					"Ethereum ECDSA value transfers and EIP-7702 delegations are frozen (221)"
+						.into()
 				}
 				InvalidTransaction::BadSigner => "protected or invalid sender".into(),
 				InvalidTransaction::Custom(inner) => match inner.into() {

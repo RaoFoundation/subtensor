@@ -435,6 +435,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BlockDurationTooLong": _C.INVALID_ARGUMENT,
     "InvalidCrowdloanId": _C.NOT_FOUND,
     "FundsNotSettled": _C.POLICY_VIOLATION,
+    "FinalizationCallNotAllowed": _C.POLICY_VIOLATION,
     "CapRaised": _C.LIMIT_EXCEEDED,
     "ContributionPeriodEnded": _C.EXPIRED,
     "ContributionTooLow": _C.INVALID_ARGUMENT,

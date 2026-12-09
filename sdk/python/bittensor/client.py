@@ -541,6 +541,8 @@ class Client:
         sets ``allow_raw_calls=True``. Pass ``signer="hotkey"`` for hotkey-signed
         extrinsics. Account registration defaults to Shield when available;
         ``shielded=False`` opts out and ``shielded=True`` requires encryption.
+        Burned neuron registration requires the shielded ``register_limit`` call
+        with an explicit limit in RAO.
         """
         return await self._executor.submit_call(call, wallet, **kwargs)
 

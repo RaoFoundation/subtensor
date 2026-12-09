@@ -159,6 +159,7 @@
     "FaucetDisabled",
     "FeeOverflow",
     "FeeRateTooHigh",
+    "FinalizationCallNotAllowed",
     "FirstEmissionBlockNumberAlreadySet",
     "FreeCommitmentDisabled",
     "FundsNotSettled",

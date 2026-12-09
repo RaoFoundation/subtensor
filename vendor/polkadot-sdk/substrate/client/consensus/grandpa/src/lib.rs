@@ -754,6 +754,25 @@ fn scan_recovery_forks<Block: BlockT, Signal>(
 	Ok(signals)
 }
 
+/// Maximum distance, in blocks, behind the finalized tip that the startup PQ GRANDPA
+/// recovery scan keeps reading headers once historical runtime state is no longer
+/// available (pruned nodes keep only about 256 blocks of state by default).
+///
+/// A legacy node cannot finalize past the effective block of a PQ handoff, so a handoff
+/// it missed is signalled at most `delay` blocks before its finalized tip. Scheduled
+/// handoffs are signalled with a delay of zero; forced ones use an operator-chosen delay,
+/// which is far below this bound in practice.
+const PQ_PRUNED_SCAN_LOOKBACK: u32 = 100_000;
+
+/// Whether `number` is further behind the finalized tip than the recovery scan is willing
+/// to go when it cannot confirm anything from historical runtime state.
+fn pq_scan_beyond_pruned_lookback<N>(finalized_number: N, number: N) -> bool
+where
+	N: sp_runtime::traits::AtLeast32BitUnsigned + Copy,
+{
+	finalized_number > number && finalized_number - number > N::from(PQ_PRUNED_SCAN_LOOKBACK)
+}
+
 /// A v498 importer may have stored a handoff header without recording its tagged
 /// voters. Recover from locally executed headers before starting the voter or
 /// requesting justifications. Finalization still authenticates ordinary handoffs.
@@ -874,14 +893,25 @@ where
 			}
 			// Pre-V501 blocks cannot emit PQ GRANDPA digests; stop early when state
 			// confirms the runtime predates PqGrandpaConsensusApi v3. If historical state
-			// is pruned, continue inspecting headers down to the last boundary.
-			if matches!(
-				client
-					.runtime_api()
-					.has_api_with::<dyn PqGrandpaConsensusApi<Block>, _>(hash, |v| v >= 3),
-				Ok(false)
-			) {
-				break
+			// is pruned the check errors, so keep inspecting headers, but only within
+			// `PQ_PRUNED_SCAN_LOOKBACK` blocks of the finalized tip: a legacy node cannot
+			// finalize past a PQ handoff's effective block, so a missed signal is always
+			// close to the tip, and walking all the way back to the last authority set
+			// change (up to genesis on warp-synced nodes) would stall startup.
+			match client
+				.runtime_api()
+				.has_api_with::<dyn PqGrandpaConsensusApi<Block>, _>(hash, |v| v >= 3)
+			{
+				Ok(false) => break,
+				Ok(true) => {},
+				Err(err) =>
+					if pq_scan_beyond_pruned_lookback(info.finalized_number, number) {
+						info!(
+							target: LOG_TARGET,
+							"Stopping PQ GRANDPA recovery scan at #{number} ({hash:?}): historical runtime state is pruned and the block is more than {PQ_PRUNED_SCAN_LOOKBACK} blocks behind the finalized tip ({err})"
+						);
+						break
+					},
 			}
 			if let Some(signal) = extract_pq_signal(&header) {
 				signals.push(signal);

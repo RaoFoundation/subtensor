@@ -35,7 +35,7 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
     }
 
     fn allows_ethereum_authority(address: &sp_core::H160) -> bool {
-        crate::evm_origin::ensure_legacy_ethereum_allowed(address).is_ok()
+        crate::evm_origin::ensure_unfrozen_legacy_ethereum_allowed(address).is_ok()
     }
 
     fn allows_pq_evm_association(who: &AccountId, hotkey: &AccountId, h160: sp_core::H160) -> bool {

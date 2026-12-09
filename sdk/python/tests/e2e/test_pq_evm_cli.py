@@ -293,7 +293,9 @@ async def test_pq_evm_bind_transfer_call_and_pq_sudo_freeze(tmp_path):
                 assert result["block_hash"]
                 assert await client.query(bt.storage.PqKeys.EcFrozen) is frozen
                 if frozen:
-                    _ec_rejected(rpc, _ec_transaction(ec_account.key, rpc, "0x" + "42" * 20), 221)
+                    _ec_rejected(
+                        rpc, _ec_transaction(ec_account.key, rpc, "0x" + "42" * 20, value=1), 221
+                    )
                     _ec_rejected(rpc, ethereum, 220)
                     transferred = await _cli(
                         tmp_path,

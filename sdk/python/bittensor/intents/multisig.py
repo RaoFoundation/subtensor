@@ -28,6 +28,7 @@ from ..receiving import parse_recipient
 from ..signing import public_view
 from ..sp_core import ss58_decode, ss58_encode
 from .base import BuiltCall, Intent, IntentPreflight
+from .registration import has_burned_registration
 from .registry import build as build_intent
 from .registry import register
 
@@ -223,6 +224,10 @@ class MultisigThreshold1(Intent):
         metadata={"help": "Account derivation mode: legacy or safe; must match every approval."},
     )
 
+    def __post_init__(self):
+        if has_burned_registration(self.call):
+            self.mev_shield_default = self.mev_shield_required = True
+
     def requires_build_for_policy(self) -> bool:
         return build_intent(self.call["op"], self.call).requires_build_for_policy()
 
@@ -286,6 +291,10 @@ class MultisigExecute(Intent):
         metadata={"help": "Account derivation mode: legacy or safe; must match every approval."},
     )
     timepoint: Optional[dict] = field(default=None, metadata={"help": TIMEPOINT_HELP})
+
+    def __post_init__(self):
+        if has_burned_registration(self.call):
+            self.mev_shield_default = self.mev_shield_required = True
 
     def requires_build_for_policy(self) -> bool:
         return build_intent(self.call["op"], self.call).requires_build_for_policy()
@@ -534,6 +543,10 @@ class MultisigApprove(Intent):
         metadata={"help": "Account derivation mode: legacy or safe; must match every approval."},
     )
     timepoint: Optional[dict] = field(default=None, metadata={"help": TIMEPOINT_HELP})
+
+    def __post_init__(self):
+        if self.timepoint is None and has_burned_registration(self.call):
+            self.mev_shield_default = self.mev_shield_required = True
 
     async def build(self, substrate, wallet: Any):
         _validate_multisig(self.threshold, self.other_signatories, self.coldkey_address(wallet))

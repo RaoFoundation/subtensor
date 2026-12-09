@@ -352,7 +352,10 @@ impl Contains<RuntimeCall> for NoNestingCallFilter {
 
 impl frame_system::Config for Runtime {
     // The basic call filter to use in dispatchable.
-    type BaseCallFilter = InsideBoth<SafeMode, NoNestingCallFilter>;
+    type BaseCallFilter = InsideBoth<
+        SafeMode,
+        InsideBoth<NoNestingCallFilter, evm_origin::FrozenClassicalEvmCallFilter>,
+    >;
     // Block & extrinsics weights: base values and limits.
     type BlockWeights = BlockWeights;
     // The maximum length of a block (in bytes).
@@ -1498,8 +1501,8 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
 }
 
 impl subtensor_precompiles::EcFreezePolicy for Runtime {
-    fn is_ec_frozen() -> bool {
-        pallet_pq_keys::EcFrozen::<Runtime>::get()
+    fn value_movement_frozen() -> bool {
+        evm_origin::classical_value_movement_frozen()
     }
 }
 
@@ -1613,7 +1616,9 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         match self {
             RuntimeCall::Ethereum(call) => call.check_self_contained().map(|result| {
                 result.and_then(|info| {
-                    evm_origin::ensure_legacy_ethereum_allowed(&info).map(|()| info)
+                    evm_origin::ensure_legacy_ethereum_allowed(&info)?;
+                    evm_origin::ensure_frozen_call_value_allowed(call)?;
+                    Ok(info)
                 })
             }),
             _ => None,
@@ -1629,6 +1634,8 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         match self {
             RuntimeCall::Ethereum(call) => {
                 if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else if let Err(error) = evm_origin::ensure_frozen_call_value_allowed(call) {
                     Some(Err(error))
                 } else {
                     call.validate_self_contained(info, dispatch_info, len)
@@ -1647,6 +1654,8 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         match self {
             RuntimeCall::Ethereum(call) => {
                 if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else if let Err(error) = evm_origin::ensure_frozen_call_value_allowed(call) {
                     Some(Err(error))
                 } else {
                     call.pre_dispatch_self_contained(info, dispatch_info, len)
@@ -1693,7 +1702,57 @@ parameter_types! {
     pub const MaxContributors: u32 = 500;
 }
 
+pub struct CrowdloanFinalizationCalls;
+
+impl Contains<RuntimeCall> for CrowdloanFinalizationCalls {
+    fn contains(call: &RuntimeCall) -> bool {
+        use pallet_subtensor::Call as SubtensorCall;
+        use pallet_utility::Call as UtilityCall;
+
+        // Creation charges the stored call's dispatch weight. Only walk wrappers
+        // that include the child's weight or meter their entire encoded call.
+        // Execution enforces the policy even through opaque or unchecked wrappers.
+        match call {
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::register { .. }
+                | SubtensorCall::burned_register { .. }
+                | SubtensorCall::register_limit { .. },
+            ) => false,
+            RuntimeCall::Utility(
+                UtilityCall::batch { calls }
+                | UtilityCall::batch_all { calls }
+                | UtilityCall::force_batch { calls },
+            ) => calls.iter().all(Self::contains),
+            RuntimeCall::Utility(UtilityCall::if_else { main, fallback }) => {
+                Self::contains(main) && Self::contains(fallback)
+            }
+            RuntimeCall::Utility(
+                UtilityCall::as_derivative { call, .. }
+                | UtilityCall::as_safe_derivative { call, .. }
+                | UtilityCall::as_protected_derivative { call, .. }
+                | UtilityCall::dispatch_as { call, .. }
+                | UtilityCall::dispatch_as_fallible { call, .. },
+            )
+            | RuntimeCall::Proxy(
+                pallet_proxy::Call::proxy { call, .. }
+                | pallet_proxy::Call::proxy_announced { call, .. },
+            )
+            | RuntimeCall::Multisig(
+                pallet_multisig::Call::as_multi { call, .. }
+                | pallet_multisig::Call::as_multi_safe { call, .. }
+                | pallet_multisig::Call::as_multi_threshold_1 { call, .. }
+                | pallet_multisig::Call::as_multi_threshold_1_safe { call, .. },
+            )
+            | RuntimeCall::Sudo(
+                pallet_sudo::Call::sudo { call, .. } | pallet_sudo::Call::sudo_as { call, .. },
+            ) => Self::contains(call),
+            _ => true,
+        }
+    }
+}
+
 impl pallet_crowdloan::Config for Runtime {
+    type FinalizationCallFilter = CrowdloanFinalizationCalls;
     type PalletId = CrowdloanPalletId;
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;

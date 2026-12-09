@@ -989,6 +989,20 @@ fn recovery_frontier_reads_only_new_headers_and_discards_dead_forks() {
 	assert_eq!(signals, reads);
 }
 
+#[test]
+fn pq_scan_stops_past_the_lookback_when_historical_state_is_pruned() {
+	let tip: u64 = 1_000_000;
+	let limit = u64::from(PQ_PRUNED_SCAN_LOOKBACK);
+	assert!(!pq_scan_beyond_pruned_lookback(tip, tip));
+	assert!(!pq_scan_beyond_pruned_lookback(tip, tip - 256));
+	assert!(!pq_scan_beyond_pruned_lookback(tip, tip - limit));
+	assert!(pq_scan_beyond_pruned_lookback(tip, tip - limit - 1));
+	assert!(pq_scan_beyond_pruned_lookback(tip, 0));
+	// Near genesis the whole chain is within the lookback, so nothing is skipped.
+	assert!(!pq_scan_beyond_pruned_lookback(limit, 0));
+	assert!(!pq_scan_beyond_pruned_lookback(5u64, 9u64));
+}
+
 #[tokio::test]
 async fn startup_checkpoints_classical_forks_even_without_a_handoff() {
 	let voters = make_ids(&[Ed25519Keyring::Alice]);

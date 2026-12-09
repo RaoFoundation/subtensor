@@ -209,6 +209,21 @@ proxy type's runtime filter use delayed `Any`, including administrative gamma
 settings and staking operations bundled with a root claim. Stake pickers and
 bulk unstaking discover positions on the protected account.
 
+## Delayed burned registration
+
+Use an explicit `--max-burn` with `btcli subnets register` when announcing a
+delayed registration. The ceiling covers both burn and collateral and stays
+fixed throughout the delay. If the execution-time price exceeds it, the
+registration fails. To change the ceiling, cancel the announcement and
+announce again. The new call hash starts a new delay.
+
+Pending announcements created before capped registration can still contain
+the original uncapped SCALE call. Inspect `btcli proxy show`, then cancel
+any entry containing `SubtensorModule.burned_register` or the legacy
+`SubtensorModule.register`, including calls inside a batch. Use
+`btcli proxy cancel --index INDEX --wallet CONTROLLER`, verify cancellation,
+and recreate the announcement with an explicit ceiling.
+
 ## Pending, cancel, execute
 
 ```bash
