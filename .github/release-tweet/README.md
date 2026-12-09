@@ -4,7 +4,7 @@ An **off-by-default** final step for the mainnet release watcher. When a manual 
 
 ## Flow and security
 
-The workflow renders `template.md` with `build-thread.py`, obtains a GitHub OIDC token with audience `bittensor-release-tweet`, and sends the tweets and an idempotency key to `POST /thread` on the Worker. The Worker posts the reply chain to X. CI never holds X credentials.
+The workflow renders `template.md` with `build-thread.py`, obtains a GitHub OIDC token with audience `bittensor-release-tweet`, and sends the tweets and an idempotency key to `POST /thread` on the Worker. The Worker posts the reply chain to X. Before requesting the token, the workflow requires `RELEASE_TWEET_WORKER_URL` to exactly match the documented Worker HTTPS URL, so a misconfigured variable cannot redirect the bearer token. CI never holds X credentials.
 
 The Worker accepts only a correctly signed GitHub OIDC token for `RaoFoundation/subtensor`, the `release` environment, and that audience. Live posting additionally requires the signed `job_workflow_ref` and `ref` to match `LIVE_WORKFLOW` (`watch-mainnet-release.yml`) and `LIVE_REF` (`refs/heads/main`). **The required reviewers on the `release` environment are the gate for every post.**
 

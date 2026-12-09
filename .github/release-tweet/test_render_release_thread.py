@@ -103,5 +103,37 @@ if sys.argv[1] == 'show':
         self.assertFalse(self.git_log.exists())
 
 
+
+
+class RequireWorkerOriginTest(unittest.TestCase):
+    def check(self, value):
+        env = os.environ.copy()
+        env["WORKER_URL"] = value
+        return subprocess.run(
+            ["bash", str(SOURCE / "require-worker-origin.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_exact_documented_origin_is_accepted(self):
+        self.assertEqual(
+            self.check("https://bittensor-release-tweet.inti-gate.workers.dev").returncode,
+            0,
+        )
+
+    def test_other_destinations_are_rejected_before_token_request(self):
+        for value in (
+            "",
+            "http://bittensor-release-tweet.inti-gate.workers.dev",
+            "https://example.com",
+            "https://bittensor-release-tweet.inti-gate.workers.dev.example.com",
+            "https://bittensor-release-tweet.inti-gate.workers.dev@example.com",
+            "https://bittensor-release-tweet.inti-gate.workers.dev/other",
+        ):
+            with self.subTest(value=value):
+                self.assertNotEqual(self.check(value).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
