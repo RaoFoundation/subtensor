@@ -88,12 +88,22 @@ export async function postThread(
   fetchFn: typeof fetch = fetch,
   alreadyPosted: PostedTweet[] = [],
   onPosted: (posted: PostedTweet[]) => Promise<void> = async () => {},
+  onPosting: (posted: PostedTweet[]) => Promise<void> = async () => {},
 ): Promise<PostedTweet[]> {
   const posted: PostedTweet[] = [...alreadyPosted];
   let previous: string | null = posted.length > 0 ? posted[posted.length - 1].id : null;
   for (const text of tweets.slice(posted.length)) {
     const payload: Record<string, unknown> = { text };
     if (previous) payload.reply = { in_reply_to_tweet_id: previous };
+    try {
+      await onPosting(posted);
+    } catch {
+      throw new ThreadPostError(
+        `could not record the start of tweet ${posted.length + 1}; no post was attempted`,
+        500,
+        posted,
+      );
+    }
     let res: Response;
     let raw: string;
     try {

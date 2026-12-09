@@ -112,6 +112,8 @@ function errorResponse(e: unknown): Response {
 interface PostProgress {
   done: boolean;
   posted: PostedTweet[];
+  /** Persisted before every X request so an interruption cannot trigger a duplicate post. */
+  inFlight?: boolean;
   /** The last post may have reached X before its progress write failed. */
   needsReconciliation?: boolean;
 }
@@ -124,16 +126,33 @@ interface ThreadState {
 export class ReleaseThread {
   private state: DurableObjectState;
   private env: Env;
+  private posting: Promise<Response> | null = null;
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
     this.env = env;
   }
 
-  /** The single-threaded Durable Object serializes live requests for one release key. */
+  /** Explicitly hold the lock across token refresh and X calls; DO handlers may otherwise interleave at awaits. */
   async fetch(request: Request | string, init?: RequestInit): Promise<Response> {
+    if (this.posting) return json({ error: "a post is already in progress for this key" }, 409);
+    const operation = this.post(request, init);
+    this.posting = operation;
+    try {
+      return await operation;
+    } finally {
+      if (this.posting === operation) this.posting = null;
+    }
+  }
+
+  private async post(request: Request | string, init?: RequestInit): Promise<Response> {
     if (typeof request === "string") request = new Request(request, init);
     const { tweets, key } = (await request.json()) as { tweets: string[]; key: string };
+    if (request.method === "DELETE") {
+      await this.state.storage.delete("thread");
+      await this.env.TOKENS.delete(key);
+      return json({ reset: true, key });
+    }
     const stored = (await this.state.storage.get<ThreadState>("thread")) ?? {
       tweets,
       progress: { done: false, posted: [] },
@@ -142,7 +161,7 @@ export class ReleaseThread {
       return json({ error: "stored thread does not match these tweets, reconcile the release before retrying" }, 409);
     }
     const progress = stored.progress;
-    if (progress.needsReconciliation) {
+    if (progress.inFlight || progress.needsReconciliation) {
       return json({ error: "a post outcome is uncertain; reconcile it on X before retrying", posted: progress.posted }, 409);
     }
     if (progress.done) return json({ error: "already posted for this key", posted: progress.posted }, 409);
@@ -153,20 +172,29 @@ export class ReleaseThread {
     const save = async (posted: PostedTweet[], done: boolean) => {
       const next = { tweets, progress: { done, posted } };
       await this.state.storage.put("thread", next);
-      await this.env.TOKENS.put(key, JSON.stringify(next.progress), { expirationTtl: POSTED_TTL_SECONDS });
+      try {
+        await this.env.TOKENS.put(key, JSON.stringify(next.progress), { expirationTtl: POSTED_TTL_SECONDS });
+      } catch (error) {
+        // KV rate limits or outages must never invalidate an authoritative DO checkpoint.
+        console.error("could not update the release progress mirror:", error instanceof Error ? error.message : "unknown");
+      }
       stored.progress = next.progress;
     };
     try {
       const pair = await refreshAndStore(this.env);
       const posted = await postThread(pair.accessToken, tweets, this.env.X_USERNAME, fetch, progress.posted, (p) =>
-        save(p, false),
+        save(p, false), async (p) => {
+          const next = { tweets, progress: { done: false, posted: p, inFlight: true } };
+          await this.state.storage.put("thread", next);
+          stored.progress = next.progress;
+        },
       );
       await save(posted, true);
       return json({ posted });
     } catch (e) {
       if (e instanceof ThreadPostError) {
         const uncertain = e.message.includes("uncertain outcome") || e.message.includes("progress write failed");
-        const next = { tweets, progress: { ...progress, posted: e.posted, needsReconciliation: uncertain } };
+        const next = { tweets, progress: { ...progress, inFlight: false, posted: e.posted, needsReconciliation: uncertain } };
         await this.state.storage.put("thread", next);
         return json({ error: e.message, posted: e.posted, resumable: !uncertain }, e.status === 402 ? 402 : 502);
       }
@@ -187,6 +215,21 @@ function liveAllowed(claims: Record<string, unknown>, env: Env): boolean {
 }
 
 async function handleThread(request: Request, env: Env): Promise<Response> {
+  if (request.method === "DELETE") {
+    const token = bearer(request);
+    if (!token || !env.ADMIN_TOKEN || !(await secretEquals(token, env.ADMIN_TOKEN))) {
+      return json({ error: "unauthorized" }, 401);
+    }
+    const value = new URL(request.url).searchParams.get("key") ?? "";
+    if (!/^posted:v[A-Za-z0-9._-]+$/.test(value) || value.length > 207) {
+      return json({ error: "a release key such as v499 is required" }, 400);
+    }
+    return env.RELEASE_THREADS.get(env.RELEASE_THREADS.idFromName(value)).fetch("https://release-thread.internal/", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tweets: [], key: value }),
+    });
+  }
   const token = bearer(request);
   if (!token) return json({ error: "unauthorized" }, 401);
   let claims: Record<string, unknown>;
@@ -217,7 +260,7 @@ async function handleThread(request: Request, env: Env): Promise<Response> {
   }
 
   // A Durable Object serializes this key and owns its strongly consistent progress.
-  // KV is only a maintainer-visible mirror and the key used for deliberate reposting.
+  // KV is only a best-effort, maintainer-visible mirror.
   if (!key) return json({ error: "a key (one per release) is required for live posts" }, 400);
   return env.RELEASE_THREADS.get(env.RELEASE_THREADS.idFromName(key)).fetch("https://release-thread.internal/", {
     method: "POST",
@@ -249,7 +292,7 @@ async function handleAdminCheck(request: Request, env: Env): Promise<Response> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (pathname === "/thread" && request.method === "POST") return handleThread(request, env);
+    if (pathname === "/thread" && ["POST", "DELETE"].includes(request.method)) return handleThread(request, env);
     if (pathname === "/admin/check" && request.method === "POST") return handleAdminCheck(request, env);
     if (pathname === "/healthz" && request.method === "GET") return json({ ok: true });
     return json({ error: "not found" }, 404);

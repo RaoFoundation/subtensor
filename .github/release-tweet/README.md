@@ -8,7 +8,7 @@ The workflow renders `template.md` with `build-thread.py`, obtains a GitHub OIDC
 
 The Worker accepts only a correctly signed GitHub OIDC token for `RaoFoundation/subtensor`, the `release` environment, and that audience. Live posting additionally requires the signed `job_workflow_ref` and `ref` to match `LIVE_WORKFLOW` (`watch-mainnet-release.yml`) and `LIVE_REF` (`refs/heads/main`). **The required reviewers on the `release` environment are the gate for every post.**
 
-The idempotency key is `v<spec>`, one per release. A completed key returns HTTP 409 on a re-run; a partial thread resumes at the first unposted tweet. To deliberately repost, a maintainer must delete the `posted:v<spec>` KV key. A per-release Durable Object serializes requests and owns strongly consistent progress; KV is only its maintainer-visible mirror. KV has no compare-and-set, so the key plus the release environment's required reviewers are the guard against double runs. A lost post response or failed progress write requires reconciliation on X before retrying; the Worker will not automatically repeat an uncertain post.
+The idempotency key is `v<spec>`, one per release. A completed key returns HTTP 409 on a re-run; a partial thread resumes at the first unposted tweet after an explicit X rejection. A per-release Durable Object holds its posting lock across token refresh and X calls and owns strongly consistent progress. Before each X request it persists an in-flight marker. An interruption, lost response, or failed progress write therefore requires reconciliation on X before retrying; the Worker never automatically repeats an uncertain post. Workers KV is only a best-effort, maintainer-visible mirror of completed checkpoints, so its eventual consistency and write-rate limits cannot authorize or strand a post.
 
 X OAuth 2.0 refresh tokens rotate on every use. The Worker stores the current and previous tokens in Workers KV and writes the new token before posting. A weekly cron at Mondays 12:00 UTC refreshes an otherwise unused token. The X app is pay-per-use, so its account must have credits loaded.
 
@@ -32,6 +32,16 @@ npx wrangler secret put ADMIN_TOKEN
 ```
 
 The initial X refresh token must be stored under `refresh_token` in the configured KV namespace by the Worker operator.
+
+To deliberately repost or reset a release after manually reconciling its visible X thread, clear both the Durable Object state and its `posted:v<spec>` KV mirror with the admin-only endpoint. Do not merely delete the KV key; it is not authoritative. This permits duplicate public posts, so use it only after the old thread has been accounted for:
+
+```sh
+curl --fail-with-body -X DELETE \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'https://bittensor-release-tweet.inti-gate.workers.dev/thread?key=posted:v499'
+```
+
+The reset endpoint requires `ADMIN_TOKEN`, never accepts a workflow OIDC token, and refuses a reset while posting is in progress.
 
 ## Enable and test
 

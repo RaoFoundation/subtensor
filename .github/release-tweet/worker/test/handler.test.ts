@@ -31,7 +31,10 @@ function makeEnv(): Env & { store: Map<string, string> } {
   const store = new Map<string, string>([["refresh_token", "rt-0"]]);
   const TOKENS = {
     get: async (k: string) => store.get(k) ?? null,
-    put: async (k: string, v: string) => void store.set(k, v),
+    put: async (k: string, v: string) => {
+      if (k.startsWith("posted:")) throw new Error("KV mirror write rate limited");
+      store.set(k, v);
+    },
     delete: async (k: string) => void store.delete(k),
   } as unknown as KVNamespace;
   const threads = new Map<string, ReleaseThread>();
@@ -44,6 +47,7 @@ function makeEnv(): Env & { store: Map<string, string> } {
           storage: {
             get: async (k: string) => values.get(k),
             put: async (k: string, v: unknown) => void values.set(k, v),
+            delete: async (k: string) => void values.delete(k),
           },
         } as DurableObjectState;
         threads.set(key, new ReleaseThread(state, env));
@@ -191,6 +195,47 @@ test("concurrent posts for one key serialize instead of duplicating", async () =
   const responses = await Promise.all([post(env, body, mint()), post(env, body, mint())]);
   assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
   assert.deepEqual(calls.posts, ["one", "two"]);
+});
+
+test("KV mirror failures do not strand an accepted post", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const body = { tweets: ["one", "two"], key: "k" };
+  assert.equal((await post(env, body, mint())).status, 200);
+  assert.equal((await post(env, body, mint())).status, 409);
+  assert.deepEqual(calls.posts, ["one", "two"]);
+  assert.equal(env.store.has("posted:k"), false);
+});
+
+test("an in-flight checkpoint blocks a retry", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const stub = env.RELEASE_THREADS.get("posted:k") as ReleaseThread;
+  const state = (stub as unknown as { state: DurableObjectState }).state;
+  await state.storage.put("thread", { tweets: ["one"], progress: { done: false, posted: [], inFlight: true } });
+  assert.equal((await post(env, { tweets: ["one"], key: "k" }, mint())).status, 409);
+  assert.deepEqual(calls.posts, []);
+});
+
+test("admin reset clears Durable Object progress and its KV mirror", async () => {
+  resetJwksCache();
+  const calls: Calls = { posts: [], replies: [], failOnPost: null };
+  installFetch(calls);
+  const env = makeEnv();
+  const body = { tweets: ["one"], key: "v499" };
+  assert.equal((await post(env, body, mint())).status, 200);
+  env.store.set("posted:v499", "old");
+  const denied = await worker.fetch(new Request("https://w/thread?key=posted:v499", { method: "DELETE", headers: { authorization: "Bearer bad" } }), env);
+  assert.equal(denied.status, 401);
+  const reset = await worker.fetch(new Request("https://w/thread?key=posted:v499", { method: "DELETE", headers: { authorization: "Bearer admin" } }), env);
+  assert.equal(reset.status, 200);
+  assert.equal(env.store.has("posted:v499"), false);
+  assert.equal((await post(env, body, mint())).status, 200);
+  assert.deepEqual(calls.posts, ["one", "one"]);
 });
 
 test("a lost post response stops for reconciliation instead of retrying", async () => {
