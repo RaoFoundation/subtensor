@@ -1,0 +1,33 @@
+name: Check bittensor-core wheels
+
+# Builds the full published wheel matrix (manylinux x86_64/aarch64, macOS
+# arm64/x86_64) on pull requests that can change what goes into the wheels.
+# PR CI otherwise only type-checks the SDK crates, which compiles no C/C++
+# and does not use the release cross toolchains, so wheel-only build
+# failures used to surface first in the release train. Nothing is published.
+
+on:
+  pull_request:
+    paths:
+      - "sdk/bittensor-core/**"
+      - "sdk/bittensor-core-py/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "vendor/**"
+      - ".github/workflows/build-core-wheels.yml"
+      - ".github/workflows/check-core-wheels.yml"
+
+concurrency:
+  group: check-core-wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: Build bittensor-core wheels
+    uses: ./.github/workflows/build-core-wheels.yml
+    with:
+      artifact-prefix: pr-core-dist
