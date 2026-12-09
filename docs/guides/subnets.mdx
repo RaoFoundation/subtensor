@@ -62,11 +62,11 @@ ownership model: the chain creates the lease owner account and grants the
 beneficiary a scoped `SubnetLeaseBeneficiary` proxy.
 
 If the subnet is already owned by a single coldkey, adopting this setup is a
-one-time ownership migration via the announced **coldkey swap**. Sending TAO to
+one-time ownership migration via a **coldkey swap**. Sending TAO to
 the multisig address is not enough: balance, stake, conviction locks, and
 subnet ownership are separate on-chain state, and a plain
 [`transfer`](/docs/tx/transfer) moves only the first. The full procedure —
-verifying the derived address, what the swap moves, and the delay — is in
+verifying the derived address and what the swap moves — is in
 [Migrate an existing account to a multisig](/docs/guides/multisig#migrate-an-existing-account-to-a-multisig);
 [Wallet key rotation](/docs/concepts/wallets#key-rotation-and-recovery) covers
 what a coldkey swap does and doesn't move.
@@ -179,6 +179,13 @@ The important owner-settable parameters, with chain defaults:
 Parameters marked * have their own extrinsics on chain rather than a name in
 `set-hyperparameter`; if the SDK doesn't expose one, use the
 [raw-call escape hatch](/docs/concepts/advanced).
+
+Burned registration through `btcli subnets register` uses the displayed
+price plus 5% as a fixed ceiling by default. This also applies to scripts
+using `--yes`. If a registration ahead of yours raises the price above
+the ceiling, the chain declines your registration instead of charging the
+new registration price. Scripts can set an explicit `--max-burn` in TAO.
+Normal transaction fees still apply.
 
 Owners may enable [proof-of-work registration](/docs/hyperparameters/network-pow-registration-allowed)
 so miners can join without upfront TAO. Use `btcli subnets register --netuid 42 --pow`;

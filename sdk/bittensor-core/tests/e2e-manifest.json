@@ -9,9 +9,6 @@
     "test": "intent_add_stake_limit"
   },
   {
-    "test": "intent_announce_coldkey_swap"
-  },
-  {
     "test": "intent_associate_evm_key"
   },
   {
@@ -171,6 +168,9 @@
     "test": "intent_start_call"
   },
   {
+    "test": "intent_swap_coldkey"
+  },
+  {
     "test": "intent_swap_coldkey_announced"
   },
   {
@@ -246,7 +246,7 @@
     "test": "test_timelocked_commitment_reveals_plaintext"
   },
   {
-    "test": "test_coldkey_swap_announcement_flow"
+    "test": "test_coldkey_swap"
   },
   {
     "test": "test_key_association"

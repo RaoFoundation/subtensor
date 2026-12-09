@@ -119,8 +119,9 @@ btcli extension bridge     # run the bridge in the foreground (rarely needed)
 ## Limitations
 
 - **MEV shielding is two popups.** Stake-trading commands still shield by
-  default. The extension signs the inner call, then the encrypted carrier —
-  about 96 seconds for both. Have the extension unlocked before you confirm.
+  default. The extension signs the inner call, then the encrypted carrier,
+  whose popup opens within a block (about 12 seconds); approve each within
+  about 20 seconds. Have the extension unlocked before you confirm.
   `--no-mev-shield` submits in the clear (one popup).
 - **sr25519 or ed25519 accounts only.** Ethereum (H160) accounts and Substrate
   ecdsa accounts are refused.

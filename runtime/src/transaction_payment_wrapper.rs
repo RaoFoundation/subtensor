@@ -1,3 +1,4 @@
+use crate::check_nonce::SudoFeeBypass;
 use crate::{NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY, Weight};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_election_provider_support::private::sp_arithmetic::traits::SaturatedConversion;
@@ -16,6 +17,7 @@ use sp_runtime::traits::{
 };
 use sp_runtime::transaction_validity::{
     TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
+    ValidTransaction,
 };
 use sp_std::vec::Vec;
 use subtensor_macros::freeze_struct;
@@ -34,6 +36,13 @@ const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
 /// lets this generic extension stay free of a hardcoded allow-list.
 pub trait ColdkeyFeeCallFilter<Call> {
     fn charges_coldkey(call: &Call) -> bool;
+
+    /// Unwrap a top-level deposit-ceiling guard (`Utility::batch_all([check_registration_deposit,
+    /// inner])`) so proxy `RealPaysFee` and coldkey fee policies stay intact on first-spend
+    /// off-curve auto-registration.
+    fn unwrap_deposit_guard(call: &Call) -> &Call {
+        call
+    }
 }
 
 /// Weight subsidies apply only to fees, never to block admission or execution accounting.
@@ -59,6 +68,13 @@ pub fn fee_dispatch_info(info: &DispatchInfo, discount: Weight) -> DispatchInfo 
 /// Calls whose execution fee is replaced by gas after dispatch.
 pub trait GasPaidExecution<Call> {
     fn gas_paid_execution(call: &Call) -> bool;
+
+    /// Whether the active extrinsic carries a native post-quantum authorization
+    /// whose base, byte-length, and verification fees must be retained even when
+    /// EVM gas covers inner call execution.
+    fn retains_authorization_fee() -> bool {
+        false
+    }
 }
 
 #[freeze_struct("84732a1b48b3e34f")]
@@ -96,6 +112,10 @@ where
         let inner = ChargeTransactionPayment::<T>::from(fee);
         Self { inner }
     }
+
+    pub fn tip(&self) -> BalanceOf<T> {
+        self.inner.tip()
+    }
 }
 
 impl<
@@ -114,13 +134,21 @@ where
     /// Resolve the real account and inner call of an ordinary `proxy`.
     /// `proxy_announced` does not participate in fee propagation.
     fn resolve_proxy_call(call: &RuntimeCallOf<T>) -> Option<(AccountIdOf<T>, &RuntimeCallOf<T>)> {
-        match call.is_sub_type()? {
+        match T::unwrap_deposit_guard(call).is_sub_type()? {
             pallet_proxy::Call::proxy { real, call, .. } => {
                 let real = LookupOf::<T>::lookup(real.clone()).ok()?;
                 Some((real, call.as_ref().into_ref()))
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn sponsored_fee_payer(
+        call: &RuntimeCallOf<T>,
+        origin: &RuntimeOriginOf<T>,
+    ) -> Option<AccountIdOf<T>> {
+        Self::resolve_real_fee_payer(call, origin)
+            .or_else(|| Self::extract_coldkey_fee_payer(call, origin))
     }
 
     /// Determine who should pay the transaction fee for a proxy call.
@@ -244,7 +272,8 @@ where
         + IsSubType<pallet_utility::Call<T>>,
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>
         + FeeWeightDiscount<RuntimeCallOf<T>>
-        + GasPaidExecution<RuntimeCallOf<T>>,
+        + GasPaidExecution<RuntimeCallOf<T>>
+        + SudoFeeBypass<AccountIdOf<T>, RuntimeCallOf<T>>,
     BalanceOf<T>: Zero + Send + Sync,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>>
         + Clone
@@ -297,16 +326,26 @@ where
         // does not buy priority in this wrapper (priority is overridden above), and billing it
         // to another account would let the signer spend that account's funds without limit,
         // regardless of what the proxy type allows. Only a self-paying signer keeps its tip.
-        let (fee_origin, tip) = if let Some(real) = Self::resolve_real_fee_payer(call, &origin) {
-            (frame_system::RawOrigin::Signed(real).into(), Zero::zero())
-        } else if let Some(coldkey) = Self::extract_coldkey_fee_payer(call, &origin) {
-            (
-                frame_system::RawOrigin::Signed(coldkey).into(),
-                Zero::zero(),
-            )
+        let (fee_origin, tip) = if let Some(payer) = Self::sponsored_fee_payer(call, &origin) {
+            (frame_system::RawOrigin::Signed(payer).into(), Zero::zero())
         } else {
             (origin.clone(), self.inner.tip())
         };
+
+        if tip.is_zero()
+            && origin
+                .as_system_origin_signer()
+                .is_some_and(|who| T::is_sudo_fee_exempt(who, call))
+        {
+            return Ok((
+                ValidTransaction {
+                    priority: overridden_priority,
+                    ..Default::default()
+                },
+                Val::NoCharge,
+                origin,
+            ));
+        }
 
         let fee_info = fee_dispatch_info(info, T::fee_weight_discount(call, info));
         let (mut valid_transaction, val, _fee_origin) = ChargeTransactionPayment::<T>::from(tip)
@@ -338,7 +377,9 @@ where
         let discount = T::fee_weight_discount(call, info);
         let fee_info = fee_dispatch_info(info, discount);
         // EVM gas covers execution, not native account authorization.
-        let retained = (AUTHORIZED && T::gas_paid_execution(call)).then_some(info.extension_weight);
+        let retained = ((AUTHORIZED || T::retains_authorization_fee())
+            && T::gas_paid_execution(call))
+        .then_some(info.extension_weight);
         let pre = self.inner.prepare(val, origin, call, &fee_info, len)?;
         Ok((pre, discount, T::fee_refund_discount(call), retained))
     }
@@ -1477,6 +1518,37 @@ mod tests {
     // delegate, and the delegate's tip is never billed to the real. The tip is a free field
     // in the signed extrinsic, so without this bound a delegate could spend the real's whole
     // balance through the fee extension no matter how narrow its proxy type is.
+    // PROTECTED_REGRESSION: governance recovery must stop an ineligible delegate from charging the recovered account; changes require explicit human approval.
+    #[test]
+    fn recovered_account_stops_paying_an_ineligible_delegates_fees() {
+        new_test_ext().execute_with(|| {
+            add_proxy(&real_a(), &signer());
+            enable_real_pays_fee(&real_a(), &signer());
+            let key = pallet_pq_keys::ml_dsa_65_public_from_seed(&[3; 32]);
+            assert_ok!(crate::PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                pallet_pq_keys::RecoveryTarget::Native(real_a()),
+                pallet_pq_keys::PqScheme::MlDsa65,
+                frame_support::BoundedVec::truncate_from(key.to_vec())
+            ));
+            let call = proxy_call(real_a(), call_remark());
+            let info = call.get_dispatch_info();
+            let real_before = crate::Balances::free_balance(real_a());
+            let signer_before = crate::Balances::free_balance(signer());
+            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            assert_ok!(ext.test_run(
+                RuntimeOrigin::signed(signer()),
+                &call,
+                &info,
+                0,
+                0,
+                |_origin| Ok(Default::default())
+            ));
+            assert_eq!(crate::Balances::free_balance(real_a()), real_before);
+            assert!(crate::Balances::free_balance(signer()) < signer_before);
+        });
+    }
+
     #[test]
     fn full_lifecycle_real_pays_fee_excluding_tip() {
         new_test_ext().execute_with(|| {

@@ -17,6 +17,9 @@ pub mod safe;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen, Output};
 use scale_info::TypeInfo;
 
+/// Fixed prefix of account-bound PqKeys transaction signing bytes.
+pub const MIGRATED_TX_DOMAIN: &[u8; 31] = b"bittensor/pq-keys/account-tx/v2";
+
 pub const VERSION: u8 = 1;
 pub const MAX_PAYLOAD_LEN: usize = crate::mldsa::MAX_PAYLOAD_LEN;
 pub const ACCOUNT_DOMAIN: &[u8] = b"bittensor/hashed/v1/account";

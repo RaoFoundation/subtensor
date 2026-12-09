@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "pq-guest-image-id"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+hex = "0.4.3"
+risc0-binfmt = "=3.0.6"
+risc0-zkos-v1compat = "=2.2.3"
+sha2 = "0.10.8"
+
+# ruint 1.21 needs Rust 1.90; this small host-side tool also supports the
+# repository's Rust 1.89 toolchain.
+ruint = "=1.17.2"

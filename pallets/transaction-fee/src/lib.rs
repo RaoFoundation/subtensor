@@ -449,7 +449,10 @@ where
             frame_support::traits::tokens::Preservation::Preserve,
             frame_support::traits::tokens::Fortitude::Polite,
         ) {
-            Ok(imbalance) => Ok(Some(WithdrawnFee::Tao(imbalance))),
+            Ok(imbalance) => {
+                pallet_subtensor::Pallet::<T>::begin_coldkey_swap_fee_refund(who, false);
+                Ok(Some(WithdrawnFee::Tao(imbalance)))
+            }
             Err(_) => {
                 let alpha_vec = Self::fees_in_alpha::<T>(who, call);
                 if !alpha_vec.is_empty() {
@@ -506,14 +509,17 @@ where
                 WithdrawnFee::Tao(paid) => {
                     // Calculate how much refund we should return
                     let refund_amount = paid.peek().saturating_sub(corrected_fee);
-                    // refund to the account that paid the fees if it exists. otherwise, don't refund
-                    // anything.
-                    let refund_imbalance = if F::total_balance(who) > F::Balance::zero() {
-                        F::deposit(who, refund_amount, Precision::BestEffort)
-                            .unwrap_or_else(|_| Debt::<T::AccountId, F>::zero())
-                    } else {
-                        Debt::<T::AccountId, F>::zero()
-                    };
+                    let recipient =
+                        pallet_subtensor::Pallet::<T>::take_coldkey_swap_fee_refund_target(false)
+                            .unwrap_or_else(|| who.clone());
+                    // A successful swap moves the fee refund along with the free balance.
+                    let refund_imbalance =
+                        if recipient != *who || F::total_balance(who) > F::Balance::zero() {
+                            F::deposit(&recipient, refund_amount, Precision::BestEffort)
+                                .unwrap_or_else(|_| Debt::<T::AccountId, F>::zero())
+                        } else {
+                            Debt::<T::AccountId, F>::zero()
+                        };
                     // merge the imbalance caused by paying the fees and refunding parts of it again.
                     let adjusted_paid: Credit<T::AccountId, F> =
                         paid.offset(refund_imbalance).same().map_err(|_| {
@@ -587,6 +593,7 @@ where
         )
         .map_err(|_| pallet_evm::Error::<T>::BalanceLow)?;
 
+        pallet_subtensor::Pallet::<T>::begin_coldkey_swap_fee_refund(&account_id, true);
         Ok(Some(imbalance))
     }
 
@@ -597,14 +604,17 @@ where
         already_withdrawn: Self::LiquidityInfo,
     ) -> Self::LiquidityInfo {
         if let Some(paid) = already_withdrawn {
-            let account_id =
-                <T::AddressMapping as AddressMapping<T::AccountId>>::into_account_id(*who);
+            let recipient =
+                pallet_subtensor::Pallet::<T>::take_coldkey_swap_fee_refund_target(true)
+                    .unwrap_or_else(|| {
+                        <T::AddressMapping as AddressMapping<T::AccountId>>::into_account_id(*who)
+                    });
             let corrected_fee_sub = T::BalanceConverter::into_substrate_balance(corrected_fee)
                 .unwrap_or_else(|| 0u64.into());
             let refund_amount = paid
                 .peek()
                 .saturating_sub(TaoBalance::from(corrected_fee_sub.into_u64_saturating()).into());
-            let refund_imbalance = F::deposit(&account_id, refund_amount, Precision::BestEffort)
+            let refund_imbalance = F::deposit(&recipient, refund_amount, Precision::BestEffort)
                 .unwrap_or_else(|_| Debt::<T::AccountId, F>::zero());
             let adjusted_paid = paid
                 .offset(refund_imbalance)

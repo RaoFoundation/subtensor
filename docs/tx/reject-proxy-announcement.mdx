@@ -12,7 +12,7 @@ cancel uses `remove_proxy_announcement` (delegate path) instead.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.reject_announcement`](/code/pallets/proxy/src/lib.rs#L561-L578) |
+| `coldkey` | signed account (pallet role may apply) | Proxy | [`Proxy.reject_announcement`](/code/pallets/proxy/src/lib.rs#L570-L587) |
 
 ## Parameters
 
@@ -64,7 +64,7 @@ result = sub.execute_tool("reject_proxy_announcement", {...}, wallet)
 
 ## On-chain implementation
 
-`Proxy.reject_announcement` — [`pallets/proxy/src/lib.rs#L566`](/code/pallets/proxy/src/lib.rs#L561-L578):
+`Proxy.reject_announcement` — [`pallets/proxy/src/lib.rs#L575`](/code/pallets/proxy/src/lib.rs#L570-L587):
 
 ```rust
 #[pallet::call_index(8)]

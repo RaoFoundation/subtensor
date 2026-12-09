@@ -145,6 +145,13 @@ parameter_types! {
     pub static ReapOnDebit: Option<AccountId> = None;
 }
 
+pub struct OwnerAuthPolicy;
+impl crate::OwnerAuthPolicy<AccountId> for OwnerAuthPolicy {
+    fn allows(owner: &AccountId) -> bool {
+        ProtectedOrderSigner::get().as_ref() != Some(owner)
+    }
+}
+
 pub struct OrderSignerFilter;
 impl frame_support::traits::Contains<AccountId> for OrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
@@ -624,6 +631,7 @@ impl pallet_limit_orders::Config for Test {
     type SwapInterface = MockSwap;
     type OrderSignerFilter = OrderSignerFilter;
     type AuthenticatedOrderSignerFilter = AuthenticatedOrderSignerFilter;
+    type OwnerAuthPolicy = OwnerAuthPolicy;
     type TimeProvider = MockTime;
     type MaxOrdersPerBatch = ConstU32<64>;
     type PalletId = LimitOrdersPalletId;

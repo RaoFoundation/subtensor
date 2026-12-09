@@ -512,5 +512,7 @@ mod errors {
         TooManyWeightsForNullMechanism,
         /// The hotkey still has stake, a registration, a relationship or a position.
         HotkeyStillInUse,
+        /// The new coldkey is the same as the old one.
+        NewColdKeyIsSameWithOld,
     }
 }

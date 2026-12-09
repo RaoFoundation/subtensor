@@ -62,8 +62,53 @@ _HANDSHAKE_TIMEOUT = 10.0
 # Requests that must never be auto-resubmitted after a reconnect: a duplicate
 # submission can hit the pool as "already imported" while the original is
 # live, and the resulting error path would clear the nonce cache under a
-# still-pending transaction.
-_NON_IDEMPOTENT_METHODS = frozenset({"author_submitExtrinsic", "author_submitAndWatchExtrinsic"})
+# still-pending transaction. Node keystore mutations are likewise non-idempotent.
+_NON_IDEMPOTENT_METHODS = frozenset(
+    {
+        "author_submitExtrinsic",
+        "author_submitAndWatchExtrinsic",
+        "author_generatePqConsensusKeys",
+        "author_insertKey",
+        "author_rotateKeys",
+    }
+)
+
+# RPC methods whose parameters may carry validator secret URIs or key material
+# and must be redacted before raw websocket debug logging and dropped on drop.
+_SENSITIVE_RPC_METHODS = frozenset(
+    {
+        "author_generatePqConsensusKeys",
+        "author_insertKey",
+        "author_rotateKeys",
+    }
+)
+
+
+def _redacted_frame_for_log(frame: Any) -> Any:
+    if isinstance(frame, list):
+        return [_redacted_frame_for_log(item) for item in frame]
+    if isinstance(frame, dict) and frame.get("method") in _SENSITIVE_RPC_METHODS:
+        return {**frame, "params": "<redacted>"}
+    return frame
+
+
+def _redacted_response_for_log(frame: Any, sensitive_ids: set[Any]) -> Any:
+    if isinstance(frame, list):
+        return [_redacted_response_for_log(item, sensitive_ids) for item in frame]
+    if isinstance(frame, dict) and frame.get("id") in sensitive_ids:
+        redacted = dict(frame)
+        if "error" in redacted:
+            err = redacted["error"]
+            redacted["error"] = (
+                {"code": err.get("code"), "message": "<redacted>"}
+                if isinstance(err, dict)
+                else "<redacted>"
+            )
+        if "result" in redacted:
+            redacted["result"] = "<redacted>"
+        return redacted
+    return frame
+
 
 # Cap per-subscription buffering so a slow consumer cannot grow memory without
 # bound; on overflow the oldest update is dropped in favor of the newest.
@@ -558,12 +603,24 @@ class RpcSession:
                 frame = unsent[0].frame if len(unsent) == 1 else [p.frame for p in unsent]
                 text = _dumps(frame)
                 if raw_logger.isEnabledFor(logging.DEBUG):
-                    raw_logger.debug(f"WEBSOCKET_SEND> {text}")
+                    logged = _dumps(_redacted_frame_for_log(frame))
+                    raw_logger.debug(f"WEBSOCKET_SEND> {logged}")
                 try:
                     assert self._ws is not None
                     await self._ws.send(text)
-                except Exception as error:  # supervisor will notice and resubmit
-                    logger.debug(f"send failed ({error!r}); leaving frame for resubmission")
+                except Exception as error:  # supervisor will notice and resubmit idempotent frames
+                    for pending in unsent:
+                        method = pending.frame.get("method")
+                        if method in _NON_IDEMPOTENT_METHODS:
+                            self._pending.pop(pending.frame["id"], None)
+                            if not pending.future.done():
+                                pending.future.set_exception(
+                                    SubstrateRequestException(
+                                        f"Failed to send non-idempotent RPC {method!r}: "
+                                        f"{_safe_diagnostic(str(error), limit=300)}"
+                                    )
+                                )
+                    logger.debug(f"send failed ({error!r}); leaving idempotent frames for retry")
                 return
 
     def _give_up(self, error: Exception) -> None:
@@ -624,8 +681,10 @@ class RpcSession:
             if policy_error is not None:
                 self._give_up(policy_error)
                 return
-            # Any abnormal end: subscriptions die, plain requests survive.
+            # Any abnormal end: subscriptions and in-flight non-idempotent /
+            # sensitive RPCs die immediately; plain idempotent requests survive.
             self._fail_subscriptions(reason)
+            self._fail_non_idempotent_pending()
             # Only *consecutive* failures count — any received frame resets
             # this in _pump — so occasional blips over a long-lived session
             # never accumulate into giving up.
@@ -683,32 +742,42 @@ class RpcSession:
         self._url_index = (self._url_index + 1) % len(self._urls)
         logger.info(f"Falling back to endpoint {_safe_endpoint(self.url)}")
 
+    def _fail_non_idempotent_pending(self) -> None:
+        """Drop in-flight non-idempotent and sensitive RPCs on disconnect."""
+        for pending in list(self._pending.values()):
+            method = pending.frame.get("method")
+            if method in _SENSITIVE_RPC_METHODS or (
+                pending.sent and method in _NON_IDEMPOTENT_METHODS
+            ):
+                self._pending.pop(pending.frame["id"], None)
+                if not pending.future.done():
+                    if method in _SENSITIVE_RPC_METHODS:
+                        message = (
+                            f"Connection dropped during sensitive non-idempotent RPC {method!r}; "
+                            "the node may already have mutated its keystore. Verify node state "
+                            "before retrying."
+                        )
+                    else:
+                        message = (
+                            "Connection dropped while an extrinsic submission was in "
+                            "flight; the transaction may already be in the pool or on "
+                            "chain. Verify chain state before retrying."
+                        )
+                    pending.future.set_exception(SubstrateRequestException(message))
+
     async def _resubmit_pending(self) -> None:
         """Send every unanswered request's frame on the fresh connection.
 
         Runs before ``_connected`` opens, so this is the only sender; entries
         are marked ``sent`` so callers waking afterwards don't send again.
 
-        Extrinsic submissions that already went out on a previous connection
-        are never resubmitted: the original may already sit in the pool (a
-        duplicate errors as "already imported", which would clear the nonce
-        cache under a live transaction). Their futures fail with an honest
-        "fate unknown" error instead; a submission queued while disconnected
-        (never transmitted) is still sent normally.
+        Extrinsic submissions and sensitive keystore mutations are never
+        resubmitted: the original may already have taken effect. Their futures
+        fail with an honest "fate unknown" error instead.
         """
         if not self._pending:
             return
-        for pending in list(self._pending.values()):
-            if pending.sent and pending.frame.get("method") in _NON_IDEMPOTENT_METHODS:
-                self._pending.pop(pending.frame["id"], None)
-                if not pending.future.done():
-                    pending.future.set_exception(
-                        SubstrateRequestException(
-                            "Connection dropped while an extrinsic submission was in "
-                            "flight; the transaction may already be in the pool or on "
-                            "chain. Verify chain state before retrying."
-                        )
-                    )
+        self._fail_non_idempotent_pending()
         if not self._pending:
             return
         logger.debug(f"Resubmitting {len(self._pending)} in-flight request(s)")
@@ -750,13 +819,31 @@ class RpcSession:
             self._consecutive_failures = 0
             if isinstance(raw, bytes):
                 raw = raw.decode()
-            if raw_logger.isEnabledFor(logging.DEBUG):
-                raw_logger.debug(f"WEBSOCKET_RECEIVE> {raw}")
             try:
                 message = json.loads(raw)
             except ValueError:
+                if raw_logger.isEnabledFor(logging.DEBUG):
+                    has_sensitive_pending = any(
+                        p.frame.get("method") in _SENSITIVE_RPC_METHODS
+                        for p in self._pending.values()
+                    )
+                    if has_sensitive_pending:
+                        raw_logger.debug("WEBSOCKET_RECEIVE> <redacted unparseable frame>")
+                    else:
+                        raw_logger.debug(f"WEBSOCKET_RECEIVE> {raw}")
                 logger.warning("Dropping unparseable frame from node")
                 continue
+            if raw_logger.isEnabledFor(logging.DEBUG):
+                sensitive_ids = {
+                    req_id
+                    for req_id, pending in self._pending.items()
+                    if pending.frame.get("method") in _SENSITIVE_RPC_METHODS
+                }
+                if sensitive_ids:
+                    redacted_payload = _dumps(_redacted_response_for_log(message, sensitive_ids))
+                    raw_logger.debug(f"WEBSOCKET_RECEIVE> {redacted_payload}")
+                else:
+                    raw_logger.debug(f"WEBSOCKET_RECEIVE> {raw}")
             if isinstance(message, list):
                 for item in message:
                     self._dispatch(item)

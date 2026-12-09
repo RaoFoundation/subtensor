@@ -1,0 +1,10 @@
+[package]
+name = "pq-verify-wasmtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+wasmtime = "39"
+wasmtime-wasi = { version = "39", default-features = false, features = ["p1"] }

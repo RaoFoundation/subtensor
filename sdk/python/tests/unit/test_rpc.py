@@ -732,3 +732,34 @@ async def test_close_fails_pending_requests():
     await session.close()
     with pytest.raises(SubstrateRequestException, match="closed"):
         await task
+
+
+async def test_sensitive_authority_rpc_is_redacted_and_never_resubmitted(caplog):
+    import logging
+
+    node = FakeNode()
+    seen = asyncio.Event()
+    calls = []
+
+    def generate_keys(n: FakeNode, req):
+        calls.append(req["params"])
+        seen.set()
+        return None  # swallow response so connection drop triggers reconnect
+
+    node.handlers["author_generatePqConsensusKeys"] = generate_keys
+    with caplog.at_level(logging.DEBUG, logger="bittensor.transport.raw_websocket"):
+        async with make_session(node) as session:
+            task = asyncio.create_task(
+                session.request(
+                    "author_generatePqConsensusKeys",
+                    ["//SuperSecretValidatorSuri", "ml-dsa-44"],
+                )
+            )
+            await seen.wait()
+            node.drop_connection()
+            with pytest.raises(SubstrateRequestException, match="author_generatePqConsensusKeys"):
+                await asyncio.wait_for(task, timeout=2)
+    # Must never have been resubmitted on reconnect and secret SURI must never appear in debug logs.
+    assert len(calls) == 1
+    assert all("SuperSecretValidatorSuri" not in rec.getMessage() for rec in caplog.records)
+    assert any("<redacted>" in rec.getMessage() for rec in caplog.records)

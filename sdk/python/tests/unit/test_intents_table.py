@@ -153,6 +153,11 @@ def test_spend_shape(op: str):
     assert isinstance(spend, (Balance, _Unbounded)) or spend is None
 
 
+@pytest.mark.parametrize("op", ["transfer_all", "swap_coldkey"])
+def test_spend_of_whole_balance_moves_is_unbounded(op: str):
+    assert build(op, INTENT_SAMPLES[op]).spend() is UNBOUNDED
+
+
 class TestPolicyEnforcement:
     """Policy is the one enforcement point; prove it holds for every intent
     that declares a spend, not just hand-picked ones."""
@@ -307,7 +312,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=8,
+            deadline=18,
             wait_for_finalization=True,
         )
 
@@ -332,7 +337,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=1,
+            deadline=11,
             wait_for_finalization=True,
         )
 
@@ -359,7 +364,7 @@ class TestExecuteFlow:
                 client._executor._resolve_shielded_inner(
                     outer,
                     "0xinner",
-                    period=1,
+                    deadline=11,
                     wait_for_finalization=True,
                 ),
                 timeout=1,
@@ -382,15 +387,15 @@ class TestExecuteFlow:
         monkeypatch.setattr(substrate, "finalized_block_number", finalized)
         monkeypatch.setattr(substrate, "find_extrinsic", AsyncMock(return_value=inner))
 
-        with pytest.raises(ChainError, match=r"did not finalize after 8 polls"):
+        with pytest.raises(ChainError, match=r"did not finalize after 36 polls"):
             await client._executor._resolve_shielded_inner(
                 outer,
                 "0xinner",
-                period=1,
+                deadline=11,
                 wait_for_finalization=True,
             )
 
-        assert finalized.await_count == 8
+        assert finalized.await_count == 36
 
     @pytest.mark.asyncio
     async def test_shielded_inner_finalization_recovers_from_canonical_hash_rpc_failure(
@@ -414,7 +419,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=1,
+            deadline=11,
             wait_for_finalization=True,
         )
 
@@ -452,7 +457,7 @@ class TestExecuteFlow:
                 client._executor._resolve_shielded_inner(
                     outer,
                     "0xinner",
-                    period=1,
+                    deadline=11,
                     wait_for_finalization=True,
                 ),
                 timeout=1,
@@ -480,7 +485,7 @@ class TestExecuteFlow:
         result = await client._executor._resolve_shielded_inner(
             outer,
             "0xinner",
-            period=1,
+            deadline=11,
             wait_for_finalization=True,
         )
 
@@ -519,7 +524,7 @@ class TestExecuteFlow:
                 client._executor._resolve_shielded_inner(
                     outer,
                     "0xinner",
-                    period=1,
+                    deadline=11,
                     wait_for_finalization=True,
                 ),
                 timeout=1,
@@ -717,9 +722,9 @@ class TestExecuteFlow:
         signed: list = []
         original_sign = substrate.sign_extrinsic
 
-        async def capture_sign(call, keypair, *, nonce, period):
+        async def capture_sign(call, keypair, **options):
             signed.append(call)
-            return await original_sign(call, keypair, nonce=nonce, period=period)
+            return await original_sign(call, keypair, **options)
 
         monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
 
@@ -754,9 +759,9 @@ class TestExecuteFlow:
         signed: list = []
         original_sign = substrate.sign_extrinsic
 
-        async def capture_sign(call, keypair, *, nonce, period):
+        async def capture_sign(call, keypair, **options):
             signed.append(call)
-            return await original_sign(call, keypair, nonce=nonce, period=period)
+            return await original_sign(call, keypair, **options)
 
         monkeypatch.setattr(substrate, "sign_extrinsic", capture_sign)
 

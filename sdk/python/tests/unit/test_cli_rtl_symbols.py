@@ -542,3 +542,16 @@ def test_output_with_subnets_bounds_digits_sanitizes_names_and_url_re_blocks_con
     assert out._linked_text(huge, "").plain == huge
     match = _URL_RE.search("https://example.com/ok\x07\x1b[31m")
     assert match is not None and match.group(0) == "https://example.com/ok"
+
+
+def test_transaction_card_values_cannot_forge_rows(capsys):
+    Output(json_mode=False).transaction_card(
+        [("Transaction", [("remark", "hi\x1b[2K\r\n  dest      \u202e5Evil")])]
+    )
+    rendered = capsys.readouterr().out
+    assert "remark  hi\\x1b[2K\\r\\n  dest      \\u202e5Evil" in rendered
+
+
+def test_detail_values_cannot_clear_the_screen(capsys):
+    Output(json_mode=False)._print_fields({"name": "\x1b[2Jhi\u202e\n"})
+    assert "name  \\x1b[2Jhi\\u202e\\n" in capsys.readouterr().out

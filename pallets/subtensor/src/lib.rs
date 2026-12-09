@@ -65,6 +65,32 @@ pub trait HotkeyOwnerPolicy<AccountId> {
     fn allows_owner(coldkey: &AccountId, hotkey: &AccountId) -> bool;
     fn allows_coldkey_swap(old: &AccountId, new: &AccountId) -> bool;
     fn weight() -> Weight;
+
+    /// Whether a classical Ethereum ECDSA address is still allowed to authorize
+    /// EIP-191 identity operations such as `associate_evm_key`.
+    fn allows_ethereum_authority(_address: &sp_core::H160) -> bool {
+        true
+    }
+
+    /// Require a bound H160 account and hotkey to jointly authorize this origin.
+    fn allows_pq_evm_association(_: &AccountId, _: &AccountId, _: sp_core::H160) -> bool {
+        false
+    }
+
+    /// Cost of checking the H160 binding and its native mirror.
+    fn pq_evm_association_weight() -> Weight {
+        Weight::zero()
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_pq_evm_account(_: sp_core::H160) -> Option<AccountId> {
+        None
+    }
+
+    /// Fee-preserving weight for checking Ethereum authority eligibility.
+    fn ethereum_authority_weight() -> Weight {
+        Weight::zero()
+    }
 }
 
 impl<AccountId> HotkeyOwnerPolicy<AccountId> for () {
@@ -3673,11 +3699,11 @@ pub mod pallet {
         StorageMap<_, Blake2_128Concat, T::AccountId, (u64, u64), OptionQuery>;
 
     /// --- MAP ( validator_hotkey ) --> `(block, extrinsic_index)` of the last transaction
-    /// in which the fund got a row that its single-hotkey claim weight had not counted: by
-    /// a `swap_basket` buy, a hotkey swap, or a coldkey swap into the escrow account.
-    /// `claim_root_with_hotkey` declares its weight from the fund's rows before the
-    /// transaction runs, so a claim later in that same transaction is refused
-    /// (`RootClaimTooHeavy`). A hotkey swap removes the record of the old hotkey.
+    /// in which a `swap_basket` buy or a hotkey swap gave the fund a row that its
+    /// single-hotkey claim weight had not counted. `claim_root_with_hotkey` declares its
+    /// weight from the fund's rows before the transaction runs, so a claim later in that
+    /// same transaction is refused (`RootClaimTooHeavy`). A hotkey swap removes the record
+    /// of the old hotkey.
     #[pallet::storage]
     pub type BasketRowsOpenedAt<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, (u64, u32), OptionQuery>;

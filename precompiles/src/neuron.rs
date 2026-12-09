@@ -836,9 +836,17 @@ where
         )
     }
 
-    /// Legacy hash commitment. `bytes32` is BlakeTwo256(`destination`), not the
-    /// account itself. Prefer [`Self::announce_coldkey_swap_v2`] for cleartext
-    /// destinations (pre-fee validation + reservation).
+    #[precompile::public("swapColdkey(bytes32)")]
+    fn swap_coldkey(handle: &mut impl PrecompileHandle, new_coldkey: H256) -> EvmResult<()> {
+        dispatch_neuron(
+            handle,
+            pallet_subtensor::Call::<R>::swap_coldkey {
+                destination_coldkey: new_coldkey.0.into(),
+            },
+        )
+    }
+
+    /// Deprecated: the chain refuses new announcements; use `swapColdkey`.
     #[precompile::public("announceColdkeySwap(bytes32)")]
     fn announce_coldkey_swap(
         handle: &mut impl PrecompileHandle,
@@ -852,7 +860,7 @@ where
         )
     }
 
-    /// Cleartext destination announce: validates and reserves before the fee.
+    /// Deprecated: the chain refuses new announcements; use `swapColdkey`.
     #[precompile::public("announceColdkeySwapV2(bytes32)")]
     fn announce_coldkey_swap_v2(
         handle: &mut impl PrecompileHandle,
@@ -1692,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn announce_coldkey_swap_bytes32_keeps_legacy_hash_commitment() {
+    fn swap_coldkey_moves_the_caller_while_announcements_stay_closed() {
         new_test_ext().execute_with(|| {
             let caller = addr_from_index(0xA401);
             let (_, caller_account) = setup_registered_caller(caller);
@@ -1703,30 +1711,39 @@ mod tests {
 
             let target = addr_from_index(NeuronPrecompile::<Runtime>::INDEX);
             let precompiles = precompiles::<NeuronPrecompile<Runtime>>();
+            let announced = execute_precompile(
+                &precompiles,
+                target,
+                caller,
+                encode_with_selector(
+                    selector_u32("announceColdkeySwap(bytes32)"),
+                    (H256::from_slice(dest_hash.as_ref()),),
+                ),
+                U256::zero(),
+            )
+            .expect("announce should route to neuron precompile");
+            assert!(announced.is_err());
+            assert!(
+                !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(
+                    &caller_account
+                )
+            );
+
             precompiles
                 .prepare_test(
                     caller,
                     target,
                     encode_with_selector(
-                        selector_u32("announceColdkeySwap(bytes32)"),
-                        (H256::from_slice(dest_hash.as_ref()),),
+                        selector_u32("swapColdkey(bytes32)"),
+                        (H256::from_slice(dest.as_ref()),),
                     ),
                 )
                 .execute_returns(());
 
-            let (_when, stored) =
-                pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::get(&caller_account)
-                    .expect("announcement stored");
-            assert_eq!(stored, dest_hash);
-            // Legacy path must not reserve the cleartext destination (or the
-            // hash-as-account reinterpretation).
-            assert!(
-                pallet_subtensor::ColdkeySwapReservedDestination::<Runtime>::get(&caller_account)
-                    .is_none()
+            assert_eq!(
+                pallet_subtensor::Owner::<Runtime>::get(&caller_account),
+                dest
             );
-            assert!(!pallet_subtensor::ColdkeySwapDestinationReservations::<
-                Runtime,
-            >::contains_key(&dest));
         });
     }
 

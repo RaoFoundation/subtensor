@@ -2,8 +2,9 @@
 //!
 //! Every convention here is pinned by the shape corpus
 //! (`sdk/python/tests/fixtures/shape_corpus`): AccountId32 renders as ss58,
-//! `Vec<u8>` as utf8-else-hex strings, `[u8; N]` as 0x-hex, enums as
-//! `{"Variant": payload}` (unit variants as bare strings), Options unwrap,
+//! `Vec<u8>` as utf8-else-hex strings (hex also for text starting with
+//! "0x", which the encoder would read back as hex), `[u8; N]` as 0x-hex,
+//! enums as `{"Variant": payload}` (unit variants as bare strings), Options unwrap,
 //! newtype composites unwrap, BTreeMaps become dicts with native keys, and
 //! `Era` renders as `"00"` / `(period, phase)`.
 
@@ -816,8 +817,8 @@ fn uint_value(v: u128) -> Value {
 
 fn bytes_value(data: &[u8]) -> Value {
     match core::str::from_utf8(data) {
-        Ok(s) => Value::str(s),
-        Err(_) => Value::hex(data),
+        Ok(s) if !s.starts_with("0x") => Value::str(s),
+        _ => Value::hex(data),
     }
 }
 

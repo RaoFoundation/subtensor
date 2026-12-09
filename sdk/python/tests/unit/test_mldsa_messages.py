@@ -167,3 +167,4 @@ def test_cli_pq_message_signing_fails_without_querying_chain(key, tmp_path, monk
     )
     assert result.exit_code == 1, result.output
     assert "post-quantum arbitrary message signing is not supported" in result.output
+    assert "btcli tx remark" in result.output
