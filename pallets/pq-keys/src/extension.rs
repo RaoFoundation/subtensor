@@ -23,6 +23,9 @@ environmental::environmental!(pq_authorization: (PqAuthorization, Option<sp_runt
 pub enum PqAuthorization {
     #[default]
     Classical,
+    /// Rolling NIST P-384 commitment verified through this pallet; still elliptic-curve
+    /// based and therefore restricted to `FrozenEcAllowedCalls` and tipless during `EcFrozen`.
+    P384Rolling,
     /// Direct binding verified through this pallet.
     PqKeys,
     /// ML-DSA or Falcon authorization verified by the hashed-accounts pallet.
@@ -33,7 +36,7 @@ pub enum PqAuthorization {
 
 impl PqAuthorization {
     pub fn is_pq(self) -> bool {
-        self != Self::Classical
+        matches!(self, Self::PqKeys | Self::HashedPq | Self::HashedRotating)
     }
 }
 
@@ -55,6 +58,11 @@ pub fn with_pq_authorization_for<R>(
 
 pub fn is_pq_keys_authorization() -> bool {
     pq_authorization::with(|(authorized, _)| *authorized == PqAuthorization::PqKeys)
+        .unwrap_or(false)
+}
+
+pub fn is_p384_rolling_authorization() -> bool {
+    pq_authorization::with(|(authorized, _)| *authorized == PqAuthorization::P384Rolling)
         .unwrap_or(false)
 }
 
@@ -190,6 +198,13 @@ where
                     return Err(InvalidTransaction::BadSigner.into());
                 }
             }
+            PqAuthorization::P384Rolling => {
+                if crate::EcFrozen::<T>::get()
+                    && !<T as crate::Config>::FrozenEcAllowedCalls::contains(call)
+                {
+                    return Err(InvalidTransaction::Call.into());
+                }
+            }
             PqAuthorization::PqKeys => {}
         }
         Ok((Default::default(), (), origin))
@@ -215,8 +230,10 @@ mod authorization_tests {
     fn authorization_kind_controls_classical_policy_and_verification_weight() {
         for (kind, is_pq, needs_verification_weight) in [
             (PqAuthorization::Classical, false, false),
+            (PqAuthorization::P384Rolling, false, false),
             (PqAuthorization::PqKeys, true, true),
             (PqAuthorization::HashedPq, true, false),
+            (PqAuthorization::HashedRotating, true, false),
         ] {
             assert_eq!(kind.is_pq(), is_pq);
             assert_eq!(kind == PqAuthorization::PqKeys, needs_verification_weight);

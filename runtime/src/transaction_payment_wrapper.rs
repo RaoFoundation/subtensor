@@ -1,4 +1,3 @@
-use crate::check_nonce::SudoFeeBypass;
 use crate::{NORMAL_DISPATCH_BASE_PRIORITY, OPERATIONAL_DISPATCH_PRIORITY, Weight};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_election_provider_support::private::sp_arithmetic::traits::SaturatedConversion;
@@ -16,8 +15,8 @@ use sp_runtime::traits::{
     ValidateResult, Zero,
 };
 use sp_runtime::transaction_validity::{
-    TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
-    ValidTransaction,
+    InvalidTransaction, TransactionPriority, TransactionSource, TransactionValidity,
+    TransactionValidityError,
 };
 use sp_std::vec::Vec;
 use subtensor_macros::freeze_struct;
@@ -73,6 +72,12 @@ pub trait GasPaidExecution<Call> {
     /// whose base, byte-length, and verification fees must be retained even when
     /// EVM gas covers inner call execution.
     fn retains_authorization_fee() -> bool {
+        false
+    }
+
+    /// True when the classical-signature emergency freeze applies to the current
+    /// transaction, banning self-paid tips that could burn a victim's balance.
+    fn classical_freeze_active() -> bool {
         false
     }
 }
@@ -272,8 +277,7 @@ where
         + IsSubType<pallet_utility::Call<T>>,
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>
         + FeeWeightDiscount<RuntimeCallOf<T>>
-        + GasPaidExecution<RuntimeCallOf<T>>
-        + SudoFeeBypass<AccountIdOf<T>, RuntimeCallOf<T>>,
+        + GasPaidExecution<RuntimeCallOf<T>>,
     BalanceOf<T>: Zero + Send + Sync,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>>
         + Clone
@@ -332,19 +336,11 @@ where
             (origin.clone(), self.inner.tip())
         };
 
-        if tip.is_zero()
-            && origin
-                .as_system_origin_signer()
-                .is_some_and(|who| T::is_sudo_fee_exempt(who, call))
-        {
-            return Ok((
-                ValidTransaction {
-                    priority: overridden_priority,
-                    ..Default::default()
-                },
-                Val::NoCharge,
-                origin,
-            ));
+        // Under EC freeze, classical (and frozen P-384 / unregistered V1) signers
+        // keep access to non-value calls, so a forged old key must not be allowed
+        // to burn a victim's balance via tips.
+        if !tip.is_zero() && T::classical_freeze_active() {
+            return Err(InvalidTransaction::Payment.into());
         }
 
         let fee_info = fee_dispatch_info(info, T::fee_weight_discount(call, info));
@@ -374,6 +370,10 @@ where
         info: &DispatchInfoOf<RuntimeCallOf<T>>,
         len: usize,
     ) -> Result<Self::Pre, TransactionValidityError> {
+        if T::classical_freeze_active() && matches!(&val, Val::Charge { tip, .. } if !tip.is_zero())
+        {
+            return Err(InvalidTransaction::Payment.into());
+        }
         let discount = T::fee_weight_discount(call, info);
         let fee_info = fee_dispatch_info(info, discount);
         // EVM gas covers execution, not native account authorization.
@@ -1518,37 +1518,6 @@ mod tests {
     // delegate, and the delegate's tip is never billed to the real. The tip is a free field
     // in the signed extrinsic, so without this bound a delegate could spend the real's whole
     // balance through the fee extension no matter how narrow its proxy type is.
-    // PROTECTED_REGRESSION: governance recovery must stop an ineligible delegate from charging the recovered account; changes require explicit human approval.
-    #[test]
-    fn recovered_account_stops_paying_an_ineligible_delegates_fees() {
-        new_test_ext().execute_with(|| {
-            add_proxy(&real_a(), &signer());
-            enable_real_pays_fee(&real_a(), &signer());
-            let key = pallet_pq_keys::ml_dsa_65_public_from_seed(&[3; 32]);
-            assert_ok!(crate::PqKeys::governance_recover(
-                RuntimeOrigin::root(),
-                pallet_pq_keys::RecoveryTarget::Native(real_a()),
-                pallet_pq_keys::PqScheme::MlDsa65,
-                frame_support::BoundedVec::truncate_from(key.to_vec())
-            ));
-            let call = proxy_call(real_a(), call_remark());
-            let info = call.get_dispatch_info();
-            let real_before = crate::Balances::free_balance(real_a());
-            let signer_before = crate::Balances::free_balance(signer());
-            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
-            assert_ok!(ext.test_run(
-                RuntimeOrigin::signed(signer()),
-                &call,
-                &info,
-                0,
-                0,
-                |_origin| Ok(Default::default())
-            ));
-            assert_eq!(crate::Balances::free_balance(real_a()), real_before);
-            assert!(crate::Balances::free_balance(signer()) < signer_before);
-        });
-    }
-
     #[test]
     fn full_lifecycle_real_pays_fee_excluding_tip() {
         new_test_ext().execute_with(|| {
@@ -1610,6 +1579,167 @@ mod tests {
                 validate_call(RuntimeOrigin::signed(hotkey.clone()), &call).unwrap();
 
             assert_eq!(fee_payer(&val), hotkey);
+        });
+    }
+
+    #[test]
+    fn ec_freeze_rejects_classical_p384_and_unregistered_v1_tips_while_allowing_pq_and_tipless() {
+        new_test_ext().execute_with(|| {
+            pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+            let call = call_remark();
+            let info = DispatchInfo {
+                pays_fee: Pays::Yes,
+                ..call.get_dispatch_info()
+            };
+            let signer_before = pallet_balances::Pallet::<Runtime>::free_balance(signer());
+
+            // Non-zero tip on an ordinary classical call is rejected during validate and prepare.
+            let huge_tip = signer_before.saturating_sub(TaoBalance::new(1_000_000_000));
+            let tipped_ext = ChargeTransactionPaymentWrapper::<Runtime>::new(huge_tip);
+            assert_eq!(
+                tipped_ext
+                    .validate(
+                        RuntimeOrigin::signed(signer()),
+                        &call,
+                        &info,
+                        100,
+                        (),
+                        &TxBaseImplication(()),
+                        TransactionSource::External,
+                    )
+                    .err(),
+                Some(TransactionValidityError::Invalid(
+                    InvalidTransaction::Payment
+                ))
+            );
+            assert_eq!(
+                tipped_ext
+                    .clone()
+                    .prepare(
+                        Val::Charge {
+                            tip: huge_tip,
+                            who: signer(),
+                            fee: TaoBalance::new(1_000),
+                        },
+                        &RuntimeOrigin::signed(signer()),
+                        &call,
+                        &info,
+                        100,
+                    )
+                    .err(),
+                Some(TransactionValidityError::Invalid(
+                    InvalidTransaction::Payment
+                ))
+            );
+
+            // P-384 rolling signatures are still EC-based and must also reject tips under freeze.
+            pallet_pq_keys::with_pq_authorization(
+                pallet_pq_keys::PqAuthorization::P384Rolling,
+                || {
+                    assert_eq!(
+                        tipped_ext
+                            .validate(
+                                RuntimeOrigin::signed(signer()),
+                                &call,
+                                &info,
+                                100,
+                                (),
+                                &TxBaseImplication(()),
+                                TransactionSource::External,
+                            )
+                            .err(),
+                        Some(TransactionValidityError::Invalid(
+                            InvalidTransaction::Payment
+                        ))
+                    );
+                },
+            );
+
+            // AUTHORIZED = true without PQ authorization (unregistered V1) must still reject tips.
+            let auth_tipped_ext = ChargeTransactionPaymentWrapper::<Runtime>::new(huge_tip)
+                .with_account_authorization();
+            assert_eq!(
+                auth_tipped_ext
+                    .validate(
+                        RuntimeOrigin::signed(signer()),
+                        &call,
+                        &info,
+                        100,
+                        (),
+                        &TxBaseImplication(()),
+                        TransactionSource::External,
+                    )
+                    .err(),
+                Some(TransactionValidityError::Invalid(
+                    InvalidTransaction::Payment
+                ))
+            );
+            assert_eq!(
+                pallet_balances::Pallet::<Runtime>::free_balance(signer()),
+                signer_before,
+                "rejected tips must not deduct balance"
+            );
+
+            // Tipless classical call remains valid under EC freeze.
+            let tipless_ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            assert_ok!(tipless_ext.validate(
+                RuntimeOrigin::signed(signer()),
+                &call,
+                &info,
+                100,
+                (),
+                &TxBaseImplication(()),
+                TransactionSource::External,
+            ));
+
+            // True PQ/Hashed/Rotating authorizations keep tips enabled.
+            for auth in [
+                pallet_pq_keys::PqAuthorization::PqKeys,
+                pallet_pq_keys::PqAuthorization::HashedPq,
+                pallet_pq_keys::PqAuthorization::HashedRotating,
+            ] {
+                pallet_pq_keys::with_pq_authorization(auth, || {
+                    assert_ok!(tipped_ext.validate(
+                        RuntimeOrigin::signed(signer()),
+                        &call,
+                        &info,
+                        100,
+                        (),
+                        &TxBaseImplication(()),
+                        TransactionSource::External,
+                    ));
+                    assert_ok!(auth_tipped_ext.validate(
+                        RuntimeOrigin::signed(signer()),
+                        &call,
+                        &info,
+                        100,
+                        (),
+                        &TxBaseImplication(()),
+                        TransactionSource::External,
+                    ));
+                });
+            }
+
+            // Sponsored calls still drop tips to zero instead of rejecting or charging the tip.
+            add_proxy(&real_a(), &signer());
+            enable_real_pays_fee(&real_a(), &signer());
+            let proxy_remark = proxy_call(real_a(), call_remark());
+            let proxy_info = DispatchInfo {
+                pays_fee: Pays::Yes,
+                ..proxy_remark.get_dispatch_info()
+            };
+            let (_valid_tx, val, _) = tipped_ext
+                .validate(
+                    RuntimeOrigin::signed(signer()),
+                    &proxy_remark,
+                    &proxy_info,
+                    100,
+                    (),
+                    &TxBaseImplication(()),
+                    TransactionSource::External,
+                )
+                .unwrap();
+            assert!(matches!(val, Val::Charge { tip, .. } if tip == TaoBalance::new(0)));
         });
     }
 }

@@ -98,14 +98,8 @@ pub enum Pre {
     Refund(Weight),
 }
 
-/// Runtime-supplied predicate identifying active Sudo calls whose fee and
-/// provider-backing checks are waived when `tip == 0`.
-pub trait SudoFeeBypass<AccountId, Call> {
-    fn is_sudo_fee_exempt(account: &AccountId, call: &Call) -> bool;
-}
-
-impl<T: Config + pallet_subtensor::Config + SudoFeeBypass<T::AccountId, <T as Config>::RuntimeCall>>
-    TransactionExtension<<T as Config>::RuntimeCall> for CheckNonce<T>
+impl<T: Config + pallet_subtensor::Config> TransactionExtension<<T as Config>::RuntimeCall>
+    for CheckNonce<T>
 where
     <T as Config>::RuntimeCall: Dispatchable<Info = DispatchInfo>,
     <<T as Config>::RuntimeCall as Dispatchable>::RuntimeOrigin:
@@ -144,7 +138,6 @@ where
             && account.providers.is_zero()
             && account.sufficients.is_zero()
             && !Self::holds_alpha_stake(who)
-            && !T::is_sudo_fee_exempt(who, call)
         {
             // Nonce storage not paid for
             return Err(InvalidTransaction::Payment.into());
