@@ -373,13 +373,6 @@ pub mod pallet {
                 Error::<T>::InvalidFinalizationConfig
             );
 
-            if let Some(call) = &call {
-                ensure!(
-                    T::FinalizationCallFilter::contains(call),
-                    Error::<T>::FinalizationCallNotAllowed
-                );
-            }
-
             Self::ensure_valid_end(now, end)?;
 
             // Ensure the creator has enough balance to pay the initial deposit
@@ -387,6 +380,13 @@ pub mod pallet {
                 CurrencyOf::<T>::balance(&creator) >= deposit,
                 Error::<T>::InsufficientBalance
             );
+
+            if let Some(call) = &call {
+                ensure!(
+                    T::FinalizationCallFilter::contains(call),
+                    Error::<T>::FinalizationCallNotAllowed
+                );
+            }
 
             let crowdloan_id = NextCrowdloanId::<T>::get();
             let next_crowdloan_id = crowdloan_id.checked_add(1).ok_or(Error::<T>::Overflow)?;

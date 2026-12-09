@@ -1527,6 +1527,9 @@ impl Contains<RuntimeCall> for CrowdloanFinalizationCalls {
         use pallet_subtensor::Call as SubtensorCall;
         use pallet_utility::Call as UtilityCall;
 
+        // Creation charges the stored call's dispatch weight. Only walk wrappers
+        // that include the child's weight or meter their entire encoded call.
+        // Execution enforces the policy even through opaque or unchecked wrappers.
         match call {
             RuntimeCall::SubtensorModule(
                 SubtensorCall::register { .. }
@@ -1546,8 +1549,7 @@ impl Contains<RuntimeCall> for CrowdloanFinalizationCalls {
                 | UtilityCall::as_safe_derivative { call, .. }
                 | UtilityCall::as_protected_derivative { call, .. }
                 | UtilityCall::dispatch_as { call, .. }
-                | UtilityCall::dispatch_as_fallible { call, .. }
-                | UtilityCall::with_weight { call, .. },
+                | UtilityCall::dispatch_as_fallible { call, .. },
             )
             | RuntimeCall::Proxy(
                 pallet_proxy::Call::proxy { call, .. }
@@ -1560,9 +1562,7 @@ impl Contains<RuntimeCall> for CrowdloanFinalizationCalls {
                 | pallet_multisig::Call::as_multi_threshold_1_safe { call, .. },
             )
             | RuntimeCall::Sudo(
-                pallet_sudo::Call::sudo { call, .. }
-                | pallet_sudo::Call::sudo_as { call, .. }
-                | pallet_sudo::Call::sudo_unchecked_weight { call, .. },
+                pallet_sudo::Call::sudo { call, .. } | pallet_sudo::Call::sudo_as { call, .. },
             ) => Self::contains(call),
             _ => true,
         }
