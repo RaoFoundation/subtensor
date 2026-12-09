@@ -1,11 +1,10 @@
-//! Parameter-group initialization and the independent-long-rate migration.
+//! Parameter-group initialization and the lift-funded-short migration.
 //!
 //! The live parameter groups are stored values, not in-code defaults. Missing groups are
 //! initialized at genesis and at runtime upgrades; a missing `LongParams` gets the long
-//! defaults, an 18% APR and a 200% rate cap (the short cap's default). An existing
-//! three-field `LongParams` value gains the stored shared APR and rate cap, preserving long
-//! interest exactly, or the long defaults when no shared parameters are stored.
-//! Already-migrated five-field values and all other settings are left alone.
+//! defaults, an 18% APR and a 200% rate cap. A stored value is left alone. There is no
+//! migration of the long rates: the copy of the old shared APR and cap into `LongParams`
+//! was cut, because no chain was released with the old layout (`SPEC-v2.3.md`, update 40).
 //!
 //! Version 3 adds lift-funded shorts. Every short stored before it was minted: it gains
 //! the kind `Mint` and a lifted TAO of zero, and nothing else of it changes. The funding
@@ -86,37 +85,13 @@ fn migrate_positions<T: Config>() -> (u64, u64) {
     (read, written)
 }
 
-/// The long parameters before independent long rates. Kept for decoding stored bytes.
-#[derive(Decode, Encode)]
-#[cfg_attr(feature = "try-runtime", derive(Clone, PartialEq, Eq, Debug))]
-struct LegacyLongParams {
-    dump_cover_bps: u32,
-    max_long_share_bps: u32,
-    max_long_duration_blocks: u32,
-}
-
-impl LegacyLongParams {
-    /// The long parameters with the APR and cap of the stored shared parameters, or the
-    /// long defaults (18% APR, 200% cap) when none are stored.
-    fn with_rates(self, lending: Option<&LendingParams>) -> LongParams {
-        let defaults = LongParams::default();
-        LongParams {
-            dump_cover_bps: self.dump_cover_bps,
-            max_long_share_bps: self.max_long_share_bps,
-            max_long_duration_blocks: self.max_long_duration_blocks,
-            apr_bps: lending.map_or(defaults.apr_bps, |lending| lending.apr_bps),
-            rate_cap_bps: lending.map_or(defaults.rate_cap_bps, |lending| lending.rate_cap_bps),
-        }
-    }
-}
-
 /// The parameter groups and switches before the upgrade, for its post-checks.
 #[cfg(feature = "try-runtime")]
 #[derive(Decode, Encode)]
 pub struct Before {
     switches: (Option<bool>, Option<bool>, Option<bool>),
     lending: Option<LendingParams>,
-    long: LongParams,
+    long: Option<LongParams>,
     funding: Option<ShortKind>,
     /// Every stored short as it must read after the upgrade, in the order of its raw key.
     positions: alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)>,
@@ -125,19 +100,7 @@ pub struct Before {
 /// The storage item of the per-block work budgets, removed with the budgets.
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
-fn legacy_long<T: Config>() -> Option<LegacyLongParams> {
-    let encoded = unhashed::get_raw(&LongParamsStore::<T>::hashed_key())?;
-    // SCALE's three and five consecutive u32 fields are 12 and 20 bytes. Check the old
-    // length before decoding: an already-migrated value must not decode as a legacy prefix.
-    if encoded.len() == 12 {
-        LegacyLongParams::decode(&mut encoded.as_slice()).ok()
-    } else {
-        None
-    }
-}
-
-/// Initializes missing groups, migrates the legacy long layout once and marks every short
-/// of the old layout minted. Existing values and every book stay unchanged. Repeated
+/// Initializes missing groups and marks every short of the old layout minted. Existing values and every book stay unchanged. Repeated
 /// upgrades change nothing.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
@@ -149,13 +112,6 @@ pub fn initialize<T: Config>() -> Weight {
     if !LongParamsStore::<T>::exists() {
         LongParamsStore::<T>::put(LongParams::default());
         writes = writes.saturating_add(1);
-    } else if let Some(old) = legacy_long::<T>() {
-        reads = reads.saturating_add(1);
-        let lending = LendingParamsStore::<T>::try_get().ok();
-        LongParamsStore::<T>::put(old.with_rates(lending.as_ref()));
-        writes = writes.saturating_add(2);
-    } else {
-        reads = reads.saturating_add(1);
     }
     if !LendingParamsStore::<T>::exists() {
         LendingParamsStore::<T>::put(LendingParams::default());
@@ -186,9 +142,8 @@ pub fn initialize<T: Config>() -> Weight {
         REMOVED_WORK_BUDGETS,
     ));
     StorageVersion::new(VERSION).put::<Pallet<T>>();
-    // Seven existence checks, the long raw read, an optional shared-parameters read,
-    // the old-budget removal and the version write.
-    T::DbWeight::get().reads_writes(reads.saturating_add(8), writes.saturating_add(2))
+    // Seven existence checks, the old-budget removal and the version write.
+    T::DbWeight::get().reads_writes(reads.saturating_add(7), writes.saturating_add(2))
 }
 
 /// The pre-upgrade state checked after the migration.
@@ -202,9 +157,7 @@ pub fn before<T: Config>() -> Before {
             IsBuyLongingEnabled::<T>::exists().then(IsBuyLongingEnabled::<T>::get),
         ),
         lending: LendingParamsStore::<T>::exists().then(LendingParamsStore::<T>::get),
-        long: legacy_long::<T>().map_or_else(LongParamsStore::<T>::get, |old| {
-            old.with_rates(LendingParamsStore::<T>::try_get().ok().as_ref())
-        }),
+        long: LongParamsStore::<T>::exists().then(LongParamsStore::<T>::get),
         funding: ShortFunding::<T>::exists().then(ShortFunding::<T>::get),
         positions: expected_positions::<T>(),
     }
@@ -245,8 +198,8 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
         "lending: the upgrade moved the shared parameters"
     );
     ensure!(
-        long == before.long,
-        "lending: the long-rate migration did not preserve the old parameters and shared rates"
+        long == before.long.unwrap_or_default(),
+        "lending: the upgrade moved the long parameters, or did not store their defaults"
     );
     ensure!(
         ShortParamsStore::<T>::exists() && ShortParamsStore::<T>::get().validate().is_ok(),

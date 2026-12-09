@@ -98,113 +98,27 @@ fn the_genesis_build_and_the_first_upgrade_store_every_group() {
     });
 }
 
-// `dump_cover_bps` is the first field of the stored long parameters. The cover multiple of
-// the first design (40,000 at launch) was in that place. A chain that stored the long
-// parameters under that design reads the old value as the dump cover until root sets it:
-// the initialisation never rewrites stored parameters. No live chain has the pallet. A
-// genesis and the first upgrade write 10,000.
+// A chain that stores no long parameters gets the long defaults at its upgrade: the long
+// cap is 200% unless root sets it. Nothing is copied from the shared parameters: the copy
+// of the old shared APR and cap into the long parameters was cut (`SPEC-v2.3.md`,
+// update 40).
 #[test]
-fn a_chain_with_the_first_long_parameters_reads_its_cover_multiple_as_the_dump_cover() {
-    new_test_ext().execute_with(|| {
-        // A genesis writes the launch value.
-        assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
-        // The stored bytes of the first design: the cover multiple, the lift cap and the
-        // duration, each a `u32`.
-        frame_support::storage::unhashed::put(
-            &LongParamsStore::<Test>::hashed_key(),
-            &(40_000u32, 100u32, 50_400u32),
-        );
-        Lending::on_runtime_upgrade();
-        assert_eq!(
-            LongParamsStore::<Test>::get(),
-            LongParams {
-                dump_cover_bps: 40_000,
-                max_long_share_bps: 100,
-                max_long_duration_blocks: 50_400,
-                apr_bps: 1_800,
-                rate_cap_bps: 20_000,
-            }
-        );
-        // Root sets the launch value.
-        assert_ok!(Lending::set_long_params(
-            RuntimeOrigin::root(),
-            LongParams::default()
-        ));
-        assert_eq!(LongParamsStore::<Test>::get().dump_cover_bps, 10_000);
-    });
-}
-
-#[test]
-fn the_long_rate_migration_copies_the_stored_short_apr_and_cap_exactly() {
-    new_test_ext().execute_with(|| {
-        LendingParamsStore::<Test>::put(LendingParams {
-            apr_bps: 3_700,
-            yield_margin_bps: 900,
-            rate_cap_bps: 73_000,
-            ..LendingParamsStore::<Test>::get()
-        });
-        frame_support::storage::unhashed::put(
-            &LongParamsStore::<Test>::hashed_key(),
-            &(40_000u32, 100u32, 50_400u32),
-        );
-        Lending::on_runtime_upgrade();
-        assert_eq!(
-            LongParamsStore::<Test>::get(),
-            LongParams {
-                dump_cover_bps: 40_000,
-                max_long_share_bps: 100,
-                max_long_duration_blocks: 50_400,
-                apr_bps: 3_700,
-                rate_cap_bps: 73_000,
-            }
-        );
-        // The compatibility margin is preserved and does not enter the new long rate.
-        assert_eq!(LendingParamsStore::<Test>::get().yield_margin_bps, 900);
-        assert_eq!(LongParamsStore::<Test>::get().base_rate_bps(2_000), 3_700);
-    });
-}
-
-// The long-rate migration with nothing to copy from. A chain that stores no long
-// parameters gets the long defaults, and a chain whose long parameters are of the old
-// three-field layout but that stores no shared parameters gets the long default APR and
-// cap: either way the long cap is 200%.
-#[test]
-fn the_long_rate_migration_with_no_stored_shared_parameters_caps_longs_at_200_percent() {
-    let empty = || {
-        sp_io::TestExternalities::new(
-            frame_system::GenesisConfig::<Test>::default()
-                .build_storage()
-                .unwrap(),
-        )
-    };
-    empty().execute_with(|| {
+fn an_upgrade_with_no_stored_parameters_caps_longs_at_200_percent() {
+    sp_io::TestExternalities::new(
+        frame_system::GenesisConfig::<Test>::default()
+            .build_storage()
+            .unwrap(),
+    )
+    .execute_with(|| {
         assert!(!LongParamsStore::<Test>::exists() && !LendingParamsStore::<Test>::exists());
-        Lending::on_runtime_upgrade();
-        assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
-        assert_eq!(LongParamsStore::<Test>::get().rate_cap_bps, 20_000);
-        assert_eq!(LongParamsStore::<Test>::get().apr_bps, 1_800);
-    });
-    empty().execute_with(|| {
-        frame_support::storage::unhashed::put(
-            &LongParamsStore::<Test>::hashed_key(),
-            &(40_000u32, 100u32, 50_400u32),
-        );
-        assert!(!LendingParamsStore::<Test>::exists());
         #[cfg(feature = "try-runtime")]
         let before = migrations::before::<Test>();
         Lending::on_runtime_upgrade();
         #[cfg(feature = "try-runtime")]
         assert_ok!(migrations::ensure_initialized::<Test>(before));
-        assert_eq!(
-            LongParamsStore::<Test>::get(),
-            LongParams {
-                dump_cover_bps: 40_000,
-                max_long_share_bps: 100,
-                max_long_duration_blocks: 50_400,
-                apr_bps: 1_800,
-                rate_cap_bps: 20_000,
-            }
-        );
+        assert_eq!(LongParamsStore::<Test>::get(), LongParams::default());
+        assert_eq!(LongParamsStore::<Test>::get().rate_cap_bps, 20_000);
+        assert_eq!(LongParamsStore::<Test>::get().apr_bps, 1_800);
         // The short side gets its own defaults, unchanged.
         assert_eq!(LendingParamsStore::<Test>::get(), LendingParams::default());
     });
