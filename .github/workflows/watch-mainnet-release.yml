@@ -680,12 +680,10 @@ jobs:
           # upload limit (the generated docs tree alone is >30k files).
           npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
 
-  tweet-thread:
-    name: Post release thread to X
+  tweet-preview:
+    name: Preview release thread before approval
     needs: [check, release]
-    # A manual dispatch retries posting when an earlier scheduled watcher
-    # finalized the release. The finalized release target, immutable tag,
-    # mainnet mirror, and on-chain code hash were checked by `check`.
+    # No environment: publish the exact artifact for review before approval.
     if: >-
       always() &&
       !cancelled() &&
@@ -699,6 +697,48 @@ jobs:
         (needs.check.outputs.release_needed == 'false' &&
          needs.release.result == 'skipped')
       )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Render the finalized release thread and HTML preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPEC: ${{ needs.check.outputs.spec_version }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          .github/release-tweet/render-release-thread.sh "$SPEC" "$SHA"
+          python3 .github/release-tweet/render-preview.py \
+            --tweets tweets.json --output preview.html \
+            --title "Bittensor runtime v${SPEC} thread preview"
+          {
+            echo '## X thread preview'
+            echo
+            echo 'Review this exact thread before approving the **release** environment in **Post release thread to X**.'
+            echo
+            echo "Run page: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Artifact: release-tweet-preview-v${SPEC} (download from the run page, then open preview.html)."
+            echo
+            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n\(.value)\n"' tweets.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the exact thread for approval and posting
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
+          path: |
+            preview.html
+            tweets.json
+          if-no-files-found: error
+
+  tweet-thread:
+    name: Post release thread to X
+    needs: [check, release, tweet-preview]
+    if: needs.tweet-preview.result == 'success'
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 10
@@ -714,14 +754,23 @@ jobs:
           EXPECTED_SPEC: ${{ needs.check.outputs.spec_version }}
           EXPECTED_CODE_HASH: ${{ needs.check.outputs.code_hash }}
         run: .github/scripts/mainnet-finalized-runtime.sh
-      - name: Render the finalized release thread
+      - name: Download the approved preview thread
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tweet-preview-v${{ needs.check.outputs.spec_version }}
+          path: preview
+      - name: Verify the approved preview artifact
         env:
-          GH_TOKEN: ${{ github.token }}
           SPEC: ${{ needs.check.outputs.spec_version }}
-          SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -euo pipefail
-          .github/release-tweet/render-release-thread.sh "$SPEC" "$SHA"
+          test -s preview/preview.html
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' preview/tweets.json
+          python3 .github/release-tweet/render-preview.py \
+            --tweets preview/tweets.json --output verified-preview.html \
+            --title "Bittensor runtime v${SPEC} thread preview"
+          cmp preview/preview.html verified-preview.html
+          cp preview/tweets.json tweets.json
           jq -r 'to_entries[] | "Tweet \(.key + 1):\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
       - name: Send the thread to the release Worker
         env:

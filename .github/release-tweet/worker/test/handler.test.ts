@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import worker, { ReleaseThread, ReleaseTokens, type Env } from "../src/index.ts";
+import worker, { ReleaseThread, refreshAndStore, type Env } from "../src/index.ts";
 import { resetJwksCache } from "../src/oidc.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -59,7 +59,6 @@ function makeEnv(): Env & { store: Map<string, string> } {
     store,
     TOKENS,
     RELEASE_THREADS,
-    RELEASE_TOKENS: null as unknown as DurableObjectNamespace,
     X_CLIENT_ID: "id",
     X_CLIENT_SECRET: "secret",
     ADMIN_TOKEN: "admin",
@@ -70,19 +69,6 @@ function makeEnv(): Env & { store: Map<string, string> } {
     LIVE_REF: "refs/heads/main",
     X_USERNAME: "bittensor",
   };
-  let tokens: ReleaseTokens | undefined;
-  const tokenValues = new Map<string, unknown>();
-  env.RELEASE_TOKENS = {
-    idFromName: () => "shared",
-    get: () => {
-      tokens ??= new ReleaseTokens({ storage: {
-        get: async (k: string) => tokenValues.get(k),
-        put: async (k: string, v: unknown) => void tokenValues.set(k, v),
-        delete: async (k: string) => void tokenValues.delete(k),
-      } } as DurableObjectState, env);
-      return tokens;
-    },
-  } as unknown as DurableObjectNamespace;
   return env;
 }
 
@@ -179,11 +165,8 @@ test("live post rotates the token before posting and chains replies", async () =
   assert.equal(res.status, 200);
   assert.deepEqual(calls.posts, ["one", "two", "three"]);
   assert.deepEqual(calls.replies, [undefined, "101", "102"]);
-  assert.equal(env.store.get("refresh_token"), "rt-0");
-  const tokens = env.RELEASE_TOKENS.get(env.RELEASE_TOKENS.idFromName("shared")) as ReleaseTokens;
-  const durableTokens = await (tokens as unknown as { state: DurableObjectState }).state.storage.get<{ current: string; previous: string }>("tokens");
-  assert.equal(durableTokens?.current, "rt-1");
-  assert.equal(durableTokens?.previous, "rt-0");
+  assert.equal(env.store.get("refresh_token"), "rt-1");
+  assert.equal(env.store.get("refresh_token_prev"), "rt-0");
   const again = await post(env, { tweets: ["one", "two", "three"], key: "k" }, mint());
   assert.equal(again.status, 409);
   assert.equal(calls.posts.length, 3);
@@ -316,24 +299,35 @@ test("the last tweet ID and completion are one durable checkpoint", async () => 
   assert.equal(stored?.progress.posted.length, 1);
 });
 
-test("an ambiguous token refresh holds until an admin reseeds", async () => {
+test("token refresh preserves the deployed KV keys and fallback", async () => {
   resetJwksCache();
   installFetch({ posts: [], replies: [], failOnPost: null });
   const original = globalThis.fetch;
+  let attempt = 0;
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/oauth2/token")) throw new Error("response lost after rotation");
+    if (String(url).endsWith("/oauth2/token")) {
+      attempt += 1;
+      const token = new URLSearchParams(String(init?.body)).get("refresh_token");
+      if (attempt === 1) {
+        assert.equal(token, "rt-0");
+        return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+      }
+      assert.equal(token, "rt-previous");
+      return original(url, init);
+    }
     return original(url, init);
   }) as typeof fetch;
   const env = makeEnv();
-  const stub = env.RELEASE_TOKENS.get("shared") as ReleaseTokens;
-  assert.equal((await stub.fetch()).status, 502);
-  assert.equal((await stub.fetch()).status, 409);
-  const reseed = await worker.fetch(new Request("https://w/admin/reseed", { method: "POST", headers: { authorization: "Bearer admin" } }), env);
-  assert.equal(reseed.status, 200);
-  assert.equal((await stub.fetch()).status, 502);
+  env.store.set("refresh_token_prev", "rt-previous");
+  const pair = await refreshAndStore(env);
+  assert.equal(pair.refreshToken, "rt-1");
+  assert.equal(env.store.get("refresh_token"), "rt-1");
+  assert.equal(env.store.get("refresh_token_prev"), "rt-previous");
+  assert.equal(env.store.has("refresh_lock"), false);
+  assert.equal("RELEASE_TOKENS" in env, false);
 });
 
-test("an OAuth refresh redirect preserves uncertainty and does not follow credentials", async () => {
+test("an OAuth refresh redirect does not follow credentials", async () => {
   resetJwksCache();
   installFetch({ posts: [], replies: [], failOnPost: null });
   const original = globalThis.fetch;
@@ -346,9 +340,8 @@ test("an OAuth refresh redirect preserves uncertainty and does not follow creden
     return original(url, init);
   }) as typeof fetch;
   const env = makeEnv();
-  const stub = env.RELEASE_TOKENS.get("shared") as ReleaseTokens;
-  assert.equal((await stub.fetch()).status, 502);
-  assert.equal((await stub.fetch()).status, 409);
+  const stub = await refreshAndStore(env).then(() => assert.fail("expected refresh failure"), (error) => error);
+  assert.match(String(stub), /token refresh failed/);
   assert.equal(refreshRedirect, "manual");
 });
 
@@ -370,28 +363,13 @@ test("a tweet-create redirect is uncertain, not a rejection", async () => {
   assert.equal(createRedirect, "manual");
 });
 
-test("the shared token object serializes refresh across callers", async () => {  resetJwksCache();
-  const calls: Calls = { posts: [], replies: [], failOnPost: null };
-  installFetch(calls);
+test("the KV refresh lock rejects an overlapping refresh", async () => {
+  resetJwksCache();
+  installFetch({ posts: [], replies: [], failOnPost: null });
   const env = makeEnv();
-  const original = globalThis.fetch;
-  let releaseRefresh!: () => void;
-  let refreshStarted!: () => void;
-  const blocked = new Promise<void>((resolve) => { releaseRefresh = resolve; });
-  const started = new Promise<void>((resolve) => { refreshStarted = resolve; });
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith("/oauth2/token")) {
-      refreshStarted();
-      await blocked;
-    }
-    return original(url, init);
-  }) as typeof fetch;
-  const stub = env.RELEASE_TOKENS.get("shared") as ReleaseTokens;
-  const pending = Promise.all([stub.fetch(), stub.fetch()]);
-  await started;
-  releaseRefresh();
-  const responses = await pending;
-  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
+  env.store.set("refresh_lock", "1");
+  await assert.rejects(refreshAndStore(env), /already in progress/);
+  assert.equal(env.store.get("refresh_token"), "rt-0");
 });
 
 test("admin account verification does not follow credential-bearing redirects", async () => {

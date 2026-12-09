@@ -32,9 +32,21 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^v[0-9]+$ ]] || { echo "::error::Version must have the form v123."; exit 1; }
           .github/release-tweet/render-release-thread.sh "${VERSION#v}"
-          jq -r 'to_entries[] | "## Tweet \(.key + 1)\n\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
-      - name: Save the rendered thread
+          python3 .github/release-tweet/render-preview.py \
+            --tweets tweets.json --output preview.html \
+            --title "Bittensor runtime ${VERSION} thread preview"
+          {
+            echo '## X thread preview'
+            echo
+            echo "Run page: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Download the release-tweet-preview-${VERSION} artifact from the run page and open preview.html."
+            echo
+            jq -r 'to_entries[] | "### Tweet \(.key + 1)\n\n\(.value)\n"' tweets.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the rendered thread and HTML preview
         uses: actions/upload-artifact@v4
         with:
-          name: release-tweet-thread
-          path: tweets.json
+          name: release-tweet-preview-${{ inputs.version }}
+          path: |
+            tweets.json
+            preview.html

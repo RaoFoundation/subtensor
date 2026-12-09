@@ -1,16 +1,16 @@
 # Release tweet thread
 
-An **off-by-default** final step for the mainnet release watcher. When a manual dispatch of **Watch Mainnet Release** sets `tweet: true`, a confirmed Finney upgrade and finalized GitHub release start the `tweet-thread` job in the `release` environment. A manual dispatch can also retry a release that an earlier scheduled watcher already finalized. The watcher requires the finalized release target, immutable tag, and protected mainnet mirror to identify the same commit as the confirmed runtime, then revalidates the on-chain code hash after environment approval.
+An **off-by-default** final step for the mainnet release watcher. When a manual dispatch of **Watch Mainnet Release** sets `tweet: true`, a confirmed Finney upgrade and finalized GitHub release start the approval-free `tweet-preview` job. It writes the thread and a self-contained X-styled `preview.html` to the job summary and run artifacts. Only after that artifact exists does `tweet-thread` request `release` environment approval. A manual dispatch can also retry a release that an earlier scheduled watcher already finalized. The watcher requires the finalized release target, immutable tag, and protected mainnet mirror to identify the same commit as the confirmed runtime, then revalidates the on-chain code hash after environment approval.
 
 ## Flow and security
 
-The workflow renders `template.md` with `build-thread.py`, obtains a GitHub OIDC token with audience `bittensor-release-tweet`, and sends the tweets and an idempotency key to `POST /thread` on the Worker. The Worker posts the reply chain to X. Before requesting the token, the workflow requires `RELEASE_TWEET_WORKER_URL` to exactly match the documented Worker HTTPS URL, so a misconfigured variable cannot redirect the bearer token. CI never holds X credentials.
+The preview workflow renders `template.md` with `build-thread.py` and `render-preview.py`, then uploads `tweets.json` and `preview.html` in one `release-tweet-preview-v<spec>` artifact. The preview job has no environment or OIDC permission. On the workflow run page, open the **Preview release thread before approval** job summary for the thread text and links to the run page and artifact; download the artifact and open `preview.html` for the X-styled cards, reply chain, and weighted character counts. This uses ordinary workflow artifacts, not the separate PR-docs Vercel preview system. **The reviewer must inspect the preview before approving the `release` environment.** After approval, the posting job downloads and verifies the preview artifact, revalidates the finalized runtime, obtains a GitHub OIDC token with audience `bittensor-release-tweet`, and sends that exact `tweets.json` and an idempotency key to `POST /thread`. The Worker posts the reply chain to X. Before requesting the token, the workflow requires `RELEASE_TWEET_WORKER_URL` to exactly match the documented Worker HTTPS URL, so a misconfigured variable cannot redirect the bearer token. CI never holds X credentials.
 
 The Worker accepts only a correctly signed GitHub OIDC token for `RaoFoundation/subtensor`, the `release` environment, and that audience. Live posting additionally requires the signed `job_workflow_ref` and `ref` to match `LIVE_WORKFLOW` (`watch-mainnet-release.yml`) and `LIVE_REF` (`refs/heads/main`). **The required reviewers on the `release` environment are the gate for every post.**
 
 The idempotency key is `v<spec>`, one per release. A completed key returns HTTP 409 on a re-run; a partial thread resumes at the first unposted tweet only after an explicit X 4xx rejection. A per-release Durable Object holds its posting lock across token refresh and X calls and owns strongly consistent progress. Before each X request it persists an in-flight marker; the last tweet ID and `done` share one authoritative write. An interruption, transport failure, X 5xx response, malformed success response, or failed progress write therefore requires reconciliation on X before retrying. Workers KV is only a best-effort, maintainer-visible mirror of completed checkpoints, so its eventual consistency and write-rate limits cannot authorize or strand a post.
 
-X OAuth 2.0 refresh tokens rotate on every use. One shared `ReleaseTokens` Durable Object serializes live posts, admin checks, and the weekly cron and owns the current/previous token state. KV is used only to seed an empty token object during initial deployment or deliberate reseeding; never replace that KV seed while the Durable Object already owns tokens. An interrupted refresh is held for operator reconciliation rather than automatically reusing a token whose rotation is unknown. The cron runs Mondays at 12:00 UTC. The X app is pay-per-use, so its account must have credits loaded.
+X OAuth 2.0 refresh tokens rotate on every use and remain in Workers KV under `refresh_token` and `refresh_token_prev`, exactly as in the deployed Worker. No Durable Object owns or seeds OAuth tokens. The existing KV refresh lock serializes live posts, admin checks, and the weekly cron; rotated tokens are persisted in KV before posting. The cron runs Mondays at 12:00 UTC. The X app is pay-per-use, so its account must have credits loaded.
 
 ## Worker
 
@@ -31,19 +31,15 @@ npx wrangler secret put X_CLIENT_SECRET
 npx wrangler secret put ADMIN_TOKEN
 ```
 
-The initial X refresh token must be stored under `refresh_token` in the configured KV namespace by the Worker operator. If the token object reports an uncertain refresh, revoke the old X session and obtain a fresh refresh token. Replace the KV seed, clear the old token-object state with the admin-only reseed endpoint, then run the read-only admin check before allowing a live post:
+The initial X refresh token must be stored under `refresh_token` in the configured KV namespace by the Worker operator. If the session must be replaced, revoke the old X session, put the new token in `refresh_token`, remove the obsolete `refresh_token_prev`, then run the read-only admin check before allowing a live post:
 
 ```sh
-curl --fail-with-body -X POST \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  'https://bittensor-release-tweet.inti-gate.workers.dev/admin/reseed'
-
 curl --fail-with-body -X POST \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   'https://bittensor-release-tweet.inti-gate.workers.dev/admin/check'
 ```
 
-The reseed endpoint requires a nonempty KV seed and never calls X or posts. `/admin/check` then refreshes through the shared object and performs only the read-only `/users/me` request.
+`/admin/check` refreshes through the existing KV rotation and performs only the read-only `/users/me` request. There is no Durable Object reseed step.
 
 To deliberately repost or reset a release after manually reconciling its visible X thread, clear both the Durable Object state and its `posted:v<spec>` KV mirror with the admin-only endpoint. Do not merely delete the KV key; it is not authoritative. This permits duplicate public posts, so use it only after the old thread has been accounted for:
 
@@ -60,8 +56,8 @@ The reset endpoint requires `ADMIN_TOKEN`, never accepts a workflow OIDC token, 
 1. Create the `release` environment and configure required reviewers.
 2. Set `RELEASE_TWEET_WORKER_URL` to `https://bittensor-release-tweet.inti-gate.workers.dev` as a repository or environment variable (not a secret).
 3. Load X credits and deploy/configure the Worker.
-4. Dispatch **Release Tweet Dry Run** with a version such as `v499`. It uses the same renderer as live posting: the final release's immutable tag target and committed runtime summary, the spec suffix, and the default upgrade-notes URL. The optional notes-URL input overrides only that final URL. It renders locally into the job summary and never requests an OIDC token or calls the Worker.
-5. To post, dispatch **Watch Mainnet Release** with `tweet: true` and `announce_dry_run: false`. The tweet input defaults to `false`; scheduled runs and announcement-preview dispatches never post.
+4. Dispatch **Release Tweet Dry Run** with a version such as `v499`. It uses the same renderer as live posting: the final release's immutable tag target and committed runtime summary, the spec suffix, and the default upgrade-notes URL. The optional notes-URL input overrides only that final URL. It writes the thread to the job summary and uploads the same HTML preview in `release-tweet-preview-v<spec>`. It never requests an OIDC token or calls the Worker.
+5. To post, dispatch **Watch Mainnet Release** with `tweet: true` and `announce_dry_run: false`. Review the job summary and downloaded HTML artifact, then approve `release` only when that exact thread should go live. The tweet input defaults to `false`; scheduled runs and announcement-preview dispatches never post.
 
 Edit `template.md` to change the default wording. Its three sections always start separate tweets. The summary comes from the committed runtime release notes for the mainnet flow. Run the local checks with:
 
