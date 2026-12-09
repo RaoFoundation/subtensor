@@ -25,6 +25,9 @@ GENESIS = "0x" + "e1" * 32
 EXISTENTIAL_DEPOSIT = 500
 KEY_SWAP_COST = 10**8
 SWAP_FEE = 628_138_775
+PURE_PROXY_BASE = 100_000
+PURE_PROXY_FACTOR = 20_000
+PURE_PROXY_FEE = 60_000
 
 
 class _SetupChain:
@@ -82,8 +85,11 @@ class _SetupChain:
         return call
 
     async def estimate_fee(self, call, public):
-        assert tuple(call)[:2] == ("SubtensorModule", "swap_coldkey")
         assert public.ss58_address == self.controller
+        pallet, function = tuple(call)[:2]
+        if (pallet, function) == ("Proxy", "create_pure"):
+            return Balance.from_rao(PURE_PROXY_FEE)
+        assert (pallet, function) == ("SubtensorModule", "swap_coldkey")
         return Balance.from_rao(SWAP_FEE)
 
     async def events(self, block_hash):
@@ -119,11 +125,15 @@ class _SetupChain:
     async def at(self, block=None):
         return self
 
-    async def constant(self, item):
-        if (item[0], item[1]) == ("SubtensorModule", "KeySwapCost"):
-            return KEY_SWAP_COST
-        assert (item[0], item[1]) == ("Balances", "ExistentialDeposit")
-        return EXISTENTIAL_DEPOSIT
+    async def constant(self, item, name=None):
+        key = tuple(item)[:2] if name is None else (item, name)
+        return {
+            ("SubtensorModule", "KeySwapCost"): KEY_SWAP_COST,
+            ("Balances", "ExistentialDeposit"): EXISTENTIAL_DEPOSIT,
+            ("HashedAccounts", "MlDsaRegistrationDeposit"): None,
+            ("Proxy", "ProxyDepositBase"): PURE_PROXY_BASE,
+            ("Proxy", "ProxyDepositFactor"): PURE_PROXY_FACTOR,
+        }[key]
 
     def swap_coldkey(self, *, old=None, new=None, block=None, failed=False):
         # The pure proxy's reserved deposit keeps the controller alive.
@@ -892,3 +902,26 @@ def test_upfront_swap_fee_is_checked_before_creating_pure_proxy(setup_context):
     assert "upfront fee" in ctx.output.errors[-1]
     assert not chain.submitted
     assert _record() is None
+
+
+@pytest.mark.parametrize("balance_offset", [-1, 0])
+def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balance_offset):
+    ctx, chain = setup_context
+    chain.free = (
+        EXISTENTIAL_DEPOSIT
+        + KEY_SWAP_COST
+        + SWAP_FEE
+        + PURE_PROXY_BASE
+        + PURE_PROXY_FACTOR
+        + PURE_PROXY_FEE
+        + balance_offset
+    )
+    if balance_offset < 0:
+        with pytest.raises(typer.Exit):
+            _protect(ctx)
+        assert "pure proxy creation and the coldkey swap" in ctx.output.errors[-1]
+        assert not chain.submitted
+    else:
+        _protect(ctx)
+        assert len(_submitted(chain, "create_pure_proxy")) == 1
+        assert len(_submitted(chain, "swap_coldkey")) == 1

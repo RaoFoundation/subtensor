@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -25,6 +26,7 @@ from ..intents import (
     SwapColdkey,
     Transfer,
 )
+from ..intents.base import BuiltCall
 from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
@@ -823,7 +825,12 @@ def _verify_protected_swap_block(
 
 
 def _require_controller_swap_funds(
-    app_ctx: AppContext, controller_ss58: str, destination: str, wallet_name: str
+    app_ctx: AppContext,
+    controller_ss58: str,
+    destination: str,
+    wallet_name: str,
+    *,
+    create_pure: CreatePureProxy | None = None,
 ) -> None:
     from .. import config as cfg
 
@@ -834,23 +841,50 @@ def _require_controller_swap_funds(
         existential = await view.constant(constants.Balances.ExistentialDeposit)
         cost = await view.constant(constants.SubtensorModule.KeySwapCost)
         account = await view.query(st.System.Account, [controller])
-        free = int((account or {}).get("data", {}).get("free", 0))
+        data = (account or {}).get("data") or {}
+        free = int(data.get("free", 0))
         minimum = int(existential) + int(cost)
         if free < minimum:
             return "the controller cannot pay the coldkey swap cost"
-        if cfg.get_multisig(wallet_name) is not None:
-            # The executing member pays the outer fee; the controller pays the swap cost.
+
+        multisig = cfg.get_multisig(wallet_name)
+        if multisig is not None and create_pure is None:
             return None
         public = (
             Keypair(ss58_address=controller)
-            if app_ctx.uses_external_signer()
+            if multisig is not None or app_ctx.uses_external_signer()
             else app_ctx.wallet().coldkeypub
         )
         substrate = client._substrate
-        call = await SwapColdkey(new_coldkey_ss58=destination).build(substrate, None)
-        fee = await substrate.estimate_fee(call, public)
-        if free < minimum + fee.rao:
-            return f"the controller cannot cover the coldkey swap's upfront fee ({fee})"
+        if multisig is None:
+            call = await SwapColdkey(new_coldkey_ss58=destination).build(substrate, None)
+            fee = await substrate.estimate_fee(call, public)
+            minimum += fee.rao
+            if free < minimum:
+                return f"the controller cannot cover the coldkey swap's upfront fee ({fee})"
+
+        if create_pure is not None:
+            # The controller reserves the deposit even when its multisig member pays the fee.
+            quoted_intent = (
+                replace(create_pure, account_mode=multisig.get("account_mode", "legacy"))
+                if multisig is not None
+                else create_pure
+            )
+            built = await quoted_intent.build(substrate, public)
+            call = built.call if isinstance(built, BuiltCall) else built
+            reserves = (
+                built.extras.get("pure_proxy_reserves") if isinstance(built, BuiltCall) else None
+            )
+            if reserves is None:
+                base = await view.constant(constants.Proxy.ProxyDepositBase)
+                factor = await view.constant(constants.Proxy.ProxyDepositFactor)
+                minimum += int(base) + int(factor)
+            else:
+                minimum += int(reserves[public.ss58_address])
+            if multisig is None:
+                minimum += (await substrate.estimate_fee(call, public)).rao
+            if free < minimum:
+                return "the controller cannot fund both pure proxy creation and the coldkey swap"
         return None
 
     error = app_ctx.run(_read)
@@ -1996,8 +2030,11 @@ def _protect_create(
         }
 
     if not pure_ss58:
+        create_pure = CreatePureProxy(proxy_type="Any", delay=delay_blocks, index=0)
         # A same-length placeholder gives the fee quote before a destination exists.
-        _require_controller_swap_funds(app_ctx, controller_ss58, controller_ss58, wallet_name)
+        _require_controller_swap_funds(
+            app_ctx, controller_ss58, controller_ss58, wallet_name, create_pure=create_pure
+        )
 
         def _save_creation_receipt(result):
             nonlocal pure_ss58, create_meta
@@ -2022,7 +2059,7 @@ def _protect_create(
 
         with _preserve_controller_context(app_ctx, controller_ctx):
             result = app_ctx.submit(
-                CreatePureProxy(proxy_type="Any", delay=delay_blocks, index=0),
+                create_pure,
                 proxy_for="self",
                 summary=f"create protected pure proxy (Any, delay {delay_blocks})",
                 on_result=_save_creation_receipt,
