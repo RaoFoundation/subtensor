@@ -1069,34 +1069,34 @@ class AdminUtils:
     """Call builders for the AdminUtils pallet."""
 
     @staticmethod
-    def activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', expected_authorities: 'BoundedVec') -> Call:
+    def activate_pq_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', expected_authorities: 'BoundedVec') -> Call:
         'Schedule the staged PQ authority set for delayed Aura and GRANDPA enactment, verifying an exact match against `expected_authorities` so neither a missing registration nor a leftover registration from an earlier rotation can slip in.'
-        return Call('AdminUtils', 'activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'expected_authorities': expected_authorities})
+        return Call('AdminUtils', 'activate_pq_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'expected_authorities': expected_authorities})
 
     @staticmethod
-    def cancel_slh_consensus_activation() -> Call:
+    def cancel_pq_consensus_activation() -> Call:
         'Cancel a pending non-forced PQ activation before Aura enacts or GRANDPA signals.'
-        return Call('AdminUtils', 'cancel_slh_consensus_activation', {})
+        return Call('AdminUtils', 'cancel_pq_consensus_activation', {})
 
     @staticmethod
-    def clear_slh_authority_registrations() -> Call:
+    def clear_pq_authority_registrations() -> Call:
         'Clear all staged PQ authority registrations without touching live authorities or accounts.'
-        return Call('AdminUtils', 'clear_slh_authority_registrations', {})
+        return Call('AdminUtils', 'clear_pq_authority_registrations', {})
 
     @staticmethod
-    def force_activate_slh_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32', expected_authorities: 'BoundedVec') -> Call:
+    def force_activate_pq_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32', expected_authorities: 'BoundedVec') -> Call:
         'Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update, verifying an exact match against `expected_authorities`.'
-        return Call('AdminUtils', 'force_activate_slh_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized, 'expected_authorities': expected_authorities})
+        return Call('AdminUtils', 'force_activate_pq_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized, 'expected_authorities': expected_authorities})
 
     @staticmethod
-    def register_slh_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:
+    def register_pq_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:
         'Stage a PQ authority pair and its economic account after real PoP checks.'
-        return Call('AdminUtils', 'register_slh_authority', {'account': account, 'aura': aura, 'aura_pop': aura_pop, 'grandpa': grandpa, 'grandpa_pop': grandpa_pop})
+        return Call('AdminUtils', 'register_pq_authority', {'account': account, 'aura': aura, 'aura_pop': aura_pop, 'grandpa': grandpa, 'grandpa_pop': grandpa_pop})
 
     @staticmethod
-    def remove_slh_authority(aura: 'PqAuthorityId') -> Call:
+    def remove_pq_authority(aura: 'PqAuthorityId') -> Call:
         'Remove a single staged PQ authority registration by Aura key without touching live accounts.'
-        return Call('AdminUtils', 'remove_slh_authority', {'aura': aura})
+        return Call('AdminUtils', 'remove_pq_authority', {'aura': aura})
 
     @staticmethod
     def schedule_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:

@@ -159,7 +159,7 @@ async def test_binary_upgrade_finalizes_post_rotation_head_without_resync(tmp_pa
             aura, grandpa = authority("aura"), authority("grandpa")
             async with bt.Client(endpoint, fallback_endpoints=[], archive_endpoints=[]) as client:
                 calls = [
-                    bt.calls.AdminUtils.register_slh_authority(
+                    bt.calls.AdminUtils.register_pq_authority(
                         account=wallet.coldkey.ss58_address,
                         aura=aura,
                         grandpa=grandpa,

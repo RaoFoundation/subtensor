@@ -2977,7 +2977,7 @@ fn amm_fees_follow_the_sealing_author_across_immediate_rotations() {
         };
         let (new_author, author_pop) = key_with_pop([2; 32]);
         let (voter, voter_pop) = key_with_pop([4; 32]);
-        assert_ok!(AdminUtils::register_slh_authority(
+        assert_ok!(AdminUtils::register_pq_authority(
             RuntimeOrigin::root(),
             incoming.clone(),
             new_author.clone(),

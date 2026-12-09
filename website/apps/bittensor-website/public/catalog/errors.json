@@ -2053,11 +2053,11 @@
         }
       ]
     },
-    "DuplicateSlhAuthority": {
+    "DuplicatePqAuthority": {
       "code": "already_exists",
       "description": "An authority key or economic account is already registered for another authority. Register each distinct economic account with distinct Aura and GRANDPA keys.",
-      "docs_url": "/docs/errors/chain/DuplicateSlhAuthority",
-      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicateSlhAuthority/content.md",
+      "docs_url": "/docs/errors/chain/DuplicatePqAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicatePqAuthority/content.md",
       "pallets": [
         "AdminUtils"
       ],
@@ -2872,11 +2872,11 @@
         "PqKeys"
       ]
     },
-    "IncompleteSlhAuthoritySet": {
+    "IncompletePqAuthoritySet": {
       "code": "invalid_argument",
       "description": "The proposed consensus set does not contain a registered replacement for every current Aura authority, or its GRANDPA authority is missing. Register the complete current set before activating the transition.",
-      "docs_url": "/docs/errors/chain/IncompleteSlhAuthoritySet",
-      "markdown_url": "/llms.mdx/docs/errors/chain/IncompleteSlhAuthoritySet/content.md",
+      "docs_url": "/docs/errors/chain/IncompletePqAuthoritySet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompletePqAuthoritySet/content.md",
       "pallets": [
         "AdminUtils"
       ],
@@ -3519,6 +3519,24 @@
         }
       ]
     },
+    "InvalidPqProofOfPossession": {
+      "code": "invalid_argument",
+      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact proof length for the selected scheme (ML-DSA-44: 2,420 bytes; ML-DSA-65: 3,309 bytes; ML-DSA-87: 4,627 bytes; SLH-DSA-SHAKE-128s: 7,856 bytes) for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
+      "docs_url": "/docs/errors/chain/InvalidPqProofOfPossession",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPqProofOfPossession/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 705,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L705",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
     "InvalidPqSignature": {
       "code": "invalid_argument",
       "description": "The post-quantum signature proving key possession is invalid.",
@@ -3697,24 +3715,6 @@
           "line": 400,
           "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
-        }
-      ]
-    },
-    "InvalidSlhProofOfPossession": {
-      "code": "invalid_argument",
-      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact proof length for the selected scheme (ML-DSA-44: 2,420 bytes; ML-DSA-65: 3,309 bytes; ML-DSA-87: 4,627 bytes; SLH-DSA-SHAKE-128s: 7,856 bytes) for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
-      "docs_url": "/docs/errors/chain/InvalidSlhProofOfPossession",
-      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidSlhProofOfPossession/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 705,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L705",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
@@ -5552,6 +5552,114 @@
         "EVM"
       ]
     },
+    "PqAuraSlotNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested Aura activation slot is not strictly after the current slot. Choose a future slot that gives the validators time to observe the transition.",
+      "docs_url": "/docs/errors/chain/PqAuraSlotNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqAuraSlotNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 713,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L713",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusAlreadyActivated": {
+      "code": "already_exists",
+      "description": "A consensus activation is already pending or has taken effect. Wait for the pending transition, or cancel it before it is signaled if cancellation is still permitted.",
+      "docs_url": "/docs/errors/chain/PqConsensusAlreadyActivated",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusAlreadyActivated/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 711,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L711",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusAuthorityChangeForbidden": {
+      "code": "policy_violation",
+      "description": "Legacy authority mutation is forbidden while a post-quantum consensus change is pending or active. Do not mix legacy authority changes with the PQ rotation.",
+      "docs_url": "/docs/errors/chain/PqConsensusAuthorityChangeForbidden",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusAuthorityChangeForbidden/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 719,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L719",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusChangeAlreadySignaled": {
+      "code": "already_exists",
+      "description": "The consensus change has already been signaled or enacted and can no longer be cancelled or replaced. Wait for the scheduled transition to complete.",
+      "docs_url": "/docs/errors/chain/PqConsensusChangeAlreadySignaled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusChangeAlreadySignaled/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 717,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L717",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqGrandpaSetIdOverflow": {
+      "code": "limit_exceeded",
+      "description": "The next GRANDPA authority-set ID cannot be represented. The transition cannot be scheduled with the current set ID.",
+      "docs_url": "/docs/errors/chain/PqGrandpaSetIdOverflow",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqGrandpaSetIdOverflow/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 721,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L721",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqGrandpaSignalNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested GRANDPA signal block is not strictly after the current block. Choose a future block for the authority-set change.",
+      "docs_url": "/docs/errors/chain/PqGrandpaSignalNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqGrandpaSignalNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 715,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L715",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
     "PreLogExists": {
       "code": "invalid_argument",
       "description": "An `ethereum.transact` extrinsic was submitted in a block that already carries a pre-log digest, meaning an Ethereum transaction is being injected by other means. Check the block's digest for a pre-runtime Ethereum log; transact is not allowed alongside it.",
@@ -6162,114 +6270,6 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/SignatoriesOutOfOrder/content.md",
       "pallets": [
         "Multisig"
-      ]
-    },
-    "SlhAuraSlotNotInFuture": {
-      "code": "invalid_argument",
-      "description": "The requested Aura activation slot is not strictly after the current slot. Choose a future slot that gives the validators time to observe the transition.",
-      "docs_url": "/docs/errors/chain/SlhAuraSlotNotInFuture",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SlhAuraSlotNotInFuture/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 713,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L713",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "SlhConsensusAlreadyActivated": {
-      "code": "already_exists",
-      "description": "A consensus activation is already pending or has taken effect. Wait for the pending transition, or cancel it before it is signaled if cancellation is still permitted.",
-      "docs_url": "/docs/errors/chain/SlhConsensusAlreadyActivated",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SlhConsensusAlreadyActivated/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 711,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L711",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "SlhConsensusAuthorityChangeForbidden": {
-      "code": "policy_violation",
-      "description": "Legacy authority mutation is forbidden while a post-quantum consensus change is pending or active. Do not mix legacy authority changes with the PQ rotation.",
-      "docs_url": "/docs/errors/chain/SlhConsensusAuthorityChangeForbidden",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SlhConsensusAuthorityChangeForbidden/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 719,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L719",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "SlhConsensusChangeAlreadySignaled": {
-      "code": "already_exists",
-      "description": "The consensus change has already been signaled or enacted and can no longer be cancelled or replaced. Wait for the scheduled transition to complete.",
-      "docs_url": "/docs/errors/chain/SlhConsensusChangeAlreadySignaled",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SlhConsensusChangeAlreadySignaled/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 717,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L717",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "SlhGrandpaSetIdOverflow": {
-      "code": "limit_exceeded",
-      "description": "The next GRANDPA authority-set ID cannot be represented. The transition cannot be scheduled with the current set ID.",
-      "docs_url": "/docs/errors/chain/SlhGrandpaSetIdOverflow",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SlhGrandpaSetIdOverflow/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 721,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L721",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
-      ]
-    },
-    "SlhGrandpaSignalNotInFuture": {
-      "code": "invalid_argument",
-      "description": "The requested GRANDPA signal block is not strictly after the current block. Choose a future block for the authority-set change.",
-      "docs_url": "/docs/errors/chain/SlhGrandpaSignalNotInFuture",
-      "markdown_url": "/llms.mdx/docs/errors/chain/SlhGrandpaSignalNotInFuture/content.md",
-      "pallets": [
-        "AdminUtils"
-      ],
-      "sources": [
-        {
-          "pallet": "AdminUtils",
-          "path": "pallets/admin-utils/src/lib.rs",
-          "line": 715,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L715",
-          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
-        }
       ]
     },
     "SlippageTooHigh": {

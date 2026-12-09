@@ -513,7 +513,7 @@ fn patch_raw_spec(spec: &mut Value, validators: &[&'static str]) -> CloneResult<
     top.remove(&storage_key("AdminUtils", "PqAuraFromSlot"));
     top.remove(&storage_key("AdminUtils", "PqGrandpaFromSetId"));
     top.remove(&storage_key("AdminUtils", "PqPreviousActivation"));
-    top.remove(&storage_key("AdminUtils", "SlhAuthorityRegistrations"));
+    top.remove(&storage_key("AdminUtils", "PqAuthorityRegistrations"));
     top.remove(&storage_key("AdminUtils", "PendingAuraAccounts"));
     top.remove(&storage_key("AdminUtils", "PendingGrandpaRotation"));
     remove_by_prefix(top, &storage_key("AdminUtils", "AuthorityAccount"));
@@ -851,7 +851,7 @@ mod tests {
             Value::String("0x0000".into()),
         );
         top.insert(
-            storage_key("AdminUtils", "SlhAuthorityRegistrations"),
+            storage_key("AdminUtils", "PqAuthorityRegistrations"),
             Value::String("0x01".into()),
         );
         top.insert(
@@ -899,7 +899,7 @@ mod tests {
             storage_key("AdminUtils", "PqAuraFromSlot"),
             storage_key("AdminUtils", "PqGrandpaFromSetId"),
             storage_key("AdminUtils", "PqPreviousActivation"),
-            storage_key("AdminUtils", "SlhAuthorityRegistrations"),
+            storage_key("AdminUtils", "PqAuthorityRegistrations"),
             storage_key("AdminUtils", "PendingAuraAccounts"),
             storage_key("AdminUtils", "PendingGrandpaRotation"),
             storage_key("MevShield", "CurrentKey"),

@@ -58,7 +58,7 @@ pub const PQ_POP_SIGNATURE_LEN: u32 = 7_856;
     codec::MaxEncodedLen,
 )]
 #[scale_info(skip_type_params(T))]
-pub struct SlhAuthorityRegistration<T: Config> {
+pub struct PqAuthorityRegistration<T: Config> {
     /// Economic account receiving author attribution once enacted.
     pub account: T::AccountId,
     /// Aura public key, also used for author-account attribution.
@@ -135,9 +135,9 @@ pub mod pallet {
     #[pallet::genesis_config]
     #[derive(frame_support::DefaultNoBound)]
     pub struct GenesisConfig<T: Config> {
-        /// First Aura slot requiring SLH seals; absent preserves legacy consensus.
+        /// First Aura slot requiring PQ seals; absent preserves legacy consensus.
         pub pq_aura_from_slot: Option<Slot>,
-        /// First GRANDPA authority set requiring SLH signatures.
+        /// First GRANDPA authority set requiring PQ signatures.
         pub pq_grandpa_from_set_id: Option<SetId>,
         /// Economic account mapped to each Aura authority at genesis.
         pub authority_account: Vec<(<T as pallet::Config>::AuthorityId, T::AccountId)>,
@@ -156,8 +156,8 @@ pub mod pallet {
 
     /// PQ authority pairs staged by PoP-checked registration.
     #[pallet::storage]
-    pub type SlhAuthorityRegistrations<T: Config> =
-        StorageValue<_, BoundedVec<SlhAuthorityRegistration<T>, T::MaxAuthorities>, ValueQuery>;
+    pub type PqAuthorityRegistrations<T: Config> =
+        StorageValue<_, BoundedVec<PqAuthorityRegistration<T>, T::MaxAuthorities>, ValueQuery>;
 
     /// Activation boundaries before the pending rotation, restored independently on cancellation.
     #[pallet::storage]
@@ -238,7 +238,7 @@ pub mod pallet {
         fn ensure_aura_lead_time(current: Slot, activation: Slot) -> DispatchResult {
             ensure!(
                 u64::from(activation).saturating_sub(u64::from(current)) >= 2,
-                Error::<T>::SlhAuraSlotNotInFuture
+                Error::<T>::PqAuraSlotNotInFuture
             );
             Ok(())
         }
@@ -260,13 +260,13 @@ pub mod pallet {
                         author.scheme() == voter.scheme()
                             && author.raw_public_bytes() == voter.raw_public_bytes()
                     }),
-                    Error::<T>::DuplicateSlhAuthority
+                    Error::<T>::DuplicatePqAuthority
                 );
             }
             Ok(())
         }
 
-        fn verify_slh_pop(
+        fn verify_pq_pop(
             account: &T::AccountId,
             authority: &impl PqAuthority,
             proof: &[u8],
@@ -289,7 +289,7 @@ pub mod pallet {
 
         #[allow(clippy::type_complexity)]
         fn prepare_pq_set(
-            registrations: &BoundedVec<SlhAuthorityRegistration<T>, T::MaxAuthorities>,
+            registrations: &BoundedVec<PqAuthorityRegistration<T>, T::MaxAuthorities>,
             expected_authorities: &BoundedVec<
                 (
                     T::AccountId,
@@ -309,9 +309,9 @@ pub mod pallet {
             ensure!(
                 !expected_authorities.is_empty()
                     && registrations.len() == expected_authorities.len(),
-                Error::<T>::IncompleteSlhAuthoritySet
+                Error::<T>::IncompletePqAuthoritySet
             );
-            let mut ordered: Vec<&SlhAuthorityRegistration<T>> =
+            let mut ordered: Vec<&PqAuthorityRegistration<T>> =
                 Vec::with_capacity(expected_authorities.len());
             for (account, aura, grandpa) in expected_authorities.iter() {
                 let matched = registrations
@@ -321,7 +321,7 @@ pub mod pallet {
                             && &entry.aura == aura
                             && &entry.grandpa == grandpa
                     })
-                    .ok_or(Error::<T>::IncompleteSlhAuthoritySet)?;
+                    .ok_or(Error::<T>::IncompletePqAuthoritySet)?;
                 ordered.push(matched);
             }
             for (i, entry) in ordered.iter().enumerate() {
@@ -329,7 +329,7 @@ pub mod pallet {
                     entry.aura.scheme().is_some()
                         && entry.grandpa.scheme() == entry.aura.scheme()
                         && entry.aura.raw_public_bytes() != entry.grandpa.raw_public_bytes(),
-                    Error::<T>::IncompleteSlhAuthoritySet
+                    Error::<T>::IncompletePqAuthoritySet
                 );
                 ensure!(
                     !ordered.iter().take(i).any(|prev| {
@@ -339,7 +339,7 @@ pub mod pallet {
                             || prev.aura.to_raw_vec() == entry.grandpa.to_raw_vec()
                             || prev.grandpa.to_raw_vec() == entry.aura.to_raw_vec()
                     }),
-                    Error::<T>::DuplicateSlhAuthority
+                    Error::<T>::DuplicatePqAuthority
                 );
             }
             let next_aura: BoundedVec<<T as pallet::Config>::AuthorityId, T::MaxAuthorities> =
@@ -348,7 +348,7 @@ pub mod pallet {
                     .map(|entry| entry.aura.clone())
                     .collect::<Vec<_>>()
                     .try_into()
-                    .map_err(|_| Error::<T>::IncompleteSlhAuthoritySet)?;
+                    .map_err(|_| Error::<T>::IncompletePqAuthoritySet)?;
             let staged_accounts: BoundedVec<
                 (<T as pallet::Config>::AuthorityId, T::AccountId),
                 T::MaxAuthorities,
@@ -357,7 +357,7 @@ pub mod pallet {
                 .map(|entry| (entry.aura.clone(), entry.account.clone()))
                 .collect::<Vec<_>>()
                 .try_into()
-                .map_err(|_| Error::<T>::IncompleteSlhAuthoritySet)?;
+                .map_err(|_| Error::<T>::IncompletePqAuthoritySet)?;
             let grandpa: AuthorityList = ordered
                 .iter()
                 .map(|entry| (entry.grandpa.clone(), 1))
@@ -615,28 +615,28 @@ pub mod pallet {
             /// Blocks an owner must wait between updates to a subnet's emission weights.
             rate_limit: u64,
         },
-        /// An SLH authority pair was staged with verified proofs of possession.
-        SlhAuthorityRegistered {
+        /// A PQ authority pair was staged with verified proofs of possession.
+        PqAuthorityRegistered {
             /// Economic account receiving author attribution.
             account: T::AccountId,
-            /// SLH Aura key.
+            /// PQ Aura key.
             aura: <T as pallet::Config>::AuthorityId,
-            /// SLH GRANDPA key.
+            /// PQ GRANDPA key.
             grandpa: sp_consensus_grandpa::AuthorityId,
         },
-        /// SLH Aura and GRANDPA activation was scheduled.
-        SlhConsensusActivated {
-            /// First SLH Aura slot.
+        /// PQ Aura and GRANDPA activation was scheduled.
+        PqConsensusActivated {
+            /// First PQ Aura slot.
             aura_from_slot: Slot,
-            /// First SLH GRANDPA set ID.
+            /// First PQ GRANDPA set ID.
             grandpa_from_set_id: SetId,
             /// Block at which the GRANDPA change will be signaled.
             grandpa_change_delay: BlockNumberFor<T>,
         },
         /// Pending PQ activation was reversed before enactment or GRANDPA signaling.
-        SlhConsensusActivationCancelled,
+        PqConsensusActivationCancelled,
         /// Forced PQ Aura and GRANDPA consensus recovery was scheduled.
-        SlhConsensusForceActivated {
+        PqConsensusForceActivated {
             /// First Aura slot for the forced authority set.
             aura_from_slot: Slot,
             /// GRANDPA set ID that will enact the forced authority set.
@@ -647,9 +647,9 @@ pub mod pallet {
             median_last_finalized: BlockNumberFor<T>,
         },
         /// All staged PQ authority registrations were cleared.
-        SlhAuthorityRegistrationsCleared,
+        PqAuthorityRegistrationsCleared,
         /// A single staged PQ authority registration was removed.
-        SlhAuthorityRemoved {
+        PqAuthorityRemoved {
             /// Aura key of the removed staged authority.
             aura: <T as pallet::Config>::AuthorityId,
         },
@@ -701,24 +701,24 @@ pub mod pallet {
         CollateralDrainRatioOutOfBounds,
         /// GRANDPA changes must take effect at the end of the current block.
         GrandpaChangeDelayMustBeZero,
-        /// An SLH proof of possession is malformed or invalid.
-        InvalidSlhProofOfPossession,
+        /// A PQ proof of possession is malformed or invalid.
+        InvalidPqProofOfPossession,
         /// The complete current Aura set must be registered before activation.
-        IncompleteSlhAuthoritySet,
+        IncompletePqAuthoritySet,
         /// Authority keys or economic accounts must be unique.
-        DuplicateSlhAuthority,
-        /// An SLH activation is already pending or has taken effect.
-        SlhConsensusAlreadyActivated,
+        DuplicatePqAuthority,
+        /// A PQ activation is already pending or has taken effect.
+        PqConsensusAlreadyActivated,
         /// An activation slot must be strictly in the future.
-        SlhAuraSlotNotInFuture,
+        PqAuraSlotNotInFuture,
         /// The GRANDPA signal must be strictly in the future.
-        SlhGrandpaSignalNotInFuture,
+        PqGrandpaSignalNotInFuture,
         /// A signaled or enacted consensus change cannot be cancelled or bypassed.
-        SlhConsensusChangeAlreadySignaled,
-        /// Legacy authority mutation is forbidden while an SLH change is pending or active.
-        SlhConsensusAuthorityChangeForbidden,
+        PqConsensusChangeAlreadySignaled,
+        /// Legacy authority mutation is forbidden while a PQ change is pending or active.
+        PqConsensusAuthorityChangeForbidden,
         /// GRANDPA set ID overflow.
-        SlhGrandpaSetIdOverflow,
+        PqGrandpaSetIdOverflow,
     }
     /// Enum for specifying the type of precompile operation.
     #[derive(
@@ -838,7 +838,7 @@ pub mod pallet {
             ensure_root(origin)?;
             ensure!(!new_authorities.is_empty(), Error::<T>::InvalidValue);
             let current = T::Aura::authorities();
-            let registrations = SlhAuthorityRegistrations::<T>::get();
+            let registrations = PqAuthorityRegistrations::<T>::get();
             let uses_pq = new_authorities.iter().any(|id| id.scheme().is_some());
             let pq_state_active_or_pending = uses_pq
                 || current.iter().any(|id| id.scheme().is_some())
@@ -855,16 +855,16 @@ pub mod pallet {
                     && !PendingGrandpaRotation::<T>::exists()
                     && T::Aura::pending_authorities().is_none()
                     && (!pq_state_active_or_pending || !T::Grandpa::has_pending_change()),
-                Error::<T>::SlhConsensusAuthorityChangeForbidden
+                Error::<T>::PqConsensusAuthorityChangeForbidden
             );
             ensure!(
                 !current.iter().any(|id| id.scheme().is_some()) || uses_pq,
-                Error::<T>::SlhConsensusAuthorityChangeForbidden
+                Error::<T>::PqConsensusAuthorityChangeForbidden
             );
             if !current.is_empty() && current.iter().all(|id| id.scheme().is_some()) {
                 ensure!(
                     new_authorities.iter().all(|id| id.scheme().is_some()),
-                    Error::<T>::SlhConsensusAuthorityChangeForbidden
+                    Error::<T>::PqConsensusAuthorityChangeForbidden
                 );
             }
             let active_grandpa = if uses_pq {
@@ -877,12 +877,12 @@ pub mod pallet {
             for (i, authority) in new_authorities.iter().enumerate() {
                 ensure!(
                     !new_authorities.iter().take(i).any(|prev| prev == authority),
-                    Error::<T>::DuplicateSlhAuthority
+                    Error::<T>::DuplicatePqAuthority
                 );
                 if authority.scheme().is_some() && !current.contains(authority) {
                     ensure!(
                         registrations.iter().any(|entry| &entry.aura == authority),
-                        Error::<T>::SlhConsensusAuthorityChangeForbidden
+                        Error::<T>::PqConsensusAuthorityChangeForbidden
                     );
                 }
             }
@@ -908,7 +908,7 @@ pub mod pallet {
                     !(new_authorities.contains(&entry.aura)
                         && active_grandpa.iter().any(|(id, _)| id == &entry.grandpa))
                 });
-                SlhAuthorityRegistrations::<T>::put(remaining);
+                PqAuthorityRegistrations::<T>::put(remaining);
             }
             log::debug!("Aura authorities changed: {new_authorities:?}");
 
@@ -2269,7 +2269,7 @@ pub mod pallet {
             ensure_root(origin)?;
             ensure!(
                 !PendingGrandpaRotation::<T>::exists(),
-                Error::<T>::SlhConsensusAuthorityChangeForbidden
+                Error::<T>::PqConsensusAuthorityChangeForbidden
             );
             ensure!(
                 in_blocks.is_zero(),
@@ -2291,16 +2291,16 @@ pub mod pallet {
                 Error::<T>::InvalidValue
             );
             let current = T::Grandpa::authorities();
-            let registrations = SlhAuthorityRegistrations::<T>::get();
+            let registrations = PqAuthorityRegistrations::<T>::get();
             let uses_pq = next_authorities.iter().any(|(id, _)| id.scheme().is_some());
             ensure!(
                 !current.iter().any(|(id, _)| id.scheme().is_some()) || uses_pq,
-                Error::<T>::SlhConsensusAuthorityChangeForbidden
+                Error::<T>::PqConsensusAuthorityChangeForbidden
             );
             if !current.is_empty() && current.iter().all(|(id, _)| id.scheme().is_some()) {
                 ensure!(
                     next_authorities.iter().all(|(id, _)| id.scheme().is_some()),
-                    Error::<T>::SlhConsensusAuthorityChangeForbidden
+                    Error::<T>::PqConsensusAuthorityChangeForbidden
                 );
             }
             for (i, (authority, weight)) in next_authorities.iter().enumerate() {
@@ -2311,14 +2311,14 @@ pub mod pallet {
                         || registrations
                             .iter()
                             .any(|entry| &entry.grandpa == authority),
-                    Error::<T>::SlhConsensusAuthorityChangeForbidden
+                    Error::<T>::PqConsensusAuthorityChangeForbidden
                 );
                 ensure!(
                     !next_authorities
                         .iter()
                         .take(i)
                         .any(|(prev, _)| prev == authority),
-                    Error::<T>::DuplicateSlhAuthority
+                    Error::<T>::DuplicatePqAuthority
                 );
             }
             if uses_pq {
@@ -2333,11 +2333,11 @@ pub mod pallet {
                         && AuthorityAccount::<T>::get(&entry.aura).as_ref() == Some(&entry.account)
                         && next_authorities.iter().any(|(id, _)| id == &entry.grandpa))
                 });
-                SlhAuthorityRegistrations::<T>::put(remaining);
+                PqAuthorityRegistrations::<T>::put(remaining);
                 if !PqGrandpaFromSetId::<T>::exists() {
                     let next_set = T::Grandpa::current_set_id()
                         .checked_add(1)
-                        .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
+                        .ok_or(Error::<T>::PqGrandpaSetIdOverflow)?;
                     PqGrandpaFromSetId::<T>::put(next_set);
                 }
             }
@@ -3873,9 +3873,9 @@ pub mod pallet {
 
         /// Stage a PQ authority pair and its economic account after real PoP checks.
         #[pallet::call_index(132)]
-        #[pallet::weight(<T as Config>::WeightInfo::register_slh_authority())]
+        #[pallet::weight(<T as Config>::WeightInfo::register_pq_authority())]
         #[frame_support::transactional]
-        pub fn register_slh_authority(
+        pub fn register_pq_authority(
             origin: OriginFor<T>,
             account: T::AccountId,
             aura: <T as pallet::Config>::AuthorityId,
@@ -3885,35 +3885,35 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_root(origin)?;
             // Block staging while a cancellable rotation is pending (use
-            // `cancel_slh_consensus_activation` first) or while GRANDPA already
+            // `cancel_pq_consensus_activation` first) or while GRANDPA already
             // has an in-flight change. Once either Aura has enacted before GRANDPA
             // signals (#38) or GRANDPA has signaled/enacted before Aura activates,
             // normal cancellation is unavailable, so allow staging a replacement
-            // roster for `force_activate_slh_consensus`.
+            // roster for `force_activate_pq_consensus`.
             let cancellable_rotation_pending = PendingGrandpaRotation::<T>::exists()
                 && PendingAuraAccounts::<T>::get()
                     .is_some_and(|(aura_slot, _)| T::Aura::current_slot() < aura_slot)
                 && T::Aura::pending_authorities().is_some();
             ensure!(
                 !cancellable_rotation_pending && !T::Grandpa::has_pending_change(),
-                Error::<T>::SlhConsensusAlreadyActivated
+                Error::<T>::PqConsensusAlreadyActivated
             );
             // All four PQ consensus schemes (SLH-DSA-SHAKE-128s, ML-DSA-44/65/87) are supported.
             ensure!(
                 aura.scheme().is_some() && grandpa.scheme() == aura.scheme(),
-                Error::<T>::InvalidSlhProofOfPossession
+                Error::<T>::InvalidPqProofOfPossession
             );
             ensure!(
                 aura.raw_public_bytes() != grandpa.raw_public_bytes(),
-                Error::<T>::DuplicateSlhAuthority
+                Error::<T>::DuplicatePqAuthority
             );
             ensure!(
-                Self::verify_slh_pop(&account, &aura, &aura_pop)
-                    && Self::verify_slh_pop(&account, &grandpa, &grandpa_pop),
-                Error::<T>::InvalidSlhProofOfPossession
+                Self::verify_pq_pop(&account, &aura, &aura_pop)
+                    && Self::verify_pq_pop(&account, &grandpa, &grandpa_pop),
+                Error::<T>::InvalidPqProofOfPossession
             );
 
-            SlhAuthorityRegistrations::<T>::try_mutate(|registrations| {
+            PqAuthorityRegistrations::<T>::try_mutate(|registrations| {
                 ensure!(
                     !registrations.iter().any(|entry| {
                         entry.aura == aura
@@ -3922,10 +3922,10 @@ pub mod pallet {
                             || entry.aura.to_raw_vec() == grandpa.to_raw_vec()
                             || entry.grandpa.to_raw_vec() == aura.to_raw_vec()
                     }),
-                    Error::<T>::DuplicateSlhAuthority
+                    Error::<T>::DuplicatePqAuthority
                 );
                 registrations
-                    .try_push(SlhAuthorityRegistration {
+                    .try_push(PqAuthorityRegistration {
                         account: account.clone(),
                         aura: aura.clone(),
                         grandpa: grandpa.clone(),
@@ -3934,7 +3934,7 @@ pub mod pallet {
                 Ok::<(), Error<T>>(())
             })?;
 
-            Self::deposit_event(Event::SlhAuthorityRegistered {
+            Self::deposit_event(Event::PqAuthorityRegistered {
                 account,
                 aura,
                 grandpa,
@@ -3946,12 +3946,12 @@ pub mod pallet {
         /// verifying an exact match against `expected_authorities` so neither a missing
         /// registration nor a leftover registration from an earlier rotation can slip in.
         #[pallet::call_index(133)]
-        #[pallet::weight(<T as Config>::WeightInfo::activate_slh_consensus(
-            expected_authorities.len().max(SlhAuthorityRegistrations::<T>::get().len()) as u32
+        #[pallet::weight(<T as Config>::WeightInfo::activate_pq_consensus(
+            expected_authorities.len().max(PqAuthorityRegistrations::<T>::get().len()) as u32
         ))]
         #[frame_support::transactional]
         #[allow(clippy::type_complexity)]
-        pub fn activate_slh_consensus(
+        pub fn activate_pq_consensus(
             origin: OriginFor<T>,
             aura_from_slot: Slot,
             grandpa_change_delay: BlockNumberFor<T>,
@@ -3967,11 +3967,11 @@ pub mod pallet {
             ensure_root(origin)?;
             ensure!(
                 !Self::has_pending_pq_rotation(),
-                Error::<T>::SlhConsensusChangeAlreadySignaled
+                Error::<T>::PqConsensusChangeAlreadySignaled
             );
             ensure!(
                 !grandpa_change_delay.is_zero(),
-                Error::<T>::SlhGrandpaSignalNotInFuture
+                Error::<T>::PqGrandpaSignalNotInFuture
             );
             let now = frame_system::Pallet::<T>::block_number();
             let enact_at = now
@@ -3981,8 +3981,8 @@ pub mod pallet {
             Self::ensure_aura_lead_time(current_slot, aura_from_slot)?;
             let next_set_id = T::Grandpa::current_set_id()
                 .checked_add(1)
-                .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
-            let registrations = SlhAuthorityRegistrations::<T>::get();
+                .ok_or(Error::<T>::PqGrandpaSetIdOverflow)?;
+            let registrations = PqAuthorityRegistrations::<T>::get();
             let (next_aura, staged_accounts, grandpa) =
                 Self::prepare_pq_set(&registrations, &expected_authorities)?;
 
@@ -3991,7 +3991,7 @@ pub mod pallet {
 
             ensure!(
                 T::Aura::schedule_authorities_change(aura_from_slot, next_aura),
-                Error::<T>::IncompleteSlhAuthoritySet
+                Error::<T>::IncompletePqAuthoritySet
             );
             PendingAuraAccounts::<T>::put((aura_from_slot, staged_accounts));
             PendingGrandpaRotation::<T>::put((enact_at, grandpa, is_initial_pq));
@@ -4005,8 +4005,8 @@ pub mod pallet {
             }
             // The registered set has been consumed. A subsequent rotation must stage a
             // complete new set rather than accidentally inheriting these registrations.
-            SlhAuthorityRegistrations::<T>::kill();
-            Self::deposit_event(Event::SlhConsensusActivated {
+            PqAuthorityRegistrations::<T>::kill();
+            Self::deposit_event(Event::PqConsensusActivated {
                 aura_from_slot,
                 grandpa_from_set_id: next_set_id,
                 grandpa_change_delay,
@@ -4016,9 +4016,9 @@ pub mod pallet {
 
         /// Cancel a pending non-forced PQ activation before Aura enacts or GRANDPA signals.
         #[pallet::call_index(134)]
-        #[pallet::weight(<T as Config>::WeightInfo::cancel_slh_consensus_activation())]
+        #[pallet::weight(<T as Config>::WeightInfo::cancel_pq_consensus_activation())]
         #[frame_support::transactional]
-        pub fn cancel_slh_consensus_activation(origin: OriginFor<T>) -> DispatchResult {
+        pub fn cancel_pq_consensus_activation(origin: OriginFor<T>) -> DispatchResult {
             ensure_root(origin)?;
             let Some((_enact_at, _grandpa, is_initial_pq)) = PendingGrandpaRotation::<T>::get()
             else {
@@ -4028,16 +4028,16 @@ pub mod pallet {
                         && !T::Grandpa::has_pending_change()
                         && PqGrandpaFromSetId::<T>::get().is_none()
                         && PqAuraFromSlot::<T>::get().is_none(),
-                    Error::<T>::SlhConsensusChangeAlreadySignaled
+                    Error::<T>::PqConsensusChangeAlreadySignaled
                 );
                 return Ok(());
             };
             let Some((aura_slot, _)) = PendingAuraAccounts::<T>::get() else {
-                return Err(Error::<T>::SlhConsensusChangeAlreadySignaled.into());
+                return Err(Error::<T>::PqConsensusChangeAlreadySignaled.into());
             };
             ensure!(
                 T::Aura::current_slot() < aura_slot && T::Aura::pending_authorities().is_some(),
-                Error::<T>::SlhConsensusChangeAlreadySignaled
+                Error::<T>::PqConsensusChangeAlreadySignaled
             );
 
             T::Aura::cancel_scheduled_authorities_change();
@@ -4050,19 +4050,19 @@ pub mod pallet {
                 PqAuraFromSlot::<T>::kill();
                 PqGrandpaFromSetId::<T>::kill();
             }
-            Self::deposit_event(Event::SlhConsensusActivationCancelled);
+            Self::deposit_event(Event::PqConsensusActivationCancelled);
             Ok(())
         }
 
         /// Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update,
         /// verifying an exact match against `expected_authorities`.
         #[pallet::call_index(135)]
-        #[pallet::weight(<T as Config>::WeightInfo::force_activate_slh_consensus(
-            expected_authorities.len().max(SlhAuthorityRegistrations::<T>::get().len()) as u32
+        #[pallet::weight(<T as Config>::WeightInfo::force_activate_pq_consensus(
+            expected_authorities.len().max(PqAuthorityRegistrations::<T>::get().len()) as u32
         ))]
         #[frame_support::transactional]
         #[allow(clippy::type_complexity)]
-        pub fn force_activate_slh_consensus(
+        pub fn force_activate_pq_consensus(
             origin: OriginFor<T>,
             aura_from_slot: Slot,
             grandpa_change_delay: BlockNumberFor<T>,
@@ -4079,7 +4079,7 @@ pub mod pallet {
             ensure_root(origin)?;
             ensure!(
                 !T::Grandpa::has_pending_change(),
-                Error::<T>::SlhConsensusChangeAlreadySignaled
+                Error::<T>::PqConsensusChangeAlreadySignaled
             );
             let now = frame_system::Pallet::<T>::block_number();
             now.checked_add(&grandpa_change_delay)
@@ -4095,15 +4095,15 @@ pub mod pallet {
             let current_set_id = T::Grandpa::current_set_id();
             let next_set_id = current_set_id
                 .checked_add(1)
-                .ok_or(Error::<T>::SlhGrandpaSetIdOverflow)?;
+                .ok_or(Error::<T>::PqGrandpaSetIdOverflow)?;
             let previous_aura = PqAuraFromSlot::<T>::get();
             let previous_grandpa = PqGrandpaFromSetId::<T>::get();
             ensure!(
                 previous_aura.is_some_and(|slot| current_slot >= slot)
                     || previous_grandpa.is_some_and(|set| current_set_id >= set),
-                Error::<T>::SlhConsensusAuthorityChangeForbidden
+                Error::<T>::PqConsensusAuthorityChangeForbidden
             );
-            let registrations = SlhAuthorityRegistrations::<T>::get();
+            let registrations = PqAuthorityRegistrations::<T>::get();
             let (next_aura, staged_accounts, grandpa) =
                 Self::prepare_pq_set(&registrations, &expected_authorities)?;
 
@@ -4120,7 +4120,7 @@ pub mod pallet {
             )?;
             ensure!(
                 T::Aura::schedule_authorities_change(aura_from_slot, next_aura),
-                Error::<T>::IncompleteSlhAuthoritySet
+                Error::<T>::IncompletePqAuthoritySet
             );
             PendingAuraAccounts::<T>::put((aura_from_slot, staged_accounts));
             if previous_aura.is_none_or(|existing| current_slot < existing) {
@@ -4129,8 +4129,8 @@ pub mod pallet {
             if previous_grandpa.is_none_or(|existing| current_set_id < existing) {
                 PqGrandpaFromSetId::<T>::put(next_set_id);
             }
-            SlhAuthorityRegistrations::<T>::kill();
-            Self::deposit_event(Event::SlhConsensusForceActivated {
+            PqAuthorityRegistrations::<T>::kill();
+            Self::deposit_event(Event::PqConsensusForceActivated {
                 aura_from_slot,
                 grandpa_from_set_id: next_set_id,
                 grandpa_change_delay,
@@ -4141,23 +4141,23 @@ pub mod pallet {
 
         /// Clear all staged PQ authority registrations without touching live authorities or accounts.
         #[pallet::call_index(136)]
-        #[pallet::weight(<T as Config>::WeightInfo::clear_slh_authority_registrations())]
-        pub fn clear_slh_authority_registrations(origin: OriginFor<T>) -> DispatchResult {
+        #[pallet::weight(<T as Config>::WeightInfo::clear_pq_authority_registrations())]
+        pub fn clear_pq_authority_registrations(origin: OriginFor<T>) -> DispatchResult {
             ensure_root(origin)?;
-            SlhAuthorityRegistrations::<T>::kill();
-            Self::deposit_event(Event::SlhAuthorityRegistrationsCleared);
+            PqAuthorityRegistrations::<T>::kill();
+            Self::deposit_event(Event::PqAuthorityRegistrationsCleared);
             Ok(())
         }
 
         /// Remove a single staged PQ authority registration by Aura key without touching live accounts.
         #[pallet::call_index(137)]
-        #[pallet::weight(<T as Config>::WeightInfo::remove_slh_authority())]
-        pub fn remove_slh_authority(
+        #[pallet::weight(<T as Config>::WeightInfo::remove_pq_authority())]
+        pub fn remove_pq_authority(
             origin: OriginFor<T>,
             aura: <T as pallet::Config>::AuthorityId,
         ) -> DispatchResult {
             ensure_root(origin)?;
-            SlhAuthorityRegistrations::<T>::try_mutate(|registrations| {
+            PqAuthorityRegistrations::<T>::try_mutate(|registrations| {
                 let pos = registrations
                     .iter()
                     .position(|entry| entry.aura == aura)
@@ -4165,7 +4165,7 @@ pub mod pallet {
                 registrations.remove(pos);
                 Ok::<(), Error<T>>(())
             })?;
-            Self::deposit_event(Event::SlhAuthorityRemoved { aura });
+            Self::deposit_event(Event::PqAuthorityRemoved { aura });
             Ok(())
         }
     }

@@ -120,7 +120,7 @@ def test_authority_cli_rejects_empty_suri_and_missing_account():
 def test_authority_error_description_documents_all_four_pq_schemes():
     from bittensor.error_descriptions.admin_utils import DESCRIPTIONS
 
-    desc = DESCRIPTIONS["InvalidSlhProofOfPossession"]
+    desc = DESCRIPTIONS["InvalidPqProofOfPossession"]
     for length in ("2,420", "3,309", "4,627", "7,856"):
         assert length in desc
 

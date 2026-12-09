@@ -231,12 +231,12 @@ RAW_ONLY: dict[str, set[str]] = {
         # flagged as missing and requires a deliberate wrap-or-raw-only decision.
         "schedule_grandpa_change",
         "schedule_legacy_grandpa_change",
-        "register_slh_authority",
-        "activate_slh_consensus",
-        "cancel_slh_consensus_activation",
-        "force_activate_slh_consensus",
-        "clear_slh_authority_registrations",
-        "remove_slh_authority",
+        "register_pq_authority",
+        "activate_pq_consensus",
+        "cancel_pq_consensus_activation",
+        "force_activate_pq_consensus",
+        "clear_pq_authority_registrations",
+        "remove_pq_authority",
         # legacy absolute-blocks cutoff — superseded by the owner-settable
         # `sudo_set_activity_cutoff_factor` (per-mille of tempo), which the
         # SetHyperparameter intent wraps as `activity_cutoff_factor`

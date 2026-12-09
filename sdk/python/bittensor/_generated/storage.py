@@ -455,7 +455,7 @@ class AdminUtils:
     PqAuraFromSlot = Item('AdminUtils', 'PqAuraFromSlot', 'Slot')
     PqGrandpaFromSetId = Item('AdminUtils', 'PqGrandpaFromSetId', 'u64')
     AuthorityAccount = Item('AdminUtils', 'AuthorityAccount', 'AccountId32')
-    SlhAuthorityRegistrations = Item('AdminUtils', 'SlhAuthorityRegistrations', 'BoundedVec')
+    PqAuthorityRegistrations = Item('AdminUtils', 'PqAuthorityRegistrations', 'BoundedVec')
     PqPreviousActivation = Item('AdminUtils', 'PqPreviousActivation', '(Option<Slot>, Option<u64>)')
     PendingAuraAccounts = Item('AdminUtils', 'PendingAuraAccounts', '(Slot, BoundedVec)')
     PendingGrandpaRotation = Item('AdminUtils', 'PendingGrandpaRotation', '(u32, Vec<(PqAuthorityId, u64)>, bool)')
