@@ -692,3 +692,99 @@ def test_executor_submit_encrypted_call_passes_call_to_prepare_hashed_snapshot()
         executor_mod._core.encrypt_mlkem768 = orig_enc
 
     assert seen_calls == [sudo_proxy_call]
+
+
+def test_nested_multisig_sudo_opening_is_allowed_while_hashed_accounts_paused():
+    import bittensor._transport.interface as iface_mod
+
+    m1 = Keypair.create_from_seed(bytes([0xA1]) * 32, crypto_type=CRYPTO_MLDSA65)
+    m2 = Keypair.create_from_seed(bytes([0xA2]) * 32, crypto_type=CRYPTO_MLDSA65)
+    m3 = Keypair.create_from_seed(bytes([0xA3]) * 32, crypto_type=CRYPTO_MLDSA65)
+    inner_ms = iface_mod._multisig_account(
+        [m1.ss58_address, m2.ss58_address], 2, 42, account_mode="legacy"
+    )
+    outer_ms = iface_mod._multisig_account(
+        [inner_ms.ss58_address, m3.ss58_address], 2, 42, account_mode="legacy"
+    )
+
+    outer_open_call = {
+        "call_module": "Multisig",
+        "call_function": "as_multi",
+        "call_hash": "0x" + "11" * 32,
+        "call_args": [
+            {"name": "threshold", "value": 2},
+            {"name": "other_signatories", "value": [m3.ss58_address]},
+            {"name": "maybe_timepoint", "value": None},
+            {"name": "call", "value": {**_DIRECT_SUDO_CALL, "call_hash": "0x" + "22" * 32}},
+            {"name": "max_weight", "value": {"ref_time": 100, "proof_size": 10}},
+        ],
+    }
+    nested_open_call = {
+        "call_module": "Multisig",
+        "call_function": "as_multi",
+        "call_args": [
+            {"name": "threshold", "value": 2},
+            {"name": "other_signatories", "value": [m2.ss58_address]},
+            {"name": "maybe_timepoint", "value": None},
+            {"name": "call", "value": outer_open_call},
+            {"name": "max_weight", "value": {"ref_time": 200, "proof_size": 20}},
+        ],
+    }
+    nested_finalize_inner_call = {
+        "call_module": "Multisig",
+        "call_function": "as_multi",
+        "call_args": [
+            {"name": "threshold", "value": 2},
+            {"name": "other_signatories", "value": [m1.ss58_address]},
+            {"name": "maybe_timepoint", "value": {"height": 7, "index": 1}},
+            {"name": "call", "value": outer_open_call},
+            {"name": "max_weight", "value": {"ref_time": 200, "proof_size": 20}},
+        ],
+    }
+
+    class _NestedMultisigTransport(_FakeTransport):
+        def __init__(self, pending_by_ms: dict[str, dict | None]):
+            super().__init__(sudo_ss58=outer_ms.ss58_address, enabled=False, free_balance=0)
+            self._pending = pending_by_ms
+
+        async def query(self, module: str, storage_function: str, params=None, block_hash=None):
+            if module == "Multisig" and storage_function == "Multisigs":
+                ms_addr = (params or [""])[0]
+                return self._pending.get(ms_addr)
+            return await super().query(module, storage_function, params, block_hash)
+
+    # Opening inner_ms before outer_ms is opened: DisabledPauseOnly + DisabledPauseOnly.
+    t_open = _NestedMultisigTransport({inner_ms.ss58_address: None, outer_ms.ss58_address: None})
+    mode_open = asyncio.run(
+        t_open._sudo_override_mode_at(
+            m1.ss58_address,
+            "0x" + "aa" * 32,
+            call=nested_open_call,
+            pq_outer_signer=True,
+            rotating_pq_outer_signer=True,
+        )
+    )
+    assert mode_open == "disabled_pause_only"
+
+    # Finalizing inner_ms to open outer_ms: Full + DisabledPauseOnly -> DisabledPauseOnly.
+    t_fin_inner = _NestedMultisigTransport(
+        {
+            inner_ms.ss58_address: {
+                "when": {"height": 7, "index": 1},
+                "deposit": 100,
+                "depositor": m1.ss58_address,
+                "approvals": [m1.ss58_address],
+            },
+            outer_ms.ss58_address: None,
+        }
+    )
+    mode_fin_inner = asyncio.run(
+        t_fin_inner._sudo_override_mode_at(
+            m2.ss58_address,
+            "0x" + "aa" * 32,
+            call=nested_finalize_inner_call,
+            pq_outer_signer=True,
+            rotating_pq_outer_signer=True,
+        )
+    )
+    assert mode_fin_inner == "disabled_pause_only"

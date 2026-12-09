@@ -1333,11 +1333,12 @@ class SubstrateConnection:
             )
             if threshold_1:
                 return inner_mode
-            if inner_mode != "full":
+            if inner_mode == "none":
                 return "none"
-            return await self._multisig_call_mode(
+            ms_mode = await self._multisig_call_mode(
                 origin, ms_acct.ss58_address, threshold, args, raw_inner, inner, block_hash, codec
             )
+            return self._combine_sudo_modes(ms_mode, inner_mode)
         if module == "Proxy" and func in ("proxy", "proxy_announced"):
             real = self._ss58_from_arg(args.get("real"))
             if not real:

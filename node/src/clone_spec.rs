@@ -602,6 +602,7 @@ fn clear_top_level(spec: &mut Value) {
         object.insert("bootNodes".into(), json!([]));
         object.insert("codeSubstitutes".into(), json!({}));
         object.insert("chainType".into(), json!("Local"));
+        object.remove("grandpaWarpSyncCheckpoint");
     }
 }
 
@@ -915,6 +916,25 @@ mod tests {
         assert!(
             top.keys()
                 .all(|k| !k.starts_with(&storage_key("MevShield", "AuthorKeys")))
+        );
+    }
+
+    #[test]
+    fn patch_raw_spec_strips_source_warp_sync_checkpoint() {
+        let mut spec = make_minimal_spec();
+        spec.as_object_mut().expect("object").insert(
+            "grandpaWarpSyncCheckpoint".into(),
+            json!({
+                "finalizedBlockHeader": "0x01",
+                "grandpaAuthoritySet": "0x02"
+            }),
+        );
+
+        patch_raw_spec(&mut spec, &["Alice"]).expect("patch should succeed");
+
+        assert!(
+            spec.get("grandpaWarpSyncCheckpoint").is_none(),
+            "patched clone spec must not inherit source chain's warp sync checkpoint"
         );
     }
 }

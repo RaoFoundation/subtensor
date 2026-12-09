@@ -103,7 +103,7 @@ fn prove_with_mnemonic_guest(
 }
 
 fn prover_err(error: impl std::fmt::Display) -> CoreError {
-    CoreError::Crypto(format!("local PQ proof generation failed: {error}"))
+    CoreError::Crypto(format!("local PQ proof generation failed: {error:#}"))
 }
 
 /// Wrap the checked-in, Docker-reproducible mini-secret guest. A clean SDK
