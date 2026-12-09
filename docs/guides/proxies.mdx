@@ -44,6 +44,10 @@ account*. Bookkeeping is paid with reserved deposits (returned on removal),
 not fees. `--proxy-for` is a tx-global: it is on every mutation command,
 including `btcli stake add` and `btcli wallet transfer`. MEV shield wraps
 the already-proxied call — the two compose; they do not replace each other.
+Add `--proxied-carrier` (SDK: `proxied_carrier=True`) to send the shield's
+outer carrier through the proxy as well, so a real account that
+[pays its delegate's fees](#letting-the-real-account-pay-fees) pays for both
+transactions.
 
 ### Proxy types
 
@@ -106,6 +110,13 @@ Prefer the narrowest type that covers the job:
 
 `Triumvirate`, `Senate`, `Governance`, `RootWeights` and `GammaSpend` are
 deprecated on the current runtime — they deny all calls.
+
+Every other type except `Validate` and `Weights` also admits
+`MevShield.submit_encrypted`, so a delegate can send a
+[proxied shield carrier](/docs/concepts/advanced#proxied-carriers) for
+its real account. The carrier only emits an event when it dispatches. The
+decrypted call inside it is checked against the delegation's type like any
+other proxied call.
 
 ## Prerequisites
 
@@ -466,6 +477,59 @@ Batch several validators outside the proxy
 (`Utility.batch([Proxy.proxy(real_a, call), Proxy.proxy(real_b, call)])`),
 since neither type admits `Utility` calls.
 
+## Letting the real account pay fees
+
+By default the delegate pays the transaction fee for every call it signs,
+proxied or not. The real account can take that over for one delegate with
+[`Proxy.set_real_pays_fee`](/code/pallets/proxy/src/lib.rs#L736-L772). The
+delegation must already exist, and removing it clears the opt-in. No intent
+wraps the call, so the real account submits it raw:
+
+```bash
+btcli call Proxy.set_real_pays_fee \
+  --args '{"delegate": "5F...ops", "pays_fee": true}' -w safe
+```
+
+```python
+from bittensor.wallet import Wallet
+
+safe = Wallet(name="safe")
+
+async with bt.Subtensor("test") as client:
+    result = await client.submit_call(
+        bt.calls.Proxy.set_real_pays_fee(delegate="5F...ops", pays_fee=True),
+        safe,
+    )
+```
+
+Pass `"pays_fee": false` to hand fees back to the delegate. From then on the
+real account pays for the `Proxy.proxy` calls `ops` signs for it.
+MEV-shielded submissions have a second transaction, the carrier. Send it
+through the proxy too and the real account pays for that as well:
+
+```bash
+btcli stake add --hotkey 5F...validator --netuid 1 --amount-tao 25 \
+  -w ops --proxy-for safe --proxied-carrier
+```
+
+```python
+ops = Wallet(name="ops")
+
+async with bt.Subtensor("test") as client:
+    intent = bt.AddStake(hotkey_ss58="5F...validator", netuid=1, amount_tao=25)
+    result = await client.submit_shielded(
+        intent, ops, proxy_for="5F...safe", proxied_carrier=True
+    )
+```
+
+The `--dry-run` preview and `client.plan(...)` effects name the account
+that pays the carrier. See
+[Proxied carriers](/docs/concepts/advanced#proxied-carriers) for the limits:
+one `Proxy.proxy` level, a zero-delay delegation, no multisig approvals, and
+neither the `Validate` nor the `Weights` type. The SDK's pre-submit check
+still prices the inner call's fee against the delegate, so keep a little
+TAO on it either way.
+
 ## Deposits and limits
 
 * Adding a proxy reserves **0.06 TAO base + 0.033 TAO per delegation** from
@@ -473,8 +537,9 @@ since neither type admits `Utility` calls.
   account.
 * Announcements reserve **0.036 TAO base + 0.068 TAO each** from the
   delegate; at most **75 pending** per delegate.
-* The delegate pays ordinary transaction fees on proxied calls, so keep a
-  little TAO on it.
+* The delegate pays ordinary transaction fees on proxied calls unless the
+  real account [opts in to paying them](#letting-the-real-account-pay-fees),
+  so keep a little TAO on it.
 
 ## Troubleshooting
 

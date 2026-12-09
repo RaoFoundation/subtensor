@@ -297,6 +297,31 @@ These compose with any intent:
   Ledger, and the browser extension each sign twice: the inner call, then the
   carrier.
 
+  `proxied_carrier=True` sends the carrier through the proxy too, as
+  `Proxy.proxy(real, MevShield.submit_encrypted(...))`. If the real account
+  has opted in with `Proxy.set_real_pays_fee`, it pays for both
+  transactions. `submit_shielded`, `execute`, `plan` and `preflight`
+  accept the flag; it requires `proxy_for`:
+
+  ```python
+  # Once, signed by the real account:
+  await client.submit_call(
+      bt.calls.Proxy.set_real_pays_fee(delegate="5F...delegate", pays_fee=True),
+      real_wallet,
+  )
+  # Then, signed by the delegate:
+  await client.submit_shielded(
+      intent, delegate_wallet, proxy_for="5F...real_coldkey", proxied_carrier=True
+  )
+  ```
+
+  On the CLI, add `--proxied-carrier` to a shielded command that uses
+  `--proxy-for`:
+  `btcli stake add ... -w delegate --proxy-for real --proxied-carrier`.
+  It needs a zero-delay delegation whose type is neither `Validate` nor
+  `Weights`, and it doesn't apply to multisig approvals. See
+  [Proxied carriers](/docs/concepts/advanced#proxied-carriers).
+
   The CLI shields stake-trading commands (`stake add/remove/move/swap/transfer`,
   `unstake-all`, and the limit variants) and account registrations by default.
   This includes registration added automatically to a transfer. Opt out per
