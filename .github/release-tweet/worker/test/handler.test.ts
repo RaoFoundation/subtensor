@@ -394,6 +394,25 @@ test("the shared token object serializes refresh across callers", async () => { 
   assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
 });
 
+test("admin account verification does not follow credential-bearing redirects", async () => {
+  resetJwksCache();
+  installFetch({ posts: [], replies: [], failOnPost: null });
+  const original = globalThis.fetch;
+  let accountRedirect = "";
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/2/users/me")) {
+      accountRedirect = String(init?.redirect);
+      return new Response(null, { status: 302, headers: { location: "https://example.com/not-x" } });
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  const env = makeEnv();
+  const response = await worker.fetch(new Request("https://w/admin/check", { method: "POST", headers: { authorization: "Bearer admin" } }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json() as { users_me: { status: number } }).users_me.status, 302);
+  assert.equal(accountRedirect, "manual");
+});
+
 test("admin check needs the admin token", async () => {
   installFetch({ posts: [], replies: [], failOnPost: null });
   const env = makeEnv();

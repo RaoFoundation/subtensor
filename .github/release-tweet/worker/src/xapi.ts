@@ -159,7 +159,7 @@ export async function whoAmI(
   accessToken: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ status: number; username?: string; title?: string }> {
-  const res = await fetchFn(X_ME_URL, { headers: { authorization: `Bearer ${accessToken}` } });
+  const res = await fetchFn(X_ME_URL, { headers: { authorization: `Bearer ${accessToken}` }, redirect: "manual" });
   let json: { data?: { username?: string }; title?: string } = {};
   try {
     json = await res.json();
