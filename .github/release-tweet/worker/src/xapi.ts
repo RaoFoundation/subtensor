@@ -40,6 +40,7 @@ export async function refreshAccessToken(
       authorization: `Basic ${btoa(`${client.clientId}:${client.clientSecret}`)}`,
       "content-type": "application/x-www-form-urlencoded",
     },
+    redirect: "manual",
     body,
   });
   const text = await res.text();

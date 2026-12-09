@@ -333,6 +333,25 @@ test("an ambiguous token refresh holds until an admin reseeds", async () => {
   assert.equal((await stub.fetch()).status, 502);
 });
 
+test("an OAuth refresh redirect preserves uncertainty and does not follow credentials", async () => {
+  resetJwksCache();
+  installFetch({ posts: [], replies: [], failOnPost: null });
+  const original = globalThis.fetch;
+  let refreshRedirect = "";
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/oauth2/token")) {
+      refreshRedirect = String(init?.redirect);
+      return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 302, headers: { location: "https://example.com/not-x" } });
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  const env = makeEnv();
+  const stub = env.RELEASE_TOKENS.get("shared") as ReleaseTokens;
+  assert.equal((await stub.fetch()).status, 502);
+  assert.equal((await stub.fetch()).status, 409);
+  assert.equal(refreshRedirect, "manual");
+});
+
 test("a tweet-create redirect is uncertain, not a rejection", async () => {
   resetJwksCache();
   installFetch({ posts: [], replies: [], failOnPost: null });
