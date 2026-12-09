@@ -53,6 +53,10 @@ on:
         description: "Post a live or Python announcement whose commit status is not success. Leave this off for a PyPI retry."
         type: boolean
         default: false
+      tweet:
+        description: "Post the release thread to X after the confirmed mainnet upgrade (requires release environment approval)."
+        type: boolean
+        default: false
 
 env:
   MAINNET_HTTP: https://entrypoint-finney.opentensor.ai:443
@@ -675,6 +679,66 @@ jobs:
           # --archive=tgz: the prebuilt output exceeds Vercel's 15k-file
           # upload limit (the generated docs tree alone is >30k files).
           npx --yes vercel deploy --prebuilt --prod --archive=tgz --token "$VERCEL_TOKEN"
+
+  tweet-thread:
+    name: Post release thread to X
+    needs: [check, release]
+    if: >-
+      success() &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.tweet == true &&
+      needs.release.outputs.finalized == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the release summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPEC: ${{ needs.check.outputs.spec_version }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$SHA"
+          notes=".github/release-notes/runtime/${SPEC}.json"
+          git cat-file -e "${SHA}:${notes}" || { echo "Missing ${notes} at ${SHA}"; exit 1; }
+          git show "${SHA}:${notes}" | jq -er '.summary | select(length > 0)' > summary.txt
+          gh release view "v${SPEC}" --repo "$GITHUB_REPOSITORY" --json url --jq .url > release-url.txt
+      - name: Render the release thread
+        run: |
+          python3 .github/release-tweet/build-thread.py \
+            --version "v${{ needs.check.outputs.spec_version }}" \
+            --spec-version " (spec ${{ needs.check.outputs.spec_version }})" \
+            --release-url "$(cat release-url.txt)" \
+            --summary-file summary.txt \
+            --notes-url "https://docs.bittensor.com/releases/v${{ needs.check.outputs.spec_version }}-upgrade" \
+            --output tweets.json
+          jq -r 'to_entries[] | "Tweet \(.key + 1):\n\(.value)\n"' tweets.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Send the thread to the release Worker
+        env:
+          WORKER_URL: ${{ vars.RELEASE_TWEET_WORKER_URL }}
+          VERSION: ${{ needs.check.outputs.spec_version }}
+        run: |
+          set -euo pipefail
+          [ -n "$WORKER_URL" ] || { echo "::error::Set the RELEASE_TWEET_WORKER_URL repository or release environment variable first."; exit 1; }
+          response=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=bittensor-release-tweet")
+          token=$(jq -er '.value' <<<"$response")
+          echo "::add-mask::$token"
+          jq -n --rawfile tweets tweets.json --arg key "v${VERSION}-${GITHUB_RUN_ID}" \
+            '{tweets: ($tweets | fromjson), key: $key}' > request.json
+          status=$(curl -sS -o response.json -w '%{http_code}' \
+            -X POST "$WORKER_URL/thread" \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            --data @request.json)
+          cat response.json
+          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::error::Worker returned HTTP $status"; exit 1; }
 
   announce-runtime:
     name: Announce live runtime upgrade
