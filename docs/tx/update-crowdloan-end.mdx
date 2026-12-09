@@ -13,7 +13,7 @@ loan has not been finalized.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.update_end`](/code/pallets/crowdloan/src/lib.rs#L893-L919) |
+| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.update_end`](/code/pallets/crowdloan/src/lib.rs#L907-L933) |
 
 ## Parameters
 
@@ -65,7 +65,7 @@ result = sub.execute_tool("update_crowdloan_end", {...}, wallet)
 
 ## On-chain implementation
 
-`Crowdloan.update_end` — [`pallets/crowdloan/src/lib.rs#L895`](/code/pallets/crowdloan/src/lib.rs#L893-L919):
+`Crowdloan.update_end` — [`pallets/crowdloan/src/lib.rs#L909`](/code/pallets/crowdloan/src/lib.rs#L907-L933):
 
 ```rust
 #[pallet::call_index(7)]

@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.11"},
+    {"name": "bittensor-core", "version": "0.1.18"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v501-upgrade/page.tsx",
+  "public_path": "/releases/v501-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.11 and bittensor-core 0.1.18 ship the paired Python SDK release for runtime spec 501, carrying forward the V500 SDK and native core changes on the V501 release train."
+}
