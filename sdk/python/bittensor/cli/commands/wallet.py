@@ -3133,9 +3133,7 @@ def bind_sudo_pq(
         return
 
     if use_existing:
-        existing_password = wallets.resolve_wallet_password(
-            destination, **_unlock_options(app_ctx)
-        )
+        existing_password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
         if existing_password is None:
             existing_password = resolve_key_password(prompt="Enter PQ wallet password: ")
         if existing_password is None:

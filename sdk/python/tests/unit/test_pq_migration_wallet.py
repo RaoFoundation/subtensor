@@ -1017,9 +1017,7 @@ def test_new_pq_and_regen_pq_round_trip_from_mnemonic(tmp_path, monkeypatch):
     app_ctx = _mnemonic_cli_ctx(tmp_path, source, monkeypatch)
     ctx = SimpleNamespace(obj=app_ctx)
 
-    wallet_commands.new_pq(
-        ctx, pq_wallet_name="mn-pq", migration_type="ml-dsa-44", overwrite=False
-    )
+    wallet_commands.new_pq(ctx, pq_wallet_name="mn-pq", migration_type="ml-dsa-44", overwrite=False)
     mnemonic = app_ctx.output.wallet_detail.call_args.kwargs["json_fields"]["mnemonic"]
     assert len(mnemonic.split()) == 24
     app_ctx.output.mnemonic.assert_called_once_with("PQ wallet", mnemonic)
@@ -1061,9 +1059,7 @@ def test_new_pq_and_regen_pq_round_trip_from_mnemonic(tmp_path, monkeypatch):
     assert "invalid mnemonic" in app_ctx.output.error.call_args.args[0]
 
 
-def test_bind_sudo_pq_use_existing_binds_the_stored_key_without_rewriting_it(
-    tmp_path, monkeypatch
-):
+def test_bind_sudo_pq_use_existing_binds_the_stored_key_without_rewriting_it(tmp_path, monkeypatch):
     import asyncio
 
     import typer
