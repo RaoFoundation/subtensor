@@ -190,7 +190,9 @@ impl pallet_shield::Config for Runtime {
 /// emits an event; the decrypted inner transaction is applied separately and needs its
 /// own signature and authorization. `proxy_announced`, nested proxies and batches are
 /// not carriers: keeping the shape to one level keeps the proposer's check cheap and
-/// matches the single-hop fee resolution.
+/// matches the single-hop fee resolution. A proxied carrier the proxy would reject is
+/// invalid (`reaches_carrier`), so it is never included and its inner transaction is
+/// never unshielded.
 pub struct ShieldCarrierLocator;
 
 impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
@@ -205,6 +207,31 @@ impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
             },
             _ => None,
         }
+    }
+
+    /// `Proxy::proxy` returns `Ok` even when it rejects the carrier, because the proxied
+    /// call's own failure is only recorded in `LastCallResult` and the event. So the
+    /// outer extrinsic being included does not show that the real account allowed the
+    /// carrier, and the proposer unshields the inner transaction on inclusion. Dispatch
+    /// the proxied carrier on a rolled-back copy of the state and require that the
+    /// proxy accepts the delegate and that the carrier itself runs.
+    fn reaches_carrier(origin: &RuntimeOrigin, call: &RuntimeCall) -> bool {
+        use frame_support::storage::{TransactionOutcome, with_transaction};
+        use sp_runtime::traits::StaticLookup;
+
+        let RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, .. }) = call else {
+            return true;
+        };
+        let Ok(real) = <Runtime as frame_system::Config>::Lookup::lookup(real.clone()) else {
+            return false;
+        };
+        with_transaction(|| {
+            pallet_proxy::LastCallResult::<Runtime>::remove(&real);
+            let reached = call.clone().dispatch(origin.clone()).is_ok()
+                && pallet_proxy::LastCallResult::<Runtime>::get(&real) == Some(Ok(()));
+            TransactionOutcome::Rollback(Ok::<_, sp_runtime::DispatchError>(reached))
+        })
+        .unwrap_or(false)
     }
 }
 

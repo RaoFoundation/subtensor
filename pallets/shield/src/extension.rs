@@ -1,4 +1,4 @@
-use crate::{Call, Config, ShieldedTransaction};
+use crate::{Call, CarrierLocator, Config, ShieldedTransaction};
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::pallet_prelude::*;
 use frame_support::traits::IsSubType;
@@ -8,7 +8,7 @@ use sp_runtime::traits::{
     AsSystemOriginSigner, DispatchInfoOf, Dispatchable, Implication, TransactionExtension,
     ValidateResult,
 };
-use sp_runtime::transaction_validity::TransactionSource;
+use sp_runtime::transaction_validity::{InvalidTransaction, TransactionSource};
 use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::CustomTransactionError;
 
@@ -72,6 +72,12 @@ where
         let Some(ShieldedTransaction { .. }) = ShieldedTransaction::parse(ciphertext) else {
             return Err(CustomTransactionError::FailedShieldedTxParsing.into());
         };
+
+        // The proposer unshields a carrier once it is included, so only carriers that
+        // really dispatch may be included.
+        if !T::CarrierLocator::reaches_carrier(&origin, call) {
+            return Err(InvalidTransaction::Call.into());
+        }
 
         Ok((Default::default(), (), origin))
     }

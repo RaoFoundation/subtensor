@@ -84,6 +84,25 @@ impl<RuntimeCall> ExtrinsicDecryptor<RuntimeCall> for () {
 pub trait CarrierLocator<RuntimeCall, ShieldCall> {
     /// Return the shield call carried by `call`, if any.
     fn locate(call: &RuntimeCall) -> Option<&ShieldCall>;
+
+    /// Whether dispatching the outer `call` as `origin` actually dispatches the carrier.
+    ///
+    /// The proposer unshields the inner transaction once the outer extrinsic has been
+    /// included. A wrapper may swallow the carrier's failure (for example a proxy
+    /// that rejects the delegate's call), so an included outer extrinsic alone does
+    /// not show that the carrier was authorized. The transaction extension rejects
+    /// carriers for which this is `false` right before dispatch, so an included
+    /// carrier has always been dispatched. Wrappers that cannot fail silently keep
+    /// the default.
+    fn reaches_carrier(
+        _origin: &<RuntimeCall as Dispatchable>::RuntimeOrigin,
+        _call: &RuntimeCall,
+    ) -> bool
+    where
+        RuntimeCall: Dispatchable,
+    {
+        true
+    }
 }
 
 /// Default: only a top-level shield call is a carrier.
