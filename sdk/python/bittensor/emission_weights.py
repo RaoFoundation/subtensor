@@ -211,12 +211,8 @@ class Rules:
         live floor (just above root's baseline share), ``None`` when unknown.
         """
         owner_min = self.min_owner if self.created_via_lease else 0
-        burn_why = (
-            "burn destroys alpha (still counts toward issuance); any share is allowed"
-        )
-        recycle_why = (
-            "recycle removes alpha from issuance; any share is allowed"
-        )
+        burn_why = "burn destroys alpha (still counts toward issuance); any share is allowed"
+        recycle_why = "recycle removes alpha from issuance; any share is allowed"
         return {
             "burn": _limit(0, ONE, burn_why),
             "recycle": _limit(0, ONE, recycle_why),
@@ -254,7 +250,7 @@ class Rules:
             elif low is None:
                 rule = f"<= {format_share(int(high), places)}"
             elif high == ONE and (low is None or low == 0):
-                rule = f"0.00% to 100.00%" if places == 2 else f"0.0000% to 100.0000%"
+                rule = "0.00% to 100.00%" if places == 2 else "0.0000% to 100.0000%"
             elif high == ONE:
                 rule = f">= {format_share(int(low), places)}"
             else:

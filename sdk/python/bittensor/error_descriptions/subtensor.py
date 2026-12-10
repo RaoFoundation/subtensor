@@ -884,8 +884,7 @@ DESCRIPTIONS: dict[str, str] = {
         "Deprecated. Slot 0 (burn) may be any share. Kept so SCALE error indices stay stable."
     ),
     "RecycleEmissionMustBeZero": (
-        "Deprecated. Slot 1 (recycle) may be any share. Kept so SCALE error indices stay "
-        "stable."
+        "Deprecated. Slot 1 (recycle) may be any share. Kept so SCALE error indices stay stable."
     ),
     "BurnRecycleEmissionAboveMaximum": (
         "Deprecated. Slots 0 (burn) and 1 (recycle) of the emission weight vector may take "

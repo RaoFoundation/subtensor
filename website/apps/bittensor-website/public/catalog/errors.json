@@ -710,7 +710,18 @@
       "description": "`swap_basket` tried to sell a holding whose subnet has TAO emission off (`SubnetEmissionEnabled` is false). Root baskets may not sell that alpha into another subnet (or into root cash) while emission is off; the holding stays in the fund until root turns emission back on. Claiming the basket to root TAO is unchanged.",
       "docs_url": "/docs/errors/chain/BasketOriginEmissionDisabled",
       "markdown_url": "/llms.mdx/docs/errors/chain/BasketOriginEmissionDisabled/content.md",
-      "pallets": []
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 526,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L526",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
     },
     "BasketSameSubnet": {
       "code": "invalid_argument",
