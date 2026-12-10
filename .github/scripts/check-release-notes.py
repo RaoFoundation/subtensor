@@ -33,6 +33,12 @@ def main() -> int:
     runtime.add_argument("--spec", type=int, required=True)
     runtime.add_argument("--root", type=_root, default=Path("."))
     runtime.add_argument("--revision")
+    runtime.add_argument(
+        "--previous-spec",
+        type=int,
+        help="Spec mainnet ran before --spec, read from chain state. "
+        "Fails notes or the release page that name a different previous spec.",
+    )
 
     python = subparsers.add_parser("python")
     python.add_argument("--sdk", required=True)
@@ -61,6 +67,15 @@ def main() -> int:
             result = release_notes.check_runtime(
                 arguments.root, arguments.spec, arguments.revision
             )
+            if result.ok and arguments.previous_spec is not None:
+                previous = release_notes.check_previous_spec(
+                    arguments.root, arguments.spec, arguments.previous_spec
+                )
+                if not previous.ok:
+                    return _print_result(previous)
+                result = release_notes.CheckResult(
+                    True, result.grandfathered, f"{result.detail}\n{previous.detail}"
+                )
             return _print_result(result)
         if arguments.command == "python":
             result = release_notes.check_python(

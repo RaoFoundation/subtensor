@@ -586,10 +586,13 @@ def _build_facts(
     public_path: str | None,
     audiences: tuple[str, ...],
     install_commands: tuple[str, ...],
+    previous_spec: int | None = None,
 ) -> str:
     lines = ["Facts", f"- UTC: `{utc}`"]
     if spec is not None:
         lines.append(f"- Spec: `{spec}`")
+    if previous_spec is not None:
+        lines.append(f"- Previous mainnet spec: `{previous_spec}`")
     lines.append(f"- Commit: `{sha}`")
     if sha256 is not None:
         lines.append(f"- Wasm sha256: `{sha256}`")
@@ -783,6 +786,58 @@ def format_dry_run_summary(
     return "\n".join(lines)
 
 
+_CLAIMED_FROM_RE_TEMPLATE = (
+    r"(?i)\bfrom\s+(?:runtime\s+)?(?:spec(?:_version)?\s+)?(\d+)\s+to\s+(?:spec\s+)?{spec}\b"
+)
+_CLAIMED_RELATIVE_RE = re.compile(r"(?i)\brelative to\s+v(\d+)\b")
+
+
+def claimed_previous_specs(summary: str, spec: int) -> list[int]:
+    """Spec numbers the prose names as the version before `spec`."""
+    claimed = [
+        int(value)
+        for value in re.findall(_CLAIMED_FROM_RE_TEMPLATE.format(spec=spec), summary)
+    ]
+    claimed += [int(value) for value in _CLAIMED_RELATIVE_RE.findall(summary)]
+    return [value for value in claimed if value != spec]
+
+
+def check_previous_spec(root: Path, spec: int, previous_spec: int) -> CheckResult:
+    """Fail runtime notes that say the upgrade starts from a spec mainnet did not run.
+
+    Notes are written by hand in the release bump and can assume the previous
+    spec is spec - 1, but spec numbers can be skipped on mainnet (mainnet went
+    from 499 straight to 501). previous_spec is read from mainnet chain state.
+    """
+    if previous_spec < 1 or previous_spec >= spec:
+        return CheckResult(
+            False, False, f"previous mainnet spec {previous_spec} is not below spec {spec}"
+        )
+    relative = runtime_notes_relative(spec)
+    try:
+        notes, page = load_notes_file(root, relative, None)
+    except NotesError as error:
+        return CheckResult(False, False, str(error))
+    wrong: list[str] = []
+    page_text = read_text(root, page, None) or ""
+    page_text = re.sub(r"<[^>]*>|\{\s*' '\s*\}", " ", page_text)
+    for label, text in ((relative, notes.summary), (page, page_text)):
+        bad = sorted({v for v in claimed_previous_specs(text, spec) if v != previous_spec})
+        if bad:
+            wrong.append(f"{label} names {', '.join(map(str, bad))}")
+    if wrong:
+        return CheckResult(
+            False,
+            False,
+            f"mainnet ran spec {previous_spec} before spec {spec}, but "
+            + "; ".join(wrong)
+            + f". Say {previous_spec} instead.",
+        )
+    return CheckResult(
+        True, False, f"runtime notes for spec {spec} name previous mainnet spec {previous_spec}"
+    )
+
+
 def render_announcement(
     *,
     kind: str,
@@ -800,7 +855,12 @@ def render_announcement(
     sample: bool = False,
     allow_missing_notes: bool = False,
     model_summary: str | None = None,
+    previous_spec: int | None = None,
 ) -> Announcement:
+    if previous_spec is not None and (
+        kind not in RUNTIME_KINDS or spec is None or previous_spec < 1 or previous_spec >= spec
+    ):
+        _fail("previous spec must be a runtime spec below the announced spec")
     if kind not in KIND_TITLES:
         _fail("kind must be runtime-proposed, runtime-live, or python-stable")
     if VERSION_RE.fullmatch(sdk) is None or VERSION_RE.fullmatch(core) is None:
@@ -869,6 +929,7 @@ def render_announcement(
         public_path=notes_public,
         audiences=audiences,
         install_commands=install_commands,
+        previous_spec=previous_spec,
     )
     # Versions, hashes, install commands, and URLs stay in the fact block.
     # The model may replace only this prose section, and only after it passes

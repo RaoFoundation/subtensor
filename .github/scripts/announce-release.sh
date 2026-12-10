@@ -67,6 +67,30 @@ fi
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 
+# The notes are written before the upgrade and can name a spec that never
+# reached mainnet (mainnet went from 499 straight to 501, but the V501 notes
+# said 500 to 501). Read the spec mainnet ran before this one from chain
+# state and add it to the announcement's fact block as a structured line
+# ("Previous mainnet spec"). The prose itself is not rewritten. If the chain
+# cannot be read, the line is left out rather than blocking the announcement.
+previous_spec=
+case "${ANNOUNCE_KIND:-}" in
+  runtime-proposed|runtime-live)
+    if [ "${ANNOUNCE_SAMPLE:-false}" != true ] && [[ "${ANNOUNCE_SPEC:-}" =~ ^[0-9]+$ ]]; then
+      if previous_out=$(ARCHIVE_HTTP="${ARCHIVE_HTTP:-https://archive.chain.opentensor.ai:443}" \
+        bash "$script_dir/previous-mainnet-spec.sh" "$ANNOUNCE_SPEC"); then
+        previous_spec=$(sed -n 's/^previous_spec=//p' <<<"$previous_out")
+      fi
+      if [[ "$previous_spec" =~ ^[0-9]+$ ]] && (( previous_spec < ANNOUNCE_SPEC )); then
+        echo "mainnet ran spec $previous_spec before spec $ANNOUNCE_SPEC" >&2
+      else
+        previous_spec=
+        echo "could not read the previous mainnet spec; leaving out the previous-spec line" >&2
+      fi
+    fi
+    ;;
+esac
+
 printf '%s\n' '{"status":"skipped","text":"","reason":"no committed release notes"}' >"$workdir/model.json"
 if [ "${ANNOUNCE_SAMPLE:-false}" = true ]; then
   printf '%s\n' '{"status":"skipped","text":"","reason":"sample text is not sent to the model"}' >"$workdir/model.json"
@@ -89,7 +113,7 @@ if [ "$model_status" = "accepted" ]; then
 fi
 
 render() {
-  "${args[@]}" \
+  "${args[@]}" ${previous_spec:+--previous-spec "$previous_spec"} \
     --out "$workdir/message.txt" \
     --summary-out "$workdir/summary.txt" \
     --human-out "$workdir/human.txt" \

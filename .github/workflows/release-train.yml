@@ -373,7 +373,11 @@ jobs:
             "https://entrypoint-finney.opentensor.ai" | jq -er '.result.specVersion')
           echo "built spec $SPEC; mainnet spec $chain"
           if [ "$SPEC" -gt "$chain" ]; then
-            python3 .github/scripts/check-release-notes.py runtime --spec "$SPEC"
+            # The notes are written by hand and can assume the previous spec is
+            # spec - 1, but mainnet can skip spec numbers (499 straight to 501).
+            # Check the notes and release page against the spec mainnet runs.
+            python3 .github/scripts/check-release-notes.py runtime --spec "$SPEC" \
+              --previous-spec "$chain"
           else
             echo "built spec is not newer than mainnet; notes are not required."
           fi

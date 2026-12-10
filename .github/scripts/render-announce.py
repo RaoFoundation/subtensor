@@ -46,6 +46,11 @@ def main() -> int:
     parser.add_argument("--facts-out", type=Path)
     parser.add_argument("--model-call-json", type=Path)
     parser.add_argument("--dry-run-summary-out", type=Path)
+    parser.add_argument(
+        "--previous-spec",
+        type=_optional_int,
+        help="Runtime spec mainnet ran before --spec, read from chain state.",
+    )
     arguments = parser.parse_args()
 
     model_summary = None
@@ -69,6 +74,7 @@ def main() -> int:
             sample=arguments.sample,
             allow_missing_notes=arguments.allow_missing_notes or arguments.sample,
             model_summary=model_summary,
+            previous_spec=arguments.previous_spec,
         )
     except release_notes.NotesError as error:
         print(str(error), file=sys.stderr)
