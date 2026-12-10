@@ -118,18 +118,18 @@ impl BenchmarkHelper for () {
 #[allow(clippy::expect_used)]
 #[frame_support::pallet]
 pub mod pallet {
-    use frame_support::{pallet_prelude::*, PalletId};
+    use frame_support::{PalletId, pallet_prelude::*};
     use frame_system::pallet_prelude::*;
     use subtensor_runtime_common::NetUid;
 
     use crate::{
+        WeightInfo,
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, Side},
-        WeightInfo,
     };
 
     /// Storage layout version.

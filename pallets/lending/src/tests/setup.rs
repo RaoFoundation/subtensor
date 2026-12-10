@@ -19,16 +19,16 @@
 use codec::Encode;
 use frame_support::{
     assert_ok,
-    storage::{with_transaction, TransactionOutcome},
+    storage::{TransactionOutcome, with_transaction},
     traits::Hooks,
     weights::Weight,
 };
 use frame_system::RawOrigin;
 use pallet_subtensor::{
-    subnets::dissolution::DissolveCleanupStatus, BurnHalfLife, BurnIncreaseMult,
-    CurrentDissolveCleanupStatus, DissolveCleanupQueue, FirstEmissionBlockNumber,
-    NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut, SubnetMovingPrice, SubnetTAO,
-    SubtokenEnabled, TotalIssuance, TotalStake,
+    BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
+    FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
+    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
 use sp_core::{H256, U256};
@@ -38,17 +38,17 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
-pub use crate::schedule::{Lane, END_SET_BLOCKS};
+pub use crate::schedule::{END_SET_BLOCKS, Lane};
 pub use crate::types::Side;
 use crate::{
-    dissolution::Dissolved,
-    math::{accrue, accrue_long, Accrued, DebtSums, RateSums},
-    positions::{CloseBy, Closed},
-    schedule::{arc, on_arc, window_end, Stage},
-    types::{LongPosition, Position},
     BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
     LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortLiftTotal,
     ShortProceedsTotal, SyntheticOutstanding,
+    dissolution::Dissolved,
+    math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
+    positions::{CloseBy, Closed},
+    schedule::{Stage, arc, on_arc, window_end},
+    types::{LongPosition, Position},
 };
 
 pub const RAO: u64 = 1_000_000_000;

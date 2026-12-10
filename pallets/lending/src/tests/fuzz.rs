@@ -18,7 +18,7 @@
 
 use frame_support::{
     assert_noop, assert_ok,
-    storage::{with_transaction, TransactionOutcome},
+    storage::{TransactionOutcome, with_transaction},
 };
 use pallet_subtensor::SubnetAlphaIn;
 use sp_core::U256;
@@ -28,10 +28,10 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 use super::{mock::*, setup::*};
 use crate::types::ShortKind;
 use crate::{
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     math::{short_cover, value_floor, within_share},
     params::{LendingParams, LongParams, ShortParams},
     positions::Fee,
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
 };
 
 /// What the model expects of one subnet.

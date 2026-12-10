@@ -14,10 +14,10 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     longs::LiftedPool,
     math::{value_floor, within_share},
     params::{LendingParams, LongParams},
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
 };
 
 #[test]

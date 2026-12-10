@@ -10,7 +10,7 @@
 
 use frame_support::{
     assert_noop, assert_ok,
-    storage::{with_transaction, TransactionOutcome},
+    storage::{TransactionOutcome, with_transaction},
 };
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaOut, SubnetVolume,
@@ -22,11 +22,11 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    math::{short_cover, value_floor, within_share, DebtSums, ALPHA_SUPPLY_CAP},
-    params::{LendingParams, ShortParams},
-    types::DebtIndex,
     DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, ShortParamsStore,
     TotalPositions,
+    math::{ALPHA_SUPPLY_CAP, DebtSums, short_cover, value_floor, within_share},
+    params::{LendingParams, ShortParams},
+    types::DebtIndex,
 };
 
 fn open(who: U256, netuid: NetUid, q: u64, collateral: u64, min_tao_out: u64) -> DispatchResult {

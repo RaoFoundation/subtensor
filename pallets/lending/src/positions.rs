@@ -32,8 +32,8 @@ use frame_support::{
     ensure,
     storage::with_storage_layer,
     traits::{
-        tokens::{fungible::Inspect, fungible::Mutate, Fortitude, Preservation},
         Get,
+        tokens::{Fortitude, Preservation, fungible::Inspect, fungible::Mutate},
     },
 };
 use frame_system::pallet_prelude::BlockNumberFor;
@@ -44,16 +44,16 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use crate::{
+    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    Pallet, Positions, ResidualAlpha, ShortClosedCountedThisBlock, ShortLiftTotal,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     math::{
-        buy_back_with_margin, short_cover, short_lifted_tao, value_floor, within_share, DebtSums,
-        Price, ALPHA_SUPPLY_CAP,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_lifted_tao,
+        value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
     pool::Pool,
     types::{Position, ShortKind, Side},
-    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
-    Pallet, Positions, ResidualAlpha, ShortClosedCountedThisBlock, ShortLiftTotal,
-    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;

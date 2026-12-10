@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{
     ensure,
-    storage::{with_transaction, TransactionOutcome},
+    storage::{TransactionOutcome, with_transaction},
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{NetworksAdded, SubnetAlphaIn, SubnetTAO};
@@ -20,14 +20,14 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
-    math::{Price, BPS},
-    params::{LendingParams, LongParams, ShortParams},
-    positions::CloseBy,
-    types::{LongPosition, Position, Side},
     BuyLongPositions, Config, Error, HolderPositions, IsBuyLongingEnabled, IsLongingEnabled,
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
     Positions, ResidualAlpha, ShortClosedCountedThisBlock, ShortLiftTotal, ShortParamsStore,
     ShortProceedsTotal, SyntheticOutstanding,
+    math::{BPS, Price},
+    params::{LendingParams, LongParams, ShortParams},
+    positions::CloseBy,
+    types::{LongPosition, Position, Side},
 };
 
 /// The switch and every parameter group.
