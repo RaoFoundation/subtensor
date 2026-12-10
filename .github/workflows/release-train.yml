@@ -207,10 +207,21 @@ jobs:
         if: steps.guard.outputs.should_deploy == 'true'
         working-directory: .github/scripts/deploy
         env:
-          # Sudo-capable devnet deploy key, stored in the devnet environment.
-          DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
+          # Mnemonic of the ML-DSA-44 PQ key bound to devnet's Sudo account.
+          DEVNET_DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
         run: |
-          node deploy-wasm.js ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          (cd "$GITHUB_WORKSPACE/sdk/python" && uv sync --frozen --no-dev)
+          keys=$(mktemp -d)
+          export BT_WALLET_PASSWORD="$(openssl rand -hex 16)"
+          btcli="uv run --project $GITHUB_WORKSPACE/sdk/python --no-sync btcli --wallet-path $keys --no-prompt"
+          $btcli wallet regen-coldkeypub -w devnet_sudo --ss58 5GpzQgpiAKHMWNSH3RN4GLf96GVTDct9QxYEFAY7LWcVzTbx
+          $btcli wallet regen-pq -w devnet_sudo --pq-wallet-name devnet_sudo_pq --type ml-dsa-44 --mnemonic "$DEVNET_DEPLOY_SEED"
+          python3 -c 'import json,sys; w=open(sys.argv[1],"rb").read().hex(); json.dump({"call":{"System":{"set_code":{"code":"0x"+w}}},"weight":{"ref_time":0,"proof_size":0}}, open(sys.argv[2],"w"))' \
+            "$GITHUB_WORKSPACE/wasm/subtensor.wasm" "$keys/args.json"
+          $btcli call Sudo.sudo_unchecked_weight --args-file "$keys/args.json" --sudo --no-mev-shield \
+            -w devnet_sudo_pq -n ${{ env.DEVNET_WS }} --yes
 
       - name: Verify on-chain spec_version
         if: steps.guard.outputs.should_deploy == 'true'
