@@ -475,7 +475,8 @@ impl<T: Config> Pallet<T> {
 
     /// The admission checks of an open: shorting is on and the subnet is not being dissolved.
     /// Root already excludes a subnet with no pool from the start-of-block records. Before
-    /// start_call the moving-price seed is zero, so a short must not open there.
+    /// start_call there is no emission step for the settlement average, so a short must not
+    /// open there.
     pub(crate) fn ensure_open_allowed(netuid: NetUid) -> DispatchResult {
         ensure!(IsShortingEnabled::<T>::get(), Error::<T>::ShortingDisabled);
         ensure!(

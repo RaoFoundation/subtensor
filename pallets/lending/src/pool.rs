@@ -69,9 +69,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Advances the slow spot price and alpha reserve of each subnet with open shorts by
-    /// the same step as `SubnetMovingPrice`. The price starts at the current moving price
-    /// and the reserve at the current `SubnetAlphaIn`. Both hold before start_call and
-    /// while dissolution is pending, and are removed when no shorts remain.
+    /// the same step as `SubnetMovingPrice`. The price starts at the live pool spot
+    /// ([`Self::spot_price`]) and the reserve at the current `SubnetAlphaIn`. Both hold
+    /// before start_call and while dissolution is pending, and are removed when no shorts
+    /// remain.
     pub(crate) fn update_short_settle_prices() -> Weight {
         let mut reads = 0u64;
         let mut writes = 0u64;
@@ -84,10 +85,8 @@ impl<T: Config> Pallet<T> {
             }
             let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
             let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
-                ShortSettlePrice::<T>::insert(
-                    netuid,
-                    pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid),
-                );
+                // Seed from the real pool price, not the emission-clamped moving price.
+                ShortSettlePrice::<T>::insert(netuid, Self::spot_price(netuid));
                 ShortSettleAlpha::<T>::insert(netuid, alpha);
                 writes = writes.saturating_add(2);
                 continue;

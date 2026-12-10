@@ -151,8 +151,8 @@ pub fn begin_block_on(netuid: NetUid) {
     Lending::record_block_start_pool(netuid, System::block_number());
 }
 
-/// The moving price of `netuid`: the deregistration ranking reads it, and it seeds the
-/// price at which a dissolution settles the subnet's shorts.
+/// The moving price of `netuid`: the deregistration ranking reads it. Dissolution
+/// settlement no longer seeds from it; shorts use the live pool spot instead.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }
