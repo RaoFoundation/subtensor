@@ -81,4 +81,31 @@ ignore = [
     # libsqlite3-sys to >=0.39 requires moving Frontier off sqlx 0.8.6.
     # https://rustsec.org/advisories/RUSTSEC-2026-0459.html
     "RUSTSEC-2026-0459",
+    # RUSTSEC-2026-0620 (added 2026-12-10): curve25519-dalek 4.1.3 scalar
+    # multiplication bug in the AVX-512 IFMA backend. That backend is compiled
+    # only with `cfg(curve25519_dalek_backend = "simd")` on a nightly rustc
+    # (src/backend/mod.rs `cfg(all(curve25519_dalek_backend = "simd", nightly))`);
+    # we build with stable 1.89 and set no backend cfg, so the serial/AVX2 code
+    # runs. The fix is 5.1.0, a major bump pinned by sp-core/schnorrkel/ed25519.
+    "RUSTSEC-2026-0620",
+    # RUSTSEC-2026-0633/0634/0637/0638/0639/0640/0642/0646/0648 (added
+    # 2026-12-10): wasmtime 8.0.1, same sc-executor pin as above; fixes need
+    # wasmtime >=36.0.24. 0633/0646/0648 are component-model paths, not
+    # compiled (check-audit-feature-exclusions.py guards this). 0638 and 0648
+    # concern fuel metering, which sc-executor does not enable. 0640 concerns
+    # the GC rooting API (`OwnedRooted`/`ManuallyRooted`), which 8.0.1 does not
+    # have. 0634/0637 (Cranelift offset overflow on extreme frames/ranges),
+    # 0639 (no Spectre guards on bulk memory ops) and 0642 (stack limit on
+    # cross-thread re-entry) need attacker-chosen Wasm; wasmtime here only runs
+    # the governance-set runtime, which already has full host-function access.
+    # Revisit on the next polkadot-sdk bump.
+    "RUSTSEC-2026-0633",
+    "RUSTSEC-2026-0634",
+    "RUSTSEC-2026-0637",
+    "RUSTSEC-2026-0638",
+    "RUSTSEC-2026-0639",
+    "RUSTSEC-2026-0640",
+    "RUSTSEC-2026-0642",
+    "RUSTSEC-2026-0646",
+    "RUSTSEC-2026-0648",
 ]
