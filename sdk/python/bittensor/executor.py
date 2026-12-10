@@ -1413,7 +1413,7 @@ class Executor:
                     call, self._public_keypair(wallet, intent.signer), period=period
                 )
                 minimum = int(await self.substrate.constant("Balances", "ExistentialDeposit") or 0)
-                spend = intent.semantic_intent().spend()
+                spend = intent.semantic_intent().origin_spend()
                 preview.estimated_fee = fee
                 # Proxy and multisig origins pay their reserves, while the
                 # outer signer pays transaction fees even if it owes no reserve.
