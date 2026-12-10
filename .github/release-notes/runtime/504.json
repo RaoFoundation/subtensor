@@ -8,5 +8,5 @@
     "wallets and indexers",
     "sudo signers"
   ],
-  "summary": "V504 raises the runtime spec version from 501 (live on mainnet) to 504 and keeps transaction version 3. Specs 502 and 503 are skipped: 502 is a private hotfix and 503 was never released. Relative to V501 there are no new runtime calls, storage migrations, or parameter changes. Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
+  "summary": "V504 raises the runtime spec version from 501 (live on mainnet) to 504 and keeps transaction version 3. Spec 503 was never released, and this release includes everything in V502: the Lending pallet at index 35 with shorts, longs that keep the borrowed TAO, and buying longs on subnet alpha, each with its own root switch that starts off, plus a LendingRuntimeApi and 13 calls (see the V502 release notes). It also lets a proxy delegate submit a shielded transaction for its real account, and lets a delegate that has never held TAO transact when its real account pays the fee with RealPaysFee. Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
 }

@@ -759,6 +759,48 @@
     ]
   },
   {
+    "name": "close_buy_long",
+    "summary": "Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest.",
+    "description": "Close your buying long on a subnet: the locked alpha repays the TAO, and you get the rest.\n\nCloses the whole buying long; there is no partial close. The chain settles\nthe accrued interest by selling a part of the locked alpha, sells more of it\nto put the borrowed TAO back into the pool, puts back the alpha it took out\nof the pool at the open, and returns what is left of the locked alpha to\nyour stake on the hotkey it came from. Both sales pay no swap fee.\n\nThe close takes no TAO from the free balance. It fails with\n`CloseInsolvent` when the locked alpha does not sell for the borrowed TAO;\nsuch a buying long stays open until the price rises enough, or until it\ndefaults. The `quote_close_buy_long` read gives the amounts now. A plan's\n`preview` holds `interest_tao`, `interest_alpha_sold`, `repay_tao`,\n`repay_alpha_sold` and `collateral_returned_alpha` as exact decimal\nstrings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "close_buy_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/close-buy-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the buying long to close."
+        }
+      },
+      "required": [
+        "netuid"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx close-buy-long --netuid <int>",
+    "python_class": "CloseBuyLong",
+    "markdown_url": "/llms.mdx/docs/tx/close-buy-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "close_buy_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 889,
+        "end_line": 892,
+        "url": "/code/pallets/lending/src/lib.rs#L887-L892",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "close_gamma_deposit",
     "summary": "Close your empty gamma deposit, releasing its hotkey.",
     "description": "Close your empty gamma deposit, releasing its hotkey.\n\nFails with `GammaDepositNotEmpty` while the deposit holds gamma.",
@@ -802,6 +844,94 @@
         "end_line": 3191,
         "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3183-L3191",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "close_long",
+    "summary": "Close your long on a subnet: repay the borrowed TAO and get the collateral back.",
+    "description": "Close your long on a subnet: repay the borrowed TAO and get the collateral back.\n\nCloses the whole long; there is no partial close. The chain settles the\naccrued interest by selling a part of the collateral, takes the borrowed TAO\nfrom the coldkey's free balance, puts it and the alpha it was taken out with\nback into the pool, and returns what is left of the collateral to your stake\non the hotkey it came from.\n\nHave the borrowed TAO as free balance: the close fails with\n`InsufficientBalance` without it. The free balance pays the borrowed TAO\nonly, never interest: the interest is paid by the sale of collateral,\nwhatever that sale pays.\nThe `quote_close_long` read gives the amounts now. A plan's `preview`\nholds `interest_tao`, `interest_alpha_sold`, `repay_tao` and\n`collateral_returned_alpha` as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "close_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/close-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the long to close."
+        }
+      },
+      "required": [
+        "netuid"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx close-long --netuid <int>",
+    "python_class": "CloseLong",
+    "markdown_url": "/llms.mdx/docs/tx/close-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "close_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 806,
+        "end_line": 809,
+        "url": "/code/pallets/lending/src/lib.rs#L802-L809",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "close_short",
+    "summary": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.",
+    "description": "Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.\n\nCloses the whole short; there is no partial close. The chain settles the\naccrued interest from the collateral, buys the owed alpha back from the pool\nwith the locked TAO (the proceeds first, then the collateral), burns it, and\nrefunds what is left to the coldkey's free balance. The close is paid from\nthe locked TAO only: it never takes TAO from the free balance. Interest\nthe collateral cannot pay is forgiven at the close.\n\nThe close fails rather than paying more for the buy-back than the quote plus\n`rate_tolerance`. It fails with `CloseInsolvent` when the locked TAO\ncannot pay the buy-back; such a short stays open until the price falls\nenough for a close, or until its collateral runs out and it defaults. The\n`quote_close_short` read gives the cost and the refund now. That cost is\nwhat the close pays: the pool formula rounded up, plus the safety margin.\nThe quote and the close are the same numbers. A plan's\n`preview` holds `interest_tao`, `buyback_cost_tao`, `max_tao_in` and\n`refund_tao` as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "close_short"
+      ]
+    ],
+    "docs_url": "/docs/tx/close-short",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet of the short to close."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Maximum buy-back TAO is the quoted cost \u00d7 (1 + this fraction). The default is 0.05: quoted cost \u00d7 1.05 (5% above the quote). Set --rate-tolerance to override the default. The close fails with `SlippageExceeded` instead of paying more."
+        }
+      },
+      "required": [
+        "netuid"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx close-short --netuid <int>",
+    "python_class": "CloseShort",
+    "markdown_url": "/llms.mdx/docs/tx/close-short/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "close_short",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 773,
+        "end_line": 780,
+        "url": "/code/pallets/lending/src/lib.rs#L771-L780",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },
@@ -2699,6 +2829,259 @@
     "markdown_url": "/llms.mdx/docs/tx/multisig-threshold-1/content.md"
   },
   {
+    "name": "open_buy_long",
+    "summary": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.",
+    "description": "Open a buying long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\nA buying long is a long on the alpha price with borrowed TAO. The chain\nlocks alpha from the stake on `hotkey`, takes TAO out of the pool as a\nborrow does, and spends that TAO at once on alpha from the same pool. The\nbought alpha is locked with your alpha. You never receive the TAO. The buy\npays the normal swap fee.\n\n`--alpha` locks that alpha and borrows the most TAO the cover allows, and\nno more than the lift cap. `--tao` borrows that TAO and locks the alpha\n`quote_open_buy_long` says the cover needs. Pass one of the two, not\nboth. The cover counts the alpha you lock and the alpha the chain takes out\nof the pool with the TAO. The bought alpha does not count towards it.\n\n`rate_tolerance` says how far the pool may move between the quote and the\nopen. The open fails with `SlippageExceeded` rather than buying less alpha\nthan the quote less `rate_tolerance`. The command keeps the same cushion\non the collateral, as a borrow does: with `--tao` it locks\n`ceil(least * (1 + rate_tolerance))`, and with `--alpha` it borrows the\nmost TAO that `alpha / (1 + rate_tolerance)` covers. Pass `--collateral`\nwith `--tao` to lock your own amount; the command then adds no cushion.\n\nInterest accrues in every block on the borrowed TAO and is charged on a\nfixed interval. The chain pays it by selling a part of the locked alpha,\nwith no swap fee, and burns the TAO. `close_buy_long` sells locked alpha\nto put the borrowed TAO back into the pool and returns the rest of the\nalpha to your stake. A buying long gains alpha when the price rises and\nloses alpha when it falls. A buying long whose locked alpha a charge uses\nup defaults, and a buying long that is still open after the longest\nduration (7 days at launch) defaults too: the pool keeps the alpha that pays\nthe borrowed TAO and the rest goes back to your stake.\n\nA coldkey holds at most one buying long on a subnet, next to at most one\nborrow and one short. A plan's `preview` holds `borrowed_tao`,\n`collateral_alpha`, `bought_alpha` and `min_alpha_out` as exact\ndecimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_buy_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-buy-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the long buys."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose stake the alpha is taken from and returned to."
+        },
+        "tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO to borrow. The chain spends it on alpha and locks that alpha. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap, and buys alpha with it. Pass this or --tao, not both."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of buying more than this below the quote. It is also the cushion on the collateral: with --tao the command locks this much more alpha than the cover needs now, and with --alpha it borrows the most TAO that the alpha covers with this much to spare."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock."
+        }
+      },
+      "required": [
+        "netuid",
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-buy-long --netuid <int> --hotkey <ss58|name>",
+    "python_class": "OpenBuyLong",
+    "markdown_url": "/llms.mdx/docs/tx/open-buy-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_buy_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 865,
+        "end_line": 882,
+        "url": "/code/pallets/lending/src/lib.rs#L863-L882",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "open_long",
+    "summary": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.",
+    "description": "Open a long on a subnet. Pass the alpha to lock, or the TAO to borrow.\n\n`--alpha` locks that alpha from the stake on `hotkey` and borrows the\nmost TAO the cover allows, and no more than the lift cap (the borrowed TAO\nof the subnet's longs may be at most the configured share of the pool TAO\nafter the lift). `--tao` borrows that TAO and locks the alpha\n`quote_open_long` says the cover needs. Pass one of the two, not both.\nThe chain takes alpha out of the pool with the TAO, in the pool's own\nratio, so the price does not move. The long owes the TAO back:\n`close_long` repays it and returns the collateral to the same stake.\n\nThe pool can move between the quote and the open, and the cover moves with\nit. So the command keeps a cushion of `rate_tolerance` on the collateral.\nWith `--tao` it locks `ceil(least * (1 + rate_tolerance))`, where\n`least` is the least alpha the cover needs now. With `--alpha` it\nborrows the most TAO that `alpha / (1 + rate_tolerance)` covers, and\nlocks all of the alpha. A move that raises the cover by no more than the\ntolerance does not fail the open; a larger move fails it with\n`CoverageNotMet`. Pass `--collateral` with `--tao` to lock your own\namount; the command then adds no cushion.\n\nThe collateral is fixed at the open: there is no top-up. While it is locked\nit is not stake and earns no emission.\n\nInterest accrues in every block and is charged on a fixed interval. The\nchain pays it by selling a part of the collateral, with no swap fee, and\nburns the TAO. Interest is never taken from the free balance. A long\nwhose collateral a charge uses up defaults, and a long that is still\nopen after the longest duration (7 days at launch) defaults too: the pool\nkeeps the collateral that pays what the long owes, you keep the borrowed\nTAO, and the rest of the collateral goes back to your stake. Close it\nyourself before that if you want the collateral back.\n\nA coldkey holds at most one long on a subnet. A plan's `preview` holds\n`borrowed_tao` and `collateral_alpha` as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_long"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-long",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose pool the long borrows TAO from."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose stake the collateral is taken from and returned to."
+        },
+        "tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO to borrow. The pool pays it to the free balance. The command locks the least alpha the cover needs now, plus the cushion of --rate-tolerance. Pass this or --alpha, not both."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock, from the stake on the hotkey. The command borrows the most TAO this alpha covers with the cushion of --rate-tolerance to spare, within the lift cap. Pass this or --tao, not both."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "Cushion on the collateral, as a fraction (0.05 = 5%). With --tao the command locks this much more alpha than the cover needs now. With --alpha it borrows the most TAO that the alpha covers with this much to spare. A move of the pool that raises the cover by no more than this does not fail the open."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to lock for the TAO named by --tao, from the stake on the hotkey. Omit it and the command locks the least alpha the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. Not with --alpha, which already names the alpha to lock."
+        }
+      },
+      "required": [
+        "netuid",
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-long --netuid <int> --hotkey <ss58|name>",
+    "python_class": "OpenLong",
+    "markdown_url": "/llms.mdx/docs/tx/open-long/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_long",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 787,
+        "end_line": 796,
+        "url": "/code/pallets/lending/src/lib.rs#L785-L796",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "open_short",
+    "summary": "Open a short on a subnet's alpha: name the alpha to sell.",
+    "description": "Open a short on a subnet's alpha: name the alpha to sell.\n\nThe chain mints `alpha` and sells it into the subnet pool. The TAO the\nsale pays (the proceeds) is locked with your TAO collateral. The short owes\nthe alpha back: `close_short` buys it back with the locked TAO and refunds\nthe rest. The short gains when the alpha price falls and loses when it\nrises.\n\nThe collateral and the proceeds together must reach the cover, a multiple\nof the short's size at the price at the start of the block of the open (4\ntimes at launch). The collateral is fixed at the open: there is no top-up.\n\nThe command reads `quote_open_short` and fills in the collateral. The\npool can move between the quote and the open, so it does not lock the bare\nminimum of the quote. It locks `ceil(cover * (1 + rate_tolerance)) -\nmin_tao_out`: enough to meet the cover when the price is up to\n`rate_tolerance` above the quote and the sale pays as little as the price\nbound allows. A move inside the tolerance does not fail the open. A larger\nmove does: with `SlippageExceeded` when the sale pays too little, and\nwith `CoverageNotMet` when the price rose too far. Pass `collateral` to\nlock your own amount; the command then adds no cushion.\n\nInterest accrues in every block and is charged on a fixed interval. It is\ntaken from the collateral and burned as TAO: it leaves the total supply of\nTAO, and the pool is not touched. This does not lower the alpha the short\nowes. A short\nwhose collateral cannot pay a charge defaults: the chain buys the alpha\nback with the proceeds, as far as they reach, and the position ends. A\ndefault refunds nothing: TAO the buy-back does not spend goes into the\npool. Close a short that is in profit before its collateral runs out. A\nshort that is still open after the longest duration (7 days at launch) is\nclosed by the chain, in full and with no price bound, at a random block of\nthe next day: no one knows the block ahead of time. If the locked TAO cannot\npay for the whole buy-back, the short stays open and pays the highest rate,\nand the chain tries the close again at each interest charge until the close\ngoes through or the short defaults. Close it yourself before the 7 days end\nif you want your own price limit.\n\nA coldkey holds at most one short on a subnet. The open fails rather than\nselling for less than the quote less `rate_tolerance`. A plan's\n`preview` holds `proceeds_tao`, `min_tao_out`, `cover_tao`,\n`min_collateral_tao` (the least collateral on the pool as it is now) and\n`collateral_tao` (what the open locks) as exact decimal strings.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_short"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-short",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the short borrows and sells."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion."
+        }
+      },
+      "required": [
+        "netuid",
+        "alpha"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-short --netuid <int> --alpha <amount>",
+    "python_class": "OpenShort",
+    "markdown_url": "/llms.mdx/docs/tx/open-short/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_short",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 757,
+        "end_line": 766,
+        "url": "/code/pallets/lending/src/lib.rs#L755-L766",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "pow_register",
     "summary": "Register using an owner-enabled proof instead of TAO.",
     "description": "Register using an owner-enabled proof instead of TAO.\n\nDirect submission with zero tip pays no transaction fee, burn or initial\ncollateral purchase. Root is excluded. The proof binds the subnet, signing\ncoldkey and hotkey; reused or stale challenge blocks are rejected. A full\nsubnet applies ordinary pruning and immunity rules. Mine a fresh intent\nwith `client.mine_pow_registration` and submit it promptly.",
@@ -3807,6 +4190,52 @@
     ]
   },
   {
+    "name": "set_buy_longing_enabled",
+    "summary": "Allow or stop the opening of buying longs (root only).",
+    "description": "Allow or stop the opening of buying longs (root only).\n\nSets the `IsBuyLongingEnabled` switch, which is off at launch. It is a\nswitch of its own: borrows (`set_longing_enabled`) and shorts\n(`set_shorting_enabled`) have theirs. The switch stops new buying longs\nonly: open ones still close, pay interest, default, expire and settle while\nit is off. Verify the effect afterwards with the `lending_params` read\n(`buy_longing_enabled`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_buy_longing_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-buy-longing-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to let buying longs open, false to stop new buying longs."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-buy-longing-enabled --enabled/--no-enabled",
+    "python_class": "SetBuyLongingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-buy-longing-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_buy_longing_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 898,
+        "end_line": 903,
+        "url": "/code/pallets/lending/src/lib.rs#L896-L903",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "set_channel_commitment",
     "summary": "Publish a hotkey's independent channel commitment, paid by its coldkey.",
     "description": "Publish a hotkey's independent channel commitment, paid by its coldkey.\n\n`data` is UTF-8 by default or hexadecimal with `encoding='hex'`. An\nempty plaintext clears this channel's commitment. With `reveal_round`,\nthe payload is drand-timelock-encrypted and the chain reveals it at that\nround. The target is independent of the legacy commitment and other\nmechanisms/channels. The signing coldkey must own the registered hotkey.\nWhen this channel's burn is enabled, the current decayed TAO price is paid\nfrom the coldkey; the call fails rather than exceeding `max_burn_tao`.\nThat maximum bounds policy spending; fees are additional. With no enabled\nburn, the commitment is free apart from the normal transaction fee.",
@@ -4766,6 +5195,181 @@
     ]
   },
   {
+    "name": "set_lending_params",
+    "summary": "Set the shared size/charge and independent short-interest parameters (root only).",
+    "description": "Set the shared size/charge and independent short-interest parameters (root only).\n\nChanges the smallest position, the short APR and rate cap, the stored yield\nmargin and the interval of interest charges. Walk-away and buying longs use\nthe independent APR and rate cap in `set_long_params`. The stored yield\nmargin is retained for compatibility but is ignored by both rate formulas.\n\nPass the parameters to change; the others keep the value in force. Every\nchange is live at once, also a change that raises a rate: open shorts pay\nthe new rate from the next block. The plan warns when a change raises a\nshort rate.\n\nVerify the effect afterwards with the `lending_params` read (`lending`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_lending_params"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-lending-params",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "min_notional_tao": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Smallest position, in TAO: a short's size at the spot price, a long's borrowed TAO. From 0.1 to 10,000. Omit to keep the value in force."
+        },
+        "apr_bps": {
+          "type": "integer",
+          "description": "Short base yearly rate in bps (1,800 = 18%). The base is the larger of this and the subnet's alpha staking yield, capped by rate_cap_bps. From 1 to 10,000. Omit to keep the value in force."
+        },
+        "yield_margin_bps": {
+          "type": "integer",
+          "description": "Stored yield margin in bps (500 = 5 points). Retained for compatibility but ignored: neither the short nor the long base rate includes it. From 0 to 10,000. Omit to keep the value in force."
+        },
+        "rate_cap_bps": {
+          "type": "integer",
+          "description": "Highest yearly short rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
+        },
+        "charge_interval_blocks": {
+          "type": "integer",
+          "description": "Blocks of a charge window: a position pays interest once in each, at a random block (1,800 = 6 hours). From 1 to 7,200. Omit to keep the value in force."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-lending-params",
+    "python_class": "SetLendingParams",
+    "markdown_url": "/llms.mdx/docs/tx/set-lending-params/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_lending_params",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 834,
+        "end_line": 837,
+        "url": "/code/pallets/lending/src/lib.rs#L832-L837",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_long_params",
+    "summary": "Set the parameters of longs (root only).",
+    "description": "Set the parameters of longs (root only).\n\nChanges the scale of the cover, the cap on borrowed TAO, the longest\nduration and the independent interest rate of walk-away and buying longs.\nPass the parameters to change; the others keep the value in force. The\nchange is live at once. The cover and the lift cap are checked only when a\nlong opens, so they do not touch open longs. A higher APR or rate cap is\npaid by open longs from the next block. The duration is read when the chain\nends a long: a shorter one makes older longs default at once.\n\nVerify the effect afterwards with the `lending_params` read (`long`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_long_params"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-long-params",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "dump_cover_bps": {
+          "type": "integer",
+          "description": "Scale of a long's cover in bps (10,000 = 1 times). 0 turns the cover check off. From 0 to 100,000. Omit to keep the value in force."
+        },
+        "max_long_share_bps": {
+          "type": "integer",
+          "description": "Cap in bps: the TAO a subnet's longs borrow may be at most this share of the TAO its pool has left (100 = 1%). It can be above 10,000 (100%); at the largest value the pool keeps a tenth of its TAO. From 1 to 90,000. Omit to keep the value in force."
+        },
+        "max_long_duration_blocks": {
+          "type": "integer",
+          "description": "Blocks after which a long defaults, at a random block of the next day (50,400 = 7 days). A long must lock alpha for the interest of all these blocks at the highest rate, so a longer duration needs more collateral. At the largest value, in practice, no long opens while the cover check is on. From 7,200 to 4,294,967,295. Omit to keep the value in force."
+        },
+        "apr_bps": {
+          "type": "integer",
+          "description": "Independent long base yearly rate in bps (1,800 = 18%). The base is the larger of this and the subnet's alpha staking yield, capped by rate_cap_bps. From 1 to 10,000. Omit to keep the value in force."
+        },
+        "rate_cap_bps": {
+          "type": "integer",
+          "description": "Highest yearly long rate in bps (20,000 = 200%). From `apr_bps` to 10,000,000. Omit to keep the value in force."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-long-params",
+    "python_class": "SetLongParams",
+    "markdown_url": "/llms.mdx/docs/tx/set-long-params/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_long_params",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 854,
+        "end_line": 857,
+        "url": "/code/pallets/lending/src/lib.rs#L852-L857",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_longing_enabled",
+    "summary": "Allow or stop the opening of longs (root only).",
+    "description": "Allow or stop the opening of longs (root only).\n\nSets the `IsLongingEnabled` switch, which is off at launch. It is the\nswitch of the borrow (`btcli lending borrow`); buying longs have their own\n(`set_buy_longing_enabled`). The switch\nstops new longs only: open longs still close, pay interest, default, expire\nand settle while it is off. Verify the effect afterwards with the\n`lending_params` read (`longing_enabled`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_longing_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-longing-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to let longs open, false to stop new longs."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-longing-enabled --enabled/--no-enabled",
+    "python_class": "SetLongingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-longing-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_longing_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 844,
+        "end_line": 849,
+        "url": "/code/pallets/lending/src/lib.rs#L842-L849",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
     "name": "set_mech_weight_delegate",
     "summary": "Authorize or revoke one hotkey's weight delegate on one subnet mechanism.",
     "description": "Authorize or revoke one hotkey's weight delegate on one subnet mechanism.\n\nSigned by the registered validator hotkey. The delegate may submit direct,\nlegacy commit/reveal, or timelocked weight calls *for* this hotkey and\nmechanism only, paying normal transaction fees itself. Authorization does\nnot transfer stake or ownership and is independent on every mechanism.\nPass `delegate=None` (or use the CLI's `weights delegate revoke`) to\nrevoke it. Existing delegated calls remain subject to the validator's\nregistration, permit, stake, rate-limit, and weight rules.",
@@ -5156,6 +5760,150 @@
         "end_line": 3295,
         "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L3286-L3295",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_short_funding",
+    "summary": "Choose how new shorts are funded (root only).",
+    "description": "Choose how new shorts are funded (root only).\n\nSets the `ShortFunding` switch, which is `lift` at launch. A `lift`\nshort takes its alpha and the matching TAO out of the subnet pool and puts\nboth back when it closes, so it creates no alpha. A `mint` short creates\nits alpha and burns it when it closes. Open shorts keep the kind they opened\nwith. Verify the effect afterwards with the `lending_params` read\n(`short_funding`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_funding"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-funding",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "lift (out of the pool, the default) or mint (newly created alpha)."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-funding --kind <value>",
+    "python_class": "SetShortFunding",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-funding/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_funding",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 909,
+        "end_line": 914,
+        "url": "/code/pallets/lending/src/lib.rs#L907-L914",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_short_params",
+    "summary": "Set the parameters of shorts (root only).",
+    "description": "Set the parameters of shorts (root only).\n\nChanges the cover multiple, the open-interest cap and the longest duration\nof shorts. Pass the parameters to change; the others keep the value in\nforce. The change is live at once. The cover and the cap are checked only\nwhen a short opens, so they do not touch open shorts. The duration is read\nwhen the chain ends a short: a shorter one makes the chain close older\nshorts at once.\n\nVerify the effect afterwards with the `lending_params` read (`short`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_params"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-params",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "cover_bps": {
+          "type": "integer",
+          "description": "Cover multiple in bps: a short opens only when its collateral and proceeds reach this multiple of its size (40,000 = 4 times). From 10,000 to 100,000. Omit to keep the value in force."
+        },
+        "max_short_share_bps": {
+          "type": "integer",
+          "description": "Open-interest cap in bps: the proceeds of a subnet's shorts may be at most this share of the TAO its pool has left (100 = 1%). It can be above 10,000 (100%); the largest value is no cap. From 1 to 4,294,967,295. Omit to keep the value in force."
+        },
+        "max_short_duration_blocks": {
+          "type": "integer",
+          "description": "Blocks after which the chain closes a short, at a random block of the next day (50,400 = 7 days). The largest value is never. From 7,200 to 4,294,967,295. Omit to keep the value in force."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-params",
+    "python_class": "SetShortParams",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-params/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_params",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 826,
+        "end_line": 829,
+        "url": "/code/pallets/lending/src/lib.rs#L824-L829",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_shorting_enabled",
+    "summary": "Allow or stop the opening of shorts (root only).",
+    "description": "Allow or stop the opening of shorts (root only).\n\nSets the `IsShortingEnabled` switch, which is off at launch. The switch\nstops new shorts only: open shorts still close, pay interest, default,\nexpire and settle while it is off. Verify the effect afterwards with the\n`lending_params` read (`shorting_enabled`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_is_shorting_enabled"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-shorting-enabled",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "True to let shorts open, false to stop new shorts."
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-shorting-enabled --enabled/--no-enabled",
+    "python_class": "SetShortingEnabled",
+    "markdown_url": "/llms.mdx/docs/tx/set-shorting-enabled/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_is_shorting_enabled",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 816,
+        "end_line": 821,
+        "url": "/code/pallets/lending/src/lib.rs#L814-L821",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
   },

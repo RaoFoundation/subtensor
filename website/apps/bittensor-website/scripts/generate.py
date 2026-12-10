@@ -224,6 +224,7 @@ PALLET_DIRS = {
     "Commitments": "pallets/commitments",
     "Crowdloan": "pallets/crowdloan",
     "Drand": "pallets/drand",
+    "Lending": "pallets/lending",
     "LimitOrders": "pallets/limit-orders",
     "MevShield": "pallets/shield",
     "Proxy": "pallets/proxy",
@@ -381,7 +382,7 @@ def find_error_variant(pallet: str, name: str) -> tuple[str, int] | None:
 # Crates searched for runtime-API implementations, in preference order: the
 # rpc_info modules carry the real logic; runtime/src/lib.rs only has the
 # impl_runtime_apis! glue and is the fallback.
-_RUNTIME_API_DIRS = ("pallets/subtensor", "pallets/swap", "runtime")
+_RUNTIME_API_DIRS = ("pallets/subtensor", "pallets/swap", "pallets/lending", "runtime")
 
 
 @functools.lru_cache(maxsize=None)
@@ -658,6 +659,9 @@ def intent_page(op: str, cls) -> str:
         "trim_subnet": {"max_n": "64"},
         "trim_null_subnet_batch": {"target": "64"},
         "set_gamma_deposit_daily_spend_cap": {"daily_spend_cap_gamma": "10"},
+        "set_short_params": {"cover_bps": "40_000"},
+        "set_long_params": {"dump_cover_bps": "10_000"},
+        "set_lending_params": {"apr_bps": "2_000"},
     }.get(op, {})
     shown = required + [n for n in examples if n not in required]
 
@@ -669,6 +673,19 @@ def intent_page(op: str, cls) -> str:
     py_args = ", ".join(
         f"{n}={examples.get(n, py_placeholder(n, props[n]))}" for n in shown
     )
+    # A long takes one side. The page shows the two commands, not one command
+    # that asks for both amounts.
+    if op == "open_long":
+        base = cls.cli_example
+        alpha_cmd = f"{base} --netuid <int> --alpha <amount> --hotkey <ss58|name>"
+        tao_cmd = f"{base} --netuid <int> --tao <amount> --hotkey <ss58|name>"
+        cli_block = (
+            f"{alpha_cmd} --dry-run\n{alpha_cmd} -w my_coldkey\n"
+            f"{tao_cmd} --dry-run\n{tao_cmd} -w my_coldkey"
+        )
+        py_args = 'netuid=1, hotkey_ss58="<hotkey>", tao="10"'
+    else:
+        cli_block = f"{cli_cmd} --dry-run\n{cli_cmd} -w my_coldkey"
     class_name = cls.__name__
 
     return f"""{frontmatter(kebab(op), summary)}
@@ -690,8 +707,7 @@ Preview with `--dry-run` (shows fee, effects, and policy result without
 submitting), then submit:
 
 ```bash
-{cli_cmd} --dry-run
-{cli_cmd} -w my_coldkey
+{cli_block}
 ```
 
 ## Python

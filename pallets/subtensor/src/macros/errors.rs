@@ -514,5 +514,12 @@ mod errors {
         HotkeyStillInUse,
         /// The new coldkey is the same as the old one.
         NewColdKeyIsSameWithOld,
+        /// The destination coldkey of a coldkey swap holds an open lending position. The swap
+        /// is refused when it is requested with its destination in clear and when it is
+        /// carried out; nothing moves.
+        ColdkeySwapDestinationHasLendingPositions,
+        /// A lending swap leg was filled only in part: the pool hit its price limit before it
+        /// took the whole amount.
+        LendingSwapNotFilled,
     }
 }

@@ -27,10 +27,19 @@ const releases: Release[] = [
     date: 'Proposed',
     title: 'Runtime and Python SDK',
     summary:
-      'Raises the runtime spec from 501 to 504 (502 is a private hotfix and 503 was never released) ' +
-      'without changing calls, migrations, or parameters relative to V501, and ships Python SDK ' +
-      '11.3.12 / bittensor-core 0.1.19.',
+      'Raises the runtime spec from 501 to 504 (503 was never released) and includes everything ' +
+      'in V502, including the Lending pallet for shorts, longs, and buying longs on subnet alpha, ' +
+      'all switched off at launch. Ships Python SDK 11.3.12 / bittensor-core 0.1.19.',
     href: '/releases/v504-upgrade',
+  },
+  {
+    tag: 'v502',
+    date: 'Proposed',
+    title: 'Runtime',
+    summary:
+      'Raises the runtime spec to 502 and adds the Lending pallet for shorts, longs, and ' +
+      'buying longs on subnet alpha, all switched off at launch.',
+    href: '/releases/v502-upgrade',
   },
   {
     tag: 'v501',

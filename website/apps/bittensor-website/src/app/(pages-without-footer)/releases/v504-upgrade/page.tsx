@@ -27,9 +27,14 @@ export default function Page() {
           <p>
             V504 raises the runtime <code>spec_version</code> from <strong>501</strong> to{' '}
             <strong>504</strong>. The <code>transaction_version</code> stays at <strong>3</strong>.
-            Specs 502 and 503 are skipped: 502 is a private hotfix and 503 was never released.
-            Relative to V501, this release adds no new runtime calls, storage migrations, or
-            parameter changes.
+            Spec 503 was never released. This release includes everything in V502: the Lending
+            pallet with shorts, longs and buying longs on subnet alpha, each switched off until
+            root turns it on, with its calls and runtime API (see the{' '}
+            <Link className={styles.inline_link} href='/releases/v502-upgrade'>
+              V502 release notes
+            </Link>
+            ). It also lets a proxy delegate submit a shielded transaction for its real account,
+            and lets a delegate that has never held TAO transact when its real account pays the fee.
           </p>
           <p>
             Once the upgrade activates, refresh runtime metadata and rebuild signing payloads

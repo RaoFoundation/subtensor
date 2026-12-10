@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from ._generated.errors import ERRORS
 from .error_descriptions import DESCRIPTIONS as _DESCRIPTIONS
+from .error_descriptions.lending import LendingErrorGuide, lending_guide
 from .error_map import CUSTOM_TRANSACTION_ERRORS as _CUSTOM_TRANSACTION_ERRORS
 from .error_map import DISPATCH_ERRORS as _DISPATCH_ERRORS
 from .error_map import INVALID_TRANSACTION_ERRORS as _INVALID_TRANSACTION_ERRORS
@@ -599,11 +600,15 @@ class ChainError(BittensorError):
         message: str,
         name: Optional[str] = None,
         code: Optional[ErrorCode] = None,
+        pallet: Optional[str] = None,
     ):
         super().__init__(message)
         self.message = message
         self.name = name
         self.code = code or classify_error(message, name)
+        # The pallet that declared the error, when the decoder knew it (module
+        # errors decoded from a dispatch payload). None otherwise.
+        self.pallet = pallet
 
     @property
     def remediation(self) -> str:
@@ -630,6 +635,13 @@ class ChainError(BittensorError):
             return _DISPATCH_ERRORS[self.name][1]
         return None
 
+    def lending_guide(self, *, lending_call: bool = False) -> Optional[LendingErrorGuide]:
+        """The plain-language guide of a `Lending` pallet error (stable `LEND-E###`
+        code, what happened, why, what to do next), or None for any other error.
+        ``lending_call`` says the failed call was a lending call, which settles
+        names other pallets share (`InsufficientBalance`, `Overflow`)."""
+        return lending_guide(self.name, pallet=self.pallet, lending_call=lending_call)
+
     def to_dict(self) -> dict[str, Any]:
         payload = {
             "message": self.message,
@@ -639,6 +651,8 @@ class ChainError(BittensorError):
         }
         if self.description:
             payload["description"] = self.description
+        if guide := self.lending_guide():
+            payload["guide"] = guide.to_dict()
         if docs_url := self.docs_url:
             payload["docs_url"] = docs_url
         return payload
@@ -747,7 +761,7 @@ def chain_error_from_dispatch(err: Any) -> ChainError:
             error_index = int(raw or 0)
         info = ERRORS.get((pallet_index, error_index))
         if info:
-            return ChainError(info.docs or info.name, info.name)
+            return ChainError(info.docs or info.name, info.name, pallet=info.pallet)
         return ChainError(f"module error {pallet_index}/{error_index}")
     if isinstance(err, dict):
         for wrapper in (

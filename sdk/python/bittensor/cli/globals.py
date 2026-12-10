@@ -533,6 +533,7 @@ def apply(
     verbosity_override = _pop("verbosity", 0)
     if verbosity_override:
         obj.verbosity = verbosity_override
+        obj.output.verbosity = verbosity_override
     if quiet_override or verbosity_override:
         setup_logging(verbosity=obj.verbosity, quiet=obj.output.quiet)
     if v := _pop("wallet_password_file"):

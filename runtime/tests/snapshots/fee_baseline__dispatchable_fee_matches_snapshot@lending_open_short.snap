@@ -1,0 +1,6 @@
+---
+source: runtime/tests/fee_baseline.rs
+description: lending_open_short
+expression: fee
+---
+808159

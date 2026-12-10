@@ -9,7 +9,7 @@ use crate::{
     ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots, Error,
     FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
     PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit,
-    SubnetMechanism, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
     subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use frame_support::{
@@ -1835,6 +1835,123 @@ fn test_swap_weight_commits_allows_fresh_commit_and_reveal() {
             }
         });
     }
+}
+
+// Audit finding L1 of lending. A long takes its collateral out of the holder's stake on a
+// hotkey and returns it when it ends. If a hotkey swap retired that hotkey and a
+// coldkey-swap announcement then reserved its address, the address cannot become a hotkey
+// account again. Alpha returned there could not be unstaked or moved
+// (`HotKeyAccountNotExists`). The return must go to the owner hotkey of the subnet, where
+// the holder can unstake it, and must fail with nothing moved if no hotkey can take it.
+// Announcement written to storage after PR #3397 closed `announce_coldkey_swap_v2`:
+// approved by Jacob 2026-12-09 19:25 UTC.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn lending_collateral_returned_after_its_hotkey_was_retired_and_reserved_can_be_unstaked() {
+    new_test_ext(1).execute_with(|| {
+        let owner_coldkey = U256::from(5_301);
+        let owner_hotkey = U256::from(5_302);
+        let validator_coldkey = U256::from(5_303);
+        let validator_hotkey = U256::from(5_304);
+        let new_validator_hotkey = U256::from(5_305);
+        let hank = U256::from(5_306);
+        let announcer = U256::from(5_307);
+        let netuid = add_dynamic_network(&owner_hotkey, &owner_coldkey);
+        fund_pool(netuid);
+        assert_eq!(SubnetOwnerHotkey::<Test>::try_get(netuid), Ok(owner_hotkey));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &validator_coldkey,
+            &validator_hotkey
+        ));
+        let collateral = AlphaBalance::from(1_000_000_000_u64);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &validator_hotkey,
+            &hank,
+            netuid,
+            collateral,
+        );
+        SubnetAlphaOut::<Test>::mutate(netuid, |total| *total = total.saturating_add(collateral));
+        let stake_on = |hotkey: &U256| {
+            SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, &hank, netuid)
+        };
+
+        // A long takes all of Hank's stake on the hotkey as its collateral.
+        assert_ok!(SubtensorModule::lending_take_stake(
+            netuid,
+            &hank,
+            &validator_hotkey,
+            collateral
+        ));
+        assert_eq!(stake_on(&validator_hotkey), AlphaBalance::ZERO);
+
+        // The validator retires the hotkey by a swap, and a coldkey-swap announcement
+        // reserves its address: it cannot become Hank's hotkey.
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &validator_hotkey,
+            &new_validator_hotkey,
+            &validator_coldkey,
+            &mut frame_support::weights::Weight::zero(),
+            false,
+        ));
+        assert!(!SubtensorModule::hotkey_account_exists(&validator_hotkey));
+        // The announcement was made before PR #3397 closed `announce_coldkey_swap_v2`: its
+        // commitment, V2 policy snapshot and destination reservation, as that call stored them.
+        let when = System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get();
+        ColdkeySwapAnnouncements::<Test>::insert(
+            announcer,
+            (
+                when,
+                SubtensorModule::coldkey_swap_v2_announcement_hash(&validator_hotkey, true),
+            ),
+        );
+        ColdkeySwapV2PolicySnapshots::<Test>::insert(announcer, true);
+        ColdkeySwapDestinationReservations::<Test>::insert(validator_hotkey, announcer);
+        ColdkeySwapReservedDestination::<Test>::insert(announcer, validator_hotkey);
+        assert_noop!(
+            SubtensorModule::create_account_if_non_existent(&hank, &validator_hotkey),
+            Error::<Test>::ColdkeySwapDestinationReserved
+        );
+
+        // The long ends. The collateral goes to the owner hotkey of the subnet, under
+        // Hank's coldkey, and nothing lands on the retired address.
+        assert_eq!(
+            SubtensorModule::lending_return_stake(netuid, &hank, &validator_hotkey, collateral),
+            Ok(owner_hotkey)
+        );
+        assert_eq!(stake_on(&validator_hotkey), AlphaBalance::ZERO);
+        assert_eq!(stake_on(&owner_hotkey), collateral);
+        assert!(!SubtensorModule::hotkey_account_exists(&validator_hotkey));
+
+        // The user-visible outcome: Hank unstakes the returned alpha and gets TAO.
+        let held = SubtensorModule::get_coldkey_balance(&hank);
+        assert_ok!(SubtensorModule::remove_stake(
+            RuntimeOrigin::signed(hank),
+            owner_hotkey,
+            netuid,
+            collateral,
+        ));
+        assert_eq!(stake_on(&owner_hotkey), AlphaBalance::ZERO);
+        assert!(SubtensorModule::get_coldkey_balance(&hank) > held);
+
+        // A subnet that stores no owner hotkey reads a placeholder account. It is not
+        // used: the return fails, and nothing moves.
+        SubnetOwnerHotkey::<Test>::remove(netuid);
+        let placeholder = SubnetOwnerHotkey::<Test>::get(netuid);
+        assert_noop!(
+            SubtensorModule::lending_return_stake(netuid, &hank, &validator_hotkey, collateral),
+            Error::<Test>::HotKeyAccountNotExists
+        );
+        // An owner hotkey that is no hotkey account is not used either.
+        SubnetOwnerHotkey::<Test>::insert(netuid, owner_hotkey);
+        crate::Owner::<Test>::remove(owner_hotkey);
+        assert_noop!(
+            SubtensorModule::lending_return_stake(netuid, &hank, &validator_hotkey, collateral),
+            Error::<Test>::HotKeyAccountNotExists
+        );
+        for address in [validator_hotkey, owner_hotkey, placeholder] {
+            assert_eq!(stake_on(&address), AlphaBalance::ZERO);
+        }
+    });
 }
 
 // A coldkey swap must fit a block at the theoretical maximum of subnets.

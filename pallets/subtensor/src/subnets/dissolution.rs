@@ -843,6 +843,25 @@ impl<T: Config> Pallet<T> {
                         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesSettleStakes);
                         status.last_key = None;
                         weight_meter.consume(T::DbWeight::get().writes(2));
+                        // The lending positions of the subnet are settled here: the alpha
+                        // of the subnet is counted and none of its pot is paid yet. The
+                        // hook settles every position in this one call and leaves no state
+                        // for a later block. What the positions owe is in the pot after it,
+                        // and the walk below pays it with the rest of the pot. The weight
+                        // of the call is charged in full.
+                        let (weight, returned_alpha) = T::Lending::on_dissolve(
+                            netuid,
+                            status.subnet_total_alpha_value.unwrap_or_default(),
+                        );
+                        // The alpha the longs lifted is counted back, so a lift changes no
+                        // one's share of the pot.
+                        status.subnet_total_alpha_value = Some(
+                            status
+                                .subnet_total_alpha_value
+                                .unwrap_or_default()
+                                .saturating_add(returned_alpha),
+                        );
+                        Self::charge_in_full(weight_meter, weight);
                     } else {
                         status.last_key = new_key;
                     }
