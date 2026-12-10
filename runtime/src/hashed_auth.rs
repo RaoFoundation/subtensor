@@ -1023,28 +1023,6 @@ fn ensure_deposit_guarded_shield_valid(
     Ok(())
 }
 
-/// A carrier inside the registration-deposit guard is not seen by the shield pallet's own
-/// extension, which only looks at the outer call. Apply the same rule here: an included
-/// carrier must have been dispatched, because the proposer unshields it on inclusion.
-fn ensure_deposit_guarded_carrier_reached(
-    origin: &RuntimeOrigin,
-    call: &RuntimeCall,
-) -> Result<(), TransactionValidityError> {
-    use pallet_shield::CarrierLocator as _;
-
-    let unwrapped = crate::hashed_extrinsic::unwrap_deposit_guarded_call(call);
-    if core::ptr::eq(unwrapped, call)
-        || crate::MevShield::carrier_ciphertext_in(unwrapped).is_none()
-    {
-        return Ok(());
-    }
-    ensure!(
-        crate::ShieldCarrierLocator::reaches_carrier(origin, unwrapped),
-        InvalidTransaction::Call
-    );
-    Ok(())
-}
-
 impl TransactionExtension<RuntimeCall> for AccountTxExtension {
     const IDENTIFIER: &'static str = "AccountTxExtension";
     type Implicit = <TxExtension as TransactionExtension<RuntimeCall>>::Implicit;
@@ -1176,7 +1154,6 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
             let (mut valid, val, origin) = with_stateless_pq_signer(stateless_ctx, || {
                 with_pq_outer_signer(pq_ctx, || {
                     let run_validate = || {
-                        ensure_deposit_guarded_carrier_reached(&origin, call)?;
                         authorized_extension(self.0.clone()).validate(
                             origin,
                             call,
@@ -1229,7 +1206,6 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
                     InvalidTransaction::BadSigner
                 );
             }
-            ensure_deposit_guarded_carrier_reached(&origin, call)?;
             self.0
                 .validate(origin, call, info, len, implicit, implication, source)
                 .map(|(valid, val, origin)| (valid, (val, None), origin))
