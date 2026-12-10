@@ -215,6 +215,8 @@ class SubtensorModule:
     PendingOwnerCut = Item('SubtensorModule', 'PendingOwnerCut', 'AlphaBalance')
     SubnetOwnerCutAccrued = Item('SubtensorModule', 'SubnetOwnerCutAccrued', 'AlphaBalance')
     MinerBurned = Item('SubtensorModule', 'MinerBurned', 'FixedU128')
+    MinerBurnedAutoBurn = Item('SubtensorModule', 'MinerBurnedAutoBurn', 'u64')
+    MinerBurnedAutoRecycle = Item('SubtensorModule', 'MinerBurnedAutoRecycle', 'u64')
     BlocksSinceLastStep = Item('SubtensorModule', 'BlocksSinceLastStep', 'u64')
     LastMechansimStepBlock = Item('SubtensorModule', 'LastMechansimStepBlock', 'u64')
     LastYumaStepBlock = Item('SubtensorModule', 'LastYumaStepBlock', 'u64')
