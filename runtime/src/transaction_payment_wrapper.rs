@@ -179,9 +179,7 @@ fn resolve_real_fee_payer<T>(
     signer: &AccountIdOf<T>,
 ) -> Option<AccountIdOf<T>>
 where
-    T: pallet_proxy::Config
-        + pallet_utility::Config
-        + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
     RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
 {
     let (mut real, mut inner_call) = resolve_proxy_call::<T>(call)?;
@@ -213,9 +211,7 @@ fn resolve_batch_proxy_payer<T>(
     outer_real: &AccountIdOf<T>,
 ) -> Option<AccountIdOf<T>>
 where
-    T: pallet_proxy::Config
-        + pallet_utility::Config
-        + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
     RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
 {
     let calls: &Vec<<T as pallet_utility::Config>::RuntimeCall> = match inner_call.is_sub_type()? {
