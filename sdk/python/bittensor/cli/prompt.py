@@ -47,6 +47,7 @@ if not hasattr(click_exceptions, "Abort"):
 
 from .. import config as cfg
 from .. import wallets
+from ..receiving import is_receiving_address
 from .context import AppContext
 from .output import (
     PROMPT_KEY_WIDTH,
@@ -422,7 +423,9 @@ def confirm_wallet(
     if accept_address:
         for key in ("wallet_hotkey", "wallet"):
             answer = answers.get(key)
-            if isinstance(answer, str) and wallets.is_bittensor_address(answer):
+            if isinstance(answer, str) and (
+                wallets.is_bittensor_address(answer) or is_receiving_address(answer)
+            ):
                 return answer
     return None
 
