@@ -20,7 +20,13 @@ from .receiving import (
     is_receiving_address,
     parse_recipient,
 )
-from .sp_core import Keypair, is_stateless_pq, is_stateless_pq_descriptor, requires_registration
+from .sp_core import (
+    Keypair,
+    is_off_curve,
+    is_stateless_pq,
+    is_stateless_pq_descriptor,
+    requires_registration,
+)
 
 _REGISTRATION_TARGETS = {
     "transfer": "dest_ss58",
@@ -117,7 +123,18 @@ async def is_pq_required(substrate, account: str, *, block_hash=None) -> bool:
     if await substrate.constant("HashedAccounts", "MlDsaRegistrationDeposit") is None:
         return False
     kind, _ = await protected_account_record(substrate, account, block_hash=block_hash)
-    return kind in ("mldsa", "derived")
+    if kind in ("mldsa", "derived"):
+        return True
+    for storage in ("PqKeyOf", "PqCommitmentOf"):
+        try:
+            if (
+                await substrate.query("PqKeys", storage, [account], block_hash=block_hash)
+                is not None
+            ):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 async def compose_derivative(substrate, parent, index: int, call, *, account_mode=None):
@@ -495,6 +512,7 @@ async def with_recipient_registration(
                 raise ValueError("hashed descriptor does not match the destination address")
             if is_stateless_pq_descriptor(descriptor):
                 await _require_receiving_support(substrate, descriptor)
+            if is_stateless_pq_descriptor(descriptor) and is_off_curve(bytes(public.public_key)):
                 recipients.pop(parameter, None)
             else:
                 recipients[parameter] = typed or Recipient(address, address, descriptor)
@@ -503,7 +521,8 @@ async def with_recipient_registration(
             public = Keypair.from_hashed_descriptor(recipient.descriptor)
             if public.ss58_address != recipient.account:
                 raise ValueError("hashed descriptor does not match the destination address")
-            del recipients[name]
+            if is_off_curve(bytes(public.public_key)):
+                del recipients[name]
     if not recipients:
         return (await atomic_calls(substrate, call) if as_calls else call), {}
     descriptors: dict[str, bytes] = {}
@@ -630,18 +649,23 @@ async def atomic_calls(substrate, call: Any) -> list[Any]:
         decoded = await substrate.decode_scale("Call", call.data)
     if (decoded.get("call_module"), decoded.get("call_function")) != ("Utility", "batch_all"):
         if isinstance(call, dict):
-            call = await substrate.compose(
-                calls.Call(
-                    decoded["call_module"],
-                    decoded["call_function"],
-                    {arg["name"]: _call_variants(arg["value"]) for arg in decoded["call_args"]},
-                )
-            )
+            call = await compose_decoded(substrate, decoded)
         return [call]
     flattened = []
     for child in _arg_value(decoded, "calls"):
         flattened.extend(await atomic_calls(substrate, child))
     return flattened
+
+
+async def compose_decoded(substrate, decoded: dict) -> Any:
+    """Re-encode a call the transport decoded into display dictionaries."""
+    return await substrate.compose(
+        calls.Call(
+            decoded["call_module"],
+            decoded["call_function"],
+            {arg["name"]: _call_variants(arg["value"]) for arg in decoded["call_args"]},
+        )
+    )
 
 
 def _call_variants(value: Any) -> Any:

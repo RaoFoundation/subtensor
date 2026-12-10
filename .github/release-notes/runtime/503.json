@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 503,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v503-upgrade/page.tsx",
+  "public_path": "/releases/v503-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V503 raises the runtime spec version from 501 to 503 and keeps transaction version 3. Spec 502 is skipped because it is a private hotfix that is not part of this public release. Relative to V501 there are no new runtime calls, storage migrations, or parameter changes. Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
+}

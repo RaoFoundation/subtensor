@@ -111,6 +111,81 @@ mod corpus_tests {
     }
 
     #[test]
+    fn pq_authority_uses_standard_derived_enum_scale_encoding() {
+        #[derive(Clone, codec::Encode, codec::Decode, scale_info::TypeInfo)]
+        enum ConsensusSchemeId {
+            #[codec(index = 1)]
+            SlhDsaShake128s = 1,
+            #[codec(index = 2)]
+            MlDsa44 = 2,
+            #[codec(index = 3)]
+            MlDsa65 = 3,
+            #[codec(index = 4)]
+            MlDsa87 = 4,
+        }
+        #[derive(Clone, codec::Encode, codec::Decode, scale_info::TypeInfo)]
+        enum PqAuthorityId {
+            #[codec(index = 0)]
+            Legacy([u8; 32]),
+            #[codec(index = 1)]
+            Pq {
+                scheme: ConsensusSchemeId,
+                public: Vec<u8>,
+            },
+        }
+        let mut registry = scale_info::Registry::new();
+        // TypeInfo's crate path is replaced with the production primitive path.
+        let id = registry
+            .register_type(&scale_info::meta_type::<PqAuthorityId>())
+            .id;
+        let mut registry = scale_info::PortableRegistry::from(registry);
+        let type_mut = registry.types.get_mut(id as usize).unwrap();
+        type_mut.ty.path = scale_info::Path {
+            segments: vec!["subtensor_pq_consensus".into(), "PqAuthorityId".into()],
+        };
+        let mut rt = runtime();
+        rt.types = registry;
+        for (scheme, len) in [
+            (ConsensusSchemeId::SlhDsaShake128s, 32usize),
+            (ConsensusSchemeId::MlDsa44, 1_312),
+            (ConsensusSchemeId::MlDsa65, 1_952),
+            (ConsensusSchemeId::MlDsa87, 2_592),
+        ] {
+            let public: Vec<u8> = (0..len).map(|index| (index as u8) | 0x80).collect();
+            let encoded = codec::Encode::encode(&PqAuthorityId::Pq { scheme, public });
+            let decoded = rt.decode_spec(&TypeSpec::Id(id), &encoded, true).unwrap();
+            assert_eq!(
+                rt.encode_spec(&TypeSpec::Id(id), &decoded).unwrap(),
+                encoded
+            );
+            assert_eq!(
+                rt.encode_spec(&TypeSpec::Id(id), &Value::Bytes(encoded.clone()))
+                    .unwrap(),
+                encoded,
+            );
+        }
+        let legacy_encoded = codec::Encode::encode(&PqAuthorityId::Legacy([7; 32]));
+        assert_eq!(legacy_encoded.len(), 33);
+        assert_eq!(legacy_encoded[0], 0x00);
+        let legacy = rt
+            .decode_spec(&TypeSpec::Id(id), &legacy_encoded, true)
+            .unwrap();
+        assert_eq!(
+            legacy,
+            Value::record(vec![("Legacy".into(), Value::hex(&[7; 32]))])
+        );
+        assert_eq!(
+            rt.encode_spec(&TypeSpec::Id(id), &legacy).unwrap(),
+            legacy_encoded
+        );
+        assert_eq!(
+            rt.encode_spec(&TypeSpec::Id(id), &Value::Bytes(vec![7; 32]))
+                .unwrap(),
+            legacy_encoded
+        );
+    }
+
+    #[test]
     fn singleton_tuple_sequence_accepts_flat_and_legacy_wrapped_values() {
         #[derive(codec::Encode, scale_info::TypeInfo)]
         struct Legs(Vec<(u16, u16, u64, u64)>);
@@ -270,12 +345,74 @@ mod corpus_tests {
             let error = rt
                 .compose_call("SubtensorModule", "swap_coldkey", &params)
                 .unwrap_err();
-            assert!(error.to_string().contains("legacy swap_coldkey parameters"));
+            assert!(error.to_string().contains("unknown call param"));
         }
         let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
         assert!(rt
             .compose_call("SubtensorModule", "swap_coldkey", &params)
             .is_ok());
+    }
+
+    // Nested calls must reject the legacy fields too, not drop them.
+    #[test]
+    fn nested_coldkey_swap_rejects_legacy_named_parameters() {
+        let mut rt = runtime();
+        let call_type = rt.pallet("SubtensorModule").unwrap().calls_type.unwrap();
+        let scale_info::TypeDef::Variant(variant) =
+            &mut rt.types.types[call_type as usize].ty.type_def
+        else {
+            panic!("Subtensor calls are variants");
+        };
+        let swap = variant
+            .variants
+            .iter_mut()
+            .find(|case| case.name == "swap_coldkey")
+            .unwrap();
+        swap.fields
+            .retain(|field| field.name.as_deref() == Some("new_coldkey"));
+        let g = golden();
+        let alice = g["ss58"][0]["address"].as_str().unwrap().to_owned();
+        let destination = g["ss58"][1]["address"].as_str().unwrap().to_owned();
+        let nested_swap = |params: Value| {
+            Value::record(vec![(
+                "SubtensorModule".into(),
+                Value::record(vec![("swap_coldkey".into(), params)]),
+            )])
+        };
+        let batch_all = |call: Value| {
+            rt.compose_call(
+                "Utility",
+                "batch_all",
+                &Value::record(vec![("calls".into(), Value::List(vec![call]))]),
+            )
+        };
+        let proxy = |call: Value| {
+            rt.compose_call(
+                "Proxy",
+                "proxy",
+                &Value::record(vec![
+                    ("real".into(), Value::str(&alice)),
+                    ("force_proxy_type".into(), Value::str("Any")),
+                    ("call".into(), call),
+                ]),
+            )
+        };
+        for legacy in ["old_coldkey", "swap_cost"] {
+            let params = Value::record(vec![
+                ("new_coldkey".into(), Value::str(&destination)),
+                (legacy.into(), Value::Int(0)),
+            ]);
+            for result in [
+                batch_all(nested_swap(params.clone())),
+                proxy(nested_swap(params)),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("unknown struct field"));
+            }
+        }
+        let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
+        assert!(batch_all(nested_swap(params.clone())).is_ok());
+        assert!(proxy(nested_swap(params)).is_ok());
     }
 
     /// The definition of done for compose_call: every golden call vector

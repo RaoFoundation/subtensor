@@ -65,6 +65,32 @@ pub trait HotkeyOwnerPolicy<AccountId> {
     fn allows_owner(coldkey: &AccountId, hotkey: &AccountId) -> bool;
     fn allows_coldkey_swap(old: &AccountId, new: &AccountId) -> bool;
     fn weight() -> Weight;
+
+    /// Whether a classical Ethereum ECDSA address is still allowed to authorize
+    /// EIP-191 identity operations such as `associate_evm_key`.
+    fn allows_ethereum_authority(_address: &sp_core::H160) -> bool {
+        true
+    }
+
+    /// Require a bound H160 account and hotkey to jointly authorize this origin.
+    fn allows_pq_evm_association(_: &AccountId, _: &AccountId, _: sp_core::H160) -> bool {
+        false
+    }
+
+    /// Cost of checking the H160 binding and its native mirror.
+    fn pq_evm_association_weight() -> Weight {
+        Weight::zero()
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn benchmark_pq_evm_account(_: sp_core::H160) -> Option<AccountId> {
+        None
+    }
+
+    /// Fee-preserving weight for checking Ethereum authority eligibility.
+    fn ethereum_authority_weight() -> Weight {
+        Weight::zero()
+    }
 }
 
 impl<AccountId> HotkeyOwnerPolicy<AccountId> for () {

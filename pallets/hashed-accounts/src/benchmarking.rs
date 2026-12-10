@@ -191,6 +191,7 @@ fn setup_derived<T: Config>() -> Result<(AccountId32, DerivedDescriptor), Benchm
                     nodes: u32::from(depth).saturating_add(1),
                 },
             );
+            VerifiedDerivedPq::<T>::insert(&parent, ());
         }
         members.push(parent);
     }

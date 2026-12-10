@@ -3,12 +3,11 @@
 use core::num::NonZeroU64;
 
 use frame_support::{
-    PalletId, assert_ok, derive_impl, parameter_types,
+    BoundedVec, PalletId, assert_ok, derive_impl, parameter_types,
     traits::{Everything, Hooks, PrivilegeCmp},
 };
 use frame_system::{self as system};
 use frame_system::{EnsureRoot, limits};
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_grandpa::AuthorityList as GrandpaAuthorityList;
 use sp_core::U256;
 use sp_core::{ConstU64, H256};
@@ -20,6 +19,7 @@ use sp_runtime::{
 use sp_std::cmp::Ordering;
 use sp_weights::Weight;
 use substrate_fixed::types::U64F64;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
 use subtensor_runtime_common::{AuthorshipInfo, ConstTao, NetUid, TaoBalance};
 
 type Block = frame_system::mocking::MockBlock<Test>;
@@ -283,6 +283,7 @@ parameter_types! {
 }
 
 impl pallet_crowdloan::Config for Test {
+    type FinalizationCallFilter = frame_support::traits::Everything;
     type PalletId = CrowdloanPalletId;
     type Currency = Balances;
     type RuntimeCall = RuntimeCall;
@@ -446,17 +447,75 @@ impl pallet_subtensor::CommitmentsInterface<AccountId> for CommitmentsI {
 
 pub struct GrandpaInterfaceImpl;
 impl crate::GrandpaInterface<Test> for GrandpaInterfaceImpl {
+    fn authorities() -> sp_consensus_grandpa::AuthorityList {
+        Grandpa::grandpa_authorities()
+    }
+
+    fn current_set_id() -> u64 {
+        Grandpa::current_set_id()
+    }
+
+    fn has_pending_change() -> bool {
+        pallet_grandpa::PendingChange::<Test>::exists()
+    }
+
     fn schedule_change(
         next_authorities: GrandpaAuthorityList,
         in_blocks: BlockNumber,
         forced: Option<BlockNumber>,
     ) -> sp_runtime::DispatchResult {
-        let next_set_id = Grandpa::current_set_id()
+        Grandpa::current_set_id()
             .checked_add(1)
             .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-        Grandpa::schedule_change(next_authorities, in_blocks, forced)?;
-        pallet_grandpa::CurrentSetId::<Test>::put(next_set_id);
-        Ok(())
+        Grandpa::schedule_change(next_authorities, in_blocks, forced)
+    }
+}
+
+parameter_types! {
+    pub storage MockAuraAuthorities: Vec<AuraId> = Vec::new();
+    pub storage MockAuraPendingAuthorities: Option<(crate::Slot, Vec<AuraId>)> = None;
+    pub storage MockAuraSlot: u64 = 0;
+}
+
+pub struct MockAura;
+impl MockAura {
+    pub fn advance_slot(slot: u64) {
+        MockAuraSlot::set(&slot);
+        if let Some((activate_at, next)) = MockAuraPendingAuthorities::get()
+            && crate::Slot::from(slot) >= activate_at
+        {
+            MockAuraPendingAuthorities::set(&None);
+            MockAuraAuthorities::set(&next);
+        }
+    }
+}
+
+impl crate::AuraInterface<AuraId, ConstU32<32>> for MockAura {
+    fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
+        MockAuraAuthorities::set(&new.into_inner());
+    }
+    fn schedule_authorities_change(
+        activate_at: crate::Slot,
+        new: BoundedVec<AuraId, ConstU32<32>>,
+    ) -> bool {
+        if new.is_empty() {
+            return false;
+        }
+        MockAuraPendingAuthorities::set(&Some((activate_at, new.into_inner())));
+        true
+    }
+    fn cancel_scheduled_authorities_change() {
+        MockAuraPendingAuthorities::set(&None);
+    }
+    fn pending_authorities() -> Option<(crate::Slot, BoundedVec<AuraId, ConstU32<32>>)> {
+        MockAuraPendingAuthorities::get()
+            .map(|(slot, list)| (slot, BoundedVec::truncate_from(list)))
+    }
+    fn authorities() -> BoundedVec<AuraId, ConstU32<32>> {
+        BoundedVec::truncate_from(MockAuraAuthorities::get())
+    }
+    fn current_slot() -> crate::Slot {
+        crate::Slot::from(MockAuraSlot::get())
     }
 }
 
@@ -473,7 +532,7 @@ impl crate::RegistrationDepositInterface for MockRegistrationDeposit {
 impl crate::Config for Test {
     type AuthorityId = AuraId;
     type MaxAuthorities = ConstU32<32>;
-    type Aura = ();
+    type Aura = MockAura;
     type Grandpa = GrandpaInterfaceImpl;
     type Balance = Balance;
     type WeightInfo = ();

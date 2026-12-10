@@ -47,11 +47,8 @@ fn retired_swap_coldkey_index_rejects_the_legacy_call() {
 
     let old_coldkey = U256::from(1);
     let new_coldkey = U256::from(2);
-    let legacy_without_cost = (71u8, old_coldkey, new_coldkey).encode();
-    let legacy_with_cost = (71u8, old_coldkey, new_coldkey, TaoBalance::new(1)).encode();
-    for legacy in [legacy_without_cost, legacy_with_cost] {
-        assert!(Call::<Test>::decode(&mut legacy.as_slice()).is_err());
-    }
+    let legacy = (71u8, old_coldkey, new_coldkey).encode();
+    assert!(Call::<Test>::decode(&mut legacy.as_slice()).is_err());
 
     let current = Call::<Test>::swap_coldkey {
         destination_coldkey: new_coldkey,

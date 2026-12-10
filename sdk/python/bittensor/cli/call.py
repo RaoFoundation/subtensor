@@ -56,9 +56,14 @@ import typer
 from .. import calls
 from ..executor import nest_origin_wrappers
 from ..fee_filters import _arg_value
-from ..intents.coldkey import swap_destination_preflight
 from ..receiving import parse_recipient
-from ..shielding import ACCOUNT_REGISTRATION_CALLS, iter_dispatch_calls
+from ..shielding import (
+    ACCOUNT_REGISTRATION_CALLS,
+    UNCAPPED_BURNED_REGISTRATION_CALLS,
+    burned_registration_requires_shield,
+    ensure_shield_fallback_allowed,
+    iter_dispatch_calls,
+)
 from ..sp_core import ss58_decode
 from . import multisig_helpers as ms_helpers
 from .call_names import resolve_builder_params
@@ -82,6 +87,8 @@ def _shield_policy_for_target(target: str) -> tuple[bool, bool]:
     from ..intents import REGISTRY
 
     pair = (pallet, function)
+    if pair in UNCAPPED_BURNED_REGISTRATION_CALLS:
+        return True, True
     default = pair in ACCOUNT_REGISTRATION_CALLS
     for cls in REGISTRY.values():
         if pair not in cls.wraps:
@@ -321,13 +328,18 @@ def call(
             registration |= pair in ACCOUNT_REGISTRATION_CALLS
             if pair == coldkey_swap:
                 destinations.append(_arg_value(decoded, "destination_coldkey"))
-        return registration, list(dict.fromkeys(destinations))
+        try:
+            required = await burned_registration_requires_shield(client._substrate, raw_call)
+        except ValueError as error:
+            raise typer.BadParameter(str(error), param_hint="TARGET") from error
+        return registration, required, list(dict.fromkeys(destinations))
 
-    registration, swap_destinations = app_ctx.run(_inspect)
+    registration, registration_required, swap_destinations = app_ctx.run(_inspect)
     if not direct_swap and not app_ctx.dry_run:
         for destination in swap_destinations:
             confirm_swap(destination)
-    shield_default = shield_default or registration
+    shield_required = shield_required or registration_required
+    shield_default = shield_default or registration or shield_required
     shield, shield_forced = app_ctx.resolve_mev_shield(
         default=shield_default, required=shield_required, op=target
     )
@@ -341,10 +353,10 @@ def call(
     ):
         raise typer.BadParameter("expected a 32-byte hex hash", param_hint="--expected-call-hash")
     if timepoint is not ... and (
-        not via_multisig or threshold < 2 or shield or len(app_ctx.signatory_wallets) > 1
+        not via_multisig or threshold < 2 or len(app_ctx.signatory_wallets) > 1
     ):
         raise typer.BadParameter(
-            "requires one unshielded approval of a multisig with threshold at least two",
+            "requires one approval of a multisig with threshold at least two",
             param_hint="--multisig-operation",
         )
     if expected_spec_version is not None and (timepoint is ... or expected_call_hash is None):
@@ -455,22 +467,6 @@ def call(
         Proxy.proxy (outermost, so the sudo origin can itself be the proxied
         account).
         """
-        if swap_destinations:
-            source = proxy_for if direct_swap else None
-            if direct_swap and source is None and via_multisig:
-                source = await _multisig_address(client, sigs, threshold, account_mode=account_mode)
-            if direct_swap and source is None and not app_ctx.uses_external_signer():
-                source = app_ctx.resolve_account(f"{signer}_ss58", None)
-            substrate = client._substrate
-            block_hash = await substrate.block_hash()
-            for destination in swap_destinations:
-                blocks, warnings = await swap_destination_preflight(
-                    substrate, destination, source, block_hash
-                )
-                for warning in warnings:
-                    app_ctx.output.message(warning)
-                if blocks:
-                    raise typer.BadParameter(". ".join(blocks), param_hint="--args")
         return await nest_origin_wrappers(
             client._substrate,
             builder(**params),
@@ -745,6 +741,7 @@ async def _honor_shield(
             ),
         )
         raise typer.Exit(2)
+    await ensure_shield_fallback_allowed(client._substrate)
     app_ctx.output.message(
         "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
     )

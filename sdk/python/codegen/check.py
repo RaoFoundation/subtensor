@@ -87,6 +87,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "check_derived",
     },
     "SubtensorModule": {
+        # Both the mapped H160 wallet and its hotkey approve this call via Multisig.
+        "associate_pq_evm_key",
         # sudo/admin/root-origin operations — deliberately not agent-executable
         "sudo_set_max_childkey_take",
         "sudo_set_min_childkey_take",
@@ -104,8 +106,9 @@ RAW_ONLY: dict[str, set[str]] = {
         "batch_set_weights",
         "batch_commit_weights",
         "batch_reveal_weights",
-        # PoW registration — out of scope by design
+        # Legacy uncapped registrations; BurnedRegister sends register_limit.
         "register",
+        "burned_register",
         # coldkey swap: swap/execute/clear/dispute/release are wrapped by
         # intents; these remain raw — the closed announce calls, deprecated
         # schedule, or root-only reset
@@ -121,7 +124,6 @@ RAW_ONLY: dict[str, set[str]] = {
         "burn_alpha",
         "recycle_alpha",
         "remove_stake_full_limit",
-        "register_limit",
         # identity / metadata / misc (set_identity / set_subnet_identity /
         # update_symbol are wrapped)
         "register_network_with_identity",
@@ -228,6 +230,13 @@ RAW_ONLY: dict[str, set[str]] = {
         # Enumerated explicitly (not computed) so a newly added unwrapped call is
         # flagged as missing and requires a deliberate wrap-or-raw-only decision.
         "schedule_grandpa_change",
+        "schedule_legacy_grandpa_change",
+        "register_pq_authority",
+        "activate_pq_consensus",
+        "cancel_pq_consensus_activation",
+        "force_activate_pq_consensus",
+        "clear_pq_authority_registrations",
+        "remove_pq_authority",
         # legacy absolute-blocks cutoff — superseded by the owner-settable
         # `sudo_set_activity_cutoff_factor` (per-mille of tempo), which the
         # SetHyperparameter intent wraps as `activity_cutoff_factor`
@@ -311,6 +320,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_weights_set_rate_limit",
         "sudo_toggle_evm_precompile",
         "swap_authorities",
+        "swap_legacy_authorities",
     },
     "Contracts": {
         # ink/WASM contract execution — use Ethereum tooling or the raw-call

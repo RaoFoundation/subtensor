@@ -21,7 +21,7 @@ use frame_support::storage::{TransactionOutcome, with_transaction};
 use safe_math::FixedExt;
 use sp_runtime::traits::CheckedAdd;
 use substrate_fixed::types::U64F64;
-use subtensor_runtime_common::{AuthorshipInfo, NetUid};
+use subtensor_runtime_common::NetUid;
 use subtensor_swap_interface::SwapHandler;
 
 use super::*;
@@ -329,16 +329,7 @@ impl<T: Config> Pallet<T> {
         );
 
         // Fee to block author (same as `stake_into_subnet`).
-        let maybe_block_author_coldkey = T::AuthorshipProvider::author();
-        if let Some(block_author_coldkey) = maybe_block_author_coldkey {
-            Self::transfer_tao_from_subnet(
-                netuid,
-                &block_author_coldkey,
-                swap_result.fee_to_block_author.into(),
-            )?;
-        } else if let Some(subnet_account_id) = Self::get_subnet_account_id(netuid) {
-            let _ = Self::burn_tao(&subnet_account_id, swap_result.fee_to_block_author.into());
-        }
+        Self::settle_tao_fee_to_author(netuid, swap_result.fee_to_block_author.into())?;
 
         Self::record_tao_inflow(netuid, swap_result.amount_paid_in.into());
 

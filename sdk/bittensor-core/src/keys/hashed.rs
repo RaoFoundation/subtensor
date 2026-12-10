@@ -16,6 +16,80 @@ use crate::error::CoreError;
 
 const VERSION: u8 = 1;
 const DERIVATION_SALT: &[u8] = b"bittensor/hashed/v1/derive";
+pub const KEY_ALG_HASHED_V1_SR25519: u8 = 3;
+pub const KEY_ALG_HASHED_V1_ED25519: u8 = 4;
+const HASHED_V1_MIGRATION_DOMAIN: &[u8] = b"bittensor/hashed/v1/migration";
+const HASHED_V1_MIGRATION_SURI_DOMAIN: &[u8] = b"bittensor/hashed/v1/migration/suri";
+
+/// Protocol key-algorithm byte for `pallet-hashed-accounts` V1 rotating wallets.
+pub fn hashed_v1_alg_byte(crypto_type: u8) -> Result<u8, CoreError> {
+    match crypto_type {
+        CRYPTO_HASHED => Ok(KEY_ALG_HASHED_V1_SR25519),
+        CRYPTO_HASHED_ED25519 => Ok(KEY_ALG_HASHED_V1_ED25519),
+        _ => Err(crypto_err(
+            "rotating migration target must be hashed-sr25519 or hashed-ed25519",
+        )),
+    }
+}
+
+/// Derive a deterministic 32-byte V1 rotating master seed from a Substrate mini-secret.
+pub fn derive_hashed_v1_migration_seed(mini_secret: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    use blake2::{digest::consts::U32, Blake2b, Digest};
+    let mut hasher = Blake2b::<U32>::new();
+    Digest::update(&mut hasher, mini_secret);
+    Digest::update(&mut hasher, HASHED_V1_MIGRATION_DOMAIN);
+    Zeroizing::new(hasher.finalize().into())
+}
+
+/// Scope fresh in-place migrations to the authorized source account, chain and
+/// destination scheme. Existing V1 keyfiles retain their original master.
+pub fn scope_hashed_v1_migration_seed(
+    source_seed: &[u8; 32],
+    account: &[u8; 32],
+    genesis: &[u8; 32],
+    algorithm: u8,
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    use blake2::{
+        digest::{consts::U32, KeyInit, Mac},
+        Blake2bMac,
+    };
+    let mut mac = <Blake2bMac<U32> as KeyInit>::new_from_slice(source_seed)
+        .map_err(|_| CoreError::Crypto("invalid BLAKE2b migration key length".into()))?;
+    mac.update(b"bittensor/hashed/v1/migration/scoped/v1");
+    mac.update(genesis);
+    mac.update(account);
+    mac.update(&[algorithm]);
+    Ok(Zeroizing::new(mac.finalize().into_bytes().into()))
+}
+
+/// Derive a deterministic 32-byte V1 rotating master seed from a Substrate mnemonic,
+/// optional password (`///...`), SURI path (`""`, `"//hard"`, `"/soft"`), and classical scheme.
+/// Equivalent SURI spellings (such as `//1` and `//01`) normalize to the same canonical
+/// junctions and derive the exact same rotating seed.
+pub fn derive_substrate_suri_hashed_v1_seed(
+    mnemonic: &str,
+    password: Option<&str>,
+    suri_path: &str,
+    classical_scheme: u8,
+) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+    use blake2::{digest::consts::U32, Blake2b, Digest};
+    let mini = super::mini_secret_from_mnemonic(mnemonic, password)?;
+    if suri_path.is_empty() {
+        return Ok(derive_hashed_v1_migration_seed(&mini));
+    }
+    let junctions = super::pq_migration::canonical_suri_junctions(suri_path)?;
+    let _ = super::derive_substrate_suri_address(mnemonic, password, suri_path, classical_scheme)?;
+    let mut hasher = Blake2b::<U32>::new();
+    Digest::update(&mut hasher, HASHED_V1_MIGRATION_SURI_DOMAIN);
+    Digest::update(&mut hasher, [classical_scheme]);
+    Digest::update(&mut hasher, mini.as_slice());
+    Digest::update(&mut hasher, (junctions.len() as u32).to_le_bytes());
+    for (hard, chain_code) in &junctions {
+        Digest::update(&mut hasher, [*hard]);
+        Digest::update(&mut hasher, chain_code);
+    }
+    Ok(Zeroizing::new(hasher.finalize().into()))
+}
 
 /// Verify a device's complete signing result against independently trusted
 /// authority. The proof itself never chooses the account, scheme or current
@@ -27,6 +101,28 @@ pub fn verify_hashed_authorization(
     descriptor: &[u8],
     generation: u64,
     expected_commitment: &[u8; 32],
+) -> Result<bool, CoreError> {
+    verify_hashed_authorization_for_account(
+        encoded,
+        payload,
+        descriptor,
+        generation,
+        expected_commitment,
+        None,
+    )
+}
+
+/// Verify a device's complete signing result against independently trusted
+/// authority, optionally targeting an explicit permanent `account` (required for
+/// wallets migrated in place onto an existing AccountId32 rather than
+/// `account_id(&descriptor)`).
+pub fn verify_hashed_authorization_for_account(
+    encoded: &[u8],
+    payload: &[u8],
+    descriptor: &[u8],
+    generation: u64,
+    expected_commitment: &[u8; 32],
+    account: Option<[u8; 32]>,
 ) -> Result<bool, CoreError> {
     let mut input = descriptor;
     let descriptor = Descriptor::decode(&mut input)
@@ -48,7 +144,7 @@ pub fn verify_hashed_authorization(
         return Ok(false);
     }
     let address = SignerAddress {
-        account: account_id(&descriptor),
+        account: account.unwrap_or_else(|| account_id(&descriptor)),
         version: descriptor.version,
         scheme: descriptor.scheme,
         generation,
@@ -72,10 +168,13 @@ pub fn verify_hashed_authorization(
 
 /// Public metadata is sufficient to preserve an address in a watch-only wallet.
 /// Signing additionally requires the original, independent master seed.
+/// When migrated in place from an existing permanent account, `account_override`
+/// preserves that permanent `AccountId32` instead of `account_id(&descriptor)`.
 pub struct HashedKeypair {
     descriptor: Descriptor,
     master_seed: Option<Zeroizing<[u8; 32]>>,
     generation: u64,
+    account_override: Option<[u8; 32]>,
 }
 
 impl HashedKeypair {
@@ -107,6 +206,7 @@ impl HashedKeypair {
             },
             master_seed: Some(master_seed),
             generation: 0,
+            account_override: None,
         })
     }
 
@@ -160,7 +260,12 @@ impl HashedKeypair {
     }
 
     pub(super) fn account_id(&self) -> [u8; 32] {
-        account_id(&self.descriptor)
+        self.account_override
+            .unwrap_or_else(|| account_id(&self.descriptor))
+    }
+
+    pub(super) fn migrated_account_id(&self) -> Option<[u8; 32]> {
+        self.account_override
     }
 
     fn pair_at(&self, generation: u64) -> Result<sr25519::Pair, CoreError> {
@@ -197,6 +302,7 @@ impl Keypair {
                 descriptor,
                 master_seed: None,
                 generation: 0,
+                account_override: None,
             }),
             ss58_format,
             mnemonic: None,
@@ -204,7 +310,70 @@ impl Keypair {
         })
     }
 
-    /// Clone public metadata only, including the hashed genesis descriptor.
+    /// Restore public metadata for a V1 rotating wallet bound in place on an
+    /// existing permanent `AccountId32` (different from `account_id(&descriptor)`).
+    pub fn from_hashed_descriptor_for_account(
+        encoded: &[u8],
+        account: [u8; 32],
+        ss58_format: u16,
+    ) -> Result<Self, CoreError> {
+        if account == [0u8; 32] {
+            return Err(crypto_err("migrated account ID must not be all zeros"));
+        }
+        if encoded.first() == Some(&subtensor_hashed::mldsa::VERSION) {
+            return Err(crypto_err(
+                "in-place migration account binding is only supported for V1 rotating descriptors",
+            ));
+        }
+        Self::from_hashed_descriptor(encoded, ss58_format)?.with_migrated_account(account)
+    }
+
+    /// Bind this V1 rotating keypair in place to an existing permanent `AccountId32`.
+    pub fn with_migrated_account(&self, account: [u8; 32]) -> Result<Self, CoreError> {
+        if account == [0u8; 32] {
+            return Err(crypto_err("migrated account ID must not be all zeros"));
+        }
+        let hashed = self.hashed()?;
+        Ok(Self {
+            inner: KeypairInner::Hashed(HashedKeypair {
+                descriptor: hashed.descriptor,
+                master_seed: hashed.master_seed.clone(),
+                generation: hashed.generation,
+                account_override: Some(account),
+            }),
+            ss58_format: self.ss58_format,
+            mnemonic: self.mnemonic.clone(),
+            seed: self.seed.clone(),
+        })
+    }
+
+    /// Permanent migrated `AccountId32` when this V1 rotating wallet was bound in place.
+    pub fn migrated_account_id(&self) -> Option<[u8; 32]> {
+        match &self.inner {
+            KeypairInner::Hashed(hashed) => hashed.migrated_account_id(),
+            _ => None,
+        }
+    }
+
+    /// Construct a V1 rotating wallet from a 32-byte master seed bound in place to `account`.
+    pub fn from_migrated_seed(
+        master_seed: &[u8; 32],
+        account: [u8; 32],
+        crypto_type: u8,
+        ss58_format: u16,
+    ) -> Result<Self, CoreError> {
+        if !matches!(crypto_type, CRYPTO_HASHED | CRYPTO_HASHED_ED25519) {
+            return Err(crypto_err(
+                "migrated rotating wallet requires hashed-sr25519 or hashed-ed25519 cryptoType",
+            ));
+        }
+        let mut kp = Self::from_seed(master_seed, crypto_type)?;
+        kp.ss58_format = ss58_format;
+        kp.with_migrated_account(account)
+    }
+
+    /// Clone public metadata only, including the hashed genesis descriptor and any
+    /// in-place migrated account ID override.
     pub fn public_only(&self) -> Result<Self, CoreError> {
         if matches!(&self.inner, KeypairInner::Mldsa(_)) {
             return self.mldsa_public_only();
@@ -214,6 +383,7 @@ impl Keypair {
                 Self::from_hashed_descriptor(&hashed.descriptor.encode(), self.ss58_format)?;
             if let KeypairInner::Hashed(copy) = &mut public.inner {
                 copy.generation = hashed.generation;
+                copy.account_override = hashed.account_override;
             }
             return Ok(public);
         }
@@ -242,6 +412,7 @@ impl Keypair {
                 descriptor: hashed.descriptor,
                 master_seed: hashed.master_seed.clone(),
                 generation,
+                account_override: hashed.account_override,
             }),
             ss58_format: self.ss58_format,
             mnemonic: self.mnemonic.clone(),
@@ -338,7 +509,9 @@ impl Keypair {
         match hashed.descriptor.scheme {
             Scheme::Sr25519 => {
                 if hashed.generation == 0 {
-                    return Err(crypto_err("hashed message signing requires generation zero to be retired on chain first"));
+                    return Err(crypto_err(
+                        "hashed message signing requires generation zero to be retired on chain first",
+                    ));
                 }
                 let pair = hashed.pair_at(0)?;
                 envelope.extend_from_slice(&pair.public().0);
@@ -346,7 +519,9 @@ impl Keypair {
             }
             Scheme::Ed25519 => {
                 if hashed.generation == 0 {
-                    return Err(crypto_err("hashed message signing requires generation zero to be retired on chain first"));
+                    return Err(crypto_err(
+                        "hashed message signing requires generation zero to be retired on chain first",
+                    ));
                 }
                 let secret = hashed.ed_at(0)?;
                 envelope.extend_from_slice(&ed25519_public(&secret));
@@ -428,6 +603,22 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
     use crate::keys::{CRYPTO_HASHED, DEFAULT_SS58_FORMAT};
+
+    #[test]
+    fn scoped_migration_master_commits_to_chain_account_and_algorithm() -> Result<(), CoreError> {
+        let master = |account, genesis, algorithm| {
+            scope_hashed_v1_migration_seed(&[1; 32], &[account; 32], &[genesis; 32], algorithm)
+        };
+        let original = master(2, 3, KEY_ALG_HASHED_V1_SR25519)?;
+        assert_eq!(
+            hex::encode(&original[..]),
+            "963f06bc80f24c4a41c6d7a600af8ec63d0b2ebd548798ce4f03e3ddf4f46ad6"
+        );
+        assert_ne!(original, master(4, 3, KEY_ALG_HASHED_V1_SR25519)?);
+        assert_ne!(original, master(2, 4, KEY_ALG_HASHED_V1_SR25519)?);
+        assert_ne!(original, master(2, 3, KEY_ALG_HASHED_V1_ED25519)?);
+        Ok(())
+    }
 
     fn transaction_payload(
         account: &[u8; 32],

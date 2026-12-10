@@ -21,6 +21,8 @@ mod consensus;
 mod dev_keystore;
 mod ethereum;
 mod evm_storage_override;
+mod pq_author_rpc;
+mod pq_keystore;
 mod rpc;
 mod service;
 
