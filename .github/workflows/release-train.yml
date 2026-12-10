@@ -189,28 +189,37 @@ jobs:
             echo "should_deploy=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Set up Node.js
+      - name: Install uv 0.11.28
         if: steps.guard.outputs.should_deploy == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = x86_64 ] || { echo "this job only installs the pinned x86_64 uv"; exit 1; }
+          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
+          curl -fsSL -o "$RUNNER_TEMP/uv.tar.gz" \
+            https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-unknown-linux-gnu.tar.gz
+          echo "e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
+          install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # Install without the deploy seed in scope and with install scripts
-      # disabled, so a malicious transitive dependency cannot run an install
-      # hook that reads the sudo-capable chain key.
-      - name: Install deploy deps
+      # Install without the deploy seed in scope, so a build or dependency hook
+      # cannot read the sudo-capable PQ deploy mnemonic.
+      - name: Install deploy SDK
         if: steps.guard.outputs.should_deploy == 'true'
-        working-directory: .github/scripts/deploy
-        run: npm ci --ignore-scripts
+        working-directory: sdk/python
+        run: uv sync --frozen --no-dev
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
-        working-directory: .github/scripts/deploy
+        working-directory: sdk/python
         env:
-          # Sudo-capable devnet deploy key, stored in the devnet environment.
-          DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
+          # Mnemonic for the ML-DSA-44 PQ key bound to devnet's Sudo account,
+          # stored in the devnet environment.
+          DEVNET_DEPLOY_SEED: ${{ secrets.DEVNET_DEPLOY_SEED }}
         run: |
-          node deploy-wasm.js ${{ env.DEVNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          uv run --no-sync python ../../.github/scripts/deploy/deploy-wasm-pq.py \
+            "${{ env.DEVNET_WS }}" \
+            "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
 
       - name: Verify on-chain spec_version
         if: steps.guard.outputs.should_deploy == 'true'

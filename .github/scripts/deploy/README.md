@@ -7,7 +7,8 @@ member of the sudo multisig (the "triumvirate").
 
 | Script | Purpose |
 | ------ | ------- |
-| `deploy-wasm.js` | Direct sudo upgrade for chains where CI holds the sudo key (devnet, testnet, local mainnet clones). Used by `release-train.yml`. |
+| `deploy-wasm.js` | Direct sudo upgrade for chains where CI holds an sr25519 sudo key (testnet, local mainnet clones). Used by `release-train.yml`. |
+| `deploy-wasm-pq.py` | Direct PQ-signed (ML-DSA-44) sudo upgrade for devnet using the Python SDK. Used by `release-train.yml`. |
 | `propose-upgrade-multisig.js` | CI's half of the mainnet deployment multisig proposal. Used by `release-train.yml`. |
 | `approve-upgrade-multisig.js` | Library for triumvirate first-signer approvals (legacy path); not run directly. |
 | `prod-approval.js` | Runs `approve-upgrade-multisig` with the production triumvirate signatories (legacy path). |
