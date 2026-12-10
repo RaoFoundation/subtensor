@@ -59,9 +59,10 @@ pub use subnets::emission_weights::{
     emission_fraction, emission_share_to_parts, normalize_tao_weight, root_emission_share,
 };
 
-/// Prevent an owner relationship from weakening a hotkey's authorization.
-/// `allows_coldkey_swap` must preserve the invariant established by
-/// `allows_owner`: swapping a coldkey must not weaken any of its hotkeys.
+/// Ownership and coldkey-swap policy for hotkeys.
+/// `allows_owner` gates associating or assigning a hotkey to a coldkey.
+/// `allows_coldkey_swap` gates moving an existing coldkey's relationships to a
+/// new coldkey and must not weaken protected accounts.
 pub trait HotkeyOwnerPolicy<AccountId> {
     fn allows_owner(coldkey: &AccountId, hotkey: &AccountId) -> bool;
     fn allows_coldkey_swap(old: &AccountId, new: &AccountId) -> bool;

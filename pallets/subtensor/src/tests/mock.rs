@@ -11,9 +11,9 @@ use crate::utils::rate_limiting::TransactionType;
 use crate::*;
 pub use frame_support::traits::Imbalance;
 use frame_support::traits::{Contains, Everything, InsideBoth, InstanceFilter};
-use frame_support::weights::Weight;
 use frame_support::weights::constants::RocksDbWeight;
-use frame_support::{PalletId, derive_impl};
+use frame_support::weights::Weight;
+use frame_support::{derive_impl, PalletId};
 
 /// The bare `DispatchError` of a failed dispatch, with or without post-dispatch info.
 pub trait BareDispatchError {
@@ -54,17 +54,17 @@ use frame_support::{
     traits::{Hooks, PrivilegeCmp},
 };
 use frame_system as system;
-use frame_system::{EnsureRoot, RawOrigin, limits};
+use frame_system::{limits, EnsureRoot, RawOrigin};
 use pallet_commitments::pallet::Pallet as CommitmentsPallet;
 use pallet_subtensor_proxy as pallet_proxy;
 use pallet_subtensor_utility as pallet_utility;
 use scale_info::TypeInfo;
 use share_pool::SafeFloat;
-use sp_core::{ConstU64, Get, H256, U256, offchain::KeyTypeId};
+use sp_core::{offchain::KeyTypeId, ConstU64, Get, H256, U256};
 use sp_runtime::Perbill;
 use sp_runtime::{
-    BuildStorage, Percent,
     traits::{BlakeTwo256, IdentityLookup},
+    BuildStorage, Percent,
 };
 use sp_std::{
     cell::{Cell, RefCell},
@@ -75,7 +75,7 @@ use sp_tracing::tracing_subscriber;
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AuthorshipInfo, ConstTao, NetUid, TaoBalance};
 use subtensor_swap_interface::{Order, SwapHandler};
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[derive(TypeInfo)]
 pub struct TestMaxFields;
@@ -369,9 +369,9 @@ parameter_types! {
 
 pub struct MockHotkeyOwnerPolicy;
 impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
-    fn allows_owner(coldkey: &U256, hotkey: &U256) -> bool {
-        let protected = ProtectedOwnerAccounts::get();
-        !protected.contains(hotkey) || protected.contains(coldkey)
+    fn allows_owner(_coldkey: &U256, _hotkey: &U256) -> bool {
+        // Mirrors runtime: any coldkey may own any hotkey. Coldkey swaps stay gated.
+        true
     }
     fn allows_coldkey_swap(old: &U256, new: &U256) -> bool {
         let protected = ProtectedOwnerAccounts::get();
@@ -848,8 +848,8 @@ impl InstanceFilter<RuntimeCall> for subtensor_runtime_common::ProxyType {
 mod test_crypto {
     use super::KEY_TYPE;
     use sp_core::{
-        U256,
         sr25519::{Public as Sr25519Public, Signature as Sr25519Signature},
+        U256,
     };
     use sp_runtime::{
         app_crypto::{app_crypto, sr25519},

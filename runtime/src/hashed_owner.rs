@@ -1,12 +1,15 @@
-//! Ownership must preserve a protected hotkey's signature scheme.
-use crate::{AccountId, Runtime, hashed_auth::compatible_authority};
+//! Coldkey swaps must preserve a protected account's signature scheme. Owning,
+//! associating, or recreating a hotkey no longer requires matching strength.
+use crate::{hashed_auth::compatible_authority, AccountId, Runtime};
 use frame_support::weights::Weight;
 
 pub struct HashedHotkeyOwnerPolicy;
 
 impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy {
-    fn allows_owner(coldkey: &AccountId, hotkey: &AccountId) -> bool {
-        compatible_authority(hotkey, coldkey)
+    fn allows_owner(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {
+        // Jacob (2026-12-10): an ordinary coldkey may own a post-quantum hotkey.
+        // Coldkey swaps still use [`Self::allows_coldkey_swap`].
+        true
     }
 
     fn allows_coldkey_swap(old: &AccountId, new: &AccountId) -> bool {
@@ -219,10 +222,8 @@ mod tests {
                     .zip([[true, true, true], [false, true, true], [false, true, true]])
             {
                 for (authority, expected) in accounts.iter().zip(allowed) {
-                    assert_eq!(
-                        HashedHotkeyOwnerPolicy::allows_owner(authority, real),
-                        expected
-                    );
+                    // Ownership no longer requires matching strength.
+                    assert!(HashedHotkeyOwnerPolicy::allows_owner(authority, real));
                     assert_eq!(
                         HashedHotkeyOwnerPolicy::allows_coldkey_swap(real, authority),
                         expected
@@ -239,14 +240,19 @@ mod tests {
         });
     }
 
-    // PROTECTED_REGRESSION: a historical classical owner must not move a proof-migrated validator hotkey; changes require explicit human approval.
+    // PROTECTED_REGRESSION: ownership matching-strength rule removed by Jacob on
+    // 2026-12-10; this test now checks that a historical classical owner CAN swap a
+    // proof-migrated hotkey. Changes require explicit human approval.
     #[test]
-    fn classical_owner_cannot_swap_away_a_migrated_hotkey() {
+    fn classical_owner_can_swap_away_a_migrated_hotkey() {
+        use crate::{Balances, TaoBalance};
+        use frame_support::{assert_ok, traits::Currency};
         sp_io::TestExternalities::default().execute_with(|| {
             let owner = AccountId::new([31; 32]);
             let old = AccountId::new([32; 32]);
             let new = AccountId::new([33; 32]);
             pallet_subtensor::Owner::<Runtime>::insert(&old, &owner);
+            pallet_subtensor::OwnedHotkeys::<Runtime>::insert(&owner, vec![old.clone()]);
             pallet_hashed_accounts::Accounts::<Runtime>::insert(
                 &old,
                 pallet_hashed_accounts::AccountRecord {
@@ -260,16 +266,21 @@ mod tests {
                 },
             );
             pallet_pq_keys::MigratedAccounts::<Runtime>::insert(&old, ());
-            let result = crate::SubtensorModule::swap_hotkey_v2(
+            // Why the swap succeeds: allows_owner is now always true, so the classical
+            // owner passes ensure_hotkey_owner_policy for both keys. Remaining checks are
+            // ordinary ownership and paying the swap cost.
+            let _ = Balances::make_free_balance_be(&owner, TaoBalance::new(1_000_000_000_000));
+            assert!(HashedHotkeyOwnerPolicy::allows_owner(&owner, &old));
+            assert!(HashedHotkeyOwnerPolicy::allows_owner(&owner, &new));
+            assert_ok!(crate::SubtensorModule::swap_hotkey_v2(
                 crate::RuntimeOrigin::signed(owner.clone()),
                 old.clone(),
                 new.clone(),
                 None,
                 false,
-            );
-            assert!(matches!(result, Err(error) if error.error == pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation.into()));
-            assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&old), owner);
-            assert!(!pallet_subtensor::Owner::<Runtime>::contains_key(new));
+            ));
+            assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&new), owner);
+            assert!(pallet_subtensor::OwnedHotkeys::<Runtime>::get(&owner).contains(&new));
         });
     }
 
@@ -293,7 +304,8 @@ mod tests {
                     },
                 );
             }
-            assert!(!HashedHotkeyOwnerPolicy::allows_owner(
+            // Ownership may cross schemes; coldkey swaps and proxies may not.
+            assert!(HashedHotkeyOwnerPolicy::allows_owner(
                 &classical, &protected
             ));
             assert!(HashedHotkeyOwnerPolicy::allows_owner(
@@ -313,6 +325,32 @@ mod tests {
                 &protected,
                 &other_protected
             ));
+        });
+    }
+
+    #[test]
+    fn ordinary_coldkey_can_recreate_a_retired_protected_hotkey() {
+        use frame_support::assert_ok;
+        sp_io::TestExternalities::default().execute_with(|| {
+            let classical = AccountId::new([41; 32]);
+            let retired = AccountId::new([42; 32]);
+            pallet_hashed_accounts::Accounts::<Runtime>::insert(
+                &retired,
+                pallet_hashed_accounts::AccountRecord {
+                    descriptor: subtensor_hashed::Descriptor {
+                        version: 1,
+                        scheme: subtensor_hashed::Scheme::Sr25519,
+                        initial_commitment: [9; 32],
+                    },
+                    generation: 0,
+                    commitment: [9; 32],
+                },
+            );
+            assert!(HashedHotkeyOwnerPolicy::allows_owner(&classical, &retired));
+            assert_ok!(crate::SubtensorModule::create_account_if_non_existent(
+                &classical, &retired
+            ));
+            assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&retired), classical);
         });
     }
 }
