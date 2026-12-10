@@ -123,6 +123,153 @@ where
     }
 }
 
+/// Resolve the account, other than the signer, that a signed transaction's fee is
+/// charged to, or `None` when the signer pays its own fee.
+///
+/// This is the single definition of "someone else pays": [`ChargeTransactionPaymentWrapper`]
+/// charges the returned account, and `CheckNonce` admits a signer that has no account
+/// reference of its own only when this returns an account other than the signer. A
+/// proxy `RealPaysFee` opt-in takes precedence; otherwise an owned hotkey's coldkey pays
+/// for runtime-marked calls (see [`ColdkeyFeeCallFilter`]).
+///
+/// The storage it reads (`RealPaysFee`, at most [`MAX_REAL_PAYS_FEE_PROXY_DEPTH`] keys, or
+/// one `Owner` key; the two paths are mutually exclusive in cost) is budgeted once in
+/// [`ChargeTransactionPaymentWrapper`]'s `weight`. A repeated lookup of the same keys
+/// within one transaction is served from the storage overlay.
+pub(crate) fn resolve_sponsored_fee_payer<T>(
+    call: &RuntimeCallOf<T>,
+    signer: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_proxy::Config
+        + pallet_utility::Config
+        + pallet_subtensor::Config
+        + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+{
+    resolve_real_fee_payer::<T>(call, signer)
+        .or_else(|| extract_coldkey_fee_payer::<T>(call, signer))
+}
+
+/// Resolve the real account and inner call of an ordinary `proxy`.
+/// `proxy_announced` does not participate in fee propagation.
+fn resolve_proxy_call<T>(call: &RuntimeCallOf<T>) -> Option<(AccountIdOf<T>, &RuntimeCallOf<T>)>
+where
+    T: pallet_proxy::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>>,
+{
+    match T::unwrap_deposit_guard(call).is_sub_type()? {
+        pallet_proxy::Call::proxy { real, call, .. } => {
+            let real = LookupOf::<T>::lookup(real.clone()).ok()?;
+            Some((real, call.as_ref().into_ref()))
+        }
+        _ => None,
+    }
+}
+
+/// Determine who should pay the transaction fee for a proxy call.
+///
+/// Follow at most three proxy levels, retaining the nearest opted-in real.
+/// A homogeneous batch of proxies can supply the final level; lookup never
+/// descends into its items. Every hop requires RealPaysFee for its delegate.
+///
+/// Returns `None` if the signer should pay (no RealPaysFee opt-in).
+fn resolve_real_fee_payer<T>(
+    call: &RuntimeCallOf<T>,
+    signer: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+{
+    let (mut real, mut inner_call) = resolve_proxy_call::<T>(call)?;
+
+    if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&real, signer) {
+        return None;
+    }
+
+    for _ in 1..MAX_REAL_PAYS_FEE_PROXY_DEPTH {
+        let Some((inner_real, next_call)) = resolve_proxy_call::<T>(inner_call) else {
+            return resolve_batch_proxy_payer::<T>(inner_call, &real).or(Some(real));
+        };
+        if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, &real) {
+            break;
+        }
+
+        real = inner_real;
+        inner_call = next_call;
+    }
+
+    Some(real)
+}
+
+/// Check if an inner call is a batch where ALL items are proxy calls with the same real
+/// account, and that real account has opted in to pay.
+/// `outer_real` is used as the implicit delegate for `proxy` calls within the batch.
+fn resolve_batch_proxy_payer<T>(
+    inner_call: &RuntimeCallOf<T>,
+    outer_real: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+{
+    let calls: &Vec<<T as pallet_utility::Config>::RuntimeCall> = match inner_call.is_sub_type()? {
+        pallet_utility::Call::batch { calls }
+        | pallet_utility::Call::batch_all { calls }
+        | pallet_utility::Call::force_batch { calls } => calls,
+        _ => return None,
+    };
+
+    if calls.is_empty() {
+        return None;
+    }
+
+    let mut common_real: Option<AccountIdOf<T>> = None;
+
+    for call in calls.iter() {
+        let call_ref: &RuntimeCallOf<T> = call.into_ref();
+        let (inner_real, _) = resolve_proxy_call::<T>(call_ref)?;
+
+        match &common_real {
+            None => {
+                // Every item must have the same real and implicit delegate, so one
+                // RealPaysFee read covers the entire batch.
+                if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, outer_real) {
+                    return None;
+                }
+                common_real = Some(inner_real);
+            }
+            // All items must share the same real account.
+            Some(existing) if *existing != inner_real => return None,
+            _ => {}
+        }
+    }
+
+    common_real
+}
+
+/// Determine the coldkey that should pay the fee when a hotkey is the origin.
+///
+/// Returns `Some(coldkey)` only when the call is runtime-marked as coldkey-paid
+/// (via [`ColdkeyFeeCallFilter`]) and the signer (hotkey) has an owner. The coldkey
+/// covers the protocol fee only; the signer-chosen tip is dropped by the wrapper
+/// (see `validate`) so a hotkey cannot spend coldkey funds through the tip. Returns
+/// `None` otherwise, so the signer pays.
+fn extract_coldkey_fee_payer<T>(
+    call: &RuntimeCallOf<T>,
+    signer: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_subtensor::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+{
+    if !T::charges_coldkey(call) {
+        return None;
+    }
+
+    pallet_subtensor::Pallet::<T>::maybe_coldkey_for_hotkey(signer)
+}
+
 impl<
     T: Config
         + pallet_proxy::Config
@@ -136,121 +283,6 @@ where
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>> + Clone,
 {
-    /// Resolve the real account and inner call of an ordinary `proxy`.
-    /// `proxy_announced` does not participate in fee propagation.
-    fn resolve_proxy_call(call: &RuntimeCallOf<T>) -> Option<(AccountIdOf<T>, &RuntimeCallOf<T>)> {
-        match T::unwrap_deposit_guard(call).is_sub_type()? {
-            pallet_proxy::Call::proxy { real, call, .. } => {
-                let real = LookupOf::<T>::lookup(real.clone()).ok()?;
-                Some((real, call.as_ref().into_ref()))
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn sponsored_fee_payer(
-        call: &RuntimeCallOf<T>,
-        origin: &RuntimeOriginOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        Self::resolve_real_fee_payer(call, origin)
-            .or_else(|| Self::extract_coldkey_fee_payer(call, origin))
-    }
-
-    /// Determine who should pay the transaction fee for a proxy call.
-    ///
-    /// Follow at most three proxy levels, retaining the nearest opted-in real.
-    /// A homogeneous batch of proxies can supply the final level; lookup never
-    /// descends into its items. Every hop requires RealPaysFee for its delegate.
-    ///
-    /// Returns `None` if the signer should pay (no RealPaysFee opt-in).
-    fn resolve_real_fee_payer(
-        call: &RuntimeCallOf<T>,
-        origin: &RuntimeOriginOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        let signer = origin.as_system_origin_signer()?;
-        let (mut real, mut inner_call) = Self::resolve_proxy_call(call)?;
-
-        if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&real, signer) {
-            return None;
-        }
-
-        for _ in 1..MAX_REAL_PAYS_FEE_PROXY_DEPTH {
-            let Some((inner_real, next_call)) = Self::resolve_proxy_call(inner_call) else {
-                return Self::resolve_batch_proxy_payer(inner_call, &real).or(Some(real));
-            };
-            if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, &real) {
-                break;
-            }
-
-            real = inner_real;
-            inner_call = next_call;
-        }
-
-        Some(real)
-    }
-
-    /// Check if an inner call is a batch where ALL items are proxy calls with the same real
-    /// account, and that real account has opted in to pay.
-    /// `outer_real` is used as the implicit delegate for `proxy` calls within the batch.
-    fn resolve_batch_proxy_payer(
-        inner_call: &RuntimeCallOf<T>,
-        outer_real: &AccountIdOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        let calls: &Vec<<T as pallet_utility::Config>::RuntimeCall> =
-            match inner_call.is_sub_type()? {
-                pallet_utility::Call::batch { calls }
-                | pallet_utility::Call::batch_all { calls }
-                | pallet_utility::Call::force_batch { calls } => calls,
-                _ => return None,
-            };
-
-        if calls.is_empty() {
-            return None;
-        }
-
-        let mut common_real: Option<AccountIdOf<T>> = None;
-
-        for call in calls.iter() {
-            let call_ref: &RuntimeCallOf<T> = call.into_ref();
-            let (inner_real, _) = Self::resolve_proxy_call(call_ref)?;
-
-            match &common_real {
-                None => {
-                    // Every item must have the same real and implicit delegate, so one
-                    // RealPaysFee read covers the entire batch.
-                    if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, outer_real) {
-                        return None;
-                    }
-                    common_real = Some(inner_real);
-                }
-                // All items must share the same real account.
-                Some(existing) if *existing != inner_real => return None,
-                _ => {}
-            }
-        }
-
-        common_real
-    }
-
-    /// Determine the coldkey that should pay the fee when a hotkey is the origin.
-    ///
-    /// Returns `Some(coldkey)` only when the call is runtime-marked as coldkey-paid
-    /// (via [`ColdkeyFeeCallFilter`]) and the signer (hotkey) has an owner. The coldkey
-    /// covers the protocol fee only; the signer-chosen tip is dropped by the caller
-    /// (see `validate`) so a hotkey cannot spend coldkey funds through the tip. Returns
-    /// `None` otherwise, so the signer pays.
-    fn extract_coldkey_fee_payer(
-        call: &RuntimeCallOf<T>,
-        origin: &RuntimeOriginOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        if !T::charges_coldkey(call) {
-            return None;
-        }
-
-        let signer = origin.as_system_origin_signer()?;
-        pallet_subtensor::Pallet::<T>::maybe_coldkey_for_hotkey(signer)
-    }
-
     /// Whether the transaction is signed by the sudo key.
     ///
     /// One read of a single storage value, made only for Operational calls;
@@ -330,7 +362,10 @@ where
         // does not buy priority in this wrapper (priority is overridden above), and billing it
         // to another account would let the signer spend that account's funds without limit,
         // regardless of what the proxy type allows. Only a self-paying signer keeps its tip.
-        let (fee_origin, tip) = if let Some(payer) = Self::sponsored_fee_payer(call, &origin) {
+        let sponsor = origin
+            .as_system_origin_signer()
+            .and_then(|signer| resolve_sponsored_fee_payer::<T>(call, signer));
+        let (fee_origin, tip) = if let Some(payer) = sponsor {
             (frame_system::RawOrigin::Signed(payer).into(), Zero::zero())
         } else {
             (origin.clone(), self.inner.tip())
