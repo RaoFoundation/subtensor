@@ -507,14 +507,18 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// What `open_short(netuid, q, ..)` would do on the pool as it is now, or the error it
-    /// would fail with before it reads the caller: the checks on the switch, the subnet,
-    /// the size, the supply cap, the minimum size and the open-interest cap. The sale is
-    /// run and rolled back.
+    /// What `open_short(netuid, q, ..)` would do, or the error it would fail with before it
+    /// reads the caller: the checks on the switch, the subnet, the size, the supply cap,
+    /// the minimum size and the open-interest cap. The checks read the same start-of-block
+    /// pool the open reads (spot, slow cover price, and the 1% L+P limit). The sale is run
+    /// and rolled back.
     pub fn quote_open_short(netuid: NetUid, q: u64) -> Result<OpenQuote, DispatchError> {
         with_transaction(|| {
             let quote = (|| {
                 Self::ensure_open_allowed(netuid)?;
+                // Same pool the open's checks read: a trade earlier in this block must not
+                // move the preview's size, cover, or open-interest cap.
+                let pool = Self::block_start_pool(netuid).ok_or(Error::<T>::ShortingDisabled)?;
                 let sale = Self::fund_and_check(
                     netuid,
                     crate::ShortFunding::<T>::get(),
@@ -522,7 +526,7 @@ impl<T: Config> Pallet<T> {
                     0,
                     &ShortParamsStore::<T>::get(),
                     &LendingParamsStore::<T>::get(),
-                    &Self::live_pool(netuid),
+                    &pool,
                 )?;
                 let cover = sale.cover.ok_or(Error::<T>::Overflow)?;
                 Ok(OpenQuote {
