@@ -39,6 +39,13 @@ on:
           must keep the names distinct.
         type: string
         default: core-dist
+      linux-x86_64-runner:
+        description: >-
+          JSON runs-on value for the Linux x86_64 leg. Defaults to the
+          self-hosted release runner; pull request callers pass a
+          GitHub-hosted label so PR code never runs on it.
+        type: string
+        default: '["self-hosted","fireactions-turbo-8"]'
 
 jobs:
   linux:
@@ -55,7 +62,7 @@ jobs:
       matrix:
         include:
           - target: x86_64
-            runner: [self-hosted, fireactions-turbo-8]
+            runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
           - target: aarch64
             runner: ubuntu-24.04-arm
     steps:

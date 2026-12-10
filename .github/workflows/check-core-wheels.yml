@@ -31,3 +31,5 @@ jobs:
     uses: ./.github/workflows/build-core-wheels.yml
     with:
       artifact-prefix: pr-core-dist
+      # GitHub-hosted: PR code must not run on the self-hosted release runners.
+      linux-x86_64-runner: '"ubuntu-24.04"'
