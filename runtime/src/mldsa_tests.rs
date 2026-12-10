@@ -1110,6 +1110,8 @@ fn mech_weight_delegate_allows_classical_and_pq_delegates() {
         let mecid = subtensor_runtime_common::MechId::MAIN;
         SubtensorModule::init_new_network(netuid, 100);
         pallet_subtensor::CommitRevealWeightsEnabled::<Runtime>::insert(netuid, false);
+        // Several set_weights calls in one test: disable the per-hotkey rate limit.
+        pallet_subtensor::WeightsSetRateLimit::<Runtime>::insert(netuid, 0u64);
         let pq_hotkey = register(61);
         let pq_delegate = register(62);
         let classical_delegate = AccountId::from(pair(63).public());

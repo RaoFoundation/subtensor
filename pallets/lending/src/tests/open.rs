@@ -458,7 +458,7 @@ fn check_8_the_open_interest_cap_on_the_live_pool() {
             u64::MAX
         ));
         assert_noop!(
-            open(eve.clone(), netuid, q, COLLATERAL, 0),
+            open(eve, netuid, q, COLLATERAL, 0),
             Error::<Test>::ShortInterestCapExceeded
         );
         // From the next block the freed room is available.
@@ -550,7 +550,7 @@ fn check_8_a_close_cannot_reuse_its_room_in_the_same_block() {
         let eve = U256::from(2_000);
         fund(&eve, START_BALANCE);
         assert_noop!(
-            open(eve.clone(), netuid, q, COLLATERAL, 0),
+            open(eve, netuid, q, COLLATERAL, 0),
             Error::<Test>::ShortInterestCapExceeded
         );
         // Close one: room stays reserved for the rest of this block.
@@ -565,7 +565,7 @@ fn check_8_a_close_cannot_reuse_its_room_in_the_same_block() {
             freed
         );
         assert_noop!(
-            open(eve.clone(), netuid, q, COLLATERAL, 0),
+            open(eve, netuid, q, COLLATERAL, 0),
             Error::<Test>::ShortInterestCapExceeded
         );
         // Next block: the closed count clears and the reopen fits.
