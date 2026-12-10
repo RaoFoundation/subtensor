@@ -10,6 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 
 use core::num::NonZeroU64;
 
+pub mod authority_codec_migration;
 pub mod check_mortality;
 pub mod check_nonce;
 pub mod check_nonzero_sender;
@@ -36,7 +37,7 @@ use codec::{Compact, Decode, Encode};
 use ethereum::AuthorizationList;
 use frame_support::{
     PalletId,
-    dispatch::DispatchResult,
+    dispatch::{DispatchErrorWithPostInfo, DispatchResult, PostDispatchInfo},
     genesis_builder_helper::{build_state, get_preset},
     pallet_prelude::Get,
     traits::{Contains, InsideBoth, LinearStoragePrice, fungible::HoldConsideration},
@@ -64,13 +65,9 @@ use pallet_subtensor_utility as pallet_utility;
 use runtime_common::prod_or_fast;
 use safe_math::FixedExt;
 use sp_api::impl_runtime_apis;
-use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_babe::BabeConfiguration;
 use sp_consensus_babe::BabeEpochConfiguration;
-use sp_core::{
-    H160, H256, OpaqueMetadata, U256,
-    crypto::{ByteArray, KeyTypeId},
-};
+use sp_core::{H160, H256, OpaqueMetadata, U256, crypto::KeyTypeId};
 use sp_runtime::{
     AccountId32, ApplyExtrinsicResult, ConsensusEngineId, Cow, Percent, generic, impl_opaque_keys,
     traits::{
@@ -88,6 +85,7 @@ use sp_version::NativeVersion;
 use sp_version::RuntimeVersion;
 use stp_shield::ShieldedTransaction;
 use substrate_fixed::types::U64F64;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
 use subtensor_precompiles::Precompiles;
 use subtensor_runtime_common::{AlphaBalance, AuthorshipInfo, TaoBalance, time::*, *};
 use subtensor_swap_interface::{Order, SwapHandler};
@@ -132,7 +130,7 @@ use pallet_evm::{
 
 // Drand
 impl pallet_drand::Config for Runtime {
-    type AuthorityId = pallet_drand::crypto::TestAuthId;
+    type AuthorityId = pallet_drand::crypto::RuntimeAuthId;
     type Verifier = pallet_drand::verifier::QuicknetVerifier;
     type UnsignedPriority = ConstU64<{ 1 << 20 }>;
     type HttpFetchTimeout = ConstU64<1_000>;
@@ -148,16 +146,26 @@ pub struct FindAuraAuthors;
 impl pallet_shield::FindAuthors<Runtime> for FindAuraAuthors {
     fn find_current_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
-        let author_index = *slot % authorities.len() as u64;
+        let authorities = Aura::authorities_for_slot(slot).into_inner();
+        let author_index = *slot % NonZeroU64::new(authorities.len() as u64)?;
+
+        authorities.get(author_index as usize).cloned()
+    }
+
+    fn find_next_author() -> Option<AuraId> {
+        let slot = Aura::current_slot_from_digests()?.checked_add(1)?;
+        let authorities =
+            Aura::authorities_for_slot(sp_consensus_aura::Slot::from(slot)).into_inner();
+        let author_index = slot % NonZeroU64::new(authorities.len() as u64)?;
 
         authorities.get(author_index as usize).cloned()
     }
 
     fn find_next_next_author() -> Option<AuraId> {
         let slot = Aura::current_slot_from_digests()?.checked_add(2)?;
-        let authorities = pallet_aura::Authorities::<Runtime>::get().into_inner();
-        let author_index = slot % authorities.len() as u64;
+        let authorities =
+            Aura::authorities_for_slot(sp_consensus_aura::Slot::from(slot)).into_inner();
+        let author_index = slot % NonZeroU64::new(authorities.len() as u64)?;
 
         authorities.get(author_index as usize).cloned()
     }
@@ -202,6 +210,7 @@ impl pallet_hashed_accounts::Config for Runtime {
     #[cfg(test)]
     type WeightInfo = hashed_auth::TestWeights;
     type OnRegister = hashed_auth::OnHashedRegistered;
+    type ExternalPqAuthority = hashed_auth::PqKeysExternalAuthority;
 }
 
 parameter_types! {
@@ -260,10 +269,12 @@ pub mod opaque {
     // Opaque block identifier type.
     pub type BlockId = generic::BlockId<Block>;
 
+    // Keep the v498 session bundle for classical validator provisioning.
+    // Tagged PQ keys are provisioned through author_generatePqConsensusKeys.
     impl_opaque_keys! {
         pub struct SessionKeys {
-            pub aura: Aura,
-            pub grandpa: Grandpa,
+            pub aura: sp_consensus_aura::sr25519::AuthorityId,
+            pub grandpa: fg_primitives::SessionAuthorityId,
         }
     }
 }
@@ -280,10 +291,10 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 499,
+    spec_version: 500,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
-    transaction_version: 2,
+    transaction_version: 3,
     system_version: 1,
 };
 
@@ -341,7 +352,10 @@ impl Contains<RuntimeCall> for NoNestingCallFilter {
 
 impl frame_system::Config for Runtime {
     // The basic call filter to use in dispatchable.
-    type BaseCallFilter = InsideBoth<SafeMode, NoNestingCallFilter>;
+    type BaseCallFilter = InsideBoth<
+        SafeMode,
+        InsideBoth<NoNestingCallFilter, evm_origin::FrozenClassicalEvmCallFilter>,
+    >;
     // Block & extrinsics weights: base values and limits.
     type BlockWeights = BlockWeights;
     // The maximum length of a block (in bytes).
@@ -549,17 +563,58 @@ impl pallet_alpha_assets::Config for Runtime {}
 
 // Implement AuthorshipInfo trait for Runtime to satisfy pallet transaction
 // fee OnUnbalanced trait bounds
+fn aura_authority_account(
+    authority_id: &AuraId,
+    slot: Option<sp_consensus_aura::Slot>,
+) -> Option<AccountId32> {
+    AdminUtils::resolve_authority_account(authority_id, slot)
+}
+
+parameter_types! {
+    // A replacement made during execution is effective for child slots. Remember the
+    // sealing account (including an unmapped author) before the first replacement.
+    storage AuraRotationBlockAuthor: Option<(BlockNumber, sp_consensus_aura::Slot, Option<AccountId32>)> = None;
+}
+
+fn rotation_block_author(slot: sp_consensus_aura::Slot) -> Option<Option<AccountId32>> {
+    let (number, saved_slot, account) = AuraRotationBlockAuthor::get()?;
+    (saved_slot == slot && System::block_number() == number).then_some(account)
+}
+
+fn roster_author_account(slot: sp_consensus_aura::Slot) -> Option<AccountId32> {
+    let authorities = Aura::authorities_for_slot(slot);
+    let index = *slot % NonZeroU64::new(authorities.len() as u64)?;
+    aura_authority_account(authorities.get(index as usize)?, Some(slot))
+}
+
+fn block_author_account(slot: sp_consensus_aura::Slot) -> Option<AccountId32> {
+    rotation_block_author(slot).unwrap_or_else(|| roster_author_account(slot))
+}
+
+fn fallback_author_account<'a, F: FindAuthor<u32>>(
+    digests: impl IntoIterator<Item = (ConsensusEngineId, &'a [u8])> + 'a,
+) -> Option<AccountId32> {
+    let index = F::find_author(digests)?;
+    aura_authority_account(
+        pallet_aura::Authorities::<Runtime>::get().get(index as usize)?,
+        None,
+    )
+}
+
 pub struct BlockAuthorFromAura<F>(core::marker::PhantomData<F>);
 
 impl<F: FindAuthor<u32>> BlockAuthorFromAura<F> {
     pub fn get_block_author() -> Option<AccountId32> {
-        let binding = frame_system::Pallet::<Runtime>::digest();
-        let digest_logs = binding.logs();
-        let author_index = F::find_author(digest_logs.iter().filter_map(|d| d.as_pre_runtime()))?;
-        let authority_id = pallet_aura::Authorities::<Runtime>::get()
-            .get(author_index as usize)?
-            .clone();
-        Some(AccountId32::new(authority_id.to_raw_vec().try_into().ok()?))
+        if let Some(slot) = Aura::current_slot_from_digests() {
+            return block_author_account(slot);
+        }
+        let digest = System::digest();
+        fallback_author_account::<F>(
+            digest
+                .logs()
+                .iter()
+                .filter_map(|item| item.as_pre_runtime()),
+        )
     }
 }
 
@@ -596,6 +651,19 @@ impl pallet_sudo::Config for Runtime {
     type RuntimeCall = RuntimeCall;
 
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Runtime>;
+
+    fn ensure_key_change(successor: Option<&AccountId>) -> sp_runtime::DispatchResult {
+        if pallet_pq_keys::EcFrozen::<Runtime>::get() {
+            hashed_auth::ensure_freeze_sudo(successor)?;
+        }
+        Ok(())
+    }
+}
+
+impl check_nonce::SudoFeeBypass<AccountId, RuntimeCall> for Runtime {
+    fn is_sudo_fee_exempt(account: &AccountId, call: &RuntimeCall) -> bool {
+        hashed_auth::is_active_sudo_call(account, call)
+    }
 }
 
 parameter_types! {
@@ -619,6 +687,7 @@ impl pallet_multisig::Config for Runtime {
     type WeightInfo = pallet_multisig::weights::SubstrateWeight<Runtime>;
     type BlockNumberProvider = System;
     type SafeDerivationWeight = SafeDerivationWeight;
+    type AccountPolicy = hashed_auth::HashedMultisigPolicy;
 }
 
 /// Weight for bounded off-curve composite account derivation.
@@ -1202,27 +1271,98 @@ use crate::transaction_payment_wrapper::ChargeTransactionPaymentWrapper;
 use sp_runtime::BoundedVec;
 
 pub struct AuraPalletIntrf;
+impl pallet_pq_keys::Config for Runtime {
+    type BindGuard = hashed_auth::PqBindingGuard;
+    type RotatingAccountBinder = hashed_auth::PqBindingGuard;
+    type MigrationAccountState = hashed_auth::PqMigrationAccountState;
+    type EvmAddressMapping = evm_origin::HashedAddressMapping;
+    fn h160_binding_account(address: sp_core::H160) -> Option<AccountId> {
+        if evm_origin::hashed_owner(&address).is_some() {
+            return None;
+        }
+        Some(<evm_origin::HashedAddressMapping as pallet_evm::AddressMapping<
+            AccountId,
+        >>::into_account_id(address))
+    }
+    type MigrationProofVerifier = pallet_pq_keys::Risc0Verifier;
+    type FreezeOrigin = EnsureRoot<AccountId>;
+    type MaxPqPublicKeyLen = ConstU32<1952>;
+    type MaxMigrationProofLen = ConstU32<262144>;
+    type MaxMigrationsPerBlock = ConstU32<4>;
+    type MigrationLongevity = ConstU64<16>;
+    type MigrationPriority = ConstU64<1000>;
+    type FrozenEcAllowedCalls = proxy_filters::FrozenEcAllowedCalls;
+    type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
+}
+
 impl pallet_admin_utils::AuraInterface<AuraId, ConstU32<32>> for AuraPalletIntrf {
     fn change_authorities(new: BoundedVec<AuraId, ConstU32<32>>) {
+        if let Some(slot) = Aura::current_slot_from_digests()
+            && rotation_block_author(slot).is_none()
+        {
+            AuraRotationBlockAuthor::set(&Some((
+                System::block_number(),
+                slot,
+                roster_author_account(slot),
+            )));
+        }
         Aura::change_authorities(new);
+        MevShield::on_authorities_changed();
+    }
+
+    fn schedule_authorities_change(
+        activate_at: pallet_admin_utils::Slot,
+        new: BoundedVec<AuraId, ConstU32<32>>,
+    ) -> bool {
+        let scheduled = Aura::schedule_authorities_change(activate_at, new);
+        if scheduled {
+            MevShield::on_authorities_changed();
+        }
+        scheduled
+    }
+
+    fn cancel_scheduled_authorities_change() {
+        Aura::cancel_scheduled_authorities_change();
+        MevShield::on_authorities_changed();
+    }
+
+    fn pending_authorities() -> Option<(pallet_admin_utils::Slot, BoundedVec<AuraId, ConstU32<32>>)>
+    {
+        Aura::pending_authorities()
+    }
+
+    fn authorities() -> BoundedVec<AuraId, ConstU32<32>> {
+        pallet_aura::Authorities::<Runtime>::get()
+    }
+
+    fn current_slot() -> pallet_admin_utils::Slot {
+        pallet_aura::CurrentSlot::<Runtime>::get()
     }
 }
 
 pub struct GrandpaInterfaceImpl;
 impl pallet_admin_utils::GrandpaInterface<Runtime> for GrandpaInterfaceImpl {
+    fn authorities() -> sp_consensus_grandpa::AuthorityList {
+        Grandpa::grandpa_authorities()
+    }
+
+    fn current_set_id() -> u64 {
+        Grandpa::current_set_id()
+    }
+
+    fn has_pending_change() -> bool {
+        pallet_grandpa::PendingChange::<Runtime>::exists()
+    }
+
     fn schedule_change(
         next_authorities: Vec<(pallet_grandpa::AuthorityId, u64)>,
         in_blocks: BlockNumber,
         forced: Option<BlockNumber>,
     ) -> sp_runtime::DispatchResult {
-        let next_set_id = Grandpa::current_set_id()
+        Grandpa::current_set_id()
             .checked_add(1)
             .ok_or(sp_runtime::ArithmeticError::Overflow)?;
-        Grandpa::schedule_change(next_authorities, in_blocks, forced)?;
-        // This runtime does not use pallet-session, so mirror the bookkeeping performed by
-        // pallet-grandpa's session handler after it successfully schedules an authority change.
-        pallet_grandpa::CurrentSetId::<Runtime>::put(next_set_id);
-        Ok(())
+        Grandpa::schedule_change(next_authorities, in_blocks, forced)
     }
 }
 
@@ -1262,16 +1402,22 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
     where
         I: 'a + IntoIterator<Item = (ConsensusEngineId, &'a [u8])>,
     {
-        if let Some(author_index) = F::find_author(digests) {
-            pallet_aura::Authorities::<Runtime>::get()
-                .get(author_index as usize)
-                .and_then(|authority_id| {
-                    let raw_vec = authority_id.to_raw_vec();
-                    raw_vec.get(4..24).map(H160::from_slice)
-                })
-        } else {
-            None
-        }
+        let digests: Vec<(ConsensusEngineId, &'a [u8])> = digests.into_iter().collect();
+        let slot = digests
+            .iter()
+            .find_map(|(id, data)| {
+                (*id == sp_consensus_aura::AURA_ENGINE_ID)
+                    .then(|| sp_consensus_aura::Slot::decode(&mut &data[..]).ok())
+                    .flatten()
+            })
+            .or_else(Aura::current_slot_from_digests);
+        let account = match slot {
+            Some(slot) => block_author_account(slot),
+            None => fallback_author_account::<F>(digests),
+        }?;
+        AsRef::<[u8]>::as_ref(&account)
+            .get(4..24)
+            .map(H160::from_slice)
     }
 }
 
@@ -1348,13 +1494,19 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
     }
 }
 
+impl subtensor_precompiles::EcFreezePolicy for Runtime {
+    fn value_movement_frozen() -> bool {
+        evm_origin::classical_value_movement_frozen()
+    }
+}
+
 impl pallet_evm::Config for Runtime {
     type FeeCalculator = BaseFee;
     type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
     type WeightPerGas = WeightPerGas;
     type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
     type CallOrigin = evm_origin::EnsureAddressTruncatedNonZero;
-    type WithdrawOrigin = evm_origin::EnsureAddressTruncatedNonZero;
+    type WithdrawOrigin = evm_origin::EnsureWithdrawAddressTruncatedNonZero;
     type AddressMapping = evm_origin::HashedAddressMapping;
     type Currency = Balances;
     type PrecompilesType = Precompiles<Runtime>;
@@ -1456,7 +1608,13 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 
     fn check_self_contained(&self) -> Option<Result<Self::SignedInfo, TransactionValidityError>> {
         match self {
-            RuntimeCall::Ethereum(call) => call.check_self_contained(),
+            RuntimeCall::Ethereum(call) => call.check_self_contained().map(|result| {
+                result.and_then(|info| {
+                    evm_origin::ensure_legacy_ethereum_allowed(&info)?;
+                    evm_origin::ensure_frozen_call_value_allowed(call)?;
+                    Ok(info)
+                })
+            }),
             _ => None,
         }
     }
@@ -1468,7 +1626,15 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         len: usize,
     ) -> Option<TransactionValidity> {
         match self {
-            RuntimeCall::Ethereum(call) => call.validate_self_contained(info, dispatch_info, len),
+            RuntimeCall::Ethereum(call) => {
+                if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else if let Err(error) = evm_origin::ensure_frozen_call_value_allowed(call) {
+                    Some(Err(error))
+                } else {
+                    call.validate_self_contained(info, dispatch_info, len)
+                }
+            }
             _ => None,
         }
     }
@@ -1481,7 +1647,13 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
     ) -> Option<Result<(), TransactionValidityError>> {
         match self {
             RuntimeCall::Ethereum(call) => {
-                call.pre_dispatch_self_contained(info, dispatch_info, len)
+                if let Err(error) = evm_origin::ensure_legacy_ethereum_allowed(info) {
+                    Some(Err(error))
+                } else if let Err(error) = evm_origin::ensure_frozen_call_value_allowed(call) {
+                    Some(Err(error))
+                } else {
+                    call.pre_dispatch_self_contained(info, dispatch_info, len)
+                }
             }
             _ => None,
         }
@@ -1492,11 +1664,20 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         info: Self::SignedInfo,
     ) -> Option<sp_runtime::DispatchResultWithInfo<PostDispatchInfoOf<Self>>> {
         match self {
-            RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }) => Some(
-                RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }).dispatch(
-                    RuntimeOrigin::from(pallet_ethereum::RawOrigin::EthereumTransaction(info)),
-                ),
-            ),
+            RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }) => {
+                if evm_origin::ensure_legacy_ethereum_allowed(&info).is_err() {
+                    return Some(Err(DispatchErrorWithPostInfo {
+                        post_info: PostDispatchInfo::default(),
+                        error: sp_runtime::DispatchError::BadOrigin,
+                    }));
+                }
+                Some(
+                    RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction })
+                        .dispatch(RuntimeOrigin::from(
+                            pallet_ethereum::RawOrigin::EthereumTransaction(info),
+                        )),
+                )
+            }
             _ => None,
         }
     }
@@ -1515,7 +1696,57 @@ parameter_types! {
     pub const MaxContributors: u32 = 500;
 }
 
+pub struct CrowdloanFinalizationCalls;
+
+impl Contains<RuntimeCall> for CrowdloanFinalizationCalls {
+    fn contains(call: &RuntimeCall) -> bool {
+        use pallet_subtensor::Call as SubtensorCall;
+        use pallet_utility::Call as UtilityCall;
+
+        // Creation charges the stored call's dispatch weight. Only walk wrappers
+        // that include the child's weight or meter their entire encoded call.
+        // Execution enforces the policy even through opaque or unchecked wrappers.
+        match call {
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::register { .. }
+                | SubtensorCall::burned_register { .. }
+                | SubtensorCall::register_limit { .. },
+            ) => false,
+            RuntimeCall::Utility(
+                UtilityCall::batch { calls }
+                | UtilityCall::batch_all { calls }
+                | UtilityCall::force_batch { calls },
+            ) => calls.iter().all(Self::contains),
+            RuntimeCall::Utility(UtilityCall::if_else { main, fallback }) => {
+                Self::contains(main) && Self::contains(fallback)
+            }
+            RuntimeCall::Utility(
+                UtilityCall::as_derivative { call, .. }
+                | UtilityCall::as_safe_derivative { call, .. }
+                | UtilityCall::as_protected_derivative { call, .. }
+                | UtilityCall::dispatch_as { call, .. }
+                | UtilityCall::dispatch_as_fallible { call, .. },
+            )
+            | RuntimeCall::Proxy(
+                pallet_proxy::Call::proxy { call, .. }
+                | pallet_proxy::Call::proxy_announced { call, .. },
+            )
+            | RuntimeCall::Multisig(
+                pallet_multisig::Call::as_multi { call, .. }
+                | pallet_multisig::Call::as_multi_safe { call, .. }
+                | pallet_multisig::Call::as_multi_threshold_1 { call, .. }
+                | pallet_multisig::Call::as_multi_threshold_1_safe { call, .. },
+            )
+            | RuntimeCall::Sudo(
+                pallet_sudo::Call::sudo { call, .. } | pallet_sudo::Call::sudo_as { call, .. },
+            ) => Self::contains(call),
+            _ => true,
+        }
+    }
+}
+
 impl pallet_crowdloan::Config for Runtime {
+    type FinalizationCallFilter = CrowdloanFinalizationCalls;
     type PalletId = CrowdloanPalletId;
     type RuntimeCall = RuntimeCall;
     type Currency = Balances;
@@ -1524,6 +1755,9 @@ impl pallet_crowdloan::Config for Runtime {
     type MinimumDeposit = MinimumDeposit;
     type AbsoluteMinimumContribution = AbsoluteMinimumContribution;
     type MinimumBlockDuration = MinimumBlockDuration;
+    fn is_finalization_call_allowed(call: &RuntimeCall) -> bool {
+        proxy_filters::crowdloan_finalization_call_allowed(call)
+    }
     type MaximumBlockDuration = MaximumBlockDuration;
     type RefundContributorsLimit = RefundContributorsLimit;
     type MaxContributors = MaxContributors;
@@ -1555,17 +1789,53 @@ impl frame_support::traits::UnixTime for LimitOrdersUnixTime {
 }
 
 pub struct LimitOrderSignerFilter;
+pub struct AuthenticatedLimitOrderSignerFilter;
+impl frame_support::traits::Contains<AccountId> for AuthenticatedLimitOrderSignerFilter {
+    fn contains(signer: &AccountId) -> bool {
+        !pallet_pq_keys::EcFrozen::<Runtime>::get()
+            || hashed_auth::account_active_during_freeze(signer)
+    }
+}
+
 impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
         !HashedAccounts::is_protected(signer)
+            && !HashedAccounts::is_stateless_pq_authority(signer)
+            && PqKeys::is_ec_allowed(signer)
     }
+}
+
+impl pallet_limit_orders::OwnerAuthPolicy<AccountId> for LimitOrderSignerFilter {
+    fn allows(owner: &AccountId) -> bool {
+        <Self as frame_support::traits::Contains<AccountId>>::contains(owner)
+    }
+}
+
+// PROTECTED_REGRESSION: bound order owners cannot use classical owner authorization; changes require explicit human approval.
+#[test]
+fn pq_bound_order_owners_require_pq_authorization() {
+    use frame_support::traits::Contains;
+    sp_io::TestExternalities::default().execute_with(|| {
+        let signer = AccountId::new([72; 32]);
+        assert!(LimitOrderSignerFilter::contains(&signer));
+        pallet_pq_keys::PqCommitmentOf::<Runtime>::insert(
+            &signer,
+            pallet_pq_keys::KeyCommitment {
+                alg: pallet_pq_keys::KeyAlg::P384Rolling,
+                hash: Hash::repeat_byte(1),
+            },
+        );
+        assert!(!LimitOrderSignerFilter::contains(&signer));
+    });
 }
 
 impl pallet_limit_orders::Config for Runtime {
     type SwapInterface = SubtensorModule;
     type OrderSignerFilter = LimitOrderSignerFilter;
+    type AuthenticatedOrderSignerFilter = AuthenticatedLimitOrderSignerFilter;
+    type OwnerAuthPolicy = LimitOrderSignerFilter;
     #[cfg(feature = "runtime-benchmarks")]
     type TimeProvider = LimitOrdersUnixTime;
     #[cfg(not(feature = "runtime-benchmarks"))]
@@ -1715,6 +1985,7 @@ construct_runtime!(
         AlphaAssets: pallet_alpha_assets = 31,
         LimitOrders: pallet_limit_orders = 32,
         HashedAccounts: pallet_hashed_accounts = 33,
+        PqKeys: pallet_pq_keys = 34,
     }
 );
 
@@ -1740,6 +2011,7 @@ pub type CustomTxExtension<const AUTHORIZED: bool = false> = (
     pallet_shield::CheckShieldedTxValidity<Runtime>,
     pallet_subtensor::SubtensorTransactionExtension<Runtime>,
     pallet_drand::drand_priority::DrandPriority<Runtime>,
+    pallet_pq_keys::CheckPqBinding<Runtime>,
 );
 pub type TxExtension<const AUTHORIZED: bool = false> = (
     SystemTxExtension,
@@ -1748,6 +2020,7 @@ pub type TxExtension<const AUTHORIZED: bool = false> = (
 );
 
 type Migrations = (
+    authority_codec_migration::MigrateAuthorityCodec,
     // Schedule bounded conversion; transitional staking getters read both formats.
     pallet_subtensor::migrations::migrate_alpha_v2::Migration<Runtime>,
     // Rebuild historically missing associations in bounded idle batches, after
@@ -1876,6 +2149,7 @@ mod benches {
         [pallet_subtensor_utility, Utility]
         [pallet_limit_orders, LimitOrders]
         [pallet_hashed_accounts, HashedAccounts]
+        [pallet_pq_keys, PqKeys]
     );
 }
 
@@ -2015,13 +2289,49 @@ impl_runtime_apis! {
         }
     }
 
-    impl sp_consensus_aura::AuraApi<Block, AuraId> for Runtime {
+    impl sp_consensus_aura::AuraApi<Block, sp_consensus_aura::sr25519::AuthorityId> for Runtime {
         fn slot_duration() -> sp_consensus_aura::SlotDuration {
             sp_consensus_aura::SlotDuration::from_millis(Aura::slot_duration())
         }
 
-        fn authorities() -> Vec<AuraId> {
-            pallet_aura::Authorities::<Runtime>::get().into_inner()
+        fn authorities() -> Vec<sp_consensus_aura::sr25519::AuthorityId> {
+            authority_codec_migration::legacy_aura_authorities_for_v498()
+        }
+    }
+
+    impl sp_consensus_aura::PqConsensusApi<Block> for Runtime {
+        fn pq_aura_from_slot() -> Option<sp_consensus_aura::Slot> {
+            pallet_admin_utils::PqAuraFromSlot::<Runtime>::get()
+        }
+
+        fn pending_aura_authorities() -> Option<(sp_consensus_aura::Slot, Vec<Vec<u8>>)> {
+            Aura::pending_authorities().map(|(slot, authorities)| {
+                (
+                    slot,
+                    authorities.into_iter().map(|id| id.encode()).collect(),
+                )
+            })
+        }
+
+        fn aura_authorities() -> Vec<Vec<u8>> {
+            authority_codec_migration::current_aura_authorities()
+                .into_iter()
+                .map(|id| id.encode())
+                .collect()
+        }
+    }
+
+    impl fg_primitives::PqGrandpaConsensusApi<Block> for Runtime {
+        fn pq_aura_from_slot() -> Option<u64> {
+            pallet_admin_utils::PqAuraFromSlot::<Runtime>::get().map(Into::into)
+        }
+
+        fn pq_grandpa_from_set_id() -> Option<fg_primitives::SetId> {
+            pallet_admin_utils::PqGrandpaFromSetId::<Runtime>::get()
+        }
+
+        fn pq_grandpa_authorities() -> Vec<(GrandpaId, u64)> {
+            authority_codec_migration::current_grandpa_authorities()
         }
     }
 
@@ -2038,8 +2348,8 @@ impl_runtime_apis! {
     }
 
     impl fg_primitives::GrandpaApi<Block> for Runtime {
-        fn grandpa_authorities() -> Vec<(GrandpaId, u64)> {
-            Grandpa::grandpa_authorities()
+        fn grandpa_authorities() -> fg_primitives::LegacyAuthorityList {
+            authority_codec_migration::legacy_grandpa_authorities_for_v498()
         }
 
         fn current_set_id() -> fg_primitives::SetId {
@@ -2085,7 +2395,15 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            staking_fee::query_info(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
+            let info = uxt.get_dispatch_info();
+            if uxt.is_sudo_fee_exempt_quote() {
+                return pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo {
+                    weight: info.total_weight(),
+                    class: info.class,
+                    partial_fee: Balance::ZERO,
+                };
+            }
+            staking_fee::query_info(uxt.call(), &info, len, uxt.is_bare())
         }
         fn query_fee_details(
             uxt: <Block as BlockT>::Extrinsic,
@@ -2093,6 +2411,12 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment::FeeDetails<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
+            if uxt.is_sudo_fee_exempt_quote() {
+                return pallet_transaction_payment::FeeDetails {
+                    inclusion_fee: None,
+                    tip: Balance::ZERO,
+                };
+            }
             staking_fee::query_fee_details(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_weight_to_fee(weight: Weight) -> Balance {

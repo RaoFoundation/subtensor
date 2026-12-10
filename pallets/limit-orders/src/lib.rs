@@ -27,6 +27,17 @@ use subtensor_macros::freeze_struct;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::OrderSwapInterface;
 
+/// Authorization policy for a classical signature made by the order owner.
+pub trait OwnerAuthPolicy<AccountId> {
+    fn allows(owner: &AccountId) -> bool;
+}
+
+impl<AccountId> OwnerAuthPolicy<AccountId> for () {
+    fn allows(_: &AccountId) -> bool {
+        true
+    }
+}
+
 /// Ledger's raw-signing size limit — `MAX_SIGN_SIZE` in the Zondax Polkadot app
 /// (`app/src/coin.h`), mirroring the 256-byte rule Substrate applies to extrinsic
 /// signing payloads.
@@ -340,6 +351,12 @@ pub mod pallet {
         /// The extrinsic signer may be an unrelated relayer.
         type OrderSignerFilter: Contains<Self::AccountId>;
 
+        /// Execution freezes for authenticated owners, including protected accounts.
+        type AuthenticatedOrderSignerFilter: Contains<Self::AccountId>;
+
+        /// Policy applied when verifying a classical signature from the order owner.
+        type OwnerAuthPolicy: OwnerAuthPolicy<Self::AccountId>;
+
         /// Time provider for expiry checks.
         type TimeProvider: UnixTime;
 
@@ -535,7 +552,7 @@ pub mod pallet {
         PartialFillNotSupportedForProvider,
         /// `prune_linked_output` called by a non-signer on an unexpired record.
         LinkedOutputNotPrunable,
-        /// The order owner's account may not authorize orders by signature.
+        /// The order owner is temporarily prohibited from moving funds.
         OrderSignerFrozen,
         /// The nonce was already consumed or names a different canonical order.
         OrderNonceUsed,
@@ -780,6 +797,10 @@ pub mod pallet {
                 LimitOrdersEnabled::<T>::get(),
                 Error::<T>::LimitOrdersDisabled
             );
+            ensure!(
+                T::AuthenticatedOrderSignerFilter::contains(&who),
+                Error::<T>::OrderSignerFrozen
+            );
             let id = Self::approve_order(&who, nonce, &terms)?;
             Self::deposit_event(Event::OrderApproved {
                 order_id: id,
@@ -873,10 +894,11 @@ pub mod pallet {
             matches!(
                 signed_order.signature,
                 OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && signed_order.signature.verify(
-                signed_order.order.encode().as_slice(),
-                signed_order.order.signer(),
-            )
+            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
+                && signed_order.signature.verify(
+                    signed_order.order.encode().as_slice(),
+                    signed_order.order.signer(),
+                )
         }
 
         /// Verify the signature over the **wrapped order hash** — the Ledger/`signRaw`
@@ -897,9 +919,10 @@ pub mod pallet {
             matches!(
                 signed_order.signature,
                 OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && signed_order
-                .signature
-                .verify(payload.as_slice(), signed_order.order.signer())
+            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
+                && signed_order
+                    .signature
+                    .verify(payload.as_slice(), signed_order.order.signer())
         }
 
         /// Render `who` into its SS58 (base58check) string, reproducing
@@ -1022,9 +1045,10 @@ partial fills {partial}, signer {signer}{tail}",
             matches!(
                 signed_order.signature,
                 OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && signed_order
-                .signature
-                .verify(signed_bytes.as_slice(), signed_order.order.signer())
+            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
+                && signed_order
+                    .signature
+                    .verify(signed_bytes.as_slice(), signed_order.order.signer())
         }
 
         /// Validates all execution preconditions for a signed order.

@@ -19,8 +19,8 @@ use frame_support::{
         traits::{AccountIdConversion, Dispatchable, Zero},
     },
     traits::{
-        Bounded, Defensive, Get, IsSubType, QueryPreimage, StorePreimage, fungible, fungible::*,
-        tokens::Preservation,
+        Bounded, Contains, Defensive, Get, IsSubType, QueryPreimage, StorePreimage, fungible,
+        fungible::*, tokens::Preservation,
     },
 };
 use frame_system::pallet_prelude::*;
@@ -108,6 +108,9 @@ pub mod pallet {
             + IsSubType<Call<Self>>
             + IsType<<Self as frame_system::Config>::RuntimeCall>;
 
+        /// Calls permitted as the finalization action stored at creation.
+        type FinalizationCallFilter: Contains<<Self as Config>::RuntimeCall>;
+
         /// The currency mechanism.
         type Currency: fungible::Balanced<Self::AccountId, Balance = TaoBalance>
             + fungible::Mutate<Self::AccountId>;
@@ -145,6 +148,11 @@ pub mod pallet {
         // The maximum number of contributors that can contribute to a crowdloan.
         #[pallet::constant]
         type MaxContributors: Get<u32>;
+
+        /// Filter runtime calls that may be stored or dispatched on crowdloan finalization.
+        fn is_finalization_call_allowed(_call: &<Self as Config>::RuntimeCall) -> bool {
+            true
+        }
     }
 
     /// A map of crowdloan ids to their information.
@@ -293,6 +301,8 @@ pub mod pallet {
         MinimumContributionTooHigh,
         /// The finalization call did not spend the full amount raised.
         FundsNotSettled,
+        /// This call is not allowed during Crowdloan finalization.
+        FinalizationCallNotAllowed,
     }
 
     #[pallet::hooks]
@@ -376,6 +386,13 @@ pub mod pallet {
                 Error::<T>::InsufficientBalance
             );
 
+            if let Some(call) = &call {
+                ensure!(
+                    T::FinalizationCallFilter::contains(call),
+                    Error::<T>::FinalizationCallNotAllowed
+                );
+            }
+
             let crowdloan_id = NextCrowdloanId::<T>::get();
             let next_crowdloan_id = crowdloan_id.checked_add(1).ok_or(Error::<T>::Overflow)?;
             NextCrowdloanId::<T>::put(next_crowdloan_id);
@@ -384,8 +401,13 @@ pub mod pallet {
             let funds_account = Self::funds_account(crowdloan_id);
             frame_system::Pallet::<T>::inc_providers(&funds_account);
 
-            // If the call is provided, bound it and store it in the preimage storage
+            // If the call is provided, ensure it is allowed for crowdloan finalization,
+            // then bound it and store it in the preimage storage.
             let call = if let Some(call) = call {
+                ensure!(
+                    T::is_finalization_call_allowed(&call),
+                    Error::<T>::InvalidFinalizationConfig
+                );
                 Some(T::Preimages::bound(*call)?)
             } else {
                 None
@@ -654,14 +676,20 @@ pub mod pallet {
                             return Err(Error::<T>::CallUnavailable)?;
                         }
                     };
+                    ensure!(
+                        T::is_finalization_call_allowed(&stored_call),
+                        Error::<T>::InvalidFinalizationConfig
+                    );
 
                     // Keep the creator's inherited filters (for example, proxy permissions).
                     // Reconstructing a signed origin would authorize the stored call more broadly
                     // than the account that is finalizing the crowdloan is allowed to act.
-                    stored_call
-                        .dispatch(origin)
-                        .map(|_| ())
-                        .map_err(|e| e.error)?;
+                    subtensor_runtime_common::crowdloan_context::with_finalization(|| {
+                        stored_call
+                            .dispatch(origin)
+                            .map(|_| ())
+                            .map_err(|e| e.error)
+                    })?;
 
                     // Clear the current crowdloan id
                     CurrentCrowdloanId::<T>::kill();

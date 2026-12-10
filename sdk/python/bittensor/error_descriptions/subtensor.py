@@ -598,8 +598,8 @@ DESCRIPTIONS: dict[str, str] = {
         "not registered as a hotkey, and pick a fresh coldkey."
     ),
     "NewColdKeyIsSameWithOld": (
-        "swap_coldkey was called with `new_coldkey` equal to the signing coldkey, so there is "
-        "nothing to swap. Supply a different destination coldkey."
+        "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so "
+        "there is nothing to swap. Supply a different destination coldkey."
     ),
     "NewHotKeyIsSameWithOld": (
         "swap_hotkey was called with `new_hotkey` equal to the current hotkey, so there is "
@@ -701,13 +701,14 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "RegistrationNotPermittedOnRootSubnet": (
         "A neuron registration or child-hotkey operation (`register`, `burned_register`, "
-        "`set_children`) was called with the root netuid, where these calls are invalid. Check "
-        "the netuid argument; use a regular subnet, or `root_register` for root membership."
+        "`register_limit`, `set_children`) was called with the root netuid, where these calls "
+        "are invalid. Check the netuid argument; use a regular subnet, or `root_register` for "
+        "root membership."
     ),
     "RegistrationPriceLimitExceeded": (
-        "`burned_register` with a price limit failed because the subnet's current registration "
-        "burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` "
-        "storage or `btcli subnets list` and raise the limit or wait for the cost to decay."
+        "`register_limit` failed because the subnet's current registration cost exceeds the "
+        "supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and "
+        "raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay."
     ),
     "RevealPeriodTooLarge": (
         "`set_reveal_period` was given a commit-reveal period above the compiled-in maximum "

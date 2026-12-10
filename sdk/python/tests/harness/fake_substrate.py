@@ -69,6 +69,7 @@ DEFAULT_CONSTANTS: dict[tuple[str, str], Any] = {
     ("Multisig", "DepositBase"): 132_000_000,
     ("Multisig", "DepositFactor"): 32_000_000,
     ("SubtensorModule", "InitialStartCallDelay"): 100,
+    ("SubtensorModule", "KeySwapCost"): 100_000_000,
 }
 
 # Runtime-API results answered when the test seeds nothing. Chosen so intent
@@ -409,11 +410,11 @@ class FakeSubstrate:
 
     # -- writes -------------------------------------------------------------------
 
-    async def mev_next_key(self) -> Optional[bytes]:
-        return self.mev_key
+    async def mev_next_key(self) -> Optional[tuple[bytes, int]]:
+        return None if self.mev_key is None else (self.mev_key, self.block + 3)
 
     async def prepare_hashed_snapshot(
-        self, keypair, *, reserve_nonces=False
+        self, keypair, *, reserve_nonces=False, call=None
     ) -> HashedSigningSnapshot:
         from bittensor.hashed import descriptor_bytes, raw_bytes
         from bittensor.sp_core import PQ_CRYPTO_TYPES, is_stateless_pq
@@ -442,6 +443,9 @@ class FakeSubstrate:
             self._nonces[keypair.ss58_address],
         )
 
+    async def reserve_nonce_pair(self, address: str) -> int:
+        return self._nonces[address]
+
     def release_nonce_reservation(self, address: str, first: int, count: int) -> None:
         pass
 
@@ -452,9 +456,15 @@ class FakeSubstrate:
         *,
         nonce: int,
         period: int,
+        era_start: Optional[int] = None,
+        era_start_hash: Optional[str] = None,
         hashed_generation_offset: int = 0,
+        expected_spec_version: int | None = None,
+        shield_nonce_reserved: bool = False,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
     ) -> tuple[bytes, str]:
+        if expected_spec_version is not None and expected_spec_version != self.runtime_spec_version:
+            raise ValueError("signing runtime changed")
         if hashed_signing_snapshot is not None:
             if self._nonces[keypair.ss58_address] != hashed_signing_snapshot.nonce:
                 raise ValueError("hashed signing snapshot has a stale nonce")
@@ -482,11 +492,22 @@ class FakeSubstrate:
         *,
         nonce: Optional[int] = None,
         period: Optional[int] = None,
+        era_start: Optional[int] = None,
+        era_start_hash: Optional[str] = None,
         hashed_signing_snapshot: Optional[HashedSigningSnapshot] = None,
+        shield_key_expires_at: Optional[int] = None,
+        shield_key: Optional[bytes] = None,
+        shield_nonce_reserved: bool = False,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
     ) -> ExtrinsicResult:
         options = {"nonce": nonce, "period": period}
+        if era_start is not None:
+            options["era_start"] = era_start
+        if era_start_hash is not None:
+            options["era_start_hash"] = era_start_hash
+        if shield_key_expires_at is not None:
+            options["shield_key_expires_at"] = shield_key_expires_at
         if hashed_signing_snapshot is not None:
             if (
                 self._nonces[keypair.ss58_address] != hashed_signing_snapshot.nonce

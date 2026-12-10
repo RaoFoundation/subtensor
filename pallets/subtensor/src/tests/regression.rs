@@ -19,6 +19,31 @@ use sp_std::collections::btree_set::BTreeSet;
 use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, MechId, NetUid, Token};
 
+// Legacy SDKs must not compose an immediate self-swap from the former Root call's named fields.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+#[allow(clippy::expect_used, clippy::panic)]
+fn coldkey_swap_metadata_requires_a_distinct_destination_field() {
+    use scale_info::{TypeDef, TypeInfo};
+
+    let metadata = crate::Call::<Test>::type_info();
+    let TypeDef::Variant(calls) = metadata.type_def else {
+        panic!("pallet calls must be variants");
+    };
+    let swap = calls
+        .variants
+        .iter()
+        .find(|call| call.name == "swap_coldkey")
+        .expect("the immediate coldkey swap must be exposed");
+    assert_eq!(
+        swap.fields
+            .iter()
+            .map(|field| field.name)
+            .collect::<Vec<_>>(),
+        [Some("destination_coldkey")]
+    );
+}
+
 // Owners must be able to rotate an active lock while refusing locked payments.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
@@ -1491,7 +1516,7 @@ fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
             declared
         };
         let declared = assert_fits(crate::Call::swap_coldkey {
-            new_coldkey: destination,
+            destination_coldkey: destination,
         });
 
         add_balance_to_coldkey_account(

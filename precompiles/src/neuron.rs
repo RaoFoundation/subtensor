@@ -827,7 +827,7 @@ where
         dispatch_neuron(
             handle,
             pallet_subtensor::Call::<R>::swap_coldkey {
-                new_coldkey: new_coldkey.0.into(),
+                destination_coldkey: new_coldkey.0.into(),
             },
         )
     }

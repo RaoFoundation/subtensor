@@ -24,7 +24,7 @@ fn acct() -> AccountId {
 // ---- coldkey-swap lifecycle calls ----
 fn swap_coldkey_legacy() -> RuntimeCall {
     RuntimeCall::SubtensorModule(pallet_subtensor::Call::swap_coldkey {
-        new_coldkey: acct(),
+        destination_coldkey: acct(),
     })
 }
 fn transfer_stake() -> RuntimeCall {

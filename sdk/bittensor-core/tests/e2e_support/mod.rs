@@ -7,6 +7,7 @@
 )]
 
 use std::env;
+use std::net::ToSocketAddrs;
 use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -63,6 +64,23 @@ impl Localnet {
     fn start() -> Self {
         if let Ok(endpoint) = env::var("E2E_ENDPOINT") {
             if !endpoint.trim().is_empty() {
+                let authority = endpoint
+                    .split_once("://")
+                    .map_or(endpoint.as_str(), |(_, authority)| authority)
+                    .split('/')
+                    .next()
+                    .unwrap_or_default();
+                let addresses: Vec<_> = authority
+                    .to_socket_addrs()
+                    .unwrap_or_else(|error| {
+                        panic!("invalid local E2E_ENDPOINT {endpoint}: {error}")
+                    })
+                    .collect();
+                assert!(
+                    !addresses.is_empty()
+                        && addresses.iter().all(|socket| socket.ip().is_loopback()),
+                    "E2E_ENDPOINT must resolve only to loopback addresses: {endpoint}"
+                );
                 return Self {
                     endpoint,
                     container_name: None,
@@ -861,7 +879,7 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             SignerRole::Coldkey,
             "SubtensorModule",
             "swap_coldkey",
-            record([("new_coldkey", s(bob_cold.clone()))]),
+            record([("destination_coldkey", s(bob_cold.clone()))]),
         )
         .spend(Spend::Unbounded)
         .affects_all_subnets(),

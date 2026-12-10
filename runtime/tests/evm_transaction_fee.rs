@@ -4,9 +4,10 @@ use codec::Encode;
 use frame_support::traits::fungible::Inspect;
 use node_subtensor_runtime::{Aura, Balances, BuildStorage, Runtime, RuntimeGenesisConfig};
 use pallet_evm::{AddressMapping, EvmBalance, OnChargeEVMTransaction};
-use sp_consensus_aura::{AURA_ENGINE_ID, sr25519::AuthorityId as AuraId};
+use sp_consensus_aura::AURA_ENGINE_ID;
 use sp_core::H160;
 use sp_core::sr25519;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
 use subtensor_runtime_common::{AuthorshipInfo, TaoBalance};
 
 fn new_test_ext() -> sp_io::TestExternalities {

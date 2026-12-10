@@ -1,5 +1,5 @@
 use crate::{Error, pallet::PrecompileEnable};
-use codec::Encode;
+use codec::{Decode, Encode};
 use frame_support::{
     assert_err, assert_noop, assert_ok,
     dispatch::{DispatchClass, GetDispatchInfo, Pays},
@@ -1980,6 +1980,7 @@ fn test_schedule_grandpa_change() {
 
         let bob: GrandpaId = ed25519::Pair::from_legacy_string("//Bob", None)
             .public()
+            .to_raw()
             .into();
 
         assert_noop!(
@@ -2000,7 +2001,8 @@ fn test_schedule_grandpa_change() {
             None
         ));
 
-        assert_eq!(Grandpa::current_set_id(), 4);
+        // CurrentSetId remains at 3 until Grandpa::on_finalize enacts the change (#7).
+        assert_eq!(Grandpa::current_set_id(), 3);
         assert_noop!(
             AdminUtils::schedule_grandpa_change(
                 RuntimeOrigin::root(),
@@ -2010,7 +2012,7 @@ fn test_schedule_grandpa_change() {
             ),
             pallet_grandpa::Error::<Test>::ChangePending
         );
-        assert_eq!(Grandpa::current_set_id(), 4);
+        assert_eq!(Grandpa::current_set_id(), 3);
 
         Grandpa::on_finalize(System::block_number());
 
@@ -2023,9 +2025,13 @@ fn test_schedule_grandpa_change() {
 fn grandpa_set_id_overflow_does_not_schedule_change() {
     new_test_ext().execute_with(|| {
         pallet_grandpa::CurrentSetId::<Test>::put(u64::MAX);
+        let bob: GrandpaId = ed25519::Pair::from_legacy_string("//Bob", None)
+            .public()
+            .to_raw()
+            .into();
 
         assert_noop!(
-            AdminUtils::schedule_grandpa_change(RuntimeOrigin::root(), Vec::new(), 0, None),
+            AdminUtils::schedule_grandpa_change(RuntimeOrigin::root(), vec![(bob, 1)], 0, None),
             sp_runtime::ArithmeticError::Overflow
         );
         assert!(!pallet_grandpa::PendingChange::<Test>::exists());
@@ -5012,4 +5018,1190 @@ fn test_sudo_set_subnet_gamma_emission_whitelisted() {
             Error::<Test>::SubnetDoesNotExist
         );
     });
+}
+
+use crate::PQ_POP_SIGNATURE_LEN;
+use frame_support::BoundedVec;
+use sp_runtime::traits::ConstU32;
+use subtensor_pq_consensus::PqAuthorityId as AuraId;
+
+type TestAuthority = Result<
+    (
+        U256,
+        AuraId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+        GrandpaId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+    ),
+    (),
+>;
+
+fn pq_test_authority_for_account(
+    seed: u8,
+    account: U256,
+    scheme: subtensor_pq_consensus::ConsensusSchemeId,
+) -> TestAuthority {
+    let aura_raw_seed = [seed; 32];
+    let grandpa_raw_seed = [seed.wrapping_add(128); 32];
+    let (aura_seed_buf, grandpa_seed_buf);
+    let (aura_seed, grandpa_seed): (&[u8], &[u8]) =
+        if scheme == subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s {
+            aura_seed_buf = subtensor_pq_consensus::derive_seed(&aura_raw_seed);
+            grandpa_seed_buf = subtensor_pq_consensus::derive_seed(&grandpa_raw_seed);
+            (&aura_seed_buf, &grandpa_seed_buf)
+        } else {
+            (&aura_raw_seed, &grandpa_raw_seed)
+        };
+    let aura_public = scheme.public_from_seed(aura_seed).ok_or(())?;
+    let grandpa_public = scheme.public_from_seed(grandpa_seed).ok_or(())?;
+    let account_encoded = account.encode();
+    let aura_msg = subtensor_pq_consensus::pop_message(&account_encoded, &aura_public);
+    let grandpa_msg = subtensor_pq_consensus::pop_message(&account_encoded, &grandpa_public);
+    let aura_pop = BoundedVec::truncate_from(
+        scheme
+            .sign(
+                aura_seed,
+                &aura_msg,
+                subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+                None,
+            )
+            .ok_or(())?,
+    );
+    let grandpa_pop = BoundedVec::truncate_from(
+        scheme
+            .sign(
+                grandpa_seed,
+                &grandpa_msg,
+                subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+                None,
+            )
+            .ok_or(())?,
+    );
+    let aura = AuraId::new(scheme, aura_public).ok_or(())?;
+    let grandpa = GrandpaId::new(scheme, grandpa_public).ok_or(())?;
+    Ok((account, aura, aura_pop, grandpa, grandpa_pop))
+}
+
+fn pq_test_authority(seed: u8, scheme: subtensor_pq_consensus::ConsensusSchemeId) -> TestAuthority {
+    pq_test_authority_for_account(seed, U256::from(seed as u64), scheme)
+}
+
+fn staged_pq_expected_roster()
+-> BoundedVec<(U256, AuraId, GrandpaId), <Test as crate::Config>::MaxAuthorities> {
+    BoundedVec::truncate_from(
+        crate::PqAuthorityRegistrations::<Test>::get()
+            .into_iter()
+            .map(|entry| (entry.account, entry.aura, entry.grandpa))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn stage_pq_test_authority_with_scheme(
+    seed: u8,
+    scheme: subtensor_pq_consensus::ConsensusSchemeId,
+) -> Result<(), ()> {
+    let (account, aura, aura_pop, grandpa, grandpa_pop) = pq_test_authority(seed, scheme)?;
+    assert_ok!(AdminUtils::register_pq_authority(
+        RuntimeOrigin::root(),
+        account,
+        aura,
+        aura_pop,
+        grandpa,
+        grandpa_pop,
+    ));
+    Ok(())
+}
+
+fn stage_pq_test_authority(seed: u8) -> Result<(), ()> {
+    stage_pq_test_authority_with_scheme(seed, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)
+}
+
+// Initial PQ handoff must not strand v498 nodes, and governance must be able to cancel while Aura is classical.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn first_pq_grandpa_signal_waits_for_aura_and_can_still_be_cancelled() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        MockAura::advance_slot(1);
+        stage_pq_test_authority(1)?;
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(
+                RuntimeOrigin::root(),
+                2.into(),
+                1,
+                staged_pq_expected_roster(),
+            ),
+            Error::<Test>::PqAuraSlotNotInFuture
+        );
+        assert_noop!(
+            AdminUtils::force_activate_pq_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                1,
+                0,
+                staged_pq_expected_roster(),
+            ),
+            Error::<Test>::PqConsensusAuthorityChangeForbidden
+        );
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            1,
+            staged_pq_expected_roster(),
+        ));
+        System::set_block_number(2);
+        MockAura::advance_slot(2);
+        AdminUtils::on_initialize(2);
+        Grandpa::on_finalize(2);
+        assert!(crate::PendingGrandpaRotation::<Test>::exists());
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 0);
+        assert_ok!(AdminUtils::cancel_pq_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        assert!(crate::PqAuraFromSlot::<Test>::get().is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn pq_activation_delays_aura_and_accounts_and_can_cancel_before_enactment() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let legacy = AuraId::from([99; 32]);
+        MockAuraAuthorities::set(&vec![legacy.clone()]);
+        pallet_grandpa::CurrentSetId::<Test>::put(7);
+        stage_pq_test_authority(1)?;
+        let (account, aura, _, grandpa, _) =
+            pq_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        // Staging must not touch live AuthorityAccount (#56).
+        assert!(crate::AuthorityAccount::<Test>::get(&aura).is_none());
+
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            crate::Slot::from(5),
+            3,
+            staged_pq_expected_roster(),
+        ));
+        // Live Aura authorities, AuthorityAccount, and GRANDPA CurrentSetId/PendingChange are untouched before enactment (#2, #4, #7, #56).
+        assert_eq!(MockAuraAuthorities::get(), vec![legacy.clone()]);
+        assert_eq!(
+            MockAuraPendingAuthorities::get(),
+            Some((crate::Slot::from(5), vec![aura.clone()]))
+        );
+        assert!(crate::AuthorityAccount::<Test>::get(&aura).is_none());
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 7);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+        assert_eq!(
+            crate::PendingGrandpaRotation::<Test>::get(),
+            Some((4, vec![(grandpa.clone(), 1)], true))
+        );
+        assert_eq!(
+            crate::PqAuraFromSlot::<Test>::get(),
+            Some(crate::Slot::from(5))
+        );
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(8));
+        // Account resolution previews pending account at or after enact_slot (#2, #56).
+        assert_eq!(
+            AdminUtils::resolve_authority_account(&aura, Some(crate::Slot::from(4))),
+            None
+        );
+        assert_eq!(
+            AdminUtils::resolve_authority_account(&aura, Some(crate::Slot::from(5))),
+            Some(account)
+        );
+
+        // Cancellation before enactment clears all pending state and restores initial boundaries.
+        assert_ok!(AdminUtils::cancel_pq_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        assert_eq!(MockAuraAuthorities::get(), vec![legacy]);
+        assert!(MockAuraPendingAuthorities::get().is_none());
+        assert!(crate::PendingAuraAccounts::<Test>::get().is_none());
+        assert!(crate::PendingGrandpaRotation::<Test>::get().is_none());
+        assert!(crate::AuthorityAccount::<Test>::get(&aura).is_none());
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 7);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+        assert!(crate::PqAuraFromSlot::<Test>::get().is_none());
+        assert!(crate::PqGrandpaFromSetId::<Test>::get().is_none());
+        // Idempotent when nothing is pending and PQ is not active.
+        assert_ok!(AdminUtils::cancel_pq_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        Ok(())
+    })
+}
+
+#[test]
+fn pq_activation_signals_grandpa_with_zero_delay_at_enact_block_then_cannot_cancel()
+-> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        stage_pq_test_authority(2)?;
+        let (account, aura, _, grandpa, _) =
+            pq_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        System::set_block_number(1);
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            crate::Slot::from(5),
+            3,
+            staged_pq_expected_roster(),
+        ));
+        // Blocks 1..3: GRANDPA has not signaled yet, CurrentSetId stays 0, Authorities unchanged.
+        Grandpa::on_finalize(1);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 0);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+
+        System::set_block_number(2);
+        AdminUtils::on_initialize(2);
+        Grandpa::on_finalize(2);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 0);
+
+        // Block 4 == 1 + 3: AdminUtils::on_initialize schedules delay == 0, Grandpa::on_finalize emits delay == 0 digest and enacts atomically (#4, #7).
+        System::set_block_number(4);
+        MockAura::advance_slot(5);
+        AdminUtils::on_initialize(4);
+        assert_eq!(MockAuraAuthorities::get(), vec![aura.clone()]);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&aura), Some(account));
+        assert!(crate::PendingAuraAccounts::<Test>::get().is_none());
+        assert!(crate::PendingGrandpaRotation::<Test>::get().is_none());
+
+        Grandpa::on_finalize(4);
+        let expected = sp_consensus_grandpa::ConsensusLog::<u64>::ScheduledChange(
+            sp_consensus_grandpa::ScheduledChange {
+                next_authorities: vec![(grandpa.clone(), 1)],
+                delay: 0,
+            },
+        );
+        assert!(System::digest().logs.iter().any(|log| match log {
+            sp_runtime::generic::DigestItem::Consensus(id, bytes)
+                if *id == sp_consensus_grandpa::GRANDPA_ENGINE_ID =>
+            {
+                sp_consensus_grandpa::ConsensusLog::<u64>::decode(&mut bytes.as_slice())
+                    .is_ok_and(|actual| actual == expected)
+            }
+            _ => false,
+        }));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(grandpa, 1)]);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+
+        System::set_block_number(5);
+        assert_noop!(
+            AdminUtils::cancel_pq_consensus_activation(RuntimeOrigin::root()),
+            Error::<Test>::PqConsensusChangeAlreadySignaled
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn pq_rotation_supports_all_four_schemes_validator_add_remove_and_cancellation() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let legacy = AuraId::from([99; 32]);
+        MockAuraAuthorities::set(&vec![legacy]);
+        // Initial activation with SLH-DSA-SHAKE-128s (#8) + ML-DSA-44 (#11: changing validator count from 1 -> 2!).
+        stage_pq_test_authority_with_scheme(
+            1,
+            subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s,
+        )?;
+        stage_pq_test_authority_with_scheme(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            7.into(),
+            3,
+            staged_pq_expected_roster(),
+        ));
+        let (acc1, first_slh, _, first_slh_grandpa, _) = pq_test_authority(
+            1,
+            subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s,
+        )?;
+        let (acc2, first_ml44, _, _, _) =
+            pq_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        System::set_block_number(4);
+        MockAura::advance_slot(7);
+        AdminUtils::on_initialize(4);
+        Grandpa::on_finalize(4);
+        assert_eq!(
+            MockAuraAuthorities::get(),
+            vec![first_slh.clone(), first_ml44]
+        );
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&first_slh), Some(acc1));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(7.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+
+        // Second rotation: retain existing validator 1 (with updated payout account!) + replace validator 2 with ML-DSA-65 + add ML-DSA-87 (#8, #11, #56).
+        System::set_block_number(5);
+        let new_acc1 = U256::from(1001u64);
+        let (_, _, first_slh_pop, _, first_slh_grandpa_pop) = pq_test_authority_for_account(
+            1,
+            new_acc1,
+            subtensor_pq_consensus::ConsensusSchemeId::SlhDsaShake128s,
+        )?;
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            new_acc1,
+            first_slh.clone(),
+            first_slh_pop,
+            first_slh_grandpa,
+            first_slh_grandpa_pop,
+        ));
+        stage_pq_test_authority_with_scheme(3, subtensor_pq_consensus::ConsensusSchemeId::MlDsa65)?;
+        stage_pq_test_authority_with_scheme(4, subtensor_pq_consensus::ConsensusSchemeId::MlDsa87)?;
+        // Live payout for validator 1 must still be acc1 while staged (#56).
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&first_slh), Some(acc1));
+
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            100.into(),
+            4,
+            staged_pq_expected_roster(),
+        ));
+        // Boundaries stay monotonic (#2), live payouts untouched before slot 100 (#56), CurrentSetId still 1 (#7).
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(7.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&first_slh), Some(acc1));
+        assert_eq!(
+            AdminUtils::resolve_authority_account(&first_slh, Some(99.into())),
+            Some(acc1)
+        );
+        assert_eq!(
+            AdminUtils::resolve_authority_account(&first_slh, Some(100.into())),
+            Some(new_acc1)
+        );
+
+        // Cancelling the PQ->PQ rotation preserves active boundaries and live state!
+        assert_ok!(AdminUtils::cancel_pq_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(7.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&first_slh), Some(acc1));
+        assert_eq!(
+            crate::AuthorityAccount::<Test>::get(AuraId::from([99; 32])),
+            None
+        );
+        let _ = acc2;
+        Ok(())
+    })
+}
+
+#[test]
+fn force_activate_pq_consensus_recovers_post_pq_and_checks_overflow() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        stage_pq_test_authority(1)?;
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            2,
+            staged_pq_expected_roster(),
+        ));
+        System::set_block_number(3);
+        MockAura::advance_slot(5);
+        AdminUtils::on_initialize(3);
+        Grandpa::on_finalize(3);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+
+        // Stage replacement validator for forced recovery.
+        System::set_block_number(10);
+        stage_pq_test_authority(2)?;
+        let (acc2, aura2, _, grandpa2, _) =
+            pq_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+
+        // Overflow on delay or 2*delay must fail before mutating state (#54).
+        assert_noop!(
+            AdminUtils::force_activate_pq_consensus(
+                RuntimeOrigin::root(),
+                10.into(),
+                u64::MAX,
+                8,
+                staged_pq_expected_roster(),
+            ),
+            sp_runtime::ArithmeticError::Overflow
+        );
+        assert_noop!(
+            AdminUtils::force_activate_pq_consensus(
+                RuntimeOrigin::root(),
+                10.into(),
+                u64::MAX / 2 + 1,
+                8,
+                staged_pq_expected_roster(),
+            ),
+            sp_runtime::ArithmeticError::Overflow
+        );
+        assert_eq!(crate::PqAuthorityRegistrations::<Test>::get().len(), 1);
+
+        // Valid forced PQ recovery post-PQ (#38).
+        assert_ok!(AdminUtils::force_activate_pq_consensus(
+            RuntimeOrigin::root(),
+            10.into(),
+            2,
+            8,
+            staged_pq_expected_roster(),
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(5.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+
+        // On block 10 finalize, ForcedChange digest is emitted; on block 12 finalize, it enacts.
+        Grandpa::on_finalize(10);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 1);
+        System::set_block_number(12);
+        MockAura::advance_slot(10);
+        AdminUtils::on_initialize(12);
+        Grandpa::on_finalize(12);
+        assert_eq!(MockAuraAuthorities::get(), vec![aura2.clone()]);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&aura2), Some(acc2));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(grandpa2, 1)]);
+        assert_eq!(pallet_grandpa::CurrentSetId::<Test>::get(), 2);
+        Ok(())
+    })
+}
+
+// PROTECTED_REGRESSION: a partially rotated validator roster must continue authoring and finalizing; changes require explicit human approval.
+#[test]
+fn existing_rotation_calls_enact_registered_batches_in_the_same_block() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let mut aura: Vec<_> = (0..20).map(|i| AuraId::from([i; 32])).collect();
+        let mut grandpa: Vec<_> = (0..20).map(|i| (GrandpaId::from([i; 32]), 1)).collect();
+        MockAuraAuthorities::set(&aura);
+        for batch in 0..4 {
+            let block = 1 + batch as u64;
+            System::set_block_number(block);
+            MockAura::advance_slot(block);
+            for i in batch * 5..(batch + 1) * 5 {
+                let (account, author, pop, voter, voter_pop) =
+                    pq_test_authority(i as u8, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+                assert_ok!(AdminUtils::register_pq_authority(
+                    RuntimeOrigin::root(),
+                    account,
+                    author.clone(),
+                    pop,
+                    voter.clone(),
+                    voter_pop
+                ));
+                *aura.get_mut(i).ok_or(())? = author;
+                *grandpa.get_mut(i).ok_or(())? = (voter, 1);
+            }
+            assert_ok!(AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                BoundedVec::truncate_from(aura.clone())
+            ));
+            assert_ok!(AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                grandpa.clone(),
+                0,
+                None
+            ));
+            Grandpa::on_finalize(block);
+            assert_eq!(Grandpa::current_set_id(), block);
+            assert_eq!(Grandpa::grandpa_authorities(), grandpa);
+            assert_eq!(MockAuraAuthorities::get(), aura);
+            assert!(crate::PqAuthorityRegistrations::<Test>::get().is_empty());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn legacy_admin_calls_reject_pq_empty_duplicate_and_zero_weight_inputs() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let (_, pq_aura, _, pq_grandpa, _) =
+            pq_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        let legacy_a = AuraId::from([1u8; 32]);
+        let legacy_b = GrandpaId::from([2u8; 32]);
+
+        // swap_authorities validations (#39)
+        assert_noop!(
+            AdminUtils::swap_authorities(RuntimeOrigin::root(), BoundedVec::new()),
+            Error::<Test>::InvalidValue
+        );
+        assert_noop!(
+            AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                BoundedVec::truncate_from(vec![pq_aura]),
+            ),
+            Error::<Test>::PqConsensusAuthorityChangeForbidden
+        );
+        assert_noop!(
+            AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                BoundedVec::truncate_from(vec![legacy_a.clone(), legacy_a.clone()]),
+            ),
+            Error::<Test>::DuplicatePqAuthority
+        );
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            BoundedVec::truncate_from(vec![legacy_a]),
+        ));
+
+        // schedule_grandpa_change validations (#39)
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(RuntimeOrigin::root(), vec![], 0, None),
+            Error::<Test>::InvalidValue
+        );
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(legacy_b.clone(), 0)],
+                0,
+                None,
+            ),
+            Error::<Test>::InvalidValue
+        );
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(pq_grandpa, 1)],
+                0,
+                None,
+            ),
+            Error::<Test>::PqConsensusAuthorityChangeForbidden
+        );
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(legacy_b.clone(), 1), (legacy_b.clone(), 1)],
+                0,
+                None,
+            ),
+            Error::<Test>::DuplicatePqAuthority
+        );
+        let too_many = (0u8..33)
+            .map(|i| (GrandpaId::from([i; 32]), 1))
+            .collect::<Vec<_>>();
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(RuntimeOrigin::root(), too_many, 0, None),
+            Error::<Test>::InvalidValue
+        );
+
+        // Valid legacy schedule succeeds and blocks during PendingGrandpaRotation.
+        stage_pq_test_authority(3)?;
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            3,
+            staged_pq_expected_roster(),
+        ));
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(legacy_b, 1)],
+                0,
+                None,
+            ),
+            Error::<Test>::PqConsensusAuthorityChangeForbidden
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn staged_registration_management_and_overflow_checks_work() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let (acc1, aura1, aura1_pop, grandpa1, grandpa1_pop) =
+            pq_test_authority(1, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        let (acc2, aura2, aura2_pop, grandpa2, grandpa2_pop) =
+            pq_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+
+        // Reject identical aura == grandpa (#55).
+        assert_noop!(
+            AdminUtils::register_pq_authority(
+                RuntimeOrigin::root(),
+                acc1,
+                aura1.clone(),
+                aura1_pop.clone(),
+                aura1.clone(),
+                aura1_pop.clone(),
+            ),
+            Error::<Test>::DuplicatePqAuthority
+        );
+
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            acc1,
+            aura1.clone(),
+            aura1_pop.clone(),
+            grandpa1.clone(),
+            grandpa1_pop.clone(),
+        ));
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            acc2,
+            aura2.clone(),
+            aura2_pop,
+            grandpa2,
+            grandpa2_pop,
+        ));
+        assert_eq!(crate::PqAuthorityRegistrations::<Test>::get().len(), 2);
+
+        // Duplicate account rejected (#55).
+        let (_, aura3, aura3_pop, grandpa3, grandpa3_pop) = pq_test_authority_for_account(
+            3,
+            acc1,
+            subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+        )?;
+        assert_noop!(
+            AdminUtils::register_pq_authority(
+                RuntimeOrigin::root(),
+                acc1,
+                aura3,
+                aura3_pop,
+                grandpa3,
+                grandpa3_pop,
+            ),
+            Error::<Test>::DuplicatePqAuthority
+        );
+
+        // Overflow on now + grandpa_change_delay rejected before mutating state (#54).
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                u64::MAX,
+                staged_pq_expected_roster(),
+            ),
+            sp_runtime::ArithmeticError::Overflow
+        );
+        assert_eq!(crate::PqAuthorityRegistrations::<Test>::get().len(), 2);
+
+        // Remove single staged registration (#55).
+        assert_ok!(AdminUtils::remove_pq_authority(
+            RuntimeOrigin::root(),
+            aura1.clone()
+        ));
+        assert_eq!(crate::PqAuthorityRegistrations::<Test>::get().len(), 1);
+        assert_eq!(
+            crate::PqAuthorityRegistrations::<Test>::get()
+                .first()
+                .map(|entry| entry.aura.clone()),
+            Some(aura2)
+        );
+        // Removing missing entry fails cleanly.
+        assert_noop!(
+            AdminUtils::remove_pq_authority(RuntimeOrigin::root(), aura1.clone()),
+            Error::<Test>::InvalidValue
+        );
+
+        // Clear remaining registrations (#55).
+        assert_ok!(AdminUtils::clear_pq_authority_registrations(
+            RuntimeOrigin::root()
+        ));
+        assert!(crate::PqAuthorityRegistrations::<Test>::get().is_empty());
+
+        // Re-registering after removal succeeds; staging while activation is pending fails (#55).
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            acc1,
+            aura1,
+            aura1_pop,
+            grandpa1,
+            grandpa1_pop,
+        ));
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            3,
+            staged_pq_expected_roster(),
+        ));
+        let (acc4, aura4, aura4_pop, grandpa4, grandpa4_pop) =
+            pq_test_authority(4, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_noop!(
+            AdminUtils::register_pq_authority(
+                RuntimeOrigin::root(),
+                acc4,
+                aura4,
+                aura4_pop,
+                grandpa4,
+                grandpa4_pop,
+            ),
+            Error::<Test>::PqConsensusAlreadyActivated
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn force_recovery_roster_can_be_staged_between_aura_activation_and_grandpa_signal() -> Result<(), ()>
+{
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        stage_pq_test_authority(1)?;
+        System::set_block_number(1);
+        // Aura activates at slot 5 while GRANDPA waits until block 11 (delay 10).
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            10,
+            staged_pq_expected_roster(),
+        ));
+
+        // Advance to block 3, slot 5: Aura activates, PendingAuraAccounts clears,
+        // while PendingGrandpaRotation remains pending until block 11.
+        System::set_block_number(3);
+        MockAura::advance_slot(5);
+        AdminUtils::on_initialize(3);
+        assert!(crate::PendingAuraAccounts::<Test>::get().is_none());
+        assert!(MockAuraPendingAuthorities::get().is_none());
+        assert!(crate::PendingGrandpaRotation::<Test>::get().is_some());
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+
+        // Normal cancellation and normal re-activation remain rejected once Aura activated.
+        assert_noop!(
+            AdminUtils::cancel_pq_consensus_activation(RuntimeOrigin::root()),
+            Error::<Test>::PqConsensusChangeAlreadySignaled
+        );
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(
+                RuntimeOrigin::root(),
+                10.into(),
+                2,
+                staged_pq_expected_roster(),
+            ),
+            Error::<Test>::PqConsensusChangeAlreadySignaled
+        );
+
+        // Governance must be able to stage a replacement roster and trigger forced recovery (#38).
+        stage_pq_test_authority(2)?;
+        let (acc2, aura2, _, grandpa2, _) =
+            pq_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_ok!(AdminUtils::force_activate_pq_consensus(
+            RuntimeOrigin::root(),
+            10.into(),
+            2,
+            2,
+            staged_pq_expected_roster(),
+        ));
+        assert!(crate::PendingGrandpaRotation::<Test>::get().is_none());
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
+
+        Grandpa::on_finalize(3);
+        System::set_block_number(5);
+        MockAura::advance_slot(10);
+        AdminUtils::on_initialize(5);
+        Grandpa::on_finalize(5);
+        assert_eq!(MockAuraAuthorities::get(), vec![aura2.clone()]);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&aura2), Some(acc2));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(grandpa2, 1)]);
+        Ok(())
+    })
+}
+
+// Governance must be able to stage a replacement roster and invoke
+// forced recovery from an older runtime snapshot where GRANDPA
+// had already signaled while Aura was waiting for its activation slot.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn force_recovery_roster_can_be_staged_between_grandpa_signal_and_aura_activation() -> Result<(), ()>
+{
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        stage_pq_test_authority(1)?;
+        System::set_block_number(1);
+        MockAura::advance_slot(1);
+        // The earliest GRANDPA signal block is 3, while Aura waits until slot 20.
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            20.into(),
+            2,
+            staged_pq_expected_roster(),
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(20.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+
+        // The current runtime defers the signal even when its block delay has expired.
+        System::set_block_number(3);
+        MockAura::advance_slot(3);
+        AdminUtils::on_initialize(3);
+        assert!(crate::PendingGrandpaRotation::<Test>::exists());
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+
+        // Recreate the storage and digest left by the previous runtime at this
+        // point, then exercise recovery using only the current implementation.
+        let (_, previous_roster, _) = crate::PendingGrandpaRotation::<Test>::take().ok_or(())?;
+        assert_ok!(Grandpa::schedule_change(previous_roster, 0, None));
+        // While GRANDPA still has an in-flight PendingChange, staging remains blocked.
+        let (acc_tmp, aura_tmp, aura_tmp_pop, grandpa_tmp, grandpa_tmp_pop) =
+            pq_test_authority(9, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_noop!(
+            AdminUtils::register_pq_authority(
+                RuntimeOrigin::root(),
+                acc_tmp,
+                aura_tmp,
+                aura_tmp_pop,
+                grandpa_tmp,
+                grandpa_tmp_pop,
+            ),
+            Error::<Test>::PqConsensusAlreadyActivated
+        );
+        Grandpa::on_finalize(3);
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_none());
+        assert!(crate::PendingAuraAccounts::<Test>::get().is_some());
+        assert!(MockAuraPendingAuthorities::get().is_some());
+
+        // Block 4, slot 4: cancellation and normal re-activation remain rejected.
+        System::set_block_number(4);
+        MockAura::advance_slot(4);
+        AdminUtils::on_initialize(4);
+        assert_noop!(
+            AdminUtils::cancel_pq_consensus_activation(RuntimeOrigin::root()),
+            Error::<Test>::PqConsensusChangeAlreadySignaled
+        );
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(
+                RuntimeOrigin::root(),
+                15.into(),
+                2,
+                staged_pq_expected_roster(),
+            ),
+            Error::<Test>::PqConsensusChangeAlreadySignaled
+        );
+
+        // Governance must be able to stage a replacement roster and execute forced recovery.
+        stage_pq_test_authority(2)?;
+        let (acc2, aura2, _, grandpa2, _) =
+            pq_test_authority(2, subtensor_pq_consensus::ConsensusSchemeId::MlDsa44)?;
+        assert_ok!(AdminUtils::force_activate_pq_consensus(
+            RuntimeOrigin::root(),
+            15.into(),
+            2,
+            2,
+            staged_pq_expected_roster(),
+        ));
+        assert_eq!(crate::PqAuraFromSlot::<Test>::get(), Some(15.into()));
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
+
+        Grandpa::on_finalize(4);
+        System::set_block_number(6);
+        MockAura::advance_slot(15);
+        AdminUtils::on_initialize(6);
+        Grandpa::on_finalize(6);
+        assert_eq!(MockAuraAuthorities::get(), vec![aura2.clone()]);
+        assert_eq!(crate::AuthorityAccount::<Test>::get(&aura2), Some(acc2));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(grandpa2, 1)]);
+        Ok(())
+    })
+}
+
+// Cancelling after GRANDPA rotates independently must leave classical Aura able to author.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn cancellation_restores_classical_aura_when_grandpa_is_already_pq() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let old_author = AuraId::from([99; 32]);
+        MockAuraAuthorities::set(&vec![old_author.clone()]);
+        MockAura::advance_slot(1);
+        System::set_block_number(1);
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (_, _, _, voter, _) = pq_test_authority(1, scheme)?;
+        stage_pq_test_authority(1)?;
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(voter.clone(), 1)],
+            0,
+            None
+        ));
+        Grandpa::on_finalize(1);
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(voter.clone(), 1)]);
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+
+        System::set_block_number(2);
+        MockAura::advance_slot(2);
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            3,
+            staged_pq_expected_roster(),
+        ));
+        assert!(AdminUtils::pq_aura_required(5.into()));
+        assert_ok!(AdminUtils::cancel_pq_consensus_activation(
+            RuntimeOrigin::root()
+        ));
+
+        System::set_block_number(5);
+        MockAura::advance_slot(5);
+        AdminUtils::on_initialize(5);
+        Grandpa::on_finalize(5);
+        assert!(!AdminUtils::pq_aura_required(5.into()));
+        assert_eq!(MockAuraAuthorities::get(), vec![old_author]);
+        assert_eq!(crate::PqGrandpaFromSetId::<Test>::get(), Some(1));
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(voter, 1)]);
+        Ok(())
+    })
+}
+
+#[test]
+fn completed_batch_keys_cannot_be_reused_in_the_other_live_role() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        MockAura::advance_slot(1);
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (_, author, _, voter, _) = pq_test_authority(1, scheme)?;
+        stage_pq_test_authority(1)?;
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            BoundedVec::truncate_from(vec![author.clone()])
+        ));
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(voter.clone(), 1)],
+            0,
+            None
+        ));
+        Grandpa::on_finalize(1);
+        assert!(crate::PqAuthorityRegistrations::<Test>::get().is_empty());
+
+        System::set_block_number(2);
+        MockAura::advance_slot(2);
+        let (_, _, author_pop_for_2, _, voter_pop_for_2) =
+            pq_test_authority_for_account(1, U256::from(2), scheme)?;
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            U256::from(2),
+            voter.clone(),
+            voter_pop_for_2,
+            author.clone(),
+            author_pop_for_2
+        ));
+        assert_noop!(
+            AdminUtils::swap_authorities(
+                RuntimeOrigin::root(),
+                BoundedVec::truncate_from(vec![author.clone(), voter.clone()])
+            ),
+            Error::<Test>::DuplicatePqAuthority
+        );
+        assert_noop!(
+            AdminUtils::schedule_grandpa_change(
+                RuntimeOrigin::root(),
+                vec![(voter.clone(), 1), (author.clone(), 1)],
+                0,
+                None
+            ),
+            Error::<Test>::DuplicatePqAuthority
+        );
+        assert_eq!(MockAuraAuthorities::get(), vec![author]);
+        assert_eq!(Grandpa::grandpa_authorities(), vec![(voter, 1)]);
+        Ok(())
+    })
+}
+
+#[test]
+fn classical_preimages_round_trip_at_original_call_indices() -> Result<(), ()> {
+    let keys = vec![[0u8; 32], [1; 32], [255; 32]];
+    let grandpa = keys.iter().map(|key| (*key, 1u64)).collect::<Vec<_>>();
+    for wire in [
+        (0u8, &keys).encode(),
+        (59u8, grandpa, 0u64, None::<u64>).encode(),
+    ] {
+        let mut input = wire.as_slice();
+        let decoded = crate::Call::<Test>::decode(&mut input).map_err(|_| ())?;
+        assert!(input.is_empty());
+        assert_eq!(decoded.encode(), wire);
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_aura_key_applies_registered_payout_change() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let old = U256::from(1);
+        let new = U256::from(99);
+        let (_, aura, pop, grandpa, voter_pop) = pq_test_authority_for_account(
+            1,
+            new,
+            subtensor_pq_consensus::ConsensusSchemeId::MlDsa44,
+        )?;
+        System::set_block_number(1);
+        MockAuraAuthorities::set(&vec![aura.clone()]);
+        crate::AuthorityAccount::<Test>::insert(&aura, old);
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            new,
+            aura.clone(),
+            pop,
+            grandpa.clone(),
+            voter_pop,
+        ));
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(grandpa, 1)],
+            0,
+            None
+        ));
+        assert_eq!(crate::PqAuthorityRegistrations::<Test>::get().len(), 1);
+        Grandpa::on_finalize(1);
+        System::set_block_number(2);
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            vec![aura.clone()].try_into().map_err(|_| ())?
+        ));
+        assert_eq!(crate::AuthorityAccount::<Test>::get(aura), Some(new));
+        assert!(crate::PqAuthorityRegistrations::<Test>::get().is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn full_roster_activation_rejects_missing_or_leftover_registrations() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        MockAuraAuthorities::set(&vec![AuraId::from([99; 32])]);
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (acc1, aura1, _, grandpa1, _) = pq_test_authority(1, scheme)?;
+        let (acc2, aura2, _, grandpa2, _) = pq_test_authority(2, scheme)?;
+        stage_pq_test_authority(1)?;
+
+        // Missing intended validator (#2 not staged) must fail.
+        let expected_two: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![
+                (acc1, aura1.clone(), grandpa1.clone()),
+                (acc2, aura2.clone(), grandpa2.clone()),
+            ]);
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                2,
+                expected_two.clone(),
+            ),
+            Error::<Test>::IncompletePqAuthoritySet
+        );
+
+        // Stage #2; leftover registration (#1 still staged while only expecting #2) must fail.
+        stage_pq_test_authority(2)?;
+        let expected_only_two: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![(acc2, aura2.clone(), grandpa2.clone())]);
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(
+                RuntimeOrigin::root(),
+                5.into(),
+                2,
+                expected_only_two,
+            ),
+            Error::<Test>::IncompletePqAuthoritySet
+        );
+
+        // Wrong payout account in expected roster must fail.
+        let wrong_account: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![
+                (U256::from(777), aura1.clone(), grandpa1.clone()),
+                (acc2, aura2.clone(), grandpa2.clone()),
+            ]);
+        assert_noop!(
+            AdminUtils::activate_pq_consensus(RuntimeOrigin::root(), 5.into(), 2, wrong_account),
+            Error::<Test>::IncompletePqAuthoritySet
+        );
+
+        // Exact match in caller-specified order [2, 1] succeeds and preserves that Aura order.
+        let reversed: BoundedVec<_, <Test as crate::Config>::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![
+                (acc2, aura2.clone(), grandpa2),
+                (acc1, aura1.clone(), grandpa1),
+            ]);
+        assert_ok!(AdminUtils::activate_pq_consensus(
+            RuntimeOrigin::root(),
+            5.into(),
+            2,
+            reversed,
+        ));
+        assert_eq!(
+            MockAuraPendingAuthorities::get(),
+            Some((5.into(), vec![aura2, aura1]))
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn validator_pop_must_authenticate_payout_account() -> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let (acc1, aura1, aura1_pop, grandpa1, grandpa1_pop) = pq_test_authority(1, scheme)?;
+        let wrong_account = U256::from(999);
+
+        // Valid PoPs signed for acc1 must be rejected when paired with a different account.
+        assert_noop!(
+            AdminUtils::register_pq_authority(
+                RuntimeOrigin::root(),
+                wrong_account,
+                aura1.clone(),
+                aura1_pop.clone(),
+                grandpa1.clone(),
+                grandpa1_pop.clone(),
+            ),
+            Error::<Test>::InvalidPqProofOfPossession
+        );
+
+        // Legacy bare-key PoPs (signed under POP_CONTEXT over bare raw_public) must be rejected.
+        let legacy_aura_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &[1u8; 32],
+                    aura1.raw_public_bytes(),
+                    subtensor_pq_consensus::POP_CONTEXT,
+                    None,
+                )
+                .ok_or(())?,
+        );
+        let legacy_grandpa_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &[129u8; 32],
+                    grandpa1.raw_public_bytes(),
+                    subtensor_pq_consensus::POP_CONTEXT,
+                    None,
+                )
+                .ok_or(())?,
+        );
+        assert_noop!(
+            AdminUtils::register_pq_authority(
+                RuntimeOrigin::root(),
+                acc1,
+                aura1.clone(),
+                legacy_aura_pop,
+                grandpa1.clone(),
+                legacy_grandpa_pop,
+            ),
+            Error::<Test>::InvalidPqProofOfPossession
+        );
+
+        // Account-bound PoPs succeed for their exact authenticated account.
+        assert_ok!(AdminUtils::register_pq_authority(
+            RuntimeOrigin::root(),
+            acc1,
+            aura1,
+            aura1_pop,
+            grandpa1,
+            grandpa1_pop,
+        ));
+        Ok(())
+    })
+}
+
+#[test]
+fn classical_grandpa_schedule_followed_by_classical_aura_swap_in_same_block_succeeds()
+-> Result<(), ()> {
+    new_test_ext().execute_with(|| {
+        let old_aura = AuraId::from([1u8; 32]);
+        let new_aura = AuraId::from([2u8; 32]);
+        let new_grandpa = GrandpaId::from([3u8; 32]);
+        MockAuraAuthorities::set(&vec![old_aura]);
+        System::set_block_number(1);
+        assert_ok!(AdminUtils::schedule_grandpa_change(
+            RuntimeOrigin::root(),
+            vec![(new_grandpa, 1)],
+            0,
+            None,
+        ));
+        assert!(pallet_grandpa::PendingChange::<Test>::get().is_some());
+        // Pre-V500 atomic classical update order (schedule GRANDPA, then swap Aura) must work.
+        assert_ok!(AdminUtils::swap_authorities(
+            RuntimeOrigin::root(),
+            vec![new_aura.clone()].try_into().map_err(|_| ())?,
+        ));
+        assert_eq!(MockAuraAuthorities::get(), vec![new_aura]);
+        Ok(())
+    })
 }

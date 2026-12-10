@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -25,9 +26,12 @@ from ..intents import (
     SwapColdkey,
     Transfer,
 )
+from ..intents.base import BuiltCall
+from ..intents.coldkey import SWAP_RUNTIME_UNAVAILABLE
 from ..intents.proxy import compose_announceable_call
 from ..receiving import is_receiving_address, parse_recipient
-from ..settings import BLOCKTIME
+from ..settings import BLOCKTIME, DEFAULT_ERA_PERIOD
+from ..sp_core import Keypair
 from ..timelock import format_duration
 from .context import AppContext
 
@@ -747,6 +751,7 @@ def _controller_migrated(
     async def _scan(client):
         try:
             current = int(await client.block())
+            finalized = await client._substrate.finalized_block_number()
         except Exception:
             return None
         floor = max(0, start_block)
@@ -762,14 +767,70 @@ def _controller_migrated(
             except Exception:
                 return None
             if _has_coldkey_swapped_event(events or [], controller_ss58, pure_ss58):
-                return True
-        return None if stop > floor else False
+                return True if height <= finalized else None
+        swap = record.get("coldkey_swap") or {}
+        submitted_at = swap.get("submitted_at_block") if swap.get("status") == "submitted" else None
+        if submitted_at is not None and finalized < int(submitted_at) + DEFAULT_ERA_PERIOD:
+            # Without a receipt, the first submission may still be in the pool.
+            return None
+        return None if stop > floor or finalized < floor else False
 
     return app_ctx.run(_scan)
 
 
-def _controller_can_pay_swap(app_ctx: AppContext, controller_ss58: str) -> bool:
-    """Whether the controller's free balance covers the coldkey swap cost and stays alive."""
+def _verify_protected_swap_block(
+    app_ctx: AppContext,
+    record: dict[str, Any],
+    controller_ss58: str,
+    swap_block: int,
+) -> None:
+    """Verify the requested canonical block before resuming an interrupted setup."""
+    start_block = _swap_event_start_block(record)
+    if start_block is None or swap_block < start_block:
+        app_ctx.output.error(
+            "the supplied block must be at or after the start of this setup's swap"
+        )
+        raise typer.Exit(2)
+
+    async def _verify(client):
+        substrate = client._substrate
+        if swap_block > await substrate.finalized_block_number():
+            return "unfinalized"
+        block_hash = await substrate.block_hash(swap_block)
+        if block_hash is None:
+            return "unavailable"
+        events = await substrate.events(block_hash)
+        return (
+            "matched"
+            if _has_coldkey_swapped_event(events, controller_ss58, record["protected_ss58"])
+            else "missing"
+        )
+
+    try:
+        outcome = app_ctx.run(_verify)
+    except Exception:
+        outcome = "unavailable"
+    if outcome != "matched":
+        app_ctx.output.error(
+            {
+                "unfinalized": f"block {swap_block} is not finalized",
+                "unavailable": f"cannot read block {swap_block}; use an archive RPC",
+                "missing": f"block {swap_block} has no successful ColdkeySwapped for this setup",
+            }[outcome]
+        )
+        raise typer.Exit(2)
+
+
+def _require_controller_swap_funds(
+    app_ctx: AppContext,
+    controller_ss58: str,
+    destination: str,
+    wallet_name: str,
+    *,
+    create_pure: CreatePureProxy | None = None,
+) -> None:
+    from .. import config as cfg
+
     controller = _account_identity(controller_ss58)
 
     async def _read(client):
@@ -777,10 +838,63 @@ def _controller_can_pay_swap(app_ctx: AppContext, controller_ss58: str) -> bool:
         existential = await view.constant(constants.Balances.ExistentialDeposit)
         cost = await view.constant(constants.SubtensorModule.KeySwapCost)
         account = await view.query(st.System.Account, [controller])
-        free = int((account or {}).get("data", {}).get("free", 0))
-        return free >= int(existential) + int(cost)
+        data = (account or {}).get("data") or {}
+        free = int(data.get("free", 0))
+        minimum = int(existential) + int(cost)
+        if free < minimum:
+            return "the controller cannot pay the coldkey swap cost"
 
-    return app_ctx.run(_read)
+        multisig = cfg.get_multisig(wallet_name)
+        if multisig is not None and create_pure is None:
+            return None
+        public = (
+            Keypair(ss58_address=controller)
+            if multisig is not None or app_ctx.uses_external_signer()
+            else app_ctx.wallet().coldkeypub
+        )
+        substrate = client._substrate
+        if multisig is None:
+            call = await SwapColdkey(new_coldkey_ss58=destination).build(substrate, None)
+            fee = await substrate.estimate_fee(call, public)
+            minimum += fee.rao
+            if free < minimum:
+                return f"the controller cannot cover the coldkey swap's upfront fee ({fee})"
+
+        if create_pure is not None:
+            # The controller reserves the deposit even when its multisig member pays the fee.
+            quoted_intent = (
+                replace(create_pure, account_mode=multisig.get("account_mode", "legacy"))
+                if multisig is not None
+                else create_pure
+            )
+            built = await quoted_intent.build(substrate, public)
+            call = built.call if isinstance(built, BuiltCall) else built
+            reserves = (
+                built.extras.get("pure_proxy_reserves") if isinstance(built, BuiltCall) else None
+            )
+            if reserves is None:
+                base = await view.constant(constants.Proxy.ProxyDepositBase)
+                factor = await view.constant(constants.Proxy.ProxyDepositFactor)
+                minimum += int(base) + int(factor)
+            else:
+                minimum += int(reserves[public.ss58_address])
+            if multisig is None:
+                minimum += (await substrate.estimate_fee(call, public)).rao
+            if free < minimum:
+                return "the controller cannot fund both pure proxy creation and the coldkey swap"
+        return None
+
+    error = app_ctx.run(_read)
+    if error:
+        app_ctx.output.error(
+            error,
+            help=(
+                f"if the swap already ran, resume with `btcli proxy protect "
+                f"--wallet {wallet_name} --swap-block BLOCK`; otherwise fund the controller "
+                "and retry"
+            ),
+        )
+        raise typer.Exit(2)
 
 
 def _mark_announcement_from_submit(
@@ -954,20 +1068,28 @@ def _submit_reserved_announcement(
 ):
     """Submit a locally reserved announcement without stranding pre-broadcast exits.
 
-    The row is intentionally reserved before the confirmation prompt so another
-    process cannot queue the same payload. ``before_submit`` is the exact boundary
-    after confirmation/signing and immediately before handing the transaction to
-    the client. A local exit before that boundary is safe to retry; after it, an
-    exception has an unknown broadcast outcome and must keep blocking duplicates.
-    ``OSError`` remains conservative only for test doubles and custom submitters
-    that cannot expose the boundary.
+    Reserve the row before confirmation to prevent duplicates. Once confirmation
+    hands off to the client, keep the row reserved unless the client confirms
+    nothing was broadcast.
     """
-    broadcast_started = False
+    submission_started = False
     boundary_supported = getattr(app_ctx.submit, "__func__", None) is AppContext.submit
 
-    def _mark_broadcast_started() -> None:
-        nonlocal broadcast_started
-        broadcast_started = True
+    def _mark_submission_started() -> None:
+        nonlocal submission_started
+        submission_started = True
+
+    def _release_reservation() -> None:
+        ann.mark_status(
+            record["controller_wallet"],
+            int(row["index"]),
+            "failed",
+            genesis_hash=record["genesis_hash"],
+        )
+
+    def _release_if_not_broadcast(result) -> None:
+        if result.data.get("submission_not_broadcast") is True:
+            _release_reservation()
 
     try:
         with _preserve_controller_context(app_ctx, record) as controller_ss58:
@@ -975,25 +1097,32 @@ def _submit_reserved_announcement(
                 AnnounceProxyCall(real_ss58=record["protected_ss58"], call_hash=row["call_hash"]),
                 proxy_for="self",
                 summary=summary,
-                before_submit=_mark_broadcast_started,
+                before_submit=_mark_submission_started,
+                **({"on_result": _release_if_not_broadcast} if boundary_supported else {}),
             )
     except BaseException as error:  # Ctrl-C must release a pre-broadcast row.
-        # For the real AppContext the callback makes every earlier failure safe
-        # to retry. Old/custom submitters may not call it, so retain their
-        # historical conservative treatment of an ambiguous transport error.
-        if not broadcast_started and (boundary_supported or not isinstance(error, OSError)):
-            ann.mark_status(
-                record["controller_wallet"],
-                int(row["index"]),
-                "failed",
-                genesis_hash=record["genesis_hash"],
-            )
+        # Old/custom submitters may not signal the handoff, so treat their
+        # transport errors as ambiguous.
+        cause = error.__cause__ if isinstance(error, typer.Exit) else error
+        if getattr(cause, "submission_not_broadcast", False) or (
+            not submission_started and (boundary_supported or not isinstance(error, OSError))
+        ):
+            _release_reservation()
         raise
     return controller_ss58, result
 
 
 def _submit_protected_announcement(app_ctx: AppContext, intent, record: dict[str, Any]) -> None:
+    from ..intents.registration import needs_explicit_burn_limit
     from .prompt import confirm_wallet
+
+    if needs_explicit_burn_limit(intent):
+        app_ctx.output.error(
+            "delayed burned registration requires an explicit maximum cost",
+            help="use --max-burn, --max-burn-tao, or max_burn_tao on the batch item "
+            "to set a ceiling for the entire delay",
+        )
+        raise typer.Exit(2)
 
     confirm_wallet(
         app_ctx,
@@ -1636,10 +1765,14 @@ def run_protect(
     disallow: list[str],
     allow_key: Optional[str],
     bind_network: bool = False,
+    swap_block: Optional[int] = None,
 ) -> None:
     """Create or update a protected account for ``-w``."""
     wallet_name = require_wallet_name(app_ctx)
     if bind_network:
+        if swap_block is not None:
+            app_ctx.output.error("--swap-block cannot be combined with --bind-network")
+            raise typer.Exit(2)
         _bind_legacy_network(app_ctx, wallet_name)
         return
     try:
@@ -1663,6 +1796,9 @@ def run_protect(
         allow_key_ss58 = app_ctx.resolve_address("coldkey_ss58", allow_key)
 
     existing = _get_protected_record(app_ctx, wallet_name)
+    if swap_block is not None and (existing is None or not pa.protected_setup_pending(existing)):
+        app_ctx.output.error("--swap-block requires an interrupted protected-account setup")
+        raise typer.Exit(2)
     if existing is None:
         _protect_create(
             app_ctx,
@@ -1686,6 +1822,7 @@ def run_protect(
             allow_types=allow_types,
             allow_key_ss58=allow_key_ss58,
             existing=existing,
+            swap_block=swap_block,
         )
         return
 
@@ -1808,6 +1945,7 @@ def _protect_create(
     allow_types: list[str],
     allow_key_ss58: Optional[str],
     existing: Optional[dict[str, Any]] = None,
+    swap_block: Optional[int] = None,
 ) -> None:
     from .. import config as cfg
     from .multisig_helpers import multisig_approval_only, multisig_executed
@@ -1815,6 +1953,13 @@ def _protect_create(
     name = existing["name"] if existing else pa.default_protected_name(wallet_name)
     genesis_hash = _chain_genesis_hash(app_ctx)
     controller_ss58 = _controller_ss58(app_ctx)
+    if (
+        swap_block is None
+        and ((existing or {}).get("coldkey_swap") or {}).get("status") != "swapped"
+        and app_ctx.run(lambda c: c._substrate.spec_version()) < 500
+    ):
+        app_ctx.output.error(SWAP_RUNTIME_UNAVAILABLE)
+        raise typer.Exit(2)
     controller_ctx = {
         "controller_wallet": wallet_name,
         "controller_ss58": controller_ss58,
@@ -1835,6 +1980,12 @@ def _protect_create(
         if controller_ss58 != _account_identity(existing["controller_ss58"]):
             app_ctx.output.error("the wallet no longer matches the interrupted setup controller")
             raise typer.Exit(2)
+        if swap_block is not None:
+            _verify_protected_swap_block(app_ctx, existing, controller_ss58, swap_block)
+            existing = {
+                **existing,
+                "coldkey_swap": {"status": "swapped", "new_coldkey_ss58": pure_ss58},
+            }
         configured_key = existing.get("allow_key_ss58") or controller_ss58
         if allow_key_ss58 and _account_identity(allow_key_ss58) != configured_key:
             app_ctx.output.error("finish the interrupted setup before changing its allow key")
@@ -1856,9 +2007,12 @@ def _protect_create(
             if pure_ss58
             else "create a protected pure account"
         )
+        swap_step = (
+            "using the verified swap" if swap_block is not None else "then swap the coldkey into it"
+        )
         app_ctx.output.message(
             f"Dry run: {action} with controller delay {delay_blocks}; "
-            f"queue missing allows {allow_types}, then swap the coldkey into it. "
+            f"queue missing allows {allow_types}, {swap_step}. "
             "No setup progress or account binding was saved."
         )
         return
@@ -1887,6 +2041,11 @@ def _protect_create(
         }
 
     if not pure_ss58:
+        create_pure = CreatePureProxy(proxy_type="Any", delay=delay_blocks, index=0)
+        # A same-length placeholder gives the fee quote before a destination exists.
+        _require_controller_swap_funds(
+            app_ctx, controller_ss58, controller_ss58, wallet_name, create_pure=create_pure
+        )
 
         def _save_creation_receipt(result):
             nonlocal pure_ss58, create_meta
@@ -1911,7 +2070,7 @@ def _protect_create(
 
         with _preserve_controller_context(app_ctx, controller_ctx):
             result = app_ctx.submit(
-                CreatePureProxy(proxy_type="Any", delay=delay_blocks, index=0),
+                create_pure,
                 proxy_for="self",
                 summary=f"create protected pure proxy (Any, delay {delay_blocks})",
                 on_result=_save_creation_receipt,
@@ -2046,16 +2205,17 @@ def _protect_create(
             return
     # Require a successful ColdkeySwapped event for this source and destination
     # before treating a lost-receipt, multisig, or legacy-announced swap as done.
-    if swap_status in ("announced", "submitted", "awaiting_approval"):
+    if swap_status in ("announced", "submitted", "awaiting_approval") or (
+        swap_status == "pending" and existing is not None
+    ):
         migrated = _controller_migrated(app_ctx, record, controller_ss58, str(pure_ss58))
         if migrated is None:
             app_ctx.output.error(
                 "cannot verify whether the coldkey migration completed from chain events",
                 help=(
-                    f"retry against an archive endpoint, or if the migration did not run, "
-                    f"run `btcli wallet swap-coldkey --new-coldkey {pure_ss58} "
-                    f"--wallet {wallet_name}` and re-run "
-                    f"`btcli proxy protect --wallet {wallet_name}`"
+                    f"if the swap completed, run `btcli proxy protect --wallet {wallet_name} "
+                    "--swap-block BLOCK` against an archive endpoint. If the outcome "
+                    "is still unknown, wait for finality before retrying"
                 ),
             )
             raise typer.Exit(2)
@@ -2066,16 +2226,8 @@ def _protect_create(
             record = {**record, "coldkey_swap": {"status": swap_status}}
             pa.upsert_protected(record)
 
-    # A swap that fails for want of its cost can still leave the controller looking migrated,
-    # so an owed swap starts only from a controller that can pay it.
-    if swap_status != "swapped" and not _controller_can_pay_swap(app_ctx, controller_ss58):
-        app_ctx.output.error(
-            "the controller cannot pay the coldkey swap cost",
-            help=f"fund it, then re-run `btcli proxy protect --wallet {wallet_name}`",
-        )
-        raise typer.Exit(2)
-
     if swap_status != "swapped":
+        _require_controller_swap_funds(app_ctx, controller_ss58, pure_ss58, wallet_name)
         app_ctx.output.message(
             "[bold red]WARNING: the coldkey migration moves ALL available TAO to the pure "
             "account. Its controller will need a separate top-up AFTER migration to pay "

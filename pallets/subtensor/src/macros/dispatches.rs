@@ -927,28 +927,31 @@ mod dispatches {
             Self::do_swap_hotkey(origin, &hotkey, &new_hotkey, netuid, keep_stake)
         }
 
-        /// Swaps the signing coldkey to `new_coldkey` after charging the key swap cost.
+        /// Swaps the signing coldkey to `destination_coldkey` after charging the key swap cost.
+        ///
+        /// The required field name differs from the former Root-only call so legacy
+        /// named arguments fail to encode instead of changing which coldkey is swapped.
         ///
         /// Moves the coldkey's balance, stake, locks, subnets and hotkeys in one call.
         ///
         /// The `ColdkeySwapped` event is emitted on successful swap.
-        #[pallet::call_index(71)]
+        #[pallet::call_index(200)] // Index 71 is reserved for the former Root-only layout.
         #[pallet::weight((Pallet::<T>::swap_coldkey_declared_weight(), DispatchClass::Normal, Pays::Yes))]
         pub fn swap_coldkey(
             origin: OriginFor<T>,
-            new_coldkey: T::AccountId,
+            destination_coldkey: T::AccountId,
         ) -> DispatchResultWithPostInfo {
             let old_coldkey = ensure_signed(origin)?;
 
             let base = <T as crate::pallet::Config>::WeightInfo::swap_coldkey();
             ensure!(
-                old_coldkey != new_coldkey,
+                old_coldkey != destination_coldkey,
                 Self::fail_with_weight(Error::<T>::NewColdKeyIsSameWithOld, base)
             );
             Self::charge_swap_cost(&old_coldkey, Self::get_key_swap_cost()).map_err(|error| {
                 Self::fail_with_weight(error, base.saturating_add(T::DbWeight::get().reads(2)))
             })?;
-            let work = Self::do_swap_coldkey_tracked(&old_coldkey, &new_coldkey).map_err(
+            let work = Self::do_swap_coldkey_tracked(&old_coldkey, &destination_coldkey).map_err(
                 |(done, error)| Self::fail_with_weight(error, base.saturating_add(done)),
             )?;
 
@@ -1749,7 +1752,11 @@ mod dispatches {
         /// May emit a `EvmKeyAssociated` event on success
         #[pallet::call_index(93)]
         #[pallet::weight((
-            <T as crate::pallet::Config>::WeightInfo::associate_evm_key(),
+            <T as crate::pallet::Config>::WeightInfo::associate_evm_key().saturating_add(
+                <<T as crate::pallet::Config>::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<
+                    T::AccountId,
+                >>::ethereum_authority_weight(),
+            ),
             DispatchClass::Normal,
             Pays::No
         ))]
@@ -1761,6 +1768,21 @@ mod dispatches {
             signature: Signature,
         ) -> DispatchResult {
             Self::do_associate_evm_key(origin, netuid, evm_key, block_number, signature)
+        }
+
+        /// Associate a migrated H160 with its registered validator hotkey.
+        /// The hotkey and the H160's mapped account must approve a two-of-two multisig.
+        /// A shared hotkey and mapped account may sign directly.
+        #[pallet::call_index(179)]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::associate_pq_evm_key()
+            .saturating_add(<T::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<T::AccountId>>::pq_evm_association_weight()))]
+        pub fn associate_pq_evm_key(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            evm_key: H160,
+        ) -> DispatchResult {
+            Self::do_associate_pq_evm_key(origin, netuid, hotkey, evm_key)
         }
 
         /// Recycles alpha from a cold/hot key pair, reducing AlphaOut on a subnet

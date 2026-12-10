@@ -12,7 +12,7 @@ gamma deposit, a service, collateral or a lock.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.disassociate_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L3122-L3127) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.disassociate_hotkey`](/code/pallets/subtensor/src/macros/dispatches.rs#L3144-L3149) |
 
 ## Parameters
 
@@ -59,7 +59,7 @@ result = sub.execute_tool("disassociate_hotkey", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.disassociate_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L3124`](/code/pallets/subtensor/src/macros/dispatches.rs#L3122-L3127):
+`SubtensorModule.disassociate_hotkey` — [`pallets/subtensor/src/macros/dispatches.rs#L3146`](/code/pallets/subtensor/src/macros/dispatches.rs#L3144-L3149):
 
 ```rust
 #[pallet::call_index(178)]

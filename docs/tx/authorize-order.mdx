@@ -11,7 +11,7 @@ Cancel with the same nonce and complete order to revoke its unfilled part.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LimitOrders | [`LimitOrders.authorize_order`](/code/pallets/limit-orders/src/lib.rs#L767-L790) |
+| `coldkey` | signed account (pallet role may apply) | LimitOrders | [`LimitOrders.authorize_order`](/code/pallets/limit-orders/src/lib.rs#L784-L811) |
 
 ## Parameters
 
@@ -64,7 +64,7 @@ result = sub.execute_tool("authorize_order", {...}, wallet)
 
 ## On-chain implementation
 
-`LimitOrders.authorize_order` — [`pallets/limit-orders/src/lib.rs#L770`](/code/pallets/limit-orders/src/lib.rs#L767-L790):
+`LimitOrders.authorize_order` — [`pallets/limit-orders/src/lib.rs#L787`](/code/pallets/limit-orders/src/lib.rs#L784-L811):
 
 ```rust
 #[pallet::call_index(5)]
@@ -82,6 +82,10 @@ pub fn authorize_order(
     ensure!(
         LimitOrdersEnabled::<T>::get(),
         Error::<T>::LimitOrdersDisabled
+    );
+    ensure!(
+        T::AuthenticatedOrderSignerFilter::contains(&who),
+        Error::<T>::OrderSignerFrozen
     );
     let id = Self::approve_order(&who, nonce, &terms)?;
     Self::deposit_event(Event::OrderApproved {

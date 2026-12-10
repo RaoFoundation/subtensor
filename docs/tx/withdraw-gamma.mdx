@@ -12,7 +12,7 @@ empties the deposit closes it.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.withdraw_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L2966-L2975) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.withdraw_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L2988-L2997) |
 
 ## Parameters
 
@@ -67,7 +67,7 @@ result = sub.execute_tool("withdraw_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.withdraw_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L2968`](/code/pallets/subtensor/src/macros/dispatches.rs#L2966-L2975):
+`SubtensorModule.withdraw_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L2990`](/code/pallets/subtensor/src/macros/dispatches.rs#L2988-L2997):
 
 ```rust
 #[pallet::call_index(176)]

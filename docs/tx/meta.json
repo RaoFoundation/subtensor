@@ -115,6 +115,8 @@
     "unstake-all-alpha",
     "update-symbol",
     "withdraw-gamma",
+    "---System---",
+    "remark",
     "---Utility---",
     "batch"
   ]

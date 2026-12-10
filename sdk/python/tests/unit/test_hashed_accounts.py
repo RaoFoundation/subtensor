@@ -99,6 +99,7 @@ class _LifecycleRpc:
         self.address = public.ss58_address
         self.account = bytes(public.public_key)
         self.head = "0x" + "00" * 32
+        self.finalized = self.head
         self.snapshots = {
             self.head: {
                 "descriptor": descriptor_value(bytes(public.hashed_descriptor)),
@@ -126,6 +127,8 @@ class _LifecycleRpc:
         return conn
 
     async def request(self, method, params):
+        if method == "chain_getFinalizedHead":
+            return self.finalized
         if method == "chain_getHead":
             return self.head
         if method == "account_nextIndex":
@@ -180,7 +183,7 @@ class _LifecycleRpc:
         verifier = Keypair(public_key=proof[8:40], crypto_type=CRYPTO_SR25519)
         assert verifier.verify(payload, proof[72:])
 
-    def include(self):
+    def include(self, *, finalize=True):
         assert self.pending is not None
         self._verify(self.pending)
         state = deepcopy(self.state)
@@ -190,6 +193,8 @@ class _LifecycleRpc:
         self.head = "0x" + self._next_head.to_bytes(32, "big").hex()
         self._next_head += 1
         self.snapshots[self.head] = state
+        if finalize:
+            self.finalized = self.head
         self.pending = None
 
     def drop(self):
@@ -225,7 +230,8 @@ def _connection(key, *, generation=7, nonce=13):
     codec = _Codec()
     conn = SubstrateConnection("ws://unused.invalid")
     conn._runtimes = SimpleNamespace(codec_at=AsyncMock(return_value=codec))
-    conn.get_chain_head = AsyncMock(return_value="0xhead")
+    conn.get_chain_head = AsyncMock(return_value="0xbest")
+    conn.get_chain_finalised_head = AsyncMock(return_value="0xhead")
     conn.genesis_hash = AsyncMock(return_value=GENESIS)
     conn._nonces = SimpleNamespace(next_for=AsyncMock(return_value=nonce))
     conn._normalize_era = AsyncMock(return_value=("00", GENESIS))
@@ -235,7 +241,12 @@ def _connection(key, *, generation=7, nonce=13):
         assert block_hash == "0xhead"
         if (pallet, item) == ("AdminUtils", "HashedAccountsEnabled"):
             return codec.enabled
+        if (pallet, item) == ("PqKeys", "EcFrozen"):
+            return False
         assert params == [key.ss58_address]
+        if (pallet, item) == ("PqKeys", "MigratedAccounts"):
+            return None
+        assert (pallet, item) in (("HashedAccounts", "Accounts"), ("System", "Account"))
         return record if pallet == "HashedAccounts" else {"nonce": nonce}
 
     conn.query = AsyncMock(side_effect=query)
@@ -374,7 +385,9 @@ async def test_reorg_reads_the_rewound_commitment_without_local_counter_rollback
     rpc.include()
     ancestor = rpc.head
     orphaned = await _sign_submit(conn, signer, b"orphaned transfer")
-    rpc.include()
+    rpc.include(finalize=False)
+    with pytest.raises(SubstrateRequestException, match="pending transaction"):
+        await conn.create_signed_extrinsic(b"unfinalized generation", signer)
     orphaned_head = rpc.head
     assert rpc.state["generation"] == 2
     rpc.reorg_to(ancestor)
@@ -542,7 +555,7 @@ async def test_local_funding_and_migration_register_atomically_without_unlocking
     )
     assert operation.function == ("swap_coldkey" if swap else "transfer_keep_alive")
     if swap:
-        assert operation.params == {"new_coldkey": address}
+        assert operation.params == {"destination_coldkey": address}
     assert plan.extras["hashed_registration_deposit_rao"] == 200_000_000
     assert any("reserve" in effect for effect in plan.effects)
     assert substrate.submissions == []
@@ -605,6 +618,8 @@ async def test_executor_reserves_next_generation_only_for_shield_inner(monkeypat
         key,
         nonce=1,
         period=8,
+        era_start=100,
+        era_start_hash=await substrate.block_hash(100),
         hashed_generation_offset=1,
         hashed_signing_snapshot=substrate.submissions[0][2]["hashed_signing_snapshot"],
     )
@@ -645,3 +660,21 @@ async def test_signing_reads_live_switch_at_the_authority_block():
         else:
             with pytest.raises(SubstrateRequestException, match="not enabled"):
                 await conn.create_signed_extrinsic(b"call", key)
+
+
+async def test_registered_v1_uses_finalized_freeze_state_while_master_is_paused():
+    key = _key()
+    conn, codec, _ = _connection(key)
+    codec.enabled = False
+    conn.storage_exists = AsyncMock(return_value=False)
+    query_authority = conn.query
+
+    async def query(pallet, item, params=None, *, block_hash):
+        assert block_hash == "0xhead"
+        if (pallet, item) == ("PqKeys", "EcFrozen"):
+            return True
+        return await query_authority(pallet, item, params, block_hash=block_hash)
+
+    conn.query = AsyncMock(side_effect=query)
+    await conn.create_signed_extrinsic(b"frozen transfer", key)
+    _assert_proof(codec, key, 7, 13, b"frozen transfer")

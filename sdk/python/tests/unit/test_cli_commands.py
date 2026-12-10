@@ -92,6 +92,16 @@ def invoke(*args: str):
     return runner.invoke(app, list(args))
 
 
+# An unconfirmed destination can permanently receive all assets in a one-call swap.
+# PROTECTED_REGRESSION: changes require explicit human approval.
+@pytest.mark.parametrize("group", ["wallet", "tx"])
+def test_swap_coldkey_requires_destination_confirmation_even_with_yes(group, fake):
+    address = INTENT_SAMPLES["swap_coldkey"]["new_coldkey_ss58"]
+    result = invoke(group, "swap-coldkey", "--new-coldkey", address, "--yes")
+    assert result.exit_code == 2, result.output
+    assert "--confirm-destination" in result.output
+
+
 @pytest.fixture(scope="session")
 def wallet_dir(tmp_path_factory) -> str:
     path = str(tmp_path_factory.mktemp("wallets"))
@@ -244,3 +254,26 @@ def test_query_from_sample(name: str, fake_reads: FakeSubstrate):
     assert result.exit_code == 0, result.output
     assert "Traceback" not in result.output
     json.loads(result.output)
+
+
+def test_raw_swap_requires_destination_confirmation_even_with_yes(fake):
+    address = INTENT_SAMPLES["swap_coldkey"]["new_coldkey_ss58"]
+    result = invoke(
+        "call",
+        "SubtensorModule.swap_coldkey",
+        "--args",
+        json.dumps({"destination_coldkey": address}),
+        "--yes",
+    )
+    assert result.exit_code == 2, result.output
+    assert "--confirm-destination" in result.output
+    assert not fake.submissions
+
+
+def test_nested_raw_swap_requires_destination_confirmation(fake):
+    address = INTENT_SAMPLES["swap_coldkey"]["new_coldkey_ss58"]
+    child = {"SubtensorModule": {"swap_coldkey": {"destination_coldkey": address}}}
+    result = invoke("call", "Utility.batch_all", "--args", json.dumps({"calls": [child]}), "--yes")
+    assert result.exit_code == 2, result.output
+    assert "--confirm-destination" in result.output
+    assert not fake.submissions

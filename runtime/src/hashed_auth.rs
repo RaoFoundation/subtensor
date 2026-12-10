@@ -8,7 +8,7 @@ use frame_support::{
     ensure,
     weights::Weight,
 };
-use pallet_hashed_accounts::weights::WeightInfo;
+use pallet_hashed_accounts::{SudoOverrideMode, weights::WeightInfo};
 use scale_info::TypeInfo;
 use sp_runtime::{
     DispatchError,
@@ -98,6 +98,680 @@ impl WeightInfo for TestWeights {
     }
 }
 
+const MAX_SUDO_WRAPPER_DEPTH: usize = 8;
+
+/// Thread/dispatch-scoped stateless fixed PQ signer, active during `CheckedExtrinsic::apply`
+/// so runtime policies can recognize stateless `FixedMlDsa65` / `FixedFalcon512` /
+/// `FixedFalcon1024` accounts opting into protected derived accounts without mutating
+/// `authentication_kind` for unregistered stateless calls.
+#[derive(Clone, PartialEq, Eq)]
+struct StatelessPqSigner(AccountId);
+
+struct StatelessPqSignerGuard(Option<StatelessPqSigner>);
+impl Drop for StatelessPqSignerGuard {
+    fn drop(&mut self) {
+        frame_support::dispatch_context::with_context::<StatelessPqSigner, _>(|value| {
+            if let Some(previous) = self.0.take() {
+                value.set(previous);
+            } else {
+                value.clear();
+            }
+        });
+    }
+}
+
+pub(crate) fn with_stateless_pq_signer<R>(
+    signer: Option<AccountId>,
+    apply: impl FnOnce() -> R,
+) -> R {
+    let Some(signer) = signer else {
+        return apply();
+    };
+    use frame_support::dispatch_context::{run_in_context, with_context};
+    run_in_context(|| {
+        let previous = with_context::<StatelessPqSigner, _>(|value| {
+            let previous = value.get().cloned();
+            value.set(StatelessPqSigner(signer));
+            previous
+        })
+        .flatten();
+        let _guard = StatelessPqSignerGuard(previous);
+        apply()
+    })
+}
+
+pub(crate) fn is_current_stateless_pq_signer(account: &AccountId) -> bool {
+    frame_support::dispatch_context::with_context::<StatelessPqSigner, _>(|value| {
+        value.get().is_some_and(|s| &s.0 == account)
+    })
+    .unwrap_or(false)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PqOuterSignerKind {
+    None,
+    StatelessFixed,
+    RotatingPq,
+}
+
+impl PqOuterSignerKind {
+    pub(crate) const fn can_act_as_pq_parent(self) -> bool {
+        matches!(self, Self::StatelessFixed | Self::RotatingPq)
+    }
+
+    pub(crate) const fn requires_protected_derivative_at_dispatch(self) -> bool {
+        matches!(self, Self::RotatingPq)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PqOuterSigner(AccountId, PqOuterSignerKind);
+
+struct PqOuterSignerGuard(Option<PqOuterSigner>);
+impl Drop for PqOuterSignerGuard {
+    fn drop(&mut self) {
+        frame_support::dispatch_context::with_context::<PqOuterSigner, _>(|value| {
+            if let Some(previous) = self.0.take() {
+                value.set(previous);
+            } else {
+                value.clear();
+            }
+        });
+    }
+}
+
+pub(crate) fn with_pq_outer_signer<R>(
+    signer: Option<(AccountId, PqOuterSignerKind)>,
+    apply: impl FnOnce() -> R,
+) -> R {
+    let Some((signer, kind)) = signer else {
+        return apply();
+    };
+    if kind == PqOuterSignerKind::None {
+        return apply();
+    }
+    use frame_support::dispatch_context::{run_in_context, with_context};
+    run_in_context(|| {
+        let previous = with_context::<PqOuterSigner, _>(|value| {
+            let previous = value.get().cloned();
+            value.set(PqOuterSigner(signer, kind));
+            previous
+        })
+        .flatten();
+        let _guard = PqOuterSignerGuard(previous);
+        apply()
+    })
+}
+
+pub(crate) fn current_pq_outer_signer_kind(account: &AccountId) -> PqOuterSignerKind {
+    let kind = frame_support::dispatch_context::with_context::<PqOuterSigner, _>(|value| {
+        value.get().filter(|s| &s.0 == account).map(|s| s.1)
+    })
+    .flatten()
+    .unwrap_or(PqOuterSignerKind::None);
+    if kind != PqOuterSignerKind::None {
+        kind
+    } else if is_current_stateless_pq_signer(account) {
+        PqOuterSignerKind::StatelessFixed
+    } else {
+        PqOuterSignerKind::None
+    }
+}
+
+pub(crate) fn is_current_pq_outer_signer(account: &AccountId) -> bool {
+    current_pq_outer_signer_kind(account).can_act_as_pq_parent()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FullSudoOverride(bool);
+
+struct FullSudoOverrideGuard(Option<FullSudoOverride>);
+impl Drop for FullSudoOverrideGuard {
+    fn drop(&mut self) {
+        frame_support::dispatch_context::with_context::<FullSudoOverride, _>(|value| {
+            if let Some(previous) = self.0.take() {
+                value.set(previous);
+            } else {
+                value.clear();
+            }
+        });
+    }
+}
+
+pub(crate) fn with_full_sudo_override<R>(active: bool, apply: impl FnOnce() -> R) -> R {
+    if !active {
+        return apply();
+    }
+    use frame_support::dispatch_context::{run_in_context, with_context};
+    run_in_context(|| {
+        let previous = with_context::<FullSudoOverride, _>(|value| {
+            let previous = value.get().copied();
+            value.set(FullSudoOverride(true));
+            previous
+        })
+        .flatten();
+        let _guard = FullSudoOverrideGuard(previous);
+        apply()
+    })
+}
+
+pub(crate) fn is_current_full_sudo_override() -> bool {
+    frame_support::dispatch_context::with_context::<FullSudoOverride, _>(|value| {
+        value.get().is_some_and(|s| s.0)
+    })
+    .unwrap_or(false)
+}
+
+fn combine_sudo_modes(a: SudoOverrideMode, b: SudoOverrideMode) -> SudoOverrideMode {
+    match (a, b) {
+        (SudoOverrideMode::None, _) | (_, SudoOverrideMode::None) => SudoOverrideMode::None,
+        (SudoOverrideMode::Full, SudoOverrideMode::Full) => SudoOverrideMode::Full,
+        _ => SudoOverrideMode::DisabledPauseOnly,
+    }
+}
+
+fn is_direct_any_sudo_delegate(origin: &AccountId, sudo_key: &AccountId) -> bool {
+    use frame_support::traits::Contains;
+    HashedProxyPolicy::contains(&(sudo_key.clone(), origin.clone()))
+        && crate::pallet_proxy::Proxies::<Runtime>::get(sudo_key)
+            .0
+            .into_iter()
+            .any(|p| p.delegate == *origin && p.proxy_type == crate::ProxyType::Any && p.delay == 0)
+}
+
+/// True ONLY when `account` is executing a `Sudo` call right now (or submitting a
+/// `MevShield::submit_encrypted` carrier as the active `Sudo::Key` or its zero-delay `Any` proxy
+/// delegate): direct `Sudo`, valid zero-delay/matured `Proxy`, `Utility` derivative/batch/wrapper,
+/// `as_multi_threshold_1*`, or final threshold-meeting `as_multi*`.
+pub(crate) fn is_active_sudo_call(account: &AccountId, call: &RuntimeCall) -> bool {
+    let pq_outer_kind = current_pq_outer_signer_kind(account);
+    classify_sudo_call_with_signer_kind(account, call, pq_outer_kind).is_full()
+}
+
+pub(crate) fn classify_sudo_call_with_signer_kind(
+    account: &AccountId,
+    call: &RuntimeCall,
+    pq_outer_kind: PqOuterSignerKind,
+) -> SudoOverrideMode {
+    if !matches!(
+        call,
+        RuntimeCall::Sudo(_)
+            | RuntimeCall::Proxy(_)
+            | RuntimeCall::Multisig(_)
+            | RuntimeCall::Utility(_)
+            | RuntimeCall::MevShield(_)
+    ) {
+        return SudoOverrideMode::None;
+    }
+    let Some(sudo_key) = pallet_sudo::Key::<Runtime>::get() else {
+        return SudoOverrideMode::None;
+    };
+    classify_sudo_call_inner(account, call, &sudo_key, &[], 0, pq_outer_kind, account)
+}
+
+fn classify_sudo_call_inner(
+    origin: &AccountId,
+    call: &RuntimeCall,
+    sudo_key: &AccountId,
+    proxy_filters: &[crate::ProxyType],
+    depth: usize,
+    pq_outer_kind: PqOuterSignerKind,
+    outer_signer: &AccountId,
+) -> SudoOverrideMode {
+    use frame_support::traits::{Contains, InstanceFilter, ReservableCurrency};
+    use sp_runtime::traits::Hash;
+
+    if depth >= MAX_SUDO_WRAPPER_DEPTH {
+        return SudoOverrideMode::None;
+    }
+    if !proxy_filters
+        .iter()
+        .all(|proxy_type| proxy_type.filter(call))
+    {
+        return SudoOverrideMode::None;
+    }
+
+    match call {
+        RuntimeCall::Sudo(_) => {
+            if *origin == *sudo_key {
+                SudoOverrideMode::Full
+            } else {
+                SudoOverrideMode::None
+            }
+        }
+        RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted { .. }) => {
+            if depth == 0
+                && proxy_filters.is_empty()
+                && (*origin == *sudo_key || is_direct_any_sudo_delegate(origin, sudo_key))
+            {
+                SudoOverrideMode::Full
+            } else {
+                SudoOverrideMode::None
+            }
+        }
+        RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
+            real,
+            force_proxy_type,
+            call: inner,
+        }) => {
+            let crate::Address::Id(real_id) = real else {
+                return SudoOverrideMode::None;
+            };
+            if !HashedProxyPolicy::contains(&(real_id.clone(), origin.clone())) {
+                return SudoOverrideMode::None;
+            }
+            let Some(def) = crate::pallet_proxy::Proxies::<Runtime>::get(real_id)
+                .0
+                .into_iter()
+                .find(|p| {
+                    p.delegate == *origin && force_proxy_type.is_none_or(|f| f == p.proxy_type)
+                })
+            else {
+                return SudoOverrideMode::None;
+            };
+            if def.delay != 0 {
+                return SudoOverrideMode::None;
+            }
+            let mut next_filters = proxy_filters.to_vec();
+            next_filters.push(def.proxy_type);
+            classify_sudo_call_inner(
+                real_id,
+                inner,
+                sudo_key,
+                &next_filters,
+                depth.saturating_add(1),
+                pq_outer_kind,
+                outer_signer,
+            )
+        }
+        RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy_announced {
+            delegate,
+            real,
+            force_proxy_type,
+            call: inner,
+        }) => {
+            let (crate::Address::Id(delegate_id), crate::Address::Id(real_id)) = (delegate, real)
+            else {
+                return SudoOverrideMode::None;
+            };
+            if delegate_id != origin {
+                return SudoOverrideMode::None;
+            }
+            if !HashedProxyPolicy::contains(&(real_id.clone(), delegate_id.clone()))
+                || !<HashedProxyPolicy as crate::pallet_proxy::ProxyAccountPolicy<AccountId>>::allows_announced_execution(real_id, delegate_id)
+            {
+                return SudoOverrideMode::None;
+            }
+            let Some(def) = crate::pallet_proxy::Proxies::<Runtime>::get(real_id)
+                .0
+                .into_iter()
+                .find(|p| {
+                    p.delegate == *delegate_id && force_proxy_type.is_none_or(|f| f == p.proxy_type)
+                })
+            else {
+                return SudoOverrideMode::None;
+            };
+            let call_hash = <Runtime as crate::pallet_proxy::Config>::CallHasher::hash_of(inner);
+            let now = crate::System::block_number();
+            let valid_from = crate::pallet_proxy::AnnouncementValidFrom::<Runtime>::get();
+            let has_mature_announcement =
+                crate::pallet_proxy::Announcements::<Runtime>::get(delegate_id)
+                    .0
+                    .into_iter()
+                    .any(|ann| {
+                        valid_from.is_none_or(|boundary| *ann.height() >= boundary)
+                            && *ann.real() == *real_id
+                            && *ann.call_hash() == call_hash
+                            && now.saturating_sub(*ann.height()) >= def.delay
+                    });
+            if !has_mature_announcement {
+                return SudoOverrideMode::None;
+            }
+            let mut next_filters = proxy_filters.to_vec();
+            next_filters.push(def.proxy_type);
+            classify_sudo_call_inner(
+                real_id,
+                inner,
+                sudo_key,
+                &next_filters,
+                depth.saturating_add(1),
+                pq_outer_kind,
+                outer_signer,
+            )
+        }
+        RuntimeCall::Utility(utility_call) => match utility_call {
+            crate::pallet_utility::Call::batch { calls }
+            | crate::pallet_utility::Call::batch_all { calls }
+            | crate::pallet_utility::Call::force_batch { calls } => {
+                if calls.is_empty() {
+                    return SudoOverrideMode::None;
+                }
+                let mut acc = SudoOverrideMode::Full;
+                for inner in calls {
+                    let mode = classify_sudo_call_inner(
+                        origin,
+                        inner,
+                        sudo_key,
+                        proxy_filters,
+                        depth.saturating_add(1),
+                        pq_outer_kind,
+                        outer_signer,
+                    );
+                    acc = combine_sudo_modes(acc, mode);
+                    if acc == SudoOverrideMode::None {
+                        return SudoOverrideMode::None;
+                    }
+                }
+                acc
+            }
+            crate::pallet_utility::Call::if_else { main, fallback } => {
+                let m = classify_sudo_call_inner(
+                    origin,
+                    main,
+                    sudo_key,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                    pq_outer_kind,
+                    outer_signer,
+                );
+                let f = classify_sudo_call_inner(
+                    origin,
+                    fallback,
+                    sudo_key,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                    pq_outer_kind,
+                    outer_signer,
+                );
+                combine_sudo_modes(m, f)
+            }
+            crate::pallet_utility::Call::as_derivative { index, call: inner } => {
+                if (pq_outer_kind.requires_protected_derivative_at_dispatch()
+                    && origin == outer_signer)
+                    || <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                        AccountId,
+                    >>::requires_protection(origin)
+                {
+                    return SudoOverrideMode::None;
+                }
+                let Ok(child) = crate::Utility::derivative_account_id(origin.clone(), *index)
+                else {
+                    return SudoOverrideMode::None;
+                };
+                if !<HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                    AccountId,
+                >>::allows_derived_dispatch(&child)
+                {
+                    return SudoOverrideMode::None;
+                }
+                classify_sudo_call_inner(
+                    &child,
+                    inner,
+                    sudo_key,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                    pq_outer_kind,
+                    outer_signer,
+                )
+            }
+            crate::pallet_utility::Call::as_protected_derivative { index, call: inner } => {
+                let allowed_parent = (pq_outer_kind.can_act_as_pq_parent()
+                    && origin == outer_signer)
+                    || <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                        AccountId,
+                    >>::can_create_protected(origin);
+                if !allowed_parent {
+                    return SudoOverrideMode::None;
+                }
+                let Ok(child) = crate::Utility::derivative_account_id(origin.clone(), *index)
+                else {
+                    return SudoOverrideMode::None;
+                };
+                if !<HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                    AccountId,
+                >>::allows_derived_dispatch(&child)
+                {
+                    return SudoOverrideMode::None;
+                }
+                let expected_descriptor = pallet_hashed_accounts::DerivedDescriptor::Derivative {
+                    parent: origin.clone(),
+                    index: *index,
+                };
+                let existing = pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(&child);
+                if let Some(record) = &existing
+                    && record.descriptor != expected_descriptor
+                {
+                    return SudoOverrideMode::None;
+                }
+                let inner_mode = classify_sudo_call_inner(
+                    &child,
+                    inner,
+                    sudo_key,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                    pq_outer_kind,
+                    outer_signer,
+                );
+                if existing.is_none()
+                    && !inner_mode.is_full()
+                    && !(<Runtime as pallet_hashed_accounts::Config>::Enabled::get()
+                        && crate::Balances::can_reserve(
+                            origin,
+                            pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get(),
+                        ))
+                {
+                    return SudoOverrideMode::None;
+                }
+                inner_mode
+            }
+            crate::pallet_utility::Call::as_safe_derivative { index, call: inner } => {
+                let Ok(child) = crate::Utility::safe_derivative_account_id(origin.clone(), *index)
+                else {
+                    return SudoOverrideMode::None;
+                };
+                if !<HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<
+                    AccountId,
+                >>::allows_derived_dispatch(&child)
+                {
+                    return SudoOverrideMode::None;
+                }
+                classify_sudo_call_inner(
+                    &child,
+                    inner,
+                    sudo_key,
+                    proxy_filters,
+                    depth.saturating_add(1),
+                    pq_outer_kind,
+                    outer_signer,
+                )
+            }
+            _ => SudoOverrideMode::None,
+        },
+        RuntimeCall::Multisig(ms_call) => {
+            let max_sigs = crate::MaxSignatories::get() as usize;
+            let resolve_multisig = |other: &[AccountId],
+                                    threshold: u16,
+                                    safe: bool|
+             -> Option<AccountId> {
+                if other.is_empty()
+                    || other.len() >= max_sigs
+                    || threshold == 0
+                    || !other.windows(2).all(|w| matches!(w, [a, b] if a < b))
+                    || other.binary_search(origin).is_ok()
+                {
+                    return None;
+                }
+                let mut members = Vec::with_capacity(other.len().saturating_add(1));
+                members.extend_from_slice(other);
+                members.push(origin.clone());
+                members.sort();
+                let ms_id = if safe {
+                    crate::Multisig::safe_multi_account_id(&members, threshold).ok()?
+                } else {
+                    crate::Multisig::multi_account_id(&members, threshold)
+                };
+                <HashedMultisigPolicy as pallet_multisig::MultisigAccountPolicy<AccountId>>::allows_multisig_dispatch(&ms_id)
+                        .then_some(ms_id)
+            };
+            match ms_call {
+                pallet_multisig::Call::as_multi {
+                    threshold,
+                    other_signatories,
+                    maybe_timepoint,
+                    call: inner,
+                    max_weight,
+                } => {
+                    if *threshold < 2 {
+                        return SudoOverrideMode::None;
+                    }
+                    let Some(ms_id) = resolve_multisig(other_signatories, *threshold, false) else {
+                        return SudoOverrideMode::None;
+                    };
+                    let ms_mode = multisig_call_mode(
+                        origin,
+                        &ms_id,
+                        *threshold,
+                        maybe_timepoint.as_ref(),
+                        inner,
+                        max_weight,
+                    );
+                    if ms_mode == SudoOverrideMode::None {
+                        return SudoOverrideMode::None;
+                    }
+                    let inner_mode = classify_sudo_call_inner(
+                        &ms_id,
+                        inner,
+                        sudo_key,
+                        &[],
+                        depth.saturating_add(1),
+                        pq_outer_kind,
+                        outer_signer,
+                    );
+                    combine_sudo_modes(ms_mode, inner_mode)
+                }
+                pallet_multisig::Call::as_multi_threshold_1 {
+                    other_signatories,
+                    call: inner,
+                } => {
+                    let Some(ms_id) = resolve_multisig(other_signatories, 1, false) else {
+                        return SudoOverrideMode::None;
+                    };
+                    classify_sudo_call_inner(
+                        &ms_id,
+                        inner,
+                        sudo_key,
+                        &[],
+                        depth.saturating_add(1),
+                        pq_outer_kind,
+                        outer_signer,
+                    )
+                }
+                pallet_multisig::Call::as_multi_safe {
+                    threshold,
+                    other_signatories,
+                    maybe_timepoint,
+                    call: inner,
+                    max_weight,
+                } => {
+                    if *threshold < 2 {
+                        return SudoOverrideMode::None;
+                    }
+                    let Some(ms_id) = resolve_multisig(other_signatories, *threshold, true) else {
+                        return SudoOverrideMode::None;
+                    };
+                    let ms_mode = multisig_call_mode(
+                        origin,
+                        &ms_id,
+                        *threshold,
+                        maybe_timepoint.as_ref(),
+                        inner,
+                        max_weight,
+                    );
+                    if ms_mode == SudoOverrideMode::None {
+                        return SudoOverrideMode::None;
+                    }
+                    let inner_mode = classify_sudo_call_inner(
+                        &ms_id,
+                        inner,
+                        sudo_key,
+                        &[],
+                        depth.saturating_add(1),
+                        pq_outer_kind,
+                        outer_signer,
+                    );
+                    combine_sudo_modes(ms_mode, inner_mode)
+                }
+                pallet_multisig::Call::as_multi_threshold_1_safe {
+                    other_signatories,
+                    call: inner,
+                } => {
+                    let Some(ms_id) = resolve_multisig(other_signatories, 1, true) else {
+                        return SudoOverrideMode::None;
+                    };
+                    classify_sudo_call_inner(
+                        &ms_id,
+                        inner,
+                        sudo_key,
+                        &[],
+                        depth.saturating_add(1),
+                        pq_outer_kind,
+                        outer_signer,
+                    )
+                }
+                _ => SudoOverrideMode::None,
+            }
+        }
+        _ => SudoOverrideMode::None,
+    }
+}
+
+fn multisig_call_mode(
+    origin: &AccountId,
+    multisig_id: &AccountId,
+    threshold: u16,
+    maybe_timepoint: Option<&pallet_multisig::Timepoint<crate::BlockNumber>>,
+    inner: &RuntimeCall,
+    max_weight: &crate::Weight,
+) -> SudoOverrideMode {
+    use frame_support::dispatch::GetDispatchInfo;
+    let call_hash = sp_core::hashing::blake2_256(&inner.encode());
+    match pallet_multisig::Multisigs::<Runtime>::get(multisig_id, call_hash) {
+        Some(pending) => {
+            let Some(tp) = maybe_timepoint else {
+                return SudoOverrideMode::None;
+            };
+            if pending.when != *tp {
+                return SudoOverrideMode::None;
+            }
+            let existing_approvals = pending.approvals.len() as u16;
+            let already_approved = pending.approvals.binary_search(origin).is_ok();
+            let approvals = if !already_approved && existing_approvals < threshold {
+                existing_approvals.saturating_add(1)
+            } else {
+                existing_approvals
+            };
+            if approvals >= threshold {
+                if inner.get_dispatch_info().call_weight.all_lte(*max_weight) {
+                    SudoOverrideMode::Full
+                } else {
+                    SudoOverrideMode::None
+                }
+            } else if already_approved {
+                SudoOverrideMode::None
+            } else {
+                SudoOverrideMode::DisabledPauseOnly
+            }
+        }
+        None => {
+            if maybe_timepoint.is_none() {
+                SudoOverrideMode::DisabledPauseOnly
+            } else {
+                SudoOverrideMode::None
+            }
+        }
+    }
+}
+
 /// Wire-independent context, reconstructed exclusively from the signer address.
 /// Post-quantum headers are boxed to keep transaction-extension stack frames small.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,23 +814,69 @@ impl AccountAuthorization {
             Self::Falcon(address) => address.generation,
         }
     }
-}
 
-/// Charge each classical hashed-v1 signature scheme independently.
-pub(crate) fn v1_authorization_weight(scheme: subtensor_hashed::Scheme, len: u32) -> Weight {
-    type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
-    match scheme {
-        subtensor_hashed::Scheme::Sr25519 => Weights::authorize(len),
-        subtensor_hashed::Scheme::Ed25519 => Weights::authorize_ed25519(len),
+    pub(crate) fn is_stateless_fixed(&self) -> bool {
+        match self {
+            Self::V1(_) => false,
+            Self::MlDsa(address) => address.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM,
+            Self::Falcon(address) => subtensor_hashed::falcon::is_fixed_profile(address.algorithm),
+        }
+    }
+
+    pub(crate) fn is_pq_account(&self) -> bool {
+        matches!(self, Self::MlDsa(_) | Self::Falcon(_))
+    }
+
+    pub(crate) fn is_off_curve_stateless_fixed(&self) -> bool {
+        self.is_stateless_fixed()
+            && subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref())
+    }
+
+    pub(crate) fn pq_outer_signer_kind(&self) -> PqOuterSignerKind {
+        if !self.is_pq_account() {
+            PqOuterSignerKind::None
+        } else if !self.is_stateless_fixed() {
+            PqOuterSignerKind::RotatingPq
+        } else if subtensor_hashed::mldsa::rejects_legacy_public_keys(self.account().as_ref()) {
+            PqOuterSignerKind::StatelessFixed
+        } else {
+            PqOuterSignerKind::None
+        }
     }
 }
 
-/// Charge each ML-DSA profile independently, including invalid proofs.
-pub(crate) fn mldsa_authorization_weight(profile: u8, len: u32) -> Weight {
+/// A verified, registered V1 signer retains its rolling route during the EC freeze.
+pub(crate) fn v1_pause_exception(account: &AccountId) -> bool {
+    pallet_pq_keys::EcFrozen::<Runtime>::get() || crate::PqKeys::is_migrated(account)
+}
+
+pub(crate) fn v1_authorization_weight(
+    scheme: subtensor_hashed::Scheme,
+    generation: u64,
+    len: u32,
+) -> Weight {
+    type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
+    let base = match scheme {
+        subtensor_hashed::Scheme::Sr25519 => Weights::authorize(len),
+        subtensor_hashed::Scheme::Ed25519 => Weights::authorize_ed25519(len),
+    };
+    if generation == 0 {
+        base.saturating_add(Weights::register())
+    } else {
+        base
+    }
+}
+
+pub(crate) fn mldsa_authorization_weight(profile: u8, generation: u64, len: u32) -> Weight {
     type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
     match profile {
         subtensor_hashed::mldsa::ALGORITHM => {
-            Weights::authorize_mldsa65(len).max(Weights::authorize_mldsa65_invalid(len))
+            let base = Weights::authorize_mldsa65(len).max(Weights::authorize_mldsa65_invalid(len));
+            if generation == 0 {
+                base.saturating_add(Weights::register_mldsa65())
+            } else {
+                base
+            }
         }
         subtensor_hashed::mldsa::FIXED_ALGORITHM => {
             Weights::authorize_fixed_mldsa65(len).max(Weights::authorize_fixed_mldsa65_invalid(len))
@@ -165,15 +885,28 @@ pub(crate) fn mldsa_authorization_weight(profile: u8, len: u32) -> Weight {
     }
 }
 
-/// Charge each Falcon parameter set independently, including invalid proofs.
-pub(crate) fn falcon_authorization_weight(profile: u8, len: u32) -> Weight {
+/// Charge each Falcon parameter set independently, including invalid proofs and
+/// worst-case registration weight on generation 0 for off-curve rotating accounts.
+pub(crate) fn falcon_authorization_weight(profile: u8, generation: u64, len: u32) -> Weight {
     type Weights = <Runtime as pallet_hashed_accounts::Config>::WeightInfo;
     match profile {
         subtensor_hashed::falcon::ALGORITHM_512 => {
-            Weights::authorize_falcon512(len).max(Weights::authorize_falcon512_invalid(len))
+            let base =
+                Weights::authorize_falcon512(len).max(Weights::authorize_falcon512_invalid(len));
+            if generation == 0 {
+                base.saturating_add(Weights::register_falcon())
+            } else {
+                base
+            }
         }
         subtensor_hashed::falcon::ALGORITHM_1024 => {
-            Weights::authorize_falcon1024(len).max(Weights::authorize_falcon1024_invalid(len))
+            let base =
+                Weights::authorize_falcon1024(len).max(Weights::authorize_falcon1024_invalid(len));
+            if generation == 0 {
+                base.saturating_add(Weights::register_falcon())
+            } else {
+                base
+            }
         }
         subtensor_hashed::falcon::FIXED_ALGORITHM_512 => Weights::authorize_fixed_falcon512(len)
             .max(Weights::authorize_fixed_falcon512_invalid(len)),
@@ -186,6 +919,15 @@ pub(crate) fn falcon_authorization_weight(profile: u8, len: u32) -> Weight {
 pub enum ValidatedAuthorization {
     V1(pallet_hashed_accounts::ValidatedProof),
     MlDsa(pallet_hashed_accounts::ValidatedMlDsaProof),
+}
+
+impl ValidatedAuthorization {
+    fn is_auto_register(&self) -> bool {
+        match self {
+            Self::V1(ticket) => ticket.is_auto_register(),
+            Self::MlDsa(ticket) => ticket.is_auto_register(),
+        }
+    }
 }
 
 /// SCALE-transparent: the signed extension fields and metadata are unchanged.
@@ -207,7 +949,7 @@ impl From<TxExtension> for AccountTxExtension {
     }
 }
 fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
-    let (system, (payment, sudo, shield, subtensor, drand), metadata) = extension;
+    let (system, (payment, sudo, shield, subtensor, drand, pq_binding), metadata) = extension;
     (
         system,
         (
@@ -216,9 +958,71 @@ fn authorized_extension(extension: TxExtension) -> TxExtension<true> {
             shield,
             subtensor,
             drand,
+            pq_binding,
         ),
         metadata,
     )
+}
+
+fn extract_registration_deposit_ceiling_inner(
+    call: &RuntimeCall,
+    depth: usize,
+) -> Option<crate::TaoBalance> {
+    if depth >= MAX_SUDO_WRAPPER_DEPTH {
+        return None;
+    }
+    match call {
+        RuntimeCall::HashedAccounts(pallet_hashed_accounts::Call::check_registration_deposit {
+            max_deposit,
+        }) => Some(*max_deposit),
+        RuntimeCall::Utility(crate::pallet_utility::Call::batch_all { calls }) => {
+            calls.first().and_then(|first| {
+                extract_registration_deposit_ceiling_inner(first, depth.saturating_add(1))
+            })
+        }
+        _ => None,
+    }
+}
+
+fn extract_registration_deposit_ceiling(call: &RuntimeCall) -> Option<crate::TaoBalance> {
+    extract_registration_deposit_ceiling_inner(call, 0)
+}
+
+fn ensure_auto_register_deposit_within_ceiling(
+    call: &RuntimeCall,
+) -> Result<(), TransactionValidityError> {
+    if let Some(max_deposit) = extract_registration_deposit_ceiling(call) {
+        let current = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+        ensure!(current <= max_deposit, InvalidTransaction::Payment);
+    }
+    Ok(())
+}
+
+fn ensure_deposit_guarded_shield_valid(
+    era: sp_runtime::generic::Era,
+    call: &RuntimeCall,
+) -> Result<(), TransactionValidityError> {
+    let unwrapped = crate::hashed_extrinsic::unwrap_deposit_guarded_call(call);
+    if core::ptr::eq(unwrapped, call) {
+        return Ok(());
+    }
+    if let RuntimeCall::MevShield(shield_call) = unwrapped
+        && let Some(ciphertext) = crate::MevShield::carrier_ciphertext(shield_call)
+    {
+        let era_too_long = match era {
+            sp_runtime::generic::Era::Immortal => true,
+            sp_runtime::generic::Era::Mortal(period, _) => period > 8,
+        };
+        if era_too_long {
+            return Err(InvalidTransaction::Stale.into());
+        }
+        if stp_shield::ShieldedTransaction::parse(ciphertext).is_none() {
+            return Err(
+                subtensor_runtime_common::CustomTransactionError::FailedShieldedTxParsing.into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 impl TransactionExtension<RuntimeCall> for AccountTxExtension {
@@ -240,12 +1044,14 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         if let Some(address) = &self.1 {
             let len = u32::try_from(call.encoded_size()).unwrap_or(u32::MAX);
             let auth = match address {
-                AccountAuthorization::V1(address) => v1_authorization_weight(address.scheme, len),
+                AccountAuthorization::V1(address) => {
+                    v1_authorization_weight(address.scheme, address.generation, len)
+                }
                 AccountAuthorization::MlDsa(header) => {
-                    mldsa_authorization_weight(header.algorithm, len)
+                    mldsa_authorization_weight(header.algorithm, header.generation, len)
                 }
                 AccountAuthorization::Falcon(header) => {
-                    falcon_authorization_weight(header.algorithm, len)
+                    falcon_authorization_weight(header.algorithm, header.generation, len)
                 }
             };
             self.0.weight(call).saturating_add(auth)
@@ -264,77 +1070,125 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         implication: &impl Implication,
         source: TransactionSource,
     ) -> ValidateResult<Self::Val, RuntimeCall> {
+        ensure_deposit_guarded_shield_valid(self.0.0.4.0, call)?;
         if let Some(address) = &self.1 {
             let account = address.account();
             ensure!(
                 frame_system::ensure_signed(origin.clone()).ok().as_ref() == Some(&account),
                 InvalidTransaction::BadSigner
             );
-            // Fixed stateless keys use the ordinary account nonce, including
-            // queued consecutive transactions. Their proof generation is always zero.
-            let stateless = match address {
-                AccountAuthorization::MlDsa(header) => {
-                    header.algorithm == subtensor_hashed::mldsa::FIXED_ALGORITHM
-                }
-                AccountAuthorization::Falcon(header) => {
-                    subtensor_hashed::falcon::is_fixed_profile(header.algorithm)
-                }
-                AccountAuthorization::V1(_) => false,
-            };
+            let stateless = address.is_stateless_fixed();
+            let pq_kind = address.pq_outer_signer_kind();
+            let sudo_mode = classify_sudo_call_with_signer_kind(&account, call, pq_kind);
+            ensure!(
+                !crate::PqKeys::is_bound(&account),
+                InvalidTransaction::BadSigner
+            );
             let ticket = if stateless && let Some(cached) = &self.2 {
-                // `UncheckedExtrinsic::check` already ran the stateless header
-                // binding check and signature verification; only re-verify the
-                // runtime pause switch here so curve decompression is not
-                // repeated a third time.
                 ensure!(
-                    <Runtime as pallet_hashed_accounts::Config>::Enabled::get(),
+                    sudo_mode.allows_disabled_pause()
+                        || <Runtime as pallet_hashed_accounts::Config>::Enabled::get(),
                     InvalidTransaction::BadProof
                 );
+                if !sudo_mode.is_full()
+                    && !crate::HashedAccounts::is_registered_mldsa(&account)
+                    && !subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref())
+                {
+                    return Err(InvalidTransaction::BadProof.into());
+                }
                 ValidatedAuthorization::MlDsa(cached.clone())
             } else {
                 match address {
                     AccountAuthorization::V1(address) => {
-                        crate::HashedAccounts::check_authorization(
+                        let v1_mode = if sudo_mode == SudoOverrideMode::None
+                            && crate::HashedAccounts::is_registered(&account)
+                            && v1_pause_exception(&account)
+                        {
+                            SudoOverrideMode::DisabledPauseOnly
+                        } else {
+                            sudo_mode
+                        };
+                        crate::HashedAccounts::check_authorization_with_mode(
                             &account,
                             address.scheme,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
+                            v1_mode,
                         )
                         .map(ValidatedAuthorization::V1)
                     }
                     AccountAuthorization::Falcon(address) => {
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        crate::HashedAccounts::check_mldsa_authorization_with_mode(
                             &account,
                             address.algorithm,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
+                            sudo_mode,
                         )
                         .map(ValidatedAuthorization::MlDsa)
                     }
                     AccountAuthorization::MlDsa(address) => {
-                        crate::HashedAccounts::check_mldsa_authorization(
+                        crate::HashedAccounts::check_mldsa_authorization_with_mode(
                             &account,
                             address.algorithm,
                             &address.public_key,
                             address.generation,
                             address.next_commitment,
+                            sudo_mode,
                         )
                         .map(ValidatedAuthorization::MlDsa)
                     }
                 }
                 .map_err(|_| InvalidTransaction::BadProof)?
             };
-            let (mut valid, val, origin) = authorized_extension(self.0.clone()).validate(
-                origin,
-                call,
-                info,
-                len,
-                implicit,
-                implication,
-                source,
-            )?;
+            let stateless_ctx = address
+                .is_off_curve_stateless_fixed()
+                .then(|| account.clone());
+            let pq_ctx = pq_kind
+                .can_act_as_pq_parent()
+                .then(|| (account.clone(), pq_kind));
+            let will_reserve_deposit = ticket.is_auto_register() && !sudo_mode.is_full();
+            if will_reserve_deposit {
+                ensure_auto_register_deposit_within_ceiling(call)?;
+            }
+            let (mut valid, val, origin) = with_stateless_pq_signer(stateless_ctx, || {
+                with_pq_outer_signer(pq_ctx, || {
+                    let run_validate = || {
+                        authorized_extension(self.0.clone()).validate(
+                            origin,
+                            call,
+                            info,
+                            len,
+                            implicit,
+                            implication,
+                            source,
+                        )
+                    };
+                    if will_reserve_deposit {
+                        let deposit = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<
+                            Runtime,
+                        >::get();
+                        match frame_support::storage::with_transaction::<_, DispatchError, _>(
+                            || {
+                                let res = match <crate::Balances as frame_support::traits::ReservableCurrency<_>>::reserve(
+                                    &account, deposit,
+                                ) {
+                                    Ok(()) => run_validate(),
+                                    Err(_) => Err(InvalidTransaction::Payment.into()),
+                                };
+                                frame_support::storage::TransactionOutcome::Rollback(Ok(res))
+                            },
+                        ) {
+                            Ok(res) => res,
+                            Err(_) => Err(InvalidTransaction::Payment.into()),
+                        }
+                    } else {
+                        run_validate()
+                    }
+                })
+            })?;
             ensure!(
                 frame_system::ensure_signed(origin.clone()).ok().as_ref() == Some(&account),
                 InvalidTransaction::BadSigner
@@ -348,7 +1202,9 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         } else {
             if let Ok(signer) = frame_system::ensure_signed(origin.clone()) {
                 ensure!(
-                    !crate::HashedAccounts::is_protected(&signer),
+                    pallet_pq_keys::is_pq_keys_authorized_account(&signer)
+                        || (!crate::HashedAccounts::is_protected(&signer)
+                            && !crate::HashedAccounts::is_stateless_pq_authority(&signer)),
                     InvalidTransaction::BadSigner
                 );
             }
@@ -366,10 +1222,34 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
         len: usize,
     ) -> Result<Self::Pre, TransactionValidityError> {
         if let Some(ticket) = ticket {
+            let pq_kind = self.1.as_ref().map_or(
+                PqOuterSignerKind::None,
+                AccountAuthorization::pq_outer_signer_kind,
+            );
+            let sudo_mode = frame_system::ensure_signed(origin.clone())
+                .ok()
+                .map_or(SudoOverrideMode::None, |who| {
+                    classify_sudo_call_with_signer_kind(&who, call, pq_kind)
+                });
+            if ticket.is_auto_register() && !sudo_mode.is_full() {
+                ensure_auto_register_deposit_within_ceiling(call)?;
+            }
             match ticket {
-                ValidatedAuthorization::V1(ticket) => crate::HashedAccounts::advance(&ticket),
+                ValidatedAuthorization::V1(ticket) => {
+                    let v1_mode = if sudo_mode == SudoOverrideMode::None
+                        && !ticket.is_auto_register()
+                        && frame_system::ensure_signed(origin.clone())
+                            .ok()
+                            .is_some_and(|who| v1_pause_exception(&who))
+                    {
+                        SudoOverrideMode::DisabledPauseOnly
+                    } else {
+                        sudo_mode
+                    };
+                    crate::HashedAccounts::advance_with_mode(&ticket, v1_mode)
+                }
                 ValidatedAuthorization::MlDsa(ticket) => {
-                    crate::HashedAccounts::advance_mldsa(&ticket)
+                    crate::HashedAccounts::advance_mldsa_with_mode(&ticket, sudo_mode)
                 }
             }
             .map_err(|_| InvalidTransaction::Stale)?;
@@ -411,29 +1291,723 @@ impl TransactionExtension<RuntimeCall> for AccountTxExtension {
     }
 }
 
+pub struct PqBindingGuard;
+impl pallet_pq_keys::BindGuard for PqBindingGuard {
+    fn ensure_can_bind(account: &AccountId) -> DispatchResult {
+        ensure!(
+            crate::HashedAccounts::authentication_kind(account)
+                == pallet_hashed_accounts::AuthenticationKind::Ordinary
+                && !crate::HashedAccounts::is_stateless_pq_authority(account),
+            pallet_pq_keys::Error::<Runtime>::BindingNotAllowed
+        );
+        Ok(())
+    }
+
+    fn ensure_ec_bind(account: &AccountId) -> DispatchResult {
+        Self::ensure_can_bind(account)?;
+        check_pq_authority_preconditions(account)
+    }
+
+    fn ensure_h160_ec_bind(address: sp_core::H160, account: &AccountId) -> DispatchResult {
+        use pallet_evm::AddressMapping;
+        use pallet_pq_keys::MigrationAccountState;
+        use sp_runtime::traits::Zero;
+
+        Self::ensure_can_bind(account)?;
+        ensure!(
+            account == &crate::evm_origin::HashedAddressMapping::into_account_id(address)
+                && crate::evm_origin::hashed_owner(&address).is_none(),
+            pallet_pq_keys::Error::<Runtime>::IncompatibleEvmMapping
+        );
+        ensure!(
+            PqMigrationAccountState::has_state(account)
+                || !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
+                || frame_system::Pallet::<Runtime>::sufficients(account) > 0,
+            pallet_pq_keys::Error::<Runtime>::AccountStateRequired
+        );
+        Ok(())
+    }
+
+    fn sudo_account() -> Option<AccountId> {
+        pallet_sudo::Key::<Runtime>::get()
+    }
+
+    fn on_authority_changed(account: &AccountId) {
+        crate::LimitOrders::revoke_live_approvals(account);
+    }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    fn setup_freeze_benchmark() -> DispatchResult {
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, MAX_DERIVED_DEPTH,
+            MAX_DERIVED_NODES,
+        };
+        // The shared benchmark graph is a 100-of-100 quorum with 1,023
+        // expanded nodes and depth 15. Its outer derivative reaches both limits.
+        let parent = setup_pq_benchmark_graph(&AccountId::new([0x53; 32]))?;
+        // Deep routes need a signer that remains enabled without the paused-wallet override.
+        let public = pallet_pq_keys::ml_dsa_65_public_from_seed(&[0x53; 32]);
+        let bound: pallet_pq_keys::PqPublicKey<Runtime> = pallet_pq_keys::BoundPqKey {
+            scheme: pallet_pq_keys::PqScheme::MlDsa65,
+            public: public
+                .to_vec()
+                .try_into()
+                .map_err(|_| DispatchError::Other("BenchmarkPublicKeyBound"))?,
+        };
+        for leaf in pallet_hashed_accounts::MlDsaAccounts::<Runtime>::iter_keys() {
+            pallet_pq_keys::PqKeyOf::<Runtime>::insert(leaf, &bound);
+        }
+        let descriptor = DerivedDescriptor::Derivative {
+            parent: parent.clone(),
+            index: 0,
+        };
+        let sudo_key = descriptor.account_id();
+        DerivedAuthorities::<Runtime>::insert(
+            &sudo_key,
+            DerivedAuthorityRecord {
+                descriptor,
+                pq_dependencies: alloc::vec![parent]
+                    .try_into()
+                    .map_err(|_| DispatchError::Other("BenchmarkProofBound"))?,
+                depth: MAX_DERIVED_DEPTH,
+                nodes: MAX_DERIVED_NODES,
+            },
+        );
+        pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&sudo_key, ());
+        pallet_sudo::Key::<Runtime>::put(sudo_key);
+        Ok(())
+    }
+
+    fn ensure_can_freeze() -> DispatchResult {
+        ensure_freeze_sudo(pallet_sudo::Key::<Runtime>::get().as_ref())
+    }
+}
+
+impl pallet_pq_keys::RotatingAccountBinder for PqBindingGuard {
+    fn is_rotating_bound(account: &AccountId) -> bool {
+        crate::HashedAccounts::is_registered(account)
+    }
+
+    fn bind_rotating_in_place(
+        account: &AccountId,
+        descriptor: subtensor_hashed::Descriptor,
+    ) -> DispatchResult {
+        crate::HashedAccounts::migrate_classical_in_place(account, descriptor)
+    }
+}
+
+pub(crate) fn ensure_freeze_sudo(key: Option<&AccountId>) -> DispatchResult {
+    let mut remaining = pallet_hashed_accounts::MAX_DERIVED_NODES;
+    ensure!(
+        key.is_some_and(|account| can_authorize_during_freeze(account, 0, &mut remaining)),
+        pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+    );
+    Ok(())
+}
+
+/// A multisig must be able to collect its full threshold after freezing. A
+/// protected quorum only proves that at least one member is PQ-authenticated.
+fn can_authorize_during_freeze(account: &AccountId, depth: u8, remaining: &mut u32) -> bool {
+    use pallet_hashed_accounts::{DerivedAuthorities, DerivedDescriptor};
+    if depth > pallet_hashed_accounts::MAX_DERIVED_DEPTH || *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    if crate::PqKeys::is_non_ecc_pq_bound(account) {
+        return true;
+    }
+    if crate::HashedAccounts::is_registered_mldsa(account)
+        || crate::HashedAccounts::is_stateless_pq_authority(account)
+        || is_current_pq_outer_signer(account)
+    {
+        // Paused hashed signers need the Sudo override, including its terminal call.
+        return usize::from(depth) < MAX_SUDO_WRAPPER_DEPTH;
+    }
+    let Some(record) = DerivedAuthorities::<Runtime>::get(account) else {
+        return false;
+    };
+    match record.descriptor {
+        DerivedDescriptor::Multisig {
+            threshold,
+            signatories,
+        } => {
+            <HashedMultisigPolicy as pallet_multisig::MultisigAccountPolicy<AccountId>>::allows_multisig_dispatch(account)
+                && signatories
+                    .iter()
+                    .filter(|signer| can_authorize_during_freeze(signer, depth + 1, remaining))
+                    .take(usize::from(threshold))
+                    .count()
+                    == usize::from(threshold)
+        }
+        DerivedDescriptor::Derivative { parent, .. } => {
+            <HashedDerivedPolicy as crate::pallet_utility::DerivedAccountPolicy<AccountId>>::allows_derived_dispatch(account)
+                && can_authorize_during_freeze(&parent, depth + 1, remaining)
+        }
+        DerivedDescriptor::PureProxy { .. } => {
+            // The original grant may have been removed or replaced. An active
+            // zero-delay Any grant permits recovery without a prior announcement.
+            crate::pallet_proxy::Proxies::<Runtime>::get(account)
+                .0
+                .iter()
+                .any(|grant| {
+                    grant.proxy_type == crate::ProxyType::Any
+                        && grant.delay == 0
+                        && compatible_authority(account, &grant.delegate)
+                        && can_authorize_during_freeze(&grant.delegate, depth + 1, remaining)
+                })
+        }
+    }
+}
+
+/// Whether `account` retains an active signing or derived-PQ control route while
+/// `EcFrozen` is enabled (so it can still manage or cancel pre-existing authorizations).
+pub(crate) fn account_active_during_freeze(account: &AccountId) -> bool {
+    if crate::PqKeys::is_non_ecc_pq_bound(account)
+        || crate::PqKeys::is_migrated(account)
+        || crate::HashedAccounts::is_registered(account)
+        || crate::HashedAccounts::is_registered_mldsa(account)
+        || crate::HashedAccounts::is_stateless_pq_authority(account)
+    {
+        return true;
+    }
+    let mut remaining = pallet_hashed_accounts::MAX_DERIVED_NODES;
+    can_authorize_during_freeze(account, 0, &mut remaining)
+}
+
+/// External committed accounts include rolling ECC signers. Only non-ECC
+/// bindings can serve as permanent PQ dependencies or PQ-required delegates.
+pub struct PqKeysExternalAuthority;
+impl frame_support::traits::Contains<AccountId> for PqKeysExternalAuthority {
+    fn contains(account: &AccountId) -> bool {
+        crate::PqKeys::is_non_ecc_pq_bound(account)
+    }
+}
+impl pallet_hashed_accounts::ExternalAuthority for PqKeysExternalAuthority {
+    fn is_committed(account: &AccountId) -> bool {
+        crate::PqKeys::is_bound(account)
+    }
+
+    fn pq_query_weight() -> Weight {
+        <<Runtime as pallet_pq_keys::Config>::WeightInfo as pallet_pq_keys::weights::WeightInfo>::check_pq_binding()
+            .saturating_mul(2)
+    }
+}
+
+pub struct PqMigrationAccountState;
+impl pallet_pq_keys::MigrationAccountState for PqMigrationAccountState {
+    fn has_state(account: &AccountId) -> bool {
+        use sp_runtime::traits::Zero;
+        let has_gamma = |netuid| {
+            !pallet_subtensor::GammaBalances::<Runtime>::get(netuid, account).is_zero()
+                || pallet_subtensor::ColdkeyGammaHotkeys::<Runtime>::contains_key(netuid, account)
+        };
+        frame_system::Pallet::<Runtime>::providers(account) > 0
+            || frame_system::Pallet::<Runtime>::sufficients(account) > 0
+            || !pallet_evm::AccountNonces::<Runtime>::get(account).is_zero()
+            || pallet_subtensor::Owner::<Runtime>::contains_key(account)
+            || !pallet_subtensor::StakingHotkeys::<Runtime>::get(account).is_empty()
+            || !pallet_subtensor::OwnedHotkeys::<Runtime>::get(account).is_empty()
+            || pallet_pq_keys::PqCommitmentOf::<Runtime>::contains_key(account)
+            || pallet_sudo::Key::<Runtime>::get().as_ref() == Some(account)
+            || pallet_subtensor::HotkeySwapBasketCredits::<Runtime>::iter_key_prefix(account)
+                .next()
+                .is_some()
+            || pallet_subtensor::NetworksAdded::<Runtime>::iter_keys().any(has_gamma)
+            // A dissolving subnet leaves the live index before its holdings are cleared.
+            || pallet_subtensor::DissolveCleanupQueue::<Runtime>::get().into_iter().any(has_gamma)
+    }
+}
+
+#[cfg(test)]
+mod pq_migration_policy_tests {
+    use super::*;
+    use frame_support::assert_ok;
+    use pallet_pq_keys::{BindGuard, MigrationAccountState};
+
+    #[cfg(feature = "runtime-benchmarks")]
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn freeze_benchmark_reaches_both_governance_graph_bounds() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            assert_ok!(PqBindingGuard::setup_freeze_benchmark());
+            let sudo = pallet_sudo::Key::<Runtime>::get().expect("benchmark Sudo key");
+            let record = pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(&sudo)
+                .expect("benchmark authority graph");
+            assert_eq!(
+                pallet_hashed_accounts::MlDsaAccounts::<Runtime>::iter_keys().count(),
+                100
+            );
+            assert_eq!(record.depth, pallet_hashed_accounts::MAX_DERIVED_DEPTH);
+            assert_eq!(record.nodes, pallet_hashed_accounts::MAX_DERIVED_NODES);
+            assert_ok!(crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+        });
+    }
+
+    // PROTECTED_REGRESSION: wallets funded solely by gamma or a basket claim must regain authorization in an EC freeze; changes require explicit human approval.
+    #[test]
+    fn claim_only_and_gamma_only_wallets_can_migrate_with_a_real_receipt()
+    -> Result<(), DispatchError> {
+        use subtensor_runtime_common::{GammaBalance, NetUid};
+        let receipt = include_bytes!(
+            "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-succinct.borsh"
+        );
+        let descriptor = subtensor_hashed::Descriptor::decode(
+            &mut include_bytes!(
+                "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-descriptor.bin"
+            )
+            .as_slice(),
+        )
+        .map_err(|_| DispatchError::Other("fixture descriptor"))?;
+        let journal = include_bytes!(
+            "../../pallets/pq-keys/src/fixtures/r0-hashed-v1-mini-secret-journal.bin"
+        );
+        let account = AccountId::new(
+            journal
+                .first_chunk::<32>()
+                .copied()
+                .ok_or(DispatchError::Other("fixture account"))?,
+        );
+        let genesis = sp_core::H256::from(
+            journal
+                .last_chunk::<32>()
+                .copied()
+                .ok_or(DispatchError::Other("fixture genesis"))?,
+        );
+        for gamma in [true, false] {
+            sp_io::TestExternalities::default().execute_with(|| -> DispatchResult {
+                frame_system::BlockHash::<Runtime>::insert(0u32, genesis);
+                pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+                let netuid = NetUid::from(1);
+                let hotkey = AccountId::new([2; 32]);
+                let balance = GammaBalance::from(42u64);
+                assert!(!PqMigrationAccountState::has_state(&account));
+                if gamma {
+                    pallet_subtensor::NetworksAdded::<Runtime>::insert(netuid, true);
+                    pallet_subtensor::GammaBalances::<Runtime>::insert(netuid, &account, balance);
+                } else {
+                    pallet_subtensor::HotkeySwapBasketCredits::<Runtime>::insert(
+                        &account,
+                        &hotkey,
+                        (),
+                    );
+                }
+                crate::PqKeys::migrate_with_proof(
+                    RuntimeOrigin::none(),
+                    account.clone(),
+                    descriptor,
+                    receipt
+                        .to_vec()
+                        .try_into()
+                        .map_err(|_| DispatchError::Other("fixture receipt bound"))?,
+                )?;
+                assert!(pallet_pq_keys::MigratedAccounts::<Runtime>::contains_key(
+                    &account
+                ));
+                assert_eq!(
+                    pallet_hashed_accounts::Accounts::<Runtime>::get(&account)
+                        .map(|record| record.descriptor),
+                    Some(descriptor)
+                );
+                if gamma {
+                    assert_eq!(
+                        pallet_subtensor::GammaBalances::<Runtime>::get(netuid, &account),
+                        balance
+                    );
+                } else {
+                    assert!(
+                        pallet_subtensor::HotkeySwapBasketCredits::<Runtime>::contains_key(
+                            &account, &hotkey
+                        )
+                    );
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    // PROTECTED_REGRESSION: enabling freeze must preserve a reachable unfreeze call for Sudo; changes require explicit human approval.
+    #[test]
+    fn freeze_requires_a_reachable_paused_sudo_route() -> Result<(), DispatchError> {
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor,
+        };
+        sp_io::TestExternalities::default().execute_with(|| {
+            let leaf = AccountId::new([18; 32]);
+            pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
+                &leaf,
+                pallet_hashed_accounts::MlDsaAccountRecord {
+                    descriptor: subtensor_hashed::mldsa::Descriptor {
+                        version: 2,
+                        algorithm: 4,
+                        initial_commitment: [5; 64],
+                    },
+                    generation: 0,
+                    commitment: [5; 64],
+                },
+            );
+            let insert = |descriptor: DerivedDescriptor,
+                          parent: &AccountId,
+                          depth: u8|
+             -> Result<AccountId, DispatchError> {
+                let id = descriptor.account_id();
+                DerivedAuthorities::<Runtime>::insert(
+                    &id,
+                    DerivedAuthorityRecord {
+                        descriptor,
+                        pq_dependencies: alloc::vec![parent.clone()]
+                            .try_into()
+                            .map_err(|_| DispatchError::Other("too many dependencies"))?,
+                        depth,
+                        nodes: u32::from(depth).saturating_add(1),
+                    },
+                );
+                Ok(id)
+            };
+            let mut parent = leaf.clone();
+            for depth in 1..=MAX_SUDO_WRAPPER_DEPTH as u8 {
+                parent = insert(
+                    DerivedDescriptor::Derivative {
+                        parent: parent.clone(),
+                        index: 0,
+                    },
+                    &parent,
+                    depth,
+                )?;
+                assert_eq!(
+                    ensure_freeze_sudo(Some(&parent)).is_ok(),
+                    usize::from(depth) < MAX_SUDO_WRAPPER_DEPTH
+                );
+            }
+            let proxy = insert(
+                DerivedDescriptor::PureProxy {
+                    spawner: leaf.clone(),
+                    proxy_type: crate::ProxyType::Any
+                        .encode()
+                        .try_into()
+                        .map_err(|_| DispatchError::Other("invalid proxy type"))?,
+                    index: 0,
+                    height: 1,
+                    extrinsic_index: 0,
+                },
+                &leaf,
+                1,
+            )?;
+            for delay in [2, 0] {
+                crate::pallet_proxy::Proxies::<Runtime>::mutate(&proxy, |(grants, _)| {
+                    grants.clear();
+                    grants
+                        .try_push(crate::pallet_proxy::ProxyDefinition {
+                            delegate: leaf.clone(),
+                            proxy_type: crate::ProxyType::Any,
+                            delay,
+                        })
+                        .map_err(|_| DispatchError::Other("too many grants"))
+                })?;
+                assert_eq!(ensure_freeze_sudo(Some(&proxy)).is_ok(), delay == 0);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn registered_unfunded_hotkey_has_migration_state() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            let coldkey = AccountId::new([41; 32]);
+            let hotkey = AccountId::new([42; 32]);
+            assert!(!PqMigrationAccountState::has_state(&hotkey));
+            assert_ok!(crate::SubtensorModule::create_account_if_non_existent(
+                &coldkey, &hotkey
+            ));
+            assert!(PqMigrationAccountState::has_state(&hotkey));
+        });
+    }
+
+    #[cfg(feature = "try-runtime")]
+    #[test]
+    fn incremental_derived_and_h160_repairs_pass_immediate_upgrade_checks() {
+        use frame_support::traits::{OnRuntimeUpgrade, StorageVersion};
+        sp_io::TestExternalities::default().execute_with(|| {
+            StorageVersion::new(0).put::<crate::HashedAccounts>();
+            StorageVersion::new(0).put::<crate::PqKeys>();
+            assert_ok!(crate::HashedAccounts::try_on_runtime_upgrade(true));
+            assert_ok!(crate::PqKeys::try_on_runtime_upgrade(true));
+            assert!(pallet_hashed_accounts::DerivedPqVerification::<Runtime>::exists());
+            assert!(pallet_pq_keys::CommitmentIndexRepair::<Runtime>::exists());
+        });
+    }
+
+    // Existing PQ owners and delegates must regain use of eligible nested authorities after upgrade.
+    // PROTECTED_REGRESSION: changes require explicit human approval.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn upgrade_restores_valid_derived_authorities_one_record_per_block() {
+        use frame_support::traits::{GetStorageVersion, Hooks, StorageVersion};
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, DerivedPqVerification,
+            VerifiedDerivedPq,
+        };
+        use pallet_pq_keys::{KeyAlg, KeyCommitment, PqCommitmentOf};
+
+        sp_io::TestExternalities::default().execute_with(|| {
+            let pq = AccountId::new([60; 32]);
+            let p384 = AccountId::new([61; 32]);
+            let commitment = |alg| KeyCommitment {
+                alg,
+                hash: sp_core::H256::repeat_byte(5),
+            };
+            PqCommitmentOf::<Runtime>::insert(&pq, commitment(KeyAlg::MlDsa65));
+            PqCommitmentOf::<Runtime>::insert(&p384, commitment(KeyAlg::P384Rolling));
+            let insert_legacy = |parent: &AccountId, depth: u8| {
+                let descriptor = DerivedDescriptor::Derivative {
+                    parent: parent.clone(),
+                    index: 0,
+                };
+                let id = descriptor.account_id();
+                DerivedAuthorities::<Runtime>::insert(
+                    &id,
+                    DerivedAuthorityRecord {
+                        descriptor: descriptor.clone(),
+                        pq_dependencies: alloc::vec![parent.clone()]
+                            .try_into()
+                            .expect("one dependency"),
+                        depth,
+                        nodes: u32::from(depth).saturating_add(1),
+                    },
+                );
+                (id, descriptor)
+            };
+            let (child, _) = insert_legacy(&pq, 1);
+            let (root, _) = insert_legacy(&child, 2);
+            let (weak, weak_descriptor) = insert_legacy(&p384, 1);
+            StorageVersion::new(0).put::<crate::HashedAccounts>();
+            assert!(!compatible_authority(&pq, &root));
+            crate::HashedAccounts::on_runtime_upgrade();
+            for block in 1..=8 {
+                let before = VerifiedDerivedPq::<Runtime>::iter_keys().count();
+                crate::HashedAccounts::on_initialize(block);
+                let after = VerifiedDerivedPq::<Runtime>::iter_keys().count();
+                assert!(after <= before.saturating_add(1));
+                if block == 1 {
+                    let cursor = DerivedPqVerification::<Runtime>::get();
+                    assert!(matches!(cursor, Some((1, Some(_), _))));
+                    crate::HashedAccounts::on_runtime_upgrade();
+                    assert_eq!(DerivedPqVerification::<Runtime>::get(), cursor);
+                }
+                if block <= 4 {
+                    assert!(!compatible_authority(&pq, &root));
+                }
+            }
+            assert!(compatible_authority(&pq, &child));
+            assert!(compatible_authority(&pq, &root));
+            assert!(!compatible_authority(&pq, &weak));
+            assert!(!DerivedPqVerification::<Runtime>::exists());
+            assert_eq!(
+                crate::HashedAccounts::on_chain_storage_version(),
+                StorageVersion::new(1)
+            );
+            crate::HashedAccounts::on_runtime_upgrade();
+            assert!(!DerivedPqVerification::<Runtime>::exists());
+
+            // A formerly classical dependency can become usable after migration and replay.
+            PqCommitmentOf::<Runtime>::insert(&p384, commitment(KeyAlg::MlDsa65));
+            pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
+            assert_ok!(crate::HashedAccounts::register_derived(
+                RuntimeOrigin::signed(weak.clone()),
+                weak_descriptor
+            ));
+            assert!(compatible_authority(&pq, &weak));
+        });
+    }
+
+    #[test]
+    fn external_owner_requires_an_alternative_authority_of_its_own_floor() {
+        use pallet_pq_keys::{KeyAlg, KeyCommitment, PqCommitmentOf};
+        sp_io::TestExternalities::default().execute_with(|| {
+            let rolling = AccountId::new([50; 32]);
+            let alternative = AccountId::new([51; 32]);
+            let pq = AccountId::new([52; 32]);
+            for (account, alg) in [
+                (&rolling, KeyAlg::P384Rolling),
+                (&alternative, KeyAlg::P384Rolling),
+                (&pq, KeyAlg::MlDsa65),
+            ] {
+                PqCommitmentOf::<Runtime>::insert(
+                    account,
+                    KeyCommitment {
+                        alg,
+                        hash: sp_core::H256::repeat_byte(1),
+                    },
+                );
+            }
+            assert!(compatible_authority(&rolling, &alternative));
+            assert!(compatible_authority(&rolling, &pq));
+            assert!(!compatible_authority(&pq, &alternative));
+        });
+    }
+
+    // PROTECTED_REGRESSION: Sudo must preserve enough live PQ approvals to reverse the ECC freeze; changes require explicit human approval.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn nested_mixed_sudo_multisig_requires_a_post_freeze_quorum() {
+        use frame_support::assert_noop;
+        use pallet_hashed_accounts::{
+            DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor, SecurityFloor,
+        };
+        use pallet_pq_keys::{KeyAlg, KeyCommitment, PqCommitmentOf};
+        sp_io::TestExternalities::default().execute_with(|| {
+            let first = AccountId::new([71; 32]);
+            let second = AccountId::new([72; 32]);
+            let commitment = |alg| KeyCommitment {
+                alg,
+                hash: sp_core::H256::repeat_byte(4),
+            };
+            PqCommitmentOf::<Runtime>::insert(&first, commitment(KeyAlg::MlDsa65));
+            PqCommitmentOf::<Runtime>::insert(&second, commitment(KeyAlg::P384Rolling));
+            assert!(crate::HashedAccounts::authority_meets(
+                &second,
+                SecurityFloor::Committed
+            ));
+            assert!(!crate::HashedAccounts::authority_meets(
+                &second,
+                SecurityFloor::PqRequired
+            ));
+            let multisig = DerivedDescriptor::Multisig {
+                threshold: 2,
+                signatories: alloc::vec![first.clone(), second.clone()]
+                    .try_into()
+                    .expect("two members"),
+            };
+            let multisig_id = multisig.account_id();
+            DerivedAuthorities::<Runtime>::insert(
+                &multisig_id,
+                DerivedAuthorityRecord {
+                    descriptor: multisig,
+                    pq_dependencies: alloc::vec![first].try_into().expect("one PQ member"),
+                    depth: 1,
+                    nodes: 3,
+                },
+            );
+            let outer = DerivedDescriptor::Derivative {
+                parent: multisig_id.clone(),
+                index: 0,
+            };
+            let sudo_key = outer.account_id();
+            DerivedAuthorities::<Runtime>::insert(
+                &sudo_key,
+                DerivedAuthorityRecord {
+                    descriptor: outer,
+                    pq_dependencies: alloc::vec![multisig_id].try_into().expect("one dependency"),
+                    depth: 2,
+                    nodes: 4,
+                },
+            );
+            // A pre-upgrade record may count its P-384 parent as a PQ leaf.
+            let rolling_descriptor = DerivedDescriptor::Derivative {
+                parent: second.clone(),
+                index: 1,
+            };
+            let legacy_parent = rolling_descriptor.account_id();
+            DerivedAuthorities::<Runtime>::insert(
+                &legacy_parent,
+                DerivedAuthorityRecord {
+                    descriptor: rolling_descriptor,
+                    pq_dependencies: alloc::vec![second.clone()]
+                        .try_into()
+                        .expect("one legacy dependency"),
+                    depth: 1,
+                    nodes: 2,
+                },
+            );
+            assert!(!crate::HashedAccounts::authority_meets(
+                &legacy_parent,
+                SecurityFloor::PqRequired
+            ));
+            pallet_sudo::Key::<Runtime>::put(sudo_key);
+            assert_noop!(
+                crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true),
+                pallet_pq_keys::Error::<Runtime>::SudoNotPqProtected
+            );
+            assert!(!pallet_pq_keys::EcFrozen::<Runtime>::get());
+            PqCommitmentOf::<Runtime>::insert(&second, commitment(KeyAlg::MlDsa65));
+            assert_ok!(crate::PqKeys::set_ec_frozen(RuntimeOrigin::root(), true));
+            assert!(pallet_pq_keys::EcFrozen::<Runtime>::get());
+        });
+    }
+
+    // PROTECTED_REGRESSION: account-state and classical binding policies stay distinct; changes require explicit human approval.
+    #[test]
+    fn proof_migrations_require_state_but_not_classical_account_preparation() {
+        sp_io::TestExternalities::default().execute_with(|| {
+            let account = AccountId::new([37; 32]);
+            assert!(!PqMigrationAccountState::has_state(&account));
+            assert_ok!(PqBindingGuard::ensure_can_bind(&account));
+
+            pallet_subtensor::StakingHotkeys::<Runtime>::insert(
+                &account,
+                vec![AccountId::new([38; 32])],
+            );
+            assert!(PqMigrationAccountState::has_state(&account));
+            pallet_subtensor::StakingHotkeys::<Runtime>::remove(&account);
+            pallet_subtensor::OwnedHotkeys::<Runtime>::insert(
+                &account,
+                vec![AccountId::new([38; 32])],
+            );
+            assert!(PqMigrationAccountState::has_state(&account));
+            pallet_subtensor::OwnedHotkeys::<Runtime>::remove(&account);
+            let _ = <crate::Balances as frame_support::traits::Currency<_>>::make_free_balance_be(
+                &account,
+                crate::TaoBalance::new(1_000_000_000),
+            );
+            assert_ok!(crate::Proxy::add_proxy_delegate(
+                &account,
+                AccountId::new([39; 32]),
+                crate::ProxyType::Any,
+                0,
+            ));
+            assert!(PqBindingGuard::ensure_ec_bind(&account).is_err());
+            assert_ok!(PqBindingGuard::ensure_can_bind(&account));
+        });
+    }
+}
+
 pub struct OnHashedRegistered;
 
-/// Reject, rather than silently erase, alternate control routes when installing
-/// a new PQ identity. Every existing delegate must already have a permanent floor.
-fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+/// Read-only authority preconditions checked before installing a PQ identity.
+/// Every existing delegate must already have a permanent floor.
+///
+/// `check_hotkey_owner` is enabled when registering a new `HashedAccounts` PQ
+/// identity, and skipped for pre-freeze `PqKeys` binding on an existing account
+/// because any third party can associate an unowned address as a hotkey without
+/// the target's consent (`Owner[account]`), while `SubtensorModule` enforces
+/// hotkey owner policy at use time.
+fn check_pq_authority_ready_inner(
+    account: &AccountId,
+    allow_self_proxy: bool,
+    check_alias: bool,
+    check_hotkey_owner: bool,
+) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
-    ensure!(
-        pallet_subtensor::Owner::<Runtime>::try_get(account)
-            .ok()
-            .is_none_or(|owner| crate::HashedAccounts::authority_meets(
-                &owner,
-                SecurityFloor::PqRequired
-            )),
-        DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
-    );
+    if check_hotkey_owner {
+        ensure!(
+            pallet_subtensor::Owner::<Runtime>::try_get(account)
+                .ok()
+                .is_none_or(|owner| crate::HashedAccounts::authority_meets(
+                    &owner,
+                    SecurityFloor::PqRequired
+                )),
+            DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
+        );
+    }
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
-        proxies
-            .iter()
-            .all(|proxy| crate::HashedAccounts::authority_meets(
-                &proxy.delegate,
-                SecurityFloor::PqRequired
-            )),
+        proxies.iter().all(|proxy| {
+            (allow_self_proxy && proxy.delegate == *account)
+                || crate::HashedAccounts::authority_meets(
+                    &proxy.delegate,
+                    SecurityFloor::PqRequired,
+                )
+        }),
         DispatchError::Other("MlDsaRequiresPqDelegates")
     );
     ensure!(
@@ -471,6 +2045,25 @@ fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
         }),
         DispatchError::Other("MlDsaPendingOrderApproval")
     );
+    if check_alias {
+        crate::evm_origin::check_hashed_alias_available(account)?;
+    }
+    Ok(())
+}
+
+fn check_pq_authority_preconditions(account: &AccountId) -> DispatchResult {
+    check_pq_authority_ready_inner(account, false, false, false)
+}
+
+fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
+    check_pq_authority_ready_inner(account, false, true, true)
+}
+
+/// Reject, rather than silently erase, alternate control routes when installing
+/// a new `HashedAccounts` PQ identity, and prepare the permanent EVM alias in
+/// the same transaction where `EvmAliases` is written.
+fn prepare_pq_authority(account: &AccountId) -> DispatchResult {
+    check_pq_authority_ready(account)?;
     crate::evm_origin::prepare_hashed_alias(account)
 }
 
@@ -646,6 +2239,56 @@ fn registration_extrinsic_length_context_restores_nested_and_finished_scopes() {
 }
 
 impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
+    fn can_auto_register(
+        account: &AccountId,
+        is_pq: bool,
+        v1_scheme: Option<subtensor_hashed::Scheme>,
+    ) -> DispatchResult {
+        if is_pq {
+            return check_pq_authority_ready(account);
+        }
+        let scheme = v1_scheme.ok_or(DispatchError::Other("InvalidHashedRegistrationContext"))?;
+        ensure!(
+            pallet_subtensor::Owner::<Runtime>::try_get(account)
+                .ok()
+                .is_none_or(|owner| authority_satisfies_scheme(scheme, &owner)),
+            DispatchError::Other("HashedHotkeyRequiresHashedOwner")
+        );
+        crate::evm_origin::check_hashed_alias_available(account)
+    }
+
+    fn on_auto_register(
+        account: &AccountId,
+        is_pq: bool,
+        v1_scheme: Option<subtensor_hashed::Scheme>,
+    ) -> DispatchResult {
+        if is_pq {
+            return prepare_pq_authority(account);
+        }
+        let scheme = v1_scheme.ok_or(DispatchError::Other("InvalidHashedRegistrationContext"))?;
+        ensure!(
+            pallet_subtensor::Owner::<Runtime>::try_get(account)
+                .ok()
+                .is_none_or(|owner| authority_satisfies_scheme(scheme, &owner)),
+            DispatchError::Other("HashedHotkeyRequiresHashedOwner")
+        );
+        crate::evm_origin::prepare_hashed_alias(account)?;
+        crate::Proxy::remove_all_proxy_delegates(account);
+        Ok(())
+    }
+
+    fn is_stateless_pq_signer(account: &AccountId) -> bool {
+        is_current_stateless_pq_signer(account)
+    }
+
+    fn on_record_stateless_pq_parent(account: &AccountId) -> DispatchResult {
+        ensure!(
+            subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
+            DispatchError::Other("OnCurveStatelessPqRequiresRegistration")
+        );
+        check_pq_authority_ready_inner(account, true, false, true)
+    }
+
     fn on_sponsored_deposit(
         account: &AccountId,
         payer: &AccountId,
@@ -940,7 +2583,8 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
         let xt = crate::UncheckedExtrinsic::new_signed(
             call,
             sponsor.clone().into(),
-            sp_runtime::MultiSignature::Sr25519(sp_core::sr25519::Signature::from_raw([0; 64])),
+            sp_runtime::MultiSignature::Sr25519(sp_core::sr25519::Signature::from_raw([0; 64]))
+                .into(),
             extension,
         );
         // System's setter is std/test-only; benchmark setup also runs in Wasm.
@@ -1060,6 +2704,15 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
 pub(crate) fn compatible_authority(account: &AccountId, authority: &AccountId) -> bool {
     use pallet_hashed_accounts::{AuthenticationKind, SecurityFloor};
     let floor = match crate::HashedAccounts::authentication_kind(account) {
+        AuthenticationKind::Ordinary | AuthenticationKind::HashedV1
+            if crate::PqKeys::is_non_ecc_pq_bound(account)
+                || crate::HashedAccounts::is_stateless_pq_authority(account) =>
+        {
+            SecurityFloor::PqRequired
+        }
+        AuthenticationKind::Ordinary if crate::PqKeys::is_bound(account) => {
+            SecurityFloor::Committed
+        }
         AuthenticationKind::Ordinary => SecurityFloor::Unrestricted,
         AuthenticationKind::HashedV1 => SecurityFloor::Committed,
         AuthenticationKind::MlDsa | AuthenticationKind::DerivedPq => SecurityFloor::PqRequired,
@@ -1082,11 +2735,17 @@ impl frame_support::traits::Contains<(AccountId, AccountId)> for HashedProxyPoli
     }
 }
 impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
+    fn allows_announced_execution(real: &AccountId, delegate: &AccountId) -> bool {
+        if !pallet_pq_keys::EcFrozen::<Runtime>::get() {
+            return true;
+        }
+        account_active_during_freeze(real) && account_active_during_freeze(delegate)
+    }
     fn requires_protection(account: &AccountId) -> bool {
-        crate::HashedAccounts::authority_meets(
-            account,
-            pallet_hashed_accounts::SecurityFloor::PqRequired,
-        )
+        crate::HashedAccounts::requires_pq_derived_protection(account)
+    }
+    fn can_create_protected(account: &AccountId) -> bool {
+        crate::HashedAccounts::is_known_pq_parent(account)
     }
     fn on_create_protected_pure(
         pure: &AccountId,
@@ -1133,14 +2792,14 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
     }
     fn weight() -> Weight {
         pallet_subtensor::staking::fee_preserving_additional_work(
-            <Runtime as frame_system::Config>::DbWeight::get().reads(6),
+            <Runtime as frame_system::Config>::DbWeight::get().reads(10),
         )
     }
     fn grant_weight() -> Weight {
         use crate::pallet_proxy::WeightInfo;
         pallet_subtensor::staking::fee_preserving_additional_work(
             <Runtime as frame_system::Config>::DbWeight::get()
-                .reads(7)
+                .reads(11)
                 .saturating_add(
                     <Runtime as crate::pallet_proxy::Config>::WeightInfo::reject_announcement(
                         crate::MaxPending::get(),
@@ -1150,9 +2809,21 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
         )
     }
     fn on_grant(real: &AccountId, delegate: &AccountId) {
-        if crate::HashedAccounts::is_protected(real) {
+        if crate::HashedAccounts::is_protected(real)
+            || crate::HashedAccounts::is_stateless_pq_authority(real)
+            || crate::PqKeys::is_bound(real)
+        {
             crate::Proxy::invalidate_announcements(real, delegate);
         }
+    }
+}
+
+/// Revoke classical multisig dispatch once the multisig account itself has
+/// acquired a direct PQ/rotating key binding or governance recovery.
+pub struct HashedMultisigPolicy;
+impl pallet_multisig::MultisigAccountPolicy<AccountId> for HashedMultisigPolicy {
+    fn allows_multisig_dispatch(multisig: &AccountId) -> bool {
+        !crate::PqKeys::is_bound(multisig) && !crate::PqKeys::is_migrated(multisig)
     }
 }
 
@@ -1160,10 +2831,13 @@ impl crate::pallet_proxy::ProxyAccountPolicy<AccountId> for HashedProxyPolicy {
 pub struct HashedDerivedPolicy;
 impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPolicy {
     fn requires_protection(account: &AccountId) -> bool {
-        crate::HashedAccounts::authority_meets(
-            account,
-            pallet_hashed_accounts::SecurityFloor::PqRequired,
-        )
+        crate::HashedAccounts::requires_pq_derived_protection(account)
+    }
+    fn allows_derived_dispatch(derived: &AccountId) -> bool {
+        !crate::PqKeys::is_bound(derived) && !crate::PqKeys::is_migrated(derived)
+    }
+    fn can_create_protected(account: &AccountId) -> bool {
+        crate::HashedAccounts::is_known_pq_parent(account)
     }
     fn weight() -> Weight {
         pallet_subtensor::staking::fee_preserving_additional_work(
@@ -1179,11 +2853,25 @@ impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPol
             parent: parent.clone(),
             index,
         };
-        ensure!(
+        frame_support::ensure!(
             &descriptor.account_id() == child,
-            DispatchError::Other("InvalidProtectedDerivative")
+            frame_support::pallet_prelude::DispatchError::Other("InvalidProtectedDerivative")
         );
-        crate::HashedAccounts::register_derived_with_sponsor(parent, descriptor)
+        if let Some(record) = pallet_hashed_accounts::DerivedAuthorities::<Runtime>::get(child) {
+            frame_support::ensure!(
+                record.descriptor == descriptor,
+                pallet_hashed_accounts::Error::<Runtime>::DescriptorMismatch
+            );
+            return Ok(());
+        }
+        let mode = if is_current_full_sudo_override() {
+            SudoOverrideMode::Full
+        } else {
+            SudoOverrideMode::None
+        };
+        crate::HashedAccounts::register_derived_with_authorization_with_mode(
+            parent, parent, descriptor, mode,
+        )
     }
     /// The benchmark uses the derivative at index 0.
     #[cfg(feature = "runtime-benchmarks")]
@@ -1204,28 +2892,27 @@ impl crate::pallet_utility::DerivedAccountPolicy<AccountId> for HashedDerivedPol
 fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchError> {
     use frame_support::traits::Currency;
     use pallet_hashed_accounts::{DerivedAuthorities, DerivedAuthorityRecord, DerivedDescriptor};
-    let seed = sp_io::hashing::blake2_256(&(b"pq/benchmark/leaf", marker).encode());
-    let public =
-        subtensor_hashed::mldsa::public_key_from_seed(&seed).map_err(DispatchError::Other)?;
-    let descriptor = subtensor_hashed::mldsa::Descriptor {
-        version: 2,
-        algorithm: 4,
-        initial_commitment: subtensor_hashed::mldsa::commitment(&public),
-    };
-    let leaf = AccountId::new(subtensor_hashed::mldsa::account_id(&descriptor));
     pallet_admin_utils::HashedAccountsEnabled::<Runtime>::put(true);
-
-    pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
-        &leaf,
-        pallet_hashed_accounts::MlDsaAccountRecord {
-            descriptor,
-            generation: 0,
-            commitment: descriptor.initial_commitment,
-        },
-    );
     let mut members = Vec::new();
     for member in 0u16..100 {
-        let mut parent = leaf.clone();
+        let seed = sp_io::hashing::blake2_256(&(b"pq/benchmark/leaf", marker, member).encode());
+        let public =
+            subtensor_hashed::mldsa::public_key_from_seed(&seed).map_err(DispatchError::Other)?;
+        let descriptor = subtensor_hashed::mldsa::Descriptor {
+            version: 2,
+            algorithm: 4,
+            initial_commitment: subtensor_hashed::mldsa::commitment(&public),
+        };
+        let leaf = AccountId::new(subtensor_hashed::mldsa::account_id(&descriptor));
+        pallet_hashed_accounts::MlDsaAccounts::<Runtime>::insert(
+            &leaf,
+            pallet_hashed_accounts::MlDsaAccountRecord {
+                descriptor,
+                generation: 0,
+                commitment: descriptor.initial_commitment,
+            },
+        );
+        let mut parent = leaf;
         let length = if member == 99 {
             14u8
         } else if member < 17 {
@@ -1251,6 +2938,7 @@ fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchErr
                     nodes: u32::from(depth).saturating_add(1),
                 },
             );
+            pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&account, ());
             parent = account;
         }
         members.push(parent);
@@ -1273,6 +2961,7 @@ fn setup_pq_benchmark_graph(marker: &AccountId) -> Result<AccountId, DispatchErr
             nodes: 1023,
         },
     );
+    pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&parent, ());
     let _ = crate::Balances::make_free_balance_be(
         &parent,
         crate::TaoBalance::new(1_000_000_000_000_000),
@@ -1303,6 +2992,7 @@ fn setup_pq_registration_benchmark(account: &AccountId) -> DispatchResult {
         }
         let delegate = record.descriptor.account_id();
         DerivedAuthorities::<Runtime>::insert(&delegate, record);
+        pallet_hashed_accounts::VerifiedDerivedPq::<Runtime>::insert(&delegate, ());
         let _ = crate::Balances::make_free_balance_be(
             &delegate,
             crate::TaoBalance::new(1_000_000_000_000_000),

@@ -135,42 +135,86 @@ mod benchmarks {
     #[cfg(test)]
     use crate::tests::mock;
     use sp_runtime::PerU16;
+    use sp_runtime::traits::ConstU32;
     use substrate_fixed::types::{I64F64, U64F64};
     use subtensor_runtime_common::{MechId, NetUid, TaoBalance, Token};
 
-    #[benchmark]
-    fn swap_authorities(a: Linear<0, 32>) {
-        // disable admin freeze window
-        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-
-        let mut value: BoundedVec<
-            <T as pallet::Config>::AuthorityId,
-            <T as pallet::Config>::MaxAuthorities,
-        > = BoundedVec::new();
-
-        for idx in 1..=a {
-            let authority: <T as pallet::Config>::AuthorityId = account("Authority", idx, 0u32);
-            let result = value.try_push(authority.clone());
-            if result.is_err() {
-                // Handle the error, perhaps by breaking the loop or logging an error message
-            }
-        }
-
-        #[extrinsic_call]
-        _(RawOrigin::Root, value);
+    fn stage_rotation_benchmark<T: Config>(
+        n: u32,
+    ) -> BoundedVec<PqAuthorityRegistration<T>, T::MaxAuthorities> {
+        use codec::{DecodeAll, Encode};
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa87;
+        let entries = (1..=n)
+            .map(|i| {
+                let make_key = |role| {
+                    let seed = sp_core::hashing::blake2_256(&(role, i).encode());
+                    subtensor_pq_consensus::PqAuthorityId::new(
+                        scheme,
+                        scheme.public_from_seed(&seed).unwrap(),
+                    )
+                    .unwrap()
+                };
+                PqAuthorityRegistration {
+                    account: account("rotation_author", i, 0),
+                    aura: <T as Config>::AuthorityId::decode_all(
+                        &mut make_key("aura").encode().as_slice(),
+                    )
+                    .unwrap(),
+                    grandpa: make_key("gran"),
+                }
+            })
+            .collect::<Vec<_>>();
+        let entries = BoundedVec::truncate_from(entries);
+        PqAuthorityRegistrations::<T>::put(&entries);
+        entries
     }
 
     #[benchmark]
-    fn schedule_grandpa_change(a: Linear<0, 32>) {
-        // disable admin freeze window
-        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
-        let next_authorities = (1..=a)
-            .map(|idx| account("Authority", idx, 0u32))
-            .collect::<Vec<(sp_consensus_grandpa::AuthorityId, u64)>>();
-        let in_blocks = BlockNumberFor::<T>::from(0u32);
+    fn swap_legacy_authorities(a: Linear<1, 32>) {
+        let ids = BoundedVec::truncate_from((0..a).map(|index| [index as u8; 32]).collect());
+        #[extrinsic_call]
+        _(RawOrigin::Root, ids);
+        assert_eq!(T::Aura::authorities().len(), a as usize);
+    }
 
+    #[benchmark]
+    fn schedule_legacy_grandpa_change(a: Linear<1, 32>) {
+        let ids = (0..a)
+            .map(|index| {
+                (
+                    sp_core::ed25519::Public::from_raw([index as u8; 32]).into(),
+                    1,
+                )
+            })
+            .collect();
+        #[extrinsic_call]
+        _(RawOrigin::Root, ids, BlockNumberFor::<T>::from(0u32), None);
+    }
+
+    #[benchmark]
+    fn swap_authorities(a: Linear<1, 32>) {
+        let entries = stage_rotation_benchmark::<T>(a);
+        let value =
+            BoundedVec::truncate_from(entries.iter().map(|entry| entry.aura.clone()).collect());
+        #[extrinsic_call]
+        _(RawOrigin::Root, value);
+        assert!(PqAuraFromSlot::<T>::exists());
+    }
+
+    #[benchmark]
+    fn schedule_grandpa_change(a: Linear<1, 32>) {
+        let entries = stage_rotation_benchmark::<T>(a);
+        T::Aura::change_authorities(BoundedVec::truncate_from(
+            entries.iter().map(|entry| entry.aura.clone()).collect(),
+        ));
+        let next_authorities = entries
+            .iter()
+            .map(|entry| (entry.grandpa.clone(), 1))
+            .collect();
+        let in_blocks = BlockNumberFor::<T>::from(0u32);
         #[extrinsic_call]
         _(RawOrigin::Root, next_authorities, in_blocks, None);
+        assert!(PqGrandpaFromSetId::<T>::exists());
     }
 
     #[benchmark]
@@ -1458,6 +1502,192 @@ mod benchmarks {
 
         #[extrinsic_call]
         _(RawOrigin::Root, netuid, true);
+    }
+
+    fn benchmark_pq_authority<T: Config>(
+        seed: u8,
+    ) -> (
+        T::AccountId,
+        <T as Config>::AuthorityId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+        sp_consensus_grandpa::AuthorityId,
+        BoundedVec<u8, ConstU32<PQ_POP_SIGNATURE_LEN>>,
+    ) {
+        use codec::{DecodeAll, Encode};
+        let aura_seed = [seed; 32];
+        let grandpa_seed = [seed.wrapping_add(128); 32];
+        let scheme = subtensor_pq_consensus::ConsensusSchemeId::MlDsa44;
+        let aura_public = scheme.public_from_seed(&aura_seed).unwrap();
+        let grandpa_public = scheme.public_from_seed(&grandpa_seed).unwrap();
+        let who: T::AccountId = account("pq_authority", u32::from(seed), 0);
+        let account_encoded = who.encode();
+        let aura_msg = subtensor_pq_consensus::pop_message(&account_encoded, &aura_public);
+        let grandpa_msg = subtensor_pq_consensus::pop_message(&account_encoded, &grandpa_public);
+        let aura_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &aura_seed,
+                    &aura_msg,
+                    subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+                    None,
+                )
+                .unwrap(),
+        );
+        let grandpa_pop = BoundedVec::truncate_from(
+            scheme
+                .sign(
+                    &grandpa_seed,
+                    &grandpa_msg,
+                    subtensor_pq_consensus::POP_ACCOUNT_CONTEXT,
+                    None,
+                )
+                .unwrap(),
+        );
+        let aura = subtensor_pq_consensus::PqAuthorityId::new(scheme, aura_public).unwrap();
+        let aura =
+            <T as Config>::AuthorityId::decode_all(&mut aura.to_raw_vec().as_slice()).unwrap();
+        let grandpa = sp_consensus_grandpa::AuthorityId::new(scheme, grandpa_public).unwrap();
+        (who, aura, aura_pop, grandpa, grandpa_pop)
+    }
+
+    #[benchmark]
+    fn register_pq_authority() {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, aura_pop, grandpa, grandpa_pop) = benchmark_pq_authority::<T>(201);
+        #[extrinsic_call]
+        _(
+            RawOrigin::Root,
+            who,
+            aura.clone(),
+            aura_pop,
+            grandpa,
+            grandpa_pop,
+        );
+        assert_eq!(PqAuthorityRegistrations::<T>::get().len(), 1);
+        assert!(!AuthorityAccount::<T>::contains_key(aura));
+    }
+
+    #[benchmark]
+    fn activate_pq_consensus(n: Linear<1, 32>) {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let registrations: Vec<PqAuthorityRegistration<T>> = (1..=n)
+            .map(|seed| {
+                let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
+                    benchmark_pq_authority::<T>(seed as u8);
+                PqAuthorityRegistration {
+                    account: who,
+                    aura,
+                    grandpa,
+                }
+            })
+            .collect();
+        let expected: BoundedVec<_, T::MaxAuthorities> = BoundedVec::truncate_from(
+            registrations
+                .iter()
+                .map(|r| (r.account.clone(), r.aura.clone(), r.grandpa.clone()))
+                .collect::<Vec<_>>(),
+        );
+        PqAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
+        #[extrinsic_call]
+        _(RawOrigin::Root, Slot::from(2u64), 3u32.into(), expected);
+        assert!(PqAuraFromSlot::<T>::get().is_some());
+        assert!(PendingAuraAccounts::<T>::get().is_some());
+        assert!(PendingGrandpaRotation::<T>::get().is_some());
+    }
+
+    #[benchmark]
+    fn cancel_pq_consensus_activation() {
+        frame_system::Pallet::<T>::set_block_number(1u32.into());
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_pq_authority::<T>(200);
+        let expected: BoundedVec<_, T::MaxAuthorities> =
+            BoundedVec::truncate_from(vec![(who.clone(), aura.clone(), grandpa.clone())]);
+        PqAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
+            PqAuthorityRegistration {
+                account: who,
+                aura,
+                grandpa,
+            },
+        ]));
+        Pallet::<T>::activate_pq_consensus(
+            RawOrigin::Root.into(),
+            Slot::from(2u64),
+            3u32.into(),
+            expected,
+        )
+        .unwrap();
+        #[extrinsic_call]
+        _(RawOrigin::Root);
+        assert!(PqAuraFromSlot::<T>::get().is_none());
+        assert!(PendingAuraAccounts::<T>::get().is_none());
+        assert!(PendingGrandpaRotation::<T>::get().is_none());
+    }
+
+    #[benchmark]
+    fn force_activate_pq_consensus(n: Linear<1, 32>) {
+        PqAuraFromSlot::<T>::put(Slot::from(0u64));
+        frame_system::Pallet::<T>::set_block_number(10u32.into());
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let registrations: Vec<PqAuthorityRegistration<T>> = (1..=n)
+            .map(|seed| {
+                let (who, aura, _aura_pop, grandpa, _grandpa_pop) =
+                    benchmark_pq_authority::<T>(seed as u8);
+                PqAuthorityRegistration {
+                    account: who,
+                    aura,
+                    grandpa,
+                }
+            })
+            .collect();
+        let expected: BoundedVec<_, T::MaxAuthorities> = BoundedVec::truncate_from(
+            registrations
+                .iter()
+                .map(|r| (r.account.clone(), r.aura.clone(), r.grandpa.clone()))
+                .collect::<Vec<_>>(),
+        );
+        PqAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(registrations));
+        #[extrinsic_call]
+        _(
+            RawOrigin::Root,
+            Slot::from(5u64),
+            2u32.into(),
+            8u32.into(),
+            expected,
+        );
+        assert!(PqAuraFromSlot::<T>::get().is_some());
+        assert!(PendingAuraAccounts::<T>::get().is_some());
+    }
+
+    #[benchmark]
+    fn clear_pq_authority_registrations() {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_pq_authority::<T>(202);
+        PqAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
+            PqAuthorityRegistration {
+                account: who,
+                aura,
+                grandpa,
+            },
+        ]));
+        #[extrinsic_call]
+        _(RawOrigin::Root);
+        assert!(PqAuthorityRegistrations::<T>::get().is_empty());
+    }
+
+    #[benchmark]
+    fn remove_pq_authority() {
+        pallet_subtensor::Pallet::<T>::set_admin_freeze_window(0);
+        let (who, aura, _aura_pop, grandpa, _grandpa_pop) = benchmark_pq_authority::<T>(203);
+        PqAuthorityRegistrations::<T>::put(BoundedVec::truncate_from(vec![
+            PqAuthorityRegistration {
+                account: who,
+                aura: aura.clone(),
+                grandpa,
+            },
+        ]));
+        #[extrinsic_call]
+        _(RawOrigin::Root, aura);
+        assert!(PqAuthorityRegistrations::<T>::get().is_empty());
     }
 
     impl_benchmark_test_suite!(AdminUtils, mock::new_test_ext(), mock::Test);

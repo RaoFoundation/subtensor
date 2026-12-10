@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.10"},
+    {"name": "bittensor-core", "version": "0.1.17"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v500-upgrade/page.tsx",
+  "public_path": "/releases/v500-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.10 and bittensor-core 0.1.17 ship the paired Python SDK release for runtime spec 500, carrying forward the V499 SDK and native core changes and adding post-quantum wallet and EVM commands (migrate, bind-sudo-pq, recover-pq, pq-status), immediate coldkey swaps at call index 200, a default 5% price ceiling on burned registration (btcli subnets register --max-burn) that requires cancelling and recreating pending delayed or multisig proposals holding an uncapped registration call, and clearer reporting when a submission outcome is unknown."
+}

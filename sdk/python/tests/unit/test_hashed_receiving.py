@@ -488,14 +488,14 @@ async def test_first_coldkey_swap_keeps_atomic_registration_setup(setup):
     guard, swap = plan.call.params["calls"]
     assert guard.function == "register"
     assert swap.function == "swap_coldkey"
-    assert swap.params == {"new_coldkey": key.ss58_address}
+    assert swap.params == {"destination_coldkey": key.ss58_address}
 
 
 async def test_classical_coldkey_swap_does_not_require_hashed_registration(setup):
     chain, wallet, _, _ = setup
     plan = await Executor(chain).plan(SwapColdkey(BOB), wallet)
     assert plan.call.function == "swap_coldkey"
-    assert plan.call.params == {"new_coldkey": BOB}
+    assert plan.call.params == {"destination_coldkey": BOB}
 
 
 @pytest.mark.parametrize("operation", ["move_swap", "claim_unstake"])

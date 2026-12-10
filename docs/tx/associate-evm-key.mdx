@@ -20,7 +20,7 @@ neuron.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.associate_evm_key`](/code/pallets/subtensor/src/macros/dispatches.rs#L1750-L1764) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.associate_evm_key`](/code/pallets/subtensor/src/macros/dispatches.rs#L1753-L1771) |
 
 ## Parameters
 
@@ -78,12 +78,16 @@ result = sub.execute_tool("associate_evm_key", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.associate_evm_key` — [`pallets/subtensor/src/macros/dispatches.rs#L1756`](/code/pallets/subtensor/src/macros/dispatches.rs#L1750-L1764):
+`SubtensorModule.associate_evm_key` — [`pallets/subtensor/src/macros/dispatches.rs#L1763`](/code/pallets/subtensor/src/macros/dispatches.rs#L1753-L1771):
 
 ```rust
 #[pallet::call_index(93)]
 #[pallet::weight((
-    <T as crate::pallet::Config>::WeightInfo::associate_evm_key(),
+    <T as crate::pallet::Config>::WeightInfo::associate_evm_key().saturating_add(
+        <<T as crate::pallet::Config>::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<
+            T::AccountId,
+        >>::ethereum_authority_weight(),
+    ),
     DispatchClass::Normal,
     Pays::No
 ))]

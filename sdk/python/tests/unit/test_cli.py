@@ -359,15 +359,15 @@ class TestAddressResolution:
     def test_raw_call_uses_canonical_saved_multisig_resolution(self, fake, wallet_dir):
         config.add_multisig({"name": "treasury", "threshold": 1, "signatories": [BOB]})
         app_ctx = self.app_context(wallet_dir)
-        expected = app_ctx.resolve_address_ref("new_coldkey", "treasury")
+        expected = app_ctx.resolve_address_ref("destination_coldkey", "treasury")
 
         params = resolve_builder_params(
             app_ctx,
             "SubtensorModule.swap_coldkey",
-            {"new_coldkey": "treasury"},
+            {"destination_coldkey": "treasury"},
         )
 
-        assert params["new_coldkey"] == expected.address
+        assert params["destination_coldkey"] == expected.address
         assert expected.source == "saved multisig 'treasury'"
 
     def test_raw_call_does_not_guess_arbitrary_string_lists_are_accounts(self, fake, wallet_dir):
@@ -1098,6 +1098,50 @@ def test_local_hotkey_name_is_not_valid_ss58():
         ss58_decode("hotkey1")
 
 
+# PROTECTED_REGRESSION: a confirmed registration cap must bound the signed call even if
+# the subnet price rises during confirmation; changes require explicit human approval.
+@pytest.mark.parametrize(
+    "extra,limit",
+    [([], 2_100_000_000), (["--max-burn", "2.05"], 2_050_000_000)],
+)
+def test_burned_registration_uses_the_displayed_cap_after_confirmation(
+    fake, monkeypatch, extra, limit
+):
+    from bittensor.executor import Executor
+    from tests.harness.fake_substrate import success_result
+
+    fake.seed("SubtensorModule", "Burn", [1], 2_000_000_000)
+    fake.seed_default("System", "Account", {"data": {"free": 10**14, "frozen": 0}})
+    fake.mev_key = bytes(1184)
+    fake.seed("MevShield", "NextKey", [], fake.mev_key)
+    calls = []
+
+    def confirm(self, prompt, **_kwargs):
+        fake.seed("SubtensorModule", "Burn", [1], 2_520_000_000)
+
+    async def sign(self, call, *_args, **_kwargs):
+        calls.append(call)
+        return success_result()
+
+    monkeypatch.setattr(cli_context.AppContext, "confirm", confirm)
+    monkeypatch.setattr(Executor, "_submit_encrypted_call", sign)
+    result = invoke("--yes", "subnets", "register", "--netuid", "1", *extra)
+    assert result.exit_code == 0, result.output
+    assert f"{limit / 10**9:.9f} TAO" in result.output
+    assert [call.params["limit_price"] for call in calls] == [limit]
+
+
+def test_saved_multisig_burned_registration_requires_an_explicit_cap(fake, monkeypatch):
+    from bittensor.cli import prompt
+
+    config.add_multisig({"name": "group", "threshold": 2, "signatories": [BOB, BOB_HOT]})
+    monkeypatch.setattr(prompt, "confirm_wallet", lambda *_a, **_kw: None)
+    result = invoke("subnets", "register", "--netuid", "1", "--hotkey", BOB_HOT, "-w", "group")
+    assert result.exit_code == 2, result.output
+    assert "explicit maximum cost" in " ".join(result.output.split())
+    assert not fake.submissions
+
+
 class TestResolveHotkeySs58:
     """Hand-written CLI commands must resolve ``--hotkey`` like generated ``tx``."""
 
@@ -1116,11 +1160,14 @@ class TestResolveHotkeySs58:
             return None
 
         monkeypatch.setattr(cli_context.AppContext, "submit", capture)
-        result = invoke("subnets", "register", "--netuid", "18", "--hotkey", "hotkey1")
+        result = invoke(
+            "subnets", "register", "--netuid", "18", "--hotkey", "hotkey1", "--max-burn", "2.5"
+        )
         assert result.exit_code == 0, result.output
         assert len(captured) == 1
         assert captured[0].op == "burned_register"
         assert captured[0].hotkey_ss58 == alt_hotkey
+        assert captured[0].max_burn_tao == Balance.from_tao("2.5")
 
     def test_set_auto_stake_resolves_local_hotkey_name(
         self, fake: FakeSubstrate, monkeypatch, alt_hotkey: str
@@ -1200,6 +1247,19 @@ class TestPowRegistration:
         monkeypatch.setattr(Client, "mine_pow_registration", mine)
         result = invoke("subnets", "register", "--netuid", "0", "--pow", "--yes")
         assert result.exit_code == 2, result.output
+        assert not fake.submissions
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["--netuid", "1", "--pow"], "pass --pow or --max-burn, not both"),
+            (["--netuid", "0"], "--max-burn is unavailable on root"),
+        ],
+    )
+    def test_max_burn_requires_a_burned_registration(self, fake, args, message):
+        result = invoke("subnets", "register", *args, "--max-burn", "1", "--yes")
+        assert result.exit_code == 2
+        assert message in result.output
         assert not fake.submissions
 
     def test_cli_refreshes_fresh_proof_when_difficulty_increases(self, fake, monkeypatch):

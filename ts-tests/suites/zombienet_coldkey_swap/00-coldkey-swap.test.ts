@@ -68,7 +68,7 @@ describeSuite({
 
                 // Swap
                 const swapTx = api.tx.SubtensorModule.swap_coldkey({
-                    new_coldkey: newColdkey.address,
+                    destination_coldkey: newColdkey.address,
                 });
                 const swapResult = await sendTransaction(swapTx, oldColdkey);
                 expect(swapResult.success, `swap should succeed: ${swapResult.errorMessage ?? "unknown error"}`).toBe(
@@ -129,11 +129,13 @@ describeSuite({
             title: "swap fails: balance pays the fee but not the swap cost",
             test: async () => {
                 const poorKey = generateKeyringPair("sr25519");
-                await forceSetBalance(api, poorKey.address, tao(1) / 20n);
 
                 const swapTx = api.tx.SubtensorModule.swap_coldkey({
-                    new_coldkey: generateKeyringPair("sr25519").address,
+                    destination_coldkey: generateKeyringPair("sr25519").address,
                 });
+                const fee = (await swapTx.getPaymentInfo(poorKey.address)).partial_fee;
+                const swapCost = await api.constants.SubtensorModule.KeySwapCost();
+                await forceSetBalance(api, poorKey.address, fee + swapCost / 2n);
                 const result = await sendTransaction(swapTx, poorKey);
                 expect(result.success, "swap should fail").toBe(false);
                 expect(result.errorMessage, "should fail with NotEnoughBalanceToPaySwapColdKey").toContain(
@@ -150,7 +152,7 @@ describeSuite({
                 const coldkey = generateKeyringPair("sr25519");
                 await forceSetBalance(api, coldkey.address);
 
-                const swapTx = api.tx.SubtensorModule.swap_coldkey({ new_coldkey: coldkey.address });
+                const swapTx = api.tx.SubtensorModule.swap_coldkey({ destination_coldkey: coldkey.address });
                 const result = await sendTransaction(swapTx, coldkey);
                 expect(result.success, "swap should fail").toBe(false);
                 expect(result.errorMessage, "should fail with NewColdKeyIsSameWithOld").toContain(

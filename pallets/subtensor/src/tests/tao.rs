@@ -571,3 +571,39 @@ fn test_recycle_tao_cannot_cross_preserve_threshold_in_high_ed_runtime() {
         );
     });
 }
+
+#[test]
+fn reaped_author_dust_uses_the_no_author_settlement() {
+    new_test_ext(1).execute_with(|| {
+        let author = U256::from(MOCK_BLOCK_BUILDER);
+        let sink: U256 = BurnAccountId::get().into_account_truncating();
+        let netuid = NetUid::ROOT;
+        let pot = SubtensorModule::get_subnet_account_id(netuid).expect("root pot");
+        let ed = ExistentialDeposit::get();
+        let dust = TaoBalance::from(1);
+        add_balance_to_coldkey_account(&sink, ed);
+        add_balance_to_coldkey_account(&pot, TaoBalance::from(10_000));
+        add_balance_to_coldkey_account(&author, ed);
+        assert_ok!(SubtensorModule::transfer_tao(&author, &sink, ed));
+        assert!(total_balance(&author).is_zero());
+        let before = total_balance(&sink);
+        let pot_before = total_balance(&pot);
+        assert_ok!(SubtensorModule::settle_tao_fee_to_author(netuid, dust));
+        assert_eq!(total_balance(&sink), before + dust);
+        assert_eq!(total_balance(&pot), pot_before - dust);
+        let pool = SubnetAlphaIn::<Test>::get(netuid);
+        let burned = pallet_alpha_assets::AlphaBurned::<Test>::get(netuid);
+        assert_eq!(
+            SubtensorModule::settle_alpha_fee_to_author(netuid, AlphaBalance::from(1)).unwrap(),
+            TaoBalance::ZERO
+        );
+        assert_eq!(SubnetAlphaIn::<Test>::get(netuid), pool);
+        assert_eq!(
+            pallet_alpha_assets::AlphaBurned::<Test>::get(netuid),
+            burned + AlphaBalance::from(1)
+        );
+        assert!(total_balance(&author).is_zero());
+        assert_ok!(SubtensorModule::settle_tao_fee_to_author(netuid, ed));
+        assert_eq!(total_balance(&author), ed);
+    });
+}

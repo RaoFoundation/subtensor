@@ -141,8 +141,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 924,
-          "url": "/code/pallets/proxy/src/lib.rs#L924",
+          "line": 937,
+          "url": "/code/pallets/proxy/src/lib.rs#L937",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -181,6 +181,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L421",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "AccountStateRequired": {
+      "code": "policy_violation",
+      "description": "A proof migration requires existing on-chain account state.",
+      "docs_url": "/docs/errors/chain/AccountStateRequired",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AccountStateRequired/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "ActiveLockExists": {
@@ -285,8 +294,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L277",
+          "line": 402,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L402",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -354,6 +363,15 @@
         "Multisig"
       ]
     },
+    "AlreadyBound": {
+      "code": "already_exists",
+      "description": "This account already has a post-quantum key bound.",
+      "docs_url": "/docs/errors/chain/AlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "AlreadyDeposited": {
       "code": "already_exists",
       "description": "The account calling safe-mode `enter` or `extend` already has a safe-mode deposit on hold, so another cannot be placed. Check the account's `Deposits` entries and its balance held under the `EnterOrExtend` hold reason.",
@@ -375,8 +393,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L267",
+          "line": 275,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L275",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -393,8 +411,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L269",
+          "line": 277,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L277",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -465,8 +483,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 920,
-          "url": "/code/pallets/proxy/src/lib.rs#L920",
+          "line": 933,
+          "url": "/code/pallets/proxy/src/lib.rs#L933",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -483,8 +501,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 514,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L514",
+          "line": 531,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L531",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -501,8 +519,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L279",
+          "line": 404,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L404",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -795,6 +813,24 @@
         }
       ]
     },
+    "BindingIndexRepairPending": {
+      "code": "too_early",
+      "description": "The H160 reverse index is still being rebuilt; retry native governance recovery after completion.",
+      "docs_url": "/docs/errors/chain/BindingIndexRepairPending",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BindingIndexRepairPending/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "BindingNotAllowed": {
+      "code": "policy_violation",
+      "description": "The account does not meet the runtime's post-quantum binding policy.",
+      "docs_url": "/docs/errors/chain/BindingNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BindingNotAllowed/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "BlockDurationTooLong": {
       "code": "invalid_argument",
       "description": "The requested `end` block is more than `MaximumBlockDuration` blocks after the current block. Compare `end` minus the current block number against the `MaximumBlockDuration` pallet constant when calling `create` or `update_end`.",
@@ -807,8 +843,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 251,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L251",
+          "line": 259,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L259",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -825,8 +861,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 249,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L249",
+          "line": 257,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L257",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -843,8 +879,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L285",
+          "line": 677,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L677",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -942,8 +978,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L279",
+          "line": 287,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L287",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1023,8 +1059,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 247,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L247",
+          "line": 255,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L255",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1068,8 +1104,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L275",
+          "line": 283,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1086,8 +1122,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L259",
+          "line": 267,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L267",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1104,8 +1140,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 243,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L243",
+          "line": 251,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L251",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1122,8 +1158,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 508,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L508",
+          "line": 525,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L525",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -1464,8 +1500,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 309,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L309",
+          "line": 701,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L701",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1482,8 +1518,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 307,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L307",
+          "line": 699,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L699",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -1560,6 +1596,15 @@
         }
       ]
     },
+    "CommitmentMismatch": {
+      "code": "invalid_argument",
+      "description": "The revealed public key does not match the stored key commitment.",
+      "docs_url": "/docs/errors/chain/CommitmentMismatch",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CommitmentMismatch/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "CommittingWeightsTooFast": {
       "code": "rate_limited",
       "description": "The neuron committed weights again before the per-UID rate limit elapsed since its last commit on that subnet. Compare blocks since the last commit against the `weights_rate_limit` hyperparameter (`btcli hparams get --netuid <n>`) and wait.",
@@ -1617,8 +1662,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L261",
+          "line": 269,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L269",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1635,8 +1680,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L271",
+          "line": 279,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1653,8 +1698,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L263",
+          "line": 271,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L271",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1788,8 +1833,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L283",
+          "line": 291,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L291",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1806,8 +1851,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 241,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L241",
+          "line": 249,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L249",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1833,8 +1878,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 305,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L305",
+          "line": 697,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L697",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         },
         {
@@ -1858,8 +1903,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L283",
+          "line": 408,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L408",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1876,8 +1921,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L263",
+          "line": 388,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L388",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1894,8 +1939,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L259",
+          "line": 384,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L384",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -1930,8 +1975,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 264,
-          "url": "/code/pallets/drand/src/lib.rs#L264",
+          "line": 277,
+          "url": "/code/pallets/drand/src/lib.rs#L277",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -1948,8 +1993,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 912,
-          "url": "/code/pallets/proxy/src/lib.rs#L912",
+          "line": 925,
+          "url": "/code/pallets/proxy/src/lib.rs#L925",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -2002,9 +2047,27 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 516,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L516",
+          "line": 533,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L533",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
+        }
+      ]
+    },
+    "DuplicatePqAuthority": {
+      "code": "already_exists",
+      "description": "An authority key or economic account is already registered for another authority. Register each distinct economic account with distinct Aura and GRANDPA keys.",
+      "docs_url": "/docs/errors/chain/DuplicatePqAuthority",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DuplicatePqAuthority/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 709,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L709",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
     },
@@ -2042,6 +2105,15 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L329",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "EcFrozen": {
+      "code": "disabled",
+      "description": "Classical (sr25519/ed25519/ecdsa) signatures are frozen; migrate to a V1 rotating wallet via migrate_with_proof.",
+      "docs_url": "/docs/errors/chain/EcFrozen",
+      "markdown_url": "/llms.mdx/docs/errors/chain/EcFrozen/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "EmissionSlotsNotAscending": {
@@ -2350,6 +2422,24 @@
         }
       ]
     },
+    "FinalizationCallNotAllowed": {
+      "code": "policy_violation",
+      "description": "A Crowdloan cannot finalize by burning TAO to register a hotkey. That cost comes from the creator, so submit the registration separately.",
+      "docs_url": "/docs/errors/chain/FinalizationCallNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/FinalizationCallNotAllowed/content.md",
+      "pallets": [
+        "Crowdloan"
+      ],
+      "sources": [
+        {
+          "pallet": "Crowdloan",
+          "path": "pallets/crowdloan/src/lib.rs",
+          "line": 305,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L305",
+          "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
     "FirstEmissionBlockNumberAlreadySet": {
       "code": "already_exists",
       "description": "`btcli hparams start` was issued for a subnet whose emissions have already been started. Check with `btcli hparams check-start`; if the subnet is already emitting, no action is needed.",
@@ -2398,8 +2488,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L295",
+          "line": 303,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L303",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2605,8 +2695,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L273",
+          "line": 398,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L398",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -2623,8 +2713,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 311,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L311",
+          "line": 703,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L703",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -2791,6 +2881,33 @@
         }
       ]
     },
+    "IncompatibleEvmMapping": {
+      "code": "policy_violation",
+      "description": "The H160's native account mapping is incompatible with PQ binding.",
+      "docs_url": "/docs/errors/chain/IncompatibleEvmMapping",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompatibleEvmMapping/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "IncompletePqAuthoritySet": {
+      "code": "invalid_argument",
+      "description": "The proposed consensus set does not contain a registered replacement for every current Aura authority, or its GRANDPA authority is missing. Register the complete current set before activating the transition.",
+      "docs_url": "/docs/errors/chain/IncompletePqAuthoritySet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/IncompletePqAuthoritySet/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 707,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L707",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
     "IncorrectCommitRevealVersion": {
       "code": "invalid_argument",
       "description": "The `commit_reveal_version` argument does not match the chain's current commit-reveal weights version. Query the `CommitRevealWeightsVersion` storage item and upgrade or configure the client to commit with that version.",
@@ -2821,8 +2938,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 504,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L504",
+          "line": 521,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L521",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -2913,8 +3030,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 253,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L253",
+          "line": 261,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L261",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         },
         {
@@ -3036,8 +3153,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 547,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L547",
+          "line": 564,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L564",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3126,8 +3243,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 257,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L257",
+          "line": 265,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L265",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3144,8 +3261,8 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 200,
-          "url": "/code/pallets/utility/src/lib.rs#L200",
+          "line": 208,
+          "url": "/code/pallets/utility/src/lib.rs#L208",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         }
       ]
@@ -3162,8 +3279,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 922,
-          "url": "/code/pallets/proxy/src/lib.rs#L922",
+          "line": 935,
+          "url": "/code/pallets/proxy/src/lib.rs#L935",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -3180,8 +3297,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L281",
+          "line": 406,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L406",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3213,6 +3330,15 @@
         "Grandpa"
       ]
     },
+    "InvalidEthereumSignature": {
+      "code": "invalid_argument",
+      "description": "The ECDSA signature does not recover the claimed H160.",
+      "docs_url": "/docs/errors/chain/InvalidEthereumSignature",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidEthereumSignature/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidFinalizationConfig": {
       "code": "invalid_argument",
       "description": "Exactly one of `call` or `target_address` must be set, but both or neither were provided to `create`, or the stored crowdloan holds an inconsistent pair at `finalize` time. Check those two fields on the `create` arguments or the `Crowdloans` entry.",
@@ -3225,8 +3351,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L287",
+          "line": 295,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L295",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3285,6 +3411,15 @@
         }
       ]
     },
+    "InvalidKeyCommitment": {
+      "code": "invalid_argument",
+      "description": "The key commitment is invalid for this authorization transition.",
+      "docs_url": "/docs/errors/chain/InvalidKeyCommitment",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidKeyCommitment/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidKeyOwnershipProof": {
       "code": "invalid_argument",
       "description": "The key ownership proof does not establish that the offending GRANDPA key belonged to the claimed validator at that session. Regenerate the proof via the `generate_key_ownership_proof` runtime API for the exact set id and authority id in the report.",
@@ -3330,6 +3465,15 @@
         }
       ]
     },
+    "InvalidMigrationProof": {
+      "code": "invalid_argument",
+      "description": "The migration proof did not verify for this address, key and chain.",
+      "docs_url": "/docs/errors/chain/InvalidMigrationProof",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidMigrationProof/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidNextCommitment": {
       "code": "invalid_argument",
       "description": "Hashed accounts require a new nonzero commitment different from the current key. Restore the wallet with its original signing scheme and account mode.",
@@ -3342,8 +3486,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L271",
+          "line": 396,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L396",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3369,8 +3513,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L265",
+          "line": 273,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3391,6 +3535,42 @@
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L17",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
+      ]
+    },
+    "InvalidPqProofOfPossession": {
+      "code": "invalid_argument",
+      "description": "An authority proof of possession is malformed, uses an unsupported scheme, or does not verify against its authority key. Supply the exact proof length for the selected scheme (ML-DSA-44: 2,420 bytes; ML-DSA-65: 3,309 bytes; ML-DSA-87: 4,627 bytes; SLH-DSA-SHAKE-128s: 7,856 bytes) for the matching Aura and GRANDPA authorities; Aura and GRANDPA must use the same scheme.",
+      "docs_url": "/docs/errors/chain/InvalidPqProofOfPossession",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPqProofOfPossession/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 705,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L705",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidPqSignature": {
+      "code": "invalid_argument",
+      "description": "The post-quantum signature proving key possession is invalid.",
+      "docs_url": "/docs/errors/chain/InvalidPqSignature",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPqSignature/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "InvalidPublicKey": {
+      "code": "invalid_argument",
+      "description": "The post-quantum public key is malformed or has the wrong length.",
+      "docs_url": "/docs/errors/chain/InvalidPublicKey",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidPublicKey/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "InvalidRecoveredPublicKey": {
@@ -3465,6 +3645,15 @@
         }
       ]
     },
+    "InvalidRotatingDescriptor": {
+      "code": "invalid_argument",
+      "description": "The V1 rotating wallet descriptor has an unsupported version or zero initial commitment.",
+      "docs_url": "/docs/errors/chain/InvalidRotatingDescriptor",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidRotatingDescriptor/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "InvalidRoundNumber": {
       "code": "invalid_argument",
       "description": "A submitted drand pulse has an unacceptable round: the first pulse ever stored must have a round greater than zero, and each later pulse must be exactly `LastStoredRound` plus one. Compare the pulse round against `LastStoredRound`.",
@@ -3477,8 +3666,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 268,
-          "url": "/code/pallets/drand/src/lib.rs#L268",
+          "line": 281,
+          "url": "/code/pallets/drand/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -3534,15 +3723,15 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 480,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L480",
+          "line": 497,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L497",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         },
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L275",
+          "line": 400,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L400",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -3594,8 +3783,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 299,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L299",
+          "line": 691,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L691",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3783,8 +3972,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 498,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L498",
+          "line": 515,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L515",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3801,8 +3990,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 531,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L531",
+          "line": 548,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L548",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3819,8 +4008,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 527,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L527",
+          "line": 544,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L544",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3837,8 +4026,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 529,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L529",
+          "line": 546,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L546",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3855,8 +4044,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 537,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L537",
+          "line": 554,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L554",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3873,8 +4062,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 525,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L525",
+          "line": 542,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L542",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -3954,8 +4143,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L283",
+          "line": 675,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L675",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3972,8 +4161,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 297,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L297",
+          "line": 689,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L689",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -3990,8 +4179,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L295",
+          "line": 687,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L687",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4017,8 +4206,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L289",
+          "line": 297,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L297",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4035,8 +4224,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L285",
+          "line": 293,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L293",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4062,8 +4251,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L281",
+          "line": 673,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L673",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4107,8 +4296,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L291",
+          "line": 299,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L299",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4156,6 +4345,24 @@
         "Contracts"
       ]
     },
+    "MigrationLimitReached": {
+      "code": "limit_exceeded",
+      "description": "The per-block limit on post-quantum migrations was reached; retry in a later block.",
+      "docs_url": "/docs/errors/chain/MigrationLimitReached",
+      "markdown_url": "/llms.mdx/docs/errors/chain/MigrationLimitReached/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "MigrationNotActive": {
+      "code": "disabled",
+      "description": "Emergency V1 rotating seed-proof migration is unavailable until EC freeze is enabled by Sudo.",
+      "docs_url": "/docs/errors/chain/MigrationNotActive",
+      "markdown_url": "/llms.mdx/docs/errors/chain/MigrationNotActive/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "MinAllowedUidsGreaterThanCurrentUids": {
       "code": "invalid_argument",
       "description": "`sudo_set_min_allowed_uids` was given a value not strictly below the number of neurons currently registered on the subnet. Compare the `min_allowed_uids` argument against `SubnetworkN` for that netuid.",
@@ -4168,8 +4375,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L291",
+          "line": 683,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L683",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4186,8 +4393,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L293",
+          "line": 685,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L685",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4222,8 +4429,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L293",
+          "line": 301,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L301",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4240,8 +4447,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 245,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L245",
+          "line": 253,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L253",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4303,8 +4510,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L287",
+          "line": 679,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L679",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4383,7 +4590,7 @@
     },
     "NewColdKeyIsSameWithOld": {
       "code": "invalid_argument",
-      "description": "swap_coldkey was called with `new_coldkey` equal to the signing coldkey, so there is nothing to swap. Supply a different destination coldkey.",
+      "description": "swap_coldkey was called with `destination_coldkey` equal to the signing coldkey, so there is nothing to swap. Supply a different destination coldkey.",
       "docs_url": "/docs/errors/chain/NewColdKeyIsSameWithOld",
       "markdown_url": "/llms.mdx/docs/errors/chain/NewColdKeyIsSameWithOld/content.md",
       "pallets": [
@@ -4465,8 +4672,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L273",
+          "line": 281,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L281",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4510,8 +4717,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 523,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L523",
+          "line": 540,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L540",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -4555,8 +4762,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 914,
-          "url": "/code/pallets/proxy/src/lib.rs#L914",
+          "line": 927,
+          "url": "/code/pallets/proxy/src/lib.rs#L927",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4573,8 +4780,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 918,
-          "url": "/code/pallets/proxy/src/lib.rs#L918",
+          "line": 931,
+          "url": "/code/pallets/proxy/src/lib.rs#L931",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4654,8 +4861,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 260,
-          "url": "/code/pallets/drand/src/lib.rs#L260",
+          "line": 273,
+          "url": "/code/pallets/drand/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -4845,8 +5052,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 906,
-          "url": "/code/pallets/proxy/src/lib.rs#L906",
+          "line": 919,
+          "url": "/code/pallets/proxy/src/lib.rs#L919",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4917,8 +5124,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 301,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L301",
+          "line": 693,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L693",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -4935,8 +5142,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 908,
-          "url": "/code/pallets/proxy/src/lib.rs#L908",
+          "line": 921,
+          "url": "/code/pallets/proxy/src/lib.rs#L921",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -4953,8 +5160,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L281",
+          "line": 289,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L289",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4971,8 +5178,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L265",
+          "line": 390,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L390",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -5043,8 +5250,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 551,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L551",
+          "line": 568,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L568",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5061,8 +5268,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 482,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L482",
+          "line": 499,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L499",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5079,8 +5286,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 545,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L545",
+          "line": 562,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L562",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5097,8 +5304,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 484,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L484",
+          "line": 501,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L501",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5115,8 +5322,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 486,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L486",
+          "line": 503,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L503",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5133,8 +5340,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 496,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L496",
+          "line": 513,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L513",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5151,8 +5358,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 541,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L541",
+          "line": 558,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L558",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5169,8 +5376,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 543,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L543",
+          "line": 560,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L560",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5187,8 +5394,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 539,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L539",
+          "line": 556,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L556",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5249,8 +5456,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 255,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L255",
+          "line": 263,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L263",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5285,8 +5492,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 303,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L303",
+          "line": 695,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L695",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -5303,8 +5510,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 512,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L512",
+          "line": 529,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L529",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5321,8 +5528,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 533,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L533",
+          "line": 550,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L550",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5339,8 +5546,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 535,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L535",
+          "line": 552,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L552",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5357,8 +5564,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 502,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L502",
+          "line": 519,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L519",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5379,6 +5586,114 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/PaymentOverflow/content.md",
       "pallets": [
         "EVM"
+      ]
+    },
+    "PqAuraSlotNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested Aura activation slot is not strictly after the current slot. Choose a future slot that gives the validators time to observe the transition.",
+      "docs_url": "/docs/errors/chain/PqAuraSlotNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqAuraSlotNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 713,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L713",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusAlreadyActivated": {
+      "code": "already_exists",
+      "description": "A consensus activation is already pending or has taken effect. Wait for the pending transition, or cancel it before it is signaled if cancellation is still permitted.",
+      "docs_url": "/docs/errors/chain/PqConsensusAlreadyActivated",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusAlreadyActivated/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 711,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L711",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusAuthorityChangeForbidden": {
+      "code": "policy_violation",
+      "description": "Legacy authority mutation is forbidden while a post-quantum consensus change is pending or active. Do not mix legacy authority changes with the PQ rotation.",
+      "docs_url": "/docs/errors/chain/PqConsensusAuthorityChangeForbidden",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusAuthorityChangeForbidden/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 719,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L719",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqConsensusChangeAlreadySignaled": {
+      "code": "already_exists",
+      "description": "The consensus change has already been signaled or enacted and can no longer be cancelled or replaced. Wait for the scheduled transition to complete.",
+      "docs_url": "/docs/errors/chain/PqConsensusChangeAlreadySignaled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqConsensusChangeAlreadySignaled/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 717,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L717",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqGrandpaSetIdOverflow": {
+      "code": "limit_exceeded",
+      "description": "The next GRANDPA authority-set ID cannot be represented. The transition cannot be scheduled with the current set ID.",
+      "docs_url": "/docs/errors/chain/PqGrandpaSetIdOverflow",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqGrandpaSetIdOverflow/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 721,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L721",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
+      ]
+    },
+    "PqGrandpaSignalNotInFuture": {
+      "code": "invalid_argument",
+      "description": "The requested GRANDPA signal block is not strictly after the current block. Choose a future block for the authority-set change.",
+      "docs_url": "/docs/errors/chain/PqGrandpaSignalNotInFuture",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PqGrandpaSignalNotInFuture/content.md",
+      "pallets": [
+        "AdminUtils"
+      ],
+      "sources": [
+        {
+          "pallet": "AdminUtils",
+          "path": "pallets/admin-utils/src/lib.rs",
+          "line": 715,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L715",
+          "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
+        }
       ]
     },
     "PreLogExists": {
@@ -5402,8 +5717,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 488,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L488",
+          "line": 505,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L505",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5456,8 +5771,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 270,
-          "url": "/code/pallets/drand/src/lib.rs#L270",
+          "line": 283,
+          "url": "/code/pallets/drand/src/lib.rs#L283",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -5519,15 +5834,15 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L285",
+          "line": 410,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L410",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
     },
     "RegistrationNotPermittedOnRootSubnet": {
       "code": "invalid_argument",
-      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
+      "description": "A neuron registration or child-hotkey operation (`register`, `burned_register`, `register_limit`, `set_children`) was called with the root netuid, where these calls are invalid. Check the netuid argument; use a regular subnet, or `root_register` for root membership.",
       "docs_url": "/docs/errors/chain/RegistrationNotPermittedOnRootSubnet",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationNotPermittedOnRootSubnet/content.md",
       "pallets": [
@@ -5545,7 +5860,7 @@
     },
     "RegistrationPriceLimitExceeded": {
       "code": "limit_exceeded",
-      "description": "`burned_register` with a price limit failed because the subnet's current registration burn cost exceeds the supplied `limit_price`. Check the current burn via `Burn` storage or `btcli subnets list` and raise the limit or wait for the cost to decay.",
+      "description": "`register_limit` failed because the subnet's current registration cost exceeds the supplied `limit_price`. Check the current cost with `btcli subnets burn-cost <n>` and raise the limit (`btcli subnets register --max-burn`) or wait for the cost to decay.",
       "docs_url": "/docs/errors/chain/RegistrationPriceLimitExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/RegistrationPriceLimitExceeded/content.md",
       "pallets": [
@@ -5573,8 +5888,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 500,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L500",
+          "line": 517,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L517",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5591,10 +5906,19 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 506,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L506",
+          "line": 523,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L523",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
+      ]
+    },
+    "RepeatedRollingCommitment": {
+      "code": "invalid_argument",
+      "description": "A rolling P-384 transaction must advance to a different next commitment.",
+      "docs_url": "/docs/errors/chain/RepeatedRollingCommitment",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RepeatedRollingCommitment/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "Requested": {
@@ -5669,6 +5993,15 @@
         "Grandpa"
       ]
     },
+    "RevealAlreadyBound": {
+      "code": "already_exists",
+      "description": "The committed ML-DSA key has already been revealed; use the bound-key signature.",
+      "docs_url": "/docs/errors/chain/RevealAlreadyBound",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RevealAlreadyBound/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "RevealPeriodTooLarge": {
       "code": "invalid_argument",
       "description": "`set_reveal_period` was given a commit-reveal period above the compiled-in maximum number of epochs. Lower the `reveal_period` argument; the current setting is readable from `RevealPeriodEpochs` for the netuid.",
@@ -5723,6 +6056,15 @@
         }
       ]
     },
+    "RollingSignatureNotPrepared": {
+      "code": "not_authorized",
+      "description": "The rolling key rotation was not prepared by a valid account signature.",
+      "docs_url": "/docs/errors/chain/RollingSignatureNotPrepared",
+      "markdown_url": "/llms.mdx/docs/errors/chain/RollingSignatureNotPrepared/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "RootClaimTooHeavy": {
       "code": "limit_exceeded",
       "description": "A root claim would process more than its admission envelope. A coldkey-wide claim admits 256 units: only root-relevant validator hotkeys and their stored basket rows count as claim work; classifying the staking-hotkey relationship vector is separately capped at 256, and the queued dividend credits the claim would flush first are capped at 512 across all validators claimed. Unrelated subnet stakes are not multiplied by the total network count. A single-validator claim admits 258 units: the validator, its stored basket rows, and one for each queued dividend credit on a subnet the fund does not hold. A runtime before 495 admits 130 units and does not count queued credits. A single-validator claim also fails with this error when a `swap_basket` buy or a hotkey swap gave the same fund a new row earlier in the same transaction; send the claim in a later transaction. Split a coldkey-wide claim by validator where that fits, and investigate or consolidate an individually oversized basket.",
@@ -5753,8 +6095,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 494,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L494",
+          "line": 511,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L511",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -5845,15 +6187,15 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 202,
-          "url": "/code/pallets/utility/src/lib.rs#L202",
+          "line": 210,
+          "url": "/code/pallets/utility/src/lib.rs#L210",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         },
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 926,
-          "url": "/code/pallets/proxy/src/lib.rs#L926",
+          "line": 939,
+          "url": "/code/pallets/proxy/src/lib.rs#L939",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6122,8 +6464,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 262,
-          "url": "/code/pallets/drand/src/lib.rs#L262",
+          "line": 275,
+          "url": "/code/pallets/drand/src/lib.rs#L275",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -6176,8 +6518,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L279",
+          "line": 671,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L671",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -6244,6 +6586,24 @@
         }
       ]
     },
+    "SudoKeyUnset": {
+      "code": "not_found",
+      "description": "No active Sudo account is configured on chain.",
+      "docs_url": "/docs/errors/chain/SudoKeyUnset",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SudoKeyUnset/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
+    "SudoNotPqProtected": {
+      "code": "policy_violation",
+      "description": "Cannot freeze elliptic-curve signatures while the Sudo key relies on ECC; bind Sudo to ML-DSA-44, ML-DSA-65, SLH-DSA-SHAKE-128s, or a PQ HashedAccount first.",
+      "docs_url": "/docs/errors/chain/SudoNotPqProtected",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SudoNotPqProtected/content.md",
+      "pallets": [
+        "PqKeys"
+      ]
+    },
     "SwapInputTooLarge": {
       "code": "insufficient_liquidity",
       "description": "The swap's net input after fees exceeds 1000 times the input-side reserve, the pallet's hard per-trade cap. Compare the input amount against the subnet's input-side reserve (TAO or alpha) and split the trade if needed.",
@@ -6274,8 +6634,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 492,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L492",
+          "line": 509,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L509",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6446,8 +6806,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 904,
-          "url": "/code/pallets/proxy/src/lib.rs#L904",
+          "line": 917,
+          "url": "/code/pallets/proxy/src/lib.rs#L917",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6464,8 +6824,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 549,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L549",
+          "line": 566,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L566",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]
@@ -6482,8 +6842,8 @@
         {
           "pallet": "Utility",
           "path": "pallets/utility/src/lib.rs",
-          "line": 198,
-          "url": "/code/pallets/utility/src/lib.rs#L198",
+          "line": 206,
+          "url": "/code/pallets/utility/src/lib.rs#L206",
           "raw_url": "/code/raw/pallets/utility/src/lib.rs"
         }
       ]
@@ -6932,8 +7292,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 916,
-          "url": "/code/pallets/proxy/src/lib.rs#L916",
+          "line": 929,
+          "url": "/code/pallets/proxy/src/lib.rs#L929",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -6951,10 +7311,19 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 490,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L490",
+          "line": 507,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L507",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
+      ]
+    },
+    "UnboundH160": {
+      "code": "not_registered",
+      "description": "The source H160 has no migrated rotating wallet or PQ key binding.",
+      "docs_url": "/docs/errors/chain/UnboundH160",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnboundH160/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "Undefined": {
@@ -6978,8 +7347,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L277",
+          "line": 285,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L285",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -7041,8 +7410,8 @@
         {
           "pallet": "Proxy",
           "path": "pallets/proxy/src/lib.rs",
-          "line": 910,
-          "url": "/code/pallets/proxy/src/lib.rs#L910",
+          "line": 923,
+          "url": "/code/pallets/proxy/src/lib.rs#L923",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
         }
       ]
@@ -7077,10 +7446,19 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L261",
+          "line": 386,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L386",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
+      ]
+    },
+    "UnsupportedKeyAlgorithm": {
+      "code": "invalid_argument",
+      "description": "The key commitment uses a reserved or unsupported algorithm.",
+      "docs_url": "/docs/errors/chain/UnsupportedKeyAlgorithm",
+      "markdown_url": "/llms.mdx/docs/errors/chain/UnsupportedKeyAlgorithm/content.md",
+      "pallets": [
+        "PqKeys"
       ]
     },
     "UnverifiedPulse": {
@@ -7095,8 +7473,8 @@
         {
           "pallet": "Drand",
           "path": "pallets/drand/src/lib.rs",
-          "line": 266,
-          "url": "/code/pallets/drand/src/lib.rs#L266",
+          "line": 279,
+          "url": "/code/pallets/drand/src/lib.rs#L279",
           "raw_url": "/code/raw/pallets/drand/src/lib.rs"
         }
       ]
@@ -7149,8 +7527,8 @@
         {
           "pallet": "AdminUtils",
           "path": "pallets/admin-utils/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/admin-utils/src/lib.rs#L289",
+          "line": 681,
+          "url": "/code/pallets/admin-utils/src/lib.rs#L681",
           "raw_url": "/code/raw/pallets/admin-utils/src/lib.rs"
         }
       ]
@@ -7284,8 +7662,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L269",
+          "line": 394,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L394",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7302,8 +7680,8 @@
         {
           "pallet": "HashedAccounts",
           "path": "pallets/hashed-accounts/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/hashed-accounts/src/lib.rs#L267",
+          "line": 392,
+          "url": "/code/pallets/hashed-accounts/src/lib.rs#L392",
           "raw_url": "/code/raw/pallets/hashed-accounts/src/lib.rs"
         }
       ]
@@ -7356,8 +7734,8 @@
         {
           "pallet": "LimitOrders",
           "path": "pallets/limit-orders/src/lib.rs",
-          "line": 521,
-          "url": "/code/pallets/limit-orders/src/lib.rs#L521",
+          "line": 538,
+          "url": "/code/pallets/limit-orders/src/lib.rs#L538",
           "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
         }
       ]

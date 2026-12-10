@@ -14,7 +14,9 @@ from bittensor._transport.contract import HashedSigningSnapshot, SignedExtrinsic
 from bittensor._transport.errors import ExtrinsicSubmissionRejected, SubstrateRequestException
 from bittensor._transport.extrinsics import (
     SHIELD_ENCRYPTION_OVERHEAD,
+    FinalizedNonceEvidence,
     NonceCache,
+    NonceInclusion,
     hashed_proof_length,
 )
 from bittensor._transport.interface import SubstrateConnection
@@ -39,10 +41,11 @@ from tests.unit.test_mldsa_signing import OfflineCodec
 
 
 def mock_key(crypto_type=8):
+    off_curve_account = bytes([5]) * 32
     key = SimpleNamespace(
         crypto_type=crypto_type,
-        public_key=bytes([9]) * 32,
-        ss58_address=Keypair.create_from_uri("//Alice").ss58_address,
+        public_key=off_curve_account,
+        ss58_address=bittensor_core.ss58_encode(off_curve_account),
         hashed_descriptor=bytes((2, PQ_PROFILES[crypto_type])) + bytes([7]) * 64,
     )
     public_length, signature_length = pq_lengths(crypto_type)
@@ -215,7 +218,10 @@ async def test_shield_unknown_rpc_result_keeps_hidden_inner_nonce(
         conn._session.subscribe.side_effect = error
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
-    substrate.mev_next_key = AsyncMock(return_value=bytes(1184))
+    substrate.mev_next_key = AsyncMock(return_value=(bytes(1184), 3))
+    substrate._shield_carrier_has_time = AsyncMock(return_value=True)
+    conn.get_block_number = AsyncMock(return_value=0)
+    substrate.block_hash = AsyncMock(return_value=GENESIS)
     substrate.sign_extrinsic = AsyncMock(return_value=(b"inner", "0xinner"))
     substrate.compose = AsyncMock(return_value=b"outer")
     monkeypatch.setattr(
@@ -256,6 +262,733 @@ async def test_ordinary_fixed_failure_preserves_concurrent_shield_pair(crypto_ty
             await substrate.submit(b"call", key)
     assert conn.create_signed_extrinsic.call_args.kwargs["nonce"] == 65
     assert await conn._nonces.next_for(key.ss58_address) == (66 if failure == "disconnect" else 65)
+
+
+@pytest.mark.parametrize("multisig", [False, True])
+@pytest.mark.parametrize("failure", ["sign", "pool", "disconnect"])
+async def test_classical_failure_releases_only_its_nonce(multisig, failure):
+    key = Keypair.create_from_uri("//Alice")
+    conn, _ = connection(key, pending=63)
+    assert await conn.reserve_nonces(key.ss58_address, 2) == 63
+
+    async def sign(*_args, nonce, **_kwargs):
+        assert nonce == 65
+        assert await conn.get_account_next_index(key.ss58_address) == 66
+        if failure == "sign":
+            raise ChainError("signing refused")
+        return object()
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
+    conn.create_multisig_extrinsic = AsyncMock(side_effect=sign)
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=(
+            ExtrinsicSubmissionRejected("Invalid Transaction")
+            if failure == "pool"
+            else OSError("connection lost")
+        )
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    async def submit():
+        if multisig:
+            return await substrate.submit_multisig(b"call", key, object())
+        return await substrate.submit(b"call", key)
+
+    if failure == "pool":
+        assert not (await submit()).success
+    else:
+        with pytest.raises(ChainError):
+            await submit()
+
+    if failure != "disconnect":
+        assert await conn.get_account_next_index(key.ss58_address) == 65
+    assert await conn.get_account_next_index(key.ss58_address) == 67
+
+
+@pytest.mark.parametrize("stateless", [False, True])
+@pytest.mark.parametrize("existing_pin", [False, True])
+@pytest.mark.parametrize("failure", ["sign", "pool", "disconnect"])
+async def test_explicit_nonce_releases_only_a_new_pin(stateless, existing_pin, failure):
+    key = mock_key() if stateless else Keypair.create_from_uri("//Alice")
+    conn, _ = connection(key, pending=63)
+    if existing_pin:
+        assert await conn.reserve_nonces(key.ss58_address, 2) == 63
+
+    async def sign(*_args, nonce, **_kwargs):
+        assert nonce == 63
+        assert await conn.get_account_next_index(key.ss58_address) == (65 if existing_pin else 64)
+        if failure == "sign":
+            raise ValueError("signing refused")
+        return object()
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=(
+            ExtrinsicSubmissionRejected("Invalid Transaction")
+            if failure == "pool"
+            else OSError("connection lost")
+        )
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    if failure == "pool":
+        assert not (await substrate.submit(b"call", key, nonce=63)).success
+    else:
+        with pytest.raises(ChainError):
+            await substrate.submit(b"call", key, nonce=63)
+
+    next_free = 66 if existing_pin else 65
+    expected_nonce = next_free if existing_pin or failure == "disconnect" else 63
+    assert await conn.get_account_next_index(key.ss58_address) == expected_nonce
+
+
+async def test_explicit_nonce_can_release_a_gap_below_a_higher_pin():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    assert await conn.pin_unreserved_nonce(address, 64)
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=ValueError("signing refused"))
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="signing refused"):
+        await substrate.submit(b"call", key, nonce=63)
+
+    assert await conn.get_account_next_index(address) == 63
+    assert await conn.get_account_next_index(address) == 65
+
+
+async def test_unwatched_contiguous_reservations_use_one_high_water_mark():
+    request = AsyncMock(return_value=0)
+    cache = NonceCache(SimpleNamespace(request=request))
+    for nonce in range(512):
+        request.return_value = nonce
+        assert await cache.next_for("account") == nonce
+    assert cache._gaps == {}
+    assert not await cache.pin_if_unreserved("account", 511)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_unwatched_submissions_prune_finalized_gaps_without_releasing_pins(explicit):
+    request = AsyncMock(return_value=0)
+    finalized_nonce = AsyncMock(return_value=(0, 0))
+    cache = NonceCache(SimpleNamespace(request=request), finalized_nonce)
+    for observed in range(0, 512, 5):
+        request.return_value = observed
+        finalized_nonce.return_value = (observed, max(0, observed - 10))
+        if explicit:
+            assert await cache.pin_if_unreserved("account", observed + 4)
+        else:
+            assert await cache.next_for("account") == observed
+        assert len(cache._gaps.get("account", ())) <= 20
+    finalized_nonce.assert_awaited()
+    assert not await cache.pin_if_unreserved("account", observed + (4 if explicit else 0))
+
+
+async def test_automatic_reservation_recovers_nonce_after_an_external_pool_eviction():
+    request = AsyncMock(return_value=64)
+    cache = NonceCache(SimpleNamespace(request=request))
+    assert await cache.next_for("account") == 64
+    cache.release("account", 64, 1)
+    assert await cache.reserve("account", 2) == 64
+
+    request.return_value = 63
+    with pytest.raises(ValueError, match="abandoned nonce gap"):
+        await cache.reserve("account", 2)
+    assert await cache.next_for("account") == 63
+    assert await cache.next_for("account") == 66
+
+
+async def test_automatic_submissions_fill_gaps_before_reusing_a_released_explicit_pin():
+    request = AsyncMock(return_value=63)
+    cache = NonceCache(SimpleNamespace(request=request))
+    assert await cache.pin_if_unreserved("account", 66)
+    assert await cache.pin_if_unreserved("account", 67)
+    cache.release("account", 66, 1)
+
+    assert await cache.reserve("account", 2) == 63
+    assert await cache.reserve("account", 2) == 65
+    assert await cache.next_for("account") == 68
+
+
+@pytest.mark.parametrize("replacement_outcome", ["unknown", "rejected", "immortal"])
+async def test_explicit_replacement_keeps_nonce_until_all_broadcast_eras_expire(
+    replacement_outcome,
+):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    finalized_height = AsyncMock(return_value=105)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=finalized_height)
+    replacement_deadline = None if replacement_outcome == "immortal" else 113
+    conn.sign_without_nonce_tracking = AsyncMock(
+        side_effect=[
+            SignedExtrinsic(b"original", "0x1", address, 63, mortal_era_deadline=105),
+            SignedExtrinsic(
+                b"replacement", "0x2", address, 63, mortal_era_deadline=replacement_deadline
+            ),
+        ]
+    )
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=[
+            SubstrateRequestException("connection lost"),
+            ExtrinsicSubmissionRejected("Invalid Transaction")
+            if replacement_outcome == "rejected"
+            else SubstrateRequestException("connection lost"),
+        ]
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    assert not (await substrate.submit(b"original", key)).success
+    assert not (await substrate.submit(b"replacement", key, nonce=63)).success
+    assert await conn.get_account_next_index(address) == (
+        63 if replacement_outcome == "rejected" else 64
+    )
+    if replacement_outcome != "rejected":
+        finalized_height.return_value = 113
+        assert await conn.get_account_next_index(address) == (
+            65 if replacement_outcome == "immortal" else 63
+        )
+
+
+async def test_shield_retry_reclaims_an_expired_pair_overlapping_the_first_available_nonce():
+    request = AsyncMock(return_value=63)
+    finalized_height = AsyncMock(return_value=104)
+    cache = NonceCache(SimpleNamespace(request=request), finalized_height=finalized_height)
+    assert await cache.next_for("account") == 63
+    assert await cache.reserve("account", 2) == 64
+    cache.track_mortal_submission("account", 64, 2, 105).finish()
+    cache.release("account", 63, 1)
+
+    with pytest.raises(ValueError, match="abandoned nonce gap"):
+        await cache.reserve("account", 2)
+    finalized_height.return_value = 105
+    assert await cache.reserve("account", 2) == 63
+    assert await cache.next_for("account") == 65
+
+
+@pytest.mark.parametrize("finalized", [False, True])
+async def test_inclusion_evidence_survives_a_newer_nonce_reservation(finalized):
+    request = AsyncMock(return_value=3)
+    finalized_state = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 105, 0)
+        )
+    )
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    watch_token = cache.token("account")
+    account_token = cache.account_token("account")
+    assert await cache.next_for("account") == 3
+    assert await cache.next_for("account") == 4
+    cache.release("account", 3, 1)
+
+    await cache.included(
+        "account",
+        2,
+        watch_token,
+        account_token=account_token,
+        finalized=finalized,
+        block_number=100,
+        block_hash="0xoriginal",
+    )
+    request.return_value = 0
+    assert [await cache.next_for("account") for _ in range(5)] == [0, 1, 2, 3, 5]
+
+
+@pytest.mark.parametrize("watched_to_finality", [False, True])
+async def test_orphaned_receipt_cannot_hide_an_earlier_finalized_inclusion(watched_to_finality):
+    request = AsyncMock(return_value=3)
+
+    async def finalized_state(_address, receipts):
+        assert [receipt.block_hash for receipt in receipts] == ["0xfork", "0xfinal"]
+        return FinalizedNonceEvidence(("0xfork",), (receipts[1], 105, 0))
+
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    token = cache.token("account")
+    account_token = cache.account_token("account")
+    assert await cache.next_for("account") == 3
+    await cache.included(
+        "account",
+        2,
+        token,
+        account_token=account_token,
+        finalized=watched_to_finality,
+        block_number=100,
+        block_hash="0xfinal",
+    )
+    await cache.included(
+        "account",
+        3,
+        cache.token("account"),
+        account_token=account_token,
+        block_number=101,
+        block_hash="0xfork",
+    )
+
+    request.return_value = 0
+    assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 4]
+
+
+async def test_finalized_inclusion_allows_nonce_reset_after_account_reaping():
+    request = AsyncMock(return_value=3)
+    finalized_height = AsyncMock(return_value=104)
+    inclusion_state = AsyncMock(return_value=FinalizedNonceEvidence())
+    cache = NonceCache(
+        SimpleNamespace(request=request),
+        finalized_height=finalized_height,
+        finalized_inclusion=inclusion_state,
+    )
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+
+    await cache.included(
+        "account", 2, cache.token("account"), block_number=100, block_hash="0xoriginal"
+    )
+    request.return_value = 0
+    assert await cache.next_for("account") == 3
+
+    inclusion_state.side_effect = lambda _address, receipts: FinalizedNonceEvidence(
+        canonical=(receipts[0], 104, 0)
+    )
+    assert await cache.next_for("account") == 0
+    assert await cache.next_for("account") == 1
+    request.return_value = 2
+    finalized_height.return_value = 105
+    assert await cache.next_for("account") == 2
+    assert await cache.next_for("account") == 4
+
+
+@pytest.mark.parametrize("late_receipt", [False, True])
+async def test_higher_reservation_can_prove_a_second_nonce_reset(late_receipt):
+    request = AsyncMock(return_value=3)
+    finalized_height = 105
+
+    async def finalized_state(_address, receipts):
+        for receipt in receipts:
+            if receipt.block_number <= finalized_height:
+                return FinalizedNonceEvidence(canonical=(receipt, finalized_height, 0))
+        return FinalizedNonceEvidence()
+
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    token = cache.token("account")
+    account_token = cache.account_token("account")
+    assert await cache.next_for("account") == 3
+    cache.track_mortal_submission("account", 3, 1, 110).finish()
+    second_token = cache.token("account")
+    second_tracking = cache.receipt_tokens("account", 3)
+    await cache.included(
+        "account", 2, token, account_token=account_token, block_number=100, block_hash="0xfirst"
+    )
+
+    async def receive_second():
+        await cache.included(
+            "account",
+            3,
+            second_token,
+            account_token=account_token,
+            receipt_tokens=second_tracking,
+            block_number=106,
+            block_hash="0xsecond",
+        )
+
+    if not late_receipt:
+        await receive_second()
+    request.return_value = 0
+    assert await cache.next_for("account") == 0
+    cache.track_mortal_submission("account", 0, 1, 120).finish()
+    if late_receipt:
+        await receive_second()
+    finalized_height = 115
+    assert await cache.next_for("account") == 1
+    assert await cache.next_for("account") == 2
+    assert await cache.next_for("account") == 3
+
+
+async def test_account_reaping_does_not_reopen_a_nonce_with_signing_in_progress(monkeypatch):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=0)
+    request = conn._nonces._session.request
+    account_state = AsyncMock(return_value=(100, 2))
+    conn._nonces = NonceCache(conn._nonces._session, account_state)
+    monkeypatch.setattr(conn._nonces, "_GAP_CLEANUP_INTERVAL", 1)
+
+    async def refuse_signature(*_args, nonce, **_kwargs):
+        assert nonce == 0
+        request.return_value = 2
+        assert await conn.get_account_next_index(address) == 2
+        request.return_value = 0
+        account_state.return_value = (102, 0)
+        assert await conn.reserve_nonces(address, 1) == 1
+        raise ValueError("signing refused")
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=refuse_signature)
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="signing refused"):
+        await substrate.submit(b"original", key)
+    assert await conn.get_account_next_index(address) == 0
+    assert await conn.get_account_next_index(address) == 3
+
+
+async def test_rejected_replacement_for_consumed_nonce_does_not_create_an_owner():
+    request = AsyncMock(return_value=3)
+    finalized = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 105, 0)
+        )
+    )
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized)
+    cache.pin("account", 2)
+    replacement = cache.track_nonce_replacement("account", 2)
+    assert replacement is not None
+    cache.finish_nonce_replacement("account", 2, replacement, None, rejected=True)
+    assert cache.receipt_tokens("account", 2) == (None, None)
+
+    assert await cache.reserve("account", managed=True) == 3
+    cache.track_mortal_submission("account", 3, 1, 110).finish()
+    await cache.included(
+        "account", 3, cache.token("account"), block_number=100, block_hash="0xoriginal"
+    )
+    request.return_value = 0
+    assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 4]
+
+
+@pytest.mark.parametrize("signing_fails", [False, True])
+async def test_standalone_native_signing_preserves_its_nonce_through_reaping(
+    signing_fails, monkeypatch
+):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=0)
+    request = conn._nonces._session.request
+    account_state = AsyncMock(return_value=(100, 2))
+    conn._nonces = NonceCache(conn._nonces._session, account_state)
+    monkeypatch.setattr(conn._nonces, "_GAP_CLEANUP_INTERVAL", 1)
+
+    async def sign(*_args, nonce, **_kwargs):
+        assert nonce == 0
+        request.return_value = 2
+        assert await conn.get_account_next_index(address) == 2
+        request.return_value = 0
+        account_state.return_value = (102, 0)
+        assert await conn.reserve_nonces(address, 1) == 1
+        if signing_fails:
+            raise ValueError("signer refused")
+        return SignedExtrinsic(b"standalone", "0x1", address, 0, mortal_era_deadline=128)
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=sign)
+    if signing_fails:
+        with pytest.raises(ValueError, match="signer refused"):
+            await conn.create_signed_extrinsic(b"call", key)
+        assert await conn.get_account_next_index(address) == 0
+    else:
+        signed = await conn.create_signed_extrinsic(b"call", key)
+        assert signed.nonce == 0
+        assert await conn.get_account_next_index(address) == 3
+
+
+async def test_unwatched_finalized_progress_recovers_from_a_later_account_reset(monkeypatch):
+    request = AsyncMock(return_value=2)
+    account_state = AsyncMock(return_value=(100, 2))
+    cache = NonceCache(
+        SimpleNamespace(request=request),
+        account_state,
+        finalized_height=AsyncMock(return_value=105),
+    )
+    monkeypatch.setattr(cache, "_GAP_CLEANUP_INTERVAL", 1)
+    assert await cache.next_for("account") == 2
+    cache.track_mortal_submission("account", 2, 1, 105).finish()
+    request.return_value = 3
+    account_state.return_value = (106, 3)
+    assert await cache.next_for("account") == 3
+    account_state.assert_awaited()
+    assert await cache.next_for("account") == 4
+    cache.track_mortal_submission("account", 4, 1, 118).finish()
+
+    request.return_value = 0
+    account_state.return_value = (110, 0)
+    assert [await cache.next_for("account") for _ in range(4)] == [0, 1, 2, 5]
+
+
+async def test_unwatched_reaping_releases_an_expired_nonce_below_the_next_candidate():
+    conn = SubstrateConnection("ws://unused.invalid")
+    request = conn._session.request = AsyncMock(return_value="0xsubmitted")
+    request_nonce = AsyncMock(return_value=0)
+    finalized_height = AsyncMock(return_value=104)
+    conn._nonces = NonceCache(
+        SimpleNamespace(request=request_nonce),
+        finalized_account=AsyncMock(return_value=(105, 0)),
+        finalized_height=finalized_height,
+    )
+    for nonce in range(3):
+        assert await conn._nonces.reserve("account", managed=True) == nonce
+        deadline = 105 if nonce == 2 else 112
+        conn._nonces.track_mortal_submission("account", nonce, 1, deadline).finish()
+        tx = SignedExtrinsic(b"test", "0x1", "account", nonce, mortal_era_deadline=deadline)
+        await conn.submit_extrinsic(tx, wait_for_inclusion=False, wait_for_finalization=False)
+
+    request.assert_awaited_with("author_submitExtrinsic", ["0x74657374"])
+    # No account nonce advanced in a sample: the last transaction reaped the
+    # account, which has since been funded again. A newer signer owns nonce 3.
+    assert await conn._nonces.reserve("account", managed=True) == 3
+    finalized_height.return_value = 105
+    assert await conn.get_account_next_index("account") == 2
+    finalized_height.return_value = 112
+    assert [await conn.get_account_next_index("account") for _ in range(3)] == [0, 1, 4]
+
+
+@pytest.mark.parametrize("deadline", [None, 110])
+async def test_finalized_nonce_cleanup_keeps_live_signatures_through_reaping(deadline, monkeypatch):
+    request = AsyncMock(return_value=3)
+    account_nonce = AsyncMock(return_value=(104, 3))
+    finalized_height = AsyncMock(return_value=104)
+    finalized_state = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 104, 0)
+        )
+    )
+    cache = NonceCache(
+        SimpleNamespace(request=request), account_nonce, finalized_height, finalized_state
+    )
+    monkeypatch.setattr(cache, "_GAP_CLEANUP_INTERVAL", 1)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, deadline).finish()
+    await cache.included(
+        "account",
+        2,
+        cache.token("account"),
+        finalized=True,
+        block_number=100,
+        block_hash="0xfinal",
+    )
+    assert await cache.next_for("account") == 3
+    account_nonce.assert_awaited()
+
+    request.return_value = 0
+    account_nonce.return_value = (104, 0)
+    assert await cache.next_for("account") == 0
+    assert await cache.next_for("account") == 1
+    request.return_value = 2
+    if deadline is None:
+        with pytest.raises(ValueError, match="nonce 2 is still reserved"):
+            await cache.next_for("account")
+    else:
+        assert await cache.next_for("account") == 4
+        finalized_height.return_value = 110
+        assert await cache.next_for("account") == 2
+
+
+async def test_reaped_account_reports_immortal_nonce_block_instead_of_skipping_it():
+    request = AsyncMock(return_value=3)
+    finalized_state = AsyncMock(
+        side_effect=lambda _address, receipts: FinalizedNonceEvidence(
+            canonical=(receipts[0], 105, 0)
+        )
+    )
+    cache = NonceCache(SimpleNamespace(request=request), finalized_inclusion=finalized_state)
+    cache.pin("account", 2)
+    cache.track_mortal_submission("account", 2, 1, None).finish()
+    await cache.included(
+        "account", 2, cache.token("account"), block_number=100, block_hash="0xoriginal"
+    )
+    request.return_value = 0
+    assert await cache.next_for("account") == 0
+    assert await cache.next_for("account") == 1
+
+    request.return_value = 2
+    with pytest.raises(ValueError, match="nonce 2 is still reserved by an immortal transaction"):
+        await cache.next_for("account")
+    assert not await cache.pin_if_unreserved("account", 2)
+
+
+async def test_nonce_evidence_reads_one_finalized_head_and_bounds_hash_checks():
+    conn = SubstrateConnection("ws://unused.invalid")
+    conn.get_chain_finalised_head = AsyncMock(return_value="0xfinal")
+    conn.get_block_number = AsyncMock(return_value=20)
+    conn._session.request = AsyncMock(return_value="0xcanonical")
+    conn.query = AsyncMock()
+    receipts = [NonceInclusion(n, n, f"0xfork{n}") for n in reversed(range(40))]
+
+    evidence = await conn._finalized_inclusion_nonce("account", receipts)
+
+    conn.get_chain_finalised_head.assert_awaited_once()
+    conn.get_block_number.assert_awaited_once_with("0xfinal")
+    assert [call.args[1][0] for call in conn._session.request.await_args_list] == list(
+        range(20, 12, -1)
+    )
+    assert len(evidence.orphaned_hashes) == 8
+    conn.query.assert_not_awaited()
+
+
+async def test_nonce_reservations_for_other_accounts_do_not_wait_for_a_blocked_rpc():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def account_nonce(_method, addresses):
+        if addresses == ["blocked"]:
+            started.set()
+            await release.wait()
+        return 0
+
+    cache = NonceCache(SimpleNamespace(request=account_nonce))
+    blocked = asyncio.create_task(cache.next_for("blocked"))
+    try:
+        await started.wait()
+        assert await asyncio.wait_for(cache.next_for("independent"), timeout=1) == 0
+    finally:
+        release.set()
+        await blocked
+
+
+async def test_unfinalized_inclusion_preserves_original_nonce_until_its_era_expires():
+    request = AsyncMock(return_value=63)
+    finalized_height = AsyncMock(return_value=104)
+    cache = NonceCache(SimpleNamespace(request=request), finalized_height=finalized_height)
+    assert await cache.next_for("account") == 63
+    cache.track_mortal_submission("account", 63, 1, 105).finish()
+
+    await cache.included("account", 63, cache.token("account"), finalized=False)
+    assert await cache.next_for("account") == 64
+    finalized_height.return_value = 105
+    assert await cache.next_for("account") == 63
+
+
+async def test_unfinalized_inclusion_preserves_a_pending_nonce_replacement():
+    request = AsyncMock(return_value=63)
+    cache = NonceCache(
+        SimpleNamespace(request=request), finalized_height=AsyncMock(return_value=105)
+    )
+    assert await cache.next_for("account") == 63
+    cache.track_mortal_submission("account", 63, 1, 105).finish()
+    replacement = cache.track_nonce_replacement("account", 63)
+    assert replacement is not None
+
+    await cache.included("account", 63, cache.token("account"), finalized=False)
+    assert await cache.next_for("account") == 64
+    cache.finish_nonce_replacement("account", 63, replacement, None, rejected=True)
+    assert await cache.next_for("account") == 63
+
+
+async def test_explicit_replacement_holds_nonce_while_awaiting_signature():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=AsyncMock(return_value=105))
+    assert await conn.get_account_next_index(address) == 63
+    conn.track_mortal_nonces(address, 63, 1, 105).finish()
+
+    async def refuse_signature(*_args, **_kwargs):
+        assert await conn.get_account_next_index(address) == 64
+        raise ValueError("signing refused")
+
+    conn.sign_without_nonce_tracking = AsyncMock(side_effect=refuse_signature)
+    conn.submit_extrinsic = AsyncMock()
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    with pytest.raises(ChainError, match="signing refused"):
+        await substrate.submit(b"replacement", key, nonce=63)
+    conn.submit_extrinsic.assert_not_awaited()
+    assert await conn.get_account_next_index(address) == 63
+
+
+async def test_multisig_nonce_recovers_after_its_mortal_approval_expires():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    finalized_height = AsyncMock(return_value=227)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=finalized_height)
+    conn.create_multisig_extrinsic = AsyncMock(
+        return_value=SignedExtrinsic(b"approval", "0x1", address, 63, mortal_era_deadline=228)
+    )
+    conn.submit_extrinsic = AsyncMock(side_effect=SubstrateRequestException("connection lost"))
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    result = await substrate.submit_multisig(b"call", key, object())
+    assert result.data["submission_outcome_unknown"]
+    assert conn.create_multisig_extrinsic.call_args.kwargs == {
+        "nonce": 63,
+        "era": {"period": 128},
+        "nonce_reserved": True,
+    }
+    assert await conn.get_account_next_index(address) == 64
+    finalized_height.return_value = 228
+    assert await conn.get_account_next_index(address) == 63
+    assert await conn.get_account_next_index(address) == 65
+
+
+async def test_unwatched_classical_submission_recovers_only_after_its_era_expires():
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    observed = conn._nonces._session.request
+    finalized_height = AsyncMock(return_value=104)
+    conn._nonces = NonceCache(conn._nonces._session, finalized_height=finalized_height)
+    conn.sign_without_nonce_tracking = AsyncMock(
+        return_value=SignedExtrinsic(b"envelope", "0x1", address, 63, mortal_era_deadline=105)
+    )
+    conn.submit_extrinsic = AsyncMock()
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+
+    result = await substrate.submit(
+        b"call", key, wait_for_inclusion=False, wait_for_finalization=False
+    )
+    assert result.success
+    observed.return_value = 64
+    assert await substrate.reserve_nonce_pair(address) == 64
+
+    observed.return_value = 63
+    assert await conn.get_account_next_index(address) == 66
+    finalized_height.return_value = 105
+    assert await conn.get_account_next_index(address) == 63
+    assert await conn.get_account_next_index(address) == 67
+
+
+@pytest.mark.parametrize("consumed", [0, 1, 2])
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_shield_pair_recovers_only_unused_nonces_after_finalized_expiry(consumed, disconnect):
+    key = Keypair.create_from_uri("//Alice")
+    address = key.ss58_address
+    conn, _ = connection(key, pending=63)
+    finalized_height = AsyncMock(return_value=104)
+    finalized_nonce = AsyncMock(return_value=(104, 63))
+    conn._nonces = NonceCache(conn._nonces._session, finalized_nonce, finalized_height)
+    conn.sign_without_nonce_tracking = AsyncMock(
+        return_value=SignedExtrinsic(b"carrier", "0x1", address, 63, mortal_era_deadline=105)
+    )
+    conn.submit_extrinsic = AsyncMock(
+        side_effect=SubstrateRequestException("connection lost") if disconnect else None
+    )
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    assert await substrate.reserve_nonce_pair(address) == 63
+    result = await substrate.submit(
+        b"carrier",
+        key,
+        nonce=63,
+        shield_nonce_reserved=True,
+        wait_for_inclusion=False,
+        wait_for_finalization=False,
+    )
+    assert result.success is not disconnect
+    assert await conn.get_account_next_index(address) == 65
+
+    finalized_height.return_value = 105
+    finalized_nonce.return_value = (105, 63 + consumed)
+    assert await conn.get_account_next_index(address) == (66 if consumed == 2 else 63 + consumed)
 
 
 @pytest.mark.parametrize("failure", ["rpc", "disconnect"])
@@ -344,13 +1077,17 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
         return b"inner", "0xinner"
 
     substrate = SimpleNamespace(
-        mev_next_key=AsyncMock(return_value=bytes(1184)),
+        mev_next_key=AsyncMock(return_value=(bytes(1184), 3)),
+        block_number=AsyncMock(return_value=0),
+        block_hash=AsyncMock(return_value=GENESIS),
         prepare_hashed_snapshot=conn.prepare_hashed_snapshot,
         release_nonce_reservation=conn.release_nonce_reservation,
         sign_extrinsic=sign,
         compose=AsyncMock(return_value=b"outer"),
         submit=AsyncMock(
-            return_value=ExtrinsicResult(success=failure != "carrier", message="carrier")
+            return_value=ExtrinsicResult(
+                success=failure != "carrier", message="carrier", block_hash="0xincluded"
+            )
         ),
     )
     if failure == "compose":
@@ -370,7 +1107,11 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
             ),
         )
     )
-    options = dict(period=8, wait_for_inclusion=failure != "pending", wait_for_finalization=False)
+    options = dict(
+        period=8,
+        wait_for_inclusion=failure != "pending",
+        wait_for_finalization=failure == "carrier",
+    )
     if failure in ("sign", "oversize", "compose"):
         with pytest.raises(ValueError):
             await executor._submit_encrypted_call(b"call", key, {}, **options)
@@ -401,11 +1142,11 @@ async def test_shield_expiration_requires_observed_finalized_era_end(outcome):
     )
     executor = Executor(substrate)
     if outcome == "expired":
-        result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 1)
+        result = await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
         assert not result.success and result.error.name == "ShieldInnerExpired"
     else:
-        with pytest.raises(ChainError, match=r"expired|finalized"):
-            await executor._resolve_shielded_inner(success_result(10), "0xinner", 1)
+        with pytest.raises(ChainError, match=r"expir|finaliz"):
+            await executor._resolve_shielded_inner(success_result(10), "0xinner", 11)
 
 
 @pytest.mark.parametrize("crypto_type", [8, 9, 11])
@@ -629,7 +1370,12 @@ async def test_carrier_quote_entry_points_retain_fixed_public_key(native_key, ro
         )
         assert (
             await context._shield_outer_fee_shortfall(
-                client, public.ss58_address, call=call, intent=Transfer(BOB, 1), wallet=native_key
+                client,
+                public.ss58_address,
+                call=call,
+                intent=Transfer(BOB, 1),
+                wallet=native_key,
+                account_registration=False,
             )
             is None
         )

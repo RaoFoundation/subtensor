@@ -10,6 +10,17 @@ use sp_core::Get;
 use sp_std::collections::btree_set::BTreeSet;
 use subtensor_runtime_common::TaoBalance;
 
+// Active only between withdrawal and settlement. A native extrinsic can
+// dispatch an EVM call, so each fee handler has its own slot.
+#[frame_support::storage_alias]
+type ColdkeySwapFeeRefundTarget<T: Config> = StorageMap<
+    Pallet<T>,
+    Blake2_128Concat,
+    bool,
+    <T as frame_system::Config>::AccountId,
+    OptionQuery,
+>;
+
 /// Stake work a coldkey swap moves: `StakingHotkeys` / basket-credit entries visited
 /// (combined across source and destination), positions moved from the source,
 /// destination lock rows scanned/purged, network-registration queue work (total entries
@@ -95,6 +106,24 @@ impl<T: Config> Pallet<T> {
             destination_gamma_deposits: crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS,
             destination_has_non_balance_policy_protection: true,
             destination_rejects_unsolicited_policy_import: true,
+        }
+    }
+
+    pub fn begin_coldkey_swap_fee_refund(payer: &T::AccountId, evm: bool) {
+        ColdkeySwapFeeRefundTarget::<T>::insert(evm, payer);
+    }
+
+    pub fn take_coldkey_swap_fee_refund_target(evm: bool) -> Option<T::AccountId> {
+        ColdkeySwapFeeRefundTarget::<T>::take(evm)
+    }
+
+    fn move_coldkey_swap_fee_refund(old_coldkey: &T::AccountId, new_coldkey: &T::AccountId) {
+        for evm in [false, true] {
+            ColdkeySwapFeeRefundTarget::<T>::mutate_exists(evm, |target| {
+                if target.as_ref() == Some(old_coldkey) {
+                    *target = Some(new_coldkey.clone());
+                }
+            });
         }
     }
 
@@ -646,6 +675,7 @@ impl<T: Config> Pallet<T> {
                 // Proxy grants, announcements, and RealPaysFee stay keyed by the old
                 // coldkey: a source-only swap never moves delegation authority.
                 Self::transfer_all_tao_and_kill(old_coldkey, new_coldkey)?;
+                Self::move_coldkey_swap_fee_refund(old_coldkey, new_coldkey);
 
                 // Recording extends the current lineage onto a fresh key or reverses a rename.
                 if record_lineage {
