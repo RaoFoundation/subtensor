@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3165,
-        "end_line": 3175,
-        "url": "/code/runtime/src/lib.rs#L3165-L3175",
+        "line": 3224,
+        "end_line": 3234,
+        "url": "/code/runtime/src/lib.rs#L3224-L3234",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -684,8 +684,8 @@
         "container": "Crowdloan",
         "name": "Crowdloans",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 157,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L157",
+        "line": 160,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L160",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -710,8 +710,8 @@
         "container": "Crowdloan",
         "name": "Contributions",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 166,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L166",
+        "line": 169,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L169",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -732,8 +732,8 @@
         "container": "Crowdloan",
         "name": "Crowdloans",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 157,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L157",
+        "line": 160,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L160",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -973,8 +973,8 @@
         "container": "Balances",
         "name": "ExistentialDeposit",
         "path": "runtime/src/lib.rs",
-        "line": 537,
-        "url": "/code/runtime/src/lib.rs#L537",
+        "line": 540,
+        "url": "/code/runtime/src/lib.rs#L540",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1114,9 +1114,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_hotkey_conviction",
         "path": "runtime/src/lib.rs",
-        "line": 2990,
-        "end_line": 2992,
-        "url": "/code/runtime/src/lib.rs#L2990-L2992",
+        "line": 3049,
+        "end_line": 3051,
+        "url": "/code/runtime/src/lib.rs#L3049-L3051",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1595,9 +1595,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_most_convicted_hotkey_on_subnet",
         "path": "runtime/src/lib.rs",
-        "line": 2994,
-        "end_line": 2996,
-        "url": "/code/runtime/src/lib.rs#L2994-L2996",
+        "line": 3053,
+        "end_line": 3055,
+        "url": "/code/runtime/src/lib.rs#L3053-L3055",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1932,9 +1932,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3177,
-        "end_line": 3205,
-        "url": "/code/runtime/src/lib.rs#L3177-L3205",
+        "line": 3236,
+        "end_line": 3264,
+        "url": "/code/runtime/src/lib.rs#L3236-L3264",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1961,9 +1961,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3207,
-        "end_line": 3235,
-        "url": "/code/runtime/src/lib.rs#L3207-L3235",
+        "line": 3266,
+        "end_line": 3294,
+        "url": "/code/runtime/src/lib.rs#L3266-L3294",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2042,9 +2042,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_owed",
         "path": "runtime/src/lib.rs",
-        "line": 3018,
-        "end_line": 3020,
-        "url": "/code/runtime/src/lib.rs#L3018-L3020",
+        "line": 3077,
+        "end_line": 3079,
+        "url": "/code/runtime/src/lib.rs#L3077-L3079",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2107,9 +2107,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_total_nav",
         "path": "runtime/src/lib.rs",
-        "line": 3030,
-        "end_line": 3032,
-        "url": "/code/runtime/src/lib.rs#L3030-L3032",
+        "line": 3089,
+        "end_line": 3091,
+        "url": "/code/runtime/src/lib.rs#L3089-L3091",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2670,9 +2670,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_subnet_emission_weights_v2",
         "path": "runtime/src/lib.rs",
-        "line": 2960,
-        "end_line": 2962,
-        "url": "/code/runtime/src/lib.rs#L2960-L2962",
+        "line": 3019,
+        "end_line": 3021,
+        "url": "/code/runtime/src/lib.rs#L3019-L3021",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2794,9 +2794,9 @@
         "container": "SubnetRegistrationRuntimeApi",
         "name": "get_network_registration_cost",
         "path": "runtime/src/lib.rs",
-        "line": 3001,
-        "end_line": 3003,
-        "url": "/code/runtime/src/lib.rs#L3001-L3003",
+        "line": 3060,
+        "end_line": 3062,
+        "url": "/code/runtime/src/lib.rs#L3060-L3062",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2830,8 +2830,8 @@
         "container": "SubtensorModule",
         "name": "InitialStartCallDelay",
         "path": "runtime/src/lib.rs",
-        "line": 1137,
-        "url": "/code/runtime/src/lib.rs#L1137",
+        "line": 1140,
+        "url": "/code/runtime/src/lib.rs#L1140",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3197,9 +3197,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_validator_basket_nav",
         "path": "runtime/src/lib.rs",
-        "line": 3024,
-        "end_line": 3026,
-        "url": "/code/runtime/src/lib.rs#L3024-L3026",
+        "line": 3083,
+        "end_line": 3085,
+        "url": "/code/runtime/src/lib.rs#L3083-L3085",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]

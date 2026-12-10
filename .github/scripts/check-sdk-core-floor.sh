@@ -34,7 +34,7 @@ check() {
 from importlib.metadata import version
 
 import bittensor_core
-from bittensor import sp_core
+from bittensor import pq_evm, pq_migration, seed_migration, sp_core
 
 core = version("bittensor-core")
 missing = [
@@ -42,9 +42,32 @@ missing = [
     for name in sp_core._CORE_HELPERS_SINCE
     if getattr(sp_core, name) is not getattr(bittensor_core, name, None)
 ]
+pq_exports = (
+    "PqMigrationKeypair",
+    "SlhPqMigrationKeypair",
+    "P384RollingKeypair",
+    "MlDsa44PqMigrationKeypair",
+    "derive_substrate_suri_address",
+    "derive_substrate_suri_pq_seed",
+    "derive_hashed_v1_migration_seed",
+    "evm_bind_from_mnemonic",
+    "evm_bind_from_private_key",
+    "evm_mapped_account",
+    "evm_path",
+    "verify_pq_transaction",
+    "verify_ml_dsa_44_pq_transaction",
+    "migrate_proof",
+    "prove_mnemonic_migration",
+)
+missing.extend(name for name in pq_exports if not hasattr(bittensor_core, name))
 if missing:
     raise SystemExit(f"bittensor-core {core} does not export {', '.join(missing)}")
-print(f"bittensor-core {core} exports {', '.join(sp_core._CORE_HELPERS_SINCE)}")
+# Confirm PQ migration modules import cleanly against this core build.
+assert pq_evm and pq_migration and seed_migration
+print(
+    f"bittensor-core {core} exports {', '.join(sp_core._CORE_HELPERS_SINCE)} "
+    f"and {len(pq_exports)} PQ migration helpers"
+)
 EOF
 }
 

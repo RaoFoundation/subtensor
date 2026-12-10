@@ -271,6 +271,65 @@ pub fn pq_authorized_execution() -> bool {
         || pallet_pq_keys::is_hashed_rotating_authorization()
 }
 
+/// Infer the transaction authorization context for read-only EVM RPC simulation
+/// and gas estimation (`eth_call` / `eth_estimateGas`) from `from`.
+pub fn rpc_authorization_for(from: H160) -> (pallet_pq_keys::PqAuthorization, Option<AccountId32>) {
+    if pallet_pq_keys::PqKeyOfH160::<crate::Runtime>::contains_key(from)
+        || pallet_pq_keys::PqCommitmentOfH160::<crate::Runtime>::get(from)
+            .is_some_and(|c| c.alg != pallet_pq_keys::KeyAlg::P384Rolling)
+    {
+        return (
+            pallet_pq_keys::PqAuthorization::PqKeys,
+            Some(HashedAddressMapping::into_account_id(from)),
+        );
+    }
+    if let Some(owner) = pallet_pq_keys::MigratedH160::<crate::Runtime>::get(from) {
+        return (pallet_pq_keys::PqAuthorization::HashedRotating, Some(owner));
+    }
+    if let Some(owner) = hashed_owner(&from) {
+        if pallet_pq_keys::Pallet::<crate::Runtime>::is_non_ecc_pq_bound(&owner) {
+            return (pallet_pq_keys::PqAuthorization::PqKeys, Some(owner));
+        }
+        if pallet_pq_keys::Pallet::<crate::Runtime>::is_migrated(&owner) {
+            return (pallet_pq_keys::PqAuthorization::HashedRotating, Some(owner));
+        }
+        if crate::HashedAccounts::is_registered_mldsa(&owner)
+            || crate::HashedAccounts::is_stateless_pq_authority(&owner)
+            || pallet_hashed_accounts::VerifiedDerivedPq::<crate::Runtime>::contains_key(&owner)
+        {
+            return (pallet_pq_keys::PqAuthorization::HashedPq, Some(owner));
+        }
+        if crate::HashedAccounts::is_registered(&owner) {
+            return (pallet_pq_keys::PqAuthorization::HashedRotating, Some(owner));
+        }
+        if crate::hashed_auth::account_active_during_freeze(&owner) {
+            return (pallet_pq_keys::PqAuthorization::HashedPq, Some(owner));
+        }
+    }
+    let mapped = legacy_backing_account(from);
+    if pallet_pq_keys::Pallet::<crate::Runtime>::is_non_ecc_pq_bound(&mapped) {
+        return (pallet_pq_keys::PqAuthorization::PqKeys, Some(mapped));
+    }
+    if pallet_pq_keys::Pallet::<crate::Runtime>::is_migrated(&mapped) {
+        return (
+            pallet_pq_keys::PqAuthorization::HashedRotating,
+            Some(mapped),
+        );
+    }
+    if crate::HashedAccounts::is_registered_mldsa(&mapped)
+        || crate::HashedAccounts::is_stateless_pq_authority(&mapped)
+    {
+        return (pallet_pq_keys::PqAuthorization::HashedPq, Some(mapped));
+    }
+    if crate::HashedAccounts::is_registered(&mapped) {
+        return (
+            pallet_pq_keys::PqAuthorization::HashedRotating,
+            Some(mapped),
+        );
+    }
+    (pallet_pq_keys::PqAuthorization::Classical, None)
+}
+
 /// During the EC freeze, execution that is not PQ-authorized must not move or
 /// authorize movement of TAO or alpha. This is keyed to the outer transaction's
 /// authorization, not `msg.sender`, so contracts cannot launder it.
@@ -415,6 +474,11 @@ impl crate::transaction_payment_wrapper::GasPaidExecution<crate::RuntimeCall> fo
 
     fn retains_authorization_fee() -> bool {
         pallet_pq_keys::is_pq_keys_authorization()
+            || pallet_pq_keys::is_p384_rolling_authorization()
+    }
+
+    fn classical_freeze_active() -> bool {
+        classical_value_movement_frozen()
     }
 }
 

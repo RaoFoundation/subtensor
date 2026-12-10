@@ -43,6 +43,21 @@ btcli wallet recover-pq \
 
 Both `--target <ss58>` (`RecoveryTarget::Native`) and `--target 0x<h160>` (`RecoveryTarget::H160`, resolving `HashedAccounts.EvmAliases` automatically and preserving Safe contract bytecode) are supported for `ml-dsa-65` and `slh-dsa-shake-128s`. After recovery, use `btcli wallet transfer --wallet.name <pq_wallet>` for native transactions and `btcli evm transfer --pq-wallet.name <pq_wallet>` / `btcli evm call --pq-wallet.name <pq_wallet>` for recovered EOAs, Safes, and `EvmAlias` H160s.
 
+To keep a Sudo PQ key you can restore (for example to share the mnemonic with co-operators), create the PQ wallet from a mnemonic first, then bind that existing wallet:
+
+```console
+# Create a PQ wallet from a fresh 24-word mnemonic (printed once), linked to the Sudo address.
+btcli wallet new-pq --wallet.name sudo --pq-wallet.name sudo_pq --type ml-dsa-44
+
+# Restore the same PQ wallet from the mnemonic (prompted without echo) on another machine.
+btcli wallet regen-pq --wallet.name sudo --pq-wallet.name sudo_pq --type ml-dsa-44
+
+# Bind the existing PQ wallet to the Sudo account (signed by the classical Sudo key).
+btcli wallet bind-sudo-pq --wallet.name sudo --pq-wallet-name sudo_pq --use-existing
+```
+
+On a machine without the Sudo coldkey, run `btcli wallet regen-coldkeypub --address <sudo ss58>` first so `--wallet.name sudo` can supply the linked address.
+
 Future transfer behavior:
 
 ```console

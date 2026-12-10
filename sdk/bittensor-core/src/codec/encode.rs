@@ -332,6 +332,9 @@ impl Runtime {
                     "struct expects a dict, got {value}"
                 )));
             };
+            if let Some(key) = unknown_key(fields, entries) {
+                return Err(CoreError::Codec(format!("unknown struct field {key}")));
+            }
             for field in fields {
                 let name = field.name.as_deref().unwrap_or_default();
                 let item = entries
@@ -570,19 +573,10 @@ impl Runtime {
         let mut out = vec![pallet_info.index, chosen.index];
         match params {
             Value::Dict(entries) => {
-                // The legacy Root call accepted these fields. Silently dropping
-                // either would turn the user's proposal into a signed self-swap.
-                if pallet == "SubtensorModule"
-                    && function == "swap_coldkey"
-                    && chosen.fields.len() == 1
-                    && entries.iter().any(|(key, _)| {
-                        matches!(key, Value::Str(name) if name == "old_coldkey" || name == "swap_cost")
-                    })
-                {
-                    return Err(CoreError::Codec(
-                        "legacy swap_coldkey parameters are invalid for an immediate self-swap"
-                            .into(),
-                    ));
+                if let Some(key) = unknown_key(&chosen.fields, entries) {
+                    return Err(CoreError::Codec(format!(
+                        "unknown call param {key} for {pallet}.{function}"
+                    )));
                 }
                 for field in &chosen.fields {
                     let name = field.name.as_deref().unwrap_or_default();
@@ -618,6 +612,17 @@ impl Runtime {
         }
         Ok(out)
     }
+}
+
+fn unknown_key<'a>(
+    fields: &[Field<PortableForm>],
+    entries: &'a [(Value, Value)],
+) -> Option<&'a Value> {
+    entries.iter().map(|(key, _)| key).find(|key| {
+        !fields
+            .iter()
+            .any(|f| matches!(key, Value::Str(s) if Some(s.as_str()) == f.name.as_deref()))
+    })
 }
 
 fn calculated_period(period: u64) -> u64 {

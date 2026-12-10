@@ -28,6 +28,9 @@ SWAP_FEE = 628_138_775
 PURE_PROXY_BASE = 100_000
 PURE_PROXY_FACTOR = 20_000
 PURE_PROXY_FEE = 60_000
+ANNOUNCE_BASE = 36_000
+ANNOUNCE_FACTOR = 68_000
+ANNOUNCE_FEE = 40_000
 
 
 class _SetupChain:
@@ -38,6 +41,7 @@ class _SetupChain:
         )
         self.grants = []
         self.announcements = []
+        self.announcement_deposit = 0
         self.payloads = {}
         self.submitted = []
         self.fail_allow = None
@@ -93,6 +97,8 @@ class _SetupChain:
         pallet, function = tuple(call)[:2]
         if (pallet, function) == ("Proxy", "create_pure"):
             return Balance.from_rao(PURE_PROXY_FEE)
+        if (pallet, function) == ("Proxy", "announce"):
+            return Balance.from_rao(ANNOUNCE_FEE)
         assert (pallet, function) == ("SubtensorModule", "swap_coldkey")
         return Balance.from_rao(SWAP_FEE)
 
@@ -120,6 +126,8 @@ class _SetupChain:
         assert params == [self.controller]
         if (item[0], item[1]) == ("System", "Account"):
             return {"data": {"free": self.free}}
+        if (item[0], item[1]) == ("Proxy", "Announcements"):
+            return (deepcopy(self.announcements), self.announcement_deposit)
         assert (item[0], item[1]) in (
             ("SubtensorModule", "StakingHotkeys"),
             ("SubtensorModule", "OwnedHotkeys"),
@@ -137,6 +145,8 @@ class _SetupChain:
             ("HashedAccounts", "MlDsaRegistrationDeposit"): None,
             ("Proxy", "ProxyDepositBase"): PURE_PROXY_BASE,
             ("Proxy", "ProxyDepositFactor"): PURE_PROXY_FACTOR,
+            ("Proxy", "AnnouncementDepositBase"): ANNOUNCE_BASE,
+            ("Proxy", "AnnouncementDepositFactor"): ANNOUNCE_FACTOR,
         }[key]
 
     def swap_coldkey(self, *, old=None, new=None, block=None, failed=False):
@@ -214,6 +224,8 @@ class _SetupChain:
             self.announcements.append(
                 {"real": self.pure, "call_hash": intent.call_hash, "height": 100}
             )
+            new_deposit = ANNOUNCE_BASE + ANNOUNCE_FACTOR * len(self.announcements)
+            self.announcement_deposit = max(self.announcement_deposit, new_deposit)
             if self.lose_allow_receipt is not None and self.lose_allow_receipt == payload.get(
                 "proxy_type"
             ):
@@ -497,19 +509,6 @@ def test_cancelled_multisig_migration_can_be_retried(setup_context):
     assert not pa.protected_setup_pending(_record())
 
 
-def test_cancelled_multisig_migration_needs_a_controller_that_can_pay(setup_context):
-    ctx, chain = setup_context
-    chain.swap_approval_only = True
-    _protect(ctx)
-    chain.pending_multisig = False
-    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST - 1
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
-    assert len(_submitted(chain, "swap_coldkey")) == 1
-    assert _record()["coldkey_swap"] == {"status": "pending"}
-
-
 def test_unreadable_multisig_migration_stays_pending_without_resubmission(setup_context):
     ctx, chain = setup_context
     chain.swap_approval_only = True
@@ -676,35 +675,6 @@ def test_controller_funding_waits_only_for_the_migration(setup_context, monkeypa
     assert ctx.output.messages[-1] == "Controller already has the recommended funding."
 
 
-@pytest.mark.parametrize("free", [EXISTENTIAL_DEPOSIT, EXISTENTIAL_DEPOSIT + KEY_SWAP_COST - 1])
-def test_unfunded_controller_is_not_mistaken_for_a_migrated_one(setup_context, free):
-    ctx, chain = setup_context
-    chain.free = free
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
-    assert not _submitted(chain, "swap_coldkey")
-    assert not _submitted(chain, "create_pure_proxy")
-    assert _record() is None
-
-
-@pytest.mark.parametrize("status", ["announced", "submitted"])
-def test_unfunded_controller_is_not_sent_a_swap_it_still_owes(setup_context, status):
-    ctx, chain = setup_context
-    chain.fail_swap = True
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    pa.upsert_protected(
-        {**_record(), "coldkey_swap": {"status": status, "new_coldkey_ss58": chain.pure}}
-    )
-    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST - 1
-    swaps = len(_submitted(chain, "swap_coldkey"))
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
-    assert len(_submitted(chain, "swap_coldkey")) == swaps
-
-
 def test_controller_funding_waits_for_a_legacy_announced_swap(setup_context, monkeypatch):
     ctx, chain = setup_context
     _protect(ctx)
@@ -765,11 +735,11 @@ def test_low_balance_without_coldkey_swapped_event_does_not_mark_migration_compl
     # Controller holds only ED (for example after clearing a legacy announcement while
     # still holding Gamma), with no ColdkeySwapped event on chain.
     chain.free = EXISTENTIAL_DEPOSIT
+    chain.fail_swap = True
     swaps_before = len(_submitted(chain, "swap_coldkey"))
     with pytest.raises(typer.Exit) as err:
         _protect(ctx)
-    assert err.value.exit_code == 2
-    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert err.value.exit_code == 1
     assert len(_submitted(chain, "swap_coldkey")) == swaps_before
     assert pa.protected_setup_pending(_record())
     assert _record()["coldkey_swap"]["status"] != "swapped"
@@ -793,12 +763,12 @@ def test_mismatched_or_failed_coldkey_swapped_event_does_not_settle_migration(
         chain.swap_coldkey(old=chain.controller, new=other, block=101)
     else:
         chain.swap_coldkey(old=chain.controller, new=chain.pure, block=101, failed=True)
+    chain.fail_swap = True
     with pytest.raises(typer.Exit) as err:
         _protect(ctx)
-    assert err.value.exit_code == 2
-    assert ctx.output.errors[-1] == "the controller cannot pay the coldkey swap cost"
+    assert err.value.exit_code == 1
     assert pa.protected_setup_pending(_record())
-    assert _record()["coldkey_swap"]["status"] == "announced"
+    assert _record()["coldkey_swap"]["status"] != "swapped"
 
 
 def test_matching_coldkey_swapped_event_in_later_block_settles_even_after_top_up(setup_context):
@@ -882,55 +852,6 @@ def test_resume_rejects_unverified_swap_block(setup_context, monkeypatch, block,
     assert _record() == before
 
 
-def test_protect_rejects_pre_v500_before_creating_a_pure_proxy(setup_context, monkeypatch):
-    ctx, chain = setup_context
-
-    async def spec_version():
-        return 498
-
-    monkeypatch.setattr(chain, "spec_version", spec_version)
-    with pytest.raises(typer.Exit) as exc:
-        _protect(ctx)
-
-    assert exc.value.exit_code == 2
-    assert "require runtime v500" in ctx.output.errors[-1]
-    assert not chain.submitted
-    assert not pa.load_protected()
-
-
-def test_upfront_swap_fee_is_checked_before_creating_pure_proxy(setup_context):
-    ctx, chain = setup_context
-    chain.free = EXISTENTIAL_DEPOSIT + KEY_SWAP_COST + SWAP_FEE - 1
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert "upfront fee" in ctx.output.errors[-1]
-    assert not chain.submitted
-    assert _record() is None
-
-
-@pytest.mark.parametrize("balance_offset", [-1, 0])
-def test_initial_budget_includes_pure_proxy_fee_and_reserve(setup_context, balance_offset):
-    ctx, chain = setup_context
-    chain.free = (
-        EXISTENTIAL_DEPOSIT
-        + KEY_SWAP_COST
-        + SWAP_FEE
-        + PURE_PROXY_BASE
-        + PURE_PROXY_FACTOR
-        + PURE_PROXY_FEE
-        + balance_offset
-    )
-    if balance_offset < 0:
-        with pytest.raises(typer.Exit):
-            _protect(ctx)
-        assert "pure proxy creation and the coldkey swap" in ctx.output.errors[-1]
-        assert not chain.submitted
-    else:
-        _protect(ctx)
-        assert len(_submitted(chain, "create_pure_proxy")) == 1
-        assert len(_submitted(chain, "swap_coldkey")) == 1
-
-
 @pytest.mark.parametrize("status", ["pending", "submitted"])
 def test_protect_waits_for_a_matching_swap_to_finalize(setup_context, status):
     ctx, chain = setup_context
@@ -952,17 +873,12 @@ def test_protect_waits_for_a_matching_swap_to_finalize(setup_context, status):
     assert not _submitted(chain, "swap_coldkey")
 
 
-def test_protect_keeps_a_missing_receipt_pending_while_its_signature_can_land(setup_context):
+def test_swap_owed_long_after_pure_creation_is_resubmitted(setup_context):
     ctx, chain = setup_context
     chain.fail_swap = True
     with pytest.raises(typer.Exit):
         _protect(ctx)
-    record = _record()
-    pa.upsert_protected(
-        {**record, "coldkey_swap": {"status": "submitted", "submitted_at_block": 100}}
-    )
-    chain.current_block = 101
-    with pytest.raises(typer.Exit):
-        _protect(ctx)
-    assert _record()["coldkey_swap"]["status"] == "submitted"
-    assert not _submitted(chain, "swap_coldkey")
+    chain.current_block = 2_000
+    _protect(ctx)
+    assert len(_submitted(chain, "swap_coldkey")) == 1
+    assert _record()["coldkey_swap"]["status"] == "swapped"

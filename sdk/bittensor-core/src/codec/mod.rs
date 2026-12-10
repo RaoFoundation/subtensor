@@ -345,12 +345,74 @@ mod corpus_tests {
             let error = rt
                 .compose_call("SubtensorModule", "swap_coldkey", &params)
                 .unwrap_err();
-            assert!(error.to_string().contains("legacy swap_coldkey parameters"));
+            assert!(error.to_string().contains("unknown call param"));
         }
         let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
         assert!(rt
             .compose_call("SubtensorModule", "swap_coldkey", &params)
             .is_ok());
+    }
+
+    // Nested calls must reject the legacy fields too, not drop them.
+    #[test]
+    fn nested_coldkey_swap_rejects_legacy_named_parameters() {
+        let mut rt = runtime();
+        let call_type = rt.pallet("SubtensorModule").unwrap().calls_type.unwrap();
+        let scale_info::TypeDef::Variant(variant) =
+            &mut rt.types.types[call_type as usize].ty.type_def
+        else {
+            panic!("Subtensor calls are variants");
+        };
+        let swap = variant
+            .variants
+            .iter_mut()
+            .find(|case| case.name == "swap_coldkey")
+            .unwrap();
+        swap.fields
+            .retain(|field| field.name.as_deref() == Some("new_coldkey"));
+        let g = golden();
+        let alice = g["ss58"][0]["address"].as_str().unwrap().to_owned();
+        let destination = g["ss58"][1]["address"].as_str().unwrap().to_owned();
+        let nested_swap = |params: Value| {
+            Value::record(vec![(
+                "SubtensorModule".into(),
+                Value::record(vec![("swap_coldkey".into(), params)]),
+            )])
+        };
+        let batch_all = |call: Value| {
+            rt.compose_call(
+                "Utility",
+                "batch_all",
+                &Value::record(vec![("calls".into(), Value::List(vec![call]))]),
+            )
+        };
+        let proxy = |call: Value| {
+            rt.compose_call(
+                "Proxy",
+                "proxy",
+                &Value::record(vec![
+                    ("real".into(), Value::str(&alice)),
+                    ("force_proxy_type".into(), Value::str("Any")),
+                    ("call".into(), call),
+                ]),
+            )
+        };
+        for legacy in ["old_coldkey", "swap_cost"] {
+            let params = Value::record(vec![
+                ("new_coldkey".into(), Value::str(&destination)),
+                (legacy.into(), Value::Int(0)),
+            ]);
+            for result in [
+                batch_all(nested_swap(params.clone())),
+                proxy(nested_swap(params)),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("unknown struct field"));
+            }
+        }
+        let params = Value::record(vec![("new_coldkey".into(), Value::str(destination))]);
+        assert!(batch_all(nested_swap(params.clone())).is_ok());
+        assert!(proxy(nested_swap(params)).is_ok());
     }
 
     /// The definition of done for compose_call: every golden call vector

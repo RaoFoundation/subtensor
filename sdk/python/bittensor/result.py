@@ -318,7 +318,6 @@ OUTCOME_UNKNOWN_HELP = (
 SHIELD_TIMING_ERRORS = frozenset(
     {
         "ShieldKeyExpired",
-        "ShieldEraReorged",
         "ShieldInnerExpiredBeforeBroadcast",
         "ShieldInnerExpired",
     }
@@ -347,7 +346,6 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
     ),
     "SudoKeyUnset": "configure an active Sudo account on chain before calling bind_sudo_pq_key",
     "ShieldKeyExpired": "submit again and approve the encrypted carrier sooner",
-    "ShieldEraReorged": "submit again to sign against the current chain",
     "ShieldInnerExpiredBeforeBroadcast": "submit again and approve both Shield requests promptly",
     "ShieldInnerExpired": ("the carrier paid its fee; submit again to retry the inner transaction"),
     "SlippageTooHigh": (

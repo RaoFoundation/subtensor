@@ -580,9 +580,9 @@
         "pallet": "SubtensorModule",
         "call": "register_limit",
         "path": "pallets/subtensor/src/macros/dispatches.rs",
-        "line": 2768,
-        "end_line": 2775,
-        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2766-L2775",
+        "line": 2790,
+        "end_line": 2797,
+        "url": "/code/pallets/subtensor/src/macros/dispatches.rs#L2788-L2797",
         "raw_url": "/code/raw/pallets/subtensor/src/macros/dispatches.rs"
       }
     ]
@@ -1017,9 +1017,9 @@
         "pallet": "Crowdloan",
         "call": "contribute",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 452,
-        "end_line": 548,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L450-L548",
+        "line": 464,
+        "end_line": 560,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L462-L560",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -1109,9 +1109,9 @@
         "pallet": "Crowdloan",
         "call": "create",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 348,
-        "end_line": 437,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L338-L437",
+        "line": 353,
+        "end_line": 449,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L343-L449",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -1434,9 +1434,9 @@
         "pallet": "Crowdloan",
         "call": "dissolve",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 795,
-        "end_line": 837,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L793-L837",
+        "line": 809,
+        "end_line": 851,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L807-L851",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -1695,9 +1695,9 @@
         "pallet": "Crowdloan",
         "call": "finalize",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 625,
-        "end_line": 706,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L623-L706",
+        "line": 637,
+        "end_line": 720,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L635-L720",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -2813,9 +2813,9 @@
         "pallet": "Crowdloan",
         "call": "refund",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 720,
-        "end_line": 782,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L718-L782",
+        "line": 734,
+        "end_line": 796,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L732-L796",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -4156,9 +4156,9 @@
         "pallet": "Crowdloan",
         "call": "set_max_contribution",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 967,
-        "end_line": 999,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L965-L999",
+        "line": 981,
+        "end_line": 1013,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L979-L1013",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -6757,9 +6757,9 @@
         "pallet": "Crowdloan",
         "call": "update_cap",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 930,
-        "end_line": 955,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L928-L955",
+        "line": 944,
+        "end_line": 969,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L942-L969",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -6804,9 +6804,9 @@
         "pallet": "Crowdloan",
         "call": "update_end",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 895,
-        "end_line": 919,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L893-L919",
+        "line": 909,
+        "end_line": 933,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L907-L933",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -6860,9 +6860,9 @@
         "pallet": "Crowdloan",
         "call": "update_min_contribution",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 851,
-        "end_line": 884,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L849-L884",
+        "line": 865,
+        "end_line": 898,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L863-L898",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]
@@ -6949,9 +6949,9 @@
         "pallet": "Crowdloan",
         "call": "withdraw",
         "path": "pallets/crowdloan/src/lib.rs",
-        "line": 560,
-        "end_line": 604,
-        "url": "/code/pallets/crowdloan/src/lib.rs#L558-L604",
+        "line": 572,
+        "end_line": 616,
+        "url": "/code/pallets/crowdloan/src/lib.rs#L570-L616",
         "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
       }
     ]

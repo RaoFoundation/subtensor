@@ -179,6 +179,6 @@ A quorum that depended on rolling P-384 stays ineligible until sufficient record
 
 Root can enable and reverse the EC freeze. An existing V1 registration or in-place migration can spend using its verified rotating Sr25519 or Ed25519 commitment, including while the ordinary hashed-account switch is paused. First-use V1 registration through a signed spend and direct classical signatures remain blocked during freeze. Owner-proof migration accepts a V1 rotating destination or a supported conventional PQ commitment. P-384 commitment destinations remain blocked while frozen.
 
-Root may replace a live native, H160, Safe or registered alias authorization, including outside a freeze, without an owner proof. Existing delegates remain subject to the runtime's protected-account filters. The configured Aura fee recipient retains its AccountId across coldkey swaps. If depositing a fee would fall below the recipient's existential deposit, TAO uses the existing no-author burn path and an alpha fee uses the existing no-author alpha burn.
+Root may replace a live native, H160, Safe or registered alias authorization, including outside a freeze, without an owner proof. Existing delegates remain subject to the runtime's protected-account filters. The configured Aura fee recipient retains its AccountId across coldkey swaps.
 
 This PR targets its current main base. If release-500 ships first, reconcile its transaction version and signing fixtures before releasing this runtime.

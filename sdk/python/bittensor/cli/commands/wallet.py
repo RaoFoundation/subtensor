@@ -3042,6 +3042,15 @@ def bind_sudo_pq(
         ),
     ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing PQ wallet."),
+    use_existing: bool = typer.Option(
+        False,
+        "--use-existing",
+        help=(
+            "Bind the PQ key already stored in --pq-wallet-name (for example one made with "
+            "`wallet new-pq` or `wallet regen-pq`) instead of creating a new key. The scheme "
+            "is read from that wallet and --type is ignored."
+        ),
+    ),
 ):
     """Bind a PQ key (ML-DSA-44, ML-DSA-65, or SLH-DSA) to the on-chain Sudo key via root."""
     from ... import pq_migration as pq
@@ -3056,7 +3065,14 @@ def bind_sudo_pq(
         generate_pq = bool(generate_pq.default)
     if not isinstance(overwrite, bool):
         overwrite = bool(overwrite.default)
+    if not isinstance(use_existing, bool):
+        use_existing = bool(use_existing.default)
     reject_unsupported_tx_options(app_ctx, "wallet bind-sudo-pq")
+    if use_existing and overwrite:
+        app_ctx.output.error("--use-existing cannot be combined with --overwrite")
+        raise typer.Exit(2)
+    if use_existing:
+        generate_pq = False
     cli_scheme = pq.normalize_scheme(migration_type)
     if cli_scheme not in pq.SUDO_PQ_SCHEMES:
         app_ctx.output.error("--type must be ml-dsa-44, ml-dsa-65, or slh-dsa-shake-128s")
@@ -3074,10 +3090,23 @@ def bind_sudo_pq(
         raise typer.Exit(2)
     dest_secret, dest_pub = pq._role_files(destination, "coldkey")
     dest_exists = Path(dest_secret.path).exists() or Path(dest_pub.path).exists()
-    if generate_pq and dest_exists:
+    if use_existing:
+        existing_scheme = pq.wallet_scheme(destination)
+        if not Path(dest_secret.path).exists() or existing_scheme not in pq.SUDO_PQ_SCHEMES:
+            app_ctx.output.error(
+                f"PQ wallet {pq_wallet_name!r} not found or not an ml-dsa-44, ml-dsa-65, "
+                "or slh-dsa-shake-128s wallet"
+            )
+            raise typer.Exit(1)
+        if destination.coldkeypub.ss58_address != sudo_address:
+            app_ctx.output.error(f"PQ wallet {pq_wallet_name!r} is not linked to the Sudo account")
+            raise typer.Exit(1)
+        cli_scheme = existing_scheme
+        runtime_scheme = pq.runtime_pq_scheme(cli_scheme)
+    elif generate_pq and dest_exists:
         app_ctx.output.error("refusing to overwrite an existing PQ wallet with --generate-pq")
         raise typer.Exit(2)
-    if not overwrite and dest_exists:
+    elif not overwrite and dest_exists:
         app_ctx.output.error("the PQ wallet already exists; choose a new wallet name")
         raise typer.Exit(1)
 
@@ -3103,7 +3132,18 @@ def bind_sudo_pq(
         )
         return
 
-    if generate_pq:
+    if use_existing:
+        existing_password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+        if existing_password is None:
+            existing_password = resolve_key_password(prompt="Enter PQ wallet password: ")
+        if existing_password is None:
+            app_ctx.output.error("a password is required to unlock the PQ wallet")
+            raise typer.Exit(1)
+        try:
+            key = pq.load_wallet_key(destination, existing_password)
+        except (ValueError, KeyfileError) as error:
+            _report_unlock_error(app_ctx, error)
+    elif generate_pq:
         key = pq.keypair_class(cli_scheme).generate()
     else:
         sudo_password = wallets.resolve_wallet_password(sudo_wallet, **_unlock_options(app_ctx))
@@ -3120,7 +3160,9 @@ def bind_sudo_pq(
     }
     app_ctx.output.detail("Sudo PQ key binding", fields)
     app_ctx.confirm(f"Bind {cli_scheme} PQ key to Sudo account {sudo_address} through sudo?")
-    password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+    password = existing_password if use_existing else None
+    if not use_existing:
+        password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
     if password is None:
         password = resolve_key_password(prompt="Enter new PQ wallet password: ", confirm=True)
     if password is None:
@@ -3133,7 +3175,7 @@ def bind_sudo_pq(
     )
     candidate = destination
     candidate_dir = None
-    if dest_exists:
+    if dest_exists and not use_existing:
         import tempfile
 
         wallet_root = Path(dest_secret.path).parent.parent
@@ -3143,7 +3185,10 @@ def bind_sudo_pq(
             )
         )
         candidate = wallets.open_wallet(name=candidate_dir.name, path=str(wallet_root))
-    pq.save_wallet(key, sudo_wallet, candidate, password, pq_key_type=cli_scheme, overwrite=False)
+    if not use_existing:
+        pq.save_wallet(
+            key, sudo_wallet, candidate, password, pq_key_type=cli_scheme, overwrite=False
+        )
     try:
 
         async def submit(client):
@@ -3201,6 +3246,137 @@ def bind_sudo_pq(
         "Sudo PQ key bound",
         {**fields, "bound": True, "block_hash": result.block_hash},
     )
+
+
+_PQ_MNEMONIC_TYPE_HELP = (
+    "PQ scheme: ml-dsa-65 (default), ml-dsa-44 (the Sudo scheme), or slh-dsa-shake-128s."
+)
+
+
+def _save_mnemonic_pq_wallet(
+    app_ctx: AppContext,
+    pq_wallet_name: str,
+    migration_type: str,
+    overwrite: bool,
+    mnemonic: Optional[str],
+) -> None:
+    """Create (mnemonic is None) or restore a PQ wallet linked to the active wallet's address."""
+    import bittensor_core
+
+    from ... import pq_migration as pq
+    from ...keyfiles import resolve_key_password
+
+    cli_scheme = pq.normalize_scheme(migration_type)
+    if cli_scheme not in pq.SUDO_PQ_SCHEMES:
+        app_ctx.output.error("--type must be ml-dsa-44, ml-dsa-65, or slh-dsa-shake-128s")
+        raise typer.Exit(2)
+    confirm_wallet(app_ctx, help_text="Wallet whose address the PQ key is linked to.")
+    source = app_ctx.wallet()
+    destination = wallets.open_wallet(name=pq_wallet_name, path=app_ctx.wallet_path)
+    try:
+        pq.check_distinct_wallet_paths(source, destination)
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(2)
+    secret_file, public_file = pq._role_files(destination)
+    if not overwrite and (Path(secret_file.path).exists() or Path(public_file.path).exists()):
+        app_ctx.output.error("the PQ wallet already exists; choose a new wallet name")
+        raise typer.Exit(1)
+    fresh = mnemonic is None
+    if fresh:
+        mnemonic = bittensor_core.Keypair.generate_mnemonic(24)
+    try:
+        key = pq.keypair_class(cli_scheme).from_mnemonic(mnemonic)
+    except ValueError as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(1)
+    if fresh:
+        app_ctx.output.mnemonic("PQ wallet", mnemonic)
+    password = wallets.resolve_wallet_password(destination, **_unlock_options(app_ctx))
+    if password is None:
+        password = resolve_key_password(prompt="Enter new PQ wallet password: ", confirm=True)
+    if password is None:
+        app_ctx.output.error("a password is required for the encrypted PQ wallet")
+        raise typer.Exit(1)
+    try:
+        pq.save_wallet(
+            key, source, destination, password, pq_key_type=cli_scheme, overwrite=overwrite
+        )
+    except (ValueError, OSError) as error:
+        app_ctx.output.error(str(error))
+        raise typer.Exit(1)
+    fields = {
+        "pq_wallet": pq_wallet_name,
+        "scheme": cli_scheme,
+        "address": source.coldkeypub.ss58_address,
+        "pq_fingerprint": pq.fingerprint(bytes(key.public_key)),
+    }
+    app_ctx.output.wallet_detail(
+        "created PQ wallet" if fresh else "regenerated PQ wallet",
+        fields,
+        json_fields={**fields, "mnemonic": mnemonic} if fresh else fields,
+    )
+    if fresh:
+        app_ctx.output.mnemonic_clear_hint()
+
+
+@app.command("new-pq", rich_help_panel=PANEL_MANAGE)
+@with_unlock_globals
+def new_pq(
+    ctx: typer.Context,
+    pq_wallet_name: str = typer.Option(
+        ...,
+        "--pq-wallet-name",
+        "--pq-wallet.name",
+        help="Name for the new encrypted PQ wallet.",
+    ),
+    migration_type: str = typer.Option("ml-dsa-65", "--type", help=_PQ_MNEMONIC_TYPE_HELP),
+    overwrite: bool = typer.Option(False, "--overwrite", help=_OVERWRITE_HELP),
+):
+    """Create a PQ wallet from a fresh 24-word mnemonic, linked to the active wallet's address.
+
+    Prints the mnemonic once; record it, because `wallet regen-pq` restores the same
+    key from it. Use the result with `wallet bind-sudo-pq --use-existing`.
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+    _save_mnemonic_pq_wallet(app_ctx, pq_wallet_name, migration_type, overwrite, None)
+
+
+@app.command("regen-pq", rich_help_panel=PANEL_SECURITY)
+@with_unlock_globals
+def regen_pq(
+    ctx: typer.Context,
+    pq_wallet_name: str = typer.Option(
+        ...,
+        "--pq-wallet-name",
+        "--pq-wallet.name",
+        help="Name for the restored encrypted PQ wallet.",
+    ),
+    mnemonic: str = typer.Option(
+        None,
+        "--mnemonic",
+        help="PQ wallet mnemonic. Prompted for securely if omitted; avoid passing on "
+        "the command line (it leaks to shell history and the process list).",
+    ),
+    migration_type: str = typer.Option("ml-dsa-65", "--type", help=_PQ_MNEMONIC_TYPE_HELP),
+    overwrite: bool = typer.Option(False, "--overwrite", help=_OVERWRITE_HELP),
+):
+    """Regenerate a PQ wallet from its mnemonic, linked to the active wallet's address.
+
+    Use the same --type and linked wallet address as when it was created. The linked
+    wallet can be a public-address-only wallet (see `wallet regen-coldkeypub`).
+    """
+    app_ctx: AppContext = ctx_of(ctx)
+    warn_argv_secrets(app_ctx.output, {"--mnemonic": mnemonic})
+    if mnemonic is None:
+        if not interactive(app_ctx):
+            app_ctx.output.error(
+                "missing required option: `--mnemonic`",
+                help="pass it explicitly, or run on a terminal to be prompted",
+            )
+            raise typer.Exit(2)
+        mnemonic = typer.prompt("PQ wallet mnemonic", hide_input=True).strip()
+    _save_mnemonic_pq_wallet(app_ctx, pq_wallet_name, migration_type, overwrite, mnemonic)
 
 
 @app.command("recover-pq", rich_help_panel=PANEL_SECURITY)
