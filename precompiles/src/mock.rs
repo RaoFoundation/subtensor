@@ -61,7 +61,6 @@ frame_support::construct_runtime!(
         Balances: pallet_balances = 2,
         AlphaAssets: pallet_alpha_assets = 15,
         Timestamp: pallet_timestamp = 3,
-        Shield: pallet_shield = 4,
         SubtensorModule: pallet_subtensor::{Pallet, Call, Storage, Event<T>} = 5,
         Scheduler: pallet_scheduler::{Pallet, Call, Storage, Event<T>} = 6,
         Preimage: pallet_preimage::{Pallet, Call, Storage, Event<T>} = 7,
@@ -174,8 +173,6 @@ parameter_types! {
     pub const InitialAlphaLow: u16 = 45_875;
     pub const InitialLiquidAlphaOn: bool = false;
     pub const InitialYuma3On: bool = false;
-    pub const InitialColdkeySwapAnnouncementDelay: u64 = 50;
-    pub const InitialColdkeySwapReannouncementDelay: u64 = 10;
     pub const InitialDissolveNetworkScheduleDuration: u64 = 36_000;
     pub const InitialTaoWeight: u64 = u64::MAX / 10;
     pub const InitialEmaPriceHalvingPeriod: u64 = 201_600;
@@ -211,7 +208,6 @@ impl frame_system::Config for Runtime {
     type Block = Block;
     type Nonce = u64;
     type DispatchExtension = (
-        pallet_subtensor::CheckColdkeySwap<Runtime>,
         pallet_subtensor::CheckWeights<Runtime>,
         pallet_subtensor::CheckRateLimits<Runtime>,
         pallet_subtensor::CheckDelegateTake<Runtime>,
@@ -238,14 +234,6 @@ impl pallet_alpha_assets::Config for Runtime {}
 #[derive_impl(pallet_timestamp::config_preludes::TestDefaultConfig)]
 impl pallet_timestamp::Config for Runtime {
     type MinimumPeriod = MinimumPeriod;
-}
-
-impl pallet_shield::Config for Runtime {
-    type AuthorityId = sp_core::sr25519::Public;
-    type FindAuthors = ();
-    type RuntimeCall = RuntimeCall;
-    type ExtrinsicDecryptor = ();
-    type WeightInfo = ();
 }
 
 impl pallet_preimage::Config for Runtime {
@@ -588,8 +576,6 @@ impl pallet_subtensor::Config for Runtime {
     type Yuma3On = InitialYuma3On;
     type Preimages = Preimage;
     type AlphaAssets = AlphaAssets;
-    type InitialColdkeySwapAnnouncementDelay = InitialColdkeySwapAnnouncementDelay;
-    type InitialColdkeySwapReannouncementDelay = InitialColdkeySwapReannouncementDelay;
     type InitialDissolveNetworkScheduleDuration = InitialDissolveNetworkScheduleDuration;
     type InitialTaoWeight = InitialTaoWeight;
     type InitialEmaPriceHalvingPeriod = InitialEmaPriceHalvingPeriod;

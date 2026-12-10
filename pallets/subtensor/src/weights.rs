@@ -64,25 +64,7 @@ pub trait WeightInfo {
 	fn reveal_weights() -> Weight;
 	fn sudo_set_tx_childkey_take_rate_limit() -> Weight;
 	fn set_childkey_take() -> Weight;
-	fn announce_coldkey_swap() -> Weight;
-	/// Cleartext announce + reservation; conservative envelope until reference measurement.
-	fn announce_coldkey_swap_v2() -> Weight {
-		Self::announce_coldkey_swap()
-	}
-	fn swap_coldkey_announced() -> Weight;
 	fn swap_coldkey() -> Weight;
-	fn dispute_coldkey_swap() -> Weight;
-	fn clear_coldkey_swap_announcement() -> Weight;
-	/// Destination-authorized reservation release; conservative until reference measurement.
-	fn release_own_coldkey_swap_destination_reservation() -> Weight {
-		Self::clear_coldkey_swap_announcement()
-			.saturating_add(RocksDbWeight::get().reads(2))
-			.saturating_add(RocksDbWeight::get().writes(1))
-	}
-	fn reset_coldkey_swap() -> Weight;
-    // Both reset paths perform two storage writes and emit the same event.
-    // Reference CI replaces this alias with the new call's measurement.
-    fn reset_coldkey_swap_keep_locked() -> Weight { Self::reset_coldkey_swap() }
 	fn batch_reveal_weights() -> Weight;
 	fn recycle_alpha() -> Weight;
 	fn burn_alpha() -> Weight;
@@ -168,7 +150,6 @@ pub trait WeightInfo {
 	/// Same association storage path, without the legacy ECDSA recovery.
 	fn associate_pq_evm_key() -> Weight { Self::associate_evm_key() }
 	fn trigger_epoch() -> Weight;
-	fn check_coldkey_swap_extension() -> Weight;
 	fn check_weights_extension() -> Weight;
 	fn check_rate_limits_extension() -> Weight;
 	fn check_delegate_take_extension() -> Weight;
@@ -189,7 +170,6 @@ pub trait WeightInfo {
 	fn dissolve_network() -> Weight;
 	fn root_dissolve_network() -> Weight;
 	fn set_children(c: u32, ) -> Weight;
-	fn schedule_swap_coldkey() -> Weight;
 	fn enable_voting_power_tracking() -> Weight;
 	fn disable_voting_power_tracking() -> Weight;
 	fn sudo_set_voting_power_ema_alpha() -> Weight;
@@ -1034,98 +1014,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(8_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `System::Account` (r:1 w:1)
-	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
-	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncementDelay` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn announce_coldkey_swap() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `694`
-		//  Estimated: `4159`
-		// Minimum execution time: 24_000_000 picoseconds.
-		Weight::from_parts(25_000_000, 4159)
-			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().writes(3_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: UNKNOWN KEY `0x658faa385070e074c85bf6b568cf0555396cec59f418eabc5c59acdbc165c0ab` (r:1 w:0)
-	/// Proof: UNKNOWN KEY `0x658faa385070e074c85bf6b568cf0555396cec59f418eabc5c59acdbc165c0ab` (r:1 w:0)
-	/// Storage: `SubtensorModule::StakingHotkeys` (r:2 w:2)
-	/// Proof: `SubtensorModule::StakingHotkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::Owner` (r:1 w:1)
-	/// Proof: `SubtensorModule::Owner` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::IdentitiesV2` (r:2 w:0)
-	/// Proof: `SubtensorModule::IdentitiesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AccountFlags` (r:2 w:2)
-	/// Proof: `SubtensorModule::AccountFlags` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetUidToLeaseId` (r:129 w:0)
-	/// Proof: `SubtensorModule::SubnetUidToLeaseId` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetLeaseShares` (r:256 w:256)
-	/// Proof: `SubtensorModule::SubnetLeaseShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetLeases` (r:128 w:128)
-	/// Proof: `SubtensorModule::SubnetLeases` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Proxy::Proxies` (r:128 w:128)
-	/// Proof: `Proxy::Proxies` (`max_values`: None, `max_size`: Some(789), added: 3264, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:130 w:130)
-	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::NetworksAdded` (r:130 w:0)
-	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetOwner` (r:129 w:0)
-	/// Proof: `SubtensorModule::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AutoStakeDestination` (r:129 w:0)
-	/// Proof: `SubtensorModule::AutoStakeDestination` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::Alpha` (r:258 w:0)
-	/// Proof: `SubtensorModule::Alpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AlphaV2` (r:258 w:0)
-	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:129 w:129)
-	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::TotalHotkeyShares` (r:129 w:0)
-	/// Proof: `SubtensorModule::TotalHotkeyShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:129 w:0)
-	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::BasketClaimed` (r:1 w:0)
-	/// Proof: `SubtensorModule::BasketClaimed` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::LastColdkeyHotkeyStakeBlock` (r:1 w:0)
-	/// Proof: `SubtensorModule::LastColdkeyHotkeyStakeBlock` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::StakingColdkeys` (r:1 w:0)
-	/// Proof: `SubtensorModule::StakingColdkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeyCollateralHotkeys` (r:130 w:2)
-	/// Proof: `SubtensorModule::ColdkeyCollateralHotkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeyMinerCollateral` (r:130 w:2)
-	/// Proof: `SubtensorModule::ColdkeyMinerCollateral` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::MinerCollateral` (r:64 w:64)
-	/// Proof: `SubtensorModule::MinerCollateral` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::OwnedHotkeys` (r:2 w:2)
-	/// Proof: `SubtensorModule::OwnedHotkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::UnlockRate` (r:1 w:0)
-	/// Proof: `SubtensorModule::UnlockRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::MaturityRate` (r:1 w:0)
-	/// Proof: `SubtensorModule::MaturityRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::Lock` (r:2 w:0)
-	/// Proof: `SubtensorModule::Lock` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::DecayingLock` (r:1 w:0)
-	/// Proof: `SubtensorModule::DecayingLock` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeyRoot` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeyRoot` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Proxy::RealPaysFeeConsentV1` (r:0 w:128)
-	/// Proof: `Proxy::RealPaysFeeConsentV1` (`max_values`: None, `max_size`: Some(80), added: 2555, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::ColdkeySuccessor` (r:0 w:2)
-	/// Proof: `SubtensorModule::ColdkeySuccessor` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn swap_coldkey_announced() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `68841`
-		//  Estimated: `708381`
-		// Minimum execution time: 12_138_951_000 picoseconds.
-		Weight::from_parts(12_189_999_000, 708381)
-			.saturating_add(T::DbWeight::get().reads(2406_u64))
-			.saturating_add(T::DbWeight::get().writes(978_u64))
-	}
 	/// Storage: `System::Account` (r:130 w:130)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
@@ -1204,44 +1092,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(12_226_410_000, 708384)
 			.saturating_add(T::DbWeight::get().reads(2406_u64))
 			.saturating_add(T::DbWeight::get().writes(982_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapDisputes` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapDisputes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn dispute_coldkey_swap() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `665`
-		//  Estimated: `4130`
-		// Minimum execution time: 12_000_000 picoseconds.
-		Weight::from_parts(12_000_000, 4130)
-			.saturating_add(T::DbWeight::get().reads(2_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapReannouncementDelay` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapReannouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn clear_coldkey_swap_announcement() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `613`
-		//  Estimated: `4078`
-		// Minimum execution time: 9_000_000 picoseconds.
-		Weight::from_parts(10_000_000, 4078)
-			.saturating_add(T::DbWeight::get().reads(2_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapDisputes` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapDisputes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn reset_coldkey_swap() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 4_000_000 picoseconds.
-		Weight::from_parts(4_000_000, 0)
-			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -3727,18 +3577,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(8_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapDisputes` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapDisputes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn check_coldkey_swap_extension() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `733`
-		//  Estimated: `4198`
-		// Minimum execution time: 10_000_000 picoseconds.
-		Weight::from_parts(10_000_000, 4198)
-			.saturating_add(T::DbWeight::get().reads(2_u64))
-	}
 	/// Storage: `SubtensorModule::SubnetOwnerHotkey` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetOwnerHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::TaoWeight` (r:1 w:0)
@@ -4282,13 +4120,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(55_660_572, 9951)
 			.saturating_add(T::DbWeight::get().reads(17_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
-	}
-	fn schedule_swap_coldkey() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 1_579_000 picoseconds.
-		Weight::from_parts(1_833_000, 0)
 	}
 	/// Storage: `SubtensorModule::SubnetOwner` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -5590,98 +5421,6 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(8_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `System::Account` (r:1 w:1)
-	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
-	/// Proof: `SubtensorModule::TotalIssuance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncementDelay` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn announce_coldkey_swap() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `694`
-		//  Estimated: `4159`
-		// Minimum execution time: 24_000_000 picoseconds.
-		Weight::from_parts(25_000_000, 4159)
-			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().writes(3_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: UNKNOWN KEY `0x658faa385070e074c85bf6b568cf0555396cec59f418eabc5c59acdbc165c0ab` (r:1 w:0)
-	/// Proof: UNKNOWN KEY `0x658faa385070e074c85bf6b568cf0555396cec59f418eabc5c59acdbc165c0ab` (r:1 w:0)
-	/// Storage: `SubtensorModule::StakingHotkeys` (r:2 w:2)
-	/// Proof: `SubtensorModule::StakingHotkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::Owner` (r:1 w:1)
-	/// Proof: `SubtensorModule::Owner` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::IdentitiesV2` (r:2 w:0)
-	/// Proof: `SubtensorModule::IdentitiesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AccountFlags` (r:2 w:2)
-	/// Proof: `SubtensorModule::AccountFlags` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetUidToLeaseId` (r:129 w:0)
-	/// Proof: `SubtensorModule::SubnetUidToLeaseId` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetLeaseShares` (r:256 w:256)
-	/// Proof: `SubtensorModule::SubnetLeaseShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetLeases` (r:128 w:128)
-	/// Proof: `SubtensorModule::SubnetLeases` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Proxy::Proxies` (r:128 w:128)
-	/// Proof: `Proxy::Proxies` (`max_values`: None, `max_size`: Some(789), added: 3264, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:130 w:130)
-	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::NetworksAdded` (r:130 w:0)
-	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetOwner` (r:129 w:0)
-	/// Proof: `SubtensorModule::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AutoStakeDestination` (r:129 w:0)
-	/// Proof: `SubtensorModule::AutoStakeDestination` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::Alpha` (r:258 w:0)
-	/// Proof: `SubtensorModule::Alpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::AlphaV2` (r:258 w:0)
-	/// Proof: `SubtensorModule::AlphaV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::TotalHotkeyAlpha` (r:129 w:129)
-	/// Proof: `SubtensorModule::TotalHotkeyAlpha` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::TotalHotkeyShares` (r:129 w:0)
-	/// Proof: `SubtensorModule::TotalHotkeyShares` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::TotalHotkeySharesV2` (r:129 w:0)
-	/// Proof: `SubtensorModule::TotalHotkeySharesV2` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::BasketClaimed` (r:1 w:0)
-	/// Proof: `SubtensorModule::BasketClaimed` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::LastColdkeyHotkeyStakeBlock` (r:1 w:0)
-	/// Proof: `SubtensorModule::LastColdkeyHotkeyStakeBlock` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::StakingColdkeys` (r:1 w:0)
-	/// Proof: `SubtensorModule::StakingColdkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeyCollateralHotkeys` (r:130 w:2)
-	/// Proof: `SubtensorModule::ColdkeyCollateralHotkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeyMinerCollateral` (r:130 w:2)
-	/// Proof: `SubtensorModule::ColdkeyMinerCollateral` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::MinerCollateral` (r:64 w:64)
-	/// Proof: `SubtensorModule::MinerCollateral` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::OwnedHotkeys` (r:2 w:2)
-	/// Proof: `SubtensorModule::OwnedHotkeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::UnlockRate` (r:1 w:0)
-	/// Proof: `SubtensorModule::UnlockRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::MaturityRate` (r:1 w:0)
-	/// Proof: `SubtensorModule::MaturityRate` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::Lock` (r:2 w:0)
-	/// Proof: `SubtensorModule::Lock` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::DecayingLock` (r:1 w:0)
-	/// Proof: `SubtensorModule::DecayingLock` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeyRoot` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeyRoot` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Proxy::RealPaysFeeConsentV1` (r:0 w:128)
-	/// Proof: `Proxy::RealPaysFeeConsentV1` (`max_values`: None, `max_size`: Some(80), added: 2555, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::ColdkeySuccessor` (r:0 w:2)
-	/// Proof: `SubtensorModule::ColdkeySuccessor` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn swap_coldkey_announced() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `68841`
-		//  Estimated: `708381`
-		// Minimum execution time: 12_138_951_000 picoseconds.
-		Weight::from_parts(12_189_999_000, 708381)
-			.saturating_add(RocksDbWeight::get().reads(2406_u64))
-			.saturating_add(RocksDbWeight::get().writes(978_u64))
-	}
 	/// Storage: `System::Account` (r:130 w:130)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(104), added: 2579, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::TotalIssuance` (r:1 w:1)
@@ -5760,44 +5499,6 @@ impl WeightInfo for () {
 		Weight::from_parts(12_226_410_000, 708384)
 			.saturating_add(RocksDbWeight::get().reads(2406_u64))
 			.saturating_add(RocksDbWeight::get().writes(982_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapDisputes` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapDisputes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn dispute_coldkey_swap() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `665`
-		//  Estimated: `4130`
-		// Minimum execution time: 12_000_000 picoseconds.
-		Weight::from_parts(12_000_000, 4130)
-			.saturating_add(RocksDbWeight::get().reads(2_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapReannouncementDelay` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapReannouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn clear_coldkey_swap_announcement() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `613`
-		//  Estimated: `4078`
-		// Minimum execution time: 9_000_000 picoseconds.
-		Weight::from_parts(10_000_000, 4078)
-			.saturating_add(RocksDbWeight::get().reads(2_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapDisputes` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapDisputes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn reset_coldkey_swap() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 4_000_000 picoseconds.
-		Weight::from_parts(4_000_000, 0)
-			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	/// Storage: `SubtensorModule::NetworksAdded` (r:1 w:0)
 	/// Proof: `SubtensorModule::NetworksAdded` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -8283,18 +7984,6 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(8_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncements` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncements` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::ColdkeySwapDisputes` (r:1 w:0)
-	/// Proof: `SubtensorModule::ColdkeySwapDisputes` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	fn check_coldkey_swap_extension() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `733`
-		//  Estimated: `4198`
-		// Minimum execution time: 10_000_000 picoseconds.
-		Weight::from_parts(10_000_000, 4198)
-			.saturating_add(RocksDbWeight::get().reads(2_u64))
-	}
 	/// Storage: `SubtensorModule::SubnetOwnerHotkey` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetOwnerHotkey` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SubtensorModule::TaoWeight` (r:1 w:0)
@@ -8838,13 +8527,6 @@ impl WeightInfo for () {
 		Weight::from_parts(55_660_572, 9951)
 			.saturating_add(RocksDbWeight::get().reads(17_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
-	}
-	fn schedule_swap_coldkey() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 1_579_000 picoseconds.
-		Weight::from_parts(1_833_000, 0)
 	}
 	/// Storage: `SubtensorModule::SubnetOwner` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetOwner` (`max_values`: None, `max_size`: None, mode: `Measured`)

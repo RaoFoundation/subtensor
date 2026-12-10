@@ -1,5 +1,3 @@
-use codec::{Decode, Encode, MaxEncodedLen};
-use frame_support::pallet_prelude::{Blake2_128Concat, OptionQuery};
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use frame_support::traits::Currency;
 use frame_support::weights::Weight;
@@ -9,27 +7,8 @@ use crate::migrations::migrate_alpha_v2::retired::Alpha;
 use crate::subnets::leasing::LeaseId;
 use crate::weights::WeightInfo;
 use sp_core::Get;
-use sp_runtime::{Saturating, traits::Hash};
 use sp_std::collections::btree_set::BTreeSet;
 use subtensor_runtime_common::TaoBalance;
-
-#[derive(Clone, Copy, Decode, Default, Encode, MaxEncodedLen)]
-pub(crate) struct ColdkeySwapAnnouncementPolicy {
-    pub import_source_policies: bool,
-    preserve_destination_flags: bool,
-    retain_lock_terms: bool,
-}
-
-// Marks announcements admitted under the current rules while leaving the
-// published V2 snapshot and commitment format compatible with older clients.
-#[frame_support::storage_alias]
-type ColdkeySwapPolicySnapshotV492<T: Config> = StorageMap<
-    Pallet<T>,
-    Blake2_128Concat,
-    <T as frame_system::Config>::AccountId,
-    ColdkeySwapAnnouncementPolicy,
-    OptionQuery,
->;
 
 // Active only between withdrawal and settlement. A native extrinsic can
 // dispatch an EVM call, so each fee handler has its own slot.
@@ -60,43 +39,10 @@ pub struct ColdkeySwapWork {
     pub gamma_deposits: u32,
     /// Gamma deposits the destination holds to merge with: none in a swap to the same coldkey.
     pub destination_gamma_deposits: u32,
-    /// Destination holds TAO or a gamma balance: funds, not account state.
-    pub destination_has_funds: bool,
     /// Destination has non-balance state that makes the swap a merge.
     pub destination_has_non_balance_policy_protection: bool,
     /// Destination presence prevents importing source policies.
     pub destination_rejects_unsolicited_policy_import: bool,
-}
-
-/// How execution applies the destination state and the V2 announcement snapshot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ColdkeySwapPolicyImportMode {
-    /// A direct swap checks the current destination. Balance protects reward
-    /// preferences only, not the source's active lock terms.
-    Direct,
-    /// Check the current destination. Balance protects reward and lock preferences only.
-    CurrentDestination,
-    /// The destination already had presence at announcement; never import.
-    Reject,
-    /// TAO at announcement protects preferences, with separate active lock terms.
-    RejectPreferencesOnly { retain_lock_terms: bool },
-    /// A live reservation binds eligibility for retaining active lock terms.
-    RejectWithReservation { retain_lock_terms: bool },
-    /// Honor the lock admission for announcements made before the v492 rules.
-    PreV492V2 {
-        import_source_policies: bool,
-        reservation_live: bool,
-    },
-    /// The original blank-destination reservation is still live, so ignore only
-    /// unsolicited balance while enforcing every non-balance protection.
-    IgnoreDestinationBalance,
-}
-
-impl ColdkeySwapPolicyImportMode {
-    fn preserve_destination_flags(self, work: &ColdkeySwapWork) -> bool {
-        matches!(self, Self::Reject | Self::RejectWithReservation { .. })
-            || work.destination_has_non_balance_policy_protection
-    }
 }
 
 impl<T: Config> Pallet<T> {
@@ -105,15 +51,15 @@ impl<T: Config> Pallet<T> {
     /// root stake) for every admitted hotkey in the combined source∪destination set.
     fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork, subnets: u16) -> Weight {
         base.saturating_add(Self::hotkey_owner_policy_weight())
-            // Successor checks, reversal preferences, and lock consent (including pre-v492 swaps).
+            // Successor checks, reversal preferences, and lock consent.
             .saturating_add(T::DbWeight::get().reads(18))
             .saturating_add(
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
                     .saturating_mul(u64::from(work.positions)),
             )
             .saturating_add(T::DbWeight::get().reads(u64::from(work.hotkeys).saturating_mul(3)))
-            // Live reservation check (maps + TTL) and dissolution snapshots at admission and execution.
-            .saturating_add(T::DbWeight::get().reads(5))
+            // Dissolution snapshots at admission and execution.
+            .saturating_add(T::DbWeight::get().reads(2))
             // Destination lock path per exhausted row (Skeptic fid:bcf7b5a5):
             // admission walk, execute re-check in `swap_coldkey_locks`, and purge
             // scan each read Lock + SubnetOwnerHotkey + DecayingLock (3×3); cleanup
@@ -158,111 +104,9 @@ impl<T: Config> Pallet<T> {
             registration_queue_scan: crate::MAX_COLDKEY_SWAP_REGISTRATION_QUEUE_SCAN,
             gamma_deposits: crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS,
             destination_gamma_deposits: crate::MAX_COLDKEY_SWAP_GAMMA_DEPOSITS,
-            destination_has_funds: true,
             destination_has_non_balance_policy_protection: true,
             destination_rejects_unsolicited_policy_import: true,
         }
-    }
-
-    /// Weight of destination-authorized reservation release (dual-map cleanup).
-    pub fn release_own_coldkey_swap_destination_reservation_weight() -> Weight {
-        <T as crate::pallet::Config>::WeightInfo::release_own_coldkey_swap_destination_reservation()
-    }
-
-    /// Extra DB work clear/reset pay for releasing a destination reservation.
-    pub fn coldkey_swap_reservation_release_weight() -> Weight {
-        T::DbWeight::get()
-            .reads(2)
-            .saturating_add(T::DbWeight::get().writes(2))
-    }
-
-    /// Whether `announcer`'s reservation is still within its bounded lifetime.
-    ///
-    /// Live while the announcement exists and
-    /// `now <= when + ColdkeySwapReannouncementDelay`. Past that window the
-    /// destination can be claimed again (prevents indefinite squatting).
-    fn coldkey_swap_reservation_is_live(announcer: &T::AccountId) -> bool {
-        let Some((when, _)) = ColdkeySwapAnnouncements::<T>::get(announcer) else {
-            return false;
-        };
-        let now = <frame_system::Pallet<T>>::block_number();
-        let ttl = ColdkeySwapReannouncementDelay::<T>::get();
-        now <= when.saturating_add(ttl)
-    }
-
-    /// Drop a stale or orphaned reservation on `dest`, returning whether a live
-    /// reservation by someone other than `by` still blocks it.
-    fn purge_stale_coldkey_swap_destination_reservation(
-        dest: &T::AccountId,
-        by: Option<&T::AccountId>,
-    ) -> bool {
-        let Some(announcer) = ColdkeySwapDestinationReservations::<T>::get(dest) else {
-            return false;
-        };
-        if Self::coldkey_swap_reservation_is_live(&announcer) {
-            return match by {
-                None => true,
-                Some(who) => *who != announcer,
-            };
-        }
-        // Stale / orphaned: free both maps.
-        ColdkeySwapDestinationReservations::<T>::remove(dest);
-        if ColdkeySwapReservedDestination::<T>::get(&announcer).as_ref() == Some(dest) {
-            ColdkeySwapReservedDestination::<T>::remove(&announcer);
-        }
-        false
-    }
-
-    /// Refuse if `account` is currently reserved as a coldkey-swap destination.
-    ///
-    /// Used by hotkey registration / ownership paths so a revealed announce dest
-    /// cannot be claimed as a hotkey (via `create_account` or `swap_hotkey`),
-    /// and by cross-coldkey stake transitions so third parties cannot grow the
-    /// destination's associations / locks during the delay.
-    pub fn ensure_account_not_reserved_as_coldkey_swap_destination(
-        account: &T::AccountId,
-    ) -> Result<(), Error<T>> {
-        if Self::purge_stale_coldkey_swap_destination_reservation(account, None) {
-            return Err(Error::<T>::ColdkeySwapDestinationReserved);
-        }
-        Ok(())
-    }
-
-    /// Refuse if `dest` is already reserved by a different announcer.
-    pub(crate) fn ensure_coldkey_swap_destination_reservable(
-        announcer: &T::AccountId,
-        dest: &T::AccountId,
-    ) -> Result<(), Error<T>> {
-        if Self::purge_stale_coldkey_swap_destination_reservation(dest, Some(announcer)) {
-            return Err(Error::<T>::ColdkeySwapDestinationReserved);
-        }
-        Ok(())
-    }
-
-    /// Drop the destination reservation held by `announcer`, if any.
-    pub(crate) fn release_coldkey_swap_destination_reservation(announcer: &T::AccountId) {
-        if let Some(dest) = ColdkeySwapReservedDestination::<T>::take(announcer)
-            && ColdkeySwapDestinationReservations::<T>::get(&dest).as_ref() == Some(announcer)
-        {
-            ColdkeySwapDestinationReservations::<T>::remove(&dest);
-        }
-    }
-
-    /// Destination-authorized release: the reserved account itself can free the
-    /// reservation so exclusive holds cannot squat someone else's coldkey forever.
-    pub fn do_release_own_coldkey_swap_destination_reservation(
-        dest: &T::AccountId,
-    ) -> Result<(), Error<T>> {
-        let Some(announcer) = ColdkeySwapDestinationReservations::<T>::get(dest) else {
-            return Err(Error::<T>::ColdkeySwapDestinationReservationNotFound);
-        };
-        // Only the reserved destination may authorize this release.
-        ensure!(
-            ColdkeySwapReservedDestination::<T>::get(&announcer).as_ref() == Some(dest),
-            Error::<T>::ColdkeySwapDestinationReservationNotFound
-        );
-        Self::release_coldkey_swap_destination_reservation(&announcer);
-        Ok(())
     }
 
     pub fn begin_coldkey_swap_fee_refund(payer: &T::AccountId, evm: bool) {
@@ -290,7 +134,6 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_swap_max_work(),
             0,
         )
-        .saturating_add(T::DbWeight::get().writes(2))
     }
 
     /// Post-dispatch weight of `swap_coldkey`.
@@ -300,31 +143,6 @@ impl<T: Config> Pallet<T> {
             work,
             TotalNetworks::<T>::get(),
         )
-        .saturating_add(T::DbWeight::get().writes(2))
-    }
-
-    /// Pre-dispatch weight of `swap_coldkey_announced`, refunded post-dispatch.
-    pub fn swap_coldkey_announced_declared_weight() -> Weight {
-        Self::coldkey_swap_weight(
-            <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
-            Self::coldkey_swap_max_work(),
-            0,
-        )
-        // V2 commitment recovery reads the announcement-time policy, lock terms and live
-        // reservation.
-        .saturating_add(T::DbWeight::get().reads(5))
-        // Successful execution removes the announcement and both V2 snapshot rows.
-        .saturating_add(T::DbWeight::get().writes(3))
-    }
-
-    /// Post-dispatch weight of `swap_coldkey_announced`.
-    pub fn swap_coldkey_announced_actual_weight(work: ColdkeySwapWork) -> Weight {
-        Self::coldkey_swap_weight(
-            <T as crate::pallet::Config>::WeightInfo::swap_coldkey_announced(),
-            work,
-            TotalNetworks::<T>::get(),
-        )
-        .saturating_add(T::DbWeight::get().writes(3))
     }
 
     /// Stake positions the swap has to move, plus the combined hotkey set of source and
@@ -332,7 +150,7 @@ impl<T: Config> Pallet<T> {
     /// into an already-used coldkey cannot under-price bookkeeping or exceed the list cap.
     ///
     /// Stops one entry past each admission limit so oversized accounts fail closed
-    /// without scanning unbounded storage during announce/execute prechecks.
+    /// without scanning unbounded storage during swap prechecks.
     pub fn coldkey_swap_work(
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
@@ -519,120 +337,6 @@ impl<T: Config> Pallet<T> {
             && !Self::coldkey_has_non_lineage_presence(destination, has_gamma_deposits)
     }
 
-    /// Record a cleartext announcement, its destination policy and reservation the way
-    /// `announce_coldkey_swap_v2` did before announcements closed, without the fee.
-    #[cfg(test)]
-    pub(crate) fn seed_coldkey_swap_v2_announcement(
-        announcer: &T::AccountId,
-        new_coldkey: &T::AccountId,
-    ) -> Result<(), Error<T>> {
-        let work = Self::check_coldkey_swap_destination(announcer, new_coldkey)
-            .map_err(|(_, error)| error)?;
-        let policy = ColdkeySwapAnnouncementPolicy {
-            import_source_policies: !work.destination_rejects_unsolicited_policy_import,
-            preserve_destination_flags: work.destination_has_non_balance_policy_protection,
-            retain_lock_terms: Self::coldkey_can_retain_active_lock_terms(
-                new_coldkey,
-                AccountFlags::<T>::get(new_coldkey),
-                work.destination_gamma_deposits != 0,
-            ),
-        };
-        Self::release_coldkey_swap_destination_reservation(announcer);
-        ColdkeySwapDestinationReservations::<T>::insert(new_coldkey, announcer.clone());
-        ColdkeySwapReservedDestination::<T>::insert(announcer, new_coldkey.clone());
-        let when = <frame_system::Pallet<T>>::block_number()
-            .saturating_add(ColdkeySwapAnnouncementDelay::<T>::get());
-        ColdkeySwapAnnouncements::<T>::insert(
-            announcer,
-            (
-                when,
-                Self::coldkey_swap_v2_announcement_hash(new_coldkey, policy.import_source_policies),
-            ),
-        );
-        Self::set_coldkey_swap_v2_policy_snapshot(announcer, Some(policy));
-        Ok(())
-    }
-
-    /// Store or clear both parts of the V2 announcement's destination policy.
-    pub(crate) fn set_coldkey_swap_v2_policy_snapshot(
-        announcer: &T::AccountId,
-        policy: Option<ColdkeySwapAnnouncementPolicy>,
-    ) {
-        ColdkeySwapV2PolicySnapshots::<T>::set(
-            announcer,
-            policy.map(|policy| policy.import_source_policies),
-        );
-        ColdkeySwapPolicySnapshotV492::<T>::set(announcer, policy);
-    }
-
-    /// V2 commits to whether the destination was blank when it was announced.
-    ///
-    /// Binding the stored snapshot into the announcement hash prevents balance
-    /// transfers during the delay from changing the source auto-stake policy
-    /// outcome or a legacy caller from selecting V2 semantics.
-    pub(crate) fn coldkey_swap_v2_announcement_hash(
-        new_coldkey: &T::AccountId,
-        import_source_policies: bool,
-    ) -> T::Hash {
-        T::Hashing::hash_of(&(
-            b"coldkey-swap-v2-policy",
-            new_coldkey,
-            import_source_policies,
-        ))
-    }
-
-    /// Recover and authenticate a V2 announcement's policy snapshot. Legacy
-    /// callers may submit arbitrary hashes, so the dedicated V2 storage marker
-    /// must exist before a matching tuple hash grants snapshot semantics.
-    ///
-    /// A `true` snapshot only permits ignoring unsolicited balance added while
-    /// this exact destination reservation remains live. After release or expiry,
-    /// it falls back to the complete current destination-presence check. A
-    /// committed `false` remains a rejection even if the destination is later
-    /// cleared. The original commitment rejected preference imports only.
-    pub(crate) fn coldkey_swap_v2_policy_snapshot(
-        announcer: &T::AccountId,
-        new_coldkey: &T::AccountId,
-        announcement_hash: &T::Hash,
-        when: frame_system::pallet_prelude::BlockNumberFor<T>,
-    ) -> Option<ColdkeySwapPolicyImportMode> {
-        let import_source_policies = ColdkeySwapV2PolicySnapshots::<T>::get(announcer)?;
-        if Self::coldkey_swap_v2_announcement_hash(new_coldkey, import_source_policies)
-            != *announcement_hash
-        {
-            return None;
-        }
-        let now = <frame_system::Pallet<T>>::block_number();
-        let ttl = ColdkeySwapReannouncementDelay::<T>::get();
-        let reservation_live = now <= when.saturating_add(ttl)
-            && ColdkeySwapReservedDestination::<T>::get(announcer).as_ref() == Some(new_coldkey)
-            && ColdkeySwapDestinationReservations::<T>::get(new_coldkey).as_ref()
-                == Some(announcer);
-        Some(
-            match (
-                ColdkeySwapPolicySnapshotV492::<T>::get(announcer),
-                import_source_policies,
-                reservation_live,
-            ) {
-                (None, _, _) => ColdkeySwapPolicyImportMode::PreV492V2 {
-                    import_source_policies,
-                    reservation_live,
-                },
-                (Some(policy), false, _) if !policy.preserve_destination_flags => {
-                    ColdkeySwapPolicyImportMode::RejectPreferencesOnly {
-                        retain_lock_terms: reservation_live && policy.retain_lock_terms,
-                    }
-                }
-                (Some(policy), false, true) => ColdkeySwapPolicyImportMode::RejectWithReservation {
-                    retain_lock_terms: policy.retain_lock_terms,
-                },
-                (Some(_), false, false) => ColdkeySwapPolicyImportMode::Reject,
-                (Some(_), true, true) => ColdkeySwapPolicyImportMode::IgnoreDestinationBalance,
-                (Some(_), true, false) => ColdkeySwapPolicyImportMode::CurrentDestination,
-            },
-        )
-    }
-
     /// Free + reserved TAO on `coldkey`. Distinct from
     /// [`Self::get_coldkey_balance`] (reducible only) and from
     /// `Inspect::balance` (free only).
@@ -701,8 +405,6 @@ impl<T: Config> Pallet<T> {
         if !T::HotkeyOwnerPolicy::allows_coldkey_swap(old_coldkey, new_coldkey) {
             return Err((precheck(), Error::<T>::HotkeyOwnerPolicyViolation));
         }
-        // Reservation lookup (maps + TTL) charged on every admission path.
-        let reservation_weight = T::DbWeight::get().reads(3);
         Self::ensure_beta_basket_seed_idle().map_err(|e| (precheck(), e))?;
         // The beta escrow is protocol-owned custody for basket holdings. Swapping a
         // coldkey into it would create holdings without matching basket shares and
@@ -713,16 +415,10 @@ impl<T: Config> Pallet<T> {
         if Self::hotkey_account_exists(new_coldkey) {
             return Err((precheck(), Error::<T>::NewColdKeyIsHotkey));
         }
-        // Execute (and announce) must honor a live V2 reservation: only the
-        // reserving announcer may proceed. A competing legacy hash announce
-        // must not be able to merge stake/locks into the reserved destination
-        // and grief the victim with ActiveLockExists (Skeptic fid:fb099e4c).
-        Self::ensure_coldkey_swap_destination_reservable(old_coldkey, new_coldkey)
-            .map_err(|e| (precheck().saturating_add(reservation_weight), e))?;
         // Blocking locks on the destination (locked mass or residual conviction
-        // above dust) cannot be merged safely with source locks, and announce
-        // admission must stay read-only w.r.t. the destination — a third party
-        // can name any coldkey here. Bound the walk to the announce/execute
+        // above dust) cannot be merged safely with source locks, and swap
+        // admission must stay read-only w.r.t. the destination — the source
+        // can name any coldkey here. Bound the walk to the swap's
         // weight envelope. Fully exhausted dust rows are purged later inside
         // `swap_coldkey_locks` only. Retain the scanned count on every path so
         // later admission failures still charge this work.
@@ -776,7 +472,7 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::TooManyGammaDeposits,
             ));
         }
-        work.destination_has_funds = !Self::coldkey_total_balance(new_coldkey).is_zero()
+        let destination_has_funds = !Self::coldkey_total_balance(new_coldkey).is_zero()
             || Self::coldkey_has_gamma_balance(new_coldkey);
         work.destination_has_non_balance_policy_protection =
             Self::coldkey_has_non_balance_policy_protection_with_gamma(
@@ -785,7 +481,7 @@ impl<T: Config> Pallet<T> {
                 Some(old_coldkey),
             );
         work.destination_rejects_unsolicited_policy_import =
-            work.destination_has_non_balance_policy_protection || work.destination_has_funds;
+            work.destination_has_non_balance_policy_protection || destination_has_funds;
 
         let (owned_regs, queue_scan) = Self::coldkey_pending_registrations_bounded(old_coldkey);
         work.pending_registrations = owned_regs;
@@ -846,7 +542,7 @@ impl<T: Config> Pallet<T> {
         match work {
             None => precheck,
             // Non-admitted failures still performed dest-lock and/or queue scans —
-            // charge those axes so repeated announce/execute attempts cannot
+            // charge those axes so repeated swap attempts cannot
             // refund the recorded work (Skeptic fid:0ea40e68). Dest admission
             // reads Lock + SubnetOwnerHotkey + DecayingLock per row.
             Some(work) if !admitted => precheck.saturating_add(
@@ -876,40 +572,8 @@ impl<T: Config> Pallet<T> {
         let work = Self::check_coldkey_swap_destination(old_coldkey, new_coldkey)
             .map_err(|(done, error)| (done, DispatchError::from(error)))?;
 
-        Self::execute_swap_coldkey(
-            old_coldkey,
-            new_coldkey,
-            work,
-            ColdkeySwapPolicyImportMode::Direct,
-            true,
-        )
-        .map_err(|error| (Self::coldkey_swap_failed_weight(Some(work), true), error))
-    }
-
-    /// Announced V2 swaps pass the destination-presence snapshot recorded at
-    /// announcement. Legacy swaps pass `CurrentDestination` and evaluate the
-    /// destination at execution.
-    pub(crate) fn do_announced_coldkey_swap(
-        old_coldkey: &T::AccountId,
-        new_coldkey: &T::AccountId,
-        policy_import_mode: ColdkeySwapPolicyImportMode,
-        is_v2: bool,
-    ) -> Result<ColdkeySwapWork, (Weight, DispatchError)> {
-        let work = Self::check_coldkey_swap_destination(old_coldkey, new_coldkey)
-            .map_err(|(done, error)| (done, DispatchError::from(error)))?;
-
-        Self::execute_swap_coldkey(
-            old_coldkey,
-            new_coldkey,
-            work,
-            policy_import_mode,
-            is_v2
-                && !matches!(
-                    policy_import_mode,
-                    ColdkeySwapPolicyImportMode::PreV492V2 { .. }
-                ),
-        )
-        .map_err(|error| (Self::coldkey_swap_failed_weight(Some(work), true), error))
+        Self::execute_swap_coldkey(old_coldkey, new_coldkey, work)
+            .map_err(|error| (Self::coldkey_swap_failed_weight(Some(work), true), error))
     }
 
     /// The transactional body of a coldkey swap whose `work` was admitted.
@@ -917,8 +581,6 @@ impl<T: Config> Pallet<T> {
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
         work: ColdkeySwapWork,
-        policy_import_mode: ColdkeySwapPolicyImportMode,
-        reject_conflicting_lock_modes: bool,
     ) -> Result<ColdkeySwapWork, DispatchError> {
         // A self-swap moves nothing; running the merge body against one account
         // would drop state that the helpers take before re-checking the destination.
@@ -939,42 +601,11 @@ impl<T: Config> Pallet<T> {
                 // grants, flags, lineage, or staking associations (Skeptic
                 // fid:93e26a58 / fid:a2c90852). Only a blank rename target imports
                 // the source policy.
-                let import_source_preferences = match policy_import_mode {
-                    ColdkeySwapPolicyImportMode::Reject
-                    | ColdkeySwapPolicyImportMode::RejectPreferencesOnly { .. }
-                    | ColdkeySwapPolicyImportMode::RejectWithReservation { .. }
-                    | ColdkeySwapPolicyImportMode::PreV492V2 {
-                        import_source_policies: false,
-                        ..
-                    } => false,
-                    ColdkeySwapPolicyImportMode::IgnoreDestinationBalance
-                    | ColdkeySwapPolicyImportMode::PreV492V2 {
-                        reservation_live: true,
-                        ..
-                    } => !work.destination_has_non_balance_policy_protection,
-                    ColdkeySwapPolicyImportMode::Direct
-                    | ColdkeySwapPolicyImportMode::CurrentDestination
-                    | ColdkeySwapPolicyImportMode::PreV492V2 { .. } => {
-                        !work.destination_rejects_unsolicited_policy_import
-                    }
-                };
-                // Funds alone, TAO or gamma, do not establish Subtensor account state. A
-                // transfer during the delay must not prevent lock migration or clear source flags.
-                let preserve_destination_flags =
-                    policy_import_mode.preserve_destination_flags(&work);
+                let import_source_preferences = !work.destination_rejects_unsolicited_policy_import;
+                // Funds alone, TAO or gamma, do not establish Subtensor account state.
+                let preserve_destination_flags = work.destination_has_non_balance_policy_protection;
                 // Preserve the position's active terms independently of payment flags.
-                let retain_active_lock_terms = match policy_import_mode {
-                    ColdkeySwapPolicyImportMode::RejectPreferencesOnly { retain_lock_terms }
-                    | ColdkeySwapPolicyImportMode::RejectWithReservation { retain_lock_terms } => {
-                        retain_lock_terms
-                    }
-                    ColdkeySwapPolicyImportMode::Direct
-                    | ColdkeySwapPolicyImportMode::PreV492V2 {
-                        reservation_live: true,
-                        ..
-                    } => true,
-                    _ => !work.destination_has_funds,
-                } && Self::coldkey_can_retain_active_lock_terms(
+                let retain_active_lock_terms = Self::coldkey_can_retain_active_lock_terms(
                     new_coldkey,
                     saved_dest_flags,
                     work.destination_gamma_deposits != 0,
@@ -1025,7 +656,7 @@ impl<T: Config> Pallet<T> {
                     new_coldkey,
                     import_source_preferences,
                     retain_active_lock_terms,
-                    reject_conflicting_lock_modes,
+                    true,
                 )?;
 
                 // Clear source; restore the winning flags (dest when preserved).

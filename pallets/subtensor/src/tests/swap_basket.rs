@@ -12,7 +12,6 @@
     clippy::unwrap_used
 )]
 
-use crate::CheckColdkeySwap;
 use crate::extensions::SubtensorTransactionExtension;
 use crate::migrations::migrate_seed_beta_basket::kickoff_seed_beta_basket_v2;
 use crate::tests::claim_root::{
@@ -24,29 +23,26 @@ use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketClaimed, BasketConcentrationCap, BasketDailyTurnoverCap,
     BasketLiquidityCap, BasketRate, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradeRefillBlocks,
-    BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
-    DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, Error, Event, MAX_BASKET_SWAP_LEGS,
-    MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice,
-    SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake,
-    Uids,
+    BasketTradingEnabled, BasketTradingFrozen, DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake,
+    Error, Event, MAX_BASKET_SWAP_LEGS, MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn,
+    SubnetAlphaOut, SubnetFastMovingPrice, SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO,
+    SubnetTaoFlow, SubtokenEnabled, TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
 use frame_support::dispatch::DispatchResultWithPostInfo;
-use frame_support::traits::{ConstU32, ExtendedDispatchable, Get};
+use frame_support::traits::{ConstU32, Get};
 use frame_support::weights::Weight;
 use sp_core::U256;
 use sp_runtime::{
     BoundedVec,
-    traits::{DispatchInfoOf, Hash, TransactionExtension, TxBaseImplication},
+    traits::{DispatchInfoOf, TransactionExtension, TxBaseImplication},
     transaction_validity::{TransactionSource, TransactionValidityError, ValidTransaction},
 };
 use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::CustomTransactionError;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
-
-type HashingOf<T> = <T as frame_system::Config>::Hashing;
 
 /// Economic bound: a trade may only cost AMM fees and slippage, so NAV must stay within
 /// this percentage of its pre-trade value on deep pools.
@@ -654,41 +650,6 @@ fn test_swap_basket_rejects_while_seed_migration_in_progress() {
             swap(&fund, fund.netuid_a, fund.netuid_b, TRADE),
             Error::<Test>::BetaBasketSeedInProgress
         );
-    });
-}
-
-/// The `CheckColdkeySwap` dispatch extension refuses the trade while the signing coldkey
-/// has a swap announced (the same guard every other signed call gets).
-#[test]
-fn test_swap_basket_rejects_while_coldkey_swap_announced() {
-    new_test_ext(1).execute_with(|| {
-        let fund = setup_fund();
-        let call = RuntimeCall::SubtensorModule(crate::Call::swap_basket {
-            hotkey: fund.hotkey,
-            origin_netuid: fund.netuid_a,
-            destination_netuid: fund.netuid_b,
-            amount: TRADE.into(),
-            min_amount_out: 0,
-        });
-        let dispatch = |call: RuntimeCall| {
-            <CheckColdkeySwap<Test> as ExtendedDispatchable<RuntimeCall>>::dispatch_with_extension(
-                RuntimeOrigin::signed(fund.coldkey),
-                call,
-            )
-        };
-
-        let hash = HashingOf::<Test>::hash_of(&U256::from(42));
-        ColdkeySwapAnnouncements::<Test>::insert(fund.coldkey, (System::block_number(), hash));
-        let held = escrow_alpha(&fund.hotkey, fund.netuid_a);
-        assert_eq!(
-            dispatch(call.clone()).unwrap_err().error,
-            Error::<Test>::ColdkeySwapAnnounced.into()
-        );
-        assert_eq!(escrow_alpha(&fund.hotkey, fund.netuid_a), held);
-
-        ColdkeySwapAnnouncements::<Test>::remove(fund.coldkey);
-        assert_ok!(dispatch(call));
-        assert_eq!(escrow_alpha(&fund.hotkey, fund.netuid_a), held - TRADE);
     });
 }
 

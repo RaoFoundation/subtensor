@@ -93,19 +93,8 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Refuses another coldkey opening a deposit for `coldkey` once it holds
-    /// [`crate::MAX_THIRD_PARTY_GAMMA_DEPOSITS`] across subnets, or while its coldkey swap is
-    /// announced or disputed, or it is reserved as a swap destination. During a swap the coldkey
-    /// cannot close deposits, and more of them could make the swap too heavy to execute.
+    /// [`crate::MAX_THIRD_PARTY_GAMMA_DEPOSITS`] across subnets.
     fn ensure_third_party_gamma_deposit_can_open(coldkey: &T::AccountId) -> DispatchResult {
-        ensure!(
-            !ColdkeySwapDisputes::<T>::contains_key(coldkey),
-            Error::<T>::ColdkeySwapDisputed
-        );
-        ensure!(
-            !ColdkeySwapAnnouncements::<T>::contains_key(coldkey),
-            Error::<T>::ColdkeySwapAnnounced
-        );
-        Self::ensure_account_not_reserved_as_coldkey_swap_destination(coldkey)?;
         ensure!(
             Self::coldkey_gamma_deposit_count(coldkey) < crate::MAX_THIRD_PARTY_GAMMA_DEPOSITS,
             Error::<T>::TooManyGammaDeposits

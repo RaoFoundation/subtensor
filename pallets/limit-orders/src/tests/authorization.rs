@@ -229,9 +229,6 @@ fn approved_order_uses_owner_authority_and_keeps_legacy_protection() {
             ),
             Error::<Test>::OrderSignerFrozen
         );
-        FrozenOrderSigner::set(Some(alice()));
-        assert_noop!(execute(approved.clone()), Error::<Test>::OrderSignerFrozen);
-        FrozenOrderSigner::set(None);
         assert_ok!(execute(approved.clone()));
         assert_eq!(
             LimitOrders::order_status(&alice(), Some(7), id),
@@ -389,39 +386,6 @@ fn netted_outcome(account_approved: bool) -> (Vec<SwapCall>, u64, u64, u64) {
 #[test]
 fn account_approved_netted_fills_have_identical_economics_to_legacy() {
     assert_eq!(netted_outcome(true), netted_outcome(false));
-}
-
-#[test]
-fn netted_approved_orders_recheck_freeze() {
-    new_test_ext().execute_with(|| {
-        prepare();
-        let approved = AuthorizedOrder {
-            nonce: 0,
-            order: order(),
-            authorization: OrderAuthorization::AccountApproved,
-            partial_fill: None,
-        };
-        assert_ok!(LimitOrders::authorize_order(
-            RuntimeOrigin::signed(alice()),
-            approved.order.clone().with_nonce(0).unwrap()
-        ));
-        FrozenOrderSigner::set(Some(alice()));
-        assert_noop!(
-            LimitOrders::execute_batched_orders(
-                RuntimeOrigin::signed(charlie()),
-                netuid(),
-                unified_orders(vec![approved.clone()].try_into().unwrap())
-            ),
-            Error::<Test>::OrderSignerFrozen
-        );
-        FrozenOrderSigner::set(None);
-
-        assert_ok!(LimitOrders::execute_batched_orders(
-            RuntimeOrigin::signed(charlie()),
-            netuid(),
-            unified_orders(vec![approved].try_into().unwrap())
-        ));
-    });
 }
 
 fn unified_orders(

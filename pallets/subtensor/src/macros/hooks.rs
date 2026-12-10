@@ -169,8 +169,6 @@ mod hooks {
                 .saturating_add(migrations::migrate_remove_unknown_neuron_axon_cert_prom::migrate_remove_unknown_neuron_axon_cert_prom::<T>())
                 // Fix staking hot keys
                 .saturating_add(migrations::migrate_fix_staking_hot_keys::migrate_fix_staking_hot_keys::<T>())
-                // Migrate coldkey swap scheduled to announcements
-                .saturating_add(migrations::migrate_coldkey_swap_scheduled_to_announcements::migrate_coldkey_swap_scheduled_to_announcements::<T>())
                 // Migration for new Neuron Registration
                 .saturating_add(migrations::migrate_clear_deprecated_registration_maps::migrate_clear_deprecated_registration_maps::<T>())
                 // Migrate fix bad hk swap
@@ -231,6 +229,8 @@ mod hooks {
                 .saturating_add(migrations::migrate_one_lock_bucket_per_hotkey::migrate_one_lock_bucket_per_hotkey::<T>())
                 // Drop the spender from gamma deposits and services; a deposit's hotkey spends it.
                 .saturating_add(migrations::migrate_drop_gamma_spenders::migrate_drop_gamma_spenders::<T>())
+                // Remove coldkey swap announcements, disputes and their delays; swaps are immediate.
+                .saturating_add(migrations::migrate_remove_coldkey_swap_announcements::migrate_remove_coldkey_swap_announcements::<T>())
                 // Schedule the large storage-GC sweep. Actual work is bounded by the remaining
                 // on_idle weight over subsequent blocks.
                 .saturating_add(migrations::migrate_storage_bloat_v2::kickoff_storage_bloat_cleanup::<T>())

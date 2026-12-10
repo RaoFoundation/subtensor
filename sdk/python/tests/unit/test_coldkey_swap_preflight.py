@@ -3,9 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bittensor._transport.errors import StorageFunctionNotFound
 from bittensor.intents import SwapColdkey
-from bittensor.reads.accounts import coldkey_swap_announcement
 from bittensor.sp_core import ss58_encode
 
 SOURCE = ss58_encode(bytes([1] * 32))
@@ -33,38 +31,27 @@ async def test_swap_preflight_compares_account_identity():
 
 
 @pytest.mark.asyncio
-async def test_swap_preflight_displays_destination_and_blocks_a_recovery_locked_origin():
+async def test_swap_preflight_displays_destination_balance_and_cost():
     chain = SimpleNamespace(
         block_hash=AsyncMock(return_value="head"),
-        query=AsyncMock(side_effect=[None, 0, {"data": {"free": 7, "reserved": 8}}]),
-        constant=AsyncMock(return_value=100_000_000),
+        query=AsyncMock(return_value={"data": {"free": 7, "reserved": 8}}),
+        constant=AsyncMock(side_effect=[100_000_000, None]),
+        storage_exists=AsyncMock(return_value=False),
+        query_map=AsyncMock(return_value=[]),
     )
     preview = await SwapColdkey(DESTINATION).preflight(chain, SOURCE, SOURCE)
-    assert preview.blocks == ["the source has a swap announcement, dispute, or recovery lock"]
+    assert preview.blocks == []
     assert preview.facts == [
         ("Key swap cost", "τ0.100000000 recycled on success"),
         ("Destination free TAO", "τ0.000000007"),
         ("Destination reserved TAO", "τ0.000000008"),
     ]
-    chain.query.assert_any_await("SubtensorModule", "ColdkeySwapDisputes", [SOURCE], "head")
 
 
-@pytest.mark.asyncio
-async def test_swap_status_after_storage_retirement_and_on_rpc_failure():
-    view = SimpleNamespace(query=AsyncMock(side_effect=StorageFunctionNotFound("retired")))
-    view.at = AsyncMock(return_value=view)
-    assert await coldkey_swap_announcement(view, SOURCE) is None
-    view.query.side_effect = OSError("RPC unavailable")
-    with pytest.raises(OSError, match="RPC unavailable"):
-        await coldkey_swap_announcement(view, SOURCE)
-
-
-async def test_swap_preflight_detects_hotkey_escrow_and_live_reservation():
+async def test_swap_preflight_detects_hotkey_and_escrow():
     chain = SimpleNamespace(
         storage_exists=AsyncMock(return_value=True),
-        query=AsyncMock(side_effect=[DESTINATION, (10, "0x00"), 5]),
         constant=AsyncMock(return_value="0x73756274656e7372"),
-        block_number=AsyncMock(return_value=15),
         query_map=AsyncMock(return_value=[((1, SOURCE), {"locked_mass": 100})]),
     )
     escrow = ss58_encode((b"modlsubtensrbeta/esc").ljust(32, b"\0"))
@@ -74,7 +61,6 @@ async def test_swap_preflight_detects_hotkey_escrow_and_live_reservation():
     assert blocks == [
         "the destination is a registered hotkey",
         "the destination is the protocol's beta escrow account",
-        "the destination is reserved by another coldkey's swap announcement",
     ]
     assert warnings == []
 

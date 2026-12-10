@@ -176,9 +176,8 @@ key can spend until the receiver's coldkey deposits it.
 
 Another coldkey can open a deposit for a coldkey only while it holds fewer than
 32 across all subnets, its own included, so others never take more than half of
-its 64 on a subnet, and not while its coldkey swap is announced or disputed, or
-while it is the reserved destination of one. Sending to a deposit that is
-already open, or to a balance, is not limited.
+its 64 on a subnet. Sending to a deposit that is already open, or to a balance,
+is not limited.
 
 ```bash
 btcli gamma transfer --netuid 1 --dest-coldkey THEIR_COLDKEY --origin-hotkey HOTKEY \
@@ -327,8 +326,6 @@ EVM accounts and contracts mint, hold, move, send and spend gamma through the
   spent at its services, and holders receive nothing.
 - Spent gamma pays the service nothing on chain: the burned alpha's value
   accrues to the subnet's alpha holders.
-- While a coldkey swap is announced, the coldkey's gamma calls are refused, but
-  its deposits' hotkeys keep spending.
 - A hotkey swap moves the coldkey's deposit at the old hotkey on each subnet it
   swaps to the new hotkey, as a move of the whole balance, or pauses it if the
   new hotkey holds another coldkey's deposit there. A deposit of the coldkey's

@@ -741,18 +741,6 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn sudo_set_coldkey_swap_announcement_delay() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, 100u32.into());
-    }
-
-    #[benchmark]
-    fn sudo_set_coldkey_swap_reannouncement_delay() {
-        #[extrinsic_call]
-        _(RawOrigin::Root, 100u32.into());
-    }
-
-    #[benchmark]
     fn sudo_set_dissolve_network_schedule_duration() {
         #[extrinsic_call]
         _(RawOrigin::Root, 100u32.into());

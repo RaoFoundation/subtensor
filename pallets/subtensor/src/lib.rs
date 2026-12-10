@@ -1589,18 +1589,6 @@ pub mod pallet {
         ConsensusMode::Auto
     }
 
-    /// Default value for coldkey swap announcement delay.
-    #[pallet::type_value]
-    pub fn DefaultColdkeySwapAnnouncementDelay<T: Config>() -> BlockNumberFor<T> {
-        T::InitialColdkeySwapAnnouncementDelay::get()
-    }
-
-    /// Default value for coldkey swap reannouncement delay.
-    #[pallet::type_value]
-    pub fn DefaultColdkeySwapReannouncementDelay<T: Config>() -> BlockNumberFor<T> {
-        T::InitialColdkeySwapReannouncementDelay::get()
-    }
-
     /// Default value for applying pending items (e.g. childkeys).
     #[pallet::type_value]
     pub fn DefaultPendingCooldown<T: Config>() -> u64 {
@@ -2234,46 +2222,6 @@ pub mod pallet {
         Vec<T::AccountId>,
         ValueQuery,
     >;
-
-    /// The delay after an announcement before a coldkey swap can be performed.
-    #[pallet::storage]
-    pub type ColdkeySwapAnnouncementDelay<T: Config> =
-        StorageValue<_, BlockNumberFor<T>, ValueQuery, DefaultColdkeySwapAnnouncementDelay<T>>;
-
-    /// The delay after the initial delay has passed before a new announcement can be made.
-    #[pallet::storage]
-    pub type ColdkeySwapReannouncementDelay<T: Config> =
-        StorageValue<_, BlockNumberFor<T>, ValueQuery, DefaultColdkeySwapReannouncementDelay<T>>;
-
-    /// A map of the coldkey swap announcements from a coldkey
-    /// to the block number the coldkey swap can be performed.
-    #[pallet::storage]
-    pub type ColdkeySwapAnnouncements<T: Config> =
-        StorageMap<_, Twox64Concat, T::AccountId, (BlockNumberFor<T>, T::Hash), OptionQuery>;
-
-    /// Destination account reserved by an in-flight coldkey-swap announcement.
-    ///
-    /// Announce takes the destination in cleartext so it can be validated before
-    /// the fee; without a reservation a third party could register that address
-    /// as their hotkey during the delay and force `NewColdKeyIsHotkey` at execute,
-    /// repeatedly delaying recovery while the source stays announcement-restricted.
-    #[pallet::storage]
-    pub type ColdkeySwapDestinationReservations<T: Config> =
-        StorageMap<_, Twox64Concat, T::AccountId, T::AccountId, OptionQuery>;
-
-    /// Reverse index of [`ColdkeySwapDestinationReservations`]: announcer → reserved
-    /// destination, so reannounce / clear / execute can free the prior reservation
-    /// without scanning.
-    #[pallet::storage]
-    pub type ColdkeySwapReservedDestination<T: Config> =
-        StorageMap<_, Twox64Concat, T::AccountId, T::AccountId, OptionQuery>;
-
-    /// A map of the coldkey swap disputes from a coldkey to the
-    /// block number the coldkey swap was disputed. Zero means root cleared the
-    /// dispute but retained the recovery lock; a successful swap or full root reset releases it.
-    #[pallet::storage]
-    pub type ColdkeySwapDisputes<T: Config> =
-        StorageMap<_, Twox64Concat, T::AccountId, BlockNumberFor<T>, OptionQuery>;
 
     /// DMAP ( hot, netuid ) --> alpha | Returns the total amount of alpha a hotkey owns.
     #[pallet::storage]
@@ -4392,14 +4340,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type PendingChildKeyCooldown<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultPendingChildKeyCooldown<T>>;
-
-    /// V2 announcement-time decision for ignoring unsolicited destination balance
-    /// when deciding whether to import the source auto-stake policy. The privilege
-    /// is honored only while the matching destination reservation remains live.
-    /// Legacy hash-only announcements have no entry.
-    #[pallet::storage]
-    pub type ColdkeySwapV2PolicySnapshots<T: Config> =
-        StorageMap<_, Twox64Concat, T::AccountId, bool, OptionQuery>;
 
     /// MAP ( hotkey ) --> block_number | Last block at which `hotkey` was disassociated
     /// from its coldkey. Used at pending-child activation to invalidate any incoming

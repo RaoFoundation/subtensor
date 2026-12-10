@@ -74,15 +74,11 @@ pub(crate) trait PrecompileHandleExt: PrecompileHandle {
         origin: RawOrigin<R::AccountId>,
     ) -> EvmResult<()>
     where
-        R: frame_system::Config
-            + pallet_evm::Config
-            + pallet_subtensor::Config
-            + pallet_shield::Config
-            + pallet_subtensor_proxy::Config,
+        R: frame_system::Config + pallet_evm::Config,
         <R as frame_system::Config>::RuntimeCall: From<Call>,
         <R as frame_system::Config>::RuntimeCall:
             GetDispatchInfo + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
-        <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>> + Clone,
+        <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>>,
     {
         let call = <R as frame_system::Config>::RuntimeCall::from(call);
         let info = GetDispatchInfo::get_dispatch_info(&call);
@@ -104,15 +100,11 @@ pub(crate) trait PrecompileHandleExt: PrecompileHandle {
         coldkey: R::AccountId,
     ) -> EvmResult<()>
     where
-        R: frame_system::Config
-            + pallet_evm::Config
-            + pallet_subtensor::Config
-            + pallet_shield::Config
-            + pallet_subtensor_proxy::Config,
+        R: frame_system::Config + pallet_evm::Config + pallet_subtensor::Config,
         <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>,
         <R as frame_system::Config>::RuntimeCall:
             GetDispatchInfo + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
-        <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>> + Clone,
+        <R as frame_system::Config>::RuntimeOrigin: From<RawOrigin<R::AccountId>>,
     {
         let walks = pallet_subtensor::Pallet::<R>::declared_staking_hotkeys_walks(&call);
         let call = <R as frame_system::Config>::RuntimeCall::from(call);

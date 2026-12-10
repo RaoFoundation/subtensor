@@ -139,12 +139,6 @@ class SubtensorModule:
     OwnedHotkeys = Item('SubtensorModule', 'OwnedHotkeys', 'Vec<AccountId32>')
     AutoStakeDestination = Item('SubtensorModule', 'AutoStakeDestination', 'AccountId32')
     AutoStakeDestinationColdkeys = Item('SubtensorModule', 'AutoStakeDestinationColdkeys', 'Vec<AccountId32>')
-    ColdkeySwapAnnouncementDelay = Item('SubtensorModule', 'ColdkeySwapAnnouncementDelay', 'u32')
-    ColdkeySwapReannouncementDelay = Item('SubtensorModule', 'ColdkeySwapReannouncementDelay', 'u32')
-    ColdkeySwapAnnouncements = Item('SubtensorModule', 'ColdkeySwapAnnouncements', '(u32, H256)')
-    ColdkeySwapDestinationReservations = Item('SubtensorModule', 'ColdkeySwapDestinationReservations', 'AccountId32')
-    ColdkeySwapReservedDestination = Item('SubtensorModule', 'ColdkeySwapReservedDestination', 'AccountId32')
-    ColdkeySwapDisputes = Item('SubtensorModule', 'ColdkeySwapDisputes', 'u32')
     TotalHotkeyAlpha = Item('SubtensorModule', 'TotalHotkeyAlpha', 'AlphaBalance')
     TotalAlphaStaked = Item('SubtensorModule', 'TotalAlphaStaked', 'AlphaBalance')
     TotalHotkeyAlphaLastEpoch = Item('SubtensorModule', 'TotalHotkeyAlphaLastEpoch', 'AlphaBalance')
@@ -394,7 +388,6 @@ class SubtensorModule:
     AutoParentDelegationEnabled = Item('SubtensorModule', 'AutoParentDelegationEnabled', 'bool')
     HasMigrationRun = Item('SubtensorModule', 'HasMigrationRun', 'bool')
     PendingChildKeyCooldown = Item('SubtensorModule', 'PendingChildKeyCooldown', 'u64')
-    ColdkeySwapV2PolicySnapshots = Item('SubtensorModule', 'ColdkeySwapV2PolicySnapshots', 'bool')
     HotkeyDisassociatedAt = Item('SubtensorModule', 'HotkeyDisassociatedAt', 'u64')
 
 class Sudo:

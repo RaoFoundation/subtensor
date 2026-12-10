@@ -259,13 +259,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InsufficientGammaBalance": _C.INSUFFICIENT_BALANCE,
     "GammaDepositDailySpendCapExceeded": _C.LIMIT_EXCEEDED,
     "ServiceDoesNotExist": _C.NOT_FOUND,
-    # Pending announcement blocks nearly all signed calls until the swap is
-    # executed or the announcement is cleared (guards/check_coldkey_swap.rs).
-    # Bucketed as disabled (feature/path blocked), not already_exists.
     "ColdkeySwapAnnounced": _C.DISABLED,
-    # The account is frozen because its pending coldkey swap is disputed; all
-    # signed calls are blocked until root resolves it via reset_coldkey_swap
-    # (guards/check_coldkey_swap.rs). Waiting does not help, so not too_early.
     "ColdkeySwapDisputed": _C.DISABLED,
     "ColdkeySwapClearTooEarly": _C.TOO_EARLY,
     "DisabledTemporarily": _C.DISABLED,

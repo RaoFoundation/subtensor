@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: balances_force_adjust_total_issuance
 expression: fee
 ---
-43427
+28427

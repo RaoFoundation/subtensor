@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: balances_burn
 expression: fee
 ---
-47269
+32269

@@ -359,15 +359,15 @@ class TestAddressResolution:
     def test_raw_call_uses_canonical_saved_multisig_resolution(self, fake, wallet_dir):
         config.add_multisig({"name": "treasury", "threshold": 1, "signatories": [BOB]})
         app_ctx = self.app_context(wallet_dir)
-        expected = app_ctx.resolve_address_ref("new_coldkey", "treasury")
+        expected = app_ctx.resolve_address_ref("destination_coldkey", "treasury")
 
         params = resolve_builder_params(
             app_ctx,
-            "SubtensorModule.schedule_swap_coldkey",
-            {"new_coldkey": "treasury"},
+            "SubtensorModule.swap_coldkey",
+            {"destination_coldkey": "treasury"},
         )
 
-        assert params["new_coldkey"] == expected.address
+        assert params["destination_coldkey"] == expected.address
         assert expected.source == "saved multisig 'treasury'"
 
     def test_raw_call_does_not_guess_arbitrary_string_lists_are_accounts(self, fake, wallet_dir):

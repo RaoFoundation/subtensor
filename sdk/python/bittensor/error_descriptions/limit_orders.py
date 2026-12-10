@@ -129,8 +129,9 @@ DESCRIPTIONS: dict[str, str] = {
         "`expires_at`. The signer may prune at any time; anyone may prune only after expiry."
     ),
     "OrderSignerFrozen": (
-        "The order owner is temporarily prohibited from moving funds, so the order cannot be "
-        "executed. Retry once the owner's freeze has lifted."
+        "The order owner is a protected hashed account, so its classical signature cannot "
+        "authorize the order. Authorize it from the owner's account with "
+        "`LimitOrders.authorize_order` (`btcli tx authorize-order`) instead."
     ),
     "OrderNonceUsed": (
         "The nonce was already used or names different order bytes. For a new approval, "

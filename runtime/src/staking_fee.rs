@@ -113,7 +113,6 @@ pub fn fee_weight_cap_459(call: &RuntimeCall) -> Option<Weight> {
             SubtensorCall::swap_hotkey { .. } | SubtensorCall::swap_hotkey_v2 { .. } => {
                 672_080_000_000
             }
-            SubtensorCall::swap_coldkey_announced { .. } => 26_760_000_000,
             SubtensorCall::terminate_lease { .. } => 64_056_000_937,
             SubtensorCall::stake_into_basket { .. } => 147_420_000_000,
             SubtensorCall::claim_root { .. } | SubtensorCall::claim_root_with_hotkey { .. } => {
@@ -415,9 +414,7 @@ mod tests {
     }
 
     fn remove_base() -> Weight {
-        <Runtime as pallet_subtensor::Config>::WeightInfo::remove_stake().saturating_add(
-            <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension(),
-        )
+        <Runtime as pallet_subtensor::Config>::WeightInfo::remove_stake()
     }
 
     fn scan(keys: u64) -> Weight {
@@ -435,10 +432,6 @@ mod tests {
         RuntimeCall::SubtensorModule(SubtensorCall::claim_root {
             subnets: Default::default(),
         })
-    }
-
-    fn extension() -> Weight {
-        <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension()
     }
 
     /// Each claim call with the envelope its dispatch declares. The single-hotkey claim
@@ -481,8 +474,9 @@ mod tests {
                             dest: signer().into(),
                             value: Balance::new(1_000_000_000_000),
                         }),
-                        RuntimeCall::System(frame_system::Call::remark {
-                            remark: vec![0; 1024],
+                        RuntimeCall::Balances(pallet_balances::Call::transfer_allow_death {
+                            dest: signer().into(),
+                            value: Balance::new(1),
                         }),
                     ],
                 });
@@ -582,7 +576,7 @@ mod tests {
                 assert!(fee_weight.all_lte(declared));
                 assert!(fee_weight.ref_time() < declared.ref_time());
                 let info = call.get_dispatch_info();
-                assert_eq!(info.call_weight, declared.saturating_add(extension()));
+                assert_eq!(info.call_weight, declared);
 
                 let discount = discount(&call);
                 assert_eq!(discount, declared.saturating_sub(fee_weight));
@@ -590,7 +584,7 @@ mod tests {
                 assert_eq!(Runtime::fee_discount_overhead(&call), Weight::zero());
 
                 let expected_info = DispatchInfo {
-                    call_weight: fee_weight.saturating_add(extension()),
+                    call_weight: fee_weight,
                     ..info
                 };
                 let quote = query_info(&call, &info, 100, false);
@@ -622,7 +616,6 @@ mod tests {
             assert_eq!(
                 empty_info.call_weight,
                 SubtensorModule::root_claim_hotkey_min_declared_weight()
-                    .saturating_add(extension())
             );
 
             // A fund with 200 queued dividend credits declares much more.
@@ -635,18 +628,17 @@ mod tests {
             }
             let large_info = call.get_dispatch_info();
             assert!(large_info.call_weight.ref_time() > empty_info.call_weight.ref_time() * 20);
-            assert!(large_info.call_weight.all_lte(
-                SubtensorModule::root_claim_hotkey_declared_weight().saturating_add(extension())
-            ));
+            assert!(
+                large_info
+                    .call_weight
+                    .all_lte(SubtensorModule::root_claim_hotkey_declared_weight())
+            );
             let large_quote = query_info(&call, &large_info, 100, false);
             assert_eq!(large_quote.weight, large_info.total_weight());
             assert_eq!(large_quote.partial_fee, empty_quote.partial_fee);
             assert_eq!(
                 discount(&call),
-                large_info
-                    .call_weight
-                    .saturating_sub(extension())
-                    .saturating_sub(fee_weight)
+                large_info.call_weight.saturating_sub(fee_weight)
             );
         });
     }
@@ -879,7 +871,7 @@ mod tests {
                 for (call, declared, fee_weight) in basket_cases() {
                     assert!(fee_weight.all_lt(declared));
                     let info = call.get_dispatch_info();
-                    assert_eq!(info.call_weight, declared.saturating_add(extension()));
+                    assert_eq!(info.call_weight, declared);
 
                     let discount = discount(&call);
                     assert_eq!(discount, declared.saturating_sub(fee_weight));
@@ -887,7 +879,7 @@ mod tests {
                     assert_eq!(Runtime::fee_discount_overhead(&call), Weight::zero());
 
                     let expected_info = DispatchInfo {
-                        call_weight: capped(&call, fee_weight.saturating_add(extension())),
+                        call_weight: capped(&call, fee_weight),
                         ..info
                     };
                     let quote = query_info(&call, &info, 100, false);
@@ -1123,14 +1115,18 @@ mod tests {
                 pallet_subtensor::TotalNetworks::<Runtime>::put(networks);
                 let legs = u64::from(networks).min(16);
                 let declared = call.get_dispatch_info().call_weight;
-                let fee_weight = capped(&call, declared.saturating_sub(per_walk.saturating_mul(legs)));
+                let fee_weight = capped(
+                    &call,
+                    declared.saturating_sub(per_walk.saturating_mul(legs)),
+                );
                 assert_eq!(discount(&call), declared.saturating_sub(fee_weight));
-                assert!(fee_weight.ref_time() <= 225_000_000, "unstake_all bills at most its 459 weight");
+                assert!(
+                    fee_weight.ref_time() <= 225_000_000,
+                    "unstake_all bills at most its 459 weight"
+                );
                 assert_eq!(
                     call.get_dispatch_info().call_weight,
-                    SubtensorModule::unstake_all_declared_weight_for(&signer()).saturating_add(
-                        <Runtime as pallet_subtensor::Config>::WeightInfo::check_coldkey_swap_extension(),
-                    )
+                    SubtensorModule::unstake_all_declared_weight_for(&signer())
                 );
             }
         });

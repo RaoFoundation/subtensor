@@ -1,9 +1,4 @@
-"""Coldkey swap: migrate everything a coldkey owns to a new coldkey in one call.
-
-New announcements are closed. A swap announced earlier is still finished with
-``swap_coldkey_announced``, and can be cleared or disputed; a V2 announcement's
-destination reservation can be released.
-"""
+"""Coldkey swap: migrate everything a coldkey owns to a new coldkey in one call."""
 
 from __future__ import annotations
 
@@ -30,15 +25,8 @@ SWAP_RUNTIME_UNAVAILABLE = (
 async def swap_destination_preflight(
     substrate, destination: str, source: str | None, block_hash: str
 ) -> tuple[list[str], list[str]]:
-    async def destination_state(item):
-        try:
-            return await substrate.query("SubtensorModule", item, [destination], block_hash)
-        except StorageFunctionNotFound:
-            return None
-
-    owner, reservation, pallet_id = await asyncio.gather(
+    owner, pallet_id = await asyncio.gather(
         substrate.storage_exists("SubtensorModule", "Owner", [destination], block_hash),
-        destination_state("ColdkeySwapDestinationReservations"),
         substrate.constant("SubtensorModule", "SubtensorPalletId", block_hash),
     )
     blocks, warnings = [], []
@@ -50,18 +38,6 @@ async def swap_destination_preflight(
         escrow = (b"modl" + raw_bytes(pallet_id) + b"beta/esc").ljust(32, b"\0")
         if ss58_decode(destination) == escrow:
             blocks.append("the destination is the protocol's beta escrow account")
-    if reservation and source is None:
-        warnings.append("check whether the nested swap origin owns the destination reservation")
-    elif reservation and source is not None and ss58_decode(reservation) != ss58_decode(source):
-        announcement, ttl, best = await asyncio.gather(
-            substrate.query(
-                "SubtensorModule", "ColdkeySwapAnnouncements", [reservation], block_hash
-            ),
-            substrate.query("SubtensorModule", "ColdkeySwapReannouncementDelay", [], block_hash),
-            substrate.block_number(),
-        )
-        if announcement and best <= int(announcement[0]) + int(ttl):
-            blocks.append("the destination is reserved by another coldkey's swap announcement")
     try:
         locks = await substrate.query_map("SubtensorModule", "Lock", [destination], block_hash)
     except StorageFunctionNotFound:
@@ -143,16 +119,7 @@ class SwapColdkey(Intent):
             return preview
 
         block_hash = await substrate.block_hash()
-
-        async def swap_state(item):
-            try:
-                return await substrate.query("SubtensorModule", item, [dispatch_origin], block_hash)
-            except StorageFunctionNotFound:
-                return None
-
-        announcement, dispute, account, cost = await asyncio.gather(
-            swap_state("ColdkeySwapAnnouncements"),
-            swap_state("ColdkeySwapDisputes"),
+        account, cost = await asyncio.gather(
             substrate.query("System", "Account", [self.new_coldkey_ss58], block_hash),
             substrate.constant("SubtensorModule", "KeySwapCost", block_hash),
         )
@@ -164,14 +131,11 @@ class SwapColdkey(Intent):
         ]
         preview.facts.extend(facts)
         preview.effects.extend(f"{key}: {value}" for key, value in facts)
-        if announcement is not None or dispute is not None:
-            preview.blocks.append("the source has a swap announcement, dispute, or recovery lock")
-        else:
-            blocks, warnings = await swap_destination_preflight(
-                substrate, self.new_coldkey_ss58, dispatch_origin, block_hash
-            )
-            preview.blocks.extend(blocks)
-            preview.warnings.extend(warnings)
+        blocks, warnings = await swap_destination_preflight(
+            substrate, self.new_coldkey_ss58, dispatch_origin, block_hash
+        )
+        preview.blocks.extend(blocks)
+        preview.warnings.extend(warnings)
         return preview
 
     def summary(self) -> str:
@@ -190,131 +154,3 @@ class SwapColdkey(Intent):
 
     def affects_all_subnets(self) -> bool:
         return True
-
-
-@register
-@dataclass
-class SwapColdkeyAnnounced(Intent):
-    """Execute a previously announced coldkey swap (after the delay has passed).
-
-    Finishes a swap announced before announcements closed: confirms the new
-    coldkey and moves everything the signing coldkey owns — balance, stake, and subnet ownership
-    — to it (merging with any assets already on the destination). Irreversible
-    once included. The revealed key must hash to exactly what
-    the announcement committed to, and the call fails if the
-    announcement delay has not elapsed, no announcement exists, or the swap
-    is frozen by a dispute. After it succeeds, the old coldkey is empty; all
-    future operations sign with the new coldkey.
-    """
-
-    op = "swap_coldkey_announced"
-    signer = "coldkey"
-    wraps = (("SubtensorModule", "swap_coldkey_announced"),)
-
-    new_coldkey_ss58: str = field(
-        metadata={
-            "help": "Coldkey receiving everything; must match the previously announced "
-            "hash exactly."
-        }
-    )
-
-    async def build(self, substrate, wallet: Any):
-        return await substrate.compose(
-            calls.SubtensorModule.swap_coldkey_announced(new_coldkey=self.new_coldkey_ss58)
-        )
-
-    def summary(self) -> str:
-        return f"SWAP coldkey to {self.new_coldkey_ss58} (moves all ownership)"
-
-    async def warnings(self, substrate, signer_address: str) -> list[str]:
-        return [
-            "irreversible: balance, stake, and subnet ownership move to the new coldkey",
-            "the new coldkey must match the announced hash exactly",
-        ]
-
-    def affects_all_subnets(self) -> bool:
-        return True
-
-
-@register
-@dataclass
-class ClearColdkeySwapAnnouncement(Intent):
-    """Cancel a pending coldkey swap announcement (after the reannouncement delay).
-
-    Withdraws this coldkey's own pending swap announcement so the swap can no
-    longer be executed — use it if you announced to the wrong key or changed
-    your mind. Only clearable once the current block reaches the swap's
-    execute block plus the reannouncement delay — i.e. roughly the
-    announcement delay (~5 days) PLUS the reannouncement delay (~1 day) after
-    announcing — so it cannot be used to rapidly cycle announcements. Nothing
-    moves; use ``swap_coldkey`` for a new swap, since announcements are closed. If the
-    announcement was made by an attacker, ``dispute_coldkey_swap`` is the
-    right call instead.
-    """
-
-    op = "clear_coldkey_swap_announcement"
-    signer = "coldkey"
-    wraps = (("SubtensorModule", "clear_coldkey_swap_announcement"),)
-
-    async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.SubtensorModule.clear_coldkey_swap_announcement())
-
-    def summary(self) -> str:
-        return "clear the pending coldkey swap announcement"
-
-
-@register
-@dataclass
-class DisputeColdkeySwap(Intent):
-    """Freeze this coldkey entirely until root resolves the dispute.
-
-    The recovery path for a compromised coldkey: if a swap was announced on
-    your coldkey that you did not initiate, disputing freezes the account
-    entirely — the chain rejects ALL signed extrinsics from it, including
-    executing the swap, clearing the announcement, or disputing again — until
-    root clears the state via ``reset_coldkey_swap``. Sign it from the
-    affected coldkey itself. It does not cancel the announcement or move
-    anything — it locks the situation so an attacker cannot complete the
-    takeover while governance investigates; only root can unfreeze. Use
-    ``clear_coldkey_swap_announcement`` instead to withdraw an announcement
-    you made yourself.
-    """
-
-    op = "dispute_coldkey_swap"
-    signer = "coldkey"
-    wraps = (("SubtensorModule", "dispute_coldkey_swap"),)
-
-    async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.SubtensorModule.dispute_coldkey_swap())
-
-    def summary(self) -> str:
-        return "dispute the pending coldkey swap (freezes it for governance)"
-
-    async def warnings(self, substrate, signer_address: str) -> list[str]:
-        return ["blocks the swap until the triumvirate resolves the dispute"]
-
-
-@register
-@dataclass
-class ReleaseOwnColdkeySwapDestinationReservation(Intent):
-    """Free a coldkey-swap destination reservation that names this account.
-
-    Announce exclusively reserves its destination so a third party cannot
-    register that address as a hotkey during the delay. If someone else
-    announced a swap into your coldkey (or you no longer want the hold), sign
-    this from the reserved destination to drop exclusivity. The announcer's
-    announcement may still exist; reservations also expire after
-    ``when + reannouncement delay``.
-    """
-
-    op = "release_own_coldkey_swap_destination_reservation"
-    signer = "coldkey"
-    wraps = (("SubtensorModule", "release_own_coldkey_swap_destination_reservation"),)
-
-    async def build(self, substrate, wallet: Any):
-        return await substrate.compose(
-            calls.SubtensorModule.release_own_coldkey_swap_destination_reservation()
-        )
-
-    def summary(self) -> str:
-        return "release this account's coldkey-swap destination reservation"

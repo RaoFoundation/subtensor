@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: swap_modify_position
 expression: fee
 ---
-42555
+27555

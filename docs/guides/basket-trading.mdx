@@ -403,7 +403,6 @@ at the 10% default. The cash slot has no pool and is exempt. Refusal is
 | `AmountTooLow` | `amount` is zero, or the sell leg yields less than the minimum stake. |
 | `SubnetNotExists`, `SubtokenDisabled` | A side does not exist, or the destination's token is not enabled. |
 | `BetaBasketSeedInProgress` | The basket seed migration is still running. |
-| `ColdkeySwapAnnounced` | A coldkey swap is announced for the signer. |
 
 A refused or failed `swap_basket` costs what it did, not the trade it declared.
 The chain reserves a 256-row envelope for admission (about τ0.43 at 468 prices)

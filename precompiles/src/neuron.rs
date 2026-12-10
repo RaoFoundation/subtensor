@@ -1,7 +1,7 @@
 use core::marker::PhantomData;
 
 use frame_support::dispatch::{DispatchInfo, GetDispatchInfo, PostDispatchInfo};
-use frame_support::traits::{ConstU32, IsSubType};
+use frame_support::traits::ConstU32;
 use frame_system::RawOrigin;
 use pallet_evm::{AddressMapping, PrecompileHandle};
 use precompile_utils::{
@@ -12,7 +12,7 @@ use precompile_utils::{
     },
 };
 use sp_core::{H256, ecdsa::Signature};
-use sp_runtime::traits::{AsSystemOriginSigner, Dispatchable};
+use sp_runtime::traits::Dispatchable;
 use sp_std::vec::Vec;
 use subtensor_runtime_common::{MechId, NetUid, NetUidStorageIndex};
 
@@ -34,20 +34,13 @@ where
         + pallet_balances::Config
         + pallet_evm::Config
         + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     const INDEX: u64 = 2052;
@@ -60,20 +53,13 @@ where
         + pallet_balances::Config
         + pallet_evm::Config
         + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     /// Set inter-neuron weights for the calling neuron on a subnet.
@@ -846,60 +832,6 @@ where
         )
     }
 
-    /// Deprecated: the chain refuses new announcements; use `swapColdkey`.
-    #[precompile::public("announceColdkeySwap(bytes32)")]
-    fn announce_coldkey_swap(
-        handle: &mut impl PrecompileHandle,
-        new_coldkey_hash: H256,
-    ) -> EvmResult<()> {
-        let new_coldkey_hash = codec::Decode::decode(&mut new_coldkey_hash.as_bytes())
-            .map_err(|_| revert("runtime hash is not compatible with bytes32"))?;
-        dispatch_neuron(
-            handle,
-            pallet_subtensor::Call::<R>::announce_coldkey_swap { new_coldkey_hash },
-        )
-    }
-
-    /// Deprecated: the chain refuses new announcements; use `swapColdkey`.
-    #[precompile::public("announceColdkeySwapV2(bytes32)")]
-    fn announce_coldkey_swap_v2(
-        handle: &mut impl PrecompileHandle,
-        new_coldkey: H256,
-    ) -> EvmResult<()> {
-        dispatch_neuron(
-            handle,
-            pallet_subtensor::Call::<R>::announce_coldkey_swap_v2 {
-                new_coldkey: R::AccountId::from(new_coldkey.0),
-            },
-        )
-    }
-
-    #[precompile::public("executeAnnouncedColdkeySwap(bytes32)")]
-    fn execute_announced_coldkey_swap(
-        handle: &mut impl PrecompileHandle,
-        new_coldkey: H256,
-    ) -> EvmResult<()> {
-        dispatch_neuron(
-            handle,
-            pallet_subtensor::Call::<R>::swap_coldkey_announced {
-                new_coldkey: new_coldkey.0.into(),
-            },
-        )
-    }
-
-    #[precompile::public("disputeColdkeySwap()")]
-    fn dispute_coldkey_swap(handle: &mut impl PrecompileHandle) -> EvmResult<()> {
-        dispatch_neuron(handle, pallet_subtensor::Call::<R>::dispute_coldkey_swap {})
-    }
-
-    #[precompile::public("clearColdkeySwapAnnouncement()")]
-    fn clear_coldkey_swap_announcement(handle: &mut impl PrecompileHandle) -> EvmResult<()> {
-        dispatch_neuron(
-            handle,
-            pallet_subtensor::Call::<R>::clear_coldkey_swap_announcement {},
-        )
-    }
-
     #[precompile::public("getUid(uint16,bytes32)")]
     #[precompile::view]
     fn get_uid(
@@ -1315,20 +1247,13 @@ where
         + pallet_balances::Config
         + pallet_evm::Config
         + pallet_subtensor::Config
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
 {
     let caller = handle.caller_account_id::<R>()?;
@@ -1342,8 +1267,8 @@ mod tests {
     use super::*;
     use crate::PrecompileExt;
     use crate::mock::{
-        AccountId, Runtime, System, addr_from_index, execute_precompile, mapped_account,
-        new_test_ext, precompiles, selector_u32,
+        AccountId, Runtime, addr_from_index, execute_precompile, mapped_account, new_test_ext,
+        precompiles, selector_u32,
     };
     use frame_support::dispatch::{GetDispatchInfo, Pays};
     use pallet_evm::{Context, GasWeightMapping, PrecompileSet};
@@ -1705,29 +1630,11 @@ mod tests {
             let caller = addr_from_index(0xA401);
             let (_, caller_account) = setup_registered_caller(caller);
             let dest = AccountId::new([0x42; 32]);
-            let dest_hash = <Runtime as frame_system::Config>::Hashing::hash_of(&dest);
             let swap_cost = pallet_subtensor::Pallet::<Runtime>::get_key_swap_cost();
             add_balance_to_coldkey_account(&caller_account, swap_cost);
 
             let target = addr_from_index(NeuronPrecompile::<Runtime>::INDEX);
             let precompiles = precompiles::<NeuronPrecompile<Runtime>>();
-            let announced = execute_precompile(
-                &precompiles,
-                target,
-                caller,
-                encode_with_selector(
-                    selector_u32("announceColdkeySwap(bytes32)"),
-                    (H256::from_slice(dest_hash.as_ref()),),
-                ),
-                U256::zero(),
-            )
-            .expect("announce should route to neuron precompile");
-            assert!(announced.is_err());
-            assert!(
-                !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(
-                    &caller_account
-                )
-            );
 
             precompiles
                 .prepare_test(
@@ -1751,41 +1658,32 @@ mod tests {
     fn neuron_precompile_dispatch_runs_subtensor_dispatch_extensions() {
         new_test_ext().execute_with(|| {
             let caller = addr_from_index(0x5A34);
-            let (netuid, caller_account) = setup_registered_caller(caller);
-            let new_coldkey_hash =
-                <Runtime as frame_system::Config>::Hashing::hash_of(&AccountId::new([0x99; 32]));
+            let (_, caller_account) = setup_registered_caller(caller);
 
-            pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(
-                &caller_account,
-                (System::block_number(), new_coldkey_hash),
-            );
-
-            let rejected = execute_precompile(
-                &precompiles::<NeuronPrecompile<Runtime>>(),
-                addr_from_index(NeuronPrecompile::<Runtime>::INDEX),
-                caller,
-                encode_with_selector(
-                    selector_u32("serveAxon(uint16,uint32,uint128,uint16,uint8,uint8,uint8,uint8)"),
-                    (
-                        TEST_NETUID_U16,
-                        SERVE_VERSION,
-                        SERVE_IP,
-                        SERVE_PORT,
-                        SERVE_IP_TYPE,
-                        SERVE_PROTOCOL,
-                        SERVE_PLACEHOLDER1,
-                        SERVE_PLACEHOLDER2,
+            // The call itself accepts an empty batch; only `CheckWeights` refuses it.
+            frame_support::assert_ok!(pallet_subtensor::Pallet::<Runtime>::batch_set_weights(
+                RawOrigin::Signed(caller_account).into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ));
+            precompiles::<NeuronPrecompile<Runtime>>()
+                .prepare_test(
+                    caller,
+                    addr_from_index(NeuronPrecompile::<Runtime>::INDEX),
+                    encode_with_selector(
+                        selector_u32("batchSetWeights(uint16[],uint16[][],uint16[][],uint64[])"),
+                        (
+                            Vec::<u16>::new(),
+                            Vec::<Vec<u16>>::new(),
+                            Vec::<Vec<u16>>::new(),
+                            Vec::<u64>::new(),
+                        ),
                     ),
-                ),
-                U256::zero(),
-            )
-            .expect("serve axon should route to neuron precompile");
-
-            assert!(rejected.is_err());
-            assert!(
-                pallet_subtensor::Axons::<Runtime>::get(netuid, caller_account).is_none(),
-                "dispatch extension rejection must happen before the call writes endpoint metadata"
-            );
+                )
+                .execute_error(fp_evm::ExitError::Other(
+                    "dispatch execution failed: InvalidBatchLength".into(),
+                ));
         });
     }
 

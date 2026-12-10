@@ -9,12 +9,7 @@ from .association import AssociateEvmKey, AssociateHotkey, DisassociateHotkey
 from .base import Intent
 from .batch import Batch
 from .children import DecreaseTake, IncreaseTake, SetChildkeyTake, SetChildren, SetTake
-from .coldkey import (
-    ClearColdkeySwapAnnouncement,
-    DisputeColdkeySwap,
-    SwapColdkey,
-    SwapColdkeyAnnounced,
-)
+from .coldkey import SwapColdkey
 from .collateral import AddCollateral, SetMinCollateral
 from .commitments import SetChannelCommitment, SetCommitBurn
 from .crowdloan import (
@@ -138,7 +133,6 @@ __all__ = [
     "CancelOrder",
     "ClaimRoot",
     "ClaimRootWithHotkey",
-    "ClearColdkeySwapAnnouncement",
     "CloseGammaDeposit",
     "CommitWeightHash",
     "CommitWeights",
@@ -148,7 +142,6 @@ __all__ = [
     "DecreaseTake",
     "DepositGamma",
     "DisassociateHotkey",
-    "DisputeColdkeySwap",
     "DissolveCrowdloan",
     "EvmWithdraw",
     "ExecuteBatchedOrders",
@@ -223,7 +216,6 @@ __all__ = [
     "SwapBasket",
     "SwapBasketMany",
     "SwapColdkey",
-    "SwapColdkeyAnnounced",
     "SwapHotkey",
     "SwapStake",
     "TerminateLease",

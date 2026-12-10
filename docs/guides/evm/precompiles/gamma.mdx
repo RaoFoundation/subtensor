@@ -72,10 +72,8 @@ gamma.transferGamma(user, true, poolHotkey, true, userHotkey, netuid, minted);
 
 The deposit opens with no daily spend cap if the user has none at that hotkey,
 unless another coldkey owns the hotkey or holds a deposit there. A contract can open one for a user only
-while the user holds fewer than 32 deposits across subnets, and not while the
-user's coldkey swap is announced or disputed, or while the user is the reserved
-destination of one; sending to an open deposit, or with no hotkey to the user's
-balance, is not limited.
+while the user holds fewer than 32 deposits across subnets; sending to an open
+deposit, or with no hotkey to the user's balance, is not limited.
 
 ## Hashed account aliases
 

@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: subtensor_module_set_pending_childkey_cooldown
 expression: fee
 ---
-67557
+52557

@@ -45,10 +45,6 @@ PROTECTED_BYPASS_OPS = frozenset(
         "execute_proxy_announced",
         "create_pure_proxy",
         "swap_coldkey",
-        "swap_coldkey_announced",
-        "clear_coldkey_swap_announcement",
-        "dispute_coldkey_swap",
-        "release_own_coldkey_swap_destination_reservation",
     }
 )
 
@@ -470,11 +466,6 @@ def run_fund(app_ctx: AppContext, *, from_wallet: str) -> None:
         )
         raise typer.Exit(2)
     _live_controller_delay(app_ctx, record, require_grant=True)
-    # A swap announced before announcements closed still sweeps the controller when it executes.
-    controller = record["controller_ss58"]
-    if app_ctx.run(lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller)):
-        app_ctx.output.error("complete the coldkey migration before topping up its controller")
-        raise typer.Exit(2)
     state = _controller_funding(app_ctx, record)
     if "top_up_rao" not in state:
         _funding_warning(app_ctx, state)
@@ -2196,24 +2187,6 @@ def _protect_create(
         )
         return
 
-    # An announcement made before announcements closed can only finish as announced, whatever
-    # the local record says: an old multisig approval may have announced it.
-    announcement = app_ctx.run(
-        lambda c: c.read("coldkey_swap_announcement", coldkey_ss58=controller_ss58)
-    )
-    if announcement is not None:
-        if announcement.get("disputed") or announcement.get("recovery_locked"):
-            help_text = "contact the runtime maintainers for root recovery, then resume setup"
-        else:
-            help_text = (
-                f"check `btcli wallet swap-check` and finish the existing announcement with "
-                f"`btcli tx swap-coldkey-announced --new-coldkey {pure_ss58}` when executable"
-            )
-        app_ctx.output.error(
-            "the controller still has a coldkey swap announcement, dispute or recovery lock",
-            help=help_text,
-        )
-        raise typer.Exit(2)
     swap_status = record["coldkey_swap"].get("status")
     if swap_status == "awaiting_approval":
         identity = record["coldkey_swap"].get("multisig_announcement")

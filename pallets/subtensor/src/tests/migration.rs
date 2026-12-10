@@ -185,12 +185,10 @@ fn test_staking_hotkeys_retains_zero_quote_that_later_receives_dividends() {
     });
 }
 
-use crate::migrations::migrate_coldkey_swap_scheduled_to_announcements::deprecated as coldkey_swap_deprecated;
 use crate::migrations::migrate_storage;
 use frame_support::traits::Bounded;
 use frame_system::Config;
 use pallet_drand::types::RoundNumber;
-use pallet_scheduler::ScheduledOf;
 use scale_info::prelude::collections::VecDeque;
 use sp_core::{H160, H256, U256, crypto::Ss58Codec};
 use sp_io::hashing::twox_128;
@@ -4105,153 +4103,39 @@ fn test_migrate_cleanup_swap_v3_runs_on_runtime_upgrade() {
 }
 
 #[test]
-fn test_migrate_coldkey_swap_scheduled_to_announcements() {
-    new_test_ext(1000).execute_with(|| {
-        use crate::migrations::migrate_coldkey_swap_scheduled_to_announcements::*;
-        use coldkey_swap_deprecated as deprecated;
-
-        const MIGRATION_NAME: &[u8] = b"migrate_coldkey_swap_scheduled_to_announcements";
-        let now = frame_system::Pallet::<Test>::block_number();
-
-        // Set the schedule duration and reschedule duration
-        deprecated::ColdkeySwapScheduleDuration::<Test>::set(Some(now + 100));
-        deprecated::ColdkeySwapRescheduleDuration::<Test>::set(Some(now + 200));
-
-        let make_swap_task = |who: U256, new_coldkey: U256| -> ScheduledOf<Test> {
-            let call_bytes = deprecated::RuntimeCall::<Test>::SubtensorCall(
-                deprecated::SubtensorCall::SwapColdkey {
-                    old_coldkey: who,
-                    new_coldkey,
-                    swap_cost: 1000.into(),
-                },
-            )
-            .encode();
-            pallet_scheduler::Scheduled {
-                maybe_id: None,
-                priority: 63,
-                call: Bounded::Inline(BoundedVec::truncate_from(call_bytes)),
-                maybe_periodic: None,
-                origin: OriginCaller::system(frame_system::RawOrigin::Root),
-                _phantom: PhantomData,
-            }
+fn test_migrate_remove_coldkey_swap_announcements() {
+    new_test_ext(1).execute_with(|| {
+        const MIGRATION_NAME: &[u8] = b"migrate_remove_coldkey_swap_announcements";
+        let storages = [
+            "ColdkeySwapAnnouncements",
+            "ColdkeySwapDisputes",
+            "ColdkeySwapDestinationReservations",
+            "ColdkeySwapReservedDestination",
+            "ColdkeySwapV2PolicySnapshots",
+            "ColdkeySwapPolicySnapshotV492",
+            "ColdkeySwapAnnouncementDelay",
+            "ColdkeySwapReannouncementDelay",
+        ];
+        let key = |storage: &str, suffix: &[u8]| {
+            [
+                &twox_128(b"SubtensorModule")[..],
+                &twox_128(storage.as_bytes())[..],
+                suffix,
+            ]
+            .concat()
         };
+        for storage in storages {
+            put_raw(&key(storage, &[]), &1u64.encode());
+            put_raw(&key(storage, &U256::from(1).encode()), &1u64.encode());
+        }
 
-        let make_other_task = || -> ScheduledOf<Test> {
-            let call_bytes = RuntimeCall::SubtensorModule(crate::Call::burned_register {
-                netuid: 1u16.into(),
-                hotkey: U256::from(999),
-            })
-            .encode();
-            pallet_scheduler::Scheduled {
-                maybe_id: None,
-                priority: 63,
-                call: Bounded::Inline(BoundedVec::truncate_from(call_bytes)),
-                maybe_periodic: None,
-                origin: OriginCaller::system(frame_system::RawOrigin::Root),
-                _phantom: PhantomData,
-            }
-        };
+        crate::migrations::migrate_remove_coldkey_swap_announcements::migrate_remove_coldkey_swap_announcements::<Test>();
 
-        deprecated::ColdkeySwapScheduled::<Test>::insert(
-            U256::from(1),
-            (now + 100, U256::from(10)),
-        );
-        pallet_scheduler::Agenda::<Test>::insert(
-            now + 100,
-            BoundedVec::truncate_from(vec![
-                Some(make_swap_task(U256::from(1), U256::from(10))),
-                Some(make_other_task()),
-            ]),
-        );
-
-        deprecated::ColdkeySwapScheduled::<Test>::insert(
-            U256::from(2),
-            (now - 200, U256::from(20)),
-        );
-
-        deprecated::ColdkeySwapScheduled::<Test>::insert(
-            U256::from(3),
-            (now + 200, U256::from(30)),
-        );
-        pallet_scheduler::Agenda::<Test>::insert(
-            now + 200,
-            BoundedVec::truncate_from(vec![Some(make_swap_task(U256::from(3), U256::from(30)))]),
-        );
-
-        deprecated::ColdkeySwapScheduled::<Test>::insert(
-            U256::from(4),
-            (now - 400, U256::from(40)),
-        );
-
-        deprecated::ColdkeySwapScheduled::<Test>::insert(
-            U256::from(5),
-            (now + 300, U256::from(50)),
-        );
-        pallet_scheduler::Agenda::<Test>::insert(
-            now + 300,
-            BoundedVec::truncate_from(vec![
-                Some(make_other_task()),
-                Some(make_swap_task(U256::from(5), U256::from(50))),
-            ]),
-        );
-
-        let w = migrate_coldkey_swap_scheduled_to_announcements::<Test>();
-
-        assert!(!w.is_zero(), "weight must be non-zero");
-        assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME));
-
-        // Ensure the deprecated storage is cleared
-        assert!(!deprecated::ColdkeySwapScheduleDuration::<Test>::exists());
-        assert!(!deprecated::ColdkeySwapRescheduleDuration::<Test>::exists());
-        assert_eq!(deprecated::ColdkeySwapScheduled::<Test>::iter().count(), 0);
-
-        assert_eq!(
-            pallet_scheduler::Agenda::<Test>::get(now + 100),
-            vec![None, Some(make_other_task())],
-            "swap task for who=1 should be cancelled"
-        );
-
-        assert_eq!(
-            pallet_scheduler::Agenda::<Test>::get(now + 200),
-            vec![None],
-            "swap task for who=3 should be cancelled"
-        );
-
-        assert_eq!(
-            pallet_scheduler::Agenda::<Test>::get(now + 300),
-            vec![Some(make_other_task()), None],
-            "swap task for who=5 should be cancelled"
-        );
-
-        let delay = ColdkeySwapAnnouncementDelay::<Test>::get();
-        assert_eq!(ColdkeySwapAnnouncements::<Test>::iter().count(), 3);
-        assert!(!ColdkeySwapAnnouncements::<Test>::contains_key(U256::from(
-            2
-        )));
-        assert!(!ColdkeySwapAnnouncements::<Test>::contains_key(U256::from(
-            4
-        )));
-        assert_eq!(
-            ColdkeySwapAnnouncements::<Test>::get(U256::from(1)),
-            Some((
-                now + 100 - delay,
-                <Test as frame_system::Config>::Hashing::hash_of(&U256::from(10))
-            ))
-        );
-        assert_eq!(
-            ColdkeySwapAnnouncements::<Test>::get(U256::from(3)),
-            Some((
-                now + 200 - delay,
-                <Test as frame_system::Config>::Hashing::hash_of(&U256::from(30))
-            ))
-        );
-        assert_eq!(
-            ColdkeySwapAnnouncements::<Test>::get(U256::from(5)),
-            Some((
-                now + 300 - delay,
-                <Test as frame_system::Config>::Hashing::hash_of(&U256::from(50))
-            ))
-        );
+        for storage in storages {
+            assert!(get_raw(&key(storage, &[])).is_none());
+            assert!(get_raw(&key(storage, &U256::from(1).encode())).is_none());
+        }
+        assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
     });
 }
 

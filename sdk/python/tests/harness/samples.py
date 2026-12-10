@@ -169,10 +169,6 @@ INTENT_SAMPLES: dict[str, dict] = {
         ]
     },
     "swap_coldkey": {"new_coldkey_ss58": BOB},
-    "swap_coldkey_announced": {"new_coldkey_ss58": BOB},
-    "clear_coldkey_swap_announcement": {},
-    "release_own_coldkey_swap_destination_reservation": {},
-    "dispute_coldkey_swap": {},
     "set_hyperparameter": {"netuid": 1, "name": "immunity_period", "value": 42},
     "set_subnet_emission_weights": {
         "netuid": 1,
@@ -318,7 +314,6 @@ READ_SAMPLES: dict[str, dict] = {
     "quote_mint_gamma_with_stake": {"netuid": 1, "amount_alpha": 1.0},
     "tao_usd_price": {},
     "services": {"netuid": 1},
-    "coldkey_swap_announcement": {"coldkey_ss58": ALICE},
     "commit_reveal_enabled": {"netuid": 1},
     "commitment": {"netuid": 1, "hotkey_ss58": ALICE_HOT},
     "commitments": {"netuid": 1},

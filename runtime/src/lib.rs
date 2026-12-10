@@ -408,7 +408,6 @@ impl frame_system::Config for Runtime {
     type PostTransactions = ();
     type ExtensionsWeightInfo = frame_system::SubstrateExtensionsWeight<Runtime>;
     type DispatchExtension = (
-        pallet_subtensor::CheckColdkeySwap<Runtime>,
         pallet_subtensor::CheckWeights<Runtime>,
         pallet_subtensor::CheckRateLimits<Runtime>,
         pallet_subtensor::CheckDelegateTake<Runtime>,
@@ -1131,8 +1130,6 @@ parameter_types! {
     pub const InitialAlphaLow: u16 = 45875; // Represents 0.7 as per the production default
     pub const InitialLiquidAlphaOn: bool = false; // Default value for LiquidAlphaOn
     pub const InitialYuma3On: bool = false; // Default value for Yuma3On
-    pub const InitialColdkeySwapAnnouncementDelay: BlockNumber = prod_or_fast!(5 * 24 * 60 * 60 / 12, 50); // 5 days
-    pub const InitialColdkeySwapReannouncementDelay: BlockNumber = prod_or_fast!(24 * 60 * 60 / 12, 10); // 1 day
     pub const InitialDissolveNetworkScheduleDuration: BlockNumber = 5 * 24 * 60 * 60 / 12; // 5 days
     pub const SubtensorInitialTaoWeight: u64 = 971_718_665_099_567_868; // ~5.27% TAO weight.
     pub const InitialEmaPriceHalvingPeriod: u64 = 201_600_u64; // 4 weeks
@@ -1213,8 +1210,6 @@ impl pallet_subtensor::Config for Runtime {
     type Yuma3On = InitialYuma3On;
     type InitialTaoWeight = SubtensorInitialTaoWeight;
     type Preimages = Preimage;
-    type InitialColdkeySwapAnnouncementDelay = InitialColdkeySwapAnnouncementDelay;
-    type InitialColdkeySwapReannouncementDelay = InitialColdkeySwapReannouncementDelay;
     type InitialDissolveNetworkScheduleDuration = InitialDissolveNetworkScheduleDuration;
     type InitialEmaPriceHalvingPeriod = InitialEmaPriceHalvingPeriod;
     type InitialStartCallDelay = InitialStartCallDelay;
@@ -1797,10 +1792,8 @@ pub struct LimitOrderSignerFilter;
 pub struct AuthenticatedLimitOrderSignerFilter;
 impl frame_support::traits::Contains<AccountId> for AuthenticatedLimitOrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
-        (!pallet_pq_keys::EcFrozen::<Runtime>::get()
-            || hashed_auth::account_active_during_freeze(signer))
-            && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
-            && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(signer)
+        !pallet_pq_keys::EcFrozen::<Runtime>::get()
+            || hashed_auth::account_active_during_freeze(signer)
     }
 }
 
@@ -1811,8 +1804,6 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
         !HashedAccounts::is_protected(signer)
             && !HashedAccounts::is_stateless_pq_authority(signer)
             && PqKeys::is_ec_allowed(signer)
-            && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
-            && !pallet_subtensor::ColdkeySwapDisputes::<Runtime>::contains_key(signer)
     }
 }
 
@@ -1837,33 +1828,6 @@ fn pq_bound_order_owners_require_pq_authorization() {
             },
         );
         assert!(!LimitOrderSignerFilter::contains(&signer));
-    });
-}
-
-#[test]
-fn limit_order_signers_are_blocked_during_recovery_or_dispute() {
-    use frame_support::traits::Contains;
-    sp_io::TestExternalities::default().execute_with(|| {
-        let signer = AccountId::new([71; 32]);
-        assert!(LimitOrderSignerFilter::contains(&signer));
-        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::insert(&signer, (0, Hash::zero()));
-        assert!(!LimitOrderSignerFilter::contains(&signer));
-        pallet_subtensor::ColdkeySwapDisputes::<Runtime>::insert(&signer, 0);
-        assert!(!LimitOrderSignerFilter::contains(&signer));
-        pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::remove(&signer);
-        assert!(!LimitOrderSignerFilter::contains(&signer));
-        pallet_subtensor::ColdkeySwapDisputes::<Runtime>::remove(&signer);
-        assert!(LimitOrderSignerFilter::contains(&signer));
-        frame_support::assert_ok!(SubtensorModule::reset_coldkey_swap_keep_locked(
-            RuntimeOrigin::root(),
-            signer.clone()
-        ));
-        assert!(!LimitOrderSignerFilter::contains(&signer));
-        frame_support::assert_ok!(SubtensorModule::reset_coldkey_swap(
-            RuntimeOrigin::root(),
-            signer.clone()
-        ));
-        assert!(LimitOrderSignerFilter::contains(&signer));
     });
 }
 

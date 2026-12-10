@@ -3065,31 +3065,9 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sets the announcement delay for coldkey swap.
-        #[pallet::call_index(86)]
-        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_coldkey_swap_announcement_delay())]
-        pub fn sudo_set_coldkey_swap_announcement_delay(
-            origin: OriginFor<T>,
-            duration: BlockNumberFor<T>,
-        ) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::Pallet::<T>::set_coldkey_swap_announcement_delay(duration);
-            log::trace!("ColdkeySwapAnnouncementDelaySet( duration: {duration:?} )");
-            Ok(())
-        }
-
-        /// Sets the coldkey swap reannouncement delay.
-        #[pallet::call_index(87)]
-        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_coldkey_swap_reannouncement_delay())]
-        pub fn sudo_set_coldkey_swap_reannouncement_delay(
-            origin: OriginFor<T>,
-            duration: BlockNumberFor<T>,
-        ) -> DispatchResult {
-            ensure_root(origin)?;
-            pallet_subtensor::Pallet::<T>::set_coldkey_swap_reannouncement_delay(duration);
-            log::trace!("ColdkeySwapReannouncementDelaySet( duration: {duration:?} )");
-            Ok(())
-        }
+        // Call indices 86 (`sudo_set_coldkey_swap_announcement_delay`) and 87
+        // (`sudo_set_coldkey_swap_reannouncement_delay`) are retired: coldkey swap
+        // announcements are removed. Do not reuse these indices.
 
         /// Set BurnHalfLife for a subnet.
         /// It is only callable by root and subnet owner.

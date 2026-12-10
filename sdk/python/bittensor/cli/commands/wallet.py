@@ -11,7 +11,6 @@ import sys
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional, TypedDict
 
@@ -34,7 +33,6 @@ from ...receiving import parse_recipient
 from ...settings import BLOCKTIME, DOCS_URL, query_docs_url, resolve_endpoint
 from ...signing import WalletSigner
 from ...sp_core import keyfile_data_is_encrypted, ss58_decode
-from ...timelock import format_duration
 from ...wallet_registration import registration_deposit_for_types
 from .. import multisig_helpers as ms_helpers
 from .. import wallet_addresses
@@ -4339,74 +4337,6 @@ def swap_coldkey(
         from ..protected import offer_post_migration_funding
 
         offer_post_migration_funding(app_ctx, result.events, controller_wallet=controller_wallet)
-
-
-@app.command("swap-check", rich_help_panel=PANEL_SECURITY)
-@with_globals
-def swap_check(
-    ctx: typer.Context,
-    coldkey_ss58: Optional[str] = typer.Option(
-        None, address_cli_name("coldkey_ss58"), help=ss58_param_help("coldkey_ss58")
-    ),
-):
-    """Check a coldkey swap announced before announcements closed, and the recovery lock."""
-    app_ctx: AppContext = ctx_of(ctx)
-    owner = app_ctx.resolve_address("coldkey_ss58", coldkey_ss58)
-
-    async def _status(client):
-        announcement = await client.read("coldkey_swap_announcement", coldkey_ss58=owner)
-        if announcement is None:
-            return None, None
-        return announcement, await client.block()
-
-    announcement, current_block = app_ctx.run(_status)
-    if announcement is None:
-        app_ctx.output.detail("coldkey swap status", {"status": "none"})
-        return
-    if announcement["execute_block"] is None:
-        locked = announcement["recovery_locked"]
-        app_ctx.output.detail(
-            "coldkey swap status",
-            {
-                "status": "recovery locked (no announcement)" if locked else "disputed",
-                "recovery_locked": locked,
-                "next step": "contact the runtime maintainers for root recovery",
-            },
-        )
-        return
-
-    blocks_remaining = announcement["execute_block"] - current_block
-    if announcement["disputed"]:
-        executable = "blocked pending root recovery"
-    elif blocks_remaining <= 0:
-        executable = "now (waiting period elapsed)"
-    else:
-        wait = timedelta(seconds=blocks_remaining * BLOCKTIME)
-        eta = datetime.now().astimezone() + wait
-        if wait >= timedelta(minutes=1):
-            rounded = timedelta(minutes=round(wait.total_seconds() / 60))
-        else:
-            rounded = wait
-        executable = f"in ~{format_duration(rounded)} ({eta:%Y-%m-%d %H:%M %Z})"
-
-    app_ctx.output.detail(
-        "coldkey swap status",
-        {
-            "execute_block": announcement["execute_block"],
-            "current_block": current_block,
-            "blocks_remaining": max(0, blocks_remaining),
-            "executable": executable,
-            "new_coldkey_hash": announcement["new_coldkey_hash"],
-            "disputed": announcement["disputed"],
-            "dispute_block": announcement["dispute_block"],
-            "recovery_locked": announcement["recovery_locked"],
-            "next step": (
-                "contact the runtime maintainers for root recovery"
-                if announcement["disputed"]
-                else "finish with btcli tx swap-coldkey-announced using the original destination"
-            ),
-        },
-    )
 
 
 app.add_typer(keychain_app, name="keychain", rich_help_panel=PANEL_SECURITY)

@@ -2,7 +2,7 @@ use sp_runtime::transaction_validity::{InvalidTransaction, TransactionValidityEr
 
 #[derive(Debug, PartialEq)]
 pub enum CustomTransactionError {
-    /// Deprecated: coldkey swap now uses announcements and check moved to DispatchGuard
+    /// Deprecated: coldkey swap schedules were removed
     #[deprecated]
     ColdkeyInSwapSchedule,
     StakeAmountTooLow,
@@ -26,6 +26,8 @@ pub enum CustomTransactionError {
     InputLengthsUnequal,
     UidNotFound,
     EvmKeyAssociateRateLimitExceeded,
+    /// Deprecated: coldkey swap disputes were removed with announcements
+    #[deprecated]
     ColdkeySwapDisputed,
     InvalidRealAccount,
     FailedShieldedTxParsing,
@@ -61,6 +63,7 @@ impl From<CustomTransactionError> for u8 {
             CustomTransactionError::InputLengthsUnequal => 18,
             CustomTransactionError::UidNotFound => 19,
             CustomTransactionError::EvmKeyAssociateRateLimitExceeded => 20,
+            #[allow(deprecated)]
             CustomTransactionError::ColdkeySwapDisputed => 21,
             CustomTransactionError::InvalidRealAccount => 22,
             CustomTransactionError::FailedShieldedTxParsing => 23,

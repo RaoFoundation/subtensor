@@ -101,8 +101,6 @@ pub trait WeightInfo {
 	fn sudo_set_epoch_consensus() -> Weight {
 		Self::sudo_set_alpha_values()
 	}
-	fn sudo_set_coldkey_swap_announcement_delay() -> Weight;
-	fn sudo_set_coldkey_swap_reannouncement_delay() -> Weight;
 	fn sudo_set_dissolve_network_schedule_duration() -> Weight;
 	fn sudo_set_toggle_transfer() -> Weight;
 	fn sudo_toggle_evm_precompile() -> Weight;
@@ -1012,26 +1010,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Minimum execution time: 20_276_000 picoseconds.
 		Weight::from_parts(23_668_000, 4280)
 			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncementDelay` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn sudo_set_coldkey_swap_announcement_delay() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 5_480_000 picoseconds.
-		Weight::from_parts(5_791_000, 0)
-			.saturating_add(T::DbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapReannouncementDelay` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapReannouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn sudo_set_coldkey_swap_reannouncement_delay() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 5_480_000 picoseconds.
-		Weight::from_parts(5_760_000, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	/// Storage: `SubtensorModule::DissolveNetworkScheduleDuration` (r:0 w:1)
@@ -2493,26 +2471,6 @@ impl WeightInfo for () {
 		// Minimum execution time: 20_276_000 picoseconds.
 		Weight::from_parts(23_668_000, 4280)
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapAnnouncementDelay` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapAnnouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn sudo_set_coldkey_swap_announcement_delay() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 5_480_000 picoseconds.
-		Weight::from_parts(5_791_000, 0)
-			.saturating_add(RocksDbWeight::get().writes(1_u64))
-	}
-	/// Storage: `SubtensorModule::ColdkeySwapReannouncementDelay` (r:0 w:1)
-	/// Proof: `SubtensorModule::ColdkeySwapReannouncementDelay` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	fn sudo_set_coldkey_swap_reannouncement_delay() -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `0`
-		//  Estimated: `0`
-		// Minimum execution time: 5_480_000 picoseconds.
-		Weight::from_parts(5_760_000, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 	/// Storage: `SubtensorModule::DissolveNetworkScheduleDuration` (r:0 w:1)

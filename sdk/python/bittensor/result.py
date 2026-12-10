@@ -165,12 +165,10 @@ EXPLANATIONS: dict[ErrorCode, str] = {
         "the signing key is not allowed to perform this call, or the account is "
         "blocked from acting: the coldkey is not associated with the hotkey, the "
         "caller is not the subnet owner, a proxy lacks permission, the call needs "
-        "root/sudo, the hotkey lacks a validator permit, or a disputed coldkey "
-        "swap has frozen the account.\n"
+        "root/sudo, or the hotkey lacks a validator permit.\n"
         "\n"
         "check the exact error name. ownership problems need the owning key; "
-        "validator-permit failures need more stake weight (not a different signer); "
-        "disputed swaps stay frozen until root resolves them."
+        "validator-permit failures need more stake weight (not a different signer)."
     ),
     ErrorCode.ALREADY_EXISTS: (
         "the state the call would create already exists: the hotkey is already "
@@ -208,17 +206,16 @@ EXPLANATIONS: dict[ErrorCode, str] = {
     ErrorCode.DISABLED: (
         "the call or feature is blocked by a chain/subnet switch or pending state: "
         "registration is closed, commit-reveal requires the other weights path, "
-        "stake transfers are toggled off on a subnet, a coldkey has a pending swap "
-        "announcement, the extrinsic is deprecated, or an admin disabled it.\n"
+        "stake transfers are toggled off on a subnet, the extrinsic is deprecated, "
+        "or an admin disabled it.\n"
         "\n"
         "this is not a bad argument. use the supported alternative (the error name "
-        "usually points at it), finish or clear a pending coldkey swap "
-        "(`btcli wallet swap-check`), or wait for the feature to be enabled."
+        "usually points at it), or wait for the feature to be enabled."
     ),
     ErrorCode.TOO_EARLY: (
         "the call arrived before its window opened: a reveal before the reveal "
-        "period, a coldkey swap before its delay elapsed, `btcli hparams start` before "
-        "enough blocks passed, or a finalization before the period ended.\n"
+        "period, `btcli hparams start` before enough blocks passed, or a finalization "
+        "before the period ended.\n"
         "\n"
         "unlike rate_limited this is not about calling too often — the flow has a "
         "built-in waiting period that has not elapsed yet. wait the required "
@@ -362,39 +359,6 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "raise the limit (`btcli subnets register --max-burn`, `btcli tx burned-register "
         "--max-burn-tao` / max_burn_tao, or `--rate-tolerance` / rate_tolerance when no "
         "maximum is given), or wait for the cost to decay"
-    ),
-    "ColdkeySwapAnnounced": (
-        "check `btcli wallet swap-check` for a pending swap or a recovery lock. "
-        "A recovery lock without an announcement requires a root reset. "
-        "A gamma transfer that would open a "
-        "deposit for a receiver with such a swap fails the same way: send to its balance or an "
-        "open deposit"
-    ),
-    "ColdkeySwapDisputed": (
-        "this coldkey's pending swap is under dispute, so all calls are frozen "
-        "until root resolves it; check with `btcli wallet swap-check`; a gamma transfer that "
-        "would open a deposit for a receiver with such a swap fails the same way: send to its "
-        "balance or an open deposit"
-    ),
-    "ColdkeySwapDestinationReserved": (
-        "the account is reserved as the destination of a pending coldkey swap, so it cannot be "
-        "registered as a hotkey or named by another swap until that swap is executed or cleared "
-        "or the reservation expires; wait, have that account free it with "
-        "`btcli tx release-own-coldkey-swap-destination-reservation`, or choose another "
-        "account; a gamma transfer that would open a deposit for a reserved receiver fails the "
-        "same way: send to its balance or an open deposit"
-    ),
-    "ColdkeySwapTooEarly": (
-        "the announcement delay has not elapsed yet; check remaining blocks with "
-        "`btcli wallet swap-check` and retry `btcli tx swap-coldkey-announced` later"
-    ),
-    "ColdkeySwapAnnouncementNotFound": (
-        "there is no pending announcement for this operation; use "
-        "`btcli wallet swap-check` to check the account's swap and recovery-lock status"
-    ),
-    "AnnouncedColdkeyHashDoesNotMatch": (
-        "the new coldkey does not match the hash announced earlier; "
-        "use the same new coldkey you announced"
     ),
     "Payment": (
         "fund the signing account with free TAO for fees (and tip); check with "

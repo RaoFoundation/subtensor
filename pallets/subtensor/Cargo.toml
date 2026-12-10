@@ -56,11 +56,10 @@ sha2.workspace = true
 rand_chacha.workspace = true
 pallet-crowdloan.workspace = true
 pallet-subtensor-proxy.workspace = true
-pallet-shield.workspace = true
-pallet-scheduler.workspace = true
 
 [dev-dependencies]
 pallet-balances = { workspace = true, features = ["std"] }
+pallet-scheduler.workspace = true
 pallet-subtensor-proxy.workspace = true
 pallet-aura.workspace = true
 subtensor-runtime-common.workspace = true
@@ -75,7 +74,6 @@ pallet-preimage.workspace = true
 tracing.workspace = true
 tracing-log.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
-pallet-shield = { workspace = true, features = ["std"] }
 
 [features]
 try-runtime = [
@@ -92,7 +90,6 @@ try-runtime = [
 	"pallet-drand/try-runtime",
 	"pallet-subtensor-proxy/try-runtime",
 	"pallet-subtensor-utility/try-runtime",
-	"pallet-shield/try-runtime",
 	"pallet-aura/try-runtime",
 ]
 default = ["std"]
@@ -122,7 +119,6 @@ std = [
 	"pallet-drand/std",
 	"pallet-subtensor-proxy/std",
 	"pallet-subtensor-swap/std",
-	"pallet-shield/std",
 	"pallet-aura/std",
 	"subtensor-swap-interface/std",
 	"pallet-subtensor-utility/std",
@@ -158,7 +154,6 @@ runtime-benchmarks = [
 	"pallet-subtensor-proxy/runtime-benchmarks",
 	"pallet-subtensor-swap/runtime-benchmarks",
 	"pallet-subtensor-utility/runtime-benchmarks",
-	"pallet-shield/runtime-benchmarks",
 	"subtensor-runtime-common/runtime-benchmarks",
 	"subtensor-swap-interface/runtime-benchmarks",
 	"libsecp256k1/hmac",

@@ -23,7 +23,7 @@ period ends. Use `root_register` instead for the root network
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.register_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L2766-L2775) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.register_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L2531-L2540) |
 
 ## Parameters
 
@@ -75,7 +75,7 @@ result = sub.execute_tool("burned_register", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.register_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L2768`](/code/pallets/subtensor/src/macros/dispatches.rs#L2766-L2775):
+`SubtensorModule.register_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L2533`](/code/pallets/subtensor/src/macros/dispatches.rs#L2531-L2540):
 
 ```rust
 #[pallet::call_index(134)]
@@ -90,6 +90,6 @@ pub fn register_limit(
 }
 ```
 
-Delegates to [`do_register_limit_with_post_info`](/code/pallets/subtensor/src/subnets/registration.rs#L438).
+Delegates to [`do_register_limit_with_post_info`](/code/pallets/subtensor/src/subnets/registration.rs#L447).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).
