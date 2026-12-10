@@ -283,6 +283,17 @@ impl BalanceConverter for SubtensorEvmBalanceConverter {
     }
 }
 
+parameter_types! {
+    pub static MockEcFrozen: bool = false;
+    pub static MockPqAuthorized: bool = false;
+}
+
+impl crate::EcFreezePolicy for Runtime {
+    fn value_movement_frozen() -> bool {
+        MockEcFrozen::get() && !MockPqAuthorized::get()
+    }
+}
+
 impl pallet_evm::Config for Runtime {
     type BalanceConverter = SubtensorEvmBalanceConverter;
     type AccountProvider = pallet_evm::FrameSystemAccountProvider<Self>;
@@ -406,7 +417,7 @@ impl pallet_admin_utils::RegistrationDepositInterface for MockRegistrationDeposi
 impl pallet_admin_utils::Config for Runtime {
     type Aura = ();
     type Grandpa = ();
-    type AuthorityId = test_crypto::Public;
+    type AuthorityId = subtensor_pq_consensus::PqAuthorityId;
     type MaxAuthorities = MaxAuthorities;
     type Balance = TaoBalance;
     type WeightInfo = ();

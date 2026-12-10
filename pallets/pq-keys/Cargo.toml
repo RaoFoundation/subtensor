@@ -1,0 +1,108 @@
+[package]
+name = "pallet-pq-keys"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Bind permanent Subtensor accounts to post-quantum signing keys"
+
+[dependencies]
+codec = { workspace = true, features = ["derive"] }
+scale-info = { workspace = true, features = ["derive"] }
+frame-support.workspace = true
+frame-system.workspace = true
+frame-benchmarking = { workspace = true, optional = true }
+bip32 = { version = "0.5.3", default-features = false, features = ["secp256k1"], optional = true }
+sp-core.workspace = true
+sp-io.workspace = true
+pallet-evm.workspace = true
+fp-evm.workspace = true
+hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+hex-literal.workspace = true
+sp-runtime.workspace = true
+sp-std.workspace = true
+subtensor-macros.workspace = true
+subtensor-runtime-common.workspace = true
+subtensor-hashed = { path = "../../primitives/hashed", default-features = false }
+environmental.workspace = true
+fips204 = { path = "../../vendor/fips204", default-features = false, features = ["ml-dsa-44", "ml-dsa-65"] }
+fips205 = { path = "../../vendor/fips205", default-features = false, features = ["slh-dsa-shake-128s"] }
+subtensor-pq-consensus = { workspace = true, optional = true }
+sha3 = { version = "0.10", default-features = false }
+blake2 = { version = "0.10.6", default-features = false }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+sha2.workspace = true
+substrate-bip39 = { workspace = true, optional = true }
+bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["std"], optional = true }
+risc0-zkvm = { version = "3.1.0", default-features = false, optional = true }
+risc0-zkp = { version = "3.0.6", default-features = false, optional = true }
+borsh = { version = "1.5", default-features = false, features = ["hashbrown"], optional = true }
+
+[dev-dependencies]
+pallet-balances.workspace = true
+pallet-timestamp.workspace = true
+bip32 = { version = "0.5.3", default-features = false, features = ["std", "secp256k1"] }
+
+sp-io = { workspace = true, features = ["std"] }
+sp-keyring = { workspace = true, features = ["std"] }
+subtensor-runtime-common = { workspace = true, features = ["std"] }
+hex-literal.workspace = true
+subtensor-pq-consensus = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["std", "derive"]
+derive = ["dep:substrate-bip39", "dep:bip39"]
+risc0-verifier = ["dep:risc0-zkvm", "dep:risc0-zkp", "dep:borsh"]
+std = [
+    "codec/std",
+    "scale-info/std",
+    "frame-support/std",
+    "frame-system/std",
+    "frame-benchmarking?/std",
+    "bip32?/std",
+    "sp-core/std",
+    "sp-io/std",
+    "pallet-evm/std",
+    "pallet-balances/std",
+    "pallet-timestamp/std",
+    "fp-evm/std",
+    "hex/std",
+    "sp-runtime/std",
+    "sp-std/std",
+    "environmental/std",
+    "blake2/std",
+    "p384/std",
+    "sha2/std",
+    "fips204/default-rng",
+    "fips205/default-rng",
+    "sha3/std",
+    "subtensor-pq-consensus?/std",
+    "substrate-bip39?/std",
+    "bip39?/std",
+    "subtensor-runtime-common/std",
+    "subtensor-hashed/std",
+]
+runtime-benchmarks = [
+    "risc0-verifier",
+    "frame-benchmarking/runtime-benchmarks",
+    "frame-support/runtime-benchmarks",
+    "frame-system/runtime-benchmarks",
+    "pallet-balances/runtime-benchmarks",
+    "pallet-evm/runtime-benchmarks",
+    "pallet-timestamp/runtime-benchmarks",
+    "sp-runtime/runtime-benchmarks",
+    "subtensor-runtime-common/runtime-benchmarks",
+    "dep:bip32",
+    "dep:subtensor-pq-consensus",
+]
+try-runtime = [
+    "frame-support/try-runtime",
+    "frame-system/try-runtime",
+    "pallet-balances/try-runtime",
+    "pallet-evm/try-runtime",
+    "pallet-timestamp/try-runtime",
+    "sp-runtime/try-runtime",
+]

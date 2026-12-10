@@ -1,0 +1,32 @@
+name: Release Tweet Tests
+
+on:
+  pull_request:
+    paths:
+      - ".github/release-tweet/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Thread builder and Worker tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the thread builder
+        run: python3 -m unittest discover -s .github/release-tweet -p 'test_*.py'
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test the Worker
+        working-directory: .github/release-tweet/worker
+        run: node --test test/*.test.ts

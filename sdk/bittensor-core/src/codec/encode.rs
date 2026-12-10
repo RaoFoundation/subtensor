@@ -194,13 +194,25 @@ impl Runtime {
             Some("BTreeMap") => {
                 return self.encode_btreemap(ty, value, out);
             }
+            Some("PqAuthorityId")
+                if segments
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["subtensor_pq_consensus", "PqAuthorityId"]) =>
+            {
+                if let Value::Bytes(raw) = value {
+                    return encode_pq_authority_bytes(raw, out);
+                }
+            }
             _ => {}
         }
 
         // The outer RuntimeCall (and pallet call enums embedded in params)
         // accept pre-composed raw bytes.
         if let Value::Bytes(raw) = value {
-            if self.extrinsic.call_type == Some(id) {
+            if self.extrinsic.call_type == Some(id)
+                || matches!(segments.last().map(String::as_str), Some("RuntimeCall"))
+            {
                 out.extend_from_slice(raw);
                 return Ok(());
             }
@@ -647,10 +659,72 @@ fn coerce_int(value: &Value) -> Result<i128, CoreError> {
     }
 }
 
-/// Byte-carrier inputs: raw bytes, "0x..." hex, or plain strings (utf8) —
-/// the inverse of the utf8-else-hex decode rendering. Lists of ints also
-/// accepted (cyscale did).
+/// Convenience encoding for pre-serialized `PqAuthorityId` byte payloads.
+/// Standard enum values (`{"Legacy": ...}` / `{"Pq": {"scheme": ..., "public": ...}}`)
+/// encode directly via metadata `TypeDef::Variant` into standard derived enum SCALE:
+///   - `Legacy([u8; 32])` -> `0x00 || 32B`
+///   - `Pq { scheme, public }` -> `0x01 || scheme(1..=4) || Compact(len) || public`
+///
+/// For callers passing raw `Value::Bytes`, accept:
+///   - 32 raw legacy bytes -> wrapped as `0x00 || 32B`
+///   - canonical SCALE-encoded `Legacy` (`0x00 || 32B`)
+///   - canonical SCALE-encoded `Pq` (`0x01 || scheme(1..=4) || Compact(len) || public`)
+fn encode_pq_authority_bytes(raw: &[u8], out: &mut Vec<u8>) -> Result<(), CoreError> {
+    if raw.len() == 32 {
+        out.push(0x00);
+        out.extend_from_slice(raw);
+        return Ok(());
+    }
+    let Some((&variant, mut rest)) = raw.split_first() else {
+        return Err(CoreError::Codec("empty PQ authority".into()));
+    };
+    match variant {
+        0x00 => {
+            if rest.len() != 32 {
+                return Err(CoreError::Codec(format!(
+                    "Legacy PQ authority expects 32 public bytes, got {}",
+                    rest.len()
+                )));
+            }
+            out.extend_from_slice(raw);
+            Ok(())
+        }
+        0x01 => {
+            let Some((&scheme, after_scheme)) = rest.split_first() else {
+                return Err(CoreError::Codec("truncated PQ authority scheme".into()));
+            };
+            let expected_len = match scheme {
+                1 => 32usize,
+                2 => 1_312,
+                3 => 1_952,
+                4 => 2_592,
+                _ => {
+                    return Err(CoreError::Codec(format!(
+                        "invalid PQ authority scheme index {scheme}"
+                    )))
+                }
+            };
+            rest = after_scheme;
+            let decoded_len = <codec::Compact<u32> as codec::Decode>::decode(&mut rest)
+                .map_err(|_| CoreError::Codec("invalid compact PQ authority public length".into()))?
+                .0 as usize;
+            if decoded_len != expected_len || rest.len() != expected_len {
+                return Err(CoreError::Codec(format!(
+                    "PQ authority scheme {scheme} requires {expected_len} public bytes, got length prefix {decoded_len} and {} payload bytes",
+                    rest.len()
+                )));
+            }
+            out.extend_from_slice(raw);
+            Ok(())
+        }
+        _ => Err(CoreError::Codec(format!(
+            "invalid PQ authority variant byte {variant:#x}"
+        ))),
+    }
+}
+
 fn coerce_bytes(value: &Value, expected_len: Option<usize>) -> Result<Vec<u8>, CoreError> {
+    // Byte-carrier inputs: raw bytes, 0x-hex, plain strings (utf8), or integer lists.
     let bytes = match value {
         Value::Bytes(b) => b.clone(),
         Value::Str(s) if s.starts_with("0x") => hex::decode(s.trim_start_matches("0x"))

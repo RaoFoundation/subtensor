@@ -9,7 +9,7 @@ description: "Relay a bounded order batch through the atomic subnet netting engi
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | LimitOrders | [`LimitOrders.execute_batched_orders`](/code/pallets/limit-orders/src/lib.rs#L666-L681) |
+| `coldkey` | signed account (pallet role may apply) | LimitOrders | [`LimitOrders.execute_batched_orders`](/code/pallets/limit-orders/src/lib.rs#L680-L695) |
 
 ## Parameters
 
@@ -60,7 +60,7 @@ result = sub.execute_tool("execute_batched_orders", {...}, wallet)
 
 ## On-chain implementation
 
-`LimitOrders.execute_batched_orders` — [`pallets/limit-orders/src/lib.rs#L668`](/code/pallets/limit-orders/src/lib.rs#L666-L681):
+`LimitOrders.execute_batched_orders` — [`pallets/limit-orders/src/lib.rs#L682`](/code/pallets/limit-orders/src/lib.rs#L680-L695):
 
 ```rust
 #[pallet::call_index(1)]

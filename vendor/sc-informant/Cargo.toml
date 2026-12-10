@@ -18,8 +18,8 @@ targets = ["x86_64-unknown-linux-gnu"]
 futures = "0.3.31"
 futures-timer = "3.0.2"
 log = "0.4.22"
-sc-client-api = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sc-network = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sc-network-sync = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sp-blockchain = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
-sp-runtime = { git = "https://github.com/RaoFoundation/polkadot-sdk.git", rev = "cacb4310f20c7cac83eb3ccd8ed5a5ad4212608a" }
+sc-client-api = { path = "../polkadot-sdk/substrate/client/api" }
+sc-network = { path = "../polkadot-sdk/substrate/client/network" }
+sc-network-sync = { path = "../polkadot-sdk/substrate/client/network/sync" }
+sp-blockchain = { path = "../polkadot-sdk/substrate/primitives/blockchain" }
+sp-runtime = { path = "../polkadot-sdk/substrate/primitives/runtime" }

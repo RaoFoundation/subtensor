@@ -107,7 +107,7 @@ pub fn create_full<P, CT, CIDP>(
     frontier_pending_consensus_data_provider: Box<
         dyn fc_rpc::pending::ConsensusDataProvider<Block>,
     >,
-    other_methods: &[Methods],
+    other_methods: Vec<Methods>,
 ) -> Result<RpcModule<()>, Box<dyn std::error::Error + Send + Sync>>
 where
     P: TransactionPool<
@@ -158,7 +158,7 @@ where
 
     // Other methods provided by the caller
     for m in other_methods {
-        module.merge(m.clone())?;
+        module.merge(m)?;
     }
 
     // Ethereum compatibility RPCs

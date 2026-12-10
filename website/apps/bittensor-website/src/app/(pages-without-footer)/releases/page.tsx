@@ -23,13 +23,22 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v500',
+    tag: 'v501',
     date: 'Proposed',
     title: 'Runtime and Python SDK',
     summary:
-      'Raises the runtime spec to 500 and the transaction version to 3, makes new coldkey ' +
-      'swaps execute immediately in one signed call while earlier announcements keep their ' +
-      'delay and dispute procedure, and ships Python SDK 11.3.10 / bittensor-core 0.1.17.',
+      'Raises the runtime spec to 501 without changing calls, migrations, or parameters ' +
+      'relative to V500, and ships Python SDK 11.3.11 / bittensor-core 0.1.18.',
+    href: '/releases/v501-upgrade',
+  },
+  {
+    tag: 'v500',
+    date: 'Proposed',
+    title: 'Post-Quantum Key Migration, PQ Consensus Authorities, and Immediate Coldkey Swaps',
+    summary:
+      'Raises runtime spec to 500 (transaction_version 3), adds pallet-pq-keys for in-place ' +
+      'post-quantum migration and pluggable PQ consensus authorities, executes new coldkey swaps ' +
+      'immediately at call index 200, and pairs with Python SDK 11.3.10 / bittensor-core 0.1.17.',
     href: '/releases/v500-upgrade',
   },
   {

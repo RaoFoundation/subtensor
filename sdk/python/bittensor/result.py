@@ -324,6 +324,27 @@ SHIELD_TIMING_ERRORS = frozenset(
 )
 
 _NAME_HELP_OVERRIDES: dict[str, str] = {
+    "UnboundH160": (
+        "bind the H160 to its PQ key with `btcli evm bind`, or use a PQ wallet linked "
+        "to the bound H160"
+    ),
+    "InvalidEthereumSignature": (
+        "sign the exact genesis-bound EIP-191 binding message with the secp256k1 key "
+        "for this H160; `btcli evm bind` constructs it"
+    ),
+    "IncompatibleEvmMapping": (
+        "this H160 uses a protected native alias mapping; use its existing native "
+        "authorization or an ordinary unaliased H160"
+    ),
+    "MigrationNotActive": (
+        "emergency V1 rotating ZK migration only opens after Sudo enables "
+        "PqKeys.EcFrozen; before a freeze, use pre-freeze opt-in binding or standard wallets"
+    ),
+    "InvalidRotatingDescriptor": (
+        "supply a valid V1 HashedAccounts rotating descriptor (sr25519 or ed25519 with a "
+        "non-zero 32-byte initial commitment)"
+    ),
+    "SudoKeyUnset": "configure an active Sudo account on chain before calling bind_sudo_pq_key",
     "ShieldKeyExpired": "submit again and approve the encrypted carrier sooner",
     "ShieldInnerExpiredBeforeBroadcast": "submit again and approve both Shield requests promptly",
     "ShieldInnerExpired": ("the carrier paid its fee; submit again to retry the inner transaction"),

@@ -44,10 +44,10 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t = HistoryBackfill::Keep)]
     pub history_backfill: HistoryBackfill,
 
-    /// Expose `grandpa_genWarpSyncCheckpoint` for generating a trusted warp-sync checkpoint.
+    /// Expose `grandpa_genWarpSyncCheckpoint` and `grandpa_genRecoveryWarpSyncCheckpoint`.
     ///
-    /// The response is compact but requires retained GRANDPA transition history. Public endpoints
-    /// should apply their normal RPC rate limits.
+    /// The scheduled checkpoint requires transition history. Recovery checkpoints require a
+    /// retained justification from the current voters. Public endpoints should rate-limit both.
     #[arg(long, default_value_t = false)]
     pub enable_warp_sync_checkpoint_rpc: bool,
 }
