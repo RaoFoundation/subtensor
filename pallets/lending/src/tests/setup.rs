@@ -19,16 +19,16 @@
 use codec::Encode;
 use frame_support::{
     assert_ok,
-    storage::{TransactionOutcome, with_transaction},
+    storage::{with_transaction, TransactionOutcome},
     traits::Hooks,
     weights::Weight,
 };
 use frame_system::RawOrigin;
 use pallet_subtensor::{
-    BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
-    FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
-    subnets::dissolution::DissolveCleanupStatus,
+    subnets::dissolution::DissolveCleanupStatus, BurnHalfLife, BurnIncreaseMult,
+    CurrentDissolveCleanupStatus, DissolveCleanupQueue, FirstEmissionBlockNumber,
+    NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut, SubnetMovingPrice, SubnetTAO,
+    SubtokenEnabled, TotalIssuance, TotalStake,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
 use sp_core::{H256, U256};
@@ -38,17 +38,17 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use super::mock::*;
-pub use crate::schedule::{END_SET_BLOCKS, Lane};
+pub use crate::schedule::{Lane, END_SET_BLOCKS};
 pub use crate::types::Side;
 use crate::{
-    BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
-    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal,
-    SyntheticOutstanding,
     dissolution::Dissolved,
-    math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
+    math::{accrue, accrue_long, Accrued, DebtSums, RateSums},
     positions::{CloseBy, Closed},
-    schedule::{Stage, arc, on_arc, window_end},
+    schedule::{arc, on_arc, window_end, Stage},
     types::{LongPosition, Position},
+    BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
+    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortLiftTotal,
+    ShortProceedsTotal, SyntheticOutstanding,
 };
 
 pub const RAO: u64 = 1_000_000_000;
@@ -1006,6 +1006,8 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
         || crate::ShortSlowPrice::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)
         || ShortProceedsTotal::<Test>::contains_key(netuid)
+        || ShortLiftTotal::<Test>::contains_key(netuid)
+        || crate::ShortClosedCountedThisBlock::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)
         || LongCollateralTotal::<Test>::contains_key(netuid)
         || crate::BlockStartPools::<Test>::contains_key(netuid)
@@ -1068,9 +1070,11 @@ pub fn assert_invariants() {
     }
     let mut minted = std::collections::BTreeMap::<NetUid, u64>::new();
     let mut proceeds = std::collections::BTreeMap::<NetUid, u64>::new();
+    let mut short_lifted = std::collections::BTreeMap::<NetUid, u64>::new();
     for (netuid, who, pos) in Positions::<Test>::iter() {
         *minted.entry(netuid).or_default() += pos.q;
         *proceeds.entry(netuid).or_default() += pos.proceeds;
+        *short_lifted.entry(netuid).or_default() += pos.lifted_tao;
         assert_eq!(
             balance(&Lending::custody_of(&who, netuid, pos.opened_at)),
             pos.custody_books(),
@@ -1089,6 +1093,13 @@ pub fn assert_invariants() {
             total,
             proceeds.get(&netuid).copied().unwrap_or(0),
             "invariant 2 on {netuid:?}"
+        );
+    }
+    for (netuid, total) in ShortLiftTotal::<Test>::iter() {
+        assert_eq!(
+            total,
+            short_lifted.get(&netuid).copied().unwrap_or(0),
+            "invariant 2b on {netuid:?}"
         );
     }
 }

@@ -14,9 +14,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    BlockStartPools, Error, ShortParamsStore, WeightInfo,
     math::{short_cover, value_floor},
     pool::Pool,
+    BlockStartPools, Error, ShortParamsStore, WeightInfo,
 };
 
 fn open(
@@ -264,9 +264,9 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
             cover,
             (u128::from(pos.proceeds) * u128::from(cover_bps)).div_ceil(10_000) as u64
         );
-        // The cap counted it on the calm pool TAO less its own proceeds.
+        // The cap counted L + P on the calm pool TAO less its own proceeds.
         assert!(crate::math::within_share(
-            u128::from(books(netuid).2),
+            u128::from(pos.proceeds.saturating_add(pos.lifted_tao)),
             calm.tao - pos.proceeds,
             100
         ));

@@ -18,7 +18,7 @@
 
 use frame_support::{
     assert_noop, assert_ok,
-    storage::{TransactionOutcome, with_transaction},
+    storage::{with_transaction, TransactionOutcome},
 };
 use pallet_subtensor::SubnetAlphaIn;
 use sp_core::U256;
@@ -28,10 +28,10 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 use super::{mock::*, setup::*};
 use crate::types::ShortKind;
 use crate::{
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     math::{short_cover, value_floor, within_share},
     params::{LendingParams, LongParams, ShortParams},
     positions::Fee,
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
 };
 
 /// What the model expects of one subnet.
@@ -255,11 +255,17 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                         let cover =
                             short_cover(pos.q, pos.proceeds, spot_before, short.cover_bps).unwrap();
                         assert!(pos.collateral + pos.proceeds >= cover, "seed {seed}");
-                        // Invariant 5: on the pool TAO of the start of the block, less
-                        // the proceeds of this sale.
+                        // Invariant 5: counted L + P on the pool TAO of the start of the
+                        // block, less the proceeds of this sale, including closes earlier
+                        // in this block.
+                        let counted = u128::from(books(netuid).2)
+                            .saturating_add(u128::from(crate::ShortLiftTotal::<Test>::get(netuid)))
+                            .saturating_add(u128::from(
+                                crate::ShortClosedCountedThisBlock::<Test>::get(netuid),
+                            ));
                         assert!(
                             within_share(
-                                u128::from(books(netuid).2),
+                                counted,
                                 pool_before - pos.proceeds,
                                 short.max_short_share_bps
                             ),

@@ -118,18 +118,18 @@ impl BenchmarkHelper for () {
 #[allow(clippy::expect_used)]
 #[frame_support::pallet]
 pub mod pallet {
-    use frame_support::{PalletId, pallet_prelude::*};
+    use frame_support::{pallet_prelude::*, PalletId};
     use frame_system::pallet_prelude::*;
     use subtensor_runtime_common::NetUid;
 
     use crate::{
-        WeightInfo,
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, Side},
+        WeightInfo,
     };
 
     /// Storage layout version.
@@ -285,9 +285,23 @@ pub mod pallet {
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The proceeds of the open shorts of a subnet, in rao TAO: the sum of their stored `P`.
-    /// The open-interest cap reads it.
+    /// The open-interest cap reads it with [`ShortLiftTotal`] and
+    /// [`ShortClosedCountedThisBlock`].
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The lifted TAO of the open shorts of a subnet, in rao: the sum of their stored `L`.
+    /// Zero for every minted short. The open-interest cap counts it with the proceeds
+    /// (Jacob, 2026-12-10: L + P toward the 1% limit).
+    #[pallet::storage]
+    pub type ShortLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The counted amount (`L + P`) of shorts closed in the current block, in rao TAO.
+    /// The open-interest cap still counts it until the next block, so a close cannot free
+    /// room for a reopen in the same block (Igor / Jacob, 2026-12-10). Cleared at the
+    /// start of every block in the lending hook.
+    #[pallet::storage]
+    pub type ShortClosedCountedThisBlock<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The lifted TAO of the open longs of a subnet, in rao: the sum of their stored `L`. The
     /// lift cap reads it.
@@ -626,8 +640,9 @@ pub mod pallet {
         /// The position is below `min_notional`: a short's size at the spot price of the
         /// start of the block, a long's lifted TAO.
         BelowMinNotional,
-        /// The open would take the proceeds of the subnet's shorts past
-        /// `max_short_share_bps` of its pool TAO at the start of the block, less the
+        /// The open would take the counted amount of the subnet's shorts (each short's
+        /// lifted TAO plus its proceeds, including shorts closed earlier in this block)
+        /// past `max_short_share_bps` of its pool TAO at the start of the block, less the
         /// proceeds of this short.
         ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
@@ -712,6 +727,8 @@ pub mod pallet {
         /// their storage access (`Self::block_start_weight`). The hook has no upper bound
         /// fixed in advance: its weight follows the positions that fire.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
+            // Room freed by closes in the previous block is available from this block.
+            Self::clear_short_closed_counted_this_block();
             let short_settle_price = Self::update_short_settle_prices();
             let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);

@@ -21,13 +21,14 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
-    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
-    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
     types::Side,
+    BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
+    Schedule, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    TotalPositions,
 };
 
 impl<T: Config> Pallet<T> {
@@ -58,15 +59,19 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Invariants 1 and 2: per subnet, the sum of `q` over its open shorts is
-    /// `SyntheticOutstanding` and the sum of their stored `P` is `ShortProceedsTotal`.
+    /// `SyntheticOutstanding`, the sum of their stored `P` is `ShortProceedsTotal`, and the
+    /// sum of their stored `L` is `ShortLiftTotal`.
     fn check_books() -> Result<(), TryRuntimeError> {
         let mut minted = BTreeMap::<NetUid, u128>::new();
         let mut proceeds = BTreeMap::<NetUid, u128>::new();
+        let mut short_lifted = BTreeMap::<NetUid, u128>::new();
         for (netuid, _, pos) in Positions::<T>::iter() {
             let q = minted.entry(netuid).or_default();
             *q = q.saturating_add(u128::from(pos.q));
             let p = proceeds.entry(netuid).or_default();
             *p = p.saturating_add(u128::from(pos.proceeds));
+            let l = short_lifted.entry(netuid).or_default();
+            *l = l.saturating_add(u128::from(pos.lifted_tao));
             ensure!(
                 pos.kind == crate::types::ShortKind::Lift || pos.lifted_tao == 0,
                 "2: a minted short has lifted TAO"
@@ -76,6 +81,9 @@ impl<T: Config> Pallet<T> {
             .map(|(netuid, total)| (netuid, u128::from(total)))
             .collect();
         let stored_proceeds: BTreeMap<NetUid, u128> = ShortProceedsTotal::<T>::iter()
+            .map(|(netuid, total)| (netuid, u128::from(total)))
+            .collect();
+        let stored_short_lifted: BTreeMap<NetUid, u128> = ShortLiftTotal::<T>::iter()
             .map(|(netuid, total)| (netuid, u128::from(total)))
             .collect();
         for netuid in minted.keys().chain(stored_minted.keys()) {
@@ -90,6 +98,13 @@ impl<T: Config> Pallet<T> {
                 proceeds.get(netuid).copied().unwrap_or(0)
                     == stored_proceeds.get(netuid).copied().unwrap_or(0),
                 "2: ShortProceedsTotal is not the sum of the shorts' proceeds"
+            );
+        }
+        for netuid in short_lifted.keys().chain(stored_short_lifted.keys()) {
+            ensure!(
+                short_lifted.get(netuid).copied().unwrap_or(0)
+                    == stored_short_lifted.get(netuid).copied().unwrap_or(0),
+                "2b: ShortLiftTotal is not the sum of the shorts' lifted TAO"
             );
         }
         // Invariant 1 of the longs: per subnet, the sum of `L` over its open longs is

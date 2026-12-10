@@ -14,10 +14,10 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
     longs::LiftedPool,
     math::{value_floor, within_share},
     params::{LendingParams, LongParams},
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
 };
 
 #[test]
@@ -70,6 +70,7 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
 
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
+        let counted = pos.proceeds.saturating_add(pos.lifted_tao);
         let view = Lending::market_view(netuid).unwrap();
         assert_eq!(view.synthetic_outstanding, Q);
         assert_eq!(view.short_proceeds_total, pos.proceeds);
@@ -77,17 +78,17 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             (view.pool_tao, view.pool_alpha),
             (pool_tao(netuid), pool_alpha(netuid))
         );
-        assert!(view.cap_room < empty.cap_room - pos.proceeds);
-        // A sale of the room's size fits the cap; the fee makes the true limit a little
-        // lower, so a sale a little over it does not.
+        assert!(view.cap_room < empty.cap_room.saturating_sub(counted));
+        // A further counted amount of the room's size fits the cap; the fee makes the true
+        // limit a little lower, so a little over it does not.
         let room = view.cap_room;
         assert!(within_share(
-            u128::from(pos.proceeds + room),
+            u128::from(counted + room),
             view.pool_tao - room,
             100
         ));
         assert!(!within_share(
-            u128::from(pos.proceeds + room + 2),
+            u128::from(counted + room + 2),
             view.pool_tao - room - 2,
             100
         ));

@@ -595,6 +595,8 @@ class Lending:
     ShortSlowPrice = Item('Lending', 'ShortSlowPrice', 'FixedU128')
     ResidualAlpha = Item('Lending', 'ResidualAlpha', 'u64')
     ShortProceedsTotal = Item('Lending', 'ShortProceedsTotal', 'u64')
+    ShortLiftTotal = Item('Lending', 'ShortLiftTotal', 'u64')
+    ShortClosedCountedThisBlock = Item('Lending', 'ShortClosedCountedThisBlock', 'u64')
     LongLiftTotal = Item('Lending', 'LongLiftTotal', 'u64')
     LongCollateralTotal = Item('Lending', 'LongCollateralTotal', 'u64')
     DebtIndexes = Item('Lending', 'DebtIndexes', 'DebtIndex')

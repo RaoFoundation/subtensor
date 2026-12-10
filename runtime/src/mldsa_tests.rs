@@ -1104,7 +1104,7 @@ fn shield_mldsa_outer_and_inner_consume_exactly_the_two_prepared_generations() {
 }
 
 #[test]
-fn mech_weight_delegate_enforces_pq_floor_at_grant_and_use() {
+fn mech_weight_delegate_allows_classical_and_pq_delegates() {
     with_profiles(|| {
         let netuid = NetUid::from(11);
         let mecid = subtensor_runtime_common::MechId::MAIN;
@@ -1121,45 +1121,42 @@ fn mech_weight_delegate_enforces_pq_floor_at_grant_and_use() {
         ));
         assert_ok!(SubtensorModule::register_neuron(netuid, &pq_hotkey));
 
-        // PQ hotkey cannot grant MechWeightDelegate to a classical delegate.
-        assert_noop!(
-            SubtensorModule::set_mech_weight_delegate(
-                RuntimeOrigin::signed(pq_hotkey.clone()),
-                netuid,
-                mecid,
-                Some(classical_delegate.clone())
-            ),
-            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
-        );
-        // PQ hotkey can grant MechWeightDelegate to a PQ delegate.
+        // Jacob (2026-12-10): allows_owner is always true, so a PQ hotkey may grant
+        // MechWeightDelegate to a classical delegate and that delegate may set weights.
+        assert_ok!(SubtensorModule::set_mech_weight_delegate(
+            RuntimeOrigin::signed(pq_hotkey.clone()),
+            netuid,
+            mecid,
+            Some(classical_delegate.clone())
+        ));
+        assert_ok!(SubtensorModule::set_mechanism_weights_for(
+            RuntimeOrigin::signed(classical_delegate.clone()),
+            netuid,
+            mecid,
+            pq_hotkey.clone(),
+            vec![0],
+            vec![1],
+            0
+        ));
+
+        // PQ hotkey can still grant MechWeightDelegate to a PQ delegate.
         assert_ok!(SubtensorModule::set_mech_weight_delegate(
             RuntimeOrigin::signed(pq_hotkey.clone()),
             netuid,
             mecid,
             Some(pq_delegate.clone())
         ));
-        // Even if a classical delegate were present in storage, use-time enforcement rejects it.
-        let index = SubtensorModule::get_mechanism_storage_index(netuid, mecid);
-        pallet_subtensor::MechWeightDelegate::<Runtime>::insert(
-            (index, &pq_hotkey),
-            &classical_delegate,
-        );
-        assert_noop!(
-            SubtensorModule::set_mechanism_weights_for(
-                RuntimeOrigin::signed(classical_delegate.clone()),
-                netuid,
-                mecid,
-                pq_hotkey.clone(),
-                vec![0],
-                vec![1],
-                0
-            ),
-            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
-        );
+        assert_ok!(SubtensorModule::set_mechanism_weights_for(
+            RuntimeOrigin::signed(pq_delegate.clone()),
+            netuid,
+            mecid,
+            pq_hotkey,
+            vec![0],
+            vec![1],
+            0
+        ));
 
-        // Registering an account as PQ does not walk subnets for preexisting classical
-        // MechWeightDelegate rows; instead, the classical delegate becomes immediately inert
-        // at use time and can be replaced with a PQ delegate.
+        // A classical delegate granted before PQ registration stays usable after registration.
         let sponsor = AccountId::from(pair(64).public());
         let _ = Balances::make_free_balance_be(&sponsor, TaoBalance::new(1_000_000_000_000));
         let incoming = descriptor(65);
@@ -1179,18 +1176,15 @@ fn mech_weight_delegate_enforces_pq_floor_at_grant_and_use() {
             RuntimeOrigin::signed(sponsor),
             incoming.into()
         ));
-        assert_noop!(
-            SubtensorModule::set_mechanism_weights_for(
-                RuntimeOrigin::signed(classical_delegate),
-                netuid,
-                mecid,
-                incoming_account.clone(),
-                vec![0],
-                vec![1],
-                0
-            ),
-            pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation
-        );
+        assert_ok!(SubtensorModule::set_mechanism_weights_for(
+            RuntimeOrigin::signed(classical_delegate),
+            netuid,
+            mecid,
+            incoming_account.clone(),
+            vec![0],
+            vec![1],
+            0
+        ));
         assert_ok!(SubtensorModule::set_mech_weight_delegate(
             RuntimeOrigin::signed(incoming_account),
             netuid,

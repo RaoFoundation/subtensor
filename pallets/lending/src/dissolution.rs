@@ -82,12 +82,12 @@ use pallet_subtensor::SubnetTAO;
 use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use crate::{
+    longs::LongOf,
+    math::{mul_div_floor, pot_price, pro_rata_floor, value_floor, Price},
+    types::{Position, ShortKind, Side},
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, Event, LongCollateralTotal,
     LongLiftTotal, LongPositions, Pallet, Positions, ResidualAlpha, ShortProceedsTotal,
     ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, WeightInfo,
-    longs::LongOf,
-    math::{Price, mul_div_floor, pot_price, pro_rata_floor, value_floor},
-    types::{Position, ShortKind, Side},
 };
 
 /// The split of a dissolved subnet's pot that its longs are settled on.
@@ -380,6 +380,8 @@ impl<T: Config> Pallet<T> {
         SyntheticOutstanding::<T>::remove(netuid);
         ResidualAlpha::<T>::remove(netuid);
         ShortProceedsTotal::<T>::remove(netuid);
+        crate::ShortLiftTotal::<T>::remove(netuid);
+        crate::ShortClosedCountedThisBlock::<T>::remove(netuid);
         ShortSettlePrice::<T>::remove(netuid);
         ShortSettleAlpha::<T>::remove(netuid);
         crate::ShortSlowPrice::<T>::remove(netuid);

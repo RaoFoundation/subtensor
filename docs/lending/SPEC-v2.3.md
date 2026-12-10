@@ -84,21 +84,23 @@ Each position must satisfy, at open:
 
 ## 5. Open-interest cap
 
-Each subnet keeps a running sum `ShortProceedsTotal[netuid]`, equal to Σ `P` over all its open shorts. A new open is refused if
+Each subnet keeps `ShortProceedsTotal[netuid]` (Σ `P` over open shorts) and `ShortLiftTotal[netuid]` (Σ `L` over open shorts; zero for every minted short). A new open is refused if
 
-`ShortProceedsTotal + P_new > max_short_share_bps / 10,000 × T_after`
+`ShortProceedsTotal + ShortLiftTotal + ShortClosedCountedThisBlock + P_new + L_new > max_short_share_bps / 10,000 × T_after`
 
-* `P_new` is this mint's proceeds.
+* `P_new` is this open's sale proceeds; `L_new` is its lifted TAO (zero for a minted short).
+* `ShortClosedCountedThisBlock` is the `L + P` of shorts that closed earlier in **this** block (update 45). It is cleared at the start of the next block.
 * `T_after` is the pool TAO at **the start of the block**, less `P_new` (update 31; `SPEC-longs.md`, FILL-IN 11). It is not the live pool TAO.
 * The default for `max_short_share_bps` is **100 (1%)**. It is sudo-settable (section 12).
+* **The counted amount is lifted TAO plus sale proceeds** (update 44). The cap is not on pool alpha.
 * **The share can be above 100%** (update 36). The proceeds come out of the pool, so a share of `s` lets the shorts take at most `s / (1 + s)` of the TAO the pool would hold with no short: 1% of it at the default, half of it at 10,000 bps (100%), ten elevenths at 100,000 bps (1,000%). So 100% is still a cap. The largest value root can set, 4,294,967,295 bps, is no cap: it would bind only when the shorts hold 429,497 times the TAO the pool has left (`SPEC-longs.md`, FILL-IN 43).
 
-The sum uses stored proceeds, not current value, so it does not creep as the price moves. It changes by exactly the change in a position's stored `P`:
+The open books use stored `P` and `L`, not current value, so they do not creep as the price moves:
 
-* `+P` on open;
-* `−P` on close, expiry, default and deregistration settlement.
+* `+P` and `+L` on open;
+* `−P` and `−L` on close, expiry, default and deregistration settlement, with that same `L + P` added to `ShortClosedCountedThisBlock` until the next block (update 45).
 
-The entry is removed when the subnet's lending record is dropped.
+The entries are removed when the subnet's lending record is dropped.
 
 **Math (50/50 constant-product pool, ignoring fees).** Selling the minted alpha into the pool takes `P` out of it, so `T_after = T0 − ΣP` and the cap is `ΣP ≤ s × (T0 − ΣP)`, that is `ΣP ≤ T0 × s / (1 + s)`. Spot scales with `T²`, so:
 
@@ -370,7 +372,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 * `ShortParamsStore`, `LendingParamsStore`;
 * `Positions` (holder, netuid) → \{`q`, `P`, `C`, `opened_at`, accrual, `charge_by`, `overdue`\}. `charge_by` is the last block of the window of the next charge;
 * `HolderPositions`, `TotalPositions`;
-* `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`;
+* `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`, `ShortLiftTotal[netuid]`, `ShortClosedCountedThisBlock[netuid]`;
 * `ShortSettlePrice[netuid]` and `ShortSettleAlpha[netuid]`, the slow spot-price and alpha-reserve averages used by per-position dissolution settlement (sections 2 and 10);
 * `ShortSlowPrice[netuid]`, the slow spot average used only for short cover at open, half-life 25 blocks (section 2; update 42);
 * `DebtIndexes[netuid]`, the debt index that interest accrues on (section 7);
@@ -386,10 +388,10 @@ pallet-subtensor: no price storage and no settlement storage. The dissolution cl
 Each of these is checked in try-state and in tests.
 
 1. Σ `q` over a subnet's open shorts = `SyntheticOutstanding[netuid]`.
-2. Σ `P` over a subnet's open shorts = `ShortProceedsTotal[netuid]`.
+2. Σ `P` over a subnet's open shorts = `ShortProceedsTotal[netuid]`. Σ `L` = `ShortLiftTotal[netuid]`.
 3. Custody TAO of each position = its `C + P`.
 4. Every open ends with `C + P ≥ M × max(P, q × spot)` for that position, with spot read at the start of the block of the open.
-5. Every open ends with `ShortProceedsTotal ≤ max_short_share_bps × T / 10,000`, with `T` the pool TAO at the start of the block of the open, less the proceeds of that open.
+5. Every open ends with `ShortProceedsTotal + ShortLiftTotal + ShortClosedCountedThisBlock ≤ max_short_share_bps × T / 10,000`, with `T` the pool TAO at the start of the block of the open, less the proceeds of that open. The closed-this-block term is zero at the start of a block.
 6. Alpha issuance changes only by `+q` at an open and by `−bought` at a close, expiry or default. An interest payment does not change it. A close and an expiry buy all of `q` or nothing. Residual alpha comes only from a default and is never burned. An interest payment never lowers `q`.
 7. Interest charged = TAO that leaves `C` = TAO burned: total issuance falls by it, to the rao. No account and no pool is credited, and the pool's TAO and alpha do not change at a charge. A close is paid from custody only: it takes nothing from the holder's free balance.
 8. After a charge, no position has `C = 0` with interest due; such a position has defaulted. Only an overdue short can be stored in that state, from the failed close to its next charge.
@@ -539,3 +541,5 @@ These updates are applied in the sections above.
 41. **Settlement seeds from the live pool spot (2026-12-10).** Decided by Jacob on 2026-12-10: keep the chain's `SubnetMovingPrice` capped at 1.0 for emissions and pruning, and seed lending's `ShortSettlePrice` from the real pool spot instead. When the average is first created for a subnet, and when settlement has no stored average, lending uses `spot_price` (the swap's current alpha price). The average still steps with the same factor as `SubnetMovingPrice` while shorts are open. `SubnetMovingPrice` itself is unchanged. No new storage and no migration. `spec_version` stays 502.
 42. **Slow cover price for short opens (2026-12-10).** Decided by Jacob on 2026-12-10: add lending-owned `ShortSlowPrice` per subnet, half-life 25 blocks (~5 minutes), updated once per block in the lending block-start hook from the live spot: `next = a * spot + (1 - a) * old` with `a = 1 - 2^(-1/25)` ≈ 0.02735. Seed from the live spot at that hook the first time a subnet is recorded; never first-set mid-block after trades. When a short is opened, cover uses `max(start-of-block spot, ShortSlowPrice)` in place of start-of-block spot alone. Minimum size, longs, and already-open shorts are unchanged. Not `ShortSettlePrice` and not `SubnetMovingPrice`. New empty map; no storage-version bump and no data migration (first write is the seed). `spec_version` stays 502.
 43. **Previous block hash in the schedule ticket (2026-12-10).** Decided by Jacob on 2026-12-10: "I want the simple solution which is the previous block hash." The ticket is `blake2_256("lending/ticket", lane, window, side, netuid, holder, parent_hash)` where `parent_hash` is the parent of the block in which the entry is scheduled. No per-block limit and no window-start randomness redesign. Because the ticket is fixed at schedule time, remove/contains look up the stored entry by `(lane, window, side, netuid, holder)` instead of recomputing the ticket. `spec_version` stays 502.
+44. **Open-interest cap counts lifted TAO plus sale proceeds (2026-12-10).** Decided by Jacob: the 1% short limit counts each short's lifted TAO `L` plus its sale proceeds `P`, across all open shorts plus the new open. It does not cap shorts at 1% of pool alpha. New book `ShortLiftTotal`; minted shorts add zero. The short interest rate is unchanged. `spec_version` stays 502.
+45. **Room freed by a closed short is usable only from the next block (2026-12-10).** Decided by Jacob on Igor's fix: a close must not give its room back within the same block. Opens later in that block are checked as if the closed short's counted amount (`L + P`) were still in the book (`ShortClosedCountedThisBlock`). From the next block on, the freed room is available to anyone. Opens made earlier in the same block still count: the cap is not switched to a start-of-block snapshot of the book alone. `spec_version` stays 502.

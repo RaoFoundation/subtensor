@@ -614,7 +614,7 @@ fn disclosed_unregistered_ms_address_can_be_blocked_by_hostile_hotkey_associatio
 }
 
 #[test]
-fn registered_ms_address_rejects_hostile_weak_owner_and_remains_spendable() {
+fn registered_ms_address_allows_classical_owner_and_remains_spendable() {
     super::mldsa::with_profiles(|| {
         let victim = super::mldsa::register(74);
         let record = HashedAccounts::mldsa_accounts(&victim).unwrap();
@@ -624,11 +624,10 @@ fn registered_ms_address_rejects_hostile_weak_owner_and_remains_spendable() {
             }),
             Mode::Sr,
         );
-        assert_eq!(
-            Executive::apply_extrinsic(claim).unwrap(),
-            Err(pallet_subtensor::Error::<Runtime>::HotkeyOwnerPolicyViolation.into())
-        );
-        assert!(!pallet_subtensor::Owner::<Runtime>::contains_key(&victim));
+        // Jacob (2026-12-10): allows_owner is always true, so a classical coldkey may
+        // associate a post-quantum hotkey. The PQ account still spends via its MS path.
+        frame_support::assert_ok!(Executive::apply_extrinsic(claim).unwrap());
+        assert_eq!(pallet_subtensor::Owner::<Runtime>::get(&victim), attacker);
         assert_eq!(HashedAccounts::mldsa_accounts(&victim).unwrap(), record);
 
         let before = Balances::free_balance(&attacker);

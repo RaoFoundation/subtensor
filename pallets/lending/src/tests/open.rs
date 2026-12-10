@@ -10,7 +10,7 @@
 
 use frame_support::{
     assert_noop, assert_ok,
-    storage::{TransactionOutcome, with_transaction},
+    storage::{with_transaction, TransactionOutcome},
 };
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaOut, SubnetVolume,
@@ -22,11 +22,11 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, ShortParamsStore,
-    TotalPositions,
-    math::{ALPHA_SUPPLY_CAP, DebtSums, short_cover, value_floor, within_share},
+    math::{short_cover, value_floor, within_share, DebtSums, ALPHA_SUPPLY_CAP},
     params::{LendingParams, ShortParams},
     types::DebtIndex,
+    DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, ShortParamsStore,
+    TotalPositions,
 };
 
 fn open(who: U256, netuid: NetUid, q: u64, collateral: u64, min_tao_out: u64) -> DispatchResult {
@@ -420,6 +420,8 @@ fn check_7_the_minimum_size_is_read_at_the_spot_price_before_the_sale() {
 #[test]
 fn check_8_the_open_interest_cap_on_the_live_pool() {
     new_test_ext().execute_with(|| {
+        // Minted shorts: counted amount is P alone (L = 0), so the classic 1% table applies.
+        minted_shorts();
         let netuid = lending_subnet();
         // 1% of about 50,000 TAO is about 500 TAO: 6,000 alpha sells for more.
         assert_noop!(
@@ -432,7 +434,7 @@ fn check_8_the_open_interest_cap_on_the_live_pool() {
             Error::<Test>::ShortInterestCapExceeded
         );
         // The cap is on the sum over the subnet's shorts: four shorts of 1,200 alpha (about
-        // 119 TAO each) fit under it, the fifth does not.
+        // 119 TAO each) fit under it, the fifth does not. Several opens in one block add up.
         let q = 1_200 * RAO;
         for who in [alice(), bob(), carol(), dave()] {
             assert_ok!(open(who, netuid, q, COLLATERAL, 0));
@@ -449,12 +451,18 @@ fn check_8_the_open_interest_cap_on_the_live_pool() {
             open(eve, netuid, q, COLLATERAL, 0),
             Error::<Test>::ShortInterestCapExceeded
         );
-        // A close frees its proceeds.
+        // A close does not free its room in the same block (Igor / Jacob, 2026-12-10).
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(dave()),
             netuid,
             u64::MAX
         ));
+        assert_noop!(
+            open(eve.clone(), netuid, q, COLLATERAL, 0),
+            Error::<Test>::ShortInterestCapExceeded
+        );
+        // From the next block the freed room is available.
+        step_lending(1);
         assert_ok!(open(eve, netuid, q, COLLATERAL, 0));
         assert_invariants();
     });
@@ -463,6 +471,7 @@ fn check_8_the_open_interest_cap_on_the_live_pool() {
 #[test]
 fn check_8_the_cap_is_exact_at_its_boundary() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         // Find the largest `q` the cap admits by bisection on the quote.
         let (mut low, mut high) = (Q, 6_000 * RAO);
@@ -498,6 +507,7 @@ fn check_8_the_cap_is_exact_at_its_boundary() {
 #[test]
 fn the_cap_follows_its_parameter() {
     new_test_ext().execute_with(|| {
+        minted_shorts();
         let netuid = lending_subnet();
         assert_ok!(Lending::set_short_params(
             RuntimeOrigin::root(),
@@ -523,6 +533,97 @@ fn the_cap_follows_its_parameter() {
         let total = u128::from(books(netuid).2);
         assert!(within_share(total, pool_tao(netuid), 5_000));
         assert!(total <= u128::from(POOL_TAO) / 3);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn check_8_a_close_cannot_reuse_its_room_in_the_same_block() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        // Fill the 1% book with four shorts; a fifth does not fit.
+        let q = 1_200 * RAO;
+        for who in [alice(), bob(), carol(), dave()] {
+            assert_ok!(open(who, netuid, q, COLLATERAL, 0));
+        }
+        let eve = U256::from(2_000);
+        fund(&eve, START_BALANCE);
+        assert_noop!(
+            open(eve.clone(), netuid, q, COLLATERAL, 0),
+            Error::<Test>::ShortInterestCapExceeded
+        );
+        // Close one: room stays reserved for the rest of this block.
+        let freed = position(dave(), netuid).unwrap().proceeds;
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(dave()),
+            netuid,
+            u64::MAX
+        ));
+        assert_eq!(
+            crate::ShortClosedCountedThisBlock::<Test>::get(netuid),
+            freed
+        );
+        assert_noop!(
+            open(eve.clone(), netuid, q, COLLATERAL, 0),
+            Error::<Test>::ShortInterestCapExceeded
+        );
+        // Next block: the closed count clears and the reopen fits.
+        step_lending(1);
+        assert_eq!(crate::ShortClosedCountedThisBlock::<Test>::get(netuid), 0);
+        assert_ok!(open(eve, netuid, q, COLLATERAL, 0));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn check_8_lift_shorts_count_lifted_tao_plus_proceeds() {
+    new_test_ext().execute_with(|| {
+        // Default funding is lift: the cap counts L + P, not P alone.
+        let netuid = lending_subnet();
+        assert_eq!(
+            crate::ShortFunding::<Test>::get(),
+            crate::types::ShortKind::Lift
+        );
+        // Two lift shorts of 1,200 alpha: each has L ≈ 120 TAO and P ≈ 119 TAO, so
+        // L + P ≈ 239 TAO. Two fit under ~495 TAO; a third does not, even though three
+        // would fit if the cap counted P alone (~357 TAO).
+        let q = 1_200 * RAO;
+        assert_ok!(open(alice(), netuid, q, COLLATERAL, 0));
+        let alice_pos = position(alice(), netuid).unwrap();
+        assert!(alice_pos.lifted_tao > 0);
+        assert_eq!(
+            crate::ShortLiftTotal::<Test>::get(netuid),
+            alice_pos.lifted_tao
+        );
+        let counted = u128::from(alice_pos.proceeds.saturating_add(alice_pos.lifted_tao));
+        assert!(within_share(counted, POOL_TAO - alice_pos.proceeds, 100));
+        assert_ok!(open(bob(), netuid, q, COLLATERAL, 0));
+        let bob_pos = position(bob(), netuid).unwrap();
+        let total = u128::from(
+            alice_pos
+                .proceeds
+                .saturating_add(alice_pos.lifted_tao)
+                .saturating_add(bob_pos.proceeds)
+                .saturating_add(bob_pos.lifted_tao),
+        );
+        assert_eq!(
+            crate::ShortLiftTotal::<Test>::get(netuid),
+            alice_pos.lifted_tao.saturating_add(bob_pos.lifted_tao)
+        );
+        assert!(within_share(total, POOL_TAO, 100));
+        // A third open of the same size would fit on P alone, and fails on L + P.
+        let p_alone = u128::from(
+            alice_pos
+                .proceeds
+                .saturating_add(bob_pos.proceeds)
+                .saturating_add(bob_pos.proceeds),
+        );
+        assert!(within_share(p_alone, POOL_TAO, 100));
+        assert_noop!(
+            open(carol(), netuid, q, COLLATERAL, 0),
+            Error::<Test>::ShortInterestCapExceeded
+        );
         assert_invariants();
     });
 }
@@ -607,6 +708,9 @@ fn the_cover_reads_the_spot_price_before_the_short_s_own_sale() {
 fn the_cover_is_on_the_larger_of_the_proceeds_and_the_debt() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        // This test is about cover, not the open-interest cap: raise the cap so a pump of
+        // the spot does not refuse the quote under L + P counting.
+        uncap(netuid);
         let before = spot(netuid);
         let quote = Lending::quote_open_short(netuid, Q).unwrap();
         // On a pool the sale pays less than the debt at the price before it, so the debt is
