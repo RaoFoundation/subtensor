@@ -1122,6 +1122,11 @@ fn mech_weight_delegate_allows_classical_and_pq_delegates() {
             &pq_hotkey
         ));
         assert_ok!(SubtensorModule::register_neuron(netuid, &pq_hotkey));
+        let permit_all = |netuid: NetUid| {
+            let n = SubtensorModule::get_subnetwork_n(netuid) as usize;
+            pallet_subtensor::ValidatorPermit::<Runtime>::insert(netuid, vec![true; n]);
+        };
+        permit_all(netuid);
 
         // Jacob (2026-12-10): allows_owner is always true, so a PQ hotkey may grant
         // MechWeightDelegate to a classical delegate and that delegate may set weights.
@@ -1168,6 +1173,7 @@ fn mech_weight_delegate_allows_classical_and_pq_delegates() {
             &incoming_account
         ));
         assert_ok!(SubtensorModule::register_neuron(netuid, &incoming_account));
+        permit_all(netuid);
         assert_ok!(SubtensorModule::set_mech_weight_delegate(
             RuntimeOrigin::signed(incoming_account.clone()),
             netuid,
