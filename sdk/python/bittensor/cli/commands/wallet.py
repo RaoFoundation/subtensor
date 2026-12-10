@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import os
 import re
 import shlex
 import sys
@@ -3361,12 +3360,6 @@ def regen_pq(
         help="PQ wallet mnemonic. Prompted for securely if omitted; avoid passing on "
         "the command line (it leaks to shell history and the process list).",
     ),
-    mnemonic_env: Optional[str] = typer.Option(
-        None,
-        "--mnemonic-env",
-        help="Name of an environment variable holding the PQ wallet mnemonic "
-        "(keeps it out of argv).",
-    ),
     migration_type: str = typer.Option("ml-dsa-65", "--type", help=_PQ_MNEMONIC_TYPE_HELP),
     overwrite: bool = typer.Option(False, "--overwrite", help=_OVERWRITE_HELP),
 ):
@@ -3377,14 +3370,6 @@ def regen_pq(
     """
     app_ctx: AppContext = ctx_of(ctx)
     warn_argv_secrets(app_ctx.output, {"--mnemonic": mnemonic})
-    if mnemonic is not None and mnemonic_env is not None:
-        app_ctx.output.error("`--mnemonic` and `--mnemonic-env` are mutually exclusive")
-        raise typer.Exit(2)
-    if mnemonic_env is not None:
-        mnemonic = (os.environ.get(mnemonic_env) or "").strip()
-        if not mnemonic:
-            app_ctx.output.error(f"environment variable {mnemonic_env!r} is missing or blank")
-            raise typer.Exit(2)
     if mnemonic is None:
         if not interactive(app_ctx):
             app_ctx.output.error(
