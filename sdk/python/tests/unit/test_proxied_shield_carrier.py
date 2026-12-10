@@ -409,3 +409,116 @@ def test_confirm_facts_show_the_proxied_carrier():
     assert ("shield carrier", f"via proxy for {ALICE}") in facts
     facts = ctx._confirm_facts(None, proxy_for=ALICE, shield=False, proxied_carrier=True)
     assert all(label != "shield carrier" for label, _ in facts)
+
+
+async def test_real_paying_carrier_requires_required_free_plus_carrier_fee(
+    client, substrate, monkeypatch
+):
+    from bittensor.intents.base import IntentPreflight
+
+    delegate = dev_wallet().coldkey.ss58_address
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, delegate], ())
+    reserve = Balance.from_rao(1_000_000_000)
+
+    async def fake_preflight(self, intent, wallet, **kwargs):
+        return IntentPreflight(effects=[], warnings=[], blocks=[], required_free=reserve)
+
+    monkeypatch.setattr(type(client._executor), "_preflight", fake_preflight)
+    carrier_fee = await client.estimate_shielded_carrier_fee(
+        dev_wallet().coldkeypub,
+        ("Balances", "transfer_keep_alive", {"dest": BOB, "value": 1}),
+        carrier_real=BOB,
+    )
+    assert carrier_fee.rao > 0
+
+    substrate.seed("System", "Account", [BOB], {"data": {"free": reserve.rao}})
+    blocked = await client.preflight(
+        Transfer(dest_ss58=BOB, amount_tao=1.0),
+        dev_wallet(),
+        proxy_for=BOB,
+        shielded=True,
+        proxied_carrier=True,
+    )
+    assert blocked.required_free == reserve + carrier_fee
+    assert any(
+        BOB in block and "under RealPaysFee" in block and "reserve" in block
+        for block in blocked.blocks
+    )
+
+    substrate.seed("System", "Account", [BOB], {"data": {"free": (reserve + carrier_fee).rao}})
+    allowed = await client.preflight(
+        Transfer(dest_ss58=BOB, amount_tao=1.0),
+        dev_wallet(),
+        proxy_for=BOB,
+        shielded=True,
+        proxied_carrier=True,
+    )
+    assert allowed.blocks == []
+
+
+def test_cli_shield_fee_preflight_names_real_account_on_shortfall(fake, wallet_dir):
+    from bittensor import wallets
+
+    _shield_ready(fake)
+    signer = wallets.open_wallet(test_cli._WALLET_NAME, path=wallet_dir).coldkeypub.ss58_address
+    fake.seed("Proxy", "RealPaysFeeConsentV1", [ALICE, signer], ())
+    fake.seed("System", "Account", [ALICE], {"data": {"free": 0, "frozen": 0}})
+
+    result = _btcli(*_TRANSFER, "--proxy-for", ALICE, "--mev-shield", "--proxied-carrier")
+    assert result.exit_code == 2, result.output
+    assert f"free TAO of {ALICE}" in result.output
+    assert f"fund {ALICE} with free TAO" in result.output
+    assert "the signing account" not in result.output
+    assert fake.submissions == []
+
+
+@pytest.mark.parametrize("method", ["execute", "submit_shielded"])
+async def test_sdk_multisig_refuses_proxied_carrier(client, substrate, method):
+    from bittensor.intents.multisig import MultisigExecute, MultisigThreshold1
+
+    intents = [
+        MultisigThreshold1(other_signatories=[ALICE], call={"op": "remark", "remark": "0x01"}),
+        MultisigExecute(
+            threshold=2, other_signatories=[ALICE], call={"op": "remark", "remark": "0x01"}
+        ),
+    ]
+    for intent in intents:
+        with pytest.raises(ValueError, match="proxied_carrier cannot apply to a multisig"):
+            await getattr(client, method)(
+                intent,
+                dev_wallet(),
+                proxy_for=BOB,
+                proxied_carrier=True,
+                **({"shielded": True} if method == "execute" else {}),
+            )
+    assert substrate.submissions == []
+
+
+def test_cli_explicit_multisig_op_refuses_proxied_carrier(fake, wallet_dir):
+    import typer
+
+    from bittensor.cli.context import AppContext
+    from bittensor.cli.output import Output
+    from bittensor.intents.multisig import MultisigExecute
+
+    _shield_ready(fake)
+    errors: list[tuple[str, str | None]] = []
+    ctx = AppContext(
+        network="local",
+        wallet_name=test_cli._WALLET_NAME,
+        hotkey_name="default",
+        wallet_path=wallet_dir,
+        dry_run=False,
+        assume_yes=True,
+        output=Output(json_mode=False),
+        proxied_carrier=True,
+    )
+    ctx.output.error = lambda msg, help=None: errors.append((msg, help))
+    intent = MultisigExecute(
+        threshold=2, other_signatories=[ALICE], call={"op": "remark", "remark": "0x01"}
+    )
+    with pytest.raises(typer.Exit) as exc:
+        ctx.submit(intent, proxy_for=ALICE)
+    assert exc.value.exit_code == 2
+    assert any("--proxied-carrier cannot apply to a multisig approval" in m for m, _ in errors)
+    assert fake.submissions == []

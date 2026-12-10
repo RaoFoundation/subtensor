@@ -1302,7 +1302,9 @@ class AppContext:
             intent = intent.pin_limit(burn + lock)
 
         rounds_plan = self._plan_signatory_rounds(intent)
-        if rounds_plan is not None and proxied_carrier:
+        if proxied_carrier and (
+            rounds_plan is not None or getattr(intent, "op", None) in ms_helpers._MULTISIG_OPS
+        ):
             self._refuse_multisig_proxied_carrier()
         if rounds_plan is not None:
             # Each round re-enters submit; the command's display context
@@ -1689,18 +1691,13 @@ class AppContext:
                     alpha_eligible = _can_pay_fee_in_alpha(intent, proxy_for, account_registration)
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         self.output.error(
-                            "MEV-shielded submission needs free TAO for the outer carrier fee",
-                            help=(
-                                f"{semantic_intent.op} cannot submit unshielded"
-                                if semantic_intent.mev_shield_required
-                                else (
-                                    "pass --no-mev-shield to submit unshielded "
-                                    "(alpha fees work on the bare call), or fund the "
-                                    "signing account with free TAO"
-                                    if alpha_eligible
-                                    else "fund the signing account with free TAO "
-                                    "(this call cannot pay transaction fees in alpha)"
-                                )
+                            shortfall,
+                            help=self._shield_shortfall_help(
+                                shortfall,
+                                semantic_op=semantic_intent.op,
+                                mev_shield_required=semantic_intent.mev_shield_required,
+                                alpha_eligible=alpha_eligible,
+                                proxy_for=proxy_for,
                             ),
                         )
                         raise typer.Exit(2)
@@ -1995,18 +1992,13 @@ class AppContext:
                     )
                     if shield_forced or semantic_intent.mev_shield_required or not alpha_eligible:
                         raise BittensorError(
-                            "MEV-shielded submission needs free TAO for the outer "
-                            "carrier fee; "
-                            + (
-                                f"{semantic_intent.op} cannot submit unshielded"
-                                if semantic_intent.mev_shield_required
-                                else (
-                                    "pass --no-mev-shield to submit unshielded "
-                                    "(alpha fees work on the bare call)"
-                                    if alpha_eligible
-                                    else "fund the signing account with free TAO "
-                                    "(this call cannot pay transaction fees in alpha)"
-                                )
+                            f"{shortfall}; "
+                            + self._shield_shortfall_help(
+                                shortfall,
+                                semantic_op=semantic_intent.op,
+                                mev_shield_required=semantic_intent.mev_shield_required,
+                                alpha_eligible=alpha_eligible,
+                                proxy_for=options.get("proxy_for"),
                             )
                         )
                     self.output.message(
@@ -2273,6 +2265,29 @@ class AppContext:
             "proxy; drop --proxied-carrier",
         )
         raise typer.Exit(2)
+
+    @staticmethod
+    def _shield_shortfall_help(
+        shortfall: str,
+        *,
+        semantic_op: str,
+        mev_shield_required: bool,
+        alpha_eligible: bool,
+        proxy_for: Optional[str],
+    ) -> str:
+        if mev_shield_required:
+            return f"{semantic_op} cannot submit unshielded"
+        payer = (
+            proxy_for
+            if proxy_for and shortfall.startswith(f"free TAO of {proxy_for}")
+            else "the signing account"
+        )
+        if alpha_eligible:
+            return (
+                "pass --no-mev-shield to submit unshielded "
+                f"(alpha fees work on the bare call), or fund {payer} with free TAO"
+            )
+        return f"fund {payer} with free TAO (this call cannot pay transaction fees in alpha)"
 
     def _plan_signatory_rounds(self, intent):
         """Multi-approval plan when ``--signatory`` was repeated for a saved multisig.

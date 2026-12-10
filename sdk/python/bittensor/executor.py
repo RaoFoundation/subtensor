@@ -217,14 +217,33 @@ async def nest_origin_wrappers(
     return call
 
 
+_MULTISIG_CARRIER_OPS = frozenset(
+    {
+        "multisig_approve",
+        "multisig_cancel",
+        "multisig_execute",
+        "multisig_threshold_1",
+    }
+)
+
+
 def _carrier_options(
-    proxied_carrier: bool, proxy_for: Optional[str], proxy_type: Optional[str]
+    proxied_carrier: bool,
+    proxy_for: Optional[str],
+    proxy_type: Optional[str],
+    *,
+    intent: Optional[Intent] = None,
 ) -> dict:
     """Carrier routing for ``proxied_carrier``: wrap it in ``Proxy.proxy(proxy_for)``."""
     if not proxied_carrier:
         return {}
     if proxy_for is None:
         raise ValueError("proxied_carrier requires proxy_for: the real account to act for")
+    if intent is not None and getattr(intent, "op", None) in _MULTISIG_CARRIER_OPS:
+        raise ValueError(
+            "proxied_carrier cannot apply to a multisig approval: the multisig, "
+            "not the member signing the carrier, is the registered proxy"
+        )
     return {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type}
 
 
@@ -1087,7 +1106,22 @@ class Executor:
                     real_free = Balance.from_rao(
                         int(((account or {}).get("data") or {}).get("free") or 0)
                     )
-                    if real_free < carrier_fee:
+                    if preview.required_free is not None:
+                        combined = preview.required_free + carrier_fee
+                        if preview.required_free <= real_free < combined:
+                            preview.blocks.append(
+                                f"free TAO of {carrier_payer} ({real_free}) covers the inner call "
+                                f"reserve ({preview.required_free}) but not that reserve plus the "
+                                f"MEV-shield carrier fee (~{combined}) it pays under RealPaysFee"
+                            )
+                        elif real_free < combined:
+                            preview.blocks.append(
+                                f"free TAO of {carrier_payer} ({real_free}) cannot cover the "
+                                f"inner call reserve plus MEV-shield carrier fee (~{combined}) "
+                                "it pays under RealPaysFee"
+                            )
+                        preview.required_free = combined
+                    elif real_free < carrier_fee:
                         preview.blocks.append(
                             f"free TAO of {carrier_payer} ({real_free}) cannot cover the "
                             f"MEV-shield carrier fee (~{carrier_fee}) it pays under RealPaysFee"
@@ -1181,7 +1215,7 @@ class Executor:
         (best-effort — a failed estimate leaves the field None).
         ``proxied_carrier`` follows :meth:`submit_shielded`.
         """
-        _carrier_options(proxied_carrier, proxy_for, proxy_type)
+        _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
         wallet = as_wallet(wallet)
         proxy_for = await account_for_read(self.substrate, proxy_for)
         intent = await _coerce_addresses(self.substrate, intent)
@@ -1470,7 +1504,7 @@ class Executor:
         shielded route: the carrier fee is quoted with its proxy wrapper and
         checked against the account that pays it.
         """
-        _carrier_options(proxied_carrier, proxy_for, proxy_type)
+        _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
         wallet = as_wallet(wallet)
         proxy_for = await account_for_read(self.substrate, proxy_for)
         intent = await _coerce_addresses(self.substrate, intent)
@@ -1599,7 +1633,7 @@ class Executor:
         When both are given, the callback cannot override the cap.
         """
         validate_registration_deposit_limit(max_registration_deposit)
-        _carrier_options(proxied_carrier, proxy_for, proxy_type)
+        _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
         proxy_for = await account_for_read(self.substrate, proxy_for)
         if intent.semantic_intent().mev_shield_required or shielded is True:
             return await self.submit_shielded(
@@ -1782,7 +1816,7 @@ class Executor:
         """
         with _confirm_no_broadcast_on_failure():
             validate_registration_deposit_limit(max_registration_deposit)
-            _carrier_options(proxied_carrier, proxy_for, proxy_type)
+            _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
             wallet = as_wallet(wallet)
             proxy_for = await account_for_read(self.substrate, proxy_for)
             intent = await _coerce_addresses(self.substrate, intent)
