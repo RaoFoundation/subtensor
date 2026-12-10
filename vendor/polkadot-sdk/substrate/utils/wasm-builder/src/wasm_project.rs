@@ -22,7 +22,7 @@ use crate::{write_file_if_changed, CargoCommandVersioned, RuntimeTarget, OFFLINE
 use build_helper::rerun_if_changed;
 use cargo_metadata::{DependencyKind, Metadata, MetadataCommand};
 use console::style;
-use parity_wasm::elements::{deserialize_buffer, Module};
+use sc_executor_common::runtime_blob::RuntimeBlob;
 use std::{
 	borrow::ToOwned,
 	collections::HashSet,
@@ -264,11 +264,11 @@ fn maybe_compact_and_compress_wasm(
 			(None, None)
 		};
 
-	if check_for_runtime_version_section {
-		ensure_runtime_version_wasm_section_exists(bloaty_blob_binary.bloaty_path());
-	}
-
 	let final_blob_binary = compact_compressed_blob_path.or(compact_blob_path);
+	let blob_to_validate = final_blob_binary
+		.as_ref()
+		.map_or_else(|| bloaty_blob_binary.bloaty_path(), |b| b.wasm_binary_path());
+	validate_runtime_blob(blob_to_validate, check_for_runtime_version_section);
 
 	final_blob_binary
 		.as_ref()
@@ -277,21 +277,22 @@ fn maybe_compact_and_compress_wasm(
 	(final_blob_binary, bloaty_blob_binary)
 }
 
-/// Ensures that the `runtime_version` section exists in the given blob.
-///
-/// If the section can not be found, it will print an error and exit the builder.
-fn ensure_runtime_version_wasm_section_exists(blob_path: &Path) {
+/// Validates the final built runtime blob against the executor's accepted WebAssembly rules, and
+/// optionally ensures the `runtime_version` custom section is present.
+fn validate_runtime_blob(blob_path: &Path, check_for_runtime_version_section: bool) {
 	let blob = fs::read(blob_path).expect("`{blob_path}` was just written and should exist; qed");
 
-	let module: Module = match deserialize_buffer(&blob) {
-		Ok(m) => m,
+	let runtime_blob = match RuntimeBlob::uncompress_if_needed(&blob) {
+		Ok(b) => b,
 		Err(e) => {
-			println!("Failed to deserialize `{}`: {e:?}", blob_path.display());
+			println!("Failed to validate `{}`: {e}", blob_path.display());
 			process::exit(1);
 		},
 	};
 
-	if !module.custom_sections().any(|cs| cs.name() == "runtime_version") {
+	if check_for_runtime_version_section &&
+		runtime_blob.custom_section_contents("runtime_version").is_none()
+	{
 		println!(
 			"Couldn't find the `runtime_version` section. \
 				  Please ensure that you are using the `sp_version::runtime_version` attribute macro!"
