@@ -557,7 +557,6 @@ impl Client {
     ) -> Result<SigningContext, CoreError> {
         let runtime = self.runtime()?;
         let mut registered = None;
-        let mut authority_block = None;
         let stateless = crate::keys::is_fixed_pq_crypto(signer.crypto_type());
         let nonce = if stateless {
             if !runtime.supports_mldsa_profile(signer.mldsa_profile()?) {
@@ -578,7 +577,6 @@ impl Client {
                     "post-quantum authorization is not active".into(),
                 ));
             }
-            authority_block = Some(state_hash);
             match requested_nonce {
                 Some(nonce) => nonce,
                 None => self.account_next_index(&signer.ss58_address())?,
@@ -668,7 +666,6 @@ impl Client {
                 key: active,
                 generation,
             });
-            authority_block = Some(state_hash);
             confirmed_nonce
         } else {
             match requested_nonce {
@@ -676,13 +673,9 @@ impl Client {
                 None => self.account_next_index(&signer.ss58_address())?,
             }
         };
-        let params = match authority_block {
-            Some(hash) => {
-                let current = self.header(Some(&hash))?.number;
-                self.transaction_params_at(nonce, period, current)?
-            }
-            None => self.transaction_params(nonce, period)?,
-        };
+        // Authority comes from finalized state, but the era is anchored on the
+        // best head: a lagging finalized birth block can already be ancient.
+        let params = self.transaction_params(nonce, period)?;
         Ok(SigningContext {
             runtime,
             params,
@@ -774,18 +767,9 @@ impl Client {
     }
 
     fn transaction_params(&self, nonce: u64, period: Option<u64>) -> Result<TxParams, CoreError> {
-        let current = self.block_number()?;
-        self.transaction_params_at(nonce, period, current)
-    }
-
-    fn transaction_params_at(
-        &self,
-        nonce: u64,
-        period: Option<u64>,
-        current: u64,
-    ) -> Result<TxParams, CoreError> {
         let (era, era_block_hash) = match period {
             Some(period) if period > 0 => {
+                let current = self.block_number()?;
                 let birth = era_birth(period, current);
                 let hash = parse_h256(&self.block_hash(Some(birth))?)?;
                 (
@@ -2475,6 +2459,7 @@ mod registered_signing_tests {
         included: Vec<Vec<u8>>,
         events: Vec<u8>,
         block_reads: usize,
+        finality_lag: u64,
     }
 
     struct MockNode {
@@ -2603,7 +2588,9 @@ mod registered_signing_tests {
                         }
                         "chain_getBlockHash" => json!(hex_prefixed(&hash)),
                         "chain_getHeader" => {
-                            json!({"number":"0xa", "parentHash":hex_prefixed(&PINNED_HASH)})
+                            let best = request["params"].as_array().is_none_or(Vec::is_empty);
+                            let number = 10 + if best { state.finality_lag } else { 0 };
+                            json!({"number":format!("{number:#x}"), "parentHash":hex_prefixed(&PINNED_HASH)})
                         }
                         "chain_getBlock" => {
                             state.block_reads += 1;
@@ -3046,6 +3033,23 @@ mod registered_signing_tests {
                 tuple_item(field(&decoded, "era").unwrap(), 0).and_then(as_u128),
                 Some(64)
             );
+        }
+    }
+
+    #[test]
+    fn shield_era_is_anchored_on_the_best_head_despite_finality_lag() {
+        for crypto in [4, 6, 7, 8] {
+            let signer = Keypair::from_seed(&[37; 32], crypto).unwrap();
+            let node = MockNode::new(&signer);
+            node.state.lock().unwrap().finality_lag = 20;
+            let call = node.call();
+            node.client.submit_shielded(&call, &signer, false).unwrap();
+            let outer = node.state.lock().unwrap().submitted[0].clone();
+            let runtime = node.client.runtime().unwrap();
+            let decoded = runtime.decode_extrinsic(&outer, true).unwrap();
+            // Best head 30 gives phase 30 % 8; the finalized head 10 would give 2.
+            let era = field(&decoded, "era").unwrap();
+            assert_eq!(tuple_item(era, 1).and_then(as_u128), Some(6));
         }
     }
 
