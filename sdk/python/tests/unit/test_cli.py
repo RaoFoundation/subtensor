@@ -1185,6 +1185,38 @@ def test_root_swap_aborts_on_a_zero_quote(fake, monkeypatch):
     assert not submitted
 
 
+def test_upgrade_sign_checks_membership_of_the_external_signer(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    import bittensor.cli.commands.upgrade as upgrade_commands
+    from tests.harness.samples import ALICE
+
+    async def ledger_account(self, role="coldkey", *, pick_account=False):
+        return SimpleNamespace(ss58_address=ALICE)
+
+    async def verified(client, bundle):
+        raise ValueError("checks reached")
+
+    monkeypatch.setattr(cli_context.AppContext, "resolve_signing_wallet", ledger_account)
+    monkeypatch.setattr(
+        upgrade_commands, "_bundle_or_exit", lambda *_a, **_kw: SimpleNamespace(manifest=None)
+    )
+    monkeypatch.setattr(upgrade_commands.uh, "run_proposal_checks", verified)
+    result = invoke(
+        "--signer",
+        "ledger",
+        "-w",
+        _WALLET_NAME,
+        "upgrade",
+        "sign",
+        "--multisig-threshold",
+        "2",
+        "--signatories",
+        f"{ALICE},{BOB}",
+    )
+    assert "checks reached" in result.output, result.output
+
+
 class TestResolveHotkeySs58:
     """Hand-written CLI commands must resolve ``--hotkey`` like generated ``tx``."""
 
