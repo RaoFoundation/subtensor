@@ -968,7 +968,17 @@ class TestProportionInputs:
 
     def test_children_accept_fraction_proportions(self):
         intent = build("set_children", {"netuid": 1, "children": [[0.5, BOB]]})
-        assert intent.children == [[round(0.5 * self.U64_MAX), BOB]]
+        assert intent.children == [[self.U64_MAX // 2, BOB]]
+        intent = build("set_children", {"netuid": 1, "children": [[1.0, BOB]]})
+        assert intent.children == [[self.U64_MAX, BOB]]
+
+    @pytest.mark.parametrize(
+        "shares", [[0.5, 0.5], [0.9, 0.1], [0.1] * 5 + [0.5], ["0.45", "0.55"]]
+    )
+    def test_children_shares_summing_to_one_fit(self, shares):
+        children = [[share, f"child{i}"] for i, share in enumerate(shares)]
+        intent = build("set_children", {"netuid": 1, "children": children})
+        assert self.U64_MAX - len(shares) < sum(p for p, _ in intent.children) <= self.U64_MAX
 
     def test_children_accept_raw_shares(self):
         intent = build("set_children", {"netuid": 1, "children": [[2**63, BOB]]})
