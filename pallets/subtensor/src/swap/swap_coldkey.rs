@@ -713,19 +713,19 @@ impl<T: Config> Pallet<T> {
         if Self::hotkey_account_exists(new_coldkey) {
             return Err((precheck(), Error::<T>::NewColdKeyIsHotkey));
         }
-        // Execute (and announce) must honor a live V2 reservation: only the
-        // reserving announcer may proceed. A competing legacy hash announce
-        // must not be able to merge stake/locks into the reserved destination
-        // and grief the victim with ActiveLockExists (Skeptic fid:fb099e4c).
+        // Execute must honor a live V2 reservation: only the reserving announcer
+        // may proceed. A competing legacy hash announce must not be able to merge
+        // stake/locks into the reserved destination and grief the victim with
+        // ActiveLockExists (Skeptic fid:fb099e4c).
         Self::ensure_coldkey_swap_destination_reservable(old_coldkey, new_coldkey)
             .map_err(|e| (precheck().saturating_add(reservation_weight), e))?;
         // Blocking locks on the destination (locked mass or residual conviction
-        // above dust) cannot be merged safely with source locks, and announce
-        // admission must stay read-only w.r.t. the destination — a third party
-        // can name any coldkey here. Bound the walk to the announce/execute
-        // weight envelope. Fully exhausted dust rows are purged later inside
-        // `swap_coldkey_locks` only. Retain the scanned count on every path so
-        // later admission failures still charge this work.
+        // above dust) cannot be merged safely with source locks, and the check
+        // must stay read-only w.r.t. the destination — the caller can name any
+        // coldkey here. Bound the walk to the execute weight envelope. Fully
+        // exhausted dust rows are purged later inside `swap_coldkey_locks` only.
+        // Retain the scanned count on every path so later admission failures
+        // still charge this work.
         let dest_locks = match Self::ensure_no_active_locks_for_swap(new_coldkey) {
             Ok(scanned) => scanned,
             Err(error) => {
@@ -846,7 +846,7 @@ impl<T: Config> Pallet<T> {
         match work {
             None => precheck,
             // Non-admitted failures still performed dest-lock and/or queue scans —
-            // charge those axes so repeated announce/execute attempts cannot
+            // charge those axes so repeated execute attempts cannot
             // refund the recorded work (Skeptic fid:0ea40e68). Dest admission
             // reads Lock + SubnetOwnerHotkey + DecayingLock per row.
             Some(work) if !admitted => precheck.saturating_add(

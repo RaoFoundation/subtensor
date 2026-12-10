@@ -6,7 +6,9 @@ import warnings
 from typing import Any, Optional
 
 from ._generated import calls as generated_calls
+from ._transport.errors import StorageFunctionNotFound
 from .fee_filters import _arg_value, _call_dict
+from .result import BittensorError
 
 ACCOUNT_REGISTRATION_CALLS = frozenset(
     {
@@ -17,6 +19,15 @@ ACCOUNT_REGISTRATION_CALLS = frozenset(
         ("Utility", "as_protected_derivative"),
     }
 )
+
+UNCAPPED_BURNED_REGISTRATION_CALLS = frozenset(
+    {("SubtensorModule", "register"), ("SubtensorModule", "burned_register")}
+)
+CAPPED_BURNED_REGISTRATION_CALLS = frozenset({("SubtensorModule", "register_limit")})
+
+
+BURNED_REGISTRATION_CALLS = UNCAPPED_BURNED_REGISTRATION_CALLS | CAPPED_BURNED_REGISTRATION_CALLS
+
 
 # Only recurse through RuntimeCall arguments, never arbitrary descriptor/data fields.
 _SINGLE_CALL_WRAPPERS = frozenset(
@@ -82,12 +93,46 @@ async def contains_account_registration(substrate, call: Any) -> bool:
     return False
 
 
+async def ensure_shield_fallback_allowed(substrate) -> None:
+    """During and after a scheduled PQ Aura rotation, wait for a fresh announcement."""
+    try:
+        scheduled = await substrate.storage_exists("AdminUtils", "PqAuraFromSlot")
+    except StorageFunctionNotFound:
+        return  # Runtimes predating PQ Aura have no activation slot.
+    if scheduled:
+        raise BittensorError(
+            "MEV Shield has no announced key for the upcoming PQ Aura author. "
+            "Retry when MevShield.NextKey is available, or explicitly choose unshielded submission."
+        )
+
+
+async def burned_registration_requires_shield(substrate, call: Any) -> bool:
+    """Require a capped registration when submitting fresh raw calls."""
+    required = False
+    async for pair, decoded in iter_dispatch_calls(substrate, call):
+        if pair == ("Crowdloan", "create"):
+            stored_call = _arg_value(decoded, "call")
+            if stored_call is not None:
+                async for nested, _ in iter_dispatch_calls(substrate, stored_call):
+                    if nested in BURNED_REGISTRATION_CALLS:
+                        raise ValueError(
+                            "Crowdloan finalization cannot include burned registration"
+                        )
+        if pair in UNCAPPED_BURNED_REGISTRATION_CALLS:
+            raise ValueError(
+                "use SubtensorModule.register_limit with limit_price in RAO for burned registration"
+            )
+        required |= pair in CAPPED_BURNED_REGISTRATION_CALLS
+    return required
+
+
 async def registration_shield_default(substrate, call: Any) -> bool:
     """Use Shield for registration when available; report a default-only fallback."""
     if not await contains_account_registration(substrate, call):
         return False
     if await substrate.mev_next_key() is not None:
         return True
+    await ensure_shield_fallback_allowed(substrate)
     warnings.warn(
         "MEV Shield is not active on this network; submitting account registration "
         "unshielded. Pass shielded=True to require encrypted submission.",

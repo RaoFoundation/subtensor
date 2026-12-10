@@ -435,5 +435,5 @@ python -m codegen.check --names          # every classified error name still exi
 The migrated chain-facing SDK coverage lives in the Rust core e2e suite:
 
 ```bash
-E2E_ENDPOINT=ws://127.0.0.1:9944 cargo test -p bittensor-core --test e2e -- --nocapture
+E2E_ENDPOINT=ws://127.0.0.1:9944 cargo test -p bittensor-core --features pq-prover --test e2e -- --nocapture
 ```

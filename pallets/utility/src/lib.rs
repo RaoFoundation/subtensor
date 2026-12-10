@@ -83,6 +83,14 @@ pub trait DerivedAccountPolicy<AccountId> {
     fn requires_protection(_account: &AccountId) -> bool {
         false
     }
+    /// Return `false` once `derived` has acquired its own direct PQ/rotating key
+    /// binding or governance recovery, revoking the original parent's spending authority.
+    fn allows_derived_dispatch(_derived: &AccountId) -> bool {
+        true
+    }
+    fn can_create_protected(account: &AccountId) -> bool {
+        Self::requires_protection(account)
+    }
     fn weight() -> Weight {
         Weight::zero()
     }
@@ -312,6 +320,10 @@ pub mod pallet {
                 DispatchError::Other("ProtectedDerivativeRequired")
             );
             let pseudonym = Self::derivative_account_id(who, index)?;
+            ensure!(
+                T::DerivedAccountPolicy::allows_derived_dispatch(&pseudonym),
+                DispatchError::Other("DerivedAccountBound")
+            );
             origin.set_caller_from(frame_system::RawOrigin::Signed(pseudonym));
             let info = call.get_dispatch_info();
             let result = call.dispatch(origin);
@@ -655,10 +667,14 @@ pub mod pallet {
             let mut origin = origin;
             let who = ensure_signed(origin.clone())?;
             ensure!(
-                T::DerivedAccountPolicy::requires_protection(&who),
+                T::DerivedAccountPolicy::can_create_protected(&who),
                 DispatchError::Other("PqParentRequired")
             );
             let child = Self::derivative_account_id(who.clone(), index)?;
+            ensure!(
+                T::DerivedAccountPolicy::allows_derived_dispatch(&child),
+                DispatchError::Other("DerivedAccountBound")
+            );
             frame_support::storage::with_transaction(|| {
                 let result = T::DerivedAccountPolicy::on_protected_derivative(&who, &child, index);
                 if result.is_ok() {
@@ -702,6 +718,10 @@ pub mod pallet {
             let mut origin = origin;
             let who = ensure_signed(origin.clone())?;
             let child = Self::safe_derivative_account_id(who, index)?;
+            ensure!(
+                T::DerivedAccountPolicy::allows_derived_dispatch(&child),
+                DispatchError::Other("DerivedAccountBound")
+            );
             origin.set_caller_from(frame_system::RawOrigin::Signed(child));
             let info = call.get_dispatch_info();
             let result = call.dispatch(origin);

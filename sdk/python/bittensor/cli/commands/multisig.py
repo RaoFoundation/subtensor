@@ -41,6 +41,8 @@ def _parse_signatory_refs(app_ctx: AppContext, raw: str) -> list[str]:
     if not refs:
         raise ValueError("need at least one signatory (wallet name, address-book name, or ss58)")
     for ref in refs:
+        if ms_helpers.h160_signatory(ref) is not None:
+            continue
         address = app_ctx.resolve_account("coldkey_ss58", ref)
         if not address:
             raise ValueError(f"cannot resolve {ref!r}")
@@ -124,25 +126,31 @@ def multisig_add(
     refs = ms_helpers.collect_signatory_refs(signatories, signatory)
     if not refs:
         refs = _prompt_signatory_refs(app_ctx)
-    resolved = [app_ctx.resolve_account("coldkey_ss58", ref) for ref in refs]
-    resolved = list(dict.fromkeys(resolved))
-    if threshold > len(resolved):
-        app_ctx.output.error(f"threshold {threshold} exceeds {len(resolved)} signatories")
-        raise typer.Exit(1)
     if existing and not overwrite:
         app_ctx.output.error(
             f"multisig {name!r} already exists",
             help="pass `--overwrite` to replace it",
         )
         raise typer.Exit(1)
-    try:
-        # Reject unusable signer sets before saving or overwriting a funding target.
+
+    async def derive(client):
+        pinned = await ms_helpers.pin_h160_signatories(client, refs)
+        resolved = ms_helpers.resolve_native_signatories(app_ctx, pinned)
+        if threshold > len(resolved):
+            raise ValueError(f"threshold {threshold} exceeds {len(resolved)} signatories")
         multisig_account(resolved, threshold, account_mode=account_mode)
+        ms = await client.multisig(resolved, threshold, account_mode=account_mode)
+        sudo_key = await client.query(storage.Sudo.Key)
+        protection = await ms.protection_status()
+        return pinned, ms.address, sudo_key, protection
+
+    try:
+        pinned, address, sudo_key, protection = app_ctx.run(derive)
         entry = cfg.add_multisig(
             {
                 "name": name,
                 "threshold": threshold,
-                "signatories": refs,
+                "signatories": pinned,
                 "note": note,
                 "account_mode": account_mode,
             }
@@ -151,13 +159,6 @@ def multisig_add(
         app_ctx.output.error(str(error))
         raise typer.Exit(1)
 
-    async def derive(client):
-        ms = await client.multisig(resolved, threshold, account_mode=account_mode)
-        sudo_key = await client.query(storage.Sudo.Key)
-        protection = await ms.protection_status()
-        return ms.address, sudo_key, protection
-
-    address, sudo_key, protection = app_ctx.run(derive)
     coldkey_exists = False
     try:
         wallets.open_wallet(name=name, path=app_ctx.wallet_path)
@@ -210,8 +211,7 @@ def multisig_show(
         app_ctx.output.error(f"multisig {name!r} not found")
         raise typer.Exit(1)
 
-    signatories = [app_ctx.resolve_account("coldkey_ss58", ref) for ref in entry["signatories"]]
-    signatories = list(dict.fromkeys(signatories))
+    signatories = ms_helpers.resolve_native_signatories(app_ctx, entry["signatories"])
 
     async def derive(client):
         ms = await client.multisig(

@@ -31,6 +31,7 @@ from hashlib import blake2b
 from typing import Any, Optional
 from weakref import WeakValueDictionary
 
+from ..pq_migration import migration_signature_length, migration_transaction_payload
 from ..sp_core import (
     CRYPTO_ECDSA,
     CRYPTO_ED25519,
@@ -40,6 +41,7 @@ from ..sp_core import (
     PQ_CRYPTO_TYPES,
     REGISTERED_CRYPTO_TYPES,
     SR25519_SIGNATURE_LEN,
+    is_hashed_account_key,
     pq_lengths,
 )
 from .codec import RuntimeCodec
@@ -726,6 +728,7 @@ def prepare_extrinsic(
     genesis_hash: str,
     era_block_hash: str,
     metadata_hash: Optional[bytes] = None,
+    _pq_migration: bool = False,
 ) -> UnsignedExtrinsic:
     """Build the unsigned extrinsic: the payload plus every field a signer needs.
 
@@ -733,7 +736,7 @@ def prepare_extrinsic(
     self-contained: it can cross a process boundary (QR display, file export)
     and later be reunited with a signature via :func:`attach_signature`.
     """
-    if crypto_type in REGISTERED_CRYPTO_TYPES:
+    if crypto_type in REGISTERED_CRYPTO_TYPES and not _pq_migration:
         raise ValueError(
             "hashed accounts require live generation synchronization; use the local wallet signer"
         )
@@ -748,7 +751,9 @@ def prepare_extrinsic(
         metadata_hash=metadata_hash,
     )
     payload = call_data + included_in_extrinsic + included_in_signed_data
-    if len(payload) > 256:
+    if _pq_migration:
+        payload = migration_transaction_payload(public_key, payload)
+    elif len(payload) > 256 and crypto_type not in (3, 4, 5, 6, 7, 8):
         # Substrate signing convention: oversized payloads are signed by hash.
         payload = blake2b(payload, digest_size=32).digest()
     return UnsignedExtrinsic(
@@ -780,6 +785,7 @@ def prepare_extrinsic(
         ),
         included_in_extrinsic=included_in_extrinsic,
         included_in_signed_data=included_in_signed_data,
+        _pq_migration=_pq_migration,
     )
 
 
@@ -816,6 +822,36 @@ def _normalize_signature(signature: bytes | str, default_version: int) -> tuple[
     return signature, default_version
 
 
+_PQ_VARIANTS = (3, 4, 5, 6, 7, 8)
+_PQ_P384_ROLLING_LEN = 49 + 96 + 32
+_PQ_P384_TRANSITION_LEN = 49 + 96 + 1 + 32
+_PQ_MLDSA_RAW_LEN = 3309
+_PQ_MLDSA_REVEAL_BODY_LEN = 1953 + 3312
+_PQ_SLH_RAW_LEN = 7856
+_PQ_MLDSA_44_RAW_LEN = 2420
+
+
+def _strip_pq_variant_prefix(signature: bytes, default_version: int) -> tuple[bytes, int]:
+    """Accept an optional leading MultiSignature variant byte for external PQ signers."""
+    if not signature:
+        return signature, default_version
+    prefix = signature[0]
+    if prefix not in _PQ_VARIANTS:
+        return signature, default_version
+    body_len = len(signature) - 1
+    expected_lengths = {
+        3: (_PQ_MLDSA_RAW_LEN, 32 + _PQ_MLDSA_RAW_LEN),
+        4: (_PQ_P384_ROLLING_LEN,),
+        5: (_PQ_MLDSA_REVEAL_BODY_LEN, 32 + _PQ_MLDSA_REVEAL_BODY_LEN),
+        6: (_PQ_SLH_RAW_LEN, 32 + _PQ_SLH_RAW_LEN),
+        7: (_PQ_P384_TRANSITION_LEN,),
+        8: (_PQ_MLDSA_44_RAW_LEN, 32 + _PQ_MLDSA_44_RAW_LEN),
+    }
+    if body_len in expected_lengths[prefix]:
+        return signature[1:], prefix
+    return signature, default_version
+
+
 def attach_signature(
     codec: RuntimeCodec,
     unsigned: UnsignedExtrinsic,
@@ -827,10 +863,73 @@ def attach_signature(
     anywhere — an in-process keypair, an extension, a QR round-trip. The call
     is spliced back in from its raw bytes, so nothing needs re-composing.
     """
-    if unsigned.crypto_type in REGISTERED_CRYPTO_TYPES:
-        raise ValueError("hashed accounts require the synchronized local wallet signing path")
     signature, signature_version = _normalize_signature(signature, unsigned.crypto_type)
-    data, extrinsic_hash = codec.encode_signed_extrinsic(
+    if unsigned._pq_migration:
+        signature, signature_version = _strip_pq_variant_prefix(signature, signature_version)
+    if signature_version in _PQ_VARIANTS and not unsigned._pq_migration:
+        raise ValueError("hashed accounts require the synchronized local wallet signing path")
+    if unsigned._pq_migration:
+        if signature_version not in _PQ_VARIANTS:
+            raise ValueError("PQ migration requires a supported signature variant")
+        if signature_version == 4 and len(signature) != _PQ_P384_ROLLING_LEN:
+            raise ValueError(
+                "P-384 rolling signature must contain pubkey, r||s, and next commitment"
+            )
+        if signature_version == 7 and len(signature) != _PQ_P384_TRANSITION_LEN:
+            raise ValueError(
+                "P-384 rolling transition signature must contain pubkey, r||s, next_alg, "
+                "and next commitment"
+            )
+        if signature_version == 3:
+            if len(signature) == _PQ_MLDSA_RAW_LEN:
+                pass
+            elif len(signature) == 32 + _PQ_MLDSA_RAW_LEN and signature[:32] == unsigned.public_key:
+                signature = signature[32:]
+            else:
+                raise ValueError(
+                    "PQ migration signature must contain the linked account and ML-DSA-65 fields"
+                )
+        elif signature_version == 5:
+            if len(signature) == _PQ_MLDSA_REVEAL_BODY_LEN:
+                signature = unsigned.public_key + signature
+            elif (
+                len(signature) != 32 + _PQ_MLDSA_REVEAL_BODY_LEN
+                or signature[:32] != unsigned.public_key
+            ):
+                raise ValueError(
+                    "PQ migration signature must contain the linked account and ML-DSA-65 fields"
+                )
+        if signature_version == 6:
+            if len(signature) == _PQ_SLH_RAW_LEN:
+                pass
+            elif (
+                len(signature) == migration_signature_length("slh-dsa-shake-128s")
+                and signature[:32] == unsigned.public_key
+            ):
+                signature = signature[32:]
+            else:
+                raise ValueError(
+                    "SLH migration signature must contain the linked account and signature"
+                )
+            encoder = codec.encode_slh_pq_migration_extrinsic
+        elif signature_version == 8:
+            if len(signature) == _PQ_MLDSA_44_RAW_LEN:
+                pass
+            elif (
+                len(signature) == 32 + _PQ_MLDSA_44_RAW_LEN
+                and signature[:32] == unsigned.public_key
+            ):
+                signature = signature[32:]
+            else:
+                raise ValueError(
+                    "ML-DSA-44 migration signature must contain the linked account and signature"
+                )
+            encoder = codec.encode_ml_dsa_44_pq_migration_extrinsic
+        else:
+            encoder = codec.encode_pq_commitment_extrinsic
+    else:
+        encoder = codec.encode_signed_extrinsic
+    data, extrinsic_hash = encoder(
         unsigned.call_data,
         public_key=unsigned.public_key,
         signature=signature,
@@ -905,7 +1004,7 @@ async def create_signed_extrinsic(
     ``signature`` short-circuits signing (externally-signed or fee-estimation
     paths); a 65-byte value carries the signature version in its first byte.
     """
-    if keypair.crypto_type in REGISTERED_CRYPTO_TYPES:
+    if is_hashed_account_key(keypair):
         return create_hashed_extrinsic(
             codec,
             call,
@@ -920,11 +1019,51 @@ async def create_signed_extrinsic(
         )
     public_key = keypair.public_key
     assert public_key is not None
+    is_pq = getattr(keypair, "is_pq_migration", False)
     if signature is not None:
         # No signing happens, so skip building the payloads entirely — fee
         # estimation runs this path for every quote.
         signature, signature_version = _normalize_signature(signature, keypair.crypto_type)
-        data, extrinsic_hash = codec.encode_signed_extrinsic(
+        if not is_pq:
+            if signature_version in (3, 4, 5, 6, 7, 8):
+                raise ValueError(
+                    "hashed accounts require the synchronized local wallet signing path"
+                )
+            encoder = codec.encode_signed_extrinsic
+        else:
+            if signature_version not in (3, 4, 5, 6, 7, 8):
+                raise ValueError("PQ migration requires a supported signature variant")
+            if signature_version == 4 and len(signature) != 49 + 96 + 32:
+                raise ValueError(
+                    "P-384 rolling signature must contain pubkey, r||s, and next commitment"
+                )
+            if signature_version == 7 and len(signature) != 49 + 96 + 1 + 32:
+                raise ValueError(
+                    "P-384 rolling transition signature must contain pubkey, r||s, next_alg, "
+                    "and next commitment"
+                )
+            if signature_version in (3, 5):
+                expected = 32 + (3309 if signature_version == 3 else 1954 + 3311)
+                if len(signature) != expected or signature[:32] != bytes(public_key):
+                    raise ValueError("invalid ML-DSA migration signature placeholder")
+                if signature_version == 3:
+                    signature = signature[32:]
+            encoder = codec.encode_pq_commitment_extrinsic
+            if signature_version == 6:
+                if len(signature) != migration_signature_length("slh-dsa-shake-128s") or signature[
+                    :32
+                ] != bytes(public_key):
+                    raise ValueError("invalid SLH migration signature placeholder")
+                signature = signature[32:]
+                encoder = codec.encode_slh_pq_migration_extrinsic
+            elif signature_version == 8:
+                if len(signature) != 32 + _PQ_MLDSA_44_RAW_LEN or signature[:32] != bytes(
+                    public_key
+                ):
+                    raise ValueError("invalid ML-DSA-44 migration signature placeholder")
+                signature = signature[32:]
+                encoder = codec.encode_ml_dsa_44_pq_migration_extrinsic
+        data, extrinsic_hash = encoder(
             call,
             public_key=bytes(public_key),
             signature=signature,
@@ -953,6 +1092,7 @@ async def create_signed_extrinsic(
         genesis_hash=genesis_hash,
         era_block_hash=era_block_hash,
         metadata_hash=await resolve_metadata_hash(codec, keypair, genesis_hash),
+        _pq_migration=is_pq,
     )
     return attach_signature(codec, unsigned, await sign_unsigned(unsigned, keypair))
 

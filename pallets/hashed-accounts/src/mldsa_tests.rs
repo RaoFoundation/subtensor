@@ -547,3 +547,54 @@ fn fixed_profile_authenticates_without_registration_or_authority_state() {
         assert!(!MlDsaAccounts::<Test>::contains_key(&account));
     });
 }
+
+#[test]
+fn external_pq_authority_satisfies_floors_and_derived_leaf_dependencies() {
+    new_test_ext().execute_with(|| {
+        let external_pq = AccountId32::new([0x77; 32]);
+        assert_eq!(
+            HashedAccounts::authentication_kind(&external_pq),
+            AuthenticationKind::Ordinary
+        );
+        assert!(!HashedAccounts::is_protected(&external_pq));
+        assert!(!HashedAccounts::authority_meets(
+            &external_pq,
+            SecurityFloor::Committed
+        ));
+        assert!(!HashedAccounts::authority_meets(
+            &external_pq,
+            SecurityFloor::PqRequired
+        ));
+
+        crate::tests::ExternalPqAccounts::set(vec![external_pq.clone()]);
+        // External PQ accounts keep AuthenticationKind::Ordinary so HashedAccounts
+        // and pallet-pq-keys registries remain mutually exclusive, while meeting
+        // Committed/PqRequired floors and acting as leaf dependencies (0, 1).
+        assert_eq!(
+            HashedAccounts::authentication_kind(&external_pq),
+            AuthenticationKind::Ordinary
+        );
+        assert!(!HashedAccounts::is_protected(&external_pq));
+        assert!(HashedAccounts::authority_meets(
+            &external_pq,
+            SecurityFloor::Committed
+        ));
+        assert!(HashedAccounts::authority_meets(
+            &external_pq,
+            SecurityFloor::PqRequired
+        ));
+
+        let derived = DerivedDescriptor::Derivative {
+            parent: external_pq.clone(),
+            index: 0,
+        };
+        assert_ok!(HashedAccounts::register_derived_with_sponsor(
+            &sponsor(),
+            derived.clone()
+        ));
+        let record = DerivedAuthorities::<Test>::get(derived.account_id()).unwrap();
+        assert_eq!(record.depth, 1);
+        assert_eq!(record.nodes, 2);
+        assert_eq!(record.pq_dependencies.as_slice(), &[external_pq]);
+    });
+}

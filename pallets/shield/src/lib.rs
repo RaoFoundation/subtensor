@@ -664,6 +664,32 @@ impl<T: Config> Pallet<T> {
         pending_hash.as_ref() == Some(key_hash)
     }
 
+    /// Refresh user-facing encryption keys immediately after an unscheduled Aura
+    /// authority rotation so stale keys from the outgoing roster are never left
+    /// advertised for upcoming slots. `CurrentKey` belongs to the active block
+    /// author and is left unchanged.
+    pub fn on_authorities_changed() {
+        let now = <frame_system::Pallet<T>>::block_number();
+        if let Some(next_author) = T::FindAuthors::find_next_author()
+            && let Some(key) = AuthorKeys::<T>::get(&next_author)
+        {
+            PendingKey::<T>::put(key);
+            PendingKeyExpiresAt::<T>::put(now.saturating_add(2u32.into()));
+        } else {
+            PendingKey::<T>::kill();
+            PendingKeyExpiresAt::<T>::kill();
+        }
+        if let Some(next_next_author) = T::FindAuthors::find_next_next_author()
+            && let Some(key) = AuthorKeys::<T>::get(&next_next_author)
+        {
+            NextKey::<T>::put(key);
+            NextKeyExpiresAt::<T>::put(now.saturating_add(3u32.into()));
+        } else {
+            NextKey::<T>::kill();
+            NextKeyExpiresAt::<T>::kill();
+        }
+    }
+
     pub fn try_unshield_tx<Block: BlockT>(
         dec_key_bytes: alloc::vec::Vec<u8>,
         shielded_tx: ShieldedTransaction,
@@ -685,6 +711,9 @@ impl<T: Config> Pallet<T> {
 
 pub trait FindAuthors<T: Config> {
     fn find_current_author() -> Option<T::AuthorityId>;
+    fn find_next_author() -> Option<T::AuthorityId> {
+        None
+    }
     fn find_next_next_author() -> Option<T::AuthorityId>;
 }
 

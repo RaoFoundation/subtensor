@@ -265,7 +265,7 @@ jobs:
           # Python-binding compatibility is already compiled by the required
           # workspace/all-features Rust test job. This producer owns only the
           # native chain-facing harness consumed below.
-          cargo test -p bittensor-core --test e2e --no-run --message-format=json \
+          cargo test -p bittensor-core --features pq-prover --test e2e --no-run --message-format=json \
             > build/rust-e2e/cargo-messages.json
           executable=$(
             jq -r '

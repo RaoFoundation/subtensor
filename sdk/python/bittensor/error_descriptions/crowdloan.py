@@ -73,6 +73,10 @@ DESCRIPTIONS: dict[str, str] = {
         "`MinimumDeposit` pallet constant and create the crowdloan with at least that initial "
         "deposit."
     ),
+    "FinalizationCallNotAllowed": (
+        "A Crowdloan cannot finalize by burning TAO to register a hotkey. That cost comes "
+        "from the creator, so submit the registration separately."
+    ),
     "FundsNotSettled": (
         "`finalize` ran the configured `call`, but the raised funds were still in the "
         "crowdloan's funds account afterwards, so finalization was refused. This happens "

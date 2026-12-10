@@ -123,6 +123,7 @@ where
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
+        + crate::EcFreezePolicy
         + Send
         + Sync
         + scale_info::TypeInfo,
@@ -154,6 +155,7 @@ where
         + pallet_proxy::Config<ProxyType = ProxyType>
         + pallet_shield::Config
         + pallet_subtensor_proxy::Config
+        + crate::EcFreezePolicy
         + Send
         + Sync
         + scale_info::TypeInfo,
@@ -822,6 +824,15 @@ where
         Ok(stake.to_u64().into())
     }
 
+    fn ensure_value_movement_not_frozen() -> EvmResult<()> {
+        if R::value_movement_frozen() {
+            return Err(revert(
+                "stake allowances are frozen for classical authorization",
+            ));
+        }
+        Ok(())
+    }
+
     /// Current registration counter for `netuid`, used as part of the
     /// `AllowancesStorage` secondary key to invalidate approvals granted
     /// for a previous registration of the same netuid.
@@ -839,6 +850,11 @@ where
         // AllowancesStorage write + RegisteredSubnetCounter read
         handle.record_db_reads::<R>(1)?;
         handle.record_db_writes::<R>(1)?;
+        // Granting an allowance authorizes later stake movement without a runtime
+        // call dispatch, so it needs its own freeze gate. Revoking stays allowed.
+        if !amount_alpha.is_zero() {
+            Self::ensure_value_movement_not_frozen()?;
+        }
 
         let approver = handle.context().caller;
         let spender = spender_address.0;
@@ -889,6 +905,7 @@ where
         // AllowancesStorage read + write + RegisteredSubnetCounter read
         handle.record_db_reads::<R>(2)?;
         handle.record_db_writes::<R>(1)?;
+        Self::ensure_value_movement_not_frozen()?;
 
         let approver = handle.context().caller;
         let spender = spender_address.0;

@@ -306,20 +306,46 @@ _SUBSTRING_FALLBACK: tuple[tuple[str, ErrorCode], ...] = (
     ("invalid transaction", ErrorCode.INVALID_ARGUMENT),
 )
 
+# Help for a failure whose transaction may still land: the error's own retry
+# advice would invite a duplicate.
+OUTCOME_UNKNOWN_HELP = (
+    "the outcome is unknown and the transaction may still land; check the account "
+    "or an explorer before resubmitting"
+)
+
 # Remediation overrides keyed by the exact chain error name; more specific
 # than the per-code defaults above.
 SHIELD_TIMING_ERRORS = frozenset(
     {
         "ShieldKeyExpired",
-        "ShieldEraReorged",
         "ShieldInnerExpiredBeforeBroadcast",
         "ShieldInnerExpired",
     }
 )
 
 _NAME_HELP_OVERRIDES: dict[str, str] = {
+    "UnboundH160": (
+        "bind the H160 to its PQ key with `btcli evm bind`, or use a PQ wallet linked "
+        "to the bound H160"
+    ),
+    "InvalidEthereumSignature": (
+        "sign the exact genesis-bound EIP-191 binding message with the secp256k1 key "
+        "for this H160; `btcli evm bind` constructs it"
+    ),
+    "IncompatibleEvmMapping": (
+        "this H160 uses a protected native alias mapping; use its existing native "
+        "authorization or an ordinary unaliased H160"
+    ),
+    "MigrationNotActive": (
+        "emergency V1 rotating ZK migration only opens after Sudo enables "
+        "PqKeys.EcFrozen; before a freeze, use pre-freeze opt-in binding or standard wallets"
+    ),
+    "InvalidRotatingDescriptor": (
+        "supply a valid V1 HashedAccounts rotating descriptor (sr25519 or ed25519 with a "
+        "non-zero 32-byte initial commitment)"
+    ),
+    "SudoKeyUnset": "configure an active Sudo account on chain before calling bind_sudo_pq_key",
     "ShieldKeyExpired": "submit again and approve the encrypted carrier sooner",
-    "ShieldEraReorged": "submit again to sign against the current chain",
     "ShieldInnerExpiredBeforeBroadcast": "submit again and approve both Shield requests promptly",
     "ShieldInnerExpired": ("the carrier paid its fee; submit again to retry the inner transaction"),
     "SlippageTooHigh": (
@@ -327,6 +353,13 @@ _NAME_HELP_OVERRIDES: dict[str, str] = {
         "mints are protected by default with a 5% tolerance); retry, raise the tolerance "
         "(`--rate-tolerance 0.1` / rate_tolerance=0.1), or, for stake trades, disable "
         "protection entirely (`--no-slippage-protection` / slippage_protection=False)"
+    ),
+    "RegistrationPriceLimitExceeded": (
+        "the current registration cost exceeds the limit (burned registration is protected "
+        "by default with a 5% tolerance); check `btcli subnets burn-cost <n>`, then retry, "
+        "raise the limit (`btcli subnets register --max-burn`, `btcli tx burned-register "
+        "--max-burn-tao` / max_burn_tao, or `--rate-tolerance` / rate_tolerance when no "
+        "maximum is given), or wait for the cost to decay"
     ),
     "ColdkeySwapAnnounced": (
         "check `btcli wallet swap-check` for a pending swap or a recovery lock. "
@@ -810,6 +843,8 @@ class ExtrinsicResult:
             payload["fee_tao"] = self.fee.tao
         if self.error is not None:
             payload["error"] = self.error.to_dict()
+            if self.data.get("submission_outcome_unknown"):
+                payload["error"]["remediation"] = OUTCOME_UNKNOWN_HELP
         if self.data:
             payload["data"] = self.data
         return payload

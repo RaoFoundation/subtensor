@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "pq-statement"
+version = "0.1.0"
+publish = false
+edition = "2024"
+
+[features]
+default = []
+host-mnemonic = ["dep:parity-bip39", "dep:pbkdf2", "dep:hmac", "dep:sha2"]
+
+[dependencies]
+blake2 = { version = "0.10.6", default-features = false }
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.10.9", default-features = false, optional = true }
+pbkdf2 = { version = "0.12.2", default-features = false, optional = true }
+hmac = { version = "0.12.1", default-features = false, optional = true }
+schnorrkel = { version = "0.11.5", default-features = false }
+serde = { version = "1", default-features = false, features = ["derive"] }
+parity-bip39 = { version = "2.0.1", default-features = false, optional = true, features = ["std"] }

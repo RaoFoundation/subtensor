@@ -213,17 +213,25 @@ class Client:
         return await self._substrate.block_hash(block) if block is not None else None
 
     async def query(
-        self, item: Descriptor, params: Optional[list] = None, *, block: Optional[int] = None
+        self,
+        item: Descriptor,
+        params: Optional[list] = None,
+        *,
+        block: Optional[int] = None,
+        block_hash: Optional[str] = None,
     ) -> Any:
         """Read a storage item, e.g. ``client.query(storage.SubtensorModule.Tempo, [netuid])``.
 
         A descriptor is just a ``(pallet, item)`` pair, so storage not yet in the
         generated catalog is reachable with a plain tuple:
         ``client.query(("SubtensorModule", "Tempo"), [netuid])``.
+        Pass a block number or an exact block hash to pin the read.
         """
-        return await self._substrate.query(
-            item[0], item[1], params, block_hash=await self._block_hash(block)
-        )
+        if block_hash is None:
+            block_hash = await self._block_hash(block)
+        elif block is not None:
+            raise ValueError("Specify only one of block and block_hash")
+        return await self._substrate.query(item[0], item[1], params, block_hash=block_hash)
 
     async def query_map(
         self, item: Descriptor, params: Optional[list] = None, *, block: Optional[int] = None
@@ -548,6 +556,8 @@ class Client:
         sets ``allow_raw_calls=True``. Pass ``signer="hotkey"`` for hotkey-signed
         extrinsics. Account registration defaults to Shield when available;
         ``shielded=False`` opts out and ``shielded=True`` requires encryption.
+        Burned neuron registration requires the shielded ``register_limit`` call
+        with an explicit limit in RAO.
         """
         return await self._executor.submit_call(call, wallet, **kwargs)
 

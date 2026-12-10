@@ -1,0 +1,28 @@
+name = "bittensor-release-tweet"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+# Account: Inti Tech (inti@bittensor.com). Pass the account id with CLOUDFLARE_ACCOUNT_ID when deploying.
+
+# Weekly refresh (Mondays 12:00 UTC) so the X refresh token never expires unused.
+[triggers]
+crons = ["0 12 * * 1"]
+
+[vars]
+GITHUB_REPOSITORY = "RaoFoundation/subtensor"
+GITHUB_ENVIRONMENT = "release"
+OIDC_AUDIENCE = "bittensor-release-tweet"
+# Live posts are only accepted from this workflow on this ref (dry runs from any workflow in the environment are fine).
+LIVE_WORKFLOW = "RaoFoundation/subtensor/.github/workflows/watch-mainnet-release.yml"
+LIVE_REF = "refs/heads/main"
+X_USERNAME = "bittensor"
+
+# Secrets (set with `wrangler secret put`, never committed):
+#   X_CLIENT_ID, X_CLIENT_SECRET   OAuth 2.0 client of the X app
+#   ADMIN_TOKEN                    guards POST /admin/check (token refresh check, never posts)
+
+[[kv_namespaces]]
+binding = "TOKENS"
+id = "8d61f7df5f9646e2982994f2752d30f7"

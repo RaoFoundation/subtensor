@@ -160,9 +160,8 @@ async def test_both_signatures_use_best_head_with_lagging_finality(
 @pytest.mark.parametrize("ledger", [False, True])
 async def test_missing_key_fails_before_signing(monkeypatch, ledger):
     substrate = FakeSubstrate()
-    released, cleared = [], []
+    released = []
     monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
-    monkeypatch.setattr(substrate, "clear_nonce_cache", cleared.append)
     monkeypatch.setattr(substrate, "sign_extrinsic", AsyncMock(wraps=substrate.sign_extrinsic))
     monkeypatch.setattr("bittensor.executor.asyncio.sleep", AsyncMock())
     monkeypatch.setattr("bittensor.ledger._device_cls", lambda: FakeDevice)
@@ -177,7 +176,7 @@ async def test_missing_key_fails_before_signing(monkeypatch, ledger):
             wait_for_finalization=False,
         )
     substrate.sign_extrinsic.assert_not_awaited()
-    assert (released, cleared) == ([], [])
+    assert released == []
 
 
 @pytest.mark.parametrize("head", [same_head, stalled_head, failed_head])
@@ -306,6 +305,15 @@ def fork_aware_connection():
 
     conn._session.request = request
     return conn
+
+
+async def test_an_unreadable_block_is_not_reported_as_missing_the_extrinsic():
+    conn = SubstrateConnection("ws://unused.invalid")
+    conn._session.request = AsyncMock(return_value=None)
+    substrate = RpcSubstrate("ws://unused.invalid")
+    substrate._substrate = conn
+    with pytest.raises(ChainError, match="unavailable"):
+        await substrate.find_extrinsic("0xinner", "0xpruned")
 
 
 async def test_a_hash_finalized_after_its_lookup_is_not_cached():
@@ -462,18 +470,15 @@ async def test_pinned_era_hash_survives_a_best_head_reorganization():
 
 
 @pytest.mark.parametrize(
-    "head,timestamp,now,broadcast",
+    "head,broadcast",
     [
-        (100, 1201, 1210, True),
-        (101, 1213, 1221, True),
-        (101, 1213, 1222, False),  # 2 seconds before the only valid slot
-        (100, 1201, 1225, False),  # RPC still reports an older block
-        (102, 1225, 1225, False),
+        (100, True),
+        (101, True),
+        (102, False),
+        (99, False),
     ],
 )
-async def test_carrier_checks_height_and_slot_before_broadcast(
-    monkeypatch, head, timestamp, now, broadcast
-):
+async def test_carrier_checks_height_before_broadcast(head, broadcast):
     # NextKey read at block 100 expires at 103 and is accepted only in block 102.
     key = Keypair.create_from_seed(bytes([7]) * 32)
     conn, _ = connection(key, pending=5)
@@ -483,9 +488,6 @@ async def test_carrier_checks_height_and_slot_before_broadcast(
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
     substrate.block_hash = AsyncMock(return_value="0xhead")
-    substrate.query = AsyncMock(return_value=timestamp * 1000)
-    substrate.block_time = AsyncMock(return_value=12)
-    monkeypatch.setattr("bittensor._substrate.time.time", lambda: now)
 
     nonce = await substrate.reserve_nonce_pair(key.ss58_address)
     assert await conn.get_account_next_index(key.ss58_address) == 7
@@ -502,8 +504,6 @@ async def test_carrier_checks_height_and_slot_before_broadcast(
     )
     assert conn.sign_without_nonce_tracking.await_args.kwargs["era"] == {"period": 8, "current": 99}
     conn.get_block_number.assert_awaited_once_with("0xhead")
-    if head < 102:
-        substrate.query.assert_awaited_once_with("Timestamp", "Now", block_hash="0xhead")
     assert result.success is broadcast
     assert conn.submit_extrinsic.await_count == int(broadcast)
     if broadcast:
@@ -570,7 +570,7 @@ async def test_failed_head_read_without_a_reservation_leaves_the_nonce_cache(fai
     conn.clear_nonce_cache_for_account.assert_not_called()
 
 
-async def test_failed_slot_read_returns_a_safe_retry_result():
+async def test_failed_key_read_returns_a_safe_retry_result():
     key = Keypair.create_from_seed(bytes([7]) * 32)
     conn, _ = connection(key, pending=5)
     conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
@@ -579,11 +579,16 @@ async def test_failed_slot_read_returns_a_safe_retry_result():
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
     substrate.block_hash = AsyncMock(return_value="0xhead")
-    substrate.query = AsyncMock(side_effect=SubstrateRequestException("slot read failed"))
+    substrate.query = AsyncMock(side_effect=SubstrateRequestException("key read failed"))
 
     nonce = await substrate.reserve_nonce_pair(key.ss58_address)
     result = await substrate.submit(
-        b"carrier", key, nonce=nonce, shield_nonce_reserved=True, shield_key_expires_at=103
+        b"carrier",
+        key,
+        nonce=nonce,
+        shield_nonce_reserved=True,
+        shield_key_expires_at=103,
+        shield_key=b"key",
     )
     assert not result.success
     assert result.data["submission_not_broadcast"] is True
@@ -668,6 +673,26 @@ def test_chain_error_displays_named_errors(capsys, name, code, note, explain):
         assert "btcli explain" not in rendered
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        ChainError("extrinsic retracted", "Retracted"),
+        ChainError("carrier reorganized out", "ShieldCarrierReorged", ErrorCode.EXPIRED),
+    ],
+)
+def test_an_unknown_outcome_does_not_advise_resubmitting(capsys, error):
+    result = ExtrinsicResult(
+        success=False, message=error.message, error=error, data={"submission_outcome_unknown": True}
+    )
+    Output(json_mode=False).result(result, "transfer")
+    rendered = " ".join(capsys.readouterr().err.split())
+    assert "help: the outcome is unknown" in rendered
+    assert error.remediation not in rendered
+    Output(json_mode=True).result(result, "transfer")
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["remediation"].startswith("the outcome is unknown")
+
+
 def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
     fake.mev_key = bytes(1184)
     fake.seed("MevShield", "NextKey", [], fake.mev_key)
@@ -681,31 +706,29 @@ def test_proxied_dry_run_reports_that_alpha_cannot_pay_the_fee(fake):
 
 
 @pytest.mark.parametrize(
-    "height,now,pending,broadcast",
+    "height,key_value,expected_item,broadcast",
     [
-        (101, 1218, b"key", True),
-        (101, 1224.5, b"key", False),  # the key owner's slot was missed
-        (101, 1218, b"replacement", False),
-        (102, 1225, b"key", False),  # the last admissible block already landed
+        (100, b"key", "NextKey", True),
+        (101, b"key", "PendingKey", True),
+        (101, b"replacement", "PendingKey", False),
+        (102, b"key", None, False),  # the last admissible block already landed
     ],
 )
-async def test_carrier_uses_the_slot_at_key_selection(monkeypatch, height, now, pending, broadcast):
+async def test_carrier_checks_height_and_key_identity(height, key_value, expected_item, broadcast):
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = SimpleNamespace(get_block_number=AsyncMock(return_value=height))
-    substrate.block_hash = AsyncMock(
-        side_effect=lambda number=None: "0x100" if number == 100 else "0xbest"
-    )
-    substrate.query = AsyncMock(side_effect=[1201000, pending])
-    substrate.block_time = AsyncMock(return_value=12)
-    monkeypatch.setattr("bittensor._substrate.time.time", lambda: now)
+    substrate.block_hash = AsyncMock(return_value="0xbest")
+    substrate.query = AsyncMock(return_value=key_value)
 
     assert await substrate._shield_carrier_has_time(103, b"key") is broadcast
-    if height == 101:
-        substrate.query.assert_any_await("Timestamp", "Now", block_hash="0x100")
+    if expected_item is not None:
+        substrate.query.assert_awaited_once_with("MevShield", expected_item, block_hash="0xbest")
+    else:
+        substrate.query.assert_not_awaited()
 
 
 @pytest.mark.parametrize("changed_key", [False, True])
-async def test_carrier_checks_exact_key_even_before_final_slot_margin(monkeypatch, changed_key):
+async def test_carrier_checks_exact_key_before_broadcast(changed_key):
     key = Keypair.create_from_seed(bytes([7]) * 32)
     conn, _ = connection(key, pending=5)
     conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
@@ -714,12 +737,8 @@ async def test_carrier_checks_exact_key_even_before_final_slot_margin(monkeypatc
     conn.rpc_request = AsyncMock()
     substrate = RpcSubstrate("ws://unused.invalid")
     substrate._substrate = conn
-    substrate.block_hash = AsyncMock(
-        side_effect=lambda number=None: "0xera" if number == 99 else "0xbest"
-    )
-    substrate.query = AsyncMock(side_effect=[1201000, b"replacement" if changed_key else b"key"])
-    substrate.block_time = AsyncMock(return_value=12)
-    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1218)
+    substrate.block_hash = AsyncMock(return_value="0xbest")
+    substrate.query = AsyncMock(return_value=b"replacement" if changed_key else b"key")
 
     nonce = await substrate.reserve_nonce_pair(key.ss58_address)
     receipt = await substrate.submit(
@@ -736,44 +755,11 @@ async def test_carrier_checks_exact_key_even_before_final_slot_margin(monkeypatc
     )
 
     assert receipt.success is not changed_key
-    substrate.query.assert_awaited_with("MevShield", "PendingKey", block_hash="0xbest")
+    substrate.query.assert_awaited_once_with("MevShield", "PendingKey", block_hash="0xbest")
     assert conn.submit_extrinsic.await_count == int(not changed_key)
     conn.rpc_request.assert_not_awaited()
     if changed_key:
         assert receipt.data["submission_not_broadcast"]
-
-
-async def test_carrier_does_not_broadcast_inside_final_slot_margin(monkeypatch):
-    key = Keypair.create_from_seed(bytes([7]) * 32)
-    conn, _ = connection(key, pending=5)
-    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
-    conn.submit_extrinsic = AsyncMock()
-    conn.get_block_number = AsyncMock(return_value=101)
-    conn.rpc_request = AsyncMock(return_value={"highestBlock": 101})
-    substrate = RpcSubstrate("ws://unused.invalid")
-    substrate._substrate = conn
-    substrate.block_hash = AsyncMock(return_value="0xhead")
-    substrate.query = AsyncMock(side_effect=[1201000, b"key"])
-    substrate.block_time = AsyncMock(return_value=12)
-    sleep = AsyncMock()
-    monkeypatch.setattr("bittensor._substrate.time.time", lambda: 1223)
-    monkeypatch.setattr("bittensor._substrate.asyncio.sleep", sleep)
-
-    nonce = await substrate.reserve_nonce_pair(key.ss58_address)
-    receipt = await substrate.submit(
-        b"carrier",
-        key,
-        nonce=nonce,
-        shield_key_expires_at=103,
-        shield_key=b"key",
-        shield_nonce_reserved=True,
-        wait_for_inclusion=False,
-        wait_for_finalization=False,
-    )
-    assert not receipt.success
-    assert receipt.data["submission_not_broadcast"]
-    conn.submit_extrinsic.assert_not_awaited()
-    sleep.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failed_read", ["reserve_nonce_pair", "block_number", "block_hash"])
@@ -859,34 +845,6 @@ def test_real_shielded_announcement_retries_after_preflight_rpc_failure(
     assert fake.submissions == []
 
 
-async def test_reorganized_shield_era_aborts_before_broadcast():
-    signer = Keypair.create_from_seed(bytes([7]) * 32)
-    conn, _ = connection(signer, pending=5)
-    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
-    conn.submit_extrinsic = AsyncMock()
-    substrate = RpcSubstrate("ws://unused.invalid")
-    substrate._substrate = conn
-    substrate._shield_carrier_has_time = AsyncMock(return_value=True)
-    substrate.block_hash = AsyncMock(return_value="0xnew")
-
-    nonce = await substrate.reserve_nonce_pair(signer.ss58_address)
-    result = await substrate.submit(
-        b"carrier",
-        signer,
-        nonce=nonce,
-        era_start=100,
-        era_start_hash="0xold",
-        shield_nonce_reserved=True,
-        shield_key_expires_at=103,
-    )
-
-    substrate.block_hash.assert_awaited_once_with(100)
-    conn.submit_extrinsic.assert_not_awaited()
-    assert result.error.name == "ShieldEraReorged"
-    assert result.data["submission_not_broadcast"]
-    assert await substrate.reserve_nonce_pair(signer.ss58_address) == nonce
-
-
 async def test_shield_expiry_does_not_report_a_reorged_carrier_fee(monkeypatch):
     substrate = FakeSubstrate()
     substrate.finalized = 12
@@ -921,33 +879,3 @@ async def test_safe_mode_failed_carrier_can_still_return_the_inner_success(monke
     )
     assert result.success
     assert result.data["shielded"]
-
-
-async def test_shield_carrier_refuses_runtime_changed_during_signing(monkeypatch):
-    key = Keypair.create_from_seed(bytes([7]) * 32)
-    conn, _ = connection(key, pending=5)
-    conn.sign_without_nonce_tracking = AsyncMock(return_value=object())
-    conn.submit_extrinsic = AsyncMock()
-    substrate = RpcSubstrate("ws://unused.invalid")
-    substrate._substrate = conn
-    substrate._shield_carrier_has_time = AsyncMock(return_value=True)
-    substrate.block_hash = AsyncMock(return_value="0xupgraded")
-    substrate.spec_version = AsyncMock(return_value=500)
-    nonce = await substrate.reserve_nonce_pair(key.ss58_address)
-    result = await substrate.submit(
-        b"carrier",
-        key,
-        nonce=nonce,
-        shield_key_expires_at=103,
-        shield_key=b"key",
-        shield_nonce_reserved=True,
-        expected_spec_version=499,
-        wait_for_inclusion=False,
-        wait_for_finalization=False,
-    )
-    assert result.error.name == "ShieldRuntimeChanged"
-    substrate.spec_version.assert_awaited_once_with("0xupgraded")
-    assert result.data["submission_not_broadcast"]
-    assert conn.sign_without_nonce_tracking.await_args.kwargs["expected_spec_version"] == 499
-    conn.submit_extrinsic.assert_not_awaited()
-    assert await substrate.reserve_nonce_pair(key.ss58_address) == nonce

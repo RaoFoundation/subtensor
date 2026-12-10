@@ -58,7 +58,7 @@ use sp_core::{Get, U256};
 use sp_runtime::traits::Dispatchable;
 use std::collections::BTreeMap;
 use substrate_fixed::types::{I64F64, I96F32, U64F64};
-use subtensor_runtime_common::{AlphaBalance, NetUid, ProxyType, TaoBalance, Token};
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 pub(super) const TAO: u64 = 1_000_000_000;
 /// Fund shares per unit of `stakes` in [`real_fund`].
@@ -1639,80 +1639,5 @@ fn batch_of_a_hotkey_swap_and_a_claim_on_the_new_hotkey_stops_at_the_claim() {
         enter_transaction(3);
         let declared_now = declared(new_hotkey);
         assert!(claim(fund.stakers[0], new_hotkey).all_lte(declared_now));
-    });
-}
-
-/// Funds the swap of `coldkey` into the escrow account of the funds and returns the call
-/// that runs it.
-fn swap_into_the_escrow(coldkey: U256) -> RuntimeCall {
-    add_balance_to_coldkey_account(
-        &coldkey,
-        SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
-    );
-    RuntimeCall::SubtensorModule(crate::Call::swap_coldkey {
-        destination_coldkey: SubtensorModule::get_beta_escrow_account_id(),
-    })
-}
-
-/// A coldkey swap into the beta escrow account is refused before moving any stake, so a
-/// batch cannot grow a validator's fund rows ahead of a claim in the same transaction.
-#[test]
-fn coldkey_swap_into_the_escrow_is_refused_and_leaves_fund_rows_unchanged() {
-    new_test_ext(1).execute_with(|| {
-        let fund = real_fund(&[5 * TAO; 3], &[1, 1]);
-        let claimant = fund.stakers[0];
-        let escrow = SubtensorModule::get_beta_escrow_account_id();
-        let rows = |hotkey: U256| {
-            AlphaV2::<Test>::iter_key_prefix((hotkey, escrow))
-                .filter(|netuid| !netuid.is_root())
-                .count()
-        };
-        let donor = U256::from(7_500);
-        for netuid in (100..140).map(priced_subnet) {
-            mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
-                &fund.hotkey,
-                &donor,
-                netuid,
-                (5 * TAO).into(),
-            );
-        }
-        add_balance_to_coldkey_account(&donor, TAO.into());
-        assert_ok!(Proxy::add_proxy(
-            RuntimeOrigin::signed(donor),
-            claimant,
-            ProxyType::Any,
-            0
-        ));
-        let swap = swap_into_the_escrow(donor);
-
-        enter_transaction(2);
-        let before = declared(fund.hotkey);
-        assert_eq!(rows(fund.hotkey), 3);
-        let batch = RuntimeCall::Utility(pallet_utility::Call::batch {
-            calls: vec![
-                RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
-                    real: donor,
-                    force_proxy_type: None,
-                    call: Box::new(swap),
-                }),
-                claim_call(fund.hotkey),
-            ],
-        });
-        assert_ok!(batch.dispatch(RuntimeOrigin::signed(claimant)));
-
-        // The proxy ran and reported the inner swap's refusal; no escrow rows opened and
-        // the claim in the same transaction ran within its prior declaration.
-        assert_eq!(rows(fund.hotkey), 3);
-        assert_eq!(BasketRowsOpenedAt::<Test>::get(fund.hotkey), None);
-        assert!(System::events().iter().any(|record| matches!(
-            record.event,
-            RuntimeEvent::Proxy(pallet_subtensor_proxy::Event::ProxyExecuted { result: Err(error) })
-                if error == Error::<Test>::CannotUseSystemAccount.into()
-        )));
-        assert!(!System::events().iter().any(|record| matches!(
-            record.event,
-            RuntimeEvent::Utility(pallet_utility::Event::BatchInterrupted { .. })
-        )));
-        assert!(claim(fund.stakers[1], fund.hotkey).all_lte(before));
     });
 }

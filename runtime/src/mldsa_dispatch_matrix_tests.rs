@@ -352,8 +352,14 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                     panic!("{name}: missing wallet result");
                 };
                 assert_eq!(sr, ed, "{name}: ordinary SR/ED outcome differs");
-                assert_eq!(sr, fixed512, "{name}: fixed Falcon512 outcome differs");
-                assert_eq!(sr, fixed1024, "{name}: fixed Falcon1024 outcome differs");
+                assert_eq!(
+                    fixed512, fixed_ms,
+                    "{name}: fixed Falcon512 vs MS outcome differs"
+                );
+                assert_eq!(
+                    fixed1024, fixed_ms,
+                    "{name}: fixed Falcon1024 vs MS outcome differs"
+                );
                 assert_eq!(
                     hashed_ms, hashed512,
                     "{name}: hashed Falcon512 outcome differs"
@@ -362,7 +368,18 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                     hashed_ms, hashed1024,
                     "{name}: hashed Falcon1024 outcome differs"
                 );
-                assert_eq!(sr, fixed_ms, "{name}: registrationless MS outcome differs");
+                let expected_fixed = if matches!(
+                    name.as_str(),
+                    "Utility.as_protected_derivative" | "Proxy.create_protected_pure"
+                ) {
+                    hashed_ms
+                } else {
+                    sr
+                };
+                assert_eq!(
+                    expected_fixed, fixed_ms,
+                    "{name}: registrationless fixed PQ outcome differs"
+                );
                 assert_eq!(sr.1, hashed_ms.1, "{name}: pool validity differs");
                 // These are the only expected dispatch differences for the
                 // common minimal fixture. Enforce their exact authority errors
@@ -376,6 +393,18 @@ fn every_metadata_call_has_explicit_envelope_and_dispatch_coverage() {
                                     .into(),
                             ),
                         )),
+                        "PqKeys.bind_with_ec_signature" | "PqKeys.bind_with_commitment" => {
+                            // Hashed accounts are never eligible for a permanent PQ binding.
+                            let classical = if name == "PqKeys.bind_with_commitment" {
+                                Ok(())
+                            } else {
+                                Err(pallet_pq_keys::Error::<Runtime>::InvalidPqSignature.into())
+                            };
+                            Some((
+                                classical,
+                                Err(pallet_pq_keys::Error::<Runtime>::BindingNotAllowed.into()),
+                            ))
+                        }
                         "Utility.as_derivative" => Some((
                             Ok(()),
                             Err(sp_runtime::DispatchError::Other(

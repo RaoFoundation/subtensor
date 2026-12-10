@@ -20,6 +20,7 @@ use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
 use pallet_multisig::Call as MultisigCall;
+use pallet_pq_keys::Call as PqKeysCall;
 use pallet_preimage::Call as PreimageCall;
 use pallet_safe_mode::Call as SafeModeCall;
 use pallet_scheduler::Call as SchedulerCall;
@@ -124,6 +125,9 @@ call_filter_group!(
         RuntimeCall::EVM(EvmCall::create2),
         RuntimeCall::EVM(EvmCall::set_whitelist),
         RuntimeCall::EVM(EvmCall::disable_whitelist),
+        // For an identical hotkey and migrated H160 account, the signed origin authorizes
+        // both roles. Restricted hotkey delegates must not inherit the H160's approval.
+        RuntimeCall::SubtensorModule(SubtensorCall::associate_pq_evm_key),
     ]
 );
 
@@ -342,7 +346,6 @@ call_filter_group!(
     ]
 );
 
-#[cfg(test)]
 call_filter_group!(
     ProxyAnnouncementCalls,
     [RuntimeCall::Proxy(ProxyCall::announce),]
@@ -491,6 +494,24 @@ call_filter_group!(
         RuntimeCall::SubtensorModule(SubtensorCall::dispute_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap),
         RuntimeCall::SubtensorModule(SubtensorCall::reset_coldkey_swap_keep_locked),
+        // Permanent PQ identity binding changes the account's signing authority,
+        // so it belongs to the same account-takeover surface as coldkey swaps.
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_proof),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_seed_proof),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_h160_with_proof),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_with_seed_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::migrate_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::evm_call),
+        RuntimeCall::PqKeys(PqKeysCall::evm_create),
+        RuntimeCall::PqKeys(PqKeysCall::evm_create2),
+        RuntimeCall::PqKeys(PqKeysCall::set_ec_frozen),
+        RuntimeCall::PqKeys(PqKeysCall::governance_recover),
+        RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
         // Destination-authorized release of an announce reservation — same
         // coldkey-swap surface as the rest of this group.
         RuntimeCall::SubtensorModule(
@@ -667,7 +688,6 @@ call_filter_group!(
 // authority that survives proxy revocation and bypasses `Proxy::add_proxy`'s
 // superset and delay checks. Keep it inventory-only (`ProxyType::Any` and direct
 // hotkey signing only).
-#[cfg(test)]
 call_filter_group!(
     MechWeightDelegateCalls,
     [RuntimeCall::SubtensorModule(
@@ -772,7 +792,15 @@ call_filter_group!(
     RootConfigCalls,
     [
         RuntimeCall::AdminUtils(AdminUtilsCall::swap_authorities),
+        RuntimeCall::AdminUtils(AdminUtilsCall::swap_legacy_authorities),
         RuntimeCall::AdminUtils(AdminUtilsCall::schedule_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::schedule_legacy_grandpa_change),
+        RuntimeCall::AdminUtils(AdminUtilsCall::register_pq_authority),
+        RuntimeCall::AdminUtils(AdminUtilsCall::activate_pq_consensus),
+        RuntimeCall::AdminUtils(AdminUtilsCall::cancel_pq_consensus_activation),
+        RuntimeCall::AdminUtils(AdminUtilsCall::force_activate_pq_consensus),
+        RuntimeCall::AdminUtils(AdminUtilsCall::clear_pq_authority_registrations),
+        RuntimeCall::AdminUtils(AdminUtilsCall::remove_pq_authority),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_default_take),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tx_rate_limit),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_weights_set_rate_limit),
@@ -886,6 +914,20 @@ call_filter_group!(SudoSetCodeCalls, [
         where nested(call) == RuntimeCall::System(SystemCall::set_code),
 ]);
 
+// Permanent PQ identity binding calls are denied for every proxy type
+// (including `ProxyType::Any`). Shared by both `proxy_type_filter` and
+// `proxy_filter_mode` so runtime API metadata stays in lockstep.
+call_filter_group!(
+    ProxyDeniedPqBindCalls,
+    [
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::bind_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_ec_signature),
+        RuntimeCall::PqKeys(PqKeysCall::bind_h160_with_commitment),
+        RuntimeCall::PqKeys(PqKeysCall::bind_sudo_pq_key),
+    ]
+);
+
 // Full inventory of every runtime call, used only by the coverage test that
 // checks it against `RuntimeCall` metadata. Nested in three blocks so the
 // flattened tuple stays within the `CallFilterMetadata` tuple-impl arity;
@@ -918,7 +960,6 @@ pub(super) type InfraCommonCalls = (
     LimitOrdersCalls,
 );
 
-#[cfg(test)]
 pub(super) type AllCalls = (
     WholesalePalletCalls,
     SubtensorSplitCalls,
@@ -926,7 +967,6 @@ pub(super) type AllCalls = (
 );
 
 // Pallets every granting proxy grants in full.
-#[cfg(test)]
 type WholesalePalletCalls = (
     InfraCommonCalls,
     ProxyAnnouncementCalls,
@@ -943,7 +983,6 @@ type WholesalePalletCalls = (
 );
 
 // Balances + pallet-subtensor, split by proxy membership.
-#[cfg(test)]
 type SubtensorSplitCalls = (
     BalanceTransferCalls,
     BalanceMaintenanceCalls,
@@ -976,7 +1015,6 @@ type SubtensorSplitCalls = (
 );
 
 // AdminUtils calls and deprecated owner-call shims, split for owner proxies.
-#[cfg(test)]
 type AdminUtilsSplitCalls = (SubnetManagementCalls, RootConfigCalls, OwnerKeyCalls);
 
 #[cfg(test)]

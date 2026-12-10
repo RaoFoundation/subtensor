@@ -26,6 +26,7 @@ BoundedVec = Any
 CommitmentInfo = Any
 ConsensusMode = Any
 DerivedDescriptor = Any
+Descriptor = Any
 Determinism = Any
 EpochConsensus = Any
 EquivocationProof = Any
@@ -34,6 +35,7 @@ FixedU128 = Any
 GammaBalance = Any
 H160 = Any
 H256 = Any
+KeyCommitment = Any
 MechId = Any
 MultiAddress = Any
 NetUid = Any
@@ -42,12 +44,17 @@ PerU16 = Any
 Percent = Any
 Permill = Any
 PositionId = Any
+PqAuthorityId = Any
+PqScheme = Any
 PrecompileEnum = Any
 ProxyType = Any
 PulsesPayload = Any
+RecoveryTarget = Any
 RecycleOrBurnEnum = Any
 RegistrationDescriptor = Any
 RuntimeCall = Any
+SeedStatement = Any
+Slot = Any
 TaoBalance = Any
 TickIndex = Any
 Timepoint = Any
@@ -238,6 +245,11 @@ class SubtensorModule:
     def associate_evm_key(netuid: 'NetUid', evm_key: 'H160', block_number: 'u64', signature: 'Any') -> Call:
         'Attempts to associate a hotkey with an EVM key.  The signature will be checked to see if the recovered public key matches the `evm_key` provided.  The EVM key is expected to sign the message according to this formula to produce the signature: ```text keccak_256(hotkey ++ keccak_256(block_number)) ```  # Arguments * `origin`: The origin of the transaction, which must be signed by the `hotkey`. * `netuid`: The netuid that the `hotkey` belongs to. * `evm_key`: The EVM key to associate with the `hotkey`. * `block_number`: The block number used in the `signature`. * `signature`: A signed message by the `evm_key` containing the `hotkey` and the hashed `block_number`.  # Errors * `BadOrigin`: The transaction is not signed. * `SubnetNotExists`: The subnet identified by `netuid` does not exist. * `NonAssociatedColdKey`: The hotkey is not associated with a coldkey. * `HotKeyNotRegisteredInSubNet`: The hotkey is not registered on the subnet identified by `netuid`. * `EvmKeyAssociateRateLimitExceeded`: The association rate limit has not elapsed since the last association. * `InvalidIdentity`: The public key cannot be recovered from the signature. * `UnableToRecoverPublicKey`: The recovered public key cannot be parsed. * `InvalidRecoveredPublicKey`: The EVM key recovered from the signature does not match the given `evm_key`. * `EvmKeyAssociationLimitExceeded`: The EVM key is already associated with the maximum number of UIDs.  # Events May emit a `EvmKeyAssociated` event on success'
         return Call('SubtensorModule', 'associate_evm_key', {'netuid': netuid, 'evm_key': evm_key, 'block_number': block_number, 'signature': signature})
+
+    @staticmethod
+    def associate_pq_evm_key(netuid: 'NetUid', hotkey: 'AccountId32', evm_key: 'H160') -> Call:
+        "Associate a migrated H160 with its registered validator hotkey. The hotkey and the H160's mapped account must approve a two-of-two multisig. A shared hotkey and mapped account may sign directly."
+        return Call('SubtensorModule', 'associate_pq_evm_key', {'netuid': netuid, 'hotkey': hotkey, 'evm_key': evm_key})
 
     @staticmethod
     def batch_commit_weights(netuids: 'Any', commit_hashes: 'Any') -> Call:
@@ -1057,9 +1069,44 @@ class AdminUtils:
     """Call builders for the AdminUtils pallet."""
 
     @staticmethod
+    def activate_pq_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', expected_authorities: 'BoundedVec') -> Call:
+        'Schedule the staged PQ authority set for delayed Aura and GRANDPA enactment, verifying an exact match against `expected_authorities` so neither a missing registration nor a leftover registration from an earlier rotation can slip in.'
+        return Call('AdminUtils', 'activate_pq_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'expected_authorities': expected_authorities})
+
+    @staticmethod
+    def cancel_pq_consensus_activation() -> Call:
+        'Cancel a pending non-forced PQ activation before Aura enacts or GRANDPA signals.'
+        return Call('AdminUtils', 'cancel_pq_consensus_activation', {})
+
+    @staticmethod
+    def clear_pq_authority_registrations() -> Call:
+        'Clear all staged PQ authority registrations without touching live authorities or accounts.'
+        return Call('AdminUtils', 'clear_pq_authority_registrations', {})
+
+    @staticmethod
+    def force_activate_pq_consensus(aura_from_slot: 'Slot', grandpa_change_delay: 'u32', median_last_finalized: 'u32', expected_authorities: 'BoundedVec') -> Call:
+        'Schedule a forced PQ GRANDPA recovery alongside a coordinated Aura authority update, verifying an exact match against `expected_authorities`.'
+        return Call('AdminUtils', 'force_activate_pq_consensus', {'aura_from_slot': aura_from_slot, 'grandpa_change_delay': grandpa_change_delay, 'median_last_finalized': median_last_finalized, 'expected_authorities': expected_authorities})
+
+    @staticmethod
+    def register_pq_authority(account: 'AccountId32', aura: 'PqAuthorityId', aura_pop: 'BoundedVec', grandpa: 'PqAuthorityId', grandpa_pop: 'BoundedVec') -> Call:
+        'Stage a PQ authority pair and its economic account after real PoP checks.'
+        return Call('AdminUtils', 'register_pq_authority', {'account': account, 'aura': aura, 'aura_pop': aura_pop, 'grandpa': grandpa, 'grandpa_pop': grandpa_pop})
+
+    @staticmethod
+    def remove_pq_authority(aura: 'PqAuthorityId') -> Call:
+        'Remove a single staged PQ authority registration by Aura key without touching live accounts.'
+        return Call('AdminUtils', 'remove_pq_authority', {'aura': aura})
+
+    @staticmethod
     def schedule_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
         'A public interface for `pallet_grandpa::Pallet::schedule_grandpa_change`.  Schedule a change in the authorities.  The change is applied at the end of the current block, so `in_blocks` must be 0. This keeps the authority set and its set ID consistent in every persisted block state.  If the `forced` parameter is defined, this indicates that the current set has been synchronously determined to be offline. The given block number indicates the median last finalized block number and it should be used as the canon block when starting the new grandpa voter.  No change should be signaled while any change is pending. Returns an error if a change is already pending.'
         return Call('AdminUtils', 'schedule_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
+
+    @staticmethod
+    def schedule_legacy_grandpa_change(next_authorities: 'Any', in_blocks: 'u32', forced: 'Any') -> Call:
+        'Execute a GRANDPA rotation encoded with the original Ed25519 authority list.'
+        return Call('AdminUtils', 'schedule_legacy_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
 
     @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
@@ -1631,6 +1678,11 @@ class AdminUtils:
         'The extrinsic sets the new authorities for Aura consensus. It is only callable by the root account. The extrinsic will call the Aura pallet to change the authorities.'
         return Call('AdminUtils', 'swap_authorities', {'new_authorities': new_authorities})
 
+    @staticmethod
+    def swap_legacy_authorities(new_authorities: 'BoundedVec') -> Call:
+        'Execute an Aura rotation encoded before tagged consensus keys were introduced.'
+        return Call('AdminUtils', 'swap_legacy_authorities', {'new_authorities': new_authorities})
+
 
 class SafeMode:
     """Call builders for the SafeMode pallet."""
@@ -1998,3 +2050,84 @@ class HashedAccounts:
     def register_derived_sponsored(descriptor: 'DerivedDescriptor', deposit_payer: 'AccountId32') -> Call:
         "Register through the derived account's own authority while an explicitly consenting outer signer pays the permanent deposit."
         return Call('HashedAccounts', 'register_derived_sponsored', {'descriptor': descriptor, 'deposit_payer': deposit_payer})
+
+
+class PqKeys:
+    """Call builders for the PqKeys pallet."""
+
+    @staticmethod
+    def bind_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', eth_signature: 'Any') -> Call:
+        return Call('PqKeys', 'bind_h160_with_commitment', {'address': address, 'commitment': commitment, 'eth_signature': eth_signature})
+
+    @staticmethod
+    def bind_h160_with_ec_signature(address: 'H160', scheme: 'PqScheme', pq_public: 'BoundedVec', eth_signature: 'Any', pq_signature: 'BoundedVec') -> Call:
+        'Authorize an H160 using its Ethereum ECDSA key and the new ML-DSA key. Both signatures are checked in unsigned validation and again in dispatch.'
+        return Call('PqKeys', 'bind_h160_with_ec_signature', {'address': address, 'scheme': scheme, 'pq_public': pq_public, 'eth_signature': eth_signature, 'pq_signature': pq_signature})
+
+    @staticmethod
+    def bind_sudo_pq_key(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
+        'Root-only binding of a PQ key (`MlDsa44`, `MlDsa65`, or `SlhDsaShake128s`) to the active `Sudo::Key` account, requiring a PQ possession signature.'
+        return Call('PqKeys', 'bind_sudo_pq_key', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
+
+    @staticmethod
+    def bind_with_commitment(commitment: 'KeyCommitment') -> Call:
+        'Bind to an algorithm-tagged commitment before the EC freeze. The signed origin authorizes this account; no separate key-possession proof is required.'
+        return Call('PqKeys', 'bind_with_commitment', {'commitment': commitment})
+
+    @staticmethod
+    def bind_with_ec_signature(scheme: 'PqScheme', pq_public: 'BoundedVec', pq_signature: 'BoundedVec') -> Call:
+        'Pre-freeze opt-in PQ key binding for custody and derived keys; unavailable after a freeze.'
+        return Call('PqKeys', 'bind_with_ec_signature', {'scheme': scheme, 'pq_public': pq_public, 'pq_signature': pq_signature})
+
+    @staticmethod
+    def evm_call(source: 'H160', target: 'H160', input: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Execute as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_call', {'source': source, 'target': target, 'input': input, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
+
+    @staticmethod
+    def evm_create(source: 'H160', init: 'Any', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Deploy a contract via CREATE as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_create', {'source': source, 'init': init, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
+
+    @staticmethod
+    def evm_create2(source: 'H160', init: 'Any', salt: 'H256', value: 'U256', gas_limit: 'u64', max_fee_per_gas: 'U256', max_priority_fee_per_gas: 'Any', access_list: 'Any') -> Call:
+        'Deploy a contract via CREATE2 as the bound H160. The outer PQ signature, nonce and ordinary transaction fees are checked by Executive; EVM gas is charged by the runner.'
+        return Call('PqKeys', 'evm_create2', {'source': source, 'init': init, 'salt': salt, 'value': value, 'gas_limit': gas_limit, 'max_fee_per_gas': max_fee_per_gas, 'max_priority_fee_per_gas': max_priority_fee_per_gas, 'access_list': access_list})
+
+    @staticmethod
+    def governance_recover(target: 'RecoveryTarget', scheme: 'PqScheme', pq_public: 'BoundedVec') -> Call:
+        'Root-only emergency recovery that binds or replaces a PQ key without an owner proof.  Supports accounts that lost their seed after an EC freeze, Safes / EVM smart contracts (preserving non-EIP-7702 contract bytecode while clearing any EIP-7702 delegation), and `EvmAliases` / `HashedAccounts` accounts. Available regardless of `EcFrozen`.'
+        return Call('PqKeys', 'governance_recover', {'target': target, 'scheme': scheme, 'pq_public': pq_public})
+
+    @staticmethod
+    def migrate_h160_with_commitment(address: 'H160', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        return Call('PqKeys', 'migrate_h160_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
+
+    @staticmethod
+    def migrate_h160_with_proof(address: 'H160', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing EVM seed proof; active only during `EcFrozen`. Migrates the existing Ethereum H160 and its mapped account in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.'
+        return Call('PqKeys', 'migrate_h160_with_proof', {'address': address, 'descriptor': descriptor, 'proof': proof})
+
+    @staticmethod
+    def migrate_with_commitment(address: 'AccountId32', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        'Commit to any supported target through the mini-secret proof. Legacy calls are retained.'
+        return Call('PqKeys', 'migrate_with_commitment', {'address': address, 'commitment': commitment, 'proof': proof})
+
+    @staticmethod
+    def migrate_with_proof(address: 'AccountId32', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing mini-secret / SURI ownership proof; active only during `EcFrozen`. Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet. Pays no fee; `MaxMigrationsPerBlock` limits spam.'
+        return Call('PqKeys', 'migrate_with_proof', {'address': address, 'descriptor': descriptor, 'proof': proof})
+
+    @staticmethod
+    def migrate_with_seed_commitment(address: 'AccountId32', statement: 'SeedStatement', commitment: 'KeyCommitment', proof: 'BoundedVec') -> Call:
+        return Call('PqKeys', 'migrate_with_seed_commitment', {'address': address, 'statement': statement, 'commitment': commitment, 'proof': proof})
+
+    @staticmethod
+    def migrate_with_seed_proof(address: 'AccountId32', statement: 'SeedStatement', descriptor: 'Descriptor', proof: 'BoundedVec') -> Call:
+        'Self-authorizing Ledger seed proof; active only during `EcFrozen`. Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.'
+        return Call('PqKeys', 'migrate_with_seed_proof', {'address': address, 'statement': statement, 'descriptor': descriptor, 'proof': proof})
+
+    @staticmethod
+    def set_ec_frozen(frozen: 'bool') -> Call:
+        'Enable or disable classical-key account authentication and EC-signed binding. Existing proof-based migrations remain available in either state.'
+        return Call('PqKeys', 'set_ec_frozen', {'frozen': frozen})

@@ -29,8 +29,10 @@ from ..client import Client
 from ..extension.client import BridgeError
 from ..intents.base import Intent
 from ..intents.registration import (
+    BurnedRegister,
     ClaimRootWithHotkey,
     _registration_split_suffix,
+    needs_explicit_burn_limit,
     neuron_registration_split,
 )
 from ..intents.staking import _root_claimable_rao
@@ -48,6 +50,7 @@ from ..result import (
     RpcPolicyError,
 )
 from ..settings import error_docs_url
+from ..shielding import ensure_shield_fallback_allowed
 from ..signing import public_view, resolve_signer
 from ..vault import VaultSigner
 from ..wallets import is_bittensor_address
@@ -346,7 +349,7 @@ class AppContext:
 
     def wallet_address(self, public) -> str:
         """Display/share complete receiving information using public metadata only."""
-        if public.crypto_type not in wallets.REGISTERED_CRYPTO_TYPES:
+        if not wallets.is_hashed_account_key(public):
             return public.ss58_address
         return receiving_address(public)
 
@@ -729,9 +732,18 @@ class AppContext:
 
     def signer(self, role: str = "coldkey"):
         """Signing handle with configured password sources (macOS dialog, Keychain, file)."""
+        from ..pq_migration import PqMigrationSigner, is_pq_wallet
         from ..signing import WalletSigner
 
         wallet = self.wallet()
+        if is_pq_wallet(wallet, role):
+            return PqMigrationSigner(
+                wallet,
+                role=role,
+                password_file=self.wallet_password_file,
+                macos_prompt=self.macos_password,
+                keychain=self.keychain_password,
+            )
         if not (self.macos_password or self.keychain_password or self.wallet_password_file):
             return wallet
         return WalletSigner(
@@ -913,13 +925,7 @@ class AppContext:
         parts = ms_helpers.split_signatory_refs(raw)
         if not parts:
             raise ValueError("need at least one signatory")
-        resolved: list[str] = []
-        for part in parts:
-            address = self.resolve_account("coldkey_ss58", part)
-            if not address:
-                raise ValueError(f"cannot resolve {part!r}")
-            resolved.append(address)
-        return list(dict.fromkeys(resolved))
+        return ms_helpers.resolve_native_signatories(self, parts)
 
     def _register_local_names(self, wallet) -> None:
         """Teach the renderer the local names for addresses it may print: the
@@ -1276,6 +1282,25 @@ class AppContext:
             )
             raise typer.Exit(2)
 
+        if needs_explicit_burn_limit(intent) and (
+            intent.op != "burned_register" or cfg.get_multisig(self.wallet_name) is not None
+        ):
+            self.output.error(
+                "this burned registration requires an explicit maximum cost",
+                help="use --max-burn with subnets register, --max-burn-tao with "
+                "tx burned-register, or max_burn_tao in the inner call; all co-signers "
+                "must use the same amount",
+            )
+            raise typer.Exit(2)
+
+        burned_registration_split = None
+        if isinstance(intent, BurnedRegister) and (not self.dry_run or intent.max_burn_tao is None):
+            burned_registration_split = self.run(
+                lambda client: neuron_registration_split(client._substrate, intent.netuid)
+            )
+            burn, lock = burned_registration_split
+            intent = intent.pin_limit(burn + lock)
+
         rounds_plan = self._plan_signatory_rounds(intent)
         if rounds_plan is not None and proxied_carrier:
             self._refuse_multisig_proxied_carrier()
@@ -1436,7 +1461,7 @@ class AppContext:
             async def _neuron_reg_preview(client):
                 return await neuron_registration_split(client._substrate, netuid)
 
-            burn, lock = self.run(_neuron_reg_preview)
+            burn, lock = burned_registration_split or self.run(_neuron_reg_preview)
             summary += f" — {_registration_split_suffix(burn, lock)}"
             recycled = semantic_intent.op == "root_register"
             neuron_reg_cost = f"{burn} {'recycled' if recycled else 'burned'}"
@@ -1563,9 +1588,6 @@ class AppContext:
                     shielded=False,
                 )
             except Exception as error:
-                if semantic_intent.op == "swap_coldkey":
-                    self.output.error(f"coldkey swap preflight failed: {error}")
-                    raise typer.Exit(1) from error
                 # Optional fee previews may fail, but an unknown recipient
                 # setup cost must not fall through to unlocking a wallet.
                 from ..hashed import has_receiving_setup_inputs
@@ -1743,6 +1765,10 @@ class AppContext:
             # are skipped under --yes, and the card renders in every human
             # session.
             card_extras.append(("cost", neuron_reg_cost))
+        if isinstance(semantic_intent, BurnedRegister) and semantic_intent.max_burn_tao is not None:
+            card_extras.append(
+                ("maximum registration cost", f"{semantic_intent.max_burn_tao.decimal:,.9f} TAO")
+            )
 
         if self.uses_extension_signer():
             # Preflight selected the account and closed only its signer handle.
@@ -1843,26 +1869,46 @@ class AppContext:
                 coldkeypub=wallet.coldkeypub,
                 hotkey=hotkey,
             )
-        elif (
-            intent.signer == "hotkey"
-            and not self.uses_external_signer()
-            and not (self.macos_password or self.keychain_password or self.wallet_password_file)
-            and _hotkey_encrypted(wallet)
-        ):
-            # Same hazard for encrypted hotkeys: the lazy unlock at first
-            # signature would prompt underneath the submission spinner. Unlock
-            # now, while the terminal still belongs to prompts.
-            hotkey_pair = wallet.get_hotkey()
-            try:
-                coldkeypub = wallet.coldkeypub
-            except FileNotFoundError:
-                coldkeypub = None  # hotkey-only wallet; intents needing it fail on use
-            local_signer = SimpleNamespace(
-                _wallet=wallet,
-                coldkey=None,
-                coldkeypub=coldkeypub,
-                hotkey=hotkey_pair,
-            )
+        elif intent.signer == "hotkey" and not self.uses_external_signer():
+            from ..pq_migration import PqMigrationSigner, is_pq_wallet
+
+            if is_pq_wallet(wallet, "hotkey"):
+                hotkey_pair = PqMigrationSigner(
+                    wallet,
+                    role="hotkey",
+                    password_file=self.wallet_password_file,
+                    macos_prompt=self.macos_password,
+                    keychain=self.keychain_password,
+                )
+                hotkey_pair._unlock()
+                try:
+                    coldkeypub = wallet.coldkeypub
+                except FileNotFoundError:
+                    coldkeypub = None
+                local_signer = SimpleNamespace(
+                    _wallet=wallet,
+                    coldkey=None,
+                    coldkeypub=coldkeypub,
+                    hotkey=hotkey_pair,
+                    hotkeypub=wallet.hotkeypub,
+                )
+            elif not (
+                self.macos_password or self.keychain_password or self.wallet_password_file
+            ) and _hotkey_encrypted(wallet):
+                # Same hazard for encrypted hotkeys: the lazy unlock at first
+                # signature would prompt underneath the submission spinner. Unlock
+                # now, while the terminal still belongs to prompts.
+                hotkey_pair = wallet.get_hotkey()
+                try:
+                    coldkeypub = wallet.coldkeypub
+                except FileNotFoundError:
+                    coldkeypub = None  # hotkey-only wallet; intents needing it fail on use
+                local_signer = SimpleNamespace(
+                    _wallet=wallet,
+                    coldkey=None,
+                    coldkeypub=coldkeypub,
+                    hotkey=hotkey_pair,
+                )
 
         def activity_update(_text: str, _announce: bool = False) -> None:
             pass
@@ -1911,6 +1957,7 @@ class AppContext:
                             else "pass --no-mev-shield to submit unshielded"
                         )
                     )
+                await ensure_shield_fallback_allowed(client._substrate)
                 self.output.message(
                     "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
                 )
@@ -2333,7 +2380,7 @@ class AppContext:
                 self.wallet_name = preset
                 self.wallet_given = True
                 self.multisig_wallet_name = None
-                self.signatory_wallet = ss58
+                self.signatory_wallet = name if backend == "wallet" else ss58
                 self.signer_backend = None if backend == "wallet" else backend
                 self.signer_address = (
                     None if backend == "wallet" else name if backend == "vault" else ss58
@@ -2490,6 +2537,18 @@ class AppContext:
         except ValueError as error:
             self.output.error(str(error))
             raise typer.Exit(1)
+        from ..pq_migration import PqMigrationSigner, is_pq_wallet
+
+        if is_pq_wallet(wallet):
+            signer = PqMigrationSigner(
+                wallet,
+                password=password,
+                password_file=self.wallet_password_file,
+                macos_prompt=self.macos_password,
+                keychain=self.keychain_password,
+            )
+            signer._unlock()
+            return signer
         prompted = password is None and sys.stdin.isatty()
         for attempts_left in (2, 1, 0):
             try:
