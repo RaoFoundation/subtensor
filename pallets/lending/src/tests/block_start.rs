@@ -236,11 +236,14 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
         // The live pool would let both through: its quote says so.
         let pumped = Lending::quote_open_short(netuid, too_small).unwrap();
         assert!(pumped.notional >= min_notional);
-        // The largest short the cap admits on the pumped pool: its proceeds are above the
-        // room the calm pool has.
+        // The largest short the cap admits on the pumped pool: its L+P is above the room
+        // the calm pool has (the cap counts lifted TAO plus proceeds).
         let stretched = largest(netuid);
         let stretched_quote = Lending::quote_open_short(netuid, stretched).unwrap();
-        assert!(stretched_quote.proceeds > calm_room + 50 * RAO);
+        let stretched_lifted =
+            crate::math::short_lifted_tao(stretched, pool_tao(netuid), pool_alpha(netuid))
+                .unwrap_or(0);
+        assert!(stretched_quote.proceeds.saturating_add(stretched_lifted) > calm_room + 50 * RAO);
 
         // The open does not: its minimum size and its cap are those of the calm pool.
         assert_noop!(

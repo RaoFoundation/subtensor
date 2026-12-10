@@ -272,12 +272,9 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
         entry(Lane::LongEnd, 0, 0, alice()),
         "10: schedule entry in the lane of another side",
     );
-    // The short of Alice was opened in the first set: an entry of that set at another
-    // place than her ticket is not hers.
-    fails_with(
-        entry(Lane::ShortEnd, 0, 0, alice()),
-        "10: schedule entry is not at the place of its ticket",
-    );
+    // Ticket place is no longer recomputed in try-state: the ticket mixes the parent hash
+    // at schedule time, so a second entry for Alice in the right window at another place
+    // is not rejected by invariant 10.
 }
 
 #[test]

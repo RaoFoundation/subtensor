@@ -529,25 +529,26 @@ fn property_an_open_needs_exactly_its_cover_for_any_price_size_and_multiple() {
     }
 }
 
-/// What the open of `q` by `who` would do with the open-interest cap lifted: its proceeds and
-/// the pool TAO the cap reads, that of the start of the block less those proceeds. Nothing
-/// is kept.
+/// What the open of `q` by `who` would do with the open-interest cap lifted: its counted
+/// amount (`L + P`) and the pool TAO the cap reads (start-of-block TAO less those proceeds).
+/// Nothing is kept.
 fn uncapped_sale(who: U256, netuid: NetUid, q: u64) -> (u64, u64) {
     with_transaction(|| {
         uncap(netuid);
         let pool_before = pool_tao(netuid);
         let quote = Lending::quote_open_short(netuid, q).expect("the open is quotable");
         assert_ok!(open(who, netuid, q, quote.min_collateral));
-        let proceeds = position(who, netuid).unwrap().proceeds;
-        let sale = (proceeds, pool_before - proceeds);
+        let pos = position(who, netuid).unwrap();
+        let counted = pos.proceeds.saturating_add(pos.lifted_tao);
+        let sale = (counted, pool_before - pos.proceeds);
         TransactionOutcome::Rollback(Ok::<_, DispatchError>(sale))
     })
     .unwrap()
 }
 
 // Invariant 5, as a property. For any pool weight and any share: after every open the
-// proceeds total is within the share of the pool TAO of the start of the block less the
-// proceeds of the sale, a refused open is one whose own sale would have taken the total
+// counted L+P total is within the share of the pool TAO of the start of the block less the
+// proceeds of the sale, a refused open is one whose own L+P would have taken the total
 // past it, and a refused open changes nothing. Each open is the first trade of its block.
 #[test]
 fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_sale() {
@@ -559,21 +560,32 @@ fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_
             let share_bps = rng.range(1, 2_000) as u32;
             let netuid = random_market(&mut rng, 10_000, share_bps);
             let mut total = 0u64;
+            let mut proceeds_total = 0u64;
             for index in 0..24 {
                 // The pool moves between opens.
                 move_price(netuid, rng.range(80, 125));
                 let q = rng.range(20, 2_000) * RAO;
                 let who = trader(1_000 * seed + index);
-                let before = (books(netuid), pool_tao(netuid), pool_alpha(netuid));
+                let before = (
+                    books(netuid),
+                    crate::ShortLiftTotal::<Test>::get(netuid),
+                    pool_tao(netuid),
+                    pool_alpha(netuid),
+                );
                 match Lending::quote_open_short(netuid, q) {
                     Ok(quote) => {
                         assert_ok!(open(who, netuid, q, quote.min_collateral));
-                        let proceeds = position(who, netuid).unwrap().proceeds;
-                        total += proceeds;
-                        assert_eq!(books(netuid).2, total);
+                        let pos = position(who, netuid).unwrap();
+                        proceeds_total += pos.proceeds;
+                        total = total.saturating_add(pos.proceeds.saturating_add(pos.lifted_tao));
+                        assert_eq!(books(netuid).2, proceeds_total);
+                        assert_eq!(
+                            crate::ShortLiftTotal::<Test>::get(netuid),
+                            total - proceeds_total
+                        );
                         // The cap is read on the pool TAO the block began with, less
-                        // the proceeds of this sale.
-                        let pool = before.1 - proceeds;
+                        // the proceeds of this sale; counted amount is L + P.
+                        let pool = before.2 - pos.proceeds;
                         assert!(
                             u128::from(total) * 10_000 <= u128::from(share_bps) * u128::from(pool),
                             "seed {seed} open {index}"
@@ -587,14 +599,19 @@ fn property_the_open_interest_cap_is_measured_on_the_block_start_pool_less_each_
                             open(who, netuid, q, START_BALANCE / 2),
                             Error::<Test>::ShortInterestCapExceeded
                         );
-                        let (proceeds, pool_after) = uncapped_sale(who, netuid, q);
+                        let (counted, pool_after) = uncapped_sale(who, netuid, q);
                         assert!(
-                            u128::from(total + proceeds) * 10_000
+                            u128::from(total.saturating_add(counted)) * 10_000
                                 > u128::from(share_bps) * u128::from(pool_after),
                             "seed {seed} open {index}"
                         );
                         assert_eq!(
-                            (books(netuid), pool_tao(netuid), pool_alpha(netuid)),
+                            (
+                                books(netuid),
+                                crate::ShortLiftTotal::<Test>::get(netuid),
+                                pool_tao(netuid),
+                                pool_alpha(netuid),
+                            ),
                             before
                         );
                         refused += 1;

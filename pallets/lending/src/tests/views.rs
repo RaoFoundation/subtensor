@@ -137,8 +137,12 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
 #[test]
 fn quote_open_short_is_the_open_and_changes_nothing() {
     new_test_ext().execute_with(|| {
+        // Minted so a large q's proceeds alone stay under the 1% L+P cap. Advance a block
+        // after each close so the same-block closed hold does not stack into the next open.
+        minted_shorts();
         let netuid = lending_subnet();
         for q in [Q, 150 * RAO, 4_321 * RAO + 17] {
+            step_lending(1);
             let root = storage_root(StateVersion::V1);
             let before = spot(netuid);
             let quote = Lending::quote_open_short(netuid, q).unwrap();
