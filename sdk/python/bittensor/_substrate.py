@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
 from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Protocol, TypedDict, TypeVar
 
@@ -833,8 +832,8 @@ class RpcSubstrate:
         be pinned) so the outer/inner nonces of a call are deterministic. Each attempt
         releases only the nonces it reserved on a definite failure, preserving
         other pending submissions, including a Shield transaction's hidden inner.
-        A Shield carrier passes ``shield_key_expires_at``; the height and slot
-        checks must both leave time for admission before it is broadcast.
+        A Shield carrier passes ``shield_key_expires_at``; the height and key
+        checks must leave time for admission before it is broadcast.
         """
         address = keypair.ss58_address
         shielded = shield_key_expires_at is not None
@@ -890,18 +889,7 @@ class RpcSubstrate:
             expired = shield_key_expires_at is not None and not await self._shield_carrier_has_time(
                 shield_key_expires_at, shield_key
             )
-            reorganized = (
-                shielded
-                and not expired
-                and era_start is not None
-                and era_start_hash is not None
-                and await self.block_hash(era_start) != era_start_hash
-            )
-            upgraded = (
-                expected_spec_version is not None
-                and await self.spec_version(await self.block_hash()) != expected_spec_version
-            )
-            will_broadcast = not (expired or reorganized or upgraded)
+            will_broadcast = not expired
         except Exception as error:
             # This includes timing RPC failures after signing. The author RPC
             # has not been called, so the caller can safely release its queue entry.
@@ -927,22 +915,16 @@ class RpcSubstrate:
         finally:
             if not will_broadcast and replacement is not None and nonce is not None:
                 self.raw.finish_nonce_replacement(address, nonce, replacement, None, rejected=True)
-        if expired or reorganized or upgraded:
+        if expired:
             self._abandon_nonce(address, reservation)
-            if upgraded:
-                reason = "the signing runtime changed before the Shield carrier was submitted"
-                name = "ShieldRuntimeChanged"
-            elif reorganized:
-                reason = "the block used to sign the Shield transaction was reorganized"
-                name = "ShieldEraReorged"
-            else:
-                reason = "the MEV Shield carrier missed its expected inclusion window"
-                name = "ShieldKeyExpired"
-            message = f"{reason}; nothing was broadcast — submit again"
+            message = (
+                "the MEV Shield carrier missed its expected inclusion window; "
+                "nothing was broadcast — submit again"
+            )
             return ExtrinsicResult(
                 success=False,
                 message=message,
-                error=ChainError(message, name, ErrorCode.EXPIRED),
+                error=ChainError(message, "ShieldKeyExpired", ErrorCode.EXPIRED),
                 data={"submission_not_broadcast": True},
             )
         result = await self._submit_and_report(
@@ -966,24 +948,7 @@ class RpcSubstrate:
         head = await self.block_hash()
         height = await self.raw.get_block_number(head)
         remaining = expires_at - 1 - height
-        if remaining <= 0:
-            return False
         if remaining not in (1, 2):
-            return False
-        # The key was selected at height expires_at - 3 for that block's
-        # second following Aura slot. A missed slot must not move the deadline
-        # forward when the next block finally imports.
-        selection = (
-            head if remaining == 2 or shield_key is None else await self.block_hash(expires_at - 3)
-        )
-        if not selection:
-            return False
-        timestamp = await self.query("Timestamp", "Now", block_hash=selection)
-        slot_seconds = await self.block_time()
-        selection_slot = int((timestamp / 1000) // slot_seconds)
-        deadline = (selection_slot + (2 if shield_key is not None else remaining)) * slot_seconds
-        margin = min(2.0, slot_seconds / 4)
-        if time.time() >= deadline - margin:
             return False
         if shield_key is None:
             return True
@@ -994,7 +959,7 @@ class RpcSubstrate:
         current_key = (
             bytes.fromhex(value.removeprefix("0x")) if isinstance(value, str) else bytes(value)
         )
-        return current_key == shield_key and time.time() < deadline - margin
+        return current_key == shield_key
 
     async def prepare(
         self,
