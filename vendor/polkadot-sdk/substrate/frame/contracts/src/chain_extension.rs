@@ -131,6 +131,12 @@ pub trait ChainExtension<C: Config> {
 	fn enabled() -> bool {
 		true
 	}
+
+	/// Whether native balance transfers (`transfer` and `terminate` payouts) are allowed during
+	/// the current contract execution. Defaults to `true`.
+	fn is_value_transfer_allowed() -> bool {
+		true
+	}
 }
 
 /// A [`ChainExtension`] that can be composed with other extensions using a tuple.

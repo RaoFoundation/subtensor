@@ -1180,6 +1180,9 @@ where
 		value: BalanceOf<T>,
 	) -> DispatchResult {
 		if !value.is_zero() && from != to {
+			if !<T::ChainExtension as crate::chain_extension::ChainExtension<T>>::is_value_transfer_allowed() {
+				return Err(Error::<T>::TransferFailed.into());
+			}
 			T::Currency::transfer(from, to, value, preservation)
 				.map_err(|_| Error::<T>::TransferFailed)?;
 		}
@@ -1362,6 +1365,9 @@ where
 	fn terminate(&mut self, beneficiary: &AccountIdOf<Self::T>) -> DispatchResult {
 		if self.is_recursive() {
 			return Err(Error::<T>::TerminatedWhileReentrant.into())
+		}
+		if !<T::ChainExtension as crate::chain_extension::ChainExtension<T>>::is_value_transfer_allowed() {
+			return Err(Error::<T>::TransferFailed.into())
 		}
 		let frame = self.top_frame_mut();
 		let info = frame.terminate();

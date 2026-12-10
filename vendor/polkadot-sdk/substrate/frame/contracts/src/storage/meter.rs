@@ -589,13 +589,15 @@ impl<T: Config> Ext<T> for ReservingExt {
 		}
 		if let ContractState::<T>::Terminated { beneficiary } = state {
 			System::<T>::dec_consumers(&contract);
+			let remaining =
+				T::Currency::reducible_balance(&contract, Preservation::Expendable, Polite);
+			if !remaining.is_zero() &&
+				!<T::ChainExtension as crate::chain_extension::ChainExtension<T>>::is_value_transfer_allowed()
+			{
+				return Err(Error::<T>::TransferFailed.into());
+			}
 			// Whatever is left in the contract is sent to the termination beneficiary.
-			T::Currency::transfer(
-				&contract,
-				&beneficiary,
-				T::Currency::reducible_balance(&contract, Preservation::Expendable, Polite),
-				Preservation::Expendable,
-			)?;
+			T::Currency::transfer(&contract, &beneficiary, remaining, Preservation::Expendable)?;
 		}
 		Ok(())
 	}

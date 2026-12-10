@@ -2221,3 +2221,140 @@ fn legacy_wasm_cannot_spend_caller_assets_or_grant_proxy_authority() {
         );
     });
 }
+
+thread_local! {
+    static TEST_FROZEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ToggleFreezePolicy;
+
+impl crate::FreezePolicy for ToggleFreezePolicy {
+    fn value_movement_frozen() -> bool {
+        TEST_FROZEN.with(|f| f.get())
+    }
+}
+
+#[test]
+fn freeze_gated_chain_extension_blocks_only_value_moves_and_add_proxy_when_frozen() {
+    mock::new_test_ext(1).execute_with(|| {
+        let delegator = U256::from(8001);
+        let delegate = U256::from(8002);
+        let caller = U256::from(8003);
+        let netuid = NetUid::from(1u16);
+        add_balance_to_coldkey_account(&delegator, 1_000_000_000.into());
+
+        TEST_FROZEN.with(|f| f.set(false));
+        assert!(<FreezeGatedSubtensorChainExtension<mock::Test, ()> as ChainExtension<
+            mock::Test,
+        >>::is_value_transfer_allowed());
+        assert!(<FreezeGatedSubtensorChainExtension<
+            mock::Test,
+            ToggleFreezePolicy,
+        > as ChainExtension<mock::Test>>::is_value_transfer_allowed(
+        ));
+
+        // While unfrozen, value-moving / proxy-adding extensions work as usual.
+        let mut add_env = MockEnv::new(FunctionId::AddProxyV1, delegator, delegate.encode());
+        let ret = FreezeGatedSubtensorChainExtension::<mock::Test, ToggleFreezePolicy>::dispatch(
+            &mut add_env,
+        )
+        .unwrap();
+        assert_success(ret);
+        assert_eq!(
+            pallet_subtensor_proxy::Proxies::<mock::Test>::get(delegator)
+                .0
+                .len(),
+            1
+        );
+
+        // Once frozen, contract value transfers are disallowed and every value/staking/AddProxy
+        // function rejects immediately with ContractValueMovementFrozen.
+        TEST_FROZEN.with(|f| f.set(true));
+        assert!(!<FreezeGatedSubtensorChainExtension<
+            mock::Test,
+            ToggleFreezePolicy,
+        > as ChainExtension<mock::Test>>::is_value_transfer_allowed(
+        ));
+
+        for func_id in [
+            FunctionId::AddStakeV1,
+            FunctionId::RemoveStakeV1,
+            FunctionId::UnstakeAllV1,
+            FunctionId::UnstakeAllAlphaV1,
+            FunctionId::MoveStakeV1,
+            FunctionId::MoveStakeLimitV1,
+            FunctionId::TransferStakeV1,
+            FunctionId::SwapStakeV1,
+            FunctionId::AddStakeLimitV1,
+            FunctionId::RemoveStakeLimitV1,
+            FunctionId::SwapStakeLimitV1,
+            FunctionId::RemoveStakeFullLimitV1,
+            FunctionId::AddProxyV1,
+            FunctionId::RecycleAlphaV1,
+            FunctionId::BurnAlphaV1,
+            FunctionId::AddStakeRecycleV1,
+            FunctionId::AddStakeBurnV1,
+        ] {
+            let mut env = MockEnv::new(func_id, caller, Vec::new());
+            let err =
+                FreezeGatedSubtensorChainExtension::<mock::Test, ToggleFreezePolicy>::dispatch(
+                    &mut env,
+                )
+                .unwrap_err();
+            assert_eq!(
+                err,
+                DispatchError::Other("ContractValueMovementFrozen"),
+                "{func_id:?}"
+            );
+        }
+
+        // Caller_* endpoints still reject before decoding.
+        for func_id in [
+            FunctionId::CallerAddStakeV1,
+            FunctionId::CallerTransferStakeV1,
+            FunctionId::CallerAddProxyV1,
+            FunctionId::CallerMoveStakeLimitV1,
+        ] {
+            let mut env = MockEnv::new(func_id, caller, Vec::new());
+            let err =
+                FreezeGatedSubtensorChainExtension::<mock::Test, ToggleFreezePolicy>::dispatch(
+                    &mut env,
+                )
+                .unwrap_err();
+            assert_eq!(err, DispatchError::BadOrigin, "{func_id:?}");
+        }
+
+        // Read-only queries and proxy revocation continue to work during freeze.
+        let mut reg_state_env = MockEnv::new(
+            FunctionId::GetSubnetRegistrationStateV1,
+            caller,
+            netuid.encode(),
+        );
+        let ret = FreezeGatedSubtensorChainExtension::<mock::Test, ToggleFreezePolicy>::dispatch(
+            &mut reg_state_env,
+        )
+        .unwrap();
+        assert_success(ret);
+
+        let mut price_env = MockEnv::new(FunctionId::GetAlphaPriceV1, caller, netuid.encode());
+        let ret = FreezeGatedSubtensorChainExtension::<mock::Test, ToggleFreezePolicy>::dispatch(
+            &mut price_env,
+        )
+        .unwrap();
+        assert_success(ret);
+
+        let mut remove_env = MockEnv::new(FunctionId::RemoveProxyV1, delegator, delegate.encode());
+        let ret = FreezeGatedSubtensorChainExtension::<mock::Test, ToggleFreezePolicy>::dispatch(
+            &mut remove_env,
+        )
+        .unwrap();
+        assert_success(ret);
+        assert!(
+            pallet_subtensor_proxy::Proxies::<mock::Test>::get(delegator)
+                .0
+                .is_empty()
+        );
+
+        TEST_FROZEN.with(|f| f.set(false));
+    });
+}

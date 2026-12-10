@@ -80,13 +80,30 @@ type ValidateAllowed = (WeightCalls, NeuronServingCalls, CommitmentCalls);
 /// `SudoCalls` and `TaoUsdPriceFeedCalls` are inventory-only: no restricted
 /// proxy grants them.
 /// Calls a classical (ECC) signer may still submit while `EcFrozen` is set.
-/// The freeze only stops value movement, so this is everything that neither
-/// moves, locks, burns nor spends TAO/alpha: weight setting, subnet owner and
-/// root hyperparameters, serving, child keys, takes, identity, deposit-free
-/// commitments and POW registration. Utility batches and `Proxy::proxy` are
-/// allowed only when every inner call is; every other wrapper (Multisig, Sudo,
-/// Scheduler, `dispatch_as`, MEV Shield) stays frozen.
+///
+/// The freeze only stops value movement and value-movement authorizations:
+/// TAO transfers, staking and alpha moves, value-carrying contract or EVM sends,
+/// gamma/basket/swap/crowdloan/limit-order value ops, and wrappers or opaque
+/// calls (`Proxy::announce`, `Multisig::approve_as_multi*`,
+/// `MevShield::store_encrypted`, value-capable `Proxy::add_proxy`,
+/// `Proxy::set_real_pays_fee { pays_fee: true, .. }`) that could execute or
+/// delegate them. Everything else keeps working: remarks, zero-value contract
+/// and EVM calls, weight setting, subnet owner and root hyperparameters and admin
+/// calls (including `AdminUtils::sudo_set_sn_owner_hotkey`), serving, child
+/// keys, takes, identity, free commitments, PoW registration, non-value proxy /
+/// multisig / order cleanup, and batches, proxies, derivatives, `if_else`, or
+/// cleartext multisigs whose inner calls are all allowed.
 type FrozenEcInnerAllowed = (
+    SystemCalls,
+    TimestampCalls,
+    GrandpaCalls,
+    SafeModeCalls,
+    BaseFeeCalls,
+    DrandCalls,
+    PreimageCalls,
+    HashedAccountChecks,
+    CommitmentCalls,
+    CommitmentsAdminCalls,
     WeightCalls,
     AdminAll,
     SubnetIdentityCalls,
@@ -95,28 +112,166 @@ type FrozenEcInnerAllowed = (
     NeuronServingCalls,
     SubtensorCommonCalls,
     PowRegistrationCalls,
-    CommitmentCalls,
+    OwnerKeyCalls,
+    ServiceCalls,
+    MechWeightDelegateCalls,
+    TaoUsdPriceFeedCalls,
 );
 
 /// Bound on wrapper nesting the freeze filter will look through.
-const FROZEN_EC_MAX_DEPTH: u32 = 4;
+const FROZEN_EC_MAX_DEPTH: u32 = 8;
+
+fn proxy_type_allows_value_movement(proxy_type: &ProxyType) -> bool {
+    matches!(
+        proxy_type,
+        ProxyType::Any
+            | ProxyType::NonCritical
+            | ProxyType::NonTransfer
+            | ProxyType::NonFungible
+            | ProxyType::Staking
+            | ProxyType::Registration
+            | ProxyType::Transfer
+            | ProxyType::SmallTransfer
+            | ProxyType::SudoUncheckedSetCode
+            | ProxyType::SwapHotkey
+            | ProxyType::SubnetLeaseBeneficiary
+            | ProxyType::RootClaim
+            | ProxyType::BasketTrading
+            | ProxyType::Lock
+            | ProxyType::GammaSpend
+    )
+}
 
 pub struct FrozenEcAllowedCalls;
 
 impl FrozenEcAllowedCalls {
     fn allowed(call: &RuntimeCall, depth: u32) -> bool {
+        use pallet_commitments::Call as CommitmentsCall;
+        use pallet_contracts::Call as ContractsCall;
+        use pallet_crowdloan::Call as CrowdloanCall;
+        use pallet_evm::Call as EvmCall;
+        use pallet_limit_orders::Call as LimitOrdersCall;
+        use pallet_multisig::Call as MultisigCall;
+        use pallet_shield::Call as MevShieldCall;
+        use pallet_subtensor::Call as SubtensorCall;
         use pallet_subtensor_proxy::Call as ProxyCall;
+        use pallet_subtensor_swap::Call as SwapCall;
         use pallet_subtensor_utility::Call as UtilityCall;
+        use sp_runtime::traits::Zero as _;
+
         if depth > FROZEN_EC_MAX_DEPTH {
             return false;
         }
         match call {
-            RuntimeCall::Utility(UtilityCall::batch { calls })
-            | RuntimeCall::Utility(UtilityCall::batch_all { calls })
-            | RuntimeCall::Utility(UtilityCall::force_batch { calls }) => {
-                calls.iter().all(|inner| Self::allowed(inner, depth + 1))
+            RuntimeCall::Utility(
+                UtilityCall::batch { calls }
+                | UtilityCall::batch_all { calls }
+                | UtilityCall::force_batch { calls },
+            ) => calls
+                .iter()
+                .all(|inner| Self::allowed(inner, depth.saturating_add(1))),
+            RuntimeCall::Utility(UtilityCall::if_else { main, fallback }) => {
+                Self::allowed(main, depth.saturating_add(1))
+                    && Self::allowed(fallback, depth.saturating_add(1))
             }
-            RuntimeCall::Proxy(ProxyCall::proxy { call, .. }) => Self::allowed(call, depth + 1),
+            RuntimeCall::Utility(
+                UtilityCall::as_derivative { call, .. }
+                | UtilityCall::as_safe_derivative { call, .. }
+                | UtilityCall::as_protected_derivative { call, .. }
+                | UtilityCall::dispatch_as { call, .. }
+                | UtilityCall::dispatch_as_fallible { call, .. }
+                | UtilityCall::with_weight { call, .. },
+            ) => Self::allowed(call, depth.saturating_add(1)),
+            RuntimeCall::Proxy(
+                ProxyCall::proxy { call, .. } | ProxyCall::proxy_announced { call, .. },
+            ) => Self::allowed(call, depth.saturating_add(1)),
+            RuntimeCall::Proxy(ProxyCall::add_proxy { proxy_type, .. }) => {
+                !proxy_type_allows_value_movement(proxy_type)
+            }
+            RuntimeCall::Proxy(ProxyCall::set_real_pays_fee { pays_fee, .. }) => !*pays_fee,
+            RuntimeCall::Proxy(
+                ProxyCall::remove_proxy { .. }
+                | ProxyCall::remove_proxies { .. }
+                | ProxyCall::create_pure { .. }
+                | ProxyCall::kill_pure { .. }
+                | ProxyCall::create_safe_pure { .. }
+                | ProxyCall::kill_safe_pure { .. }
+                | ProxyCall::create_protected_pure { .. }
+                | ProxyCall::remove_announcement { .. }
+                | ProxyCall::reject_announcement { .. }
+                | ProxyCall::poke_deposit { .. },
+            ) => true,
+            RuntimeCall::Proxy(ProxyCall::announce { .. }) => false,
+            RuntimeCall::Multisig(
+                MultisigCall::as_multi_threshold_1 { call, .. }
+                | MultisigCall::as_multi_threshold_1_safe { call, .. }
+                | MultisigCall::as_multi { call, .. }
+                | MultisigCall::as_multi_safe { call, .. },
+            ) => Self::allowed(call, depth.saturating_add(1)),
+            RuntimeCall::Multisig(
+                MultisigCall::cancel_as_multi { .. }
+                | MultisigCall::cancel_as_multi_safe { .. }
+                | MultisigCall::poke_deposit { .. }
+                | MultisigCall::poke_deposit_safe { .. },
+            ) => true,
+            RuntimeCall::Multisig(
+                MultisigCall::approve_as_multi { .. } | MultisigCall::approve_as_multi_safe { .. },
+            ) => false,
+            RuntimeCall::Contracts(
+                ContractsCall::call { value, .. }
+                | ContractsCall::call_old_weight { value, .. }
+                | ContractsCall::instantiate { value, .. }
+                | ContractsCall::instantiate_old_weight { value, .. }
+                | ContractsCall::instantiate_with_code { value, .. }
+                | ContractsCall::instantiate_with_code_old_weight { value, .. },
+            ) => value.is_zero(),
+            RuntimeCall::Contracts(
+                ContractsCall::upload_code { .. }
+                | ContractsCall::remove_code { .. }
+                | ContractsCall::set_code { .. }
+                | ContractsCall::migrate { .. },
+            ) => true,
+            RuntimeCall::EVM(
+                EvmCall::call { value, .. }
+                | EvmCall::create { value, .. }
+                | EvmCall::create2 { value, .. },
+            ) => value.is_zero(),
+            RuntimeCall::EVM(EvmCall::set_whitelist { .. } | EvmCall::disable_whitelist { .. }) => {
+                true
+            }
+            RuntimeCall::EVM(EvmCall::withdraw { .. } | EvmCall::deposit { .. }) => false,
+            RuntimeCall::LimitOrders(
+                LimitOrdersCall::cancel_order { .. }
+                | LimitOrdersCall::prune_linked_output { .. }
+                | LimitOrdersCall::set_pallet_status { .. },
+            ) => true,
+            RuntimeCall::Crowdloan(
+                CrowdloanCall::update_min_contribution { .. }
+                | CrowdloanCall::update_end { .. }
+                | CrowdloanCall::update_cap { .. }
+                | CrowdloanCall::set_max_contribution { .. },
+            ) => true,
+            RuntimeCall::Swap(SwapCall::set_fee_rate { .. }) => true,
+            RuntimeCall::MevShield(
+                MevShieldCall::announce_next_key { .. }
+                | MevShieldCall::submit_encrypted { .. }
+                | MevShieldCall::set_max_pending_extrinsics_number { .. }
+                | MevShieldCall::set_on_initialize_weight { .. }
+                | MevShieldCall::set_stored_extrinsic_lifetime { .. }
+                | MevShieldCall::set_max_extrinsic_weight { .. },
+            ) => true,
+            RuntimeCall::Commitments(CommitmentsCall::set_commitment_to { max_burn, .. }) => {
+                max_burn.is_zero()
+            }
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::set_min_collateral { .. }
+                | SubtensorCall::dispute_coldkey_swap { .. }
+                | SubtensorCall::clear_coldkey_swap_announcement { .. }
+                | SubtensorCall::release_own_coldkey_swap_destination_reservation { .. }
+                | SubtensorCall::associate_pq_evm_key { .. }
+                | SubtensorCall::close_gamma_deposit { .. },
+            ) => true,
+            RuntimeCall::SubtensorModule(SubtensorCall::terminate_lease { .. }) => false,
             other => FrozenEcInnerAllowed::contains(other),
         }
     }
@@ -2274,5 +2429,802 @@ mod frozen_ec_tests {
             assert!(!FrozenEcAllowedCalls::contains(&call), "{call:?}");
             assert!(!frozen_classical_validate(&call), "{call:?}");
         }
+    }
+
+    fn assert_frozen_classical(calls: &[RuntimeCall], expected_allowed: bool) {
+        let mut ext: sp_io::TestExternalities = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap()
+            .into();
+        ext.execute_with(|| {
+            pallet_pq_keys::EcFrozen::<Runtime>::put(true);
+            for call in calls {
+                assert_eq!(
+                    FrozenEcAllowedCalls::contains(call),
+                    expected_allowed,
+                    "{call:?}"
+                );
+                let res = pallet_pq_keys::CheckPqBinding::<Runtime>::new().validate(
+                    RuntimeOrigin::signed(who()),
+                    call,
+                    &DispatchInfo::default(),
+                    0,
+                    (),
+                    &TxBaseImplication(()),
+                    TransactionSource::External,
+                );
+                if expected_allowed {
+                    assert!(res.is_ok(), "{call:?}: {res:?}");
+                } else {
+                    assert_eq!(res, Err(InvalidTransaction::Call.into()), "{call:?}");
+                }
+            }
+        });
+    }
+
+    fn remark() -> RuntimeCall {
+        RuntimeCall::System(frame_system::Call::remark {
+            remark: vec![1, 2, 3],
+        })
+    }
+
+    fn evm_call(value: sp_core::U256) -> RuntimeCall {
+        RuntimeCall::EVM(pallet_evm::Call::call {
+            source: [1u8; 20].into(),
+            target: [2u8; 20].into(),
+            input: vec![1],
+            value,
+            gas_limit: 21_000,
+            max_fee_per_gas: sp_core::U256::from(1u64),
+            max_priority_fee_per_gas: None,
+            nonce: None,
+            access_list: Vec::new(),
+            authorization_list: Vec::new(),
+        })
+    }
+
+    fn evm_create(value: sp_core::U256) -> RuntimeCall {
+        RuntimeCall::EVM(pallet_evm::Call::create {
+            source: [1u8; 20].into(),
+            init: vec![1],
+            value,
+            gas_limit: 50_000,
+            max_fee_per_gas: sp_core::U256::from(1u64),
+            max_priority_fee_per_gas: None,
+            nonce: None,
+            access_list: Vec::new(),
+            authorization_list: Vec::new(),
+        })
+    }
+
+    fn evm_create2(value: sp_core::U256) -> RuntimeCall {
+        RuntimeCall::EVM(pallet_evm::Call::create2 {
+            source: [1u8; 20].into(),
+            init: vec![1],
+            salt: H256::zero(),
+            value,
+            gas_limit: 50_000,
+            max_fee_per_gas: sp_core::U256::from(1u64),
+            max_priority_fee_per_gas: None,
+            nonce: None,
+            access_list: Vec::new(),
+            authorization_list: Vec::new(),
+        })
+    }
+
+    fn contract_call(value: TaoBalance) -> RuntimeCall {
+        RuntimeCall::Contracts(pallet_contracts::Call::call {
+            dest: MultiAddress::Id(AccountId32::new([11; 32])),
+            value,
+            gas_limit: frame_support::weights::Weight::from_parts(1, 1),
+            storage_deposit_limit: None,
+            data: vec![1],
+        })
+    }
+
+    fn sample_order() -> pallet_limit_orders::VersionedOrder<AccountId32> {
+        pallet_limit_orders::VersionedOrder::V1(pallet_limit_orders::Order {
+            signer: AccountId32::new([1; 32]),
+            hotkey: AccountId32::new([2; 32]),
+            netuid: NetUid::from(1),
+            order_type: pallet_limit_orders::OrderType::LimitBuy,
+            amount: 1,
+            limit_price: 1,
+            expiry: 1,
+            fee_rate: sp_runtime::Perbill::from_parts(1),
+            fee_recipient: AccountId32::new([3; 32]),
+            relayer: None,
+            max_slippage: None,
+            chain_id: 1,
+            partial_fills_enabled: false,
+        })
+    }
+
+    #[test]
+    fn freeze_allows_all_non_fund_calls_and_admin_ops_for_classical_keys() {
+        use subtensor_runtime_common::{AlphaBalance, MechId, ProxyType};
+
+        let hotkey = AccountId32::new([9; 32]);
+        let netuid = NetUid::from(1);
+        let mecid = MechId::from(0);
+        let zero = sp_core::U256::zero();
+        let target = MultiAddress::Id(AccountId32::new([10; 32]));
+        let weight = frame_support::weights::Weight::from_parts(1, 1);
+
+        let mut allowed = vec![
+            remark(),
+            RuntimeCall::System(frame_system::Call::remark_with_event { remark: vec![4] }),
+            RuntimeCall::Preimage(pallet_preimage::Call::note_preimage { bytes: vec![1] }),
+            RuntimeCall::AdminUtils(pallet_admin_utils::Call::sudo_set_sn_owner_hotkey {
+                netuid,
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::trigger_epoch { netuid }),
+            RuntimeCall::SubtensorModule(SubtensorCall::start_call { netuid }),
+            RuntimeCall::SubtensorModule(SubtensorCall::set_subnet_identity {
+                netuid,
+                subnet_name: vec![1],
+                github_repo: vec![1],
+                subnet_contact: vec![1],
+                subnet_url: vec![1],
+                discord: vec![1],
+                description: vec![1],
+                logo_url: vec![1],
+                additional: vec![1],
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::update_symbol {
+                netuid,
+                symbol: vec![1],
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::set_service {
+                netuid,
+                hotkey: hotkey.clone(),
+                url: Default::default(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::set_min_collateral {
+                netuid,
+                hotkey: hotkey.clone(),
+                min_locked: AlphaBalance::new(1),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::disassociate_hotkey {
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::set_mech_weight_delegate {
+                netuid,
+                mecid,
+                delegate: None,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::associate_pq_evm_key {
+                netuid,
+                hotkey: hotkey.clone(),
+                evm_key: sp_core::H160::zero(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::dispute_coldkey_swap {}),
+            RuntimeCall::SubtensorModule(SubtensorCall::clear_coldkey_swap_announcement {}),
+            RuntimeCall::SubtensorModule(
+                SubtensorCall::release_own_coldkey_swap_destination_reservation {},
+            ),
+            RuntimeCall::SubtensorModule(SubtensorCall::close_gamma_deposit {
+                hotkey: hotkey.clone(),
+                netuid,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::feed_tao_usd_price { price: 1 }),
+            contract_call(TaoBalance::ZERO),
+            RuntimeCall::Contracts(pallet_contracts::Call::call_old_weight {
+                dest: target.clone(),
+                value: TaoBalance::ZERO,
+                gas_limit: 1,
+                storage_deposit_limit: None,
+                data: vec![1],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate {
+                value: TaoBalance::ZERO,
+                gas_limit: weight,
+                storage_deposit_limit: None,
+                code_hash: H256::zero(),
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate_old_weight {
+                value: TaoBalance::ZERO,
+                gas_limit: 1,
+                storage_deposit_limit: None,
+                code_hash: H256::zero(),
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate_with_code {
+                value: TaoBalance::ZERO,
+                gas_limit: weight,
+                storage_deposit_limit: None,
+                code: vec![],
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate_with_code_old_weight {
+                value: TaoBalance::ZERO,
+                gas_limit: 1,
+                storage_deposit_limit: None,
+                code: vec![],
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::upload_code {
+                code: vec![1],
+                storage_deposit_limit: None,
+                determinism: pallet_contracts::Determinism::Enforced,
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::remove_code {
+                code_hash: H256::zero(),
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::set_code {
+                dest: target.clone(),
+                code_hash: H256::zero(),
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::migrate {
+                weight_limit: weight,
+            }),
+            evm_call(zero),
+            evm_create(zero),
+            evm_create2(zero),
+            RuntimeCall::EVM(pallet_evm::Call::set_whitelist { new: Vec::new() }),
+            RuntimeCall::EVM(pallet_evm::Call::disable_whitelist { disabled: false }),
+            RuntimeCall::Commitments(pallet_commitments::Call::set_commitment {
+                netuid,
+                info: Box::new(pallet_commitments::CommitmentInfo {
+                    fields: Default::default(),
+                }),
+            }),
+            RuntimeCall::Commitments(pallet_commitments::Call::set_max_space { new_limit: 1 }),
+            RuntimeCall::Commitments(pallet_commitments::Call::set_commitment_to {
+                netuid,
+                mecid,
+                channel: 0,
+                hotkey: hotkey.clone(),
+                info: Box::new(pallet_commitments::CommitmentInfo {
+                    fields: Default::default(),
+                }),
+                max_burn: TaoBalance::ZERO,
+            }),
+            RuntimeCall::Swap(pallet_subtensor_swap::Call::set_fee_rate { netuid, rate: 1 }),
+            RuntimeCall::LimitOrders(pallet_limit_orders::Call::cancel_order {
+                order: sample_order(),
+            }),
+            RuntimeCall::LimitOrders(pallet_limit_orders::Call::prune_linked_output {
+                order_id: H256::zero(),
+            }),
+            RuntimeCall::LimitOrders(pallet_limit_orders::Call::set_pallet_status {
+                enabled: false,
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::update_min_contribution {
+                crowdloan_id: 1,
+                new_min_contribution: TaoBalance::new(1),
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::update_end {
+                crowdloan_id: 1,
+                new_end: 1,
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::update_cap {
+                crowdloan_id: 1,
+                new_cap: TaoBalance::new(1),
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::set_max_contribution {
+                crowdloan_id: 1,
+                new_max_contribution: None,
+            }),
+            RuntimeCall::MevShield(pallet_shield::Call::announce_next_key { enc_key: None }),
+            RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                ciphertext: Default::default(),
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::set_real_pays_fee {
+                delegate: target.clone(),
+                pays_fee: false,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::remove_proxy {
+                delegate: target.clone(),
+                proxy_type: ProxyType::Any,
+                delay: 0,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::remove_proxies {}),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::create_pure {
+                proxy_type: ProxyType::Any,
+                delay: 0,
+                index: 0,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::kill_pure {
+                spawner: target.clone(),
+                proxy_type: ProxyType::Any,
+                index: 0,
+                height: 1,
+                ext_index: 0,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::create_safe_pure {
+                proxy_type: ProxyType::Any,
+                delay: 0,
+                index: 0,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::kill_safe_pure {
+                spawner: target.clone(),
+                proxy_type: ProxyType::Any,
+                index: 0,
+                height: 1,
+                ext_index: 0,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::create_protected_pure {
+                proxy_type: ProxyType::Any,
+                delay: 0,
+                index: 0,
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::remove_announcement {
+                real: target.clone(),
+                call_hash: H256::zero(),
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::reject_announcement {
+                delegate: target.clone(),
+                call_hash: H256::zero(),
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::poke_deposit {}),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy_announced {
+                delegate: target.clone(),
+                real: target.clone(),
+                force_proxy_type: None,
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::batch {
+                calls: vec![remark(), subnet_hparam(), contract_call(TaoBalance::ZERO)],
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::if_else {
+                main: Box::new(remark()),
+                fallback: Box::new(set_weights()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::as_derivative {
+                index: 0,
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::as_safe_derivative {
+                index: 0,
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::as_protected_derivative {
+                index: 0,
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::dispatch_as {
+                as_origin: Box::new(frame_system::RawOrigin::Root.into()),
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::dispatch_as_fallible {
+                as_origin: Box::new(frame_system::RawOrigin::Root.into()),
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Utility(pallet_subtensor_utility::Call::with_weight {
+                call: Box::new(remark()),
+                weight,
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+                other_signatories: vec![hotkey.clone()],
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1_safe {
+                other_signatories: vec![hotkey.clone()],
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+                threshold: 1,
+                other_signatories: vec![hotkey.clone()],
+                maybe_timepoint: None,
+                call: Box::new(remark()),
+                max_weight: weight,
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::as_multi_safe {
+                threshold: 1,
+                other_signatories: vec![hotkey.clone()],
+                maybe_timepoint: None,
+                call: Box::new(remark()),
+                max_weight: weight,
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::cancel_as_multi {
+                threshold: 1,
+                other_signatories: vec![hotkey.clone()],
+                timepoint: pallet_multisig::Timepoint {
+                    height: 1,
+                    index: 1,
+                },
+                call_hash: [0u8; 32],
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::cancel_as_multi_safe {
+                threshold: 1,
+                other_signatories: vec![hotkey.clone()],
+                timepoint: pallet_multisig::Timepoint {
+                    height: 1,
+                    index: 1,
+                },
+                call_hash: [0u8; 32],
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::poke_deposit {
+                threshold: 1,
+                other_signatories: vec![hotkey.clone()],
+                call_hash: [0u8; 32],
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::poke_deposit_safe {
+                threshold: 1,
+                other_signatories: vec![hotkey],
+                call_hash: [0u8; 32],
+            }),
+        ];
+
+        for proxy_type in [
+            ProxyType::Owner,
+            ProxyType::Validate,
+            ProxyType::Weights,
+            ProxyType::ChildKeys,
+            ProxyType::Triumvirate,
+            ProxyType::Senate,
+            ProxyType::Governance,
+            ProxyType::RootWeights,
+        ] {
+            allowed.push(RuntimeCall::Proxy(
+                pallet_subtensor_proxy::Call::add_proxy {
+                    delegate: target.clone(),
+                    proxy_type,
+                    delay: 0,
+                },
+            ));
+        }
+
+        let mut at_max_depth = remark();
+        for _ in 0..FROZEN_EC_MAX_DEPTH {
+            at_max_depth = batch(vec![at_max_depth]);
+        }
+        allowed.push(at_max_depth);
+
+        assert_frozen_classical(&allowed, true);
+    }
+
+    #[test]
+    fn freeze_blocks_value_moves_and_hidden_wrapper_bypasses() {
+        use subtensor_runtime_common::{AlphaBalance, ProxyType};
+
+        let hotkey = AccountId32::new([9; 32]);
+        let netuid = NetUid::from(1);
+        let one_u256 = sp_core::U256::from(1u64);
+        let one_tao = TaoBalance::new(1);
+        let target = MultiAddress::Id(AccountId32::new([10; 32]));
+        let weight = frame_support::weights::Weight::from_parts(1, 1);
+
+        let mut blocked = vec![
+            RuntimeCall::Balances(pallet_balances::Call::transfer_allow_death {
+                dest: target.clone(),
+                value: one_tao,
+            }),
+            RuntimeCall::Balances(pallet_balances::Call::transfer_all {
+                dest: target.clone(),
+                keep_alive: false,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::add_stake_limit {
+                hotkey: hotkey.clone(),
+                netuid,
+                amount_staked: one_tao,
+                limit_price: one_tao,
+                allow_partial: false,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::remove_stake {
+                hotkey: hotkey.clone(),
+                netuid,
+                amount_unstaked: AlphaBalance::new(1),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::move_stake {
+                origin_hotkey: hotkey.clone(),
+                destination_hotkey: hotkey.clone(),
+                origin_netuid: netuid,
+                destination_netuid: netuid,
+                alpha_amount: AlphaBalance::new(1),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::transfer_stake {
+                destination_coldkey: hotkey.clone(),
+                hotkey: hotkey.clone(),
+                origin_netuid: netuid,
+                destination_netuid: netuid,
+                alpha_amount: AlphaBalance::new(1),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::swap_stake {
+                hotkey: hotkey.clone(),
+                origin_netuid: netuid,
+                destination_netuid: netuid,
+                alpha_amount: AlphaBalance::new(1),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::burn_alpha {
+                hotkey: hotkey.clone(),
+                amount: AlphaBalance::new(1),
+                netuid,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::recycle_alpha {
+                hotkey: hotkey.clone(),
+                amount: AlphaBalance::new(1),
+                netuid,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::claim_root {
+                subnets: std::collections::BTreeSet::from([netuid]),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::claim_root_with_hotkey {
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::stake_into_basket {
+                hotkey: hotkey.clone(),
+                amount_staked: one_tao,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::swap_basket {
+                hotkey: hotkey.clone(),
+                origin_netuid: netuid,
+                destination_netuid: netuid,
+                amount: AlphaBalance::new(1),
+                min_amount_out: 1,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::lock_stake {
+                hotkey: hotkey.clone(),
+                netuid,
+                amount: AlphaBalance::new(1),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::burned_register {
+                netuid,
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::root_register {
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::register_network {
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::terminate_lease {
+                lease_id: 1,
+                hotkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::set_gamma_deposit_daily_spend_cap {
+                hotkey: hotkey.clone(),
+                netuid,
+                daily_spend_cap: None,
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::swap_coldkey {
+                destination_coldkey: hotkey.clone(),
+            }),
+            RuntimeCall::SubtensorModule(SubtensorCall::swap_hotkey {
+                hotkey: hotkey.clone(),
+                new_hotkey: hotkey.clone(),
+                netuid: None,
+            }),
+            contract_call(one_tao),
+            RuntimeCall::Contracts(pallet_contracts::Call::call_old_weight {
+                dest: target.clone(),
+                value: one_tao,
+                gas_limit: 1,
+                storage_deposit_limit: None,
+                data: vec![1],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate {
+                value: one_tao,
+                gas_limit: weight,
+                storage_deposit_limit: None,
+                code_hash: H256::zero(),
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate_old_weight {
+                value: one_tao,
+                gas_limit: 1,
+                storage_deposit_limit: None,
+                code_hash: H256::zero(),
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate_with_code {
+                value: one_tao,
+                gas_limit: weight,
+                storage_deposit_limit: None,
+                code: vec![],
+                data: vec![],
+                salt: vec![],
+            }),
+            RuntimeCall::Contracts(pallet_contracts::Call::instantiate_with_code_old_weight {
+                value: one_tao,
+                gas_limit: 1,
+                storage_deposit_limit: None,
+                code: vec![],
+                data: vec![],
+                salt: vec![],
+            }),
+            evm_call(one_u256),
+            evm_create(one_u256),
+            evm_create2(one_u256),
+            RuntimeCall::EVM(pallet_evm::Call::withdraw {
+                address: [1u8; 20].into(),
+                value: one_tao,
+            }),
+            RuntimeCall::EVM(pallet_evm::Call::deposit {
+                address: [1u8; 20].into(),
+                value: None,
+            }),
+            RuntimeCall::Commitments(pallet_commitments::Call::set_commitment_to {
+                netuid,
+                mecid: subtensor_runtime_common::MechId::from(0),
+                channel: 0,
+                hotkey: hotkey.clone(),
+                info: Box::new(pallet_commitments::CommitmentInfo {
+                    fields: Default::default(),
+                }),
+                max_burn: one_tao,
+            }),
+            RuntimeCall::Swap(pallet_subtensor_swap::Call::toggle_user_liquidity {
+                netuid,
+                enable: false,
+            }),
+            RuntimeCall::Swap(pallet_subtensor_swap::Call::disable_lp {}),
+            RuntimeCall::LimitOrders(pallet_limit_orders::Call::authorize_order {
+                order: sample_order(),
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::create {
+                deposit: one_tao,
+                min_contribution: one_tao,
+                cap: one_tao,
+                end: 10,
+                call: None,
+                target_address: None,
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::contribute {
+                crowdloan_id: 1,
+                amount: one_tao,
+            }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::withdraw { crowdloan_id: 1 }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::finalize { crowdloan_id: 1 }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::refund { crowdloan_id: 1 }),
+            RuntimeCall::Crowdloan(pallet_crowdloan::Call::dissolve { crowdloan_id: 1 }),
+            RuntimeCall::MevShield(pallet_shield::Call::store_encrypted {
+                encrypted_call: Default::default(),
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::announce {
+                real: target.clone(),
+                call_hash: H256::zero(),
+            }),
+            RuntimeCall::Proxy(pallet_subtensor_proxy::Call::set_real_pays_fee {
+                delegate: target.clone(),
+                pays_fee: true,
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::approve_as_multi {
+                threshold: 2,
+                other_signatories: vec![hotkey.clone()],
+                maybe_timepoint: None,
+                call_hash: [0u8; 32],
+                max_weight: weight,
+            }),
+            RuntimeCall::Multisig(pallet_multisig::Call::approve_as_multi_safe {
+                threshold: 2,
+                other_signatories: vec![hotkey.clone()],
+                maybe_timepoint: None,
+                call_hash: [0u8; 32],
+                max_weight: weight,
+            }),
+            RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(remark()),
+            }),
+            RuntimeCall::Scheduler(pallet_scheduler::Call::schedule {
+                when: 10,
+                maybe_periodic: None,
+                priority: 0,
+                call: Box::new(remark()),
+            }),
+        ];
+
+        for proxy_type in [
+            ProxyType::Any,
+            ProxyType::NonCritical,
+            ProxyType::NonTransfer,
+            ProxyType::NonFungible,
+            ProxyType::Staking,
+            ProxyType::Registration,
+            ProxyType::Transfer,
+            ProxyType::SmallTransfer,
+            ProxyType::SudoUncheckedSetCode,
+            ProxyType::SwapHotkey,
+            ProxyType::SubnetLeaseBeneficiary,
+            ProxyType::RootClaim,
+            ProxyType::BasketTrading,
+            ProxyType::Lock,
+            ProxyType::GammaSpend,
+        ] {
+            blocked.push(RuntimeCall::Proxy(
+                pallet_subtensor_proxy::Call::add_proxy {
+                    delegate: target.clone(),
+                    proxy_type,
+                    delay: 0,
+                },
+            ));
+        }
+
+        // Wrapped hidden value moves inside every unwrapped call wrapper.
+        for hidden in [
+            transfer(),
+            add_stake(),
+            evm_call(one_u256),
+            contract_call(one_tao),
+        ] {
+            blocked.extend([
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::batch {
+                    calls: vec![remark(), hidden.clone()],
+                }),
+                batch(vec![set_weights(), hidden.clone()]),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::force_batch {
+                    calls: vec![hidden.clone()],
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::if_else {
+                    main: Box::new(hidden.clone()),
+                    fallback: Box::new(remark()),
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::if_else {
+                    main: Box::new(remark()),
+                    fallback: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::as_safe_derivative {
+                    index: 0,
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::as_protected_derivative {
+                    index: 0,
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::dispatch_as {
+                    as_origin: Box::new(frame_system::RawOrigin::Root.into()),
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::dispatch_as_fallible {
+                    as_origin: Box::new(frame_system::RawOrigin::Root.into()),
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::with_weight {
+                    call: Box::new(hidden.clone()),
+                    weight,
+                }),
+                RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                    real: target.clone(),
+                    force_proxy_type: None,
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy_announced {
+                    delegate: target.clone(),
+                    real: target.clone(),
+                    force_proxy_type: None,
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+                    other_signatories: vec![hotkey.clone()],
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1_safe {
+                    other_signatories: vec![hotkey.clone()],
+                    call: Box::new(hidden.clone()),
+                }),
+                RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+                    threshold: 1,
+                    other_signatories: vec![hotkey.clone()],
+                    maybe_timepoint: None,
+                    call: Box::new(hidden.clone()),
+                    max_weight: weight,
+                }),
+                RuntimeCall::Multisig(pallet_multisig::Call::as_multi_safe {
+                    threshold: 1,
+                    other_signatories: vec![hotkey.clone()],
+                    maybe_timepoint: None,
+                    call: Box::new(hidden),
+                    max_weight: weight,
+                }),
+            ]);
+        }
+
+        // Depth strictly greater than `FROZEN_EC_MAX_DEPTH` is always rejected.
+        let mut too_deep = remark();
+        for _ in 0..=FROZEN_EC_MAX_DEPTH {
+            too_deep = batch(vec![too_deep]);
+        }
+        blocked.push(too_deep);
+
+        assert_frozen_classical(&blocked, false);
     }
 }

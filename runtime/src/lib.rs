@@ -1499,6 +1499,12 @@ impl subtensor_precompiles::EcFreezePolicy for Runtime {
     }
 }
 
+impl subtensor_chain_extensions::FreezePolicy for Runtime {
+    fn value_movement_frozen() -> bool {
+        evm_origin::classical_value_movement_frozen()
+    }
+}
+
 impl pallet_evm::Config for Runtime {
     type FeeCalculator = BaseFee;
     type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
@@ -1921,6 +1927,11 @@ pub struct ContractCallFilter;
 /// Whitelist dispatchables that are allowed to be called from contracts
 impl Contains<RuntimeCall> for ContractCallFilter {
     fn contains(call: &RuntimeCall) -> bool {
+        if evm_origin::classical_value_movement_frozen()
+            && !proxy_filters::FrozenEcAllowedCalls::contains(call)
+        {
+            return false;
+        }
         match call {
             RuntimeCall::Proxy(inner) => matches!(inner, pallet_proxy::Call::proxy { .. }),
             // Since the proxy origin-filter inheritance fix (release 453), calls
@@ -1951,7 +1962,8 @@ impl pallet_contracts::Config for Runtime {
     type CallStack = [pallet_contracts::Frame<Self>; 5];
     type WeightPrice = pallet_transaction_payment::Pallet<Self>;
     type WeightInfo = pallet_contracts::weights::SubstrateWeight<Self>;
-    type ChainExtension = subtensor_chain_extensions::SubtensorChainExtension<Self>;
+    type ChainExtension =
+        subtensor_chain_extensions::FreezeGatedSubtensorChainExtension<Self, Self>;
     type Schedule = ContractsSchedule;
     type AddressGenerator = pallet_contracts::DefaultAddressGenerator;
     type MaxCodeLen = ConstU32<{ 128 * 1024 }>;

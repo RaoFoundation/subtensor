@@ -23,6 +23,18 @@ use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, ProxyType, TaoBalance};
 use subtensor_swap_interface::SwapHandler;
 
+/// Runtime policy controlling whether contract-mediated value movements and proxy
+/// grants are frozen for the current execution.
+pub trait FreezePolicy {
+    /// Returns `true` when classical value movement is frozen (`EcFrozen` without
+    /// post-quantum authorization).
+    fn value_movement_frozen() -> bool {
+        false
+    }
+}
+
+impl FreezePolicy for () {}
+
 #[derive(DebugNoBound)]
 pub struct SubtensorChainExtension<T>(PhantomData<T>);
 
@@ -51,6 +63,96 @@ where
 
     fn enabled() -> bool {
         true
+    }
+}
+
+/// [`SubtensorChainExtension`] wrapper parameterized by a [`FreezePolicy`] so runtime
+/// contract calls under classical EC freeze cannot invoke value-moving extensions while
+/// PQ-authorized execution and read-only/revocation extensions stay unaffected.
+#[derive(DebugNoBound)]
+pub struct FreezeGatedSubtensorChainExtension<T, F>(PhantomData<(T, F)>);
+
+impl<T, F> Default for FreezeGatedSubtensorChainExtension<T, F> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T, F> ChainExtension<T> for FreezeGatedSubtensorChainExtension<T, F>
+where
+    T: pallet_subtensor::Config
+        + pallet_contracts::Config
+        + pallet_proxy::Config<ProxyType = ProxyType>
+        + pallet_subtensor_swap::Config,
+    F: FreezePolicy,
+    T::AccountId: Clone,
+    <<T as SysConfig>::Lookup as StaticLookup>::Source: From<<T as SysConfig>::AccountId>,
+{
+    fn call<E>(&mut self, env: Environment<E, InitState>) -> Result<RetVal, DispatchError>
+    where
+        E: Ext<T = T>,
+    {
+        let mut adapter = ContractsEnvAdapter::<T, E>::new(env);
+        Self::dispatch(&mut adapter)
+    }
+
+    fn enabled() -> bool {
+        <SubtensorChainExtension<T> as ChainExtension<T>>::enabled()
+    }
+
+    fn is_value_transfer_allowed() -> bool {
+        !F::value_movement_frozen()
+    }
+}
+
+impl<T, F> FreezeGatedSubtensorChainExtension<T, F>
+where
+    T: pallet_subtensor::Config
+        + pallet_contracts::Config
+        + pallet_proxy::Config<ProxyType = ProxyType>
+        + pallet_subtensor_swap::Config,
+    F: FreezePolicy,
+    T::AccountId: Clone,
+    <<T as SysConfig>::Lookup as StaticLookup>::Source: From<<T as SysConfig>::AccountId>,
+{
+    fn is_frozen_function(func_id: FunctionId) -> bool {
+        matches!(
+            func_id,
+            FunctionId::AddStakeV1
+                | FunctionId::RemoveStakeV1
+                | FunctionId::UnstakeAllV1
+                | FunctionId::UnstakeAllAlphaV1
+                | FunctionId::MoveStakeV1
+                | FunctionId::MoveStakeLimitV1
+                | FunctionId::TransferStakeV1
+                | FunctionId::SwapStakeV1
+                | FunctionId::AddStakeLimitV1
+                | FunctionId::RemoveStakeLimitV1
+                | FunctionId::SwapStakeLimitV1
+                | FunctionId::RemoveStakeFullLimitV1
+                | FunctionId::AddProxyV1
+                | FunctionId::RecycleAlphaV1
+                | FunctionId::BurnAlphaV1
+                | FunctionId::AddStakeRecycleV1
+                | FunctionId::AddStakeBurnV1
+        )
+    }
+
+    fn dispatch<Env>(env: &mut Env) -> Result<RetVal, DispatchError>
+    where
+        Env: SubtensorExtensionEnv<T>,
+    {
+        if F::value_movement_frozen() {
+            let func_id: FunctionId = env.func_id().try_into().map_err(|_| {
+                DispatchError::Other(
+                    "Invalid function id - does not correspond to any registered function",
+                )
+            })?;
+            if Self::is_frozen_function(func_id) {
+                return Err(DispatchError::Other("ContractValueMovementFrozen"));
+            }
+        }
+        SubtensorChainExtension::<T>::dispatch(env)
     }
 }
 
