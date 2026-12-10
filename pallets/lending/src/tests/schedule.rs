@@ -18,9 +18,9 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    params::ShortParams,
-    schedule::{arc, draw, fires, on_arc, ticket, window_end, END_WINDOW_BLOCKS},
     Event, ShortParamsStore,
+    params::ShortParams,
+    schedule::{END_WINDOW_BLOCKS, arc, draw, fires, on_arc, ticket, window_end},
 };
 
 /// A place on the circle from a hash of `seed`: what a ticket or a draw looks like.

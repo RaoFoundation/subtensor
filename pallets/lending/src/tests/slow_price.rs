@@ -12,8 +12,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    math::{short_cover, short_slow_price_weight, value_floor, Price},
     Error, ShortParamsStore, ShortSlowPrice,
+    math::{Price, short_cover, short_slow_price_weight, value_floor},
 };
 
 fn open(

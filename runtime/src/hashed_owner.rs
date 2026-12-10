@@ -1,6 +1,6 @@
 //! Coldkey swaps must preserve a protected account's signature scheme. Owning,
 //! associating, or recreating a hotkey no longer requires matching strength.
-use crate::{hashed_auth::compatible_authority, AccountId, Runtime};
+use crate::{AccountId, Runtime, hashed_auth::compatible_authority};
 use frame_support::weights::Weight;
 
 pub struct HashedHotkeyOwnerPolicy;

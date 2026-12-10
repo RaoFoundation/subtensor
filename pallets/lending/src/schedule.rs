@@ -58,7 +58,7 @@ use sp_core::hashing::blake2_256;
 use sp_runtime::SaturatedConversion;
 use subtensor_runtime_common::NetUid;
 
-use crate::{types::Side, Config, LendingParamsStore, Pallet, Schedule};
+use crate::{Config, LendingParamsStore, Pallet, Schedule, types::Side};
 
 /// The length of the window in which the chain ends a position that has reached its
 /// maximum duration, in blocks: one day.
