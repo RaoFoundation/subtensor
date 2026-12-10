@@ -728,3 +728,137 @@ fn precompile_dispatch_filter_matches_native_freeze_allowlist() {
         }
     });
 }
+
+#[test]
+fn ec_freeze_rpc_gas_estimate_treats_pq_users_as_pq() {
+    use fp_rpc::runtime_decl_for_ethereum_runtime_rpc_api::EthereumRuntimeRPCApiV6 as EthereumApi;
+
+    let classical = ecdsa::Pair::from_seed(&[77; 32]);
+    let bound = ecdsa::Pair::from_seed(&[78; 32]);
+    let classical_h160 = h160(&classical);
+    let pq_h160 = h160(&bound);
+    let stateless_alias = H160::repeat_byte(0x91);
+    let stateless_owner = AccountId::new([0x91; 32]);
+    let recovered_alias = H160::repeat_byte(0x92);
+    let recovered_owner = AccountId::new([0x92; 32]);
+    let recipient = H160::repeat_byte(0x84);
+
+    new_test_ext(&[classical_h160, pq_h160]).execute_with(|| {
+        Executive::apply_extrinsic(bind_h160(&bound))
+            .expect("binding applies")
+            .expect("binding dispatches");
+        let forwarder = deploy(&classical, 0, FORWARDER);
+        let _ = fund_contract(forwarder);
+
+        // Register a StatelessPqAuthorities EvmAlias owner and a natively PQ-bound EvmAlias owner.
+        let _ = Balances::deposit_creating(&stateless_owner, BALANCE);
+        pallet_hashed_accounts::EvmAliases::<Runtime>::insert(stateless_alias.0, &stateless_owner);
+        pallet_hashed_accounts::StatelessPqAuthorities::<Runtime>::insert(&stateless_owner, ());
+
+        let _ = Balances::deposit_creating(&recovered_owner, BALANCE);
+        pallet_hashed_accounts::EvmAliases::<Runtime>::insert(recovered_alias.0, &recovered_owner);
+        let key = ml_dsa_65_public_from_seed(&[79; 32]);
+        frame_support::assert_ok!(node_subtensor_runtime::PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            pallet_pq_keys::RecoveryTarget::Native(recovered_owner.clone()),
+            PqScheme::MlDsa65,
+            key.to_vec().try_into().unwrap(),
+        ));
+
+        freeze();
+
+        let one_unit = U256::from(1_000_000_000u64) * U256::from(1_000_000_000u64);
+        let payload = forward(recipient, one_unit, vec![]);
+
+        // Bound PQ H160, stateless PQ EvmAlias, and natively PQ-bound EvmAlias all estimate as PQ.
+        for pq_from in [pq_h160, stateless_alias, recovered_alias] {
+            let call_info = <Runtime as EthereumApi<node_subtensor_runtime::Block>>::call(
+                pq_from,
+                forwarder,
+                payload.clone(),
+                U256::zero(),
+                U256::from(GAS),
+                None,
+                None,
+                None,
+                true,
+                None,
+                None,
+            )
+            .expect("PQ RPC gas estimate call");
+            assert!(
+                matches!(call_info.exit_reason, fp_evm::ExitReason::Succeed(_)),
+                "PQ gas estimate for {pq_from:?} must succeed: {:?}",
+                call_info.exit_reason
+            );
+            assert!(call_info.used_gas.effective > U256::zero());
+
+            let create_info = <Runtime as EthereumApi<node_subtensor_runtime::Block>>::create(
+                pq_from,
+                init_code(FORWARDER),
+                one_unit,
+                U256::from(GAS),
+                None,
+                None,
+                None,
+                true,
+                None,
+                None,
+            )
+            .expect("PQ RPC gas estimate create");
+            assert!(
+                matches!(create_info.exit_reason, fp_evm::ExitReason::Succeed(_)),
+                "PQ create estimate for {pq_from:?} must succeed: {:?}",
+                create_info.exit_reason
+            );
+        }
+
+        // Classical user estimating gas for value-moving call still sees freeze rejection,
+        // while 0-value contract call succeeds.
+        let classical_value_info = <Runtime as EthereumApi<node_subtensor_runtime::Block>>::call(
+            classical_h160,
+            forwarder,
+            payload,
+            U256::zero(),
+            U256::from(GAS),
+            None,
+            None,
+            None,
+            true,
+            None,
+            None,
+        )
+        .expect("classical RPC gas estimate");
+        assert!(
+            !matches!(
+                classical_value_info.exit_reason,
+                fp_evm::ExitReason::Succeed(_)
+            ),
+            "classical value call estimate must fail under freeze"
+        );
+
+        let classical_nonvalue_info =
+            <Runtime as EthereumApi<node_subtensor_runtime::Block>>::call(
+                classical_h160,
+                forwarder,
+                forward(recipient, U256::zero(), vec![]),
+                U256::zero(),
+                U256::from(GAS),
+                None,
+                None,
+                None,
+                true,
+                None,
+                None,
+            )
+            .expect("classical 0-value RPC estimate");
+        assert!(
+            matches!(
+                classical_nonvalue_info.exit_reason,
+                fp_evm::ExitReason::Succeed(_)
+            ),
+            "classical non-value call estimate must succeed: {:?}",
+            classical_nonvalue_info.exit_reason
+        );
+    });
+}

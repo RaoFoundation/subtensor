@@ -661,12 +661,6 @@ impl pallet_sudo::Config for Runtime {
     }
 }
 
-impl check_nonce::SudoFeeBypass<AccountId, RuntimeCall> for Runtime {
-    fn is_sudo_fee_exempt(account: &AccountId, call: &RuntimeCall) -> bool {
-        hashed_auth::is_active_sudo_call(account, call)
-    }
-}
-
 parameter_types! {
     // According to multisig pallet, key and value size be computed as follows:
     // value size is `4 + sizeof((BlockNumber, Balance, AccountId))` bytes
@@ -2479,15 +2473,7 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            let info = uxt.get_dispatch_info();
-            if uxt.is_sudo_fee_exempt_quote() {
-                return pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo {
-                    weight: info.total_weight(),
-                    class: info.class,
-                    partial_fee: Balance::ZERO,
-                };
-            }
-            staking_fee::query_info(uxt.call(), &info, len, uxt.is_bare())
+            staking_fee::query_info(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_fee_details(
             uxt: <Block as BlockT>::Extrinsic,
@@ -2495,12 +2481,6 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment::FeeDetails<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            if uxt.is_sudo_fee_exempt_quote() {
-                return pallet_transaction_payment::FeeDetails {
-                    inclusion_fee: None,
-                    tip: Balance::ZERO,
-                };
-            }
             staking_fee::query_fee_details(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_weight_to_fee(weight: Weight) -> Balance {
@@ -2627,23 +2607,27 @@ impl_runtime_apis! {
                     _ => (None, None),
                 };
 
-            <Runtime as pallet_evm::Config>::Runner::call(
-                from,
-                to,
-                data,
-                value,
-                gas_limit.unique_saturated_into(),
-                max_fee_per_gas,
-                max_priority_fee_per_gas,
-                nonce,
-                access_list.unwrap_or_default(),
-                authorization_list.unwrap_or_default(),
-                false,
-                true,
-                weight_limit,
-                proof_size_base_cost,
-                config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
-            ).map_err(|err| err.error.into())
+            let (pq_auth, pq_signer) = crate::evm_origin::rpc_authorization_for(from);
+            pallet_pq_keys::with_pq_authorization_for(pq_auth, pq_signer, || {
+                <Runtime as pallet_evm::Config>::Runner::call(
+                    from,
+                    to,
+                    data,
+                    value,
+                    gas_limit.unique_saturated_into(),
+                    max_fee_per_gas,
+                    max_priority_fee_per_gas,
+                    nonce,
+                    access_list.unwrap_or_default(),
+                    authorization_list.unwrap_or_default(),
+                    false,
+                    true,
+                    weight_limit,
+                    proof_size_base_cost,
+                    config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
+                )
+            })
+            .map_err(|err| err.error.into())
         }
 
         fn create(
@@ -2710,24 +2694,28 @@ impl_runtime_apis! {
 
             let whitelist = pallet_evm::WhitelistedCreators::<Runtime>::get();
             let whitelist_disabled = pallet_evm::DisableWhitelistCheck::<Runtime>::get();
-            <Runtime as pallet_evm::Config>::Runner::create(
-                from,
-                data,
-                value,
-                gas_limit.unique_saturated_into(),
-                max_fee_per_gas,
-                max_priority_fee_per_gas,
-                nonce,
-                access_list.unwrap_or_default(),
-                whitelist,
-                whitelist_disabled,
-                authorization_list.unwrap_or_default(),
-                false,
-                true,
-                weight_limit,
-                proof_size_base_cost,
-                config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
-            ).map_err(|err| err.error.into())
+            let (pq_auth, pq_signer) = crate::evm_origin::rpc_authorization_for(from);
+            pallet_pq_keys::with_pq_authorization_for(pq_auth, pq_signer, || {
+                <Runtime as pallet_evm::Config>::Runner::create(
+                    from,
+                    data,
+                    value,
+                    gas_limit.unique_saturated_into(),
+                    max_fee_per_gas,
+                    max_priority_fee_per_gas,
+                    nonce,
+                    access_list.unwrap_or_default(),
+                    whitelist,
+                    whitelist_disabled,
+                    authorization_list.unwrap_or_default(),
+                    false,
+                    true,
+                    weight_limit,
+                    proof_size_base_cost,
+                    config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
+                )
+            })
+            .map_err(|err| err.error.into())
         }
 
         fn current_transaction_statuses() -> Option<Vec<TransactionStatus>> {

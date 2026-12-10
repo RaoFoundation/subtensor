@@ -1567,9 +1567,6 @@ class AppContext:
                     shielded=False,
                 )
             except Exception as error:
-                if semantic_intent.op == "swap_coldkey":
-                    self.output.error(f"coldkey swap preflight failed: {error}")
-                    raise typer.Exit(1) from error
                 # A lending quote the chain refuses is the error the call would
                 # fail with: stop before the review and the signature, and print
                 # it as the guided lending error rather than a preflight warning.

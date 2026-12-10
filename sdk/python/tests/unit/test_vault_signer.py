@@ -1,16 +1,19 @@
 """Vault scheme boundaries are checked before any browser/device interaction."""
 
 import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from websockets.exceptions import ConnectionClosed
 
 from bittensor.cli import context as context_mod
 from bittensor.cli.context import AppContext
 from bittensor.cli.output import Output
 from bittensor.receiving import receiving_address
 from bittensor.sp_core import Keypair
+from bittensor.vault.server import VaultSessionServer
 from bittensor.vault.signer import VaultError, VaultSigner
 
 
@@ -145,3 +148,27 @@ async def test_summary_follows_the_shield_stage(monkeypatch, stage, label, deadl
     assert summaries[0]["stage"] == label
     assert summaries[0]["shieldStage"] == stage
     assert summaries[0]["deadlineSeconds"] == deadline
+
+
+async def test_a_dropped_page_gets_the_request_when_it_reconnects():
+    server = VaultSessionServer()
+    server._page_ws = SimpleNamespace(
+        send=AsyncMock(side_effect=ConnectionClosed(None, None)), close=AsyncMock()
+    )
+    scan = asyncio.create_task(server.request_scan(prompt="show the address"))
+    await asyncio.sleep(0)
+    sent = []
+
+    class Tab:
+        async def recv(self):
+            return json.dumps({"role": "vault", "session": server.session_id})
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def __aiter__(self):
+            yield json.dumps({"type": "scanned", "text": "5Scanned"})
+
+    await server._handle_connection(Tab())
+    assert await scan == "5Scanned"
+    assert sent == [{"type": "scan-request", "prompt": "show the address"}]

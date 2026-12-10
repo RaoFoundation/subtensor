@@ -485,6 +485,14 @@ def activate(config_path: Path, env_path: Path, output_path: Path) -> int:
             config_path, output_path, "validated configuration could not be parsed"
         )
 
+    # Keep the server up for the whole job. With the default 600 s idle timeout
+    # it exits while a single long compile (risc0-circuit-rv32im takes 12-23 min)
+    # is the only work in flight, so that crate's result is never written and
+    # every run, main included, rebuilds it. A server auto-started by a later
+    # client inherits the exported value as well.
+    environment["SCCACHE_IDLE_TIMEOUT"] = "0"
+    exported["SCCACHE_IDLE_TIMEOUT"] = "0"
+
     runner_temp = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()))
     runner_temp.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(

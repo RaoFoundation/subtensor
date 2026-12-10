@@ -3,9 +3,7 @@ use crate::migrations::migrate_alpha_v2::retired::{Alpha, TotalHotkeyShares};
 use frame_support::dispatch::{
     DispatchErrorWithPostInfo, DispatchResultWithPostInfo, PostDispatchInfo,
 };
-use frame_support::storage::TransactionOutcome;
-use frame_support::storage::{StorageNMap as _, with_transaction};
-use frame_support::traits::tokens::{DepositConsequence, Provenance, fungible::Inspect};
+use frame_support::storage::StorageNMap as _;
 use frame_support::weights::Weight;
 use safe_math::*;
 use share_pool::{SafeFloat, SharePool, SharePoolDataOperations};
@@ -1153,51 +1151,33 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         fee: AlphaBalance,
     ) -> Result<TaoBalance, DispatchError> {
-        if let Some(author) = T::AuthorshipProvider::author() {
-            // Conversion changes AMM reserves. Roll it back if paying the
-            // resulting TAO would create an account below its deposit minimum.
-            let payout: Option<TaoBalance> = with_transaction(|| {
-                let result = Self::swap_alpha_for_tao(
+        match T::AuthorshipProvider::author() {
+            Some(block_author) => {
+                let fee_swap = Self::swap_alpha_for_tao(
                     netuid,
                     fee,
                     T::SwapInterface::min_price::<TaoBalance>(),
                     true,
-                )
-                .and_then(|swap| {
-                    let tao = swap.amount_paid_out;
-                    if Self::author_fee_below_minimum(&author, tao) {
-                        return Ok(None);
-                    }
-                    Self::transfer_tao_from_subnet(netuid, &author, tao.into())?;
-                    Ok(Some(tao))
-                });
-                match result {
-                    Ok(Some(_)) => TransactionOutcome::Commit(result),
-                    _ => TransactionOutcome::Rollback(result),
-                }
-            })?;
-            if let Some(tao) = payout {
-                return Ok(tao);
+                )?;
+                Self::transfer_tao_from_subnet(
+                    netuid,
+                    &block_author,
+                    fee_swap.amount_paid_out.into(),
+                )?;
+                Ok(fee_swap.amount_paid_out)
+            }
+            None => {
+                Self::burn_subnet_alpha(netuid, fee);
+                Ok(TaoBalance::ZERO)
             }
         }
-        Self::burn_subnet_alpha(netuid, fee);
-        Ok(TaoBalance::ZERO)
-    }
-
-    fn author_fee_below_minimum(author: &T::AccountId, fee: TaoBalance) -> bool {
-        matches!(
-            <T as Config>::Currency::can_deposit(author, fee, Provenance::Extant),
-            DepositConsequence::BelowMinimum
-        )
     }
 
     /// Settle the AMM's block-author fee taken in TAO, which is already sitting on the
     /// subnet's pot: pay the block author, or burn it when no author is known. Single source
     /// of truth for every TAO-buying path.
     pub(crate) fn settle_tao_fee_to_author(netuid: NetUid, fee: TaoBalance) -> DispatchResult {
-        match T::AuthorshipProvider::author()
-            .filter(|author| !Self::author_fee_below_minimum(author, fee))
-        {
+        match T::AuthorshipProvider::author() {
             Some(block_author) => Self::transfer_tao_from_subnet(netuid, &block_author, fee.into()),
             None => {
                 if let Some(subnet_account) = Self::get_subnet_account_id(netuid) {
