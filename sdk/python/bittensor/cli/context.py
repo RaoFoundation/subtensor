@@ -153,6 +153,11 @@ _ALPHA_FEE_OPS = frozenset(
 )
 
 
+def _is_lending_intent(intent) -> bool:
+    """Whether the intent dispatches a `Lending` pallet call."""
+    return any(pallet == "Lending" for pallet, _call in getattr(intent, "wraps", ()))
+
+
 def _can_pay_fee_in_alpha(intent, proxy_for: Optional[str], account_registration: bool) -> bool:
     """Whether the bare unshielded call can pay fees in alpha via pallet_transaction_fee.
 
@@ -1562,6 +1567,11 @@ class AppContext:
                     shielded=False,
                 )
             except Exception as error:
+                # A lending quote the chain refuses is the error the call would
+                # fail with: stop before the review and the signature, and print
+                # it as the guided lending error rather than a preflight warning.
+                if isinstance(error, ChainError) and _is_lending_intent(semantic_intent):
+                    raise
                 # Optional fee previews may fail, but an unknown recipient
                 # setup cost must not fall through to unlocking a wallet.
                 from ..hashed import has_receiving_setup_inputs
@@ -1581,6 +1591,10 @@ class AppContext:
             finally:
                 if self.uses_extension_signer() and hasattr(preview_wallet, "close"):
                     await preview_wallet.close()
+            if preview.chain_error is not None and _is_lending_intent(semantic_intent):
+                # The chain refused the lending quote: print that error, before
+                # the review and the signature.
+                raise preview.chain_error
             warnings = list(preview.warnings)
             if semantic_intent.op in ("claim_root", "claim_root_with_hotkey"):
                 effects = list(preview.effects)

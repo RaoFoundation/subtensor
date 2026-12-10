@@ -1,0 +1,1094 @@
+{
+ "block": 9688481,
+ "note": "Mainnet state read at this block (read-only). Values for the 136 non-root subnets. long_ltv_max_pct is from a Python model of the dump cover (docs/lending/SPEC-longs.md section 4) at launch settings and the largest loan the 1% cap allows; null where no long can open (pool under about 1,010 TAO).",
+ "subnets": [
+  {
+   "netuid": 1,
+   "root_proportion_pct": 13.4166,
+   "base_rate_pct": 26.83,
+   "pool_alpha_share_pct": 60.8761,
+   "pool_tao": 20391.284,
+   "long_ltv_max_pct": 42.1853
+  },
+  {
+   "netuid": 2,
+   "root_proportion_pct": 13.7195,
+   "base_rate_pct": 27.44,
+   "pool_alpha_share_pct": 40.6793,
+   "pool_tao": 7540.282,
+   "long_ltv_max_pct": 24.2767
+  },
+  {
+   "netuid": 3,
+   "root_proportion_pct": 13.0913,
+   "base_rate_pct": 26.18,
+   "pool_alpha_share_pct": 55.1973,
+   "pool_tao": 63015.261,
+   "long_ltv_max_pct": 36.6467
+  },
+  {
+   "netuid": 4,
+   "root_proportion_pct": 12.7811,
+   "base_rate_pct": 25.56,
+   "pool_alpha_share_pct": 38.4379,
+   "pool_tao": 135994.533,
+   "long_ltv_max_pct": 22.5648
+  },
+  {
+   "netuid": 5,
+   "root_proportion_pct": 13.6416,
+   "base_rate_pct": 27.28,
+   "pool_alpha_share_pct": 43.6283,
+   "pool_tao": 33284.711,
+   "long_ltv_max_pct": 26.6038
+  },
+  {
+   "netuid": 6,
+   "root_proportion_pct": 13.6785,
+   "base_rate_pct": 27.36,
+   "pool_alpha_share_pct": 55.9214,
+   "pool_tao": 6800.733,
+   "long_ltv_max_pct": 37.3288
+  },
+  {
+   "netuid": 7,
+   "root_proportion_pct": 85.9362,
+   "base_rate_pct": 171.87,
+   "pool_alpha_share_pct": 61.0165,
+   "pool_tao": 344.873,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 8,
+   "root_proportion_pct": 13.0612,
+   "base_rate_pct": 26.12,
+   "pool_alpha_share_pct": 37.8912,
+   "pool_tao": 93961.238,
+   "long_ltv_max_pct": 22.1545
+  },
+  {
+   "netuid": 9,
+   "root_proportion_pct": 13.012,
+   "base_rate_pct": 26.02,
+   "pool_alpha_share_pct": 33.4786,
+   "pool_tao": 54241.447,
+   "long_ltv_max_pct": 18.9413
+  },
+  {
+   "netuid": 10,
+   "root_proportion_pct": 13.374,
+   "base_rate_pct": 26.75,
+   "pool_alpha_share_pct": 53.9461,
+   "pool_tao": 12009.415,
+   "long_ltv_max_pct": 35.4841
+  },
+  {
+   "netuid": 11,
+   "root_proportion_pct": 13.3745,
+   "base_rate_pct": 26.75,
+   "pool_alpha_share_pct": 36.3931,
+   "pool_tao": 23051.707,
+   "long_ltv_max_pct": 21.0441
+  },
+  {
+   "netuid": 12,
+   "root_proportion_pct": 12.9206,
+   "base_rate_pct": 25.84,
+   "pool_alpha_share_pct": 39.6199,
+   "pool_tao": 12397.858,
+   "long_ltv_max_pct": 23.4616
+  },
+  {
+   "netuid": 13,
+   "root_proportion_pct": 13.2314,
+   "base_rate_pct": 26.46,
+   "pool_alpha_share_pct": 68.0071,
+   "pool_tao": 15809.534,
+   "long_ltv_max_pct": 49.8117
+  },
+  {
+   "netuid": 14,
+   "root_proportion_pct": 13.3101,
+   "base_rate_pct": 26.62,
+   "pool_alpha_share_pct": 44.583,
+   "pool_tao": 24583.458,
+   "long_ltv_max_pct": 27.3762
+  },
+  {
+   "netuid": 15,
+   "root_proportion_pct": 26.5027,
+   "base_rate_pct": 53.01,
+   "pool_alpha_share_pct": 33.7766,
+   "pool_tao": 12423.892,
+   "long_ltv_max_pct": 19.1528
+  },
+  {
+   "netuid": 16,
+   "root_proportion_pct": 76.1488,
+   "base_rate_pct": 152.3,
+   "pool_alpha_share_pct": 54.9006,
+   "pool_tao": 72.343,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 17,
+   "root_proportion_pct": 13.1659,
+   "base_rate_pct": 26.33,
+   "pool_alpha_share_pct": 55.5721,
+   "pool_tao": 20693.01,
+   "long_ltv_max_pct": 36.9989
+  },
+  {
+   "netuid": 18,
+   "root_proportion_pct": 13.6878,
+   "base_rate_pct": 27.38,
+   "pool_alpha_share_pct": 49.5069,
+   "pool_tao": 8320.568,
+   "long_ltv_max_pct": 31.5145
+  },
+  {
+   "netuid": 19,
+   "root_proportion_pct": 13.182,
+   "base_rate_pct": 26.36,
+   "pool_alpha_share_pct": 56.8789,
+   "pool_tao": 28503.439,
+   "long_ltv_max_pct": 38.2412
+  },
+  {
+   "netuid": 20,
+   "root_proportion_pct": 13.4258,
+   "base_rate_pct": 26.85,
+   "pool_alpha_share_pct": 51.844,
+   "pool_tao": 5327.164,
+   "long_ltv_max_pct": 33.5748
+  },
+  {
+   "netuid": 21,
+   "root_proportion_pct": 13.2426,
+   "base_rate_pct": 26.49,
+   "pool_alpha_share_pct": 42.4401,
+   "pool_tao": 6122.963,
+   "long_ltv_max_pct": 25.6557
+  },
+  {
+   "netuid": 22,
+   "root_proportion_pct": 13.2122,
+   "base_rate_pct": 26.42,
+   "pool_alpha_share_pct": 40.2372,
+   "pool_tao": 7064.274,
+   "long_ltv_max_pct": 23.9353
+  },
+  {
+   "netuid": 23,
+   "root_proportion_pct": 13.2667,
+   "base_rate_pct": 26.53,
+   "pool_alpha_share_pct": 25.0281,
+   "pool_tao": 7890.968,
+   "long_ltv_max_pct": 13.2436
+  },
+  {
+   "netuid": 24,
+   "root_proportion_pct": 13.3862,
+   "base_rate_pct": 26.77,
+   "pool_alpha_share_pct": 20.9809,
+   "pool_tao": 14398.451,
+   "long_ltv_max_pct": 10.709
+  },
+  {
+   "netuid": 25,
+   "root_proportion_pct": 13.2538,
+   "base_rate_pct": 26.51,
+   "pool_alpha_share_pct": 44.2213,
+   "pool_tao": 9305.709,
+   "long_ltv_max_pct": 27.0825
+  },
+  {
+   "netuid": 26,
+   "root_proportion_pct": 79.4845,
+   "base_rate_pct": 158.97,
+   "pool_alpha_share_pct": 30.531,
+   "pool_tao": 1063.803,
+   "long_ltv_max_pct": 16.8886
+  },
+  {
+   "netuid": 27,
+   "root_proportion_pct": 13.16,
+   "base_rate_pct": 26.32,
+   "pool_alpha_share_pct": 47.4906,
+   "pool_tao": 5239.379,
+   "long_ltv_max_pct": 29.7877
+  },
+  {
+   "netuid": 28,
+   "root_proportion_pct": 12.9974,
+   "base_rate_pct": 25.99,
+   "pool_alpha_share_pct": 16.3535,
+   "pool_tao": 25018.019,
+   "long_ltv_max_pct": 7.9542
+  },
+  {
+   "netuid": 29,
+   "root_proportion_pct": 13.2971,
+   "base_rate_pct": 26.59,
+   "pool_alpha_share_pct": 53.4067,
+   "pool_tao": 7105.449,
+   "long_ltv_max_pct": 34.989
+  },
+  {
+   "netuid": 30,
+   "root_proportion_pct": 13.4009,
+   "base_rate_pct": 26.8,
+   "pool_alpha_share_pct": 40.8399,
+   "pool_tao": 7958.541,
+   "long_ltv_max_pct": 24.4012
+  },
+  {
+   "netuid": 31,
+   "root_proportion_pct": 26.6566,
+   "base_rate_pct": 53.31,
+   "pool_alpha_share_pct": 17.6272,
+   "pool_tao": 1982.331,
+   "long_ltv_max_pct": 8.6976
+  },
+  {
+   "netuid": 32,
+   "root_proportion_pct": 13.3255,
+   "base_rate_pct": 26.65,
+   "pool_alpha_share_pct": 42.8237,
+   "pool_tao": 6230.228,
+   "long_ltv_max_pct": 25.9602
+  },
+  {
+   "netuid": 33,
+   "root_proportion_pct": 14.6172,
+   "base_rate_pct": 29.23,
+   "pool_alpha_share_pct": 60.7529,
+   "pool_tao": 12892.902,
+   "long_ltv_max_pct": 42.0603
+  },
+  {
+   "netuid": 34,
+   "root_proportion_pct": 13.7776,
+   "base_rate_pct": 27.56,
+   "pool_alpha_share_pct": 49.8264,
+   "pool_tao": 34231.689,
+   "long_ltv_max_pct": 31.7924
+  },
+  {
+   "netuid": 35,
+   "root_proportion_pct": 79.7724,
+   "base_rate_pct": 159.54,
+   "pool_alpha_share_pct": 17.8138,
+   "pool_tao": 1299.317,
+   "long_ltv_max_pct": 8.8074
+  },
+  {
+   "netuid": 36,
+   "root_proportion_pct": 70.6188,
+   "base_rate_pct": 141.24,
+   "pool_alpha_share_pct": 38.4018,
+   "pool_tao": 1219.75,
+   "long_ltv_max_pct": 22.5376
+  },
+  {
+   "netuid": 37,
+   "root_proportion_pct": 13.2133,
+   "base_rate_pct": 26.43,
+   "pool_alpha_share_pct": 42.4956,
+   "pool_tao": 6732.401,
+   "long_ltv_max_pct": 25.6997
+  },
+  {
+   "netuid": 38,
+   "root_proportion_pct": 25.2263,
+   "base_rate_pct": 50.45,
+   "pool_alpha_share_pct": 37.1661,
+   "pool_tao": 4549.608,
+   "long_ltv_max_pct": 21.6144
+  },
+  {
+   "netuid": 39,
+   "root_proportion_pct": 13.1418,
+   "base_rate_pct": 26.28,
+   "pool_alpha_share_pct": 35.1036,
+   "pool_tao": 19364.584,
+   "long_ltv_max_pct": 20.1044
+  },
+  {
+   "netuid": 40,
+   "root_proportion_pct": 39.5192,
+   "base_rate_pct": 79.04,
+   "pool_alpha_share_pct": 53.3288,
+   "pool_tao": 1033.103,
+   "long_ltv_max_pct": 34.9178
+  },
+  {
+   "netuid": 41,
+   "root_proportion_pct": 13.6099,
+   "base_rate_pct": 27.22,
+   "pool_alpha_share_pct": 33.5041,
+   "pool_tao": 15814.52,
+   "long_ltv_max_pct": 18.9593
+  },
+  {
+   "netuid": 42,
+   "root_proportion_pct": 13.8632,
+   "base_rate_pct": 27.73,
+   "pool_alpha_share_pct": 50.737,
+   "pool_tao": 6891.443,
+   "long_ltv_max_pct": 32.5909
+  },
+  {
+   "netuid": 43,
+   "root_proportion_pct": 13.2722,
+   "base_rate_pct": 26.54,
+   "pool_alpha_share_pct": 47.7602,
+   "pool_tao": 12081.0,
+   "long_ltv_max_pct": 30.0159
+  },
+  {
+   "netuid": 44,
+   "root_proportion_pct": 13.2099,
+   "base_rate_pct": 26.42,
+   "pool_alpha_share_pct": 33.748,
+   "pool_tao": 58126.852,
+   "long_ltv_max_pct": 19.1325
+  },
+  {
+   "netuid": 45,
+   "root_proportion_pct": 13.8315,
+   "base_rate_pct": 27.66,
+   "pool_alpha_share_pct": 48.7702,
+   "pool_tao": 5220.671,
+   "long_ltv_max_pct": 30.8782
+  },
+  {
+   "netuid": 46,
+   "root_proportion_pct": 13.6793,
+   "base_rate_pct": 27.36,
+   "pool_alpha_share_pct": 49.5053,
+   "pool_tao": 6454.528,
+   "long_ltv_max_pct": 31.5132
+  },
+  {
+   "netuid": 47,
+   "root_proportion_pct": 82.8267,
+   "base_rate_pct": 165.65,
+   "pool_alpha_share_pct": 9.1477,
+   "pool_tao": 96.188,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 48,
+   "root_proportion_pct": 13.4414,
+   "base_rate_pct": 26.88,
+   "pool_alpha_share_pct": 29.2461,
+   "pool_tao": 15346.347,
+   "long_ltv_max_pct": 16.0162
+  },
+  {
+   "netuid": 49,
+   "root_proportion_pct": 22.1927,
+   "base_rate_pct": 44.39,
+   "pool_alpha_share_pct": 47.815,
+   "pool_tao": 1868.415,
+   "long_ltv_max_pct": 30.0624
+  },
+  {
+   "netuid": 50,
+   "root_proportion_pct": 13.8042,
+   "base_rate_pct": 27.61,
+   "pool_alpha_share_pct": 32.0118,
+   "pool_tao": 13193.414,
+   "long_ltv_max_pct": 17.9107
+  },
+  {
+   "netuid": 51,
+   "root_proportion_pct": 13.3135,
+   "base_rate_pct": 26.63,
+   "pool_alpha_share_pct": 26.0439,
+   "pool_tao": 181386.587,
+   "long_ltv_max_pct": 13.8988
+  },
+  {
+   "netuid": 52,
+   "root_proportion_pct": 13.3596,
+   "base_rate_pct": 26.72,
+   "pool_alpha_share_pct": 45.5682,
+   "pool_tao": 16956.708,
+   "long_ltv_max_pct": 28.1831
+  },
+  {
+   "netuid": 53,
+   "root_proportion_pct": 13.1562,
+   "base_rate_pct": 26.31,
+   "pool_alpha_share_pct": 17.8665,
+   "pool_tao": 39586.684,
+   "long_ltv_max_pct": 8.8385
+  },
+  {
+   "netuid": 54,
+   "root_proportion_pct": 13.415,
+   "base_rate_pct": 26.83,
+   "pool_alpha_share_pct": 31.9663,
+   "pool_tao": 8050.375,
+   "long_ltv_max_pct": 17.879
+  },
+  {
+   "netuid": 55,
+   "root_proportion_pct": 14.2238,
+   "base_rate_pct": 28.45,
+   "pool_alpha_share_pct": 54.4607,
+   "pool_tao": 4871.031,
+   "long_ltv_max_pct": 35.9598
+  },
+  {
+   "netuid": 56,
+   "root_proportion_pct": 13.1308,
+   "base_rate_pct": 26.26,
+   "pool_alpha_share_pct": 53.2846,
+   "pool_tao": 47749.864,
+   "long_ltv_max_pct": 34.8774
+  },
+  {
+   "netuid": 57,
+   "root_proportion_pct": 91.1099,
+   "base_rate_pct": 182.22,
+   "pool_alpha_share_pct": 46.0624,
+   "pool_tao": 228.527,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 58,
+   "root_proportion_pct": 42.2546,
+   "base_rate_pct": 84.51,
+   "pool_alpha_share_pct": 16.0693,
+   "pool_tao": 2354.119,
+   "long_ltv_max_pct": 7.7899
+  },
+  {
+   "netuid": 59,
+   "root_proportion_pct": 65.1078,
+   "base_rate_pct": 130.22,
+   "pool_alpha_share_pct": 40.0375,
+   "pool_tao": 797.352,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 60,
+   "root_proportion_pct": 13.8759,
+   "base_rate_pct": 27.75,
+   "pool_alpha_share_pct": 39.0786,
+   "pool_tao": 4964.568,
+   "long_ltv_max_pct": 23.0493
+  },
+  {
+   "netuid": 61,
+   "root_proportion_pct": 13.0908,
+   "base_rate_pct": 26.18,
+   "pool_alpha_share_pct": 31.3481,
+   "pool_tao": 8986.561,
+   "long_ltv_max_pct": 17.4503
+  },
+  {
+   "netuid": 62,
+   "root_proportion_pct": 14.0483,
+   "base_rate_pct": 28.1,
+   "pool_alpha_share_pct": 59.6522,
+   "pool_tao": 23895.84,
+   "long_ltv_max_pct": 40.9539
+  },
+  {
+   "netuid": 63,
+   "root_proportion_pct": 13.2607,
+   "base_rate_pct": 26.52,
+   "pool_alpha_share_pct": 45.872,
+   "pool_tao": 9987.022,
+   "long_ltv_max_pct": 28.434
+  },
+  {
+   "netuid": 64,
+   "root_proportion_pct": 12.8074,
+   "base_rate_pct": 25.61,
+   "pool_alpha_share_pct": 47.3254,
+   "pool_tao": 187095.95,
+   "long_ltv_max_pct": 29.6482
+  },
+  {
+   "netuid": 65,
+   "root_proportion_pct": 13.4733,
+   "base_rate_pct": 26.95,
+   "pool_alpha_share_pct": 47.839,
+   "pool_tao": 4720.676,
+   "long_ltv_max_pct": 30.0828
+  },
+  {
+   "netuid": 66,
+   "root_proportion_pct": 13.6407,
+   "base_rate_pct": 27.28,
+   "pool_alpha_share_pct": 46.8684,
+   "pool_tao": 5081.865,
+   "long_ltv_max_pct": 29.264
+  },
+  {
+   "netuid": 67,
+   "root_proportion_pct": 31.3414,
+   "base_rate_pct": 62.68,
+   "pool_alpha_share_pct": 43.804,
+   "pool_tao": 2191.311,
+   "long_ltv_max_pct": 26.7453
+  },
+  {
+   "netuid": 68,
+   "root_proportion_pct": 13.5555,
+   "base_rate_pct": 27.11,
+   "pool_alpha_share_pct": 39.7125,
+   "pool_tao": 38054.368,
+   "long_ltv_max_pct": 23.5324
+  },
+  {
+   "netuid": 69,
+   "root_proportion_pct": 28.9589,
+   "base_rate_pct": 57.92,
+   "pool_alpha_share_pct": 31.1773,
+   "pool_tao": 3117.019,
+   "long_ltv_max_pct": 17.3324
+  },
+  {
+   "netuid": 70,
+   "root_proportion_pct": 74.9043,
+   "base_rate_pct": 149.81,
+   "pool_alpha_share_pct": 36.8971,
+   "pool_tao": 252.035,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 71,
+   "root_proportion_pct": 13.7851,
+   "base_rate_pct": 27.57,
+   "pool_alpha_share_pct": 28.212,
+   "pool_tao": 3551.643,
+   "long_ltv_max_pct": 15.3236
+  },
+  {
+   "netuid": 72,
+   "root_proportion_pct": 14.4496,
+   "base_rate_pct": 28.9,
+   "pool_alpha_share_pct": 56.5005,
+   "pool_tao": 5308.736,
+   "long_ltv_max_pct": 37.8792
+  },
+  {
+   "netuid": 73,
+   "root_proportion_pct": 13.8562,
+   "base_rate_pct": 27.71,
+   "pool_alpha_share_pct": 45.6864,
+   "pool_tao": 5292.8,
+   "long_ltv_max_pct": 28.2806
+  },
+  {
+   "netuid": 74,
+   "root_proportion_pct": 15.3805,
+   "base_rate_pct": 30.76,
+   "pool_alpha_share_pct": 23.6237,
+   "pool_tao": 8360.866,
+   "long_ltv_max_pct": 12.3505
+  },
+  {
+   "netuid": 75,
+   "root_proportion_pct": 13.9194,
+   "base_rate_pct": 27.84,
+   "pool_alpha_share_pct": 32.0337,
+   "pool_tao": 34720.663,
+   "long_ltv_max_pct": 17.9259
+  },
+  {
+   "netuid": 76,
+   "root_proportion_pct": 59.9019,
+   "base_rate_pct": 119.8,
+   "pool_alpha_share_pct": 19.4073,
+   "pool_tao": 328.944,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 77,
+   "root_proportion_pct": 13.9853,
+   "base_rate_pct": 27.97,
+   "pool_alpha_share_pct": 41.6774,
+   "pool_tao": 10854.505,
+   "long_ltv_max_pct": 25.0547
+  },
+  {
+   "netuid": 78,
+   "root_proportion_pct": 92.0842,
+   "base_rate_pct": 184.17,
+   "pool_alpha_share_pct": 21.4144,
+   "pool_tao": 95.56,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 79,
+   "root_proportion_pct": 15.18,
+   "base_rate_pct": 30.36,
+   "pool_alpha_share_pct": 42.6188,
+   "pool_tao": 6703.22,
+   "long_ltv_max_pct": 25.7974
+  },
+  {
+   "netuid": 80,
+   "root_proportion_pct": 24.9242,
+   "base_rate_pct": 49.85,
+   "pool_alpha_share_pct": 13.9142,
+   "pool_tao": 6060.17,
+   "long_ltv_max_pct": 6.5619
+  },
+  {
+   "netuid": 81,
+   "root_proportion_pct": 14.3202,
+   "base_rate_pct": 28.64,
+   "pool_alpha_share_pct": 56.5773,
+   "pool_tao": 15411.457,
+   "long_ltv_max_pct": 37.9525
+  },
+  {
+   "netuid": 82,
+   "root_proportion_pct": 64.0662,
+   "base_rate_pct": 128.13,
+   "pool_alpha_share_pct": 19.5118,
+   "pool_tao": 1405.261,
+   "long_ltv_max_pct": 9.8182
+  },
+  {
+   "netuid": 83,
+   "root_proportion_pct": 18.4397,
+   "base_rate_pct": 36.88,
+   "pool_alpha_share_pct": 28.6683,
+   "pool_tao": 7456.563,
+   "long_ltv_max_pct": 15.6282
+  },
+  {
+   "netuid": 84,
+   "root_proportion_pct": 84.4085,
+   "base_rate_pct": 168.82,
+   "pool_alpha_share_pct": 22.9121,
+   "pool_tao": 532.025,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 85,
+   "root_proportion_pct": 14.6818,
+   "base_rate_pct": 29.36,
+   "pool_alpha_share_pct": 54.3903,
+   "pool_tao": 10284.086,
+   "long_ltv_max_pct": 35.8946
+  },
+  {
+   "netuid": 86,
+   "root_proportion_pct": 66.3684,
+   "base_rate_pct": 132.74,
+   "pool_alpha_share_pct": 60.0803,
+   "pool_tao": 186.445,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 87,
+   "root_proportion_pct": 26.5514,
+   "base_rate_pct": 53.1,
+   "pool_alpha_share_pct": 19.8079,
+   "pool_tao": 1234.524,
+   "long_ltv_max_pct": 9.9965
+  },
+  {
+   "netuid": 88,
+   "root_proportion_pct": 14.7001,
+   "base_rate_pct": 29.4,
+   "pool_alpha_share_pct": 41.1481,
+   "pool_tao": 5275.649,
+   "long_ltv_max_pct": 24.6409
+  },
+  {
+   "netuid": 89,
+   "root_proportion_pct": 15.5626,
+   "base_rate_pct": 31.13,
+   "pool_alpha_share_pct": 40.1896,
+   "pool_tao": 5805.576,
+   "long_ltv_max_pct": 23.8986
+  },
+  {
+   "netuid": 90,
+   "root_proportion_pct": 44.851,
+   "base_rate_pct": 89.7,
+   "pool_alpha_share_pct": 39.5554,
+   "pool_tao": 5736.901,
+   "long_ltv_max_pct": 23.4124
+  },
+  {
+   "netuid": 91,
+   "root_proportion_pct": 30.0923,
+   "base_rate_pct": 60.18,
+   "pool_alpha_share_pct": 40.9418,
+   "pool_tao": 2419.286,
+   "long_ltv_max_pct": 24.4803
+  },
+  {
+   "netuid": 92,
+   "root_proportion_pct": 57.479,
+   "base_rate_pct": 114.96,
+   "pool_alpha_share_pct": 37.6419,
+   "pool_tao": 5063.112,
+   "long_ltv_max_pct": 21.9682
+  },
+  {
+   "netuid": 93,
+   "root_proportion_pct": 14.8722,
+   "base_rate_pct": 29.74,
+   "pool_alpha_share_pct": 27.4935,
+   "pool_tao": 21285.343,
+   "long_ltv_max_pct": 14.8474
+  },
+  {
+   "netuid": 94,
+   "root_proportion_pct": 25.0386,
+   "base_rate_pct": 50.08,
+   "pool_alpha_share_pct": 18.3657,
+   "pool_tao": 2103.856,
+   "long_ltv_max_pct": 9.1337
+  },
+  {
+   "netuid": 95,
+   "root_proportion_pct": 19.3198,
+   "base_rate_pct": 38.64,
+   "pool_alpha_share_pct": 23.6637,
+   "pool_tao": 17634.272,
+   "long_ltv_max_pct": 12.3757
+  },
+  {
+   "netuid": 96,
+   "root_proportion_pct": 34.1284,
+   "base_rate_pct": 68.26,
+   "pool_alpha_share_pct": 46.4683,
+   "pool_tao": 1720.931,
+   "long_ltv_max_pct": 28.9294
+  },
+  {
+   "netuid": 97,
+   "root_proportion_pct": 28.8917,
+   "base_rate_pct": 57.78,
+   "pool_alpha_share_pct": 44.7306,
+   "pool_tao": 9882.649,
+   "long_ltv_max_pct": 27.4964
+  },
+  {
+   "netuid": 98,
+   "root_proportion_pct": 15.6722,
+   "base_rate_pct": 31.34,
+   "pool_alpha_share_pct": 47.6027,
+   "pool_tao": 3759.087,
+   "long_ltv_max_pct": 29.8825
+  },
+  {
+   "netuid": 99,
+   "root_proportion_pct": 75.1077,
+   "base_rate_pct": 150.22,
+   "pool_alpha_share_pct": 39.3735,
+   "pool_tao": 1169.543,
+   "long_ltv_max_pct": 23.2736
+  },
+  {
+   "netuid": 100,
+   "root_proportion_pct": 24.2511,
+   "base_rate_pct": 48.5,
+   "pool_alpha_share_pct": 27.3147,
+   "pool_tao": 1874.841,
+   "long_ltv_max_pct": 14.7295
+  },
+  {
+   "netuid": 101,
+   "root_proportion_pct": 20.1009,
+   "base_rate_pct": 40.2,
+   "pool_alpha_share_pct": 28.2592,
+   "pool_tao": 3240.936,
+   "long_ltv_max_pct": 15.3551
+  },
+  {
+   "netuid": 102,
+   "root_proportion_pct": 32.2027,
+   "base_rate_pct": 64.41,
+   "pool_alpha_share_pct": 41.2347,
+   "pool_tao": 2511.104,
+   "long_ltv_max_pct": 24.7084
+  },
+  {
+   "netuid": 103,
+   "root_proportion_pct": 67.5837,
+   "base_rate_pct": 135.17,
+   "pool_alpha_share_pct": 48.9169,
+   "pool_tao": 297.442,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 104,
+   "root_proportion_pct": 16.6807,
+   "base_rate_pct": 33.36,
+   "pool_alpha_share_pct": 28.07,
+   "pool_tao": 6239.15,
+   "long_ltv_max_pct": 15.2292
+  },
+  {
+   "netuid": 105,
+   "root_proportion_pct": 21.9564,
+   "base_rate_pct": 43.91,
+   "pool_alpha_share_pct": 34.0481,
+   "pool_tao": 3990.18,
+   "long_ltv_max_pct": 19.3463
+  },
+  {
+   "netuid": 106,
+   "root_proportion_pct": 15.6219,
+   "base_rate_pct": 31.24,
+   "pool_alpha_share_pct": 54.6131,
+   "pool_tao": 5005.429,
+   "long_ltv_max_pct": 36.1014
+  },
+  {
+   "netuid": 107,
+   "root_proportion_pct": 26.3399,
+   "base_rate_pct": 52.68,
+   "pool_alpha_share_pct": 31.758,
+   "pool_tao": 17932.71,
+   "long_ltv_max_pct": 17.7343
+  },
+  {
+   "netuid": 108,
+   "root_proportion_pct": 63.484,
+   "base_rate_pct": 126.97,
+   "pool_alpha_share_pct": 29.0607,
+   "pool_tao": 345.54,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 109,
+   "root_proportion_pct": 96.969,
+   "base_rate_pct": 193.94,
+   "pool_alpha_share_pct": 100.0,
+   "pool_tao": 134.959,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 110,
+   "root_proportion_pct": 19.2778,
+   "base_rate_pct": 38.56,
+   "pool_alpha_share_pct": 11.3888,
+   "pool_tao": 13360.172,
+   "long_ltv_max_pct": 5.1643
+  },
+  {
+   "netuid": 111,
+   "root_proportion_pct": 15.7667,
+   "base_rate_pct": 31.53,
+   "pool_alpha_share_pct": 27.9305,
+   "pool_tao": 4941.114,
+   "long_ltv_max_pct": 15.1366
+  },
+  {
+   "netuid": 112,
+   "root_proportion_pct": 19.2936,
+   "base_rate_pct": 38.59,
+   "pool_alpha_share_pct": 19.254,
+   "pool_tao": 7609.524,
+   "long_ltv_max_pct": 9.6634
+  },
+  {
+   "netuid": 113,
+   "root_proportion_pct": 81.8047,
+   "base_rate_pct": 163.61,
+   "pool_alpha_share_pct": 24.6661,
+   "pool_tao": 746.294,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 114,
+   "root_proportion_pct": 25.5598,
+   "base_rate_pct": 51.12,
+   "pool_alpha_share_pct": 20.066,
+   "pool_tao": 10848.553,
+   "long_ltv_max_pct": 10.1525
+  },
+  {
+   "netuid": 115,
+   "root_proportion_pct": 21.537,
+   "base_rate_pct": 43.07,
+   "pool_alpha_share_pct": 44.8899,
+   "pool_tao": 2918.569,
+   "long_ltv_max_pct": 27.6264
+  },
+  {
+   "netuid": 116,
+   "root_proportion_pct": 59.5214,
+   "base_rate_pct": 119.04,
+   "pool_alpha_share_pct": 20.1615,
+   "pool_tao": 2298.002,
+   "long_ltv_max_pct": 10.2103
+  },
+  {
+   "netuid": 117,
+   "root_proportion_pct": 22.601,
+   "base_rate_pct": 45.2,
+   "pool_alpha_share_pct": 24.6634,
+   "pool_tao": 4343.849,
+   "long_ltv_max_pct": 13.0103
+  },
+  {
+   "netuid": 118,
+   "root_proportion_pct": 21.5829,
+   "base_rate_pct": 43.17,
+   "pool_alpha_share_pct": 43.6688,
+   "pool_tao": 3575.274,
+   "long_ltv_max_pct": 26.6364
+  },
+  {
+   "netuid": 119,
+   "root_proportion_pct": 22.3774,
+   "base_rate_pct": 44.75,
+   "pool_alpha_share_pct": 44.2442,
+   "pool_tao": 2682.782,
+   "long_ltv_max_pct": 27.101
+  },
+  {
+   "netuid": 120,
+   "root_proportion_pct": 17.092,
+   "base_rate_pct": 34.18,
+   "pool_alpha_share_pct": 39.1752,
+   "pool_tao": 73102.549,
+   "long_ltv_max_pct": 23.1227
+  },
+  {
+   "netuid": 121,
+   "root_proportion_pct": 16.916,
+   "base_rate_pct": 33.83,
+   "pool_alpha_share_pct": 33.6905,
+   "pool_tao": 5164.926,
+   "long_ltv_max_pct": 19.0916
+  },
+  {
+   "netuid": 122,
+   "root_proportion_pct": 37.6152,
+   "base_rate_pct": 75.23,
+   "pool_alpha_share_pct": 27.3686,
+   "pool_tao": 1051.124,
+   "long_ltv_max_pct": 14.7651
+  },
+  {
+   "netuid": 123,
+   "root_proportion_pct": 16.9309,
+   "base_rate_pct": 33.86,
+   "pool_alpha_share_pct": 59.8343,
+   "pool_tao": 4642.758,
+   "long_ltv_max_pct": 41.1357
+  },
+  {
+   "netuid": 124,
+   "root_proportion_pct": 15.7024,
+   "base_rate_pct": 31.4,
+   "pool_alpha_share_pct": 29.8495,
+   "pool_tao": 10728.937,
+   "long_ltv_max_pct": 16.4242
+  },
+  {
+   "netuid": 125,
+   "root_proportion_pct": 16.8266,
+   "base_rate_pct": 33.65,
+   "pool_alpha_share_pct": 49.9377,
+   "pool_tao": 4323.97,
+   "long_ltv_max_pct": 31.8895
+  },
+  {
+   "netuid": 126,
+   "root_proportion_pct": 28.8483,
+   "base_rate_pct": 57.7,
+   "pool_alpha_share_pct": 26.3351,
+   "pool_tao": 2093.781,
+   "long_ltv_max_pct": 14.0881
+  },
+  {
+   "netuid": 127,
+   "root_proportion_pct": 17.405,
+   "base_rate_pct": 34.81,
+   "pool_alpha_share_pct": 28.3928,
+   "pool_tao": 2898.139,
+   "long_ltv_max_pct": 15.4441
+  },
+  {
+   "netuid": 128,
+   "root_proportion_pct": 16.9167,
+   "base_rate_pct": 33.83,
+   "pool_alpha_share_pct": 30.0815,
+   "pool_tao": 4019.924,
+   "long_ltv_max_pct": 16.5819
+  },
+  {
+   "netuid": 129,
+   "root_proportion_pct": 86.9129,
+   "base_rate_pct": 173.83,
+   "pool_alpha_share_pct": 39.6237,
+   "pool_tao": 225.306,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 130,
+   "root_proportion_pct": 89.4073,
+   "base_rate_pct": 178.81,
+   "pool_alpha_share_pct": 24.0688,
+   "pool_tao": 219.062,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 131,
+   "root_proportion_pct": 92.8763,
+   "base_rate_pct": 185.75,
+   "pool_alpha_share_pct": 35.6184,
+   "pool_tao": 164.822,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 132,
+   "root_proportion_pct": 91.9719,
+   "base_rate_pct": 183.94,
+   "pool_alpha_share_pct": 44.1092,
+   "pool_tao": 176.96,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 133,
+   "root_proportion_pct": 93.4462,
+   "base_rate_pct": 186.89,
+   "pool_alpha_share_pct": 41.922,
+   "pool_tao": 152.5,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 134,
+   "root_proportion_pct": 96.419,
+   "base_rate_pct": 192.84,
+   "pool_alpha_share_pct": 100.0,
+   "pool_tao": 162.339,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 135,
+   "root_proportion_pct": 94.8946,
+   "base_rate_pct": 189.79,
+   "pool_alpha_share_pct": 30.2209,
+   "pool_tao": 437.699,
+   "long_ltv_max_pct": null
+  },
+  {
+   "netuid": 136,
+   "root_proportion_pct": 95.6581,
+   "base_rate_pct": 191.32,
+   "pool_alpha_share_pct": 100.0,
+   "pool_tao": 194.18,
+   "long_ltv_max_pct": null
+  }
+ ]
+}

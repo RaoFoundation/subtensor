@@ -101,6 +101,25 @@ Reads are free, unsigned, and safe to call at any time. Each CLI command is `btc
 | [`lease`](/docs/query/lease) | A subnet lease by id (beneficiary, emissions share, end block, netuid, cost), or None. |
 | [`leases`](/docs/query/leases) | Every subnet lease on the network. |
 
+## Lending
+
+| Query | Summary |
+| --- | --- |
+| [`buy-long-position`](/docs/query/buy-long-position) | The buying long a coldkey holds on a subnet, or None. |
+| [`buy-long-positions`](/docs/query/buy-long-positions) | Every buying long a coldkey holds. Each is as `buy_long_position` gives it. |
+| [`lending-market`](/docs/query/lending-market) | A subnet's lending market: its pool, what is borrowed, the room left, and the rates. |
+| [`lending-params`](/docs/query/lending-params) | Whether shorts and longs may open, and every lending parameter in force. |
+| [`long-position`](/docs/query/long-position) | The long a coldkey holds on a subnet, or None. |
+| [`long-positions`](/docs/query/long-positions) | Every long a coldkey holds, on every subnet. Each is as `long_position` gives it. |
+| [`quote-close-buy-long`](/docs/query/quote-close-buy-long) | What closing a coldkey's buying long would do now. |
+| [`quote-close-long`](/docs/query/quote-close-long) | What closing a coldkey's long would do now. |
+| [`quote-close-short`](/docs/query/quote-close-short) | What closing a coldkey's short would do now. |
+| [`quote-open-buy-long`](/docs/query/quote-open-buy-long) | What a buying long that borrows `amount_tao` would do now. |
+| [`quote-open-long`](/docs/query/quote-open-long) | What a long that borrows `amount_tao` would do now, and the collateral it needs. |
+| [`quote-open-short`](/docs/query/quote-open-short) | What a short of `amount_alpha` would do now, and the collateral it needs. |
+| [`short-position`](/docs/query/short-position) | The short a coldkey holds on a subnet, or None. |
+| [`short-positions`](/docs/query/short-positions) | Every short a coldkey holds, on every subnet. Each is as `short_position` gives it. |
+
 ## Locks & conviction
 
 | Query | Summary |

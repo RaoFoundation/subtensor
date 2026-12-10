@@ -354,6 +354,24 @@
         }
       ]
     },
+    "AlphaSupplyCap": {
+      "code": "limit_exceeded",
+      "description": "The mint of `open_short` would take the subnet's alpha issuance past 21,000,000 alpha. Compare `q` with the room left under the cap (`SubnetAlphaIn` plus `SubnetAlphaOut` plus the protocol alpha) and open a smaller short.",
+      "docs_url": "/docs/errors/chain/AlphaSupplyCap",
+      "markdown_url": "/llms.mdx/docs/errors/chain/AlphaSupplyCap/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 610,
+          "url": "/code/pallets/lending/src/lib.rs#L610",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "AlreadyApproved": {
       "code": "already_exists",
       "description": "The sender has already approved this multisig call, so a repeat approval is redundant. Check the `Multisigs` entry for the call hash: the sender's account already appears in its `approvals` list.",
@@ -777,6 +795,24 @@
         }
       ]
     },
+    "BelowMinNotional": {
+      "code": "invalid_argument",
+      "description": "The position is too small. For a short, `q` times the pool's spot price at the start of the block is below `min_notional` of `Lending.LendingParamsStore`; a buy earlier in the same block does not raise that price. The `quote_open_short` runtime API gives the size as `notional`, on the pool as it is when the quote runs. For a long, `lifted_tao` is below `min_notional`. Open a larger position.",
+      "docs_url": "/docs/errors/chain/BelowMinNotional",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BelowMinNotional/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 616,
+          "url": "/code/pallets/lending/src/lib.rs#L616",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "BeneficiaryDoesNotOwnHotkey": {
       "code": "not_authorized",
       "description": "When ending a subnet lease, the hotkey passed for the ownership handover is not owned by the lease's beneficiary coldkey. Check the `Owner` storage for that hotkey and pass a hotkey the beneficiary coldkey actually owns.",
@@ -936,6 +972,42 @@
           "line": 495,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L495",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "BuyBackUnderfilled": {
+      "code": "insufficient_liquidity",
+      "description": "The short's buy-back paid the rounded-up pool cost plus its safety margin, and the swap still returned less alpha than the short owes. The close is refused and nothing is kept: the position, the locked TAO and the pool are unchanged. Retry the close. Alpha above the amount owed is not returned to the holder; it stays in the pool.",
+      "docs_url": "/docs/errors/chain/BuyBackUnderfilled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BuyBackUnderfilled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 659,
+          "url": "/code/pallets/lending/src/lib.rs#L659",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "BuyLongingDisabled": {
+      "code": "disabled",
+      "description": "`open_buy_long` was called while the `Lending.IsBuyLongingEnabled` switch is off. Root sets it with `set_is_buy_longing_enabled`. Only new opens stop: an open buying long still closes, pays interest, expires and settles. Shorts and borrows have their own switches. `btcli lending params` shows the switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block. Retry in the next block.",
+      "docs_url": "/docs/errors/chain/BuyLongingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BuyLongingDisabled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 655,
+          "url": "/code/pallets/lending/src/lib.rs#L655",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -1209,6 +1281,24 @@
         }
       ]
     },
+    "CloseInsolvent": {
+      "code": "insufficient_balance",
+      "description": "The short cannot pay for its close: its proceeds and collateral cannot pay for the buy-back of its alpha at the current pool price. A close is paid from the locked TAO only, never from the free balance, and it is all or nothing, so the short stays open until the price falls enough or its collateral runs out. The buy-back price includes a safety margin on the rounded-up pool cost. Once the chain has tried to close it, at a random block of the day after its longest duration, it pays the highest rate, and the chain tries the full close again at each interest charge, until the close can be paid or the short defaults. Collateral is fixed at the open and cannot be added. A buying long fails with this error at its close when all its locked alpha would sell for less than the TAO it borrowed, or when the pool takes only a part of that sale: the buying long stays open until the price rises enough or it defaults. A borrow (`close_long`) never fails with this error.",
+      "docs_url": "/docs/errors/chain/CloseInsolvent",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CloseInsolvent/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 636,
+          "url": "/code/pallets/lending/src/lib.rs#L636",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "CodeInUse": {
       "code": "invalid_argument",
       "description": "`remove_code` was refused because at least one contract instance still references the code hash. Check the code's reference count and terminate or `set_code` the contracts using it before removal.",
@@ -1376,6 +1466,24 @@
           "path": "pallets/subtensor/src/macros/errors.rs",
           "line": 297,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L297",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "ColdkeySwapDestinationHasLendingPositions": {
+      "code": "already_exists",
+      "description": "The destination coldkey of a coldkey swap holds an open lending position (a short or a long). Such a destination is refused, whatever the source coldkey holds: at `announce_coldkey_swap_v2`, which names the destination, and when the swap is carried out, where the whole swap reverts and nothing moves. Read `Lending.HolderPositions` for the destination. Close the destination's positions, or choose a destination that holds none.",
+      "docs_url": "/docs/errors/chain/ColdkeySwapDestinationHasLendingPositions",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ColdkeySwapDestinationHasLendingPositions/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 520,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L520",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1704,6 +1812,24 @@
         }
       ]
     },
+    "CoverageNotMet": {
+      "code": "insufficient_balance",
+      "description": "The cover of the open is not met. For a short, the collateral plus the sale proceeds are below `cover_bps` (4 times by default) of the larger of the proceeds and `q` times the pool's spot price at the start of the block; the `quote_open_short` runtime API gives `min_collateral` for a given `q`. For a long, the cover counts alpha: `collateral_alpha` plus the alpha the lift takes out of the pool is below the dump cover of `lifted_tao`. The dump cover is the alpha that makes the pool whole if the lifted TAO never comes back and all the subnet's alpha is sold into the pool, plus the alpha that pays the most interest the long can owe; `dump_cover_bps` scales it. The open must meet the cover on the pool as it was at the start of the block and on the pool as it is now. A buying long needs the same cover; the alpha its buy adds does not count. The `quote_open_long` and `quote_open_buy_long` runtime APIs give the two sides as `lifted_alpha` and `required_alpha`: the open needs `collateral_alpha + lifted_alpha >= required_alpha`. The cover moves with the pool between the quote and the block of the open. `btcli lending short open`, `borrow open` and `long open` therefore lock a cushion on top of what the quote needs: enough for a move of up to `--rate-tolerance` (5% unless set). A larger move still rejects the open. Retry, pass a larger `--rate-tolerance`, or set your own amount with `--collateral`. A call that passes the bare minimum of the quote as its collateral fails on any move against it.",
+      "docs_url": "/docs/errors/chain/CoverageNotMet",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CoverageNotMet/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 627,
+          "url": "/code/pallets/lending/src/lib.rs#L627",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "CreateOriginNotAllowed": {
       "code": "not_authorized",
       "description": "A CREATE, or a CALL that performs a nested CREATE, was attempted from an EVM address not permitted to deploy contracts. Check whether the deploying address is in the chain's allowed-deployers list.",
@@ -1960,6 +2086,24 @@
           "line": 299,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L299",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "DissolutionInProgress": {
+      "code": "disabled",
+      "description": "The subnet is being dissolved (`SubtensorModule.SubnetState` is `PendingDissolution` or `Dissolving`). From that flag on, the dissolution alone settles the subnet's shorts and longs, so none opens or closes. Wait for the `ShortSettledOnDissolution` or `LongSettledOnDissolution` event of the position.",
+      "docs_url": "/docs/errors/chain/DissolutionInProgress",
+      "markdown_url": "/llms.mdx/docs/errors/chain/DissolutionInProgress/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 598,
+          "url": "/code/pallets/lending/src/lib.rs#L598",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3018,13 +3162,14 @@
     },
     "InsufficientBalance": {
       "code": "insufficient_balance",
-      "description": "The caller's spendable balance is below what the operation needs, whether a plain transfer, a crowdloan deposit or contribution, or a swap. Compare the account's free balance in `System.Account` (net of holds, freezes, and fees) against the amount being moved.",
+      "description": "The caller's spendable balance is below what the operation needs, whether a plain transfer, a crowdloan deposit or contribution, a swap, the collateral of a lending short (`open_short`) or the lifted TAO that `close_long` repays, each of which must leave the account's existential deposit. Compare the account's free balance in `System.Account` (net of holds, freezes, and fees) against the amount being moved.",
       "docs_url": "/docs/errors/chain/InsufficientBalance",
       "markdown_url": "/llms.mdx/docs/errors/chain/InsufficientBalance/content.md",
       "pallets": [
         "Balances",
         "Crowdloan",
-        "Swap"
+        "Swap",
+        "Lending"
       ],
       "sources": [
         {
@@ -3040,6 +3185,13 @@
           "line": 158,
           "url": "/code/pallets/swap/src/pallet/mod.rs#L158",
           "raw_url": "/code/raw/pallets/swap/src/pallet/mod.rs"
+        },
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 630,
+          "url": "/code/pallets/lending/src/lib.rs#L630",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3105,6 +3257,24 @@
         }
       ]
     },
+    "InsufficientStake": {
+      "code": "insufficient_balance",
+      "description": "`open_long` or `open_buy_long` names a hotkey on which the caller has less free alpha stake on this subnet than `collateral_alpha`. Stake that a conviction lock or a miner collateral holds does not count. Check the coldkey's stake on the hotkey and the subnet, e.g. via `btcli stake list`, and name less alpha or stake more first.",
+      "docs_url": "/docs/errors/chain/InsufficientStake",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InsufficientStake/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 651,
+          "url": "/code/pallets/lending/src/lib.rs#L651",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "InsufficientStakeForLock": {
       "code": "insufficient_balance",
       "description": "The requested lock amount exceeds the coldkey's total alpha stake on that subnet (existing locked mass included). Compare the amount against the coldkey's stake on the netuid, e.g. via `btcli stake list`, and lock less or add stake first.",
@@ -3138,6 +3308,24 @@
           "line": 225,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L225",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "InvalidAmount": {
+      "code": "invalid_argument",
+      "description": "An amount is zero or too large for the pool: the alpha `q` of `open_short` is zero, the `lifted_tao` of `open_long` or `open_buy_long` is zero, or the lift would take all of the pool's TAO or alpha. Pass a value above zero, in rao, and below the pool's reserves.",
+      "docs_url": "/docs/errors/chain/InvalidAmount",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidAmount/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 608,
+          "url": "/code/pallets/lending/src/lib.rs#L608",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3516,6 +3704,24 @@
           "line": 273,
           "url": "/code/pallets/crowdloan/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
+    "InvalidParams": {
+      "code": "invalid_argument",
+      "description": "A root parameter call (`set_short_params`, `set_long_params` or `set_lending_params`) carries a value outside its bounds or a rate cap below `apr_bps`. Nothing was written. Check each field against the bounds in `docs/lending/SPEC-v2.3.md`, section 12, and `docs/lending/SPEC-longs.md`, section 14.",
+      "docs_url": "/docs/errors/chain/InvalidParams",
+      "markdown_url": "/llms.mdx/docs/errors/chain/InvalidParams/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 638,
+          "url": "/code/pallets/lending/src/lib.rs#L638",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -3960,6 +4166,24 @@
         }
       ]
     },
+    "LendingSwapNotFilled": {
+      "code": "insufficient_liquidity",
+      "description": "A lending trade (the sale of an open or the buy-back of a close) was filled only in part by the pool, which refuses to trade past its price limit. The whole call is rolled back. Open or close a smaller amount, or wait for more pool liquidity.",
+      "docs_url": "/docs/errors/chain/LendingSwapNotFilled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LendingSwapNotFilled/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 523,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L523",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
     "LimitOrdersDisabled": {
       "code": "disabled",
       "description": "Order execution was attempted while the pallet's global switch is off. Check the `LimitOrdersEnabled` storage value; root must call `set_pallet_status` with true to enable the pallet.",
@@ -4128,6 +4352,42 @@
           "line": 333,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L333",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "LongInterestCapExceeded": {
+      "code": "limit_exceeded",
+      "description": "The open would take the lifted TAO of the subnet's open longs and buying longs (`Lending.LongLiftTotal`) past `max_long_share_bps` of the pool's TAO after the lift. The open must be within the cap on the pool as it was at the start of the block and on the pool as it is now, so a buy earlier in the same block adds no room. The `market` runtime API gives the room left on the pool now as `long_cap_room`, and `btcli lending market --netuid N` shows it. Lift less TAO or wait for other longs to end.",
+      "docs_url": "/docs/errors/chain/LongInterestCapExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LongInterestCapExceeded/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 648,
+          "url": "/code/pallets/lending/src/lib.rs#L648",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "LongingDisabled": {
+      "code": "disabled",
+      "description": "`open_long` was called while the `Lending.IsLongingEnabled` switch is off. Root sets it with `set_is_longing_enabled`. Only new opens stop: an open long still closes, pays interest, expires and settles. Shorts and buying longs have their own switches. `btcli lending params` shows the switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block. Retry in the next block.",
+      "docs_url": "/docs/errors/chain/LongingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/LongingDisabled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 644,
+          "url": "/code/pallets/lending/src/lib.rs#L644",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -4765,6 +5025,24 @@
           "line": 927,
           "url": "/code/pallets/proxy/src/lib.rs#L927",
           "raw_url": "/code/raw/pallets/proxy/src/lib.rs"
+        }
+      ]
+    },
+    "NoPosition": {
+      "code": "not_found",
+      "description": "`close_short`, `close_long`, `close_buy_long` or a close quote names a subnet on which the caller has no open position of that side. Read `Lending.Positions` (shorts), `Lending.LongPositions` (longs) or `Lending.BuyLongPositions` (buying longs) for the subnet and the coldkey, or list them with `btcli lending positions`. A position that expired, defaulted or was settled at a dissolution is already removed.",
+      "docs_url": "/docs/errors/chain/NoPosition",
+      "markdown_url": "/llms.mdx/docs/errors/chain/NoPosition/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 606,
+          "url": "/code/pallets/lending/src/lib.rs#L606",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -5438,12 +5716,13 @@
     },
     "Overflow": {
       "code": "internal",
-      "description": "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when registering a leased network, or adding to a crowdloan's `raised` amount or contributor count. Internal guard; inspect the amounts involved as this should not occur with realistic values.",
+      "description": "A checked arithmetic operation overflowed, e.g. incrementing `NextSubnetLeaseId` when registering a leased network, adding to a crowdloan's `raised` amount or contributor count, or adding the collateral of a lending short to its proceeds. Internal guard; inspect the amounts involved as this should not occur with realistic values.",
       "docs_url": "/docs/errors/chain/Overflow",
       "markdown_url": "/llms.mdx/docs/errors/chain/Overflow/content.md",
       "pallets": [
         "SubtensorModule",
-        "Crowdloan"
+        "Crowdloan",
+        "Lending"
       ],
       "sources": [
         {
@@ -5459,6 +5738,13 @@
           "line": 263,
           "url": "/code/pallets/crowdloan/src/lib.rs#L263",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        },
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 640,
+          "url": "/code/pallets/lending/src/lib.rs#L640",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -5586,6 +5872,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/PaymentOverflow/content.md",
       "pallets": [
         "EVM"
+      ]
+    },
+    "PositionExists": {
+      "code": "already_exists",
+      "description": "The caller already has a position of this side on this subnet. A coldkey holds at most one short, one long and one buying long per subnet. Read `Lending.Positions` (shorts), `Lending.LongPositions` (longs) or `Lending.BuyLongPositions` (buying longs) for the subnet and the coldkey, or list them with `btcli lending positions`. Close the position before opening another one of the same side.",
+      "docs_url": "/docs/errors/chain/PositionExists",
+      "markdown_url": "/llms.mdx/docs/errors/chain/PositionExists/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 602,
+          "url": "/code/pallets/lending/src/lib.rs#L602",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
       ]
     },
     "PqAuraSlotNotInFuture": {
@@ -6299,6 +6603,42 @@
         }
       ]
     },
+    "ShortInterestCapExceeded": {
+      "code": "limit_exceeded",
+      "description": "The open would take the proceeds of the subnet's open shorts (`Lending.ShortProceedsTotal`) past `max_short_share_bps` of the pool's TAO at the start of the block, less the proceeds of this short. A buy earlier in the same block does not add room. The `market` runtime API gives the room left as `cap_room`, and `btcli lending market --netuid N` shows it. Open a smaller short or wait for other shorts to end.",
+      "docs_url": "/docs/errors/chain/ShortInterestCapExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ShortInterestCapExceeded/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 620,
+          "url": "/code/pallets/lending/src/lib.rs#L620",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
+    "ShortingDisabled": {
+      "code": "disabled",
+      "description": "`open_short` was called while the `Lending.IsShortingEnabled` switch is off. Root sets it with `set_is_shorting_enabled`. Only new opens stop: an open short still closes, pays interest, expires and settles. Longs have their own switch. `btcli lending params` shows both switches. The error also comes in the block in which root turned on the first switch of the pallet: the chain has no record of the pool at the start of that block, which the checks of an open read. Retry in the next block.",
+      "docs_url": "/docs/errors/chain/ShortingDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/ShortingDisabled/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 595,
+          "url": "/code/pallets/lending/src/lib.rs#L595",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
+      ]
+    },
     "SignatoriesOutOfOrder": {
       "code": "invalid_argument",
       "description": "The `other_signatories` list is not sorted in strictly ascending account order, which the multisig pallet requires for a canonical account derivation. Sort the list and remove duplicates before resubmitting.",
@@ -6306,6 +6646,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/SignatoriesOutOfOrder/content.md",
       "pallets": [
         "Multisig"
+      ]
+    },
+    "SlippageExceeded": {
+      "code": "insufficient_liquidity",
+      "description": "The trade is worse than the caller's bound. For `open_short`, the sale of the minted alpha pays less than `min_tao_out`. For `close_short`, the buy-back of the alpha costs more than `max_tao_in`, or the pool cannot sell that much alpha at any price. Call the `quote_open_short` or `quote_close_short` runtime API for the current amounts and set the bound from them. `btcli lending short open` and `short close` set it from the quote and `--rate-tolerance`; retry, or pass a larger tolerance. For `open_buy_long`, the buy returns less alpha than `min_alpha_out`; the `quote_open_buy_long` runtime API gives the alpha the buy returns now.",
+      "docs_url": "/docs/errors/chain/SlippageExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SlippageExceeded/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 613,
+          "url": "/code/pallets/lending/src/lib.rs#L613",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
       ]
     },
     "SlippageTooHigh": {
@@ -6351,6 +6709,24 @@
       "markdown_url": "/llms.mdx/docs/errors/chain/SpecVersionNeedsToIncrease/content.md",
       "pallets": [
         "System"
+      ]
+    },
+    "StableSubnetNotAllowed": {
+      "code": "disabled",
+      "description": "`open_short`, `open_long` or `open_buy_long` targets a stable one-for-one subnet (`SubtensorModule.SubnetMechanism` is zero). No lending position can open on such a pool, and its open quote fails with the same error. Choose a dynamic-mechanism subnet with `btcli lending market --netuid N`.",
+      "docs_url": "/docs/errors/chain/StableSubnetNotAllowed",
+      "markdown_url": "/llms.mdx/docs/errors/chain/StableSubnetNotAllowed/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 661,
+          "url": "/code/pallets/lending/src/lib.rs#L661",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+        }
       ]
     },
     "StakeTooLowForRoot": {
@@ -6557,6 +6933,24 @@
           "line": 178,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L178",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "SubnetNotInEmission": {
+      "code": "disabled",
+      "description": "An `open_short`, `open_long` or `open_buy_long` targets root, or a short targets a subnet before `start_call`: root has no lending pool, and a short needs the first-emission block. Check `FirstEmissionBlockNumber` and choose a started dynamic subnet with `btcli lending market --netuid N`. Stable one-for-one pools use `StableSubnetNotAllowed`; subtoken and registration flags do not gate an open.",
+      "docs_url": "/docs/errors/chain/SubnetNotInEmission",
+      "markdown_url": "/llms.mdx/docs/errors/chain/SubnetNotInEmission/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 600,
+          "url": "/code/pallets/lending/src/lib.rs#L600",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },
@@ -6953,6 +7347,24 @@
           "line": 242,
           "url": "/code/pallets/shield/src/lib.rs#L242",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
+        }
+      ]
+    },
+    "TooManyPositions": {
+      "code": "limit_exceeded",
+      "description": "The caller already holds the most positions one coldkey may hold, shorts and longs together: the `Lending.MaxPositionsPerHolder` constant. Read `Lending.HolderPositions` for the coldkey, or list its positions with `btcli lending positions`, and close a position first.",
+      "docs_url": "/docs/errors/chain/TooManyPositions",
+      "markdown_url": "/llms.mdx/docs/errors/chain/TooManyPositions/content.md",
+      "pallets": [
+        "Lending"
+      ],
+      "sources": [
+        {
+          "pallet": "Lending",
+          "path": "pallets/lending/src/lib.rs",
+          "line": 604,
+          "url": "/code/pallets/lending/src/lib.rs#L604",
+          "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
     },

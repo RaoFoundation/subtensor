@@ -1,0 +1,152 @@
+/* Long call names have no spaces. Let them break so that a narrow screen does not
+   get a page that is wider than its viewport. Code blocks keep their own scrolling. */
+.page :not(pre) > code {
+  overflow-wrap: anywhere;
+}
+
+/* The shared section style spaces its children 52px apart, which suits a page of a few
+   paragraphs. This page is a long reference document, so its text sits in blocks with
+   tighter spacing and a ragged right edge. */
+.page section + section {
+  gap: 28px;
+  width: 100%;
+}
+
+.prose {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+}
+
+.prose p {
+  margin: 0;
+}
+
+.prose strong {
+  font-weight: 600;
+}
+
+.subhead {
+  font-family: 'FiraCode';
+  font-size: 12px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 10px 0 0;
+  text-align: left;
+  width: 100%;
+}
+
+ul.bullets {
+  list-style-type: disc;
+}
+
+ul.bullets,
+ol.ordered {
+  text-align: left;
+  margin: 0 10px;
+}
+
+ul.bullets strong,
+ol.ordered strong {
+  font-weight: 600;
+}
+
+.table_scroller {
+  width: 100%;
+  max-width: calc(100vw - 64px);
+  overflow-x: auto;
+}
+
+.table_scroller table {
+  min-width: 560px;
+}
+
+.table_scroller td,
+.table_scroller th {
+  vertical-align: top;
+}
+
+.table_scroller td strong {
+  font-weight: 600;
+}
+
+.number {
+  white-space: nowrap;
+}
+
+.formula {
+  font-family: 'FiraCode';
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.7;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 18px;
+  background: rgba(41, 41, 41, 0.04);
+  border: 1px solid rgba(41, 41, 41, 0.12);
+  text-align: left;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.callout {
+  width: 100%;
+  box-sizing: border-box;
+  border-left: 3px solid #d15168;
+  background: rgba(209, 81, 104, 0.06);
+  padding: 14px 18px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.callout p {
+  margin: 0;
+}
+
+.callout strong {
+  font-weight: 600;
+}
+
+.callout_title {
+  font-family: 'FiraCode';
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.figure {
+  width: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.figure img {
+  width: 100%;
+  height: auto;
+  border: 1px solid rgba(41, 41, 41, 0.12);
+}
+
+.figure figcaption {
+  max-width: 760px;
+}
+
+.contents {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}

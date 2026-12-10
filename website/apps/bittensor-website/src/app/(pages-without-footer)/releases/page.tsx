@@ -23,6 +23,15 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v502',
+    date: 'Proposed',
+    title: 'Runtime',
+    summary:
+      'Raises the runtime spec to 502 and adds the Lending pallet for shorts, longs, and ' +
+      'buying longs on subnet alpha, all switched off at launch.',
+    href: '/releases/v502-upgrade',
+  },
+  {
     tag: 'v501',
     date: 'Proposed',
     title: 'Runtime and Python SDK',

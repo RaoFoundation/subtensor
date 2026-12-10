@@ -747,7 +747,13 @@ impl<T: Config> Pallet<T> {
                     let mut staking_hotkeys = StakingHotkeys::<T>::get(coldkey);
                     weight.saturating_accrue(T::DbWeight::get().reads(1));
                     if staking_hotkeys.contains(old_hotkey) {
-                        staking_hotkeys.retain(|hk| *hk != *old_hotkey && *hk != *new_hotkey);
+                        // The old hotkey stays listed while an open long of the coldkey
+                        // uses it: the long does not follow the swap.
+                        let used_by_a_long = T::Lending::uses_staking_hotkey(coldkey, old_hotkey);
+                        weight.saturating_accrue(T::DbWeight::get().reads(1));
+                        staking_hotkeys.retain(|hk| {
+                            (*hk != *old_hotkey || used_by_a_long) && *hk != *new_hotkey
+                        });
                         if !staking_hotkeys.contains(new_hotkey) {
                             staking_hotkeys.push(new_hotkey.clone());
                         }

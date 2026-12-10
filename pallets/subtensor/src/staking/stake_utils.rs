@@ -50,13 +50,10 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    pub fn update_moving_price(netuid: NetUid) {
-        let Some(first_emission_block) = FirstEmissionBlockNumber::<T>::get(netuid) else {
-            // Basket price protection needs a live fast anchor even before start_call.
-            // The slow emission/pruning EMA must not accumulate a pre-start history.
-            Self::update_fast_moving_price(netuid);
-            return;
-        };
+    /// The weight of the new price in the next step of the subnet's slow price average.
+    /// `None` before the subnet's start call: its slow average does not advance then.
+    pub fn moving_price_step(netuid: NetUid) -> Option<U64F64> {
+        let first_emission_block = FirstEmissionBlockNumber::<T>::get(netuid)?;
         let blocks_since_start_call = U64F64::saturating_from_num({
             // start_call records the following block as the first emission block.
             let start_call_block = first_emission_block.saturating_sub(1);
@@ -70,9 +67,20 @@ impl<T: Config> Pallet<T> {
         // by half.
         let halving_time = EMAPriceHalvingBlocks::<T>::get(netuid);
         let current_ma_unsigned = U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get());
-        let alpha: U64F64 = current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
-            blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
-        ));
+        Some(
+            current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
+                blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
+            )),
+        )
+    }
+
+    pub fn update_moving_price(netuid: NetUid) {
+        let Some(alpha) = Self::moving_price_step(netuid) else {
+            // Basket price protection needs a live fast anchor even before start_call.
+            // The slow emission/pruning EMA must not accumulate a pre-start history.
+            Self::update_fast_moving_price(netuid);
+            return;
+        };
         // Because alpha = b / (b + h), where b and h > 0, alpha < 1, so 1 - alpha > 0.
         // We can use unsigned type here: U96F32
         let one_minus_alpha: U64F64 = U64F64::saturating_from_num(1.0).saturating_sub(alpha);
@@ -960,11 +968,15 @@ impl<T: Config> Pallet<T> {
             || DeferredBasketDebts::<T>::contains_key(hotkey, coldkey)
             || DeferredBasketCashClaimed::<T>::get(hotkey, coldkey) != 0
             || AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(_, target)| target == *hotkey)
+            // An open long of the coldkey took its collateral from the stake on this
+            // hotkey and returns it there.
+            || T::Lending::uses_staking_hotkey(coldkey, hotkey)
     }
 
     /// Remove a staking-hotkey association once the pair has no alpha keys left anywhere.
     ///
-    /// A non-zero basket watermark also keeps the association alive. In particular, an
+    /// A non-zero basket watermark also keeps the association alive, and so does an open
+    /// long whose collateral came from the stake on the hotkey. In particular, an
     /// unstaked root claimant can have a negative watermark representing basket shares that
     /// still need to be claimed or moved during a coldkey swap.
     pub(crate) fn maybe_remove_staking_hotkey(hotkey: &T::AccountId, coldkey: &T::AccountId) {

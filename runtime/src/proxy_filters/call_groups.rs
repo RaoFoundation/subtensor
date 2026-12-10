@@ -18,6 +18,7 @@ use pallet_ethereum::Call as EthereumCall;
 use pallet_evm::Call as EvmCall;
 use pallet_grandpa::Call as GrandpaCall;
 use pallet_hashed_accounts::Call as HashedAccountsCall;
+use pallet_lending::Call as LendingCall;
 use pallet_limit_orders::Call as LimitOrdersCall;
 use pallet_multisig::Call as MultisigCall;
 use pallet_pq_keys::Call as PqKeysCall;
@@ -220,6 +221,36 @@ call_filter_group!(
         RuntimeCall::LimitOrders(LimitOrdersCall::cancel_order),
         RuntimeCall::LimitOrders(LimitOrdersCall::set_pallet_status),
         RuntimeCall::LimitOrders(LimitOrdersCall::prune_linked_output),
+    ]
+);
+
+// Operating lending positions. These move the principal's TAO into position custody, open
+// short exposure, or take the principal's stake as collateral and pay lifted TAO to its free
+// balance, so no restricted proxy grants them: only `Any` reaches them.
+call_filter_group!(
+    LendingCalls,
+    [
+        RuntimeCall::Lending(LendingCall::open_short),
+        RuntimeCall::Lending(LendingCall::close_short),
+        RuntimeCall::Lending(LendingCall::open_long),
+        RuntimeCall::Lending(LendingCall::close_long),
+        RuntimeCall::Lending(LendingCall::open_buy_long),
+        RuntimeCall::Lending(LendingCall::close_buy_long),
+    ]
+);
+
+// Lending's root calls. Inventory-only: every one needs `ensure_root`, and no restricted
+// proxy lists them.
+call_filter_group!(
+    LendingRootCalls,
+    [
+        RuntimeCall::Lending(LendingCall::set_is_shorting_enabled),
+        RuntimeCall::Lending(LendingCall::set_short_params),
+        RuntimeCall::Lending(LendingCall::set_lending_params),
+        RuntimeCall::Lending(LendingCall::set_is_longing_enabled),
+        RuntimeCall::Lending(LendingCall::set_long_params),
+        RuntimeCall::Lending(LendingCall::set_is_buy_longing_enabled),
+        RuntimeCall::Lending(LendingCall::set_short_funding),
     ]
 );
 
@@ -966,6 +997,8 @@ type WholesalePalletCalls = (
     EvmCalls,
     CrowdloanCalls,
     ContractsCalls,
+    LendingCalls,
+    LendingRootCalls,
 );
 
 // Balances + pallet-subtensor, split by proxy membership.
