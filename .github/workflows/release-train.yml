@@ -165,7 +165,7 @@ jobs:
     needs: build
     runs-on: [self-hosted, fireactions-turbo-8]
     environment: devnet # no required reviewers → automatic
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -191,8 +191,14 @@ jobs:
 
       # Install without the deploy seed in scope, so dependency build code
       # cannot read the sudo-capable chain key.
+      # The deploy only needs signing and call encoding; skip bittensor-core's
+      # default RISC Zero prover, which alone takes ~16 min to compile uncached.
+      # pyo3/extension-module is listed because CLI features replace the
+      # pyproject [tool.maturin] features.
       - name: Install Python SDK
         if: steps.guard.outputs.should_deploy == 'true'
+        env:
+          MATURIN_PEP517_ARGS: --no-default-features --features ledger,pyo3/extension-module
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/uv"
