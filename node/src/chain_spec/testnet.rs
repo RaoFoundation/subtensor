@@ -53,7 +53,7 @@ pub fn finney_testnet_config() -> Result<ChainSpec, String> {
     )
     .with_name("Bittensor")
     .with_boot_nodes(vec![
-        "/dns/bootnode.test.chain.opentensor.ai/tcp/30333/p2p/12D3KooWPM4mLcKJGtyVtkggqdG84zWrd7Rij6PGQDoijh1X86Vr"
+        "/ip4/84.32.55.73/tcp/30333/p2p/12D3KooWARkNu5N7NN89GkmCgRm6f8TR1HPge9cxjTFaxvApieoj"
             .parse()
             .unwrap(),
     ])
