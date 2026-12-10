@@ -40,6 +40,7 @@
     "BasketHasNoWeights",
     "BasketLiquidityCapExceeded",
     "BasketMinOutNotMet",
+    "BasketOriginEmissionDisabled",
     "BasketSameSubnet",
     "BasketSwapBatchEmpty",
     "BasketTradingDisabled",

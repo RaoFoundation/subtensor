@@ -2850,10 +2850,25 @@ pub mod pallet {
     /// (incentive) emission that was withheld from miners during emission distribution
     /// because the recipient hotkey is owned by the subnet owner (immune key). Counts
     /// emission that is either recycled or burned, so the value is independent of the
-    /// subnet's RecycleOrBurn configuration.
+    /// subnet's RecycleOrBurn configuration. Recorded for observability and to drive
+    /// the automatic emission-weight update; it does **not** scale the subnet's share
+    /// of chain emission.
     #[pallet::storage]
     pub type MinerBurned<T> =
         StorageMap<_, Identity, NetUid, U96F32, ValueQuery, DefaultMinerBurned<T>>;
+
+    /// Parts of `u64::MAX` last moved from the miner slot into the burn slot by
+    /// `sync_emission_weights_from_miner_withheld`. Cleared and reapplied each
+    /// tempo that actually distributes miner incentive, so a stable withhold
+    /// rate does not ratchet the vector.
+    #[pallet::storage]
+    pub type MinerBurnedAutoBurn<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// Parts of `u64::MAX` last moved from the miner slot into the recycle slot
+    /// by `sync_emission_weights_from_miner_withheld`. Same undo/reapply rule as
+    /// `MinerBurnedAutoBurn`.
+    #[pallet::storage]
+    pub type MinerBurnedAutoRecycle<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// MAP ( netuid ) --> blocks_since_last_step, capped at the subnet's `tempo + 1`
     #[pallet::storage]

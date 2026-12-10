@@ -705,6 +705,13 @@
         }
       ]
     },
+    "BasketOriginEmissionDisabled": {
+      "code": "disabled",
+      "description": "`swap_basket` tried to sell a holding whose subnet has TAO emission off (`SubnetEmissionEnabled` is false). Root baskets may not sell that alpha into another subnet (or into root cash) while emission is off; the holding stays in the fund until root turns emission back on. Claiming the basket to root TAO is unchanged.",
+      "docs_url": "/docs/errors/chain/BasketOriginEmissionDisabled",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BasketOriginEmissionDisabled/content.md",
+      "pallets": []
+    },
     "BasketSameSubnet": {
       "code": "invalid_argument",
       "description": "`swap_basket` was called with the same origin and destination netuid. A basket trade sells one holding to buy another; pick two different subnets (netuid 0 is the fund's TAO cash slot).",
@@ -923,7 +930,7 @@
     },
     "BurnEmissionMustBeZero": {
       "code": "policy_violation",
-      "description": "Deprecated. Slot 0 (burn) may now be non-zero; burn and recycle together may be at most 33% (`BurnRecycleEmissionAboveMaximum`).",
+      "description": "Deprecated. Slot 0 (burn) may be any share. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/BurnEmissionMustBeZero",
       "markdown_url": "/llms.mdx/docs/errors/chain/BurnEmissionMustBeZero/content.md",
       "pallets": [
@@ -933,8 +940,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 436,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L436",
+          "line": 435,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L435",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -959,7 +966,7 @@
     },
     "BurnRecycleEmissionAboveMaximum": {
       "code": "policy_violation",
-      "description": "Slots 0 (burn) and 1 (recycle) of the emission weight vector together exceed the 33% ceiling. Burn destroys alpha but still counts toward issuance; recycle removes alpha from `SubnetAlphaOut` and `TotalAlphaIssuance`. Lower burn and/or recycle so their sum is at most 0.33.",
+      "description": "Deprecated. Slots 0 (burn) and 1 (recycle) of the emission weight vector may take any combined share so teams can burn or recycle miner emission. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/BurnRecycleEmissionAboveMaximum",
       "markdown_url": "/llms.mdx/docs/errors/chain/BurnRecycleEmissionAboveMaximum/content.md",
       "pallets": [
@@ -969,8 +976,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 495,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L495",
+          "line": 494,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L494",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1482,8 +1489,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 520,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L520",
+          "line": 519,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L519",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1500,8 +1507,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 469,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L469",
+          "line": 467,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L467",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -1518,8 +1525,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 467,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L467",
+          "line": 465,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L465",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2272,8 +2279,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 497,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L497",
+          "line": 496,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L496",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2362,8 +2369,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 461,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L461",
+          "line": 459,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L459",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2650,8 +2657,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 492,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L492",
+          "line": 490,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L490",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2668,8 +2675,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 486,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L486",
+          "line": 484,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L484",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2686,8 +2693,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 479,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L479",
+          "line": 477,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L477",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2704,8 +2711,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 481,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L481",
+          "line": 479,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L479",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2722,8 +2729,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 483,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L483",
+          "line": 481,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L481",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2740,8 +2747,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 475,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L475",
+          "line": 473,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L473",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2758,8 +2765,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 499,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L499",
+          "line": 498,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L498",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2776,8 +2783,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 506,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L506",
+          "line": 505,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L505",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -2794,8 +2801,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 502,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L502",
+          "line": 501,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L501",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3001,8 +3008,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 471,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L471",
+          "line": 469,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L469",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3019,8 +3026,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 514,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L514",
+          "line": 513,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L513",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -3207,8 +3214,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 490,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L490",
+          "line": 488,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L488",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4160,8 +4167,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 446,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L446",
+          "line": 444,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L444",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4178,8 +4185,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 523,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L523",
+          "line": 522,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L522",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4661,7 +4668,7 @@
     },
     "MinerEmissionBelowMinimum": {
       "code": "policy_violation",
-      "description": "Slot 4 (miner) of the emission weight vector is below the 33% floor. Miner incentive must receive at least 0.33 of block emission; raise the miner share (or lower the owner/validator shares that crowd it out).",
+      "description": "Deprecated. Slot 4 (miner) of the emission weight vector may be zero so teams can burn or recycle miner emission. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/MinerEmissionBelowMinimum",
       "markdown_url": "/llms.mdx/docs/errors/chain/MinerEmissionBelowMinimum/content.md",
       "pallets": [
@@ -4671,8 +4678,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 459,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L459",
+          "line": 457,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L457",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -4860,8 +4867,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 516,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L516",
+          "line": 515,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L515",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -5348,8 +5355,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 488,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L488",
+          "line": 486,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L486",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -5366,8 +5373,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 510,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L510",
+          "line": 509,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L509",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -5760,8 +5767,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 442,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L442",
+          "line": 440,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L440",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6092,7 +6099,7 @@
     },
     "RecycleEmissionMustBeZero": {
       "code": "policy_violation",
-      "description": "Deprecated. Slot 1 (recycle) may now be non-zero; burn and recycle together may be at most 33% (`BurnRecycleEmissionAboveMaximum`).",
+      "description": "Deprecated. Slot 1 (recycle) may be any share. Kept so SCALE error indices stay stable.",
       "docs_url": "/docs/errors/chain/RecycleEmissionMustBeZero",
       "markdown_url": "/llms.mdx/docs/errors/chain/RecycleEmissionMustBeZero/content.md",
       "pallets": [
@@ -6102,8 +6109,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 439,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L439",
+          "line": 437,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L437",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -6561,8 +6568,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 508,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L508",
+          "line": 507,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L507",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7082,8 +7089,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 473,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L473",
+          "line": 471,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L471",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7299,8 +7306,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 477,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L477",
+          "line": 475,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L475",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7317,8 +7324,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 504,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L504",
+          "line": 503,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L503",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7497,8 +7504,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 512,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L512",
+          "line": 511,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L511",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7903,8 +7910,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 449,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L449",
+          "line": 447,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L447",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
@@ -7921,8 +7928,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 456,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L456",
+          "line": 454,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L454",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]

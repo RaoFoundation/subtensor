@@ -6,11 +6,11 @@
 //!
 //! | slot | role      | v1 rule                                   |
 //! |-----:|-----------|-------------------------------------------|
-//! | 0    | burn      | with recycle, `≤ 33%` combined            |
-//! | 1    | recycle   | with burn, `≤ 33%` combined               |
+//! | 0    | burn      | any share; with recycle, sum with others to 1 |
+//! | 1    | recycle   | any share; with burn, sum with others to 1    |
 //! | 2    | owner     | `0 ≤ owner ≤ 33%`; leased subnets `≥ 18%` |
 //! | 3    | validator | `≤ 50%`, and above root's baseline share  |
-//! | 4    | miner     | `≥ 33%`                                   |
+//! | 4    | miner     | any share (may be zero when burning)      |
 //!
 //! A subnet may also give shares of at most 10% each to the gamma of
 //! whitelisted subnets with gamma enabled ([`EmissionSlot::Gamma`], stored in
@@ -69,11 +69,14 @@ pub const fn emission_fraction(num: u64, den: u64) -> u64 {
 
 /// Owner slot may be at most 33% of emission.
 pub const MAX_OWNER_EMISSION: u64 = emission_fraction(33, 100);
-/// Burn and recycle slots together may be at most 33% of emission.
+/// Deprecated combined burn+recycle ceiling (33%). No longer enforced: teams may
+/// burn or recycle miner emission freely, including by weighting to the owner
+/// key. Kept so callers and benchmarks that still name the constant compile.
 pub const MAX_BURN_RECYCLE_EMISSION: u64 = emission_fraction(33, 100);
 /// Validator slot may be at most 50% of emission.
 pub const MAX_VALIDATOR_EMISSION: u64 = emission_fraction(50, 100);
-/// Miner slot must be at least 33% of emission.
+/// Deprecated miner floor (33%). No longer enforced: the miner slot may be zero
+/// when emission is burned or recycled. Kept for callers that still name it.
 pub const MIN_MINER_EMISSION: u64 = emission_fraction(33, 100);
 /// Each gamma share may be at most 10% of emission.
 pub const MAX_GAMMA_EMISSION: u64 = emission_fraction(10, 100);
@@ -483,21 +486,18 @@ impl<T: Config> Pallet<T> {
         Ok(merged)
     }
 
-    /// Check every v1 rule against a full vector. Each failure names the rule
-    /// so callers learn the constraints from the error alone.
+    /// Check every live rule against a full vector. Each failure names the rule
+    /// so callers learn the constraints from the error alone. Burn and recycle
+    /// may take any share, and the miner slot may be zero: withholding miner
+    /// emission to the owner key (and the automatic vector sync that records
+    /// it) must be allowed. Owner and validator caps, the lease owner floor,
+    /// and the exact sum-to-one rule still apply.
     pub fn validate_subnet_emission_weights(
         netuid: NetUid,
         weights: &EmissionWeights,
         shares: &[(NetUid, u64)],
     ) -> DispatchResult {
         let slot = |index: EmissionIndex| weights.get(index.position()).copied().unwrap_or(0);
-
-        let burn = slot(EmissionIndex::Burn);
-        let recycle = slot(EmissionIndex::Recycle);
-        ensure!(
-            (burn as u128).saturating_add(recycle as u128) <= MAX_BURN_RECYCLE_EMISSION as u128,
-            Error::<T>::BurnRecycleEmissionAboveMaximum
-        );
 
         let owner = slot(EmissionIndex::Owner);
         ensure!(
@@ -517,11 +517,6 @@ impl<T: Config> Pallet<T> {
             Error::<T>::ValidatorEmissionAboveMaximum
         );
 
-        ensure!(
-            slot(EmissionIndex::Miner) >= MIN_MINER_EMISSION,
-            Error::<T>::MinerEmissionBelowMinimum
-        );
-
         let total: u128 = weights
             .iter()
             .chain(shares.iter().map(|(_, share)| share))
@@ -532,6 +527,98 @@ impl<T: Config> Pallet<T> {
             Error::<T>::EmissionWeightsDoNotSumToOne
         );
         Ok(())
+    }
+
+    /// Reflect a tempo's owner-key withhold of miner incentive in the emission
+    /// weight vector: move `miner × withheld` parts from the miner slot into
+    /// burn or recycle (per `RecycleOrBurn`), leave owner/validator/gamma
+    /// untouched, and emit [`Event::SubnetEmissionWeightsSet`].
+    ///
+    /// Previous auto-moved parts are undone first and then reapplied from the
+    /// restored miner slot, so a stable withhold rate does not ratchet. Call
+    /// only when this tempo actually distributed miner incentive; a zero
+    /// incentive total would look like `withheld = 0` and wrongly undo a prior
+    /// full burn.
+    pub fn sync_emission_weights_from_miner_withheld(netuid: NetUid, withheld_proportion: U96F32) {
+        if netuid.is_root() {
+            return;
+        }
+
+        let prev_burn = MinerBurnedAutoBurn::<T>::get(netuid);
+        let prev_recycle = MinerBurnedAutoRecycle::<T>::get(netuid);
+        let mut weights = Self::get_subnet_emission_weights(netuid);
+        let before = weights;
+
+        let burn_idx = EmissionIndex::Burn.position();
+        let recycle_idx = EmissionIndex::Recycle.position();
+        let miner_idx = EmissionIndex::Miner.position();
+
+        let undo_burn = weights.get(burn_idx).copied().unwrap_or(0).min(prev_burn);
+        let undo_recycle = weights
+            .get(recycle_idx)
+            .copied()
+            .unwrap_or(0)
+            .min(prev_recycle);
+        if let Some(burn) = weights.get_mut(burn_idx) {
+            *burn = burn.saturating_sub(undo_burn);
+        }
+        if let Some(recycle) = weights.get_mut(recycle_idx) {
+            *recycle = recycle.saturating_sub(undo_recycle);
+        }
+        if let Some(miner) = weights.get_mut(miner_idx) {
+            *miner = miner.saturating_add(undo_burn).saturating_add(undo_recycle);
+        }
+
+        let one = U96F32::saturating_from_num(1);
+        let withheld = withheld_proportion.min(one);
+        let withheld_parts = emission_share_to_parts(withheld);
+        let miner = weights.get(miner_idx).copied().unwrap_or(0);
+        let moved = Self::mul_div_u64(miner, withheld_parts, EMISSION_WEIGHT_ONE);
+
+        let recycle_mode = matches!(
+            RecycleOrBurn::<T>::try_get(netuid),
+            Ok(RecycleOrBurnEnum::Recycle)
+        );
+        let mut next_burn = 0u64;
+        let mut next_recycle = 0u64;
+        if moved > 0 {
+            if let Some(miner_slot) = weights.get_mut(miner_idx) {
+                *miner_slot = miner_slot.saturating_sub(moved);
+            }
+            if recycle_mode {
+                if let Some(recycle) = weights.get_mut(recycle_idx) {
+                    *recycle = recycle.saturating_add(moved);
+                }
+                next_recycle = moved;
+            } else {
+                if let Some(burn) = weights.get_mut(burn_idx) {
+                    *burn = burn.saturating_add(moved);
+                }
+                next_burn = moved;
+            }
+        }
+
+        if next_burn == 0 {
+            MinerBurnedAutoBurn::<T>::remove(netuid);
+        } else {
+            MinerBurnedAutoBurn::<T>::insert(netuid, next_burn);
+        }
+        if next_recycle == 0 {
+            MinerBurnedAutoRecycle::<T>::remove(netuid);
+        } else {
+            MinerBurnedAutoRecycle::<T>::insert(netuid, next_recycle);
+        }
+        // A stable withhold rate undoes and reapplies the same parts: skip the
+        // write and event when the vector did not change.
+        if weights == before {
+            return;
+        }
+
+        SubnetEmissionWeights::<T>::insert(netuid, Self::emission_weights_to_vec(weights));
+        Self::deposit_event(Event::SubnetEmissionWeightsSet {
+            netuid,
+            weights: weights.to_vec(),
+        });
     }
 
     /// The validator slot must leave alpha validators something after root is

@@ -10,7 +10,10 @@ chain buys — the pool side of emission is zeroed. Everything else keeps
 running: `alpha_out` still pays miners and validators each epoch, the owner
 cut and root proportion are untouched, and pending emissions are preserved.
 The flag decides whether the subnet's market demand translates into actual
-TAO flowing into its pool.
+TAO flowing into its pool. While it is false, a root basket may not
+[`swap-basket`](/docs/tx/swap-basket) sell that subnet's holding
+(`BasketOriginEmissionDisabled`); the alpha stays in the fund until emission
+is turned back on. Claiming the basket to root TAO is unchanged.
 
 ## How it works
 

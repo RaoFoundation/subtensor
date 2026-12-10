@@ -337,10 +337,10 @@ fn test_set_rejects_unknown_or_root_subnet() {
 }
 
 #[test]
-fn test_set_accepts_nonzero_burn_and_recycle_within_combined_cap() {
+fn test_set_accepts_nonzero_burn_and_recycle_including_above_old_cap() {
     new_test_ext(1).execute_with(|| {
         let netuid = new_subnet();
-        // Burn alone at the 33% combined cap, with room for miner >= 33%.
+        // Burn alone at the former 33% combined cap.
         let (uids, values) =
             full_vector_with_burn_recycle(MAX_BURN_RECYCLE_EMISSION, 0, 0, pct(34));
         assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
@@ -352,7 +352,7 @@ fn test_set_accepts_nonzero_burn_and_recycle_within_combined_cap() {
         );
         assert_eq!(SubtensorModule::get_subnet_recycle_emission(netuid), 0);
 
-        // Recycle alone at the same inclusive bound.
+        // Recycle alone at the same bound.
         let (uids, values) =
             full_vector_with_burn_recycle(0, MAX_BURN_RECYCLE_EMISSION, 0, pct(34));
         assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
@@ -364,41 +364,15 @@ fn test_set_accepts_nonzero_burn_and_recycle_within_combined_cap() {
             MAX_BURN_RECYCLE_EMISSION
         );
 
-        // Split across both slots: 20% + 13% = 33%.
-        let (uids, values) = full_vector_with_burn_recycle(pct(20), pct(13), 0, pct(34));
+        // Above the former 33% combined cap: burn 40%, validator 33%, miner ~27%.
+        let (uids, values) = full_vector_with_burn_recycle(pct(40), 0, 0, pct(33));
         assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
             netuid, uids, values
         ));
-        assert_eq!(SubtensorModule::get_subnet_burn_emission(netuid), pct(20));
+        assert_eq!(SubtensorModule::get_subnet_burn_emission(netuid), pct(40));
         assert_eq!(
-            SubtensorModule::get_subnet_recycle_emission(netuid),
-            pct(13)
-        );
-    });
-}
-
-#[test]
-fn test_set_rejects_burn_plus_recycle_above_combined_maximum() {
-    new_test_ext(1).execute_with(|| {
-        let netuid = new_subnet();
-        // Exactly one part over the 33% combined cap.
-        let (uids, values) =
-            full_vector_with_burn_recycle(MAX_BURN_RECYCLE_EMISSION + 1, 0, 0, pct(34));
-        assert_noop!(
-            SubtensorModule::do_set_subnet_emission_weights(netuid, uids, values),
-            Error::<Test>::BurnRecycleEmissionAboveMaximum
-        );
-        let (uids, values) =
-            full_vector_with_burn_recycle(0, MAX_BURN_RECYCLE_EMISSION + 1, 0, pct(34));
-        assert_noop!(
-            SubtensorModule::do_set_subnet_emission_weights(netuid, uids, values),
-            Error::<Test>::BurnRecycleEmissionAboveMaximum
-        );
-        // Split that exceeds: 20% + 14% = 34%.
-        let (uids, values) = full_vector_with_burn_recycle(pct(20), pct(14), 0, pct(33));
-        assert_noop!(
-            SubtensorModule::do_set_subnet_emission_weights(netuid, uids, values),
-            Error::<Test>::BurnRecycleEmissionAboveMaximum
+            SubtensorModule::get_subnet_miner_emission_cut(netuid),
+            ONE - pct(40) - pct(33)
         );
     });
 }
@@ -464,20 +438,29 @@ fn test_set_rejects_validator_above_maximum() {
 }
 
 #[test]
-fn test_set_rejects_miner_below_minimum() {
+fn test_set_accepts_miner_below_former_minimum() {
     new_test_ext(1).execute_with(|| {
         let netuid = new_subnet();
-        // owner 33% + validator 34.1% leaves the miner below 33%.
-        let (uids, values) = full_vector(pct(33), pct(34) + pct(1));
-        assert_noop!(
-            SubtensorModule::do_set_subnet_emission_weights(netuid, uids, values),
-            Error::<Test>::MinerEmissionBelowMinimum
-        );
-        let (uids, values) = full_vector(pct(33), pct(34));
+        // owner 33% + validator 50% leaves miner at 17%, below the former 33% floor.
+        let (uids, values) = full_vector(pct(33), pct(50));
         assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
             netuid, uids, values
         ));
-        assert!(SubtensorModule::get_subnet_miner_emission_cut(netuid) >= MIN_MINER_EMISSION);
+        assert_eq!(
+            SubtensorModule::get_subnet_miner_emission_cut(netuid),
+            ONE - pct(33) - pct(50)
+        );
+        // Miner may be the rounding dust when burn + validator fill ~100%.
+        let (uids, values) = full_vector_with_burn_recycle(pct(50), 0, 0, pct(50));
+        assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
+            netuid, uids, values
+        ));
+        assert_eq!(
+            SubtensorModule::get_subnet_miner_emission_cut(netuid),
+            ONE - pct(50) - pct(50)
+        );
+        assert!(SubtensorModule::get_subnet_miner_emission_cut(netuid) < MIN_MINER_EMISSION);
+        assert_eq!(SubtensorModule::get_subnet_burn_emission(netuid), pct(50));
     });
 }
 
@@ -1939,5 +1922,92 @@ fn test_registration_seed_clears_stale_lease_marker_even_without_cleanup() {
         SubtensorModule::seed_subnet_emission_weights(netuid);
         assert!(!SubtensorModule::get_subnet_created_via_lease(netuid));
         assert_eq!(SubnetOwnerCutAccrued::<Test>::get(netuid).to_u64(), 0);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Auto-sync from owner-key miner withhold
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_sync_miner_withheld_moves_miner_to_burn_and_is_stable() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = new_subnet();
+        let before = SubtensorModule::get_subnet_emission_weights(netuid);
+        let miner = before[EmissionIndex::Miner.position()];
+        let owner = before[EmissionIndex::Owner.position()];
+        let validator = before[EmissionIndex::Validator.position()];
+
+        SubtensorModule::sync_emission_weights_from_miner_withheld(
+            netuid,
+            U96F32::saturating_from_num(0.5),
+        );
+        let after = SubtensorModule::get_subnet_emission_weights(netuid);
+        let moved = SubtensorModule::mul_div_u64(
+            miner,
+            emission_share_to_parts(U96F32::saturating_from_num(0.5)),
+            ONE,
+        );
+        assert_eq!(after[EmissionIndex::Burn.position()], moved);
+        assert_eq!(after[EmissionIndex::Recycle.position()], 0);
+        assert_eq!(after[EmissionIndex::Miner.position()], miner - moved);
+        assert_eq!(after[EmissionIndex::Owner.position()], owner);
+        assert_eq!(after[EmissionIndex::Validator.position()], validator);
+        assert_eq!(MinerBurnedAutoBurn::<Test>::get(netuid), moved);
+        assert_eq!(MinerBurnedAutoRecycle::<Test>::get(netuid), 0);
+        assert_eq!(sum(&after), ONE as u128);
+
+        // Same withhold again: undo/reapply leaves the vector unchanged.
+        SubtensorModule::sync_emission_weights_from_miner_withheld(
+            netuid,
+            U96F32::saturating_from_num(0.5),
+        );
+        assert_eq!(SubtensorModule::get_subnet_emission_weights(netuid), after);
+
+        // Clear withhold: restore the pre-auto vector.
+        SubtensorModule::sync_emission_weights_from_miner_withheld(
+            netuid,
+            U96F32::saturating_from_num(0.0),
+        );
+        assert_eq!(SubtensorModule::get_subnet_emission_weights(netuid), before);
+        assert!(!MinerBurnedAutoBurn::<Test>::contains_key(netuid));
+    });
+}
+
+#[test]
+fn test_sync_miner_withheld_full_burn_and_recycle_mode() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = new_subnet();
+        let before = SubtensorModule::get_subnet_emission_weights(netuid);
+        let miner = before[EmissionIndex::Miner.position()];
+
+        SubtensorModule::sync_emission_weights_from_miner_withheld(
+            netuid,
+            U96F32::saturating_from_num(1.0),
+        );
+        let burned = SubtensorModule::get_subnet_emission_weights(netuid);
+        assert_eq!(burned[EmissionIndex::Burn.position()], miner);
+        assert_eq!(burned[EmissionIndex::Miner.position()], 0);
+        assert_eq!(MinerBurnedAutoBurn::<Test>::get(netuid), miner);
+
+        RecycleOrBurn::<Test>::insert(netuid, RecycleOrBurnEnum::Recycle);
+        SubtensorModule::sync_emission_weights_from_miner_withheld(
+            netuid,
+            U96F32::saturating_from_num(1.0),
+        );
+        let recycled = SubtensorModule::get_subnet_emission_weights(netuid);
+        assert_eq!(recycled[EmissionIndex::Burn.position()], 0);
+        assert_eq!(recycled[EmissionIndex::Recycle.position()], miner);
+        assert_eq!(recycled[EmissionIndex::Miner.position()], 0);
+        assert!(!MinerBurnedAutoBurn::<Test>::contains_key(netuid));
+        assert_eq!(MinerBurnedAutoRecycle::<Test>::get(netuid), miner);
+        assert_eq!(
+            recycled[EmissionIndex::Owner.position()],
+            before[EmissionIndex::Owner.position()]
+        );
+        assert_eq!(
+            recycled[EmissionIndex::Validator.position()],
+            before[EmissionIndex::Validator.position()]
+        );
     });
 }

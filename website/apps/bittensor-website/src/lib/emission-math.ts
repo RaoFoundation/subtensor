@@ -47,6 +47,7 @@ export function halvingThresholdsTao(count = 8): number[] {
 
 export type SubnetEmissionResult = {
   demandShares: number[];
+  /** @deprecated Alias of demandShares; MinerBurned no longer reweights shares. */
   burnAdjustedShares: number[];
   gateFactors: number[];
   shares: number[];
@@ -71,7 +72,8 @@ export function selectEmissionGateBar(
   return positive[positive.length - 1];
 }
 
-/** `get_shares` plus emission-enabled redistribution in subnet_emissions.rs */
+/** `get_shares` plus emission-enabled redistribution in subnet_emissions.rs.
+ * Shares are purely EMA-price based: `minerBurned` is ignored when present. */
 export function subnetEmissionShares(
   prices: number[],
   options: {
@@ -86,25 +88,20 @@ export function subnetEmissionShares(
   const safePrices = prices.map((price) => Math.max(price, 0));
   const priceSum = safePrices.reduce((sum, price) => sum + price, 0);
   const demandShares = safePrices.map((price) => (priceSum > 0 ? price / priceSum : 0));
-  const minerBurned = options.minerBurned ?? prices.map(() => 0);
-  const burnWeights = demandShares.map(
-    (share, index) => share * (1 - Math.min(Math.max(minerBurned[index] ?? 0, 0), 1)),
-  );
-  const burnWeightSum = burnWeights.reduce((sum, weight) => sum + weight, 0);
-  const burnAdjustedShares =
-    burnWeightSum > 0 ? burnWeights.map((weight) => weight / burnWeightSum) : demandShares;
+  // Kept as an alias so older callers that read burnAdjustedShares still work.
+  const burnAdjustedShares = demandShares;
   const gateBar =
-    options.gateBar ?? selectEmissionGateBar(burnAdjustedShares, options.rank, options.quantile);
+    options.gateBar ?? selectEmissionGateBar(demandShares, options.rank, options.quantile);
   const exponent = options.exponent ?? DEFAULT_EMISSION_GATE_EXPONENT;
-  const gateFactors = burnAdjustedShares.map((share) => {
+  const gateFactors = demandShares.map((share) => {
     if (share <= 0) return 0;
     if (gateBar <= 0) return 1;
     return 1 / (1 + (gateBar / share) ** exponent);
   });
 
-  let gatedWeights = burnAdjustedShares.map((share, index) => share * gateFactors[index]);
+  let gatedWeights = demandShares.map((share, index) => share * gateFactors[index]);
   if (gatedWeights.reduce((sum, weight) => sum + weight, 0) === 0) {
-    gatedWeights = burnAdjustedShares;
+    gatedWeights = demandShares;
   }
 
   const emissionEnabled = options.emissionEnabled ?? prices.map(() => true);

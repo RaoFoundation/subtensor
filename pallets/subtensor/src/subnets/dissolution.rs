@@ -436,6 +436,8 @@ impl<T: Config> Pallet<T> {
         PendingRootAlphaDivs::<T>::remove(netuid);
         PendingOwnerCut::<T>::remove(netuid);
         MinerBurned::<T>::remove(netuid);
+        MinerBurnedAutoBurn::<T>::remove(netuid);
+        MinerBurnedAutoRecycle::<T>::remove(netuid);
         BlocksSinceLastStep::<T>::remove(netuid);
         LastMechansimStepBlock::<T>::remove(netuid);
         LastYumaStepBlock::<T>::remove(netuid);

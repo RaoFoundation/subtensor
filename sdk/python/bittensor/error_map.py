@@ -235,6 +235,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BasketTradingFrozen": _C.DISABLED,
     "BasketTurnoverBudgetExceeded": _C.RATE_LIMITED,
     "BasketSameSubnet": _C.INVALID_ARGUMENT,
+    "BasketOriginEmissionDisabled": _C.DISABLED,
     "BasketLiquidityCapExceeded": _C.LIMIT_EXCEEDED,
     "BasketSwapBatchEmpty": _C.INVALID_ARGUMENT,
     "BasketMinOutNotMet": _C.INSUFFICIENT_LIQUIDITY,  # user floor, same family as SlippageTooHigh

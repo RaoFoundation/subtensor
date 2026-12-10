@@ -115,7 +115,10 @@ impl<T: Config> Pallet<T> {
     ///   headroom);
     /// * the destination holding may not end above [`crate::BasketConcentrationCap`] of
     ///   the fund's guarded NAV;
-    /// * both origin and destination (when not root) must have `SubtokenEnabled`.
+    /// * both origin and destination (when not root) must have `SubtokenEnabled`;
+    /// * the origin (when not root) must have `SubnetEmissionEnabled` — a root basket
+    ///   may not sell dividends of a subnet whose TAO emission is off; the holding
+    ///   stays in the fund (`BasketOriginEmissionDisabled`).
     ///
     /// AMM fees are charged like any user swap; the block-author fee is settled through the
     /// same helpers `stake_into_subnet` / `unstake_from_subnet` use.
@@ -355,6 +358,10 @@ impl<T: Config> Pallet<T> {
         );
         if !origin_netuid.is_root() {
             Self::ensure_subtoken_enabled(origin_netuid)?;
+            ensure!(
+                SubnetEmissionEnabled::<T>::get(origin_netuid),
+                Error::<T>::BasketOriginEmissionDisabled
+            );
         }
         if !destination_netuid.is_root() {
             Self::ensure_subtoken_enabled(destination_netuid)?;
@@ -364,10 +371,11 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Reads [`Self::check_swap_basket`] performs at most: the trading flag, the freeze
-    /// row, the seed state, the owner, root membership, two `NetworksAdded` and two
-    /// `SubtokenEnabled` lookups, plus the escrow holding read that follows.
+    /// row, the seed state, the owner, root membership, two `NetworksAdded`, two
+    /// `SubtokenEnabled` lookups, one `SubnetEmissionEnabled` on the origin, plus the
+    /// escrow holding read that follows.
     pub fn swap_basket_precheck_weight() -> Weight {
-        T::DbWeight::get().reads(10)
+        T::DbWeight::get().reads(11)
     }
 
     /// Conservative weight charged by transaction validation for one basket leg. Validation

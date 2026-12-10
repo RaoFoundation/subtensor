@@ -431,11 +431,9 @@ mod errors {
         /// merged vector and the subnet's shares for `set_subnet_emission_weights`, the split
         /// given for `_v2`. `btcli subnets emission set-value` renormalizes before submitting.
         EmissionWeightsDoNotSumToOne,
-        /// Deprecated: burn may be non-zero; the combined burn+recycle cap is
-        /// [`Error::BurnRecycleEmissionAboveMaximum`]. Kept so SCALE error indices stay stable.
+        /// Deprecated: burn may be non-zero. Kept so SCALE error indices stay stable.
         BurnEmissionMustBeZero,
-        /// Deprecated: recycle may be non-zero; the combined burn+recycle cap is
-        /// [`Error::BurnRecycleEmissionAboveMaximum`]. Kept so SCALE error indices stay stable.
+        /// Deprecated: recycle may be non-zero. Kept so SCALE error indices stay stable.
         RecycleEmissionMustBeZero,
         /// `set_subnet_emission_weights`: the owner cut (slot 2) may be at most 33% of
         /// emission.
@@ -454,8 +452,8 @@ mod errors {
         /// baseline share right now, so validators would receive nothing. Raise the
         /// validator share above the baseline and resubmit.
         ValidatorEmissionTooLowToPreserveRoot,
-        /// `set_subnet_emission_weights`: the miner share (slot 4) must be at least 33% of
-        /// emission.
+        /// Deprecated: the miner share (slot 4) may be zero so teams can burn or recycle
+        /// miner emission. Kept so SCALE error indices stay stable.
         MinerEmissionBelowMinimum,
         /// `set_subnet_emission_weights`: the root subnet has no emission vector.
         EmissionWeightsNotSettableOnRoot,
@@ -490,8 +488,9 @@ mod errors {
         InsufficientGammaBalance,
         /// The amount is above what the gamma deposit's daily spend cap allows now.
         GammaDepositDailySpendCapExceeded,
-        /// `set_subnet_emission_weights`: burn (slot 0) and recycle (slot 1) together may be
-        /// at most 33% of emission.
+        /// Deprecated: burn (slot 0) and recycle (slot 1) may take any combined share so
+        /// teams can burn or recycle miner emission. Kept so SCALE error indices stay
+        /// stable.
         BurnRecycleEmissionAboveMaximum,
         /// `set_subnet_emission_weights_v2`: the split's slots are not in strictly ascending order.
         EmissionSlotsNotAscending,
@@ -521,5 +520,9 @@ mod errors {
         /// A lending swap leg was filled only in part: the pool hit its price limit before it
         /// took the whole amount.
         LendingSwapNotFilled,
+        /// `swap_basket`: the origin subnet's TAO emission is off (`SubnetEmissionEnabled`
+        /// is false), so the root basket may not sell that holding. The alpha stays in the
+        /// fund until emission is turned back on (or the holding is claimed to root TAO).
+        BasketOriginEmissionDisabled,
     }
 }

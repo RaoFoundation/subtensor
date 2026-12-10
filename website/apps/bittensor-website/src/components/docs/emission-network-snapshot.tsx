@@ -48,7 +48,7 @@ export function EmissionNetworkSnapshot() {
       <p className='mt-6 border-t border-line pt-4 text-[0.8125rem] leading-relaxed text-mute'>
         This preview starts with each eligible subnet&apos;s{' '}
         <strong className='font-medium text-fg'>SubnetMovingPrice</strong> (EMA of spot alpha price,
-        capped at 1.0), scales it by <code>1 − MinerBurned</code>, then applies the emission gate.
+        capped at 1.0), then applies the emission gate. Miner burn does not change the share.
         Top modeled recipient:{' '}
         <strong className='font-medium text-fg'>
           SN{snapshot.topSubnets[0]?.netuid} {snapshot.topSubnets[0]?.name}

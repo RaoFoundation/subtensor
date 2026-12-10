@@ -26,9 +26,9 @@ use crate::{
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradeRefillBlocks,
     BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
     DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, Error, Event, MAX_BASKET_SWAP_LEGS,
-    MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice,
-    SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake,
-    Uids,
+    MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetEmissionEnabled,
+    SubnetFastMovingPrice, SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow,
+    SubtokenEnabled, TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -717,6 +717,38 @@ fn test_swap_basket_rejects_subtoken_disabled_destination() {
             swap(&fund, fund.netuid_a, fund.netuid_b, TRADE),
             Error::<Test>::SubtokenDisabled
         );
+    });
+}
+
+#[test]
+fn test_swap_basket_rejects_origin_with_emission_disabled() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+            &fund.hotkey,
+            &SubtensorModule::get_beta_escrow_account_id(),
+            fund.netuid_a,
+        );
+        SubnetEmissionEnabled::<Test>::insert(fund.netuid_a, false);
+        crate::assert_noop_ignore_postinfo!(
+            swap(&fund, fund.netuid_a, fund.netuid_b, TRADE),
+            Error::<Test>::BasketOriginEmissionDisabled
+        );
+        // Selling into root cash is also refused; the holding stays in the fund.
+        crate::assert_noop_ignore_postinfo!(
+            swap(&fund, fund.netuid_a, NetUid::ROOT, TRADE),
+            Error::<Test>::BasketOriginEmissionDisabled
+        );
+        let after = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
+            &fund.hotkey,
+            &SubtensorModule::get_beta_escrow_account_id(),
+            fund.netuid_a,
+        );
+        assert_eq!(after, before);
+        // Buying a non-emitting destination from an emitting origin is still allowed.
+        SubnetEmissionEnabled::<Test>::insert(fund.netuid_a, true);
+        SubnetEmissionEnabled::<Test>::insert(fund.netuid_b, false);
+        assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
     });
 }
 

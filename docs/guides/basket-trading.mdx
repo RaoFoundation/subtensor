@@ -282,6 +282,15 @@ pass every check below. The numbers are the launch defaults;
 [governance](#governance-knobs) can move the caps and the budget. Each
 check names the exact error you see when it refuses the trade.
 
+### Origin must have TAO emission on → `BasketOriginEmissionDisabled`
+
+A root basket may not sell a holding whose subnet has
+[`SubnetEmissionEnabled`](/docs/hyperparameters/subnet-emission-enabled)
+off. The refused trade moves nothing: the alpha stays in the fund until
+root turns emission back on. Selling the fund's cash slot (netuid 0) and
+buying a non-emitting destination from an emitting origin are both still
+allowed. Claiming the basket to root TAO is unchanged.
+
 ### Configurable price band per leg → `SlippageTooHigh`
 
 Each leg must fill **completely** within `BasketTradeMaxSlippageBps` of the

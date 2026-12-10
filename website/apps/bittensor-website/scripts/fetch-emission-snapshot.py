@@ -1,12 +1,11 @@
 """Refresh public/catalog/emission-snapshot.json from TaoMarketCap + Finney.
 
 Subnet prices and EMA sums use TMC's public API. Eligibility, emission-enabled
-flags, MinerBurned proportions, total issuance, and root pool TAO come from
-Finney storage. The output models price EMA with miner-burn scaling and the
-Hill gate. On spec 445 or later, the gate settings and cadence-held midpoint
-come from chain storage. Before the upgrade, the output previews the v445 gate
-settings while retaining miner-burn scaling. It does not use the deprecated
-``BlockEmission`` storage item.
+flags, MinerBurned proportions (observability only), total issuance, and root
+pool TAO come from Finney storage. The output models price EMA shares and the
+Hill gate; MinerBurned no longer reweights shares. On spec 445 or later, the
+gate settings and cadence-held midpoint come from chain storage. It does not
+use the deprecated ``BlockEmission`` storage item.
 
 Usage (from bittensor-website/, with the bittensor SDK venv active):
 
@@ -232,28 +231,22 @@ def apply_shares(
     gate_bar: float | None = None,
     gate_exponent: float = DEFAULT_EMISSION_GATE_EXPONENT,
 ) -> float:
-    """Apply price shares, miner-burn scaling, the Hill gate, and enable flags."""
+    """Apply price shares, the Hill gate, and enable flags.
+
+    MinerBurned is recorded on each subnet for observability but does not
+    reweight shares.
+    """
     price_sum = sum(max(subnet["emaPrice"], 0.0) for subnet in subnets)
     demand_shares = [
         max(subnet["emaPrice"], 0.0) / price_sum if price_sum > 0 else 0.0
         for subnet in subnets
     ]
-    burn_weights = [
-        share * (1.0 - min(max(subnet["minerBurned"], 0.0), 1.0))
-        for subnet, share in zip(subnets, demand_shares)
-    ]
-    burn_weight_sum = sum(burn_weights)
-    burn_adjusted_shares = (
-        [weight / burn_weight_sum for weight in burn_weights]
-        if burn_weight_sum > 0
-        else demand_shares
-    )
     if gate_bar is None:
-        gate_bar = select_emission_gate_bar(burn_adjusted_shares)
+        gate_bar = select_emission_gate_bar(demand_shares)
 
     gate_factors = []
     gated_weights = []
-    for share in burn_adjusted_shares:
+    for share in demand_shares:
         gate = (
             1.0 / (1.0 + (gate_bar / share) ** gate_exponent)
             if share > 0 and gate_bar > 0
@@ -263,15 +256,15 @@ def apply_shares(
         gated_weights.append(share * gate)
 
     if sum(gated_weights) == 0:
-        gated_weights = burn_adjusted_shares
+        gated_weights = list(demand_shares)
 
     enabled_total = sum(
         weight
         for subnet, weight in zip(subnets, gated_weights)
         if subnet["emissionEnabled"]
     )
-    for subnet, demand_share, burn_adjusted_share, gate, weight in zip(
-        subnets, demand_shares, burn_adjusted_shares, gate_factors, gated_weights
+    for subnet, demand_share, gate, weight in zip(
+        subnets, demand_shares, gate_factors, gated_weights
     ):
         share = (
             weight / enabled_total
@@ -279,7 +272,8 @@ def apply_shares(
             else 0.0
         )
         subnet["demandShare"] = round(demand_share, 8)
-        subnet["burnAdjustedShare"] = round(burn_adjusted_share, 8)
+        # Alias kept for older consumers; equal to the price demand share.
+        subnet["burnAdjustedShare"] = round(demand_share, 8)
         subnet["gateFactor"] = round(gate, 8)
         subnet["taoShare"] = round(share, 8)
         subnet["taoPerBlock"] = round(block_emission * share, 8)
