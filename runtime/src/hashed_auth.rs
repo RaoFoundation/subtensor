@@ -2723,17 +2723,21 @@ fn deposit_guarded_proxied_shield_enforces_era_cap_and_ciphertext_parse() {
             ],
         })
     };
-    let proxied_carrier = |ciphertext: alloc::vec::Vec<u8>| {
-        wrap_deposit_guard(RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
-            real: AccountId::new([9; 32]).into(),
-            force_proxy_type: Some(crate::ProxyType::SmallTransfer),
-            call: Box::new(RuntimeCall::MevShield(
-                pallet_shield::Call::submit_encrypted {
-                    ciphertext: ciphertext.try_into().unwrap(),
-                },
-            )),
-        }))
-    };
+    let proxied_carrier =
+        |ciphertext: alloc::vec::Vec<u8>| {
+            wrap_deposit_guard(RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
+                real: AccountId::new([9; 32]).into(),
+                force_proxy_type: Some(crate::ProxyType::SmallTransfer),
+                call: Box::new(RuntimeCall::MevShield(
+                    pallet_shield::Call::submit_encrypted {
+                        ciphertext: frame_support::BoundedVec::<
+                            u8,
+                            pallet_shield::MaxEncryptedCarrier,
+                        >::truncate_from(ciphertext),
+                    },
+                )),
+            }))
+        };
 
     let valid_proxied = proxied_carrier(valid_wire);
     assert!(ensure_deposit_guarded_shield_valid(Era::mortal(8, 1), &valid_proxied).is_ok());
