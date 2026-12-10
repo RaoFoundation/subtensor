@@ -176,10 +176,36 @@ impl pallet_shield::Config for Runtime {
     type FindAuthors = FindAuraAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ShieldCarrierLocator;
     #[cfg(not(test))]
     type WeightInfo = pallet_shield::weights::SubstrateWeight<Runtime>;
     #[cfg(test)]
     type WeightInfo = mldsa_test_weights::Shield;
+}
+
+/// Accepts `MevShield::submit_encrypted` at the top level, or wrapped in exactly one
+/// `Proxy::proxy`. The proxied form lets a delegate submit the carrier for the real
+/// account, so a `RealPaysFee` opt-in covers the carrier fee as it covers the inner
+/// transaction. `Proxy::proxy` dispatches the carrier as the real account, where it only
+/// emits an event; the decrypted inner transaction is applied separately and needs its
+/// own signature and authorization. `proxy_announced`, nested proxies and batches are
+/// not carriers: keeping the shape to one level keeps the proposer's check cheap and
+/// matches the single-hop fee resolution.
+pub struct ShieldCarrierLocator;
+
+impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
+    for ShieldCarrierLocator
+{
+    fn locate(call: &RuntimeCall) -> Option<&pallet_shield::Call<Runtime>> {
+        match call {
+            RuntimeCall::MevShield(carrier) => Some(carrier),
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) => match call.as_ref() {
+                RuntimeCall::MevShield(carrier) => Some(carrier),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 parameter_types! {

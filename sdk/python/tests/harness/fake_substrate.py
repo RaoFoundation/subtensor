@@ -389,7 +389,9 @@ class FakeSubstrate:
     async def estimate_fee(self, call, keypair, *, period=DEFAULT_ERA_PERIOD) -> Balance:
         return self.fee
 
-    async def estimate_shielded_carrier_fee(self, call, keypair, *, period: int) -> Balance:
+    async def estimate_shielded_carrier_fee(
+        self, call, keypair, *, period: int, carrier_real=None, carrier_proxy_type=None
+    ) -> Balance:
         from bittensor._transport.extrinsics import shielded_ciphertext_size
 
         # Mirror this fake's sign_extrinsic representation without asking a signer.
@@ -399,6 +401,12 @@ class FakeSubstrate:
             "submit_encrypted",
             {"ciphertext": bytes(shielded_ciphertext_size(len(inner)))},
         )
+        if carrier_real is not None:
+            carrier = ComposedCall(
+                "Proxy",
+                "proxy",
+                {"real": carrier_real, "force_proxy_type": carrier_proxy_type, "call": carrier},
+            )
         return await self.estimate_fee(carrier, keypair)
 
     async def estimate_weight(self, call, keypair, *, period: Optional[int] = None) -> dict:

@@ -72,7 +72,10 @@
                 },
                 {
                     "name": "zombienet_shield_d",
-                    "files": ["suites/zombienet_shield/02-edge-cases.test.ts"],
+                    "files": [
+                        "suites/zombienet_shield/02-edge-cases.test.ts",
+                        "suites/zombienet_shield/05-proxied-carrier.test.ts"
+                    ],
                     "maxConcurrency": 2
                 },
                 {

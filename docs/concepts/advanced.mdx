@@ -161,6 +161,106 @@ fee, but the inner call expired without inclusion. Near the expected slot
 boundary the SDK refreshes the head and checks whether the key is still eligible
 before broadcasting. The extension bridge labels the approvals "1 of 2" and "2 of 2".
 
+### Proxied carriers
+
+With `proxy_for` alone, only the inner extrinsic goes through the proxy:
+the delegate signs `Proxy.proxy(real, call)`, encrypts it, and submits a
+top-level `MevShield.submit_encrypted` carrier that the delegate pays for.
+The carrier can go through the proxy too. The runtime accepts
+`submit_encrypted` at the top level or wrapped in exactly one
+`Proxy.proxy(real, ...)`, and a wrapped carrier dispatches as the real
+account. If the real account has opted in to paying its delegate's fees,
+it then pays for both transactions and the delegate pays nothing.
+
+The real account opts in once per delegate with
+[`Proxy.set_real_pays_fee`](/code/pallets/proxy/src/lib.rs#L736-L772) (no
+intent wraps it, so submit it as a raw call signed by the real account):
+
+```python
+await client.submit_call(
+    bt.calls.Proxy.set_real_pays_fee(delegate="5F...delegate", pays_fee=True),
+    real_wallet,
+)
+```
+
+```bash
+btcli call Proxy.set_real_pays_fee \
+  --args '{"delegate": "5F...ops", "pays_fee": true}' -w safe
+```
+
+Then the delegate submits with `proxied_carrier=True`. `submit_shielded`,
+`execute`, `plan` and `preflight` all accept it, and it requires
+`proxy_for`:
+
+```python
+intent = bt.AddStake(hotkey_ss58="5F...validator", netuid=1, amount_tao=25)
+
+plan = await client.plan(
+    intent, ops, proxy_for="5F...safe", shielded=True, proxied_carrier=True
+)
+print(plan.effects)
+# [..., 'shield carrier: Proxy.proxy as 5F...safe; carrier fee paid by 5F...safe', ...]
+
+result = await client.submit_shielded(
+    intent, ops, proxy_for="5F...safe", proxied_carrier=True
+)
+# or: client.execute(intent, ops, proxy_for="5F...safe",
+#                    shielded=True, proxied_carrier=True)
+print(result.data["inner_extrinsic_hash"], result.data["shield_carrier_real"])
+```
+
+On the CLI, add `--proxied-carrier` to a shielded command that uses
+`--proxy-for`. Stake trading shields by default; other commands also need
+`--mev-shield`:
+
+```bash
+btcli stake add --hotkey 5F...validator --netuid 1 --amount-tao 25 \
+  -w ops --proxy-for safe --proxied-carrier --dry-run
+
+btcli stake add --hotkey 5F...validator --netuid 1 --amount-tao 25 \
+  -w ops --proxy-for safe --proxied-carrier
+
+btcli wallet transfer --dest 5F...recipient --amount 1 \
+  -w ops --proxy-for safe --mev-shield --proxied-carrier
+```
+
+The preview names the account that pays the carrier and checks that
+account's free TAO. The confirmation card adds a `shield carrier` row.
+Raw calls work the same way: `btcli call ... --proxy-for safe --mev-shield
+--proxied-carrier`, or in Python
+`client.submit_call(call, ops, shielded=True, carrier_real="5F...safe")`,
+where `call` is already the matching `Proxy.proxy(real, ...)`. To quote a
+proxied carrier without signing, pass `carrier_real=` to
+`client.estimate_shielded_carrier_fee`.
+
+Limits:
+
+* **One proxy level.** Only `Proxy.proxy(real, submit_encrypted)` is a
+  carrier. `proxy_announced`, nested proxies, and batches around
+  `submit_encrypted` are never decrypted.
+* **Zero-delay delegation.** Through a delegation with a delay, the
+  carrier's `Proxy.proxy` dispatch fails with `Unannounced`, the same way as
+  a proxy type that isn't granted `submit_encrypted` (below).
+* **Proxy types.** Every current proxy type except `Validate` and `Weights`
+  may dispatch `submit_encrypted` (deprecated types allow nothing). With
+  those two, the carrier's own dispatch fails, but the decrypted inner
+  call still runs. The inner call is still checked against the
+  delegation's type as usual.
+* **No multisig approvals.** When `-w` is a saved multisig or you pass
+  `--signatory`, the multisig is the registered proxy, not the member who
+  signs the carrier. The CLI refuses `--proxied-carrier` in that case.
+* **Same era cap.** A proxied carrier is held to the same 8-block maximum
+  era as a top-level one.
+* **Without the opt-in**, the delegate pays the carrier fee exactly as with
+  a top-level carrier.
+* **The inner fee check still uses the delegate.** With the opt-in, the
+  real account pays the inner `Proxy.proxy` fee too, but the SDK's
+  pre-submit balance check still prices that fee against the delegate.
+  Keep a little TAO on the delegate.
+* **Runtime support.** The chain must accept proxied carriers. On an older
+  runtime the wrapped carrier is never decrypted: its fee is charged and
+  the result reports `ShieldInnerExpired`.
+
 Shielding is for coldkey-signed operations. The chain accepts a shielded
 wrapper from any signed origin, but the SDK and CLI refuse to shield
 hotkey-signed extrinsics as policy: the wrapper pays a fee, and funding a

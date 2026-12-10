@@ -1030,8 +1030,7 @@ pub(crate) fn shielded_transaction(
     if !matches!(xt.0.preamble, Preamble::Signed(..)) {
         return None;
     }
-    let RuntimeCall::MevShield(call) = unwrap_deposit_guarded_call(&xt.0.function) else {
-        return None;
-    };
-    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(call)?)
+    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext_in(
+        unwrap_deposit_guarded_call(&xt.0.function),
+    )?)
 }

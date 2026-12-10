@@ -191,7 +191,9 @@ by default, after which an unincluded transaction lapses instead of lingering
 in the pool indefinitely. `execute` and `submit_call` take a `period=`
 argument to change it (`period=None` signs an immortal transaction);
 MEV-shielded inner extrinsics use a shorter 8-block era — the chain rejects
-shielded wrappers signed with anything longer.
+shielded wrappers (top-level or
+[proxied](/docs/concepts/advanced#proxied-carriers)) signed with anything
+longer.
 
 ## The CLI is the same machinery
 
