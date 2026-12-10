@@ -701,8 +701,8 @@ Fill-ins of both sides of the pallet:
 
 Fill-ins of the random schedule (decision 40; `SPEC-v2.3.md` update 34). Words: a **window** is the run of blocks in which a position fires once. A position's **ticket** is its place on a circle of 2^64 places for one window. A block's **draw** is the place its parent hash points at. An **arc** is the part of the circle that fires at a block: one part in the blocks the window has left.
 
-26. **How the hash is mixed (FILL-IN 26).** Jacob said: the hash of the parent block, mixed with the position's id and the window.
-    * The ticket of a position is the first eight bytes of `blake2_256("lending/ticket", lane, window, side, netuid, holder)`. The lane says which window it is: a charge window, or an end window of a short or of a long.
+26. **How the hash is mixed (FILL-IN 26).** Jacob said: the hash of the parent block, mixed with the position's id and the window. On 2026-12-10 he chose the simple form: mix the previous block hash into the ticket itself (`SPEC-v2.3.md` update 43).
+    * The ticket of a position is the first eight bytes of `blake2_256("lending/ticket", lane, window, side, netuid, holder, parent_hash)`, with `parent_hash` the parent of the block in which the entry is scheduled. The lane says which window it is: a charge window, or an end window of a short or of a long.
     * The draw of a block is the first eight bytes of the hash of its parent block.
     * The position fires if `(ticket − draw) mod 2^64 < floor((2^64 − 1) / blocks left)`. At the last block of a window it fires whatever the hash.
     * Why not one hash of all three for each position in each block: that is one storage read per open position per block, and the count of positions has no hard limit. With tickets, the positions of a window are stored in the order of their tickets, the positions that fire are on one arc, and the hook reads only those. Each position still fires with probability one in the blocks left, at a block no one knows before it.

@@ -12,7 +12,6 @@
 //! accrued past its subnet's sums.
 
 use alloc::collections::BTreeMap;
-use codec::Encode;
 use frame_support::ensure;
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{SaturatedConversion, TryRuntimeError};
@@ -22,13 +21,13 @@ use pallet_subtensor::SubnetAlphaOut;
 use subtensor_runtime_common::Token;
 
 use crate::{
+    longs::LongOf,
+    math::{ACCRUAL_DEN, RATE_DEN},
+    schedule::Lane,
+    types::Side,
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
     Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
-    longs::LongOf,
-    math::{ACCRUAL_DEN, RATE_DEN},
-    schedule::{Lane, ticket},
-    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -284,11 +283,10 @@ impl<T: Config> Pallet<T> {
                 window == expected,
                 "10: schedule entry is not in the window of its position"
             );
-            ensure!(
-                who.using_encoded(|who| ticket(lane, window, side, netuid, who))
-                    == u64::from_be_bytes(place),
-                "10: schedule entry is not at the place of its ticket"
-            );
+            // Ticket includes the parent hash at schedule time, so it cannot be recomputed
+            // here. The stored place is the ticket; uniqueness of (lane, window, who) is
+            // enough.
+            let _ = place;
         }
         let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
             (
