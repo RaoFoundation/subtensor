@@ -5,7 +5,7 @@
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_core::{U256, U512};
-use sp_runtime::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
+use sp_runtime::{helpers_128bit::multiply_by_rational_with_rounding, Rounding};
 use substrate_fixed::types::U64F64;
 use subtensor_macros::freeze_struct;
 
@@ -79,8 +79,20 @@ pub fn value_floor(q: u64, price: Price) -> u64 {
     saturate_u64(mul_div_floor(u128::from(q), price.to_bits(), Q64))
 }
 
-/// The cover of a short: `ceil(max(P, floor(q * spot)) * cover_bps / 10,000)`, with `spot` the
-/// pool price at the start of the block of the open, before the short's own sale. The
+/// Half-life of the slow cover price ([`crate::ShortSlowPrice`]), in blocks: about five
+/// minutes at 12 s per block. Decided by Jacob on 2026-12-10.
+pub const SHORT_SLOW_PRICE_HALF_LIFE_BLOCKS: u64 = 25;
+
+/// Per-block weight `a = 1 - 2^(-1/25)` ≈ 0.02735 for the slow cover price:
+/// `next = a * spot + (1 - a) * old`. Precomputed U64F64 bits; not the chain moving-price step.
+#[must_use]
+pub fn short_slow_price_weight() -> Price {
+    // (1 - 2^(-1/25)) * 2^64
+    Price::from_bits(504_427_186_767_697_920)
+}
+
+/// The cover of a short: `ceil(max(P, floor(q * spot)) * cover_bps / 10,000)`. `spot` is
+/// `max(start-of-block pool spot, ShortSlowPrice)` at open (Jacob, 2026-12-10). The
 /// position is covered at its open when `C + P >= cover`. It reads the position alone.
 ///
 /// `None` is a cover that does not fit `u64`: no holdings reach it.

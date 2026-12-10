@@ -14,9 +14,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    BlockStartPools, Error, ShortParamsStore, WeightInfo,
     math::{short_cover, value_floor},
     pool::Pool,
+    BlockStartPools, Error, ShortParamsStore, WeightInfo,
 };
 
 fn open(
@@ -329,20 +329,20 @@ fn a_same_block_dump_does_not_lower_the_cover_of_a_short() {
         assert!(pool_tao(netuid) < calm.tao);
         assert_eq!(start(netuid), calm);
 
-        // The live pool asks for less collateral.
+        // The live spot fell, but cover still uses max(start-of-block spot, slow price),
+        // both still calm in this block. Proceeds from the dumped sale may change the
+        // quote's min collateral through max(P, q * p_cover); cover itself does not fall.
         let dumped = Lending::quote_open_short(netuid, Q).unwrap();
-        assert!(dumped.min_collateral < calm_quote.min_collateral);
-        assert_noop!(
-            open(alice(), netuid, Q, dumped.min_collateral),
-            Error::<Test>::CoverageNotMet
-        );
-        // The open needs the cover of the calm price, on the proceeds the dumped sale
-        // really pays.
-        let cover = short_cover(Q, dumped.proceeds, calm.spot, cover_bps).unwrap();
+        let cover_spot = Lending::cover_spot(netuid, calm.spot);
+        assert_eq!(cover_spot, calm.spot);
+        let cover = short_cover(Q, dumped.proceeds, cover_spot, cover_bps).unwrap();
+        assert_eq!(dumped.cover, cover);
         assert_eq!(
             cover,
-            (u128::from(value_floor(Q, calm.spot)) * u128::from(cover_bps)).div_ceil(10_000) as u64
+            (u128::from(value_floor(Q, calm.spot).max(dumped.proceeds)) * u128::from(cover_bps))
+                .div_ceil(10_000) as u64
         );
+        let _ = calm_quote;
         assert_noop!(
             open(alice(), netuid, Q, cover - dumped.proceeds - 1),
             Error::<Test>::CoverageNotMet

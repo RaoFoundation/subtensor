@@ -44,11 +44,12 @@
 //! block that the hash of the parent block decides at that block ([`schedule`]). No one
 //! knows the block ahead of time.
 //!
-//! The pallet keeps a slow buy-back price average for dissolution settlement and no pool of
-//! its own. Inside lending the price is the pool's spot price and the swap's own simulation;
-//! a dissolution settles shorts at their subnet's slow buy-back price. The pallet reads the
-//! live pool from `pallet_subtensor`, and trades through its swap, so every quote and
-//! every execution uses the one curve the chain trades on.
+//! The pallet keeps a slow buy-back price average for dissolution settlement, a separate
+//! slow cover price for short opens (half-life 25 blocks), and no pool of its own. Inside
+//! lending the price is the pool's spot price and the swap's own simulation; a dissolution
+//! settles shorts at their subnet's slow buy-back price. The pallet reads the live pool
+//! from `pallet_subtensor`, and trades through its swap, so every quote and every
+//! execution uses the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
 //!   below;
@@ -117,18 +118,18 @@ impl BenchmarkHelper for () {
 #[allow(clippy::expect_used)]
 #[frame_support::pallet]
 pub mod pallet {
-    use frame_support::{PalletId, pallet_prelude::*};
+    use frame_support::{pallet_prelude::*, PalletId};
     use frame_system::pallet_prelude::*;
     use subtensor_runtime_common::NetUid;
 
     use crate::{
-        WeightInfo,
         math::Price,
         migrations,
         params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
         types::{BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, Side},
+        WeightInfo,
     };
 
     /// Storage layout version.
@@ -268,6 +269,14 @@ pub mod pallet {
     /// short's own buy-back at dissolution, without other shorts' slippage.
     #[pallet::storage]
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
+
+    /// Slow spot price used only for short cover at open: half-life 25 blocks (~5 minutes).
+    /// Seeded from the live pool spot at the start of a block the first time a subnet is
+    /// recorded, then stepped each block in the lending hook before any extrinsic. Cover
+    /// uses `max(start-of-block spot, this)`. Not [`ShortSettlePrice`] and not
+    /// `SubnetMovingPrice`. Decided by Jacob on 2026-12-10.
+    #[pallet::storage]
+    pub type ShortSlowPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
     /// Minted alpha that defaulted minted shorts could not buy back, in rao. It stays in the
     /// subnet's alpha issuance and is never burned. A lift-funded short adds nothing: it

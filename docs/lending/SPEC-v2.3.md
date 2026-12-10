@@ -36,15 +36,16 @@ Notation:
 | `T` | live pool TAO of the subnet (`SubnetTAO`) |
 | `M` | cover multiple, `cover_bps / 10,000` |
 
-## 2. Prices: spot inside lending, a slow buy-back average for deregistration settlement
+## 2. Prices: spot inside lending, a slow cover price, a slow buy-back average for deregistration settlement
 
-Lending adds `ShortSettlePrice`, an average of unclamped spot price, and `ShortSettleAlpha`, an average of `SubnetAlphaIn`, used only for the dissolution settlement of shorts. It adds no price storage to pallet-subtensor.
+Lending adds `ShortSettlePrice`, an average of unclamped spot price, and `ShortSettleAlpha`, an average of `SubnetAlphaIn`, used only for the dissolution settlement of shorts. It also adds `ShortSlowPrice`, a separate slow average used only for short cover at open (update 42). It adds no price storage to pallet-subtensor.
 
 * **Spot** is the price of the subnet's pool, as the swap reports it. Inside lending, spot is the price for:
   * the minimum size (section 3), read at the start of the block of the open;
-  * the cover (section 4), read at the start of the block of the open;
   * the utilisation `u` and the debt value that interest is charged on (section 7), read once per block.
-* **The start of a block** (update 31). The checks of an open read the spot price and the pool TAO as they were at the start of the block: after the chain's own block step, before any extrinsic of the block and before lending's own trades of the block. A buy or a sale earlier in the same block does not move them. The chain records them once per block for every live subnet, while any switch of the pallet is on.
+* **Cover** (section 4) uses `max(start-of-block spot, ShortSlowPrice)` (update 42).
+* **The start of a block** (update 31). The checks of an open read the spot price and the pool TAO as they were at the start of the block: after the chain's own block step, before any extrinsic of the block and before lending's own trades of the block. A buy or a sale earlier in the same block does not move them. The chain records them once per block for every live subnet, while any switch of the pallet is on. In the same hook it seeds or steps `ShortSlowPrice` from the live spot.
+* **`ShortSlowPrice`** (update 42) is lending-owned, per subnet, half-life 25 blocks (~5 minutes): `next = a * spot + (1 - a) * old` with `a = 1 - 2^(-1/25)` ≈ 0.02735. It is seeded from the live spot the first time the block hook records a subnet, never mid-block after trades. It is not `ShortSettlePrice` and not `SubnetMovingPrice`.
 * **`ShortSettlePrice`** is the price for the deregistration settlement (section 10). It is seeded from the live pool spot and then stepped with the same factor as `SubnetMovingPrice`. `SubnetMovingPrice` remains the price that `get_network_to_prune` ranks on; lending does not write it and no longer seeds settlement from it (update 41).
 * **The deregistration ranking and the emission code do not change.** `get_network_to_prune` and the emission code stay exactly as on mainnet `main`. The diff to them must be zero.
 * **A short can change the emission of its subnet, through the alpha supply** (update 33). The emission code reads the subnet's total alpha supply. Alpha minted by an open short counts toward that supply (section 11). So an open short can move the subnet across a halving line, and the subnet's alpha emission is then halved while the short is open.
@@ -72,12 +73,13 @@ There is no minimum pool size, no per-block mint limit, no deposit, no increase 
 
 Each position must satisfy, at open:
 
-`C + P ≥ M × max(P, q × spot)` with `M = 4` (`cover_bps = 40,000`).
+`C + P ≥ M × max(P, q × p_cover)` with `M = 4` (`cover_bps = 40,000`) and `p_cover = max(start-of-block spot, ShortSlowPrice)` (update 42).
 
-* Spot is read at **the start of the block** (section 2; update 31). The short's own sale lowers the price, and a trade earlier in the same block moves it. The short is held to the price the block began with, not to a price that it or anyone made inside the block.
-* The right side is rounded up, and `q × spot` is rounded down before the max.
+* The start-of-block spot is read as in section 2 (update 31). The short's own sale lowers the live price, and a trade earlier in the same block moves it. The short is held to `p_cover`, not to a price that it or anyone made inside the block.
+* `ShortSlowPrice` stops a dump in a prior block from cutting the collateral of an open in the next block: the slow price still reflects the higher history until it decays (half-life 25 blocks).
+* The right side is rounded up, and `q × p_cover` is rounded down before the max.
 * The check uses the position's own numbers only. There is no whole-book rule.
-* On a pool, the sale pays less than `q × spot` (slippage and the fee), so `q × spot` is the larger term. `P` stays in the rule: the cover is never below `M × P`, so the proceeds of a sale can never be the whole cover of the short.
+* On a pool, the sale pays less than `q × spot` (slippage and the fee), so with a steady price `q × p_cover` is the larger term. `P` stays in the rule: the cover is never below `M × P`, so the proceeds of a sale can never be the whole cover of the short.
 * Cover is checked only at open. `C` is fixed at open: there is no top-up. Interest charges reduce `C`, and a short whose `C` runs out defaults (section 8).
 
 ## 5. Open-interest cap
@@ -370,6 +372,7 @@ Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProce
 * `HolderPositions`, `TotalPositions`;
 * `SyntheticOutstanding[netuid]`, `ResidualAlpha[netuid]`, `ShortProceedsTotal[netuid]`;
 * `ShortSettlePrice[netuid]` and `ShortSettleAlpha[netuid]`, the slow spot-price and alpha-reserve averages used by per-position dissolution settlement (sections 2 and 10);
+* `ShortSlowPrice[netuid]`, the slow spot average used only for short cover at open, half-life 25 blocks (section 2; update 42);
 * `DebtIndexes[netuid]`, the debt index that interest accrues on (section 7);
 * `BlockStartPools[netuid]`, the pool TAO, the pool alpha and the spot price at the start of a block, with that block's number (section 2). It is written every block while a switch is on, and removed at the subnet's dissolution settlement;
 * `Schedule`: the charge of every open position, in the window of its next charge, and its end, in the set of its opening block, each at the place of its ticket (section 7, "The schedule"). An overdue short has no end to come.
@@ -415,7 +418,7 @@ Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-bl
 
 These updates are applied in the sections above.
 
-1. **No slow price inside lending.** The 7-day slow price is dropped. Lending uses the pool's spot price before the short's own sale for the minimum size and the cover, and block by block for the utilisation and the interest (sections 2, 3, 4 and 7). The separate `ShortSettlePrice` average is only for deregistration settlement.
+1. **No 7-day slow price inside lending.** That average is dropped. Lending uses the pool's spot price before the short's own sale for the minimum size, and block by block for the utilisation and the interest (sections 2, 3 and 7). Cover uses `max(start-of-block spot, ShortSlowPrice)` with a 25-block half-life (update 42). The separate `ShortSettlePrice` average is only for deregistration settlement.
 2. **Efficient accrual.** Interest is accrued with per-subnet running sums, with no work per position per block (section 7).
 3. **Deregistration settlement price.** `S_dereg` is the frozen slow average of the real buy-back cost price. `SubnetMovingPrice` remains the deregistration-ranking price. The settlement average is seeded from the live pool spot (update 41; section 10).
 4. **Expiry.** Unchanged: an automatic full close with no slippage bound. Holders should close before expiry with their own limit (section 9). Update 12 changes what happens when the full close cannot be paid.
@@ -534,3 +537,4 @@ These updates are applied in the sections above.
     * The choices Jacob did not state are `SPEC-longs.md`, FILL-INs 47 to 54.
 40. **The long-rate migration is cut (2026-12-09).** Decided by Jacob on 2026-12-09 16:40 UTC: "Cut the long-cap migration... Nothing is released, so no real chain has the old setting." The start-up step no longer copies the old shared APR and rate cap (`LendingParams`) into `LongParams`, and no longer reads a stored three-field long layout. A chain that stores no `LongParams` gets the long defaults, 18% APR and a 200% cap; only root changes them, with `set_long_params`. A stored `LongParams` is left alone. The other steps stay: the removal of the old work-budget key, the lift-funded-short position migration and the `ShortFunding` default. The storage version stays 3: the step writes it unconditionally, and version 3 still marks the position migration of update 38, so nothing points at removed code. `spec_version` is 502. The tests of the copy are removed; a test checks that an upgrade with no stored parameters caps longs at 200% (`SPEC-longs.md`, decision 47).
 41. **Settlement seeds from the live pool spot (2026-12-10).** Decided by Jacob on 2026-12-10: keep the chain's `SubnetMovingPrice` capped at 1.0 for emissions and pruning, and seed lending's `ShortSettlePrice` from the real pool spot instead. When the average is first created for a subnet, and when settlement has no stored average, lending uses `spot_price` (the swap's current alpha price). The average still steps with the same factor as `SubnetMovingPrice` while shorts are open. `SubnetMovingPrice` itself is unchanged. No new storage and no migration. `spec_version` stays 502.
+42. **Slow cover price for short opens (2026-12-10).** Decided by Jacob on 2026-12-10: add lending-owned `ShortSlowPrice` per subnet, half-life 25 blocks (~5 minutes), updated once per block in the lending block-start hook from the live spot: `next = a * spot + (1 - a) * old` with `a = 1 - 2^(-1/25)` ≈ 0.02735. Seed from the live spot at that hook the first time a subnet is recorded; never first-set mid-block after trades. When a short is opened, cover uses `max(start-of-block spot, ShortSlowPrice)` in place of start-of-block spot alone. Minimum size, longs, and already-open shorts are unchanged. Not `ShortSettlePrice` and not `SubnetMovingPrice`. New empty map; no storage-version bump and no data migration (first write is the seed). `spec_version` stays 502.

@@ -32,8 +32,8 @@ use frame_support::{
     ensure,
     storage::with_storage_layer,
     traits::{
+        tokens::{fungible::Inspect, fungible::Mutate, Fortitude, Preservation},
         Get,
-        tokens::{Fortitude, Preservation, fungible::Inspect, fungible::Mutate},
     },
 };
 use frame_system::pallet_prelude::BlockNumberFor;
@@ -44,16 +44,16 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 use crate::{
-    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
-    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_lifted_tao,
-        value_floor, within_share,
+        buy_back_with_margin, short_cover, short_lifted_tao, value_floor, within_share, DebtSums,
+        Price, ALPHA_SUPPLY_CAP,
     },
     params::{LendingParams, ShortParams},
     pool::Pool,
     types::{Position, ShortKind, Side},
+    Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
+    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    TotalPositions,
 };
 
 type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
@@ -558,11 +558,13 @@ impl<T: Config> Pallet<T> {
             within_share(proceeds_total, pool_tao_after, short.max_short_share_bps),
             Error::<T>::ShortInterestCapExceeded
         );
+        // Cover uses max(start-of-block spot, slow price); minimum size still uses spot.
+        let cover_spot = Self::cover_spot(netuid, pool.spot);
         Ok(Sale {
             lifted_tao,
             proceeds,
             notional,
-            cover: short_cover(q, proceeds, pool.spot, short.cover_bps),
+            cover: short_cover(q, proceeds, cover_spot, short.cover_bps),
         })
     }
 
