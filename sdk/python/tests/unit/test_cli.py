@@ -1142,6 +1142,49 @@ def test_saved_multisig_burned_registration_requires_an_explicit_cap(fake, monke
     assert not fake.submissions
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("root", "swap", "--from", "1", "--to", "2", "--amount", "1"),
+        ("root", "allocate", "--amount", "1"),
+    ],
+    ids=["swap", "allocate"],
+)
+def test_root_trade_aborts_when_its_quote_is_interrupted(fake, monkeypatch, command):
+    async def interrupted(self, name, **params):
+        raise KeyboardInterrupt
+
+    submitted: list = []
+    monkeypatch.setattr(Client, "read", interrupted)
+    monkeypatch.setattr(
+        cli_context.AppContext, "submit", lambda self, intent, **_kw: submitted.append(intent)
+    )
+    result = invoke("--yes", *command, "--hotkey", BOB_HOT)
+    assert result.exit_code == 130, result.output
+    assert not submitted
+
+
+def test_root_swap_aborts_on_a_zero_quote(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    async def failed_simulation(self, name, **params):
+        if name.startswith("quote_"):
+            return SimpleNamespace(tao=Balance.from_rao(0), alpha=Balance.from_rao(0, 2))
+        return [] if name == "validator_basket" else None
+
+    submitted: list = []
+    monkeypatch.setattr(Client, "read", failed_simulation)
+    monkeypatch.setattr(
+        cli_context.AppContext, "submit", lambda self, intent, **_kw: submitted.append(intent)
+    )
+    result = invoke(
+        "--yes", "root", "swap", "--from", "1", "--to", "2", "--amount", "1", "--hotkey", BOB_HOT
+    )
+    assert result.exit_code == 1, result.output
+    assert "no quote for this swap" in result.output
+    assert not submitted
+
+
 class TestResolveHotkeySs58:
     """Hand-written CLI commands must resolve ``--hotkey`` like generated ``tx``."""
 
