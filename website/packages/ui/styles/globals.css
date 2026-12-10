@@ -29,6 +29,9 @@ html,
 body {
   height: stretch;
   width: stretch;
+  /* body is a flex item of html; without this Firefox grows it to the widest
+     unbreakable content (long code lines) instead of the viewport width. */
+  min-width: 0;
   font-family: 'Haffer';
   font-weight: 200;
 }
