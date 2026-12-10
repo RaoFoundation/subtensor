@@ -6,9 +6,9 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V503 Upgrade: Runtime and Python SDK',
-  description: 'Runtime spec 503 and paired Python SDK 11.3.12 / bittensor-core 0.1.19.',
-  alternates: {canonical: '/releases/v503-upgrade'},
+  title: 'The V504 Upgrade: Runtime and Python SDK',
+  description: 'Runtime spec 504 and paired Python SDK 11.3.12 / bittensor-core 0.1.19.',
+  alternates: {canonical: '/releases/v504-upgrade'},
 };
 
 export default function Page() {
@@ -16,18 +16,18 @@ export default function Page() {
     <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
       <FadeInWrapper className={styles.page_container}>
         <section className={styles.title_section}>
-          <h1 className={styles.paper_title}>The V503 Upgrade</h1>
+          <h1 className={styles.paper_title}>The V504 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
-            Runtime spec 503 · Python SDK 11.3.12
+            Runtime spec 504 · Python SDK 11.3.12
           </p>
         </section>
 
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>What changes</h2>
           <p>
-            V503 raises the runtime <code>spec_version</code> from <strong>501</strong> to{' '}
-            <strong>503</strong>. The <code>transaction_version</code> stays at <strong>3</strong>.
-            Spec 502 is skipped: it is a private hotfix and is not part of this public release.
+            V504 raises the runtime <code>spec_version</code> from <strong>501</strong> to{' '}
+            <strong>504</strong>. The <code>transaction_version</code> stays at <strong>3</strong>.
+            Specs 502 and 503 are skipped: 502 is a private hotfix and 503 was never released.
             Relative to V501, this release adds no new runtime calls, storage migrations, or
             parameter changes.
           </p>
@@ -52,7 +52,7 @@ export default function Page() {
           <p>
             Bumps <code>bittensor</code> to <code>11.3.12</code> (requiring{' '}
             <code>bittensor-core&gt;=0.1.17</code>) and <code>bittensor-core</code> to{' '}
-            <code>0.1.19</code> for the paired V503 release train, carrying forward the V501 SDK and
+            <code>0.1.19</code> for the paired V504 release train, carrying forward the V501 SDK and
             native core surface.
           </p>
           <Code

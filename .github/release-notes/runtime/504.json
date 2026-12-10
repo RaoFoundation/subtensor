@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 504,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v504-upgrade/page.tsx",
+  "public_path": "/releases/v504-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V504 raises the runtime spec version from 501 (live on mainnet) to 504 and keeps transaction version 3. Specs 502 and 503 are skipped: 502 is a private hotfix and 503 was never released. Relative to V501 there are no new runtime calls, storage migrations, or parameter changes. Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
+}

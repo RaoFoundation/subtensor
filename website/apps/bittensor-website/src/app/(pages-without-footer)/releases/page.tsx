@@ -23,13 +23,14 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v503',
+    tag: 'v504',
     date: 'Proposed',
     title: 'Runtime and Python SDK',
     summary:
-      'Raises the runtime spec to 503 (502 is a private hotfix) without changing calls, ' +
-      'migrations, or parameters relative to V501, and ships Python SDK 11.3.12 / bittensor-core 0.1.19.',
-    href: '/releases/v503-upgrade',
+      'Raises the runtime spec from 501 to 504 (502 is a private hotfix and 503 was never released) ' +
+      'without changing calls, migrations, or parameters relative to V501, and ships Python SDK ' +
+      '11.3.12 / bittensor-core 0.1.19.',
+    href: '/releases/v504-upgrade',
   },
   {
     tag: 'v501',

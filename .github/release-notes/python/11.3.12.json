@@ -4,8 +4,8 @@
     {"name": "bittensor", "version": "11.3.12"},
     {"name": "bittensor-core", "version": "0.1.19"}
   ],
-  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v503-upgrade/page.tsx",
-  "public_path": "/releases/v503-upgrade",
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v504-upgrade/page.tsx",
+  "public_path": "/releases/v504-upgrade",
   "audiences": ["Python SDK users", "miners and validators"],
-  "summary": "Bittensor 11.3.12 and bittensor-core 0.1.19 ship the paired Python SDK release for runtime spec 503, carrying forward the V501 SDK and native core surface with no new SDK features."
+  "summary": "Bittensor 11.3.12 and bittensor-core 0.1.19 ship the paired Python SDK release for runtime spec 504, carrying forward the V501 SDK and native core surface with no new SDK features."
 }
