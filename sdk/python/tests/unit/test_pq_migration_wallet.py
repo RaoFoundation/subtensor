@@ -986,6 +986,176 @@ def test_bind_sudo_pq_command_binds_ml_dsa_44_and_rejects_non_sudo(tmp_path, mon
     assert pq.wallet_scheme(Wallet("sudo-pq44", path=str(tmp_path))) == "ml-dsa-44"
 
 
+def _mnemonic_cli_ctx(tmp_path, source, monkeypatch):
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    app_ctx = SimpleNamespace(
+        wallet_path=str(tmp_path),
+        wallet=lambda: source,
+        dry_run=False,
+        wallet_password_file=None,
+        macos_password=False,
+        keychain_password=False,
+        confirm=Mock(),
+        output=Mock(),
+    )
+    monkeypatch.setattr(wallet_commands, "ctx_of", lambda _ctx: app_ctx)
+    monkeypatch.setattr(wallet_commands, "confirm_wallet", lambda *a, **k: None)
+    monkeypatch.setattr(wallet_commands.wallets, "resolve_wallet_password", lambda *a, **k: "pw123")
+    return app_ctx
+
+
+def test_new_pq_and_regen_pq_round_trip_from_mnemonic(tmp_path, monkeypatch):
+    import typer
+
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    source = Wallet("sudo-src", path=str(tmp_path))
+    source.regenerate_coldkey(
+        seed=bytes([3]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    app_ctx = _mnemonic_cli_ctx(tmp_path, source, monkeypatch)
+    ctx = SimpleNamespace(obj=app_ctx)
+
+    wallet_commands.new_pq(
+        ctx, pq_wallet_name="mn-pq", migration_type="ml-dsa-44", overwrite=False
+    )
+    mnemonic = app_ctx.output.wallet_detail.call_args.kwargs["json_fields"]["mnemonic"]
+    assert len(mnemonic.split()) == 24
+    app_ctx.output.mnemonic.assert_called_once_with("PQ wallet", mnemonic)
+    created = Wallet("mn-pq", path=str(tmp_path))
+    assert pq.wallet_scheme(created) == "ml-dsa-44"
+    assert created.coldkeypub.ss58_address == source.coldkeypub.ss58_address
+    expected = bytes(bittensor_core.MlDsa44PqMigrationKeypair.from_mnemonic(mnemonic).public_key)
+    assert bytes(pq.load_wallet_key(created, "pw123").public_key) == expected
+
+    wallet_commands.regen_pq(
+        ctx,
+        pq_wallet_name="mn-pq-restored",
+        mnemonic=mnemonic,
+        migration_type="ml-dsa-44",
+        overwrite=False,
+    )
+    restored = Wallet("mn-pq-restored", path=str(tmp_path))
+    assert pq.wallet_pq_public_key(restored) == pq.wallet_pq_public_key(created) == expected
+    assert bytes(pq.load_wallet_key(restored, "pw123").public_key) == expected
+
+    with pytest.raises(typer.Exit) as exists:
+        wallet_commands.regen_pq(
+            ctx,
+            pq_wallet_name="mn-pq-restored",
+            mnemonic=mnemonic,
+            migration_type="ml-dsa-44",
+            overwrite=False,
+        )
+    assert exists.value.exit_code == 1
+    with pytest.raises(typer.Exit) as invalid:
+        wallet_commands.regen_pq(
+            ctx,
+            pq_wallet_name="mn-pq-bad",
+            mnemonic="not a valid mnemonic",
+            migration_type="ml-dsa-44",
+            overwrite=False,
+        )
+    assert invalid.value.exit_code == 1
+    assert "invalid mnemonic" in app_ctx.output.error.call_args.args[0]
+
+
+def test_bind_sudo_pq_use_existing_binds_the_stored_key_without_rewriting_it(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    import typer
+
+    from bittensor.cli.commands import wallet as wallet_commands
+
+    sudo_wallet = Wallet("sudo-src", path=str(tmp_path))
+    sudo_wallet.regenerate_coldkey(
+        seed=bytes([3]) * 32, use_password=False, suppress=True, overwrite=True
+    )
+    sudo_ss58 = sudo_wallet.coldkeypub.ss58_address
+    held = bittensor_core.MlDsa44PqMigrationKeypair.from_mnemonic(
+        bittensor_core.Keypair.generate_mnemonic(24)
+    )
+    held_pub = bytes(held.public_key)
+    dest = Wallet("held-pq", path=str(tmp_path))
+    pq.save_wallet(held, sudo_wallet, dest, "pw123", pq_key_type="ml-dsa-44")
+    paths = [Path(item.path) for item in pq._role_files(dest)]
+    previous = [path.read_bytes() for path in paths]
+
+    state = {"bound": None, "submitted": []}
+
+    class FakeClient:
+        _substrate = SimpleNamespace(raw=SimpleNamespace(genesis_hash=None))
+
+        def __init__(self):
+            async def genesis():
+                return "0x" + "44" * 32
+
+            self._substrate.raw.genesis_hash = genesis
+
+        async def query(self, spec, args=None, *, block_hash=None):
+            name = spec.name if hasattr(spec, "name") else spec[1]
+            if name == "Key":
+                return sudo_ss58
+            if name == "PqKeyOf" and state["bound"]:
+                return {"scheme": "MlDsa44", "public": state["bound"]}
+            return None
+
+        async def compose(self, call):
+            state["bound"] = call.params["pq_public"]
+            return SimpleNamespace(call=call, data=b"\x22\x0f")
+
+        async def submit_call(self, call, signer, **kwargs):
+            state["submitted"].append(call)
+            return SimpleNamespace(block_hash="0x" + "ee" * 32, raise_for_failure=lambda: None)
+
+    client = FakeClient()
+    app_ctx = _mnemonic_cli_ctx(tmp_path, sudo_wallet, monkeypatch)
+    app_ctx.run = lambda cb: asyncio.run(cb(client))
+    ctx = SimpleNamespace(obj=app_ctx)
+
+    with pytest.raises(typer.Exit) as conflict:
+        wallet_commands.bind_sudo_pq(
+            ctx,
+            pq_wallet_name="held-pq",
+            migration_type="ml-dsa-44",
+            generate_pq=True,
+            overwrite=True,
+            use_existing=True,
+        )
+    assert conflict.value.exit_code == 2
+    with pytest.raises(typer.Exit) as missing:
+        wallet_commands.bind_sudo_pq(
+            ctx,
+            pq_wallet_name="no-such-pq",
+            migration_type="ml-dsa-44",
+            generate_pq=True,
+            overwrite=False,
+            use_existing=True,
+        )
+    assert missing.value.exit_code == 1
+    assert not state["submitted"]
+
+    wallet_commands.bind_sudo_pq(
+        ctx,
+        pq_wallet_name="held-pq",
+        migration_type="ml-dsa-65",
+        generate_pq=True,
+        overwrite=False,
+        use_existing=True,
+    )
+    (outer,) = state["submitted"]
+    inner = outer.params["call"].call
+    assert (inner.module, inner.function) == ("PqKeys", "bind_sudo_pq_key")
+    assert inner.params["scheme"] == "MlDsa44"
+    assert inner.params["pq_public"] == held_pub
+    assert app_ctx.output.detail.call_args.args[1]["bound"] is True
+    assert [path.read_bytes() for path in paths] == previous
+    assert not list(tmp_path.glob("held-pq-pending-*"))
+
+
 def test_evm_authorized_wallet_accepts_migrated_v1_rotating_wallet(tmp_path, monkeypatch):
     import asyncio
 
