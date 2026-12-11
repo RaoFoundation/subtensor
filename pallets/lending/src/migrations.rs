@@ -32,8 +32,9 @@ use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, Pallet, Positions, ShortFunding, ShortLiftTotal, ShortParamsStore,
-    params::{LendingParams, LongParams, ShortParams},
+    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, ShortFunding, ShortLiftTotal, ShortParamsStore,
+    ShortYieldPerRootProportion,
+    params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
 
@@ -129,6 +130,8 @@ pub struct Before {
     lending: Option<LendingParams>,
     long: Option<LongParams>,
     funding: Option<ShortKind>,
+    short_yield: Option<u32>,
+    long_yield: Option<u32>,
     /// Every stored short as it must read after the upgrade, in the order of its raw key.
     positions: alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)>,
 }
@@ -170,6 +173,14 @@ pub fn initialize<T: Config>() -> Weight {
         ShortFunding::<T>::put(ShortKind::Lift);
         writes = writes.saturating_add(1);
     }
+    if !ShortYieldPerRootProportion::<T>::exists() {
+        ShortYieldPerRootProportion::<T>::put(DEFAULT_YIELD_PER_ROOT_PROPORTION);
+        writes = writes.saturating_add(1);
+    }
+    if !LongYieldPerRootProportion::<T>::exists() {
+        LongYieldPerRootProportion::<T>::put(DEFAULT_YIELD_PER_ROOT_PROPORTION);
+        writes = writes.saturating_add(1);
+    }
     let (positions_read, positions_written) = migrate_positions::<T>();
     // Each position is read twice: its key with the iteration, its raw value after.
     reads = reads.saturating_add(positions_read.saturating_mul(2));
@@ -182,8 +193,8 @@ pub fn initialize<T: Config>() -> Weight {
         REMOVED_WORK_BUDGETS,
     ));
     StorageVersion::new(VERSION).put::<Pallet<T>>();
-    // Seven existence checks, the old-budget removal and the version write.
-    T::DbWeight::get().reads_writes(reads.saturating_add(7), writes.saturating_add(2))
+    // Nine existence checks, the old-budget removal and the version write.
+    T::DbWeight::get().reads_writes(reads.saturating_add(9), writes.saturating_add(2))
 }
 
 /// The pre-upgrade state checked after the migration.
@@ -199,6 +210,10 @@ pub fn before<T: Config>() -> Before {
         lending: LendingParamsStore::<T>::exists().then(LendingParamsStore::<T>::get),
         long: LongParamsStore::<T>::exists().then(LongParamsStore::<T>::get),
         funding: ShortFunding::<T>::exists().then(ShortFunding::<T>::get),
+        short_yield: ShortYieldPerRootProportion::<T>::exists()
+            .then(ShortYieldPerRootProportion::<T>::get),
+        long_yield: LongYieldPerRootProportion::<T>::exists()
+            .then(LongYieldPerRootProportion::<T>::get),
         positions: expected_positions::<T>(),
     }
 }
@@ -274,6 +289,22 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
         ShortFunding::<T>::exists()
             && ShortFunding::<T>::get() == before.funding.unwrap_or(ShortKind::Lift),
         "lending: the upgrade left the short funding switch unstored, or moved it"
+    );
+    ensure!(
+        ShortYieldPerRootProportion::<T>::exists()
+            && ShortYieldPerRootProportion::<T>::get()
+                == before
+                    .short_yield
+                    .unwrap_or(DEFAULT_YIELD_PER_ROOT_PROPORTION),
+        "lending: the upgrade left the short yield multiplier unstored, or moved it"
+    );
+    ensure!(
+        LongYieldPerRootProportion::<T>::exists()
+            && LongYieldPerRootProportion::<T>::get()
+                == before
+                    .long_yield
+                    .unwrap_or(DEFAULT_YIELD_PER_ROOT_PROPORTION),
+        "lending: the upgrade left the long yield multiplier unstored, or moved it"
     );
     ensure!(
         expected_positions::<T>() == before.positions,

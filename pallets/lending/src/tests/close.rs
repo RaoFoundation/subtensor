@@ -384,8 +384,10 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
             "set_is_shorting_enabled",
             "set_lending_params",
             "set_long_params",
+            "set_long_yield_per_root_proportion",
             "set_short_funding",
             "set_short_params",
+            "set_short_yield_per_root_proportion",
         ]
     );
     // The top-up calls and the work-budget setter of earlier designs are gone, by name.

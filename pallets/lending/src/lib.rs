@@ -182,6 +182,29 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortFunding<T> = StorageValue<_, ShortKind, ValueQuery>;
 
+    /// FILL-IN (Jacob, 2026-12-10): default and bounds of the short/long yield multipliers.
+    /// Default `2` matches today's hardcoded `YIELD_PER_ROOT_PROPORTION`. Bounds `0..=1_000`
+    /// keep `y = X × r` at most `10_000_000` bps when `r = 1`, which is the max
+    /// `rate_cap_bps`. Zero turns the yield floor off (base rate = that side's APR).
+    #[pallet::type_value]
+    pub fn DefaultYieldPerRootProportion<T: Config>() -> u32 {
+        2
+    }
+
+    /// Short-side multiplier `X_short` on root proportion for the short staker yield:
+    /// `y_short = X_short × root_proportion` (in bps). Default 2. Set by root with
+    /// `set_short_yield_per_root_proportion`.
+    #[pallet::storage]
+    pub type ShortYieldPerRootProportion<T: Config> =
+        StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;
+
+    /// Long-side multiplier `X_long` on root proportion for the long staker yield:
+    /// `y_long = X_long × root_proportion` (in bps). Default 2. Set by root with
+    /// `set_long_yield_per_root_proportion`.
+    #[pallet::storage]
+    pub type LongYieldPerRootProportion<T: Config> =
+        StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;
+
     /// Live short parameters. Written when the pallet is initialised and by
     /// `set_short_params`.
     #[pallet::storage]
@@ -506,6 +529,10 @@ pub mod pallet {
         LongParamsSet { old: LongParams, new: LongParams },
         /// `ShortFunding` was set by root: new shorts are funded by `kind`.
         ShortFundingSet { kind: ShortKind },
+        /// `ShortYieldPerRootProportion` was replaced.
+        ShortYieldPerRootProportionSet { old: u32, new: u32 },
+        /// `LongYieldPerRootProportion` was replaced.
+        LongYieldPerRootProportionSet { old: u32, new: u32 },
         /// A lift-funded short was opened: `lifted_alpha` (its `q`) and `lifted_tao` left
         /// the pool in its ratio. The alpha was sold (`PositionOpened`) and the TAO is
         /// locked in custody for the pool.
@@ -965,6 +992,30 @@ pub mod pallet {
             ShortFunding::<T>::put(kind);
             Self::deposit_event(Event::ShortFundingSet { kind });
             Ok(())
+        }
+
+        /// Sets the short-side multiplier on root proportion for the short staker yield:
+        /// `y_short = multiplier × root_proportion`. Default 2.
+        #[pallet::call_index(18)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_short_yield_per_root_proportion())]
+        pub fn set_short_yield_per_root_proportion(
+            origin: OriginFor<T>,
+            multiplier: u32,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_short_yield_per_root_proportion(multiplier)
+        }
+
+        /// Sets the long-side multiplier on root proportion for the long staker yield:
+        /// `y_long = multiplier × root_proportion`. Default 2.
+        #[pallet::call_index(19)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_long_yield_per_root_proportion())]
+        pub fn set_long_yield_per_root_proportion(
+            origin: OriginFor<T>,
+            multiplier: u32,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_long_yield_per_root_proportion(multiplier)
         }
     }
 }

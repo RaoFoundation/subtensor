@@ -366,8 +366,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 636,
-          "url": "/code/pallets/lending/src/lib.rs#L636",
+          "line": 663,
+          "url": "/code/pallets/lending/src/lib.rs#L663",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -807,8 +807,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 642,
-          "url": "/code/pallets/lending/src/lib.rs#L642",
+          "line": 669,
+          "url": "/code/pallets/lending/src/lib.rs#L669",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -987,8 +987,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 686,
-          "url": "/code/pallets/lending/src/lib.rs#L686",
+          "line": 713,
+          "url": "/code/pallets/lending/src/lib.rs#L713",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1005,8 +1005,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 682,
-          "url": "/code/pallets/lending/src/lib.rs#L682",
+          "line": 709,
+          "url": "/code/pallets/lending/src/lib.rs#L709",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1311,8 +1311,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 663,
-          "url": "/code/pallets/lending/src/lib.rs#L663",
+          "line": 690,
+          "url": "/code/pallets/lending/src/lib.rs#L690",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1842,8 +1842,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 654,
-          "url": "/code/pallets/lending/src/lib.rs#L654",
+          "line": 681,
+          "url": "/code/pallets/lending/src/lib.rs#L681",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2119,8 +2119,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 624,
-          "url": "/code/pallets/lending/src/lib.rs#L624",
+          "line": 651,
+          "url": "/code/pallets/lending/src/lib.rs#L651",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3207,8 +3207,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 657,
-          "url": "/code/pallets/lending/src/lib.rs#L657",
+          "line": 684,
+          "url": "/code/pallets/lending/src/lib.rs#L684",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3287,8 +3287,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 678,
-          "url": "/code/pallets/lending/src/lib.rs#L678",
+          "line": 705,
+          "url": "/code/pallets/lending/src/lib.rs#L705",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3341,8 +3341,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 634,
-          "url": "/code/pallets/lending/src/lib.rs#L634",
+          "line": 661,
+          "url": "/code/pallets/lending/src/lib.rs#L661",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3727,7 +3727,7 @@
     },
     "InvalidParams": {
       "code": "invalid_argument",
-      "description": "A root parameter call (`set_short_params`, `set_long_params` or `set_lending_params`) carries a value outside its bounds or a rate cap below `apr_bps`. Nothing was written. Check each field against the bounds in `docs/lending/SPEC-v2.3.md`, section 12, and `docs/lending/SPEC-longs.md`, section 14.",
+      "description": "A root parameter call (`set_short_params`, `set_long_params`, `set_lending_params`, `set_short_yield_per_root_proportion` or `set_long_yield_per_root_proportion`) carries a value outside its bounds or a rate cap below `apr_bps`. Nothing was written. Check each field against the bounds in `docs/lending/SPEC-v2.3.md`, section 12, and `docs/lending/SPEC-longs.md`, section 14.",
       "docs_url": "/docs/errors/chain/InvalidParams",
       "markdown_url": "/llms.mdx/docs/errors/chain/InvalidParams/content.md",
       "pallets": [
@@ -3737,8 +3737,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 665,
-          "url": "/code/pallets/lending/src/lib.rs#L665",
+          "line": 692,
+          "url": "/code/pallets/lending/src/lib.rs#L692",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4385,8 +4385,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 675,
-          "url": "/code/pallets/lending/src/lib.rs#L675",
+          "line": 702,
+          "url": "/code/pallets/lending/src/lib.rs#L702",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4403,8 +4403,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 671,
-          "url": "/code/pallets/lending/src/lib.rs#L671",
+          "line": 698,
+          "url": "/code/pallets/lending/src/lib.rs#L698",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5058,8 +5058,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 632,
-          "url": "/code/pallets/lending/src/lib.rs#L632",
+          "line": 659,
+          "url": "/code/pallets/lending/src/lib.rs#L659",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5760,8 +5760,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 667,
-          "url": "/code/pallets/lending/src/lib.rs#L667",
+          "line": 694,
+          "url": "/code/pallets/lending/src/lib.rs#L694",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5904,8 +5904,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 628,
-          "url": "/code/pallets/lending/src/lib.rs#L628",
+          "line": 655,
+          "url": "/code/pallets/lending/src/lib.rs#L655",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6633,8 +6633,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 647,
-          "url": "/code/pallets/lending/src/lib.rs#L647",
+          "line": 674,
+          "url": "/code/pallets/lending/src/lib.rs#L674",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6651,8 +6651,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 621,
-          "url": "/code/pallets/lending/src/lib.rs#L621",
+          "line": 648,
+          "url": "/code/pallets/lending/src/lib.rs#L648",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6678,8 +6678,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 639,
-          "url": "/code/pallets/lending/src/lib.rs#L639",
+          "line": 666,
+          "url": "/code/pallets/lending/src/lib.rs#L666",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6741,8 +6741,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 688,
-          "url": "/code/pallets/lending/src/lib.rs#L688",
+          "line": 715,
+          "url": "/code/pallets/lending/src/lib.rs#L715",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6966,8 +6966,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 626,
-          "url": "/code/pallets/lending/src/lib.rs#L626",
+          "line": 653,
+          "url": "/code/pallets/lending/src/lib.rs#L653",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -7380,8 +7380,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 630,
-          "url": "/code/pallets/lending/src/lib.rs#L630",
+          "line": 657,
+          "url": "/code/pallets/lending/src/lib.rs#L657",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]

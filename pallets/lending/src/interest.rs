@@ -119,13 +119,15 @@ impl<T: Config> Pallet<T> {
     ) -> DebtIndex<BlockNumberFor<T>> {
         let blocks: u64 = now.saturating_sub(index.at).saturated_into();
         if blocks > 0 {
-            let yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
-            let base_bps = lending.base_rate_bps(yield_bps);
+            let short_yield_bps = Self::short_staker_yield_bps(netuid);
+            let base_bps = lending.base_rate_bps(short_yield_bps);
             index.sums.step(base_bps, lending.rate_cap_bps, blocks);
             let long = LongParamsStore::<T>::get();
-            index
-                .rates
-                .step(long.base_rate_bps(yield_bps), long.rate_cap_bps, blocks);
+            index.rates.step(
+                long.base_rate_bps(Self::long_staker_yield_bps(netuid)),
+                long.rate_cap_bps,
+                blocks,
+            );
             index.at = now;
             DebtIndexes::<T>::insert(netuid, index);
         }

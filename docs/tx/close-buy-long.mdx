@@ -21,7 +21,7 @@ strings.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_buy_long`](/code/pallets/lending/src/lib.rs#L916-L921) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.close_buy_long`](/code/pallets/lending/src/lib.rs#L943-L948) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("close_buy_long", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.close_buy_long` — [`pallets/lending/src/lib.rs#L918`](/code/pallets/lending/src/lib.rs#L916-L921):
+`Lending.close_buy_long` — [`pallets/lending/src/lib.rs#L945`](/code/pallets/lending/src/lib.rs#L943-L948):
 
 ```rust
 #[pallet::call_index(5)]

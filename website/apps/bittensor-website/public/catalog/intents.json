@@ -793,9 +793,9 @@
         "pallet": "Lending",
         "call": "close_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 918,
-        "end_line": 921,
-        "url": "/code/pallets/lending/src/lib.rs#L916-L921",
+        "line": 945,
+        "end_line": 948,
+        "url": "/code/pallets/lending/src/lib.rs#L943-L948",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -882,9 +882,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 835,
-        "end_line": 838,
-        "url": "/code/pallets/lending/src/lib.rs#L831-L838",
+        "line": 862,
+        "end_line": 865,
+        "url": "/code/pallets/lending/src/lib.rs#L858-L865",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -928,9 +928,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 802,
-        "end_line": 809,
-        "url": "/code/pallets/lending/src/lib.rs#L800-L809",
+        "line": 829,
+        "end_line": 836,
+        "url": "/code/pallets/lending/src/lib.rs#L827-L836",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2911,9 +2911,9 @@
         "pallet": "Lending",
         "call": "open_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 894,
-        "end_line": 911,
-        "url": "/code/pallets/lending/src/lib.rs#L892-L911",
+        "line": 921,
+        "end_line": 938,
+        "url": "/code/pallets/lending/src/lib.rs#L919-L938",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3001,9 +3001,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 816,
-        "end_line": 825,
-        "url": "/code/pallets/lending/src/lib.rs#L814-L825",
+        "line": 843,
+        "end_line": 852,
+        "url": "/code/pallets/lending/src/lib.rs#L841-L852",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3074,9 +3074,9 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 786,
-        "end_line": 795,
-        "url": "/code/pallets/lending/src/lib.rs#L784-L795",
+        "line": 813,
+        "end_line": 822,
+        "url": "/code/pallets/lending/src/lib.rs#L811-L822",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4228,9 +4228,9 @@
         "pallet": "Lending",
         "call": "set_is_buy_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 927,
-        "end_line": 932,
-        "url": "/code/pallets/lending/src/lib.rs#L925-L932",
+        "line": 954,
+        "end_line": 959,
+        "url": "/code/pallets/lending/src/lib.rs#L952-L959",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5256,9 +5256,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 863,
-        "end_line": 866,
-        "url": "/code/pallets/lending/src/lib.rs#L861-L866",
+        "line": 890,
+        "end_line": 893,
+        "url": "/code/pallets/lending/src/lib.rs#L888-L893",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5316,9 +5316,55 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 883,
-        "end_line": 886,
-        "url": "/code/pallets/lending/src/lib.rs#L881-L886",
+        "line": 910,
+        "end_line": 913,
+        "url": "/code/pallets/lending/src/lib.rs#L908-L913",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_long_yield_per_root_proportion",
+    "summary": "Set the long-side multiplier on root proportion for staker yield (root only).",
+    "description": "Set the long-side multiplier on root proportion for staker yield (root only).\n\nLong base rate is `min(long_cap, max(long_apr, X_long \u00d7 root_proportion))`.\nDefault is 2 (today's hardcoded constant). Verify afterwards with the\n`lending_params` read (`long_yield_per_root_proportion`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_long_yield_per_root_proportion"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-long-yield-per-root-proportion",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "multiplier": {
+          "type": "integer",
+          "description": "Long yield multiplier on root proportion. From 0 to 1,000."
+        }
+      },
+      "required": [
+        "multiplier"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-long-yield-per-root-proportion --multiplier <int>",
+    "python_class": "SetLongYieldPerRootProportion",
+    "markdown_url": "/llms.mdx/docs/tx/set-long-yield-per-root-proportion/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_long_yield_per_root_proportion",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 988,
+        "end_line": 994,
+        "url": "/code/pallets/lending/src/lib.rs#L986-L994",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5362,9 +5408,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 873,
-        "end_line": 878,
-        "url": "/code/pallets/lending/src/lib.rs#L871-L878",
+        "line": 900,
+        "end_line": 905,
+        "url": "/code/pallets/lending/src/lib.rs#L898-L905",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5802,9 +5848,9 @@
         "pallet": "Lending",
         "call": "set_short_funding",
         "path": "pallets/lending/src/lib.rs",
-        "line": 938,
-        "end_line": 943,
-        "url": "/code/pallets/lending/src/lib.rs#L936-L943",
+        "line": 965,
+        "end_line": 970,
+        "url": "/code/pallets/lending/src/lib.rs#L963-L970",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5854,9 +5900,55 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 855,
-        "end_line": 858,
-        "url": "/code/pallets/lending/src/lib.rs#L853-L858",
+        "line": 882,
+        "end_line": 885,
+        "url": "/code/pallets/lending/src/lib.rs#L880-L885",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "set_short_yield_per_root_proportion",
+    "summary": "Set the short-side multiplier on root proportion for staker yield (root only).",
+    "description": "Set the short-side multiplier on root proportion for staker yield (root only).\n\nShort base rate is `min(short_cap, max(short_apr, X_short \u00d7 root_proportion))`.\nDefault is 2 (today's hardcoded constant). Verify afterwards with the\n`lending_params` read (`short_yield_per_root_proportion`).",
+    "signer": "coldkey",
+    "origin": "root",
+    "verify": "lending_params",
+    "wraps": [
+      [
+        "Lending",
+        "set_short_yield_per_root_proportion"
+      ],
+      [
+        "Sudo",
+        "sudo"
+      ]
+    ],
+    "docs_url": "/docs/tx/set-short-yield-per-root-proportion",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "multiplier": {
+          "type": "integer",
+          "description": "Short yield multiplier on root proportion. From 0 to 1,000."
+        }
+      },
+      "required": [
+        "multiplier"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx set-short-yield-per-root-proportion --multiplier <int>",
+    "python_class": "SetShortYieldPerRootProportion",
+    "markdown_url": "/llms.mdx/docs/tx/set-short-yield-per-root-proportion/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "set_short_yield_per_root_proportion",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 976,
+        "end_line": 982,
+        "url": "/code/pallets/lending/src/lib.rs#L974-L982",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5900,9 +5992,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 845,
-        "end_line": 850,
-        "url": "/code/pallets/lending/src/lib.rs#L843-L850",
+        "line": 872,
+        "end_line": 877,
+        "url": "/code/pallets/lending/src/lib.rs#L870-L877",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

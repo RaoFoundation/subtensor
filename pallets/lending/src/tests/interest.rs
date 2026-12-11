@@ -552,7 +552,7 @@ fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         let base = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
-        let y = |netuid| SubtensorModule::lending_staker_yield_bps(netuid);
+        let y = |netuid| Lending::short_staker_yield_bps(netuid);
         // No TAO on the root subnet: the root proportion is zero, the yield is zero and
         // the base is the APR.
         assert_eq!(

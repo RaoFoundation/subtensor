@@ -204,9 +204,9 @@ fn the_start_up_step_run_twice_changes_nothing_the_second_time() {
         assert!(lending_storage().is_empty());
         Lending::on_runtime_upgrade();
         let first = lending_storage();
-        // The three switches, the short funding switch and three parameter groups, plus the
-        // pallet storage version.
-        assert_eq!(first.len(), 8);
+        // The three switches, the short funding switch, two yield multipliers and three
+        // parameter groups, plus the pallet storage version.
+        assert_eq!(first.len(), 10);
         Lending::on_runtime_upgrade();
         assert_eq!(lending_storage(), first);
     });
@@ -309,6 +309,11 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
             crate::ShortFunding::<Test>::get(),
             crate::types::ShortKind::Lift
         );
+        // Yield multipliers default to today's hardcoded 2×.
+        assert!(crate::ShortYieldPerRootProportion::<Test>::exists());
+        assert!(crate::LongYieldPerRootProportion::<Test>::exists());
+        assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
+        assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
         // The migration records the ShortLiftTotal backfill at version 4.
         assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(4));
     });
@@ -346,6 +351,131 @@ fn every_setter_is_root_only() {
             Lending::set_long_params(signed(), LongParams::default()),
             DispatchError::BadOrigin
         );
+        assert_noop!(
+            Lending::set_short_yield_per_root_proportion(signed(), 3),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Lending::set_long_yield_per_root_proportion(signed(), 3),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Lending::set_short_yield_per_root_proportion(RuntimeOrigin::none(), 3),
+            DispatchError::BadOrigin
+        );
+        assert_noop!(
+            Lending::set_long_yield_per_root_proportion(RuntimeOrigin::none(), 3),
+            DispatchError::BadOrigin
+        );
+    });
+}
+
+#[test]
+fn set_short_yield_per_root_proportion_applies_and_emits_its_event() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
+        System::reset_events();
+        assert_ok!(Lending::set_short_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            5
+        ));
+        assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 5);
+        // The long multiplier is unchanged.
+        assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
+        assert_eq!(
+            lending_events(),
+            vec![Event::ShortYieldPerRootProportionSet { old: 2, new: 5 }]
+        );
+    });
+}
+
+#[test]
+fn set_long_yield_per_root_proportion_applies_and_emits_its_event() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
+        System::reset_events();
+        assert_ok!(Lending::set_long_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            7
+        ));
+        assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 7);
+        assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
+        assert_eq!(
+            lending_events(),
+            vec![Event::LongYieldPerRootProportionSet { old: 2, new: 7 }]
+        );
+    });
+}
+
+#[test]
+fn yield_per_root_proportion_setters_refuse_out_of_range_values() {
+    new_test_ext().execute_with(|| {
+        let max = crate::params::MAX_YIELD_PER_ROOT_PROPORTION;
+        assert_ok!(Lending::set_short_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            0
+        ));
+        assert_ok!(Lending::set_short_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            max
+        ));
+        assert_noop!(
+            Lending::set_short_yield_per_root_proportion(RuntimeOrigin::root(), max + 1),
+            Error::<Test>::InvalidParams
+        );
+        assert_ok!(Lending::set_long_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            0
+        ));
+        assert_ok!(Lending::set_long_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            max
+        ));
+        assert_noop!(
+            Lending::set_long_yield_per_root_proportion(RuntimeOrigin::root(), max + 1),
+            Error::<Test>::InvalidParams
+        );
+    });
+}
+
+#[test]
+fn each_yield_multiplier_affects_only_its_own_side() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        set_root_proportion(netuid, 0.5);
+        // At the default multiplier of 2: y = 10,000 bps on both sides.
+        let market = Lending::market_view(netuid).unwrap();
+        assert_eq!(
+            (market.staker_yield_bps, market.long_staker_yield_bps),
+            (10_000, 10_000)
+        );
+        assert_eq!(
+            (market.base_rate_bps, market.long_base_rate_bps),
+            (10_000, 10_000)
+        );
+
+        // Raise only the short multiplier: short yield and base move, long stays.
+        assert_ok!(Lending::set_short_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            4
+        ));
+        let market = Lending::market_view(netuid).unwrap();
+        assert_eq!(market.staker_yield_bps, 20_000);
+        assert_eq!(market.long_staker_yield_bps, 10_000);
+        assert_eq!(market.base_rate_bps, 20_000);
+        assert_eq!(market.long_base_rate_bps, 10_000);
+
+        // Raise only the long multiplier: long yield and base move, short stays.
+        assert_ok!(Lending::set_long_yield_per_root_proportion(
+            RuntimeOrigin::root(),
+            1
+        ));
+        let market = Lending::market_view(netuid).unwrap();
+        assert_eq!(market.staker_yield_bps, 20_000);
+        assert_eq!(market.long_staker_yield_bps, 5_000);
+        assert_eq!(market.base_rate_bps, 20_000);
+        // Long APR is 1,800: max(1,800, 5,000) = 5,000 under the 20,000 long cap.
+        assert_eq!(market.long_base_rate_bps, 5_000);
     });
 }
 

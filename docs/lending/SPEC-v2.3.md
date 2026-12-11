@@ -135,15 +135,19 @@ The cap is shared by every short on a subnet. One short can fill it and keep the
 
 with short `apr_bps` = **18%** and short `rate_cap_bps` = **200%** at launch. Walk-away and buying longs use the same rule with their independent `LongParams.apr_bps` and `LongParams.rate_cap_bps`, both **18%** at launch. The long cap therefore keeps the long rate at 18% until root raises it (**FILL-IN**). The stored `yield_margin_bps` remains in `LendingParams` for storage/API compatibility but is ignored by both formulas; its stored value is not reset. `min_notional` and `charge_interval_blocks` remain shared.
 
-`y` is a simple approximation of the subnet's staker yield, chosen on 2026-12-03 (update 26):
+`y` is a simple approximation of the subnet's staker yield. Shorts and longs each have their own multiplier on root proportion (Jacob, 2026-12-10; re-confirmed 2026-12-11 for `release-505`):
 
-`y = 2 × r`, in bps: `y_bps = 2 × r × 10,000`
+`y_short = X_short × r`, in bps: `y_short_bps = X_short × r × 10,000`
+
+`y_long = X_long × r`, in bps: `y_long_bps = X_long × r × 10,000`
 
 * `r` is the subnet's root proportion, the chain's own `root_proportion(netuid)`: `w × T_root / (w × T_root + alpha issuance of the subnet)`, with `w` the TAO weight and `T_root` the TAO on the root subnet. It is a fraction from 0 to 1.
+* `X_short` and `X_long` are sudo-settable storage values (`ShortYieldPerRootProportion`, `LongYieldPerRootProportion`), each defaulting to **2** (today's hardcoded constant). **FILL-IN:** bounds are `0..=1_000` (at `r = 1`, `y` is at most the max `rate_cap_bps` of 10,000,000).
+* Short base rate = `min(short_cap, max(short_apr, y_short))`. Long base rate = `min(long_cap, max(long_apr, y_long))`.
 * `y` reads nothing else: no emission, no emission-set check, no `SubnetAlphaOut` and no validator share.
-* `y_bps` is rounded to the nearest bps. It is at most 20,000.
-* Examples: `r = 12.83%` gives `y = 25.66%` and `base = 25.66%`. `r = 96%` gives `y = 192%` and `base = 192%`. The launch long cap instead leaves its base at 18%.
-* The code reads `y` through one function (`lending_staker_yield_bps` of pallet-subtensor), so the rule can be replaced in one place. **FILL-IN:** this is a current-storage approximation, not a trailing-window dividends or emission measurement; there is no averaging window.
+* `y_bps` is rounded to the nearest bps. At the default multiplier of 2 it is at most 20,000.
+* Examples at `X = 2`: `r = 12.83%` gives `y = 25.66%` and `base = 25.66%`. `r = 96%` gives `y = 192%` and `base = 192%`. The launch long cap instead leaves its base at 18%.
+* The code computes `y` in `lending_yield_bps_of` of pallet-subtensor with the side's multiplier. **FILL-IN:** this is a current-storage approximation, not a trailing-window dividends or emission measurement; there is no averaging window.
 
 Why: the base can follow the same staking-yield approximation on both sides. The APR is a floor and the cap an upper bound; with no margin and a cap that can hold the rate below the yield, this rule does not guarantee that borrowing costs more than staking earns.
 
@@ -339,6 +343,8 @@ All parameters are sudo-settable. Every change applies in the block of the call 
 | `yield_margin_bps` (m) | 500 (5 pts), stored but ignored by both sides | 0 – 10,000 | `set_lending_params` |
 | `rate_cap_bps` (short) | 20,000 (200%) | `apr_bps` – 10,000,000 (100,000% a year; `SPEC-longs.md`, FILL-IN 20) | `set_lending_params` |
 | `charge_interval_blocks` | 1,800 | 1 – 7,200 | `set_lending_params` |
+| `ShortYieldPerRootProportion` (`X_short`) | 2 | 0 – 1,000 (**FILL-IN**, Jacob 2026-12-10) | `set_short_yield_per_root_proportion` |
+| `LongYieldPerRootProportion` (`X_long`) | 2 | 0 – 1,000 (**FILL-IN**, Jacob 2026-12-10) | `set_long_yield_per_root_proportion` |
 There is no per-block work budget (update 35). `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and the call `set_work_budgets` are removed. The block hook runs every charge and every end the draw picks and counts the measured weight of each one it ran (`SPEC-longs.md`, FILL-INs 37 and 40). The per-block step of the debt indexes (section 7) does one fixed step for each subnet that has open positions, so the subnet limit bounds it. The deregistration settlement is one call (section 10).
 
 Changing a default never rewrites a live chain's stored parameters. A fresh initialisation (mainnet's first upgrade) writes these defaults.
@@ -350,13 +356,13 @@ Changing a default never rewrites a live chain's stored parameters. A fresh init
 **Calls** (pallet-lending):
 
 * user calls: `open_short`, `close_short`;
-* root calls: `set_is_shorting_enabled`, `set_short_params`, `set_lending_params`. Call index 13, which was `set_work_budgets`, is unused (update 35).
+* root calls: `set_is_shorting_enabled`, `set_short_params`, `set_lending_params`, `set_short_yield_per_root_proportion` (call index 18). Call index 13, which was `set_work_budgets`, is unused (update 35).
 
-Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProceedsTotal`, cap room, `y`, base rate), `position`, `positions_of`, `quote_open_short`, `quote_close_short`.
+Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProceedsTotal`, cap room, short `y` as `staker_yield_bps`, short base rate, long `y` as `long_staker_yield_bps`, long base rate), `position`, `positions_of`, `quote_open_short`, `quote_close_short`.
 
 **Events:**
 
-* switch and parameters: `IsShortingEnabledSet`, `ShortParamsSet`, `LendingParamsSet`;
+* switch and parameters: `IsShortingEnabledSet`, `ShortParamsSet`, `LendingParamsSet`, `ShortYieldPerRootProportionSet`;
 * positions: `PositionOpened`, `PositionClosed`, `InterestCharged`, `ShortDefaulted`, `ShortExpired`, `ShortOverdue`, `ShortSqueezeBurned`, `ShortSettledOnDissolution`, `PositionRekeyed` (coldkey swap).
 
 **Errors:**
@@ -463,7 +469,7 @@ These updates are applied in the sections above.
     * A swap of a coldkey to itself moves nothing and is admitted, as before.
     * The older `announce_coldkey_swap` hides the new coldkey behind a hash. It cannot be refused at the request, and is refused when it is carried out.
 25. **Sudo parameter changes all apply at once (2026-12-03).** The rate tightening delay is removed: `PendingLendingParams`, `rate_delay_blocks`, the event `LendingParamsScheduled` and the pending logic are gone. The upper bound of `rate_cap_bps` is 10,000,000 (100,000% a year); the default stays 20,000 (200%). The other bounds are unchanged (sections 7 and 12).
-26. **Staker yield (2026-12-03).** `y = 2 × root_proportion`, a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate was then `min(max(apr, y + m), cap)`; update 38 removes the margin from both sides' formulas (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state.
+26. **Staker yield (2026-12-03; split 2026-12-10).** `y = 2 × root_proportion` was a simple approximation of staker yield chosen on 2026-12-03, for shorts and for longs. It replaces the yield measured from the last block's emission. The base rate was then `min(max(apr, y + m), cap)`; update 38 removes the margin from both sides' formulas (section 7). `y_bps` is rounded to the nearest bps: this part Jacob did not state. **Jacob, 2026-12-10 (re-confirmed 2026-12-11 for `release-505`):** split the hardcoded multiplier into two sudo-settable values, `X_short` and `X_long` (defaults still 2), so short and long base rates can follow different multiples of root proportion.
 27. **Choices kept as coded (2026-12-04).** Updates 12 to 26 list choices that Jacob had not stated. Jacob reviewed them and decided on 2026-12-04 UTC to keep each of the choices below as it is coded. No code changed with this update.
     * **An interest buy that cannot be spent** (update 16; section 7). When the pool does not take the interest buy, the TAO goes into the pool's reserve with no alpha out. (No longer applies: update 37.)
     * **A default that buys a part of `q`** (update 17; section 8). TAO that the buy-back could not spend goes into the pool, with no refund.

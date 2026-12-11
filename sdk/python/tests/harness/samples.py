@@ -219,6 +219,8 @@ INTENT_SAMPLES: dict[str, dict] = {
     "set_longing_enabled": {"enabled": True},
     "set_buy_longing_enabled": {"enabled": True},
     "set_short_funding": {"kind": "mint"},
+    "set_short_yield_per_root_proportion": {"multiplier": 2},
+    "set_long_yield_per_root_proportion": {"multiplier": 2},
     "set_short_params": {"cover_bps": 50_000},
     "set_long_params": {"dump_cover_bps": 20_000, "apr_bps": 2_000, "rate_cap_bps": 20_000},
     "set_lending_params": {"apr_bps": 1_000},
