@@ -309,8 +309,8 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
             crate::ShortFunding::<Test>::get(),
             crate::types::ShortKind::Lift
         );
-        // The migration records the lift-funded-short layout at version 3.
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(3));
+        // The migration records the ShortLiftTotal backfill at version 4.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(4));
     });
 }
 

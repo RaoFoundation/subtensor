@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 505,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v505-upgrade/page.tsx",
+  "public_path": "/releases/v505-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V505 raises the runtime spec version from 502 to 505 and keeps transaction version 3. It merges the lending fixes from lending-v2.3-shorts (PR #3442): the open-interest cap counts lifted TAO plus proceeds, ShortSlowPrice cover, schedule tickets that mix in the previous block hash, and a storage-version 4 backfill of ShortLiftTotal. Refresh runtime metadata and rebuild signing payloads after activation."
+}
