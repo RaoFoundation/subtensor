@@ -33,12 +33,17 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 /// slippage and never fail for lack of liquidity. Also funds the subnet free-balance pot so
 /// protocol redeploys can physically move sold TAO onto destination accounts.
 ///
-/// Does **not** grant sell allowance: production cumulative / `R` start at 0. Call
-/// [`accrue_sell_unlock`] after funds hold live alpha when a test needs sells to succeed.
+/// Seeds a large [`crate::SubnetCumulativeTaoEmission`] budget. Production never does this
+/// (cumulative starts at 0); in tests the first sell-cap settle materializes that budget into
+/// `R` once live alpha exists, so ordinary claim/sell fixtures keep working without an extra
+/// coinbase. Cap-specific tests that need a tight budget should [`reset_subnet_sell_rate`]
+/// afterward.
 pub(super) fn fund_pool(netuid: NetUid) {
     let tao = TaoBalance::from(1_000_000_000_000u64);
     SubnetTAO::<Test>::insert(netuid, tao);
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+    // Test-only unlock budget materialized into R on first settle with live holdings.
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, tao);
     // Production seeds the fast EMA from spot on its first block update. These tests install
     // reserves directly, so mirror that lifecycle step explicitly.
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));

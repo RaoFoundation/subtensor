@@ -198,6 +198,8 @@ impl<T: Config> Pallet<T> {
         if root_alpha.is_zero() {
             return;
         }
+        // Pending dividends absorb sell-rate bumps until flushed or sold.
+        Self::note_basket_holding_increase(hotkey, origin_netuid, root_alpha.to_u64());
         PendingBasketDeposits::<T>::mutate(hotkey, origin_netuid, |pending| {
             *pending = pending.saturating_add(root_alpha)
         });
@@ -346,7 +348,9 @@ impl<T: Config> Pallet<T> {
         if batch.is_empty() {
             return (work, last_key, !overflowed, overflowed);
         }
-        for (netuid, _) in batch.iter() {
+        for (netuid, alpha) in batch.iter() {
+            // Pending leaves the live total before escrow credit re-adds assigned alpha.
+            Self::note_basket_holding_decrease(hotkey, *netuid, alpha.to_u64());
             PendingBasketDeposits::<T>::remove(hotkey, netuid);
             #[cfg(test)]
             crate::tests::mock::inc_basket_write_ops();
@@ -609,6 +613,7 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         alpha: AlphaBalance,
     ) {
+        Self::note_basket_holding_decrease(hotkey, netuid, alpha.to_u64());
         PendingBasketDeposits::<T>::remove(hotkey, netuid);
         #[cfg(test)]
         crate::tests::mock::inc_basket_write_ops();

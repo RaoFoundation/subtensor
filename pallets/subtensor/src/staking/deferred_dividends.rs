@@ -124,6 +124,8 @@ impl<T: Config> Pallet<T> {
             Self::recycle_subnet_alpha(netuid, fund_alpha.into());
         }
         if real_alpha == 0 {
+            let prev = PendingBasketDeposits::<T>::get(hotkey, netuid);
+            Self::note_basket_holding_decrease(hotkey, netuid, prev.to_u64());
             PendingBasketDeposits::<T>::remove(hotkey, netuid);
             return Ok(());
         }
@@ -160,6 +162,14 @@ impl<T: Config> Pallet<T> {
         // Dissolution scans this fund index even if all shareholders/root
         // stakers have exited and only deferred dividend rights remain.
         BasketShares::<T>::mutate(hotkey, |_| {});
+        // Replace pending with this credit's real_alpha. Callers that must keep a
+        // prior balance restore it afterward; live-total accounting is adjusted for
+        // the net delta at the call site (see [`Self::enqueue_root_dividend`]).
+        let prev = PendingBasketDeposits::<T>::get(hotkey, netuid).to_u64();
+        if prev > 0 {
+            Self::note_basket_holding_decrease(hotkey, netuid, prev);
+        }
+        Self::note_basket_holding_increase(hotkey, netuid, real_alpha);
         PendingBasketDeposits::<T>::insert(hotkey, netuid, AlphaBalance::from(real_alpha));
         Ok(())
     }
@@ -183,9 +193,16 @@ impl<T: Config> Pallet<T> {
         let outcome = frame_support::storage::with_transaction(|| {
             match Self::record_deferred_dividend(hotkey, netuid, alpha, &mut None) {
                 Ok(()) => {
-                    PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
-                        *pending = pending.saturating_add(old)
-                    });
+                    // `record_deferred_dividend` replaced pending with this credit's
+                    // real_alpha and adjusted live totals for that replace. Restore
+                    // the prior balance (and its live-total share) so net live growth
+                    // equals only the new real_alpha.
+                    if !old.is_zero() {
+                        Self::note_basket_holding_increase(hotkey, netuid, old.to_u64());
+                        PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
+                            *pending = pending.saturating_add(old)
+                        });
+                    }
                     frame_support::storage::TransactionOutcome::Commit(Ok(()))
                 }
                 Err(error) => frame_support::storage::TransactionOutcome::Rollback(Err(error)),
@@ -483,9 +500,8 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
-            // Pending alpha is not in escrow / total_live_alpha, so it does not absorb past
-            // inflation. Cap against the fund's already-banked allowance only; do not touch
-            // live-alpha totals (the alpha never entered escrow).
+            // Pending deposits count as live holdings; settle/clamp against banked
+            // allowance, then shrink the live total as the sold pending leaves the queue.
             let alpha =
                 Self::clamp_alpha_to_basket_sell_allowance_with_pending(hotkey, netuid, alpha);
             if alpha == 0 {
@@ -498,6 +514,7 @@ impl<T: Config> Pallet<T> {
                     claim.reserve(index, alpha)?;
                     let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
                     ensure!(tao > 0, Error::<T>::AmountTooLow);
+                    Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
                         *pending = pending.saturating_sub(alpha.into())
                     });
@@ -659,6 +676,8 @@ impl<T: Config> Pallet<T> {
                 );
             }
             Self::credit_root_reserves(tao.into());
+            // Dissolution is sell-cap exempt, but live totals must still drop the pending.
+            Self::note_basket_holding_decrease(hotkey, netuid, alpha.to_u64());
             PendingBasketDeposits::<T>::remove(hotkey, netuid);
             Ok(())
         })

@@ -60,8 +60,7 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
-            // Pending alpha is not in escrow / total_live_alpha; cap against banked
-            // allowance only and do not touch live-alpha totals.
+            // Pending deposits count as live holdings; settle/clamp, then shrink live.
             let alpha =
                 Self::clamp_alpha_to_basket_sell_allowance_with_pending(hotkey, netuid, alpha);
             if alpha == 0 {
@@ -106,6 +105,7 @@ impl<T: Config> Pallet<T> {
                     )?;
                     let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
                     ensure!(tao > 0, Error::<T>::AmountTooLow);
+                    Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
                         *pending = pending.saturating_sub(alpha.into())
                     });
