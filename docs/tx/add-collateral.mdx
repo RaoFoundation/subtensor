@@ -30,7 +30,7 @@ to clear unshielded at an unbounded AMM price.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `netuid` | integer | yes | Subnet to lock collateral on. |
-| `amount_alpha` | number \| `"all"` | yes | Alpha of collateral to add, or ``all`` for every free (not already collateralized) alpha on the hotkey. Uses free stake first; only a shortfall is bought with TAO. |
+| `amount_alpha` | number \| `"all"` | yes | Alpha of collateral to add, or ``all`` for every free alpha on the hotkey (not already miner-collateralized and not pinned by a conviction lock). Uses free stake first; only a shortfall is bought with TAO. |
 | `hotkey_ss58` | string | no | Miner hotkey the collateral attaches to. Defaults to the wallet hotkey. |
 | `rate_tolerance` | number | no | Maximum price move slippage protection accepts, as a fraction (0.05 = 5%). Ignored when slippage protection is disabled. |
 
