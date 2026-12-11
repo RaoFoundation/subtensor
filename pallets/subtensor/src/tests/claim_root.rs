@@ -4,15 +4,14 @@ use crate::staking::BasketFlushWork;
 use crate::tests::mock::*;
 use crate::weights::WeightInfo;
 use crate::{
-    AlphaV2, BasketCapDeferredAlpha, BasketClaimed, BasketRate, BasketRedeemedTao,
-    BasketSellAllowance, BasketSellRateLast, BasketShares, BurnIncreaseMult,
-    DefaultMinRootClaimAmount, Error, Keys, LastEpochBlock, MAX_ROOT_CLAIM_HOTKEY_WORK,
-    MAX_ROOT_CLAIM_THRESHOLD, MAX_ROOT_CLAIM_WORK, NetworksAdded, NumStakingColdkeys,
-    PendingBasketDeposits, RegistrationsThisInterval, RootAlphaDividendsPerSubnet,
-    RootClaimableThreshold, StakingColdkeys, StakingColdkeysByIndex, StakingHotkeys, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetBasketLiveAlpha, SubnetBasketSellRate, SubnetCumulativeTaoEmission,
-    SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice, SubnetOwnerHotkey, SubnetProtocolFlow,
-    SubnetTAO, SubnetworkN, Tempo, TotalStake, Uids,
+    AlphaV2, BasketClaimed, BasketRate, BasketRedeemedTao, BasketSellAllowance, BasketSellRateLast,
+    BasketShares, BasketTradingEnabled, BurnIncreaseMult, DefaultMinRootClaimAmount, Error, Keys,
+    LastEpochBlock, MAX_ROOT_CLAIM_HOTKEY_WORK, MAX_ROOT_CLAIM_THRESHOLD, MAX_ROOT_CLAIM_WORK,
+    NetworksAdded, NumStakingColdkeys, Owner, PendingBasketDeposits, RegistrationsThisInterval,
+    RootAlphaDividendsPerSubnet, RootClaimableThreshold, StakingColdkeys, StakingColdkeysByIndex,
+    StakingHotkeys, SubnetAlphaIn, SubnetAlphaOut, SubnetBasketLiveAlpha, SubnetBasketSellRate,
+    SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice,
+    SubnetOwnerHotkey, SubnetProtocolFlow, SubnetTAO, SubnetworkN, Tempo, TotalStake, Uids,
 };
 use approx::assert_abs_diff_eq;
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo, RawOrigin};
@@ -796,12 +795,12 @@ fn test_subnet_owner_root_validator_dividend_is_basketed_and_claimable() {
 // Beta basket: inflation-matched sell allowance on claims
 // =============================================================================
 
-/// When cumulative inflation TAO is too small to sell the claimant's full pro-rata slice,
-/// the claim sells only the allowed alpha and reserves the rest for that staker
-/// (`BasketCapDeferredAlpha`). Shares for the full entitlement are burned so the staker
-/// cannot re-drain uncapped holdings; further inflation unlocks the reserved residual.
+/// Staker `claim_root` always pays the full pro-rata share even when
+/// `BasketSellAllowance` is smaller than the TAO that sale realizes. The claim still
+/// settles the live-holdings accumulator and debits realized TAO from
+/// `BasketSellAllowance` (saturating at 0).
 #[test]
-fn test_root_claim_respects_sell_allowance_without_losing_entitlement() {
+fn test_root_claim_pays_full_share_and_debits_sell_allowance() {
     new_test_ext(1).execute_with(|| {
         let owner = U256::from(1001);
         let hotkey = U256::from(1002);
@@ -810,7 +809,7 @@ fn test_root_claim_respects_sell_allowance_without_losing_entitlement() {
         let netuid = add_dynamic_network(&hotkey, &owner);
         remove_owner_registration_stake(netuid);
         fund_pool(netuid);
-        // Deepen the pool so a small allowance still sells a measurable alpha slice.
+        // Deepen the pool so the full claim sale fills cleanly.
         let reserve = 1_000_000_000_000_000u64;
         SubnetTAO::<Test>::insert(netuid, TaoBalance::from(reserve));
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(reserve));
@@ -847,68 +846,60 @@ fn test_root_claim_respects_sell_allowance_without_losing_entitlement() {
         assert!(escrow_alpha(&hotkey, netuid) > 0);
         let owed_before = SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey);
         assert!(owed_before > 0);
+        let shares_total = BasketShares::<Test>::get(hotkey);
+        assert!(shares_total > 0);
 
-        // Replace the flush helper's large unlock with a tiny precise budget.
+        // Replace the flush helper's large unlock with a tiny budget far below the
+        // claimant's full share. Claims must still sell the full share.
         let allowance_tao = 1_000_000_000u64; // 1 TAO
         reset_subnet_sell_rate(netuid);
         clear_fund_sell_unlock(&hotkey, netuid);
         accrue_sell_unlock(netuid, allowance_tao);
+        let banked_before =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&hotkey, netuid).to_u64();
+        assert!(
+            banked_before > 0 && banked_before <= allowance_tao,
+            "fixture must bank a tiny positive unlock, got {banked_before}"
+        );
 
         let root_before = root_stake_of(&hotkey, &coldkey);
         let held_before = escrow_alpha(&hotkey, netuid);
+        let expected_take =
+            SubtensorModule::mul_div_u64(held_before, owed_before, shares_total);
+        assert!(
+            expected_take > 0,
+            "fixture must owe a positive alpha slice"
+        );
         assert_ok!(SubtensorModule::claim_root_with_hotkey(
             RuntimeOrigin::signed(coldkey),
             hotkey
         ));
         let root_after = root_stake_of(&hotkey, &coldkey);
         let held_after = escrow_alpha(&hotkey, netuid);
-        let deferred = BasketCapDeferredAlpha::<Test>::get(hotkey, (coldkey, netuid)).to_u64();
+        let sold = held_before.saturating_sub(held_after);
 
-        assert!(root_after > root_before, "partial sale must pay something");
-        assert!(held_after < held_before, "some alpha must have been sold");
-        assert!(
-            deferred > 0,
-            "unsold alpha must be reserved for this staker"
+        assert!(root_after > root_before, "claim must pay the staker");
+        assert_eq!(
+            sold, expected_take,
+            "claim must sell the full pro-rata alpha slice even when allowance is smaller"
         );
         assert!(
             SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey) <= 1,
-            "full owed shares burn; residual lives in BasketCapDeferredAlpha"
+            "full owed shares burn on an uncapped claim"
         );
         let remaining = BasketSellAllowance::<Test>::get(hotkey, netuid).to_u64();
-        assert!(
-            remaining < allowance_tao,
-            "claim must consume banked allowance (remaining {remaining})"
-        );
-
-        // More inflation unlocks the reserved residual.
-        SubtensorModule::accrue_subnet_cumulative_tao_emission(
-            netuid,
-            TaoBalance::from(dividend),
-        );
-        let deferred_mid = deferred;
-        let root_mid = root_stake_of(&hotkey, &coldkey);
-        assert_ok!(SubtensorModule::claim_root_with_hotkey(
-            RuntimeOrigin::signed(coldkey),
-            hotkey
-        ));
-        let deferred_final =
-            BasketCapDeferredAlpha::<Test>::get(hotkey, (coldkey, netuid)).to_u64();
-        let root_final = root_stake_of(&hotkey, &coldkey);
-        assert!(
-            deferred_final < deferred_mid || root_final > root_mid,
-            "further inflation must settle reserved entitlement (deferred {deferred_final} vs {deferred_mid}, root {root_final} vs {root_mid})"
-        );
-        assert!(
-            deferred_final <= 1 || escrow_alpha(&hotkey, netuid) <= 1,
-            "remaining reserved entitlement should clear to dust after enough inflation"
+        assert_eq!(
+            remaining, 0,
+            "claim must debit realized TAO from BasketSellAllowance (saturating at 0), got {remaining}"
         );
     });
 }
 
-/// Two equal stakers; fund holds 100 TAO cash + 100 TAO of sell-capped alpha.
-/// A capped claim must not let staker 1 drain more than 50 cash across repeated claims.
+/// When `BasketSellAllowance` is 0, `claim_root` still pays the staker's full share of
+/// cash and alpha, debits allowance (saturating at 0), and the validator cannot then
+/// sell remaining alpha via `swap_basket`.
 #[test]
-fn test_capped_claim_cannot_redrain_uncapped_cash() {
+fn test_claim_with_zero_allowance_pays_full_and_blocks_swap_basket() {
     new_test_ext(1).execute_with(|| {
         let owner = U256::from(2001);
         let hotkey = U256::from(2002);
@@ -928,6 +919,8 @@ fn test_capped_claim_cannot_redrain_uncapped_cash() {
         SubtensorModule::set_tao_weight(u64::MAX);
         zero_claim_threshold();
         register_on_root(&hotkey, 0);
+        Owner::<Test>::insert(hotkey, owner);
+        BasketTradingEnabled::<Test>::put(true);
 
         let stake_each = 100_000_000u64;
         let cash = 100_000_000u64;
@@ -959,38 +952,53 @@ fn test_capped_claim_cannot_redrain_uncapped_cash() {
         );
         BasketShares::<Test>::insert(hotkey, stake_each.saturating_mul(2));
         BasketRate::<Test>::insert(hotkey, I96F32::from_num(1));
-        // Register live holdings; zero inflation so alpha stays fully capped.
+        // Register live holdings; zero inflation so allowance stays empty.
         SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, alpha);
         reset_subnet_sell_rate(netuid);
         clear_fund_sell_unlock(&hotkey, netuid);
+        assert_eq!(
+            SubtensorModule::remaining_basket_sell_allowance_tao(&hotkey, netuid).to_u64(),
+            0
+        );
 
         let root_a0 = root_stake_of(&hotkey, &cold_a);
+        let held_before = escrow_alpha(&hotkey, netuid);
         assert_ok!(SubtensorModule::claim_root_with_hotkey(
             RuntimeOrigin::signed(cold_a),
             hotkey
         ));
-        let gain1 = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a0);
+        let gain = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a0);
+        let held_after = escrow_alpha(&hotkey, netuid);
+        let sold = held_before.saturating_sub(held_after);
+        // Half cash (~50M) plus half alpha sold (~50M at 1:1) ≈ 100M.
         assert!(
-            (gain1 as i64 - (cash / 2) as i64).unsigned_abs() <= 2,
-            "first claim should pay ~half the cash, got {gain1}"
+            (gain as i64 - (cash / 2 + alpha / 2) as i64).unsigned_abs() <= 5,
+            "zero-allowance claim must still pay full share of cash and alpha, got {gain}"
+        );
+        assert_eq!(sold, alpha / 2, "claim must sell A's full alpha slice");
+        assert_eq!(
+            BasketSellAllowance::<Test>::get(hotkey, netuid).to_u64(),
+            0,
+            "claim debits allowance saturating at 0"
         );
         assert!(
-            BasketCapDeferredAlpha::<Test>::get(hotkey, (cold_a, netuid)).to_u64() > 0,
-            "capped alpha must be reserved for staker A"
+            SubtensorModule::get_basket_owed_shares(&hotkey, &cold_a) <= 1,
+            "A's shares burn after the uncapped claim"
         );
 
-        // Second claim must not pay more cash (alpha still capped).
-        let root_a1 = root_stake_of(&hotkey, &cold_a);
-        assert_ok!(SubtensorModule::claim_root_with_hotkey(
-            RuntimeOrigin::signed(cold_a),
-            hotkey
-        ));
-        let gain2 = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a1);
-        assert_eq!(gain2, 0, "second claim must not re-drain cash, got {gain2}");
-        let total_gain = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a0);
-        assert!(
-            total_gain <= cash / 2 + 2,
-            "staker A must not extract more than fair cash share: {total_gain}"
+        // Remaining alpha belongs to B; the validator still cannot sell it via swap_basket.
+        let trade = held_after.min(1_000_000);
+        assert!(trade > 0, "fund must retain B's alpha after A's claim");
+        crate::assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_basket(
+                RuntimeOrigin::signed(owner),
+                hotkey,
+                netuid,
+                NetUid::ROOT,
+                trade.into(),
+                0
+            ),
+            Error::<Test>::BasketSellAllowanceExceeded
         );
     });
 }

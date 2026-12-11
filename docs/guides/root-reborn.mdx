@@ -163,10 +163,10 @@ with the proceeds. Fund shares, rates, and every staker's entitlement are
 untouched; only the composition of the escrow holdings changes. Selling a
 subnet's alpha is limited by the fund's inflation-matched sell allowance
 (TAO banked while holding live alpha as pool-side inflation accrues);
-exceeding it fails with `BasketSellAllowanceExceeded`. Claims sell only the
-allowed part, reserve unsold alpha for that staker, and burn the full owed
-shares so uncapped holdings cannot be re-drained; further inflation unlocks
-the residual.
+exceeding it fails with `BasketSellAllowanceExceeded`. Staker claims always
+pay their full share and are not blocked by this allowance; they still debit
+the realized TAO from the fund's bank (saturating at 0) so the validator
+cannot double-dip on a later `swap_basket`.
 
 `btcli root swap` needs the SDK release that ships with runtime v461,
 which is live on testnet and not on mainnet yet. Install

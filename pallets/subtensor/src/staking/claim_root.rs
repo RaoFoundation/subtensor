@@ -127,13 +127,8 @@ impl<T: Config> Pallet<T> {
         let escrow = Self::get_beta_escrow_account_id();
         Self::alpha_iter_prefix((hotkey, &escrow))
             .map(|(netuid, _)| {
-                // Exclude alpha reserved for allowance-capped claimants so share-based
-                // NAV and claims cannot touch another staker's deferred residual.
-                let alpha = if netuid.is_root() {
-                    Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, &escrow, netuid)
-                } else {
-                    AlphaBalance::from(Self::basket_claimable_escrow_alpha(hotkey, netuid))
-                };
+                let alpha =
+                    Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, &escrow, netuid);
                 (netuid, alpha)
             })
             .filter(|(_, alpha)| !alpha.is_zero())
@@ -743,12 +738,6 @@ impl<T: Config> Pallet<T> {
         outcome.tao = deferred_tao;
         outcome.realized = outcome.realized.saturating_add(deferred_rows);
         outcome.rows = outcome.rows.saturating_add(deferred_rows);
-        // Sell any previously reserved allowance-capped residual that now fits.
-        let (cap_deferred_tao, cap_deferred_rows) =
-            Self::settle_basket_cap_deferred_alpha(hotkey, coldkey)?;
-        outcome.tao = outcome.tao.saturating_add(cap_deferred_tao.to_u64());
-        outcome.realized = outcome.realized.saturating_add(cap_deferred_rows);
-        outcome.rows = outcome.rows.saturating_add(cap_deferred_rows);
 
         let owed_shares: u64 = Self::get_basket_owed_shares(hotkey, coldkey);
         if owed_shares == 0 {
@@ -834,9 +823,6 @@ impl<T: Config> Pallet<T> {
             let mut claimant_swapped_tao: u64 = 0;
             let mut retained_swapped_tao: u64 = 0;
             let mut written_off: u32 = 0;
-            // True when any alpha was reserved for this staker under the sell cap. Even if
-            // no TAO is paid in this claim, the reservation must commit and burn shares.
-            let mut reserved_cap_deferred = false;
 
             for ValuedHolding {
                 netuid,
@@ -861,7 +847,7 @@ impl<T: Config> Pallet<T> {
                 // marked entitlement below, and retain the sale surplus as fund root cash.
                 // Root is already denominated in rao, so take == entitlement there; terminal
                 // rows have no realizable entitlement and keep the ordinary floor.
-                let mut take = if proportional_take == 0
+                let take = if proportional_take == 0
                     && slot_entitlement > 0
                     && !netuid.is_root()
                     && !terminal_garbage
@@ -872,24 +858,6 @@ impl<T: Config> Pallet<T> {
                 };
                 if take == 0 {
                     continue;
-                }
-
-                // Cap non-root, non-terminal sells to the fund's remaining inflation-matched
-                // allowance. Unsold alpha is reserved for this staker (still in escrow, but
-                // excluded from other share claims) so we can burn the full owed shares and
-                // still preserve the capped entitlement without letting the staker re-drain
-                // uncapped holdings like root cash on a later claim.
-                if !netuid.is_root() && !*terminal_garbage {
-                    let capped = Self::clamp_alpha_to_basket_sell_allowance(hotkey, *netuid, take);
-                    if capped < take {
-                        let unsold = take.saturating_sub(capped);
-                        Self::reserve_basket_cap_deferred_alpha(hotkey, coldkey, *netuid, unsold);
-                        reserved_cap_deferred = true;
-                        take = capped;
-                    }
-                    if take == 0 {
-                        continue;
-                    }
                 }
 
                 *realized = realized.saturating_add(1);
@@ -974,9 +942,8 @@ impl<T: Config> Pallet<T> {
             // swaps returned zero TAO). The marked estimate above can be positive while the raw
             // alpha takes floor to zero (high-price, tiny-alpha holdings), so this must NOT
             // settle: roll back and leave the watermark untouched, otherwise the staker's owed
-            // shares would be burned for a zero payout. Cap-deferred reservations are a real
-            // settlement even when no TAO moved: they preserve entitlement and must commit.
-            if total_tao == 0 && written_off == 0 && !reserved_cap_deferred {
+            // shares would be burned for a zero payout.
+            if total_tao == 0 && written_off == 0 {
                 return TransactionOutcome::Rollback(Ok(0));
             }
 
@@ -1019,12 +986,11 @@ impl<T: Config> Pallet<T> {
                 return TransactionOutcome::Rollback(Err(error));
             }
 
-            // Burn the full owed shares. Allowance-capped unsold alpha was reserved for
-            // this staker above (`BasketCapDeferredAlpha`); keeping unburned shares would
-            // let them re-claim uncapped holdings (root cash) beyond their fair share.
+            // Burn the full owed shares once this claim realized value (or wrote off
+            // terminal garbage). Staker claims are not clamped by sell allowance.
             let shares_to_burn = owed_shares;
-            // Nothing liquidated, nothing written off, nothing reserved: leave the watermark.
-            if shares_to_burn == 0 && written_off == 0 && total_tao == 0 && !reserved_cap_deferred {
+            // Nothing liquidated and nothing written off: leave the watermark.
+            if shares_to_burn == 0 && written_off == 0 && total_tao == 0 {
                 return TransactionOutcome::Rollback(Ok(0));
             }
             let remaining = BasketShares::<T>::mutate(hotkey, |p| {
@@ -1234,14 +1200,14 @@ impl<T: Config> Pallet<T> {
                     // Dust consolidation is exempt from the inflation-matched sell cap:
                     // proceeds stay in the fund's root cash slot (fund hygiene), and the
                     // amounts are below the claim threshold by definition.
-                    if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid, false) {
+                    if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid) {
                         swept = swept.saturating_add(1);
                     }
                 }
                 // A terminally shallow pool cannot recover merely by retrying this sell.
                 // Convert the row through the same explicit write-off path used by claims.
                 Ok(None) => {
-                    if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid, false) {
+                    if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid) {
                         swept = swept.saturating_add(1);
                     }
                 }
@@ -2087,32 +2053,6 @@ impl<T: Config> Pallet<T> {
             });
         }
 
-        // Cap-deferred residuals follow the fund so a hotkey swap cannot drop entitlement.
-        let deferred_rows: sp_std::vec::Vec<_> =
-            BasketCapDeferredAlpha::<T>::iter_prefix(old_hotkey).collect();
-        moved_rows = moved_rows.saturating_add(deferred_rows.len() as u32);
-        for ((coldkey, netuid), alpha) in deferred_rows {
-            BasketCapDeferredAlpha::<T>::remove(old_hotkey, (coldkey.clone(), netuid));
-            if alpha.is_zero() {
-                continue;
-            }
-            BasketCapDeferredAlpha::<T>::mutate(new_hotkey, (coldkey, netuid), |deferred| {
-                *deferred = deferred.saturating_add(alpha);
-            });
-        }
-        let deferred_totals: sp_std::vec::Vec<_> =
-            BasketCapDeferredAlphaTotal::<T>::iter_prefix(old_hotkey).collect();
-        moved_rows = moved_rows.saturating_add(deferred_totals.len() as u32);
-        for (netuid, total) in deferred_totals {
-            BasketCapDeferredAlphaTotal::<T>::remove(old_hotkey, netuid);
-            if total.is_zero() {
-                continue;
-            }
-            BasketCapDeferredAlphaTotal::<T>::mutate(new_hotkey, netuid, |agg| {
-                *agg = agg.saturating_add(total);
-            });
-        }
-
         moved_rows
     }
 
@@ -2176,11 +2116,8 @@ impl<T: Config> Pallet<T> {
                     return (false, cursor);
                 }
             }
-            // Pay allowance-capped residuals to their coldkeys before the shared convert
-            // (dissolution is sell-cap exempt so teardown cannot stall).
-            Self::release_basket_cap_deferred_on_dissolve(&hotkey, netuid);
             // Dissolution is exempt from the inflation-matched sell cap so teardown cannot stall.
-            Self::convert_basket_holding_to_root(&hotkey, &escrow, netuid, false);
+            Self::convert_basket_holding_to_root(&hotkey, &escrow, netuid);
             cursor = Some(BasketShares::<T>::hashed_key_for(hotkey));
         }
 
@@ -2190,19 +2127,16 @@ impl<T: Config> Pallet<T> {
     /// Returns `true` when the holding was converted (false: nothing held, or the
     /// conversion rolled back on a failed swap).
     ///
-    /// When `respect_sell_cap` is true, a holding that would exceed the fund's remaining
-    /// inflation-matched sell allowance is left alone. Dissolution and dust consolidation
-    /// pass false: teardown must not stall, and dust proceeds stay in the fund's root cash
-    /// (hygiene, not a claimant extraction).
+    /// Dissolution and dust consolidation call this path: teardown must not stall, and
+    /// dust proceeds stay in the fund's root cash (hygiene, not a claimant extraction).
+    /// Neither path debits [`BasketSellAllowance`].
     fn convert_basket_holding_to_root(
         hotkey: &T::AccountId,
         escrow: &T::AccountId,
         netuid: NetUid,
-        respect_sell_cap: bool,
     ) -> bool {
-        // Never convert alpha reserved for allowance-capped claimants; dissolution
-        // releases those residuals to their coldkeys before calling this.
-        let holding_alpha = AlphaBalance::from(Self::basket_claimable_escrow_alpha(hotkey, netuid));
+        let holding_alpha =
+            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid);
         if holding_alpha.is_zero() {
             return false;
         }
@@ -2216,15 +2150,6 @@ impl<T: Config> Pallet<T> {
                     return false;
                 }
             };
-
-        if respect_sell_cap && !terminal_garbage && !netuid.is_root() {
-            let capped =
-                Self::clamp_alpha_to_basket_sell_allowance(hotkey, netuid, holding_alpha.to_u64());
-            if capped < holding_alpha.to_u64() {
-                // Partial dust conversion would leave a dust rump; skip until allowance grows.
-                return false;
-            }
-        }
 
         with_transaction(|| {
             // Settle + shrink live total before the escrow debit (dust / dissolution).
@@ -2287,9 +2212,6 @@ impl<T: Config> Pallet<T> {
 
             // Hold the realized TAO as the fund's root-slot (cash) position.
             Self::credit_root_slot(hotkey, escrow, tao);
-            if respect_sell_cap {
-                Self::record_basket_extraction(hotkey, netuid, tao);
-            }
 
             Self::deposit_event(Event::BasketHoldingConverted {
                 hotkey: hotkey.clone(),

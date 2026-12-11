@@ -162,9 +162,9 @@ DESCRIPTIONS: dict[str, str] = {
         "alpha as pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) accrues "
         "into the per-subnet sell-rate index; new holdings do not receive past inflation, "
         "and sells spend the banked allowance. Sell a smaller amount, or wait for more "
-        "inflation TAO to accrue. Claiming sells the allowed part, reserves unsold alpha "
-        "for that staker, and burns the full owed shares so uncapped holdings cannot be "
-        "re-drained; subnet dissolution is exempt."
+        "inflation TAO to accrue. Staker `claim_root` claims are not blocked by this "
+        "allowance (they still debit realized TAO from it, saturating at 0); subnet "
+        "dissolution is exempt."
     ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "

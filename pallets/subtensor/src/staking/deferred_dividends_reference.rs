@@ -60,12 +60,7 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
-            // Pending deposits count as live holdings; settle/clamp, then shrink live.
-            let alpha =
-                Self::clamp_alpha_to_basket_sell_allowance_with_pending(hotkey, netuid, alpha);
-            if alpha == 0 {
-                continue;
-            }
+            // Staker deferred-dividend claims are not clamped by sell allowance.
             let tao =
                 frame_support::storage::with_storage_layer(|| -> Result<u64, DispatchError> {
                     // Reserve the paid entitlement before the sale and before its TAO

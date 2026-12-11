@@ -291,9 +291,10 @@ bumps a per-subnet sell-rate index by `ΔT / total_live_alpha`. Funds
 settle `live_holding × ΔR` into a banked allowance before holding changes
 or sells; sales spend that bank. New holdings do not receive past
 inflation, and a sold-out fund stops absorbing future bumps. A refused
-`swap_basket` moves nothing. Claims sell the allowed part, reserve unsold
-alpha for that staker, and burn the full owed shares so uncapped holdings
-cannot be re-drained; subnet dissolution is exempt.
+`swap_basket` moves nothing. Staker `claim_root` claims always pay their
+full share and are not blocked by this allowance; they still debit the
+realized TAO from the fund's bank (saturating at 0) so the validator cannot
+double-dip. Subnet dissolution is exempt.
 
 ### Configurable price band per leg → `SlippageTooHigh`
 

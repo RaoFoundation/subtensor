@@ -2204,14 +2204,15 @@ pub mod pallet {
     pub type SubnetBasketSellRate<T: Config> =
         StorageMap<_, Identity, NetUid, U64F64, ValueQuery, DefaultZeroU64F64<T>>;
 
-    /// MAP ( netuid ) --> sum of all funds' live escrow alpha on that subnet (including
-    /// alpha reserved in [`BasketCapDeferredAlpha`]). Kept in sync on every holding change.
+    /// MAP ( netuid ) --> sum of all funds' live escrow alpha on that subnet. Kept in sync
+    /// on every holding change.
     #[pallet::storage]
     pub type SubnetBasketLiveAlpha<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// MAP ( validator_hotkey, netuid ) --> banked TAO this fund may still extract by
-    /// selling that subnet's basket alpha. Settled from [`SubnetBasketSellRate`] before
-    /// holding changes and before sells; decreased by realized extraction.
+    /// `swap_basket`-selling that subnet's basket alpha. Settled from
+    /// [`SubnetBasketSellRate`] before holding changes and before sells; decreased by
+    /// realized extraction (including uncapped staker claims, saturating at 0).
     #[pallet::storage]
     pub type BasketSellAllowance<T: Config> = StorageDoubleMap<
         _,
@@ -2235,34 +2236,6 @@ pub mod pallet {
         U64F64,
         ValueQuery,
         DefaultZeroU64F64<T>,
-    >;
-
-    /// MAP ( validator_hotkey, (staker_coldkey, netuid) ) --> alpha reserved for that
-    /// staker after an allowance-capped claim. Still held in the fund escrow, but excluded
-    /// from share-based redemption so a capped claim cannot re-drain uncapped holdings
-    /// (e.g. root cash) on a later claim. Settled when the fund's sell allowance grows.
-    #[pallet::storage]
-    pub type BasketCapDeferredAlpha<T: Config> = StorageDoubleMap<
-        _,
-        Blake2_128Concat,
-        T::AccountId,
-        Blake2_128Concat,
-        (T::AccountId, NetUid),
-        AlphaBalance,
-        ValueQuery,
-    >;
-
-    /// MAP ( validator_hotkey, netuid ) --> sum of [`BasketCapDeferredAlpha`] for that fund
-    /// and subnet (O(1) exclusion from share-based claimable holdings).
-    #[pallet::storage]
-    pub type BasketCapDeferredAlphaTotal<T: Config> = StorageDoubleMap<
-        _,
-        Blake2_128Concat,
-        T::AccountId,
-        Identity,
-        NetUid,
-        AlphaBalance,
-        ValueQuery,
     >;
 
     /// MAP ( netuid ) --> root_sell_tao | Returns the TAO received from root dividend sells on this subnet on the last block.

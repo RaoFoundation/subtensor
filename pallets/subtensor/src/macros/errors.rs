@@ -520,13 +520,12 @@ mod errors {
         /// A lending swap leg was filled only in part: the pool hit its price limit before it
         /// took the whole amount.
         LendingSwapNotFilled,
-        /// A root-basket sale of this subnet's alpha would extract more TAO than the
-        /// fund's remaining inflation-matched sell allowance (banked while the fund held
-        /// live alpha as subnet inflation accrued; see `SubnetBasketSellRate`).
+        /// A validator `swap_basket` sale of this subnet's alpha would extract more TAO
+        /// than the fund's remaining inflation-matched sell allowance (banked while the
+        /// fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`).
         /// Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount.
-        /// Claiming sells the allowed part, reserves unsold alpha for that staker, and
-        /// burns the full owed shares so uncapped holdings cannot be re-drained;
-        /// dissolution is exempt.
+        /// Staker `claim_root` claims are not blocked by this allowance (they still debit
+        /// realized TAO from it, saturating at 0); dissolution is exempt.
         BasketSellAllowanceExceeded,
     }
 }

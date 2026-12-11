@@ -14,8 +14,8 @@ TAO flowing into its pool. When it zeros the subnet's TAO allocation for a
 block, cumulative inflation TAO for that subnet does not grow, so root
 baskets cannot extract more TAO via [`swap-basket`](/docs/tx/swap-basket)
 sells than they have already been allowed (`BasketSellAllowanceExceeded`
-once the fund's remaining allowance is exhausted). Claims sell only the
-allowed part and leave unsold entitlement claimable later.
+once the fund's remaining allowance is exhausted). Staker claims are not
+blocked by that allowance; they still debit realized TAO from it.
 
 ## How it works
 
