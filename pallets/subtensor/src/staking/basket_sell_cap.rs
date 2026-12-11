@@ -143,8 +143,8 @@ impl<T: Config> Pallet<T> {
         if cum == 0 {
             return;
         }
-        let delta_r = U64F64::saturating_from_num(cum)
-            .safe_div(U64F64::saturating_from_num(live_total));
+        let delta_r =
+            U64F64::saturating_from_num(cum).safe_div(U64F64::saturating_from_num(live_total));
         if delta_r != U64F64::saturating_from_num(0) {
             SubnetBasketSellRate::<T>::insert(netuid, delta_r);
         }
