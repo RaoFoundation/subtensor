@@ -375,16 +375,25 @@ async def test_shield_scan_records_inner_inclusion_before_returning(finalized, m
 
 
 @pytest.mark.parametrize("finalized", [False, True])
-async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
+async def test_failed_landed_carrier_follows_inner_instead_of_releasing_nonce(
     monkeypatch, finalized
 ):
+    """A landed carrier failure must scan the inner; do not free nonce+1 for the carrier alone.
+
+    Spiigot #2: any included carrier (any error) can still have a successful
+    decrypted inner. FakeSubstrate finds that inner as success by default.
+    """
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     key = dev_wallet().coldkey
     substrate._nonces[key.ss58_address] = 63
-    submit = AsyncMock(return_value=ExtrinsicResult(success=False, block_hash="0xcarrier"))
+    carrier = replace(
+        success_result(100),
+        success=False,
+        error=ChainError("proxy denied", "NotProxy"),
+    )
     release = Mock()
-    monkeypatch.setattr(substrate, "submit", submit)
+    monkeypatch.setattr(substrate, "submit", AsyncMock(return_value=carrier))
     monkeypatch.setattr(substrate, "release_nonce_reservation", release)
     monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
 
@@ -396,11 +405,9 @@ async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
         wait_for_inclusion=True,
         wait_for_finalization=finalized,
     )
-    assert not receipt.success
-    if finalized:
-        release.assert_called_once_with(key.ss58_address, 64, 1)
-    else:
-        release.assert_not_called()
+    assert receipt.success
+    assert receipt.data.get("shielded")
+    release.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError, RpcConnectionError])

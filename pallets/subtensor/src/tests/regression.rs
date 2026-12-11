@@ -2122,6 +2122,7 @@ fn epoch_without_alpha_recipient_recycles_unassigned_validator_alpha() {
 // leave miners with ~25% of the original miner budget on the next tempo.
 // PROTECTED_REGRESSION: miners must not be double-withheld via SubnetEmissionWeights sync; changes require explicit human approval.
 #[test]
+#[allow(clippy::expect_used)]
 fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
     use crate::{EmissionIndex, MinerBurned, MinerBurnedAutoBurn, Owner};
 
@@ -2135,7 +2136,10 @@ fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
         let netuid = add_dynamic_network(&owner_hk, &owner_ck);
         remove_owner_registration_stake(netuid);
         let weights_before = SubtensorModule::get_subnet_emission_weights(netuid);
-        let miner_share_before = weights_before[EmissionIndex::Miner.position()];
+        let miner_idx = EmissionIndex::Miner.position();
+        let miner_share_before = *weights_before
+            .get(miner_idx)
+            .expect("miner emission slot exists");
         assert!(miner_share_before > 0);
         let miner_stake_before =
             SubtensorModule::get_stake_for_hotkey_on_subnet(&miner_hk, netuid).to_u64();
@@ -2164,7 +2168,10 @@ fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
         let weights_after = SubtensorModule::get_subnet_emission_weights(netuid);
         assert_eq!(weights_after, weights_before);
         assert_eq!(
-            weights_after[EmissionIndex::Miner.position()],
+            weights_after
+                .get(miner_idx)
+                .copied()
+                .expect("miner emission slot exists"),
             miner_share_before
         );
         assert!(!MinerBurnedAutoBurn::<Test>::contains_key(netuid));
@@ -2175,6 +2182,7 @@ fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
 // withhold drops, miners receive again without a manual emission-weights reset.
 // PROTECTED_REGRESSION: miners must not be double-withheld via SubnetEmissionWeights sync; changes require explicit human approval.
 #[test]
+#[allow(clippy::expect_used)]
 fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
     use crate::{EmissionIndex, MinerBurned, MinerBurnedAutoBurn, Owner};
 
@@ -2188,7 +2196,10 @@ fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
         let netuid = add_dynamic_network(&owner_hk, &owner_ck);
         remove_owner_registration_stake(netuid);
         let weights_before = SubtensorModule::get_subnet_emission_weights(netuid);
-        let miner_share_before = weights_before[EmissionIndex::Miner.position()];
+        let miner_idx = EmissionIndex::Miner.position();
+        let miner_share_before = *weights_before
+            .get(miner_idx)
+            .expect("miner emission slot exists");
         assert!(miner_share_before > 0);
 
         let full = AlphaBalance::from(10_000_000u64);
@@ -2205,7 +2216,10 @@ fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
         let after_full = SubtensorModule::get_subnet_emission_weights(netuid);
         assert_eq!(after_full, weights_before);
         assert_ne!(
-            after_full[EmissionIndex::Miner.position()],
+            after_full
+                .get(miner_idx)
+                .copied()
+                .expect("miner emission slot exists"),
             0,
             "full withhold must not zero the miner slot via SubnetEmissionWeights sync"
         );

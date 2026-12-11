@@ -1,4 +1,4 @@
-"""Lending market read stays compatible with LendingRuntimeApi v1 and v2 shapes."""
+"""Lending market read prefers LendingRuntimeApi.market_v2 and falls back to market."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from tests.harness.fake_substrate import FakeSubstrate
 
 
 def _v1_market(**overrides) -> dict:
-    """Pre-split MarketView: one staker yield, no ``long_staker_yield_bps``."""
+    """MarketViewV1: one staker yield, no ``long_staker_yield_bps``."""
     market = {
         "pool_tao": 1_000 * 10**9,
         "pool_alpha": 1_000 * 10**9,
@@ -28,25 +28,34 @@ def _v1_market(**overrides) -> dict:
     return market
 
 
+def _v2_market(**overrides) -> dict:
+    """MarketView from ``market_v2``: includes ``long_staker_yield_bps``."""
+    market = _v1_market(long_staker_yield_bps=5_000)
+    market.update(overrides)
+    return market
+
+
 async def test_lending_market_falls_back_to_staker_yield_on_v1_shape():
-    """Older runtimes omit ``long_staker_yield_bps``; mirror short yield."""
+    """Older runtimes omit market_v2; market (v1) omits long_staker_yield_bps."""
     fake = FakeSubstrate()
+    fake._runtime.pop(("LendingRuntimeApi", "market_v2"), None)
+    fake.missing_runtime.add(("LendingRuntimeApi", "market_v2"))
     fake.seed_runtime("LendingRuntimeApi", "market", _v1_market())
     market = await (await Client("local", substrate=fake).at()).read("lending_market", netuid=1)
     assert market["staker_yield_bps"] == 2_000
     assert market["long_staker_yield_bps"] == 2_000
 
 
-async def test_lending_market_reads_long_yield_on_v2_shape():
+async def test_lending_market_reads_long_yield_from_market_v2():
     fake = FakeSubstrate()
-    fake.seed_runtime("LendingRuntimeApi", "market", _v1_market(long_staker_yield_bps=5_000))
+    fake.seed_runtime("LendingRuntimeApi", "market_v2", _v2_market())
     market = await (await Client("local", substrate=fake).at()).read("lending_market", netuid=1)
     assert market["staker_yield_bps"] == 2_000
     assert market["long_staker_yield_bps"] == 5_000
 
 
-async def test_lending_market_default_harness_includes_long_staker_yield():
-    """The shared FakeSubstrate market seed matches the v2 MarketView field set."""
+async def test_lending_market_default_harness_uses_market_v2():
+    """The shared FakeSubstrate seed exposes market_v2 with the full MarketView."""
     market = await (await Client("local", substrate=FakeSubstrate()).at()).read(
         "lending_market", netuid=1
     )
