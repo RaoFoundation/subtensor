@@ -378,31 +378,48 @@ fn the_collateral_shrinks_across_many_charges_and_the_long_still_closes() {
         assert_eq!(alpha_issuance(netuid), alpha_issued);
         assert_invariants();
 
-        // The long still closes: the pool gets back exactly what was lifted, and the
-        // holder gets back the collateral that is left.
+        // The long still closes: the pool gets back the lift, then burns interest alpha
+        // that already counted toward the excess cap (Karl / Jacob, 2026-12-10–11).
         let staked = stake(alice(), netuid);
         let held = balance(&alice());
         let (pool, pool_a) = (pool_tao(netuid), pool_alpha(netuid));
+        let alpha_before_close = alpha_issuance(netuid);
         System::reset_events();
         assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        let alpha_burned = lending_events()
+            .iter()
+            .find_map(|event| match event {
+                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                _ => None,
+            })
+            .expect("prior interest sales restore alpha above the lift");
         // The close is in the block of the last charge: no interest has accrued since.
         assert_eq!(
             lending_events(),
-            vec![Event::LongClosed {
-                who: alice(),
-                netuid,
-                lifted_tao: LIFT,
-                lifted_alpha: opened.lifted_alpha,
-                interest_burned: 0,
-                collateral_returned: collateral,
-            }]
+            vec![
+                Event::LongAlphaSqueezeBurned {
+                    who: alice(),
+                    netuid,
+                    alpha: alpha_burned,
+                },
+                Event::LongClosed {
+                    who: alice(),
+                    netuid,
+                    lifted_tao: LIFT,
+                    lifted_alpha: opened.lifted_alpha,
+                    interest_burned: 0,
+                    collateral_returned: collateral,
+                },
+            ]
         );
         assert_eq!(stake(alice(), netuid), staked + collateral);
         assert_eq!(balance(&alice()), held - LIFT);
+        assert_eq!(pool_tao(netuid), pool + LIFT);
         assert_eq!(
-            (pool_tao(netuid), pool_alpha(netuid)),
-            (pool + LIFT, pool_a + opened.lifted_alpha)
+            pool_alpha(netuid),
+            pool_a + opened.lifted_alpha - alpha_burned
         );
+        assert_eq!(alpha_issuance(netuid), alpha_before_close - alpha_burned);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
@@ -463,6 +480,13 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
             // The collateral cannot cover the charge: all of it is sold and the proceeds
             // are burned. The interest counts as paid, and the long, with no collateral
             // left, defaults.
+            let alpha_burned = lending_events()
+                .iter()
+                .find_map(|event| match event {
+                    Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                    _ => None,
+                })
+                .expect("excess alpha over the lift burns at default");
             assert_eq!(
                 lending_events(),
                 vec![
@@ -472,6 +496,11 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
                         burned: worth,
                         alpha_sold: collateral,
                         rate_bps: rate,
+                    },
+                    Event::LongAlphaSqueezeBurned {
+                        who: alice(),
+                        netuid,
+                        alpha: alpha_burned,
                     },
                     Event::LongDefaulted {
                         who: alice(),
@@ -485,11 +514,12 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
                 ]
             );
             burned_total += worth;
-            // The pool got the collateral, by the sale, and the lifted alpha back.
+            // Deposit then excess burn.
             assert_eq!(
                 pool_alpha(netuid),
-                pool_a + collateral + opened.lifted_alpha
+                pool_a + collateral + opened.lifted_alpha - alpha_burned
             );
+            assert_eq!(alpha_issuance(netuid), alpha_issued - alpha_burned);
             break;
         }
         // It took several charges, each at a higher rate than the one before.
@@ -503,9 +533,9 @@ fn an_extreme_rate_long_whose_collateral_is_exhausted_defaults() {
         // The holder keeps the lifted TAO and gets no collateral back.
         assert_eq!(balance(&alice()), held);
         assert_eq!(stake(alice(), netuid), staked);
-        // All the interest that was paid was burned; no alpha was.
+        // All the interest that was paid was burned as TAO; excess alpha also left
+        // issuance (asserted at the default above).
         assert_eq!(tao_issuance(), issued - burned_total);
-        assert_eq!(alpha_issuance(netuid), alpha_issued);
         assert_invariants();
     });
 }
@@ -533,6 +563,13 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
         // alpha goes into the pool all the same, nothing is burned, and the interest
         // counts as paid. The long has no collateral left, so it defaults, with no
         // collateral to keep or to refund.
+        let alpha_burned = lending_events()
+            .iter()
+            .find_map(|event| match event {
+                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                _ => None,
+            })
+            .expect("interest alpha above the lift burns");
         assert_eq!(
             lending_events(),
             vec![
@@ -542,6 +579,11 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
                     burned: 0,
                     alpha_sold: LONG_COLLATERAL,
                     rate_bps: 20_000,
+                },
+                Event::LongAlphaSqueezeBurned {
+                    who: alice(),
+                    netuid,
+                    alpha: alpha_burned,
                 },
                 Event::LongDefaulted {
                     who: alice(),
@@ -554,11 +596,11 @@ fn a_long_whose_collateral_cannot_be_sold_defaults_at_its_charge() {
                 },
             ]
         );
-        // Nothing went to the holder, and all of the long's alpha is in the pool.
+        // Nothing went to the holder. Deposit then excess burn.
         assert_eq!(stake(alice(), netuid), staked);
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + LONG_COLLATERAL + opened.lifted_alpha
+            pool_a + LONG_COLLATERAL + opened.lifted_alpha - alpha_burned
         );
         assert_eq!(tao_issuance(), issued);
         assert!(long(alice(), netuid).is_none());

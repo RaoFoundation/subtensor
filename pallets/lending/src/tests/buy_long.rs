@@ -504,9 +504,17 @@ fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
         assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
         assert!(alpha_refunded > LONG_COLLATERAL - 200 * RAO);
         let sold_for_interest: u64 = long_charges().iter().map(|charge| charge.2).sum();
+        let alpha_burned: u64 = lending_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                _ => None,
+            })
+            .sum();
+        assert!(alpha_burned > 0, "excess alpha over the lift must burn");
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + sold_for_interest + lifted_alpha + alpha_kept
+            pool_a + sold_for_interest + lifted_alpha + alpha_kept - alpha_burned
         );
         // The holder never received the lifted TAO, and none is asked of it.
         assert_eq!(balance(&alice()), held);

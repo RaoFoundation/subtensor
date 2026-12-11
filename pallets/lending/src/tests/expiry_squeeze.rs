@@ -1,11 +1,12 @@
-//! The anti-squeeze cap of the chain's end of a short (spec section 9, update 17.x).
+//! The anti-squeeze cap of every short settlement (Karl / Jacob, 2026-12-10–11; extends
+//! the chain-end rule of update 39).
 //!
-//! When the chain closes a short at its end date (the expiry, or a later retry of an
-//! overdue short), the TAO the short puts back into the pool must not exceed the TAO it
-//! took out at its open. A lift-funded short took `L + P` out and puts `cost + L` back; a
-//! minted short took `P` and puts `cost` back. The excess, `max(0, cost - P)`, is burned
-//! out of the pool's reserve and the subnet account. The holder's cost and refund do not
-//! change, and a holder's own close is not capped.
+//! When a short ends — chain end, holder close, default, or deregistration — the TAO it
+//! puts back into the pool must not exceed the TAO it took out at its open. A lift-funded
+//! short took `L + P` out and puts `cost + L` back; a minted short took `P` and puts
+//! `cost` back. The excess, `max(0, cost - P)`, is burned out of the pool's reserve and
+//! the subnet account (or out of the removal pot at deregistration). The holder's cost
+//! and refund do not change.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -357,10 +358,12 @@ fn a_minted_end_burns_the_gain_up_and_nothing_down() {
     });
 }
 
-// Test 6: the holder's own close is not capped. With the price up, it puts all of its
-// cost and `L` into the pool and burns nothing but its interest.
+// Test 6: the holder's own close is capped the same way as the chain's end (Karl /
+// Jacob, 2026-12-10–11). With the price up, restoration (`cost + L`) exceeds what the
+// open removed (`P + L`); the excess is burned. The holder's cost and refund are
+// unchanged; only where the pool's gain goes changes.
 #[test]
-fn a_holders_close_with_the_price_up_burns_nothing() {
+fn a_holders_close_with_the_price_up_burns_the_excess() {
     for kind in [ShortKind::Lift, ShortKind::Mint] {
         new_test_ext().execute_with(|| {
             let (netuid, close) = up_to_end(kind, 2, 1, None);
@@ -374,14 +377,19 @@ fn a_holders_close_with_the_price_up_burns_nothing() {
                 panic!("{events:?}");
             };
             assert!(cost > close.proceeds + close.proceeds / 2);
-            assert!(squeezed().is_empty());
-            // Only the interest left issuance: the holder's buy-back pays its swap fee to
-            // the block author, and the rest of the cost and `L` is in the pool.
+            let burned = cost.saturating_sub(close.proceeds);
+            assert_eq!(squeezed(), vec![burned]);
+            // Interest plus the squeeze burn left issuance. The holder's buy-back pays
+            // its swap fee to the block author; the pool keeps at most `L + P` over the
+            // post-open reserve (and less by that fee), never above the pre-open level.
             assert_eq!(
                 tao_issuance(),
-                close.issuance_before_end - interest_charged()
+                close.issuance_before_end - interest_charged() - burned
             );
-            assert!(pool_tao(netuid) > close.pool_before_open);
+            assert!(
+                pool_tao(netuid) <= close.pool_after_open + close.lifted + close.proceeds
+            );
+            assert!(pool_tao(netuid) <= close.pool_before_open);
             assert_invariants();
         });
     }

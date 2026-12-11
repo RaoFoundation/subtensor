@@ -84,6 +84,17 @@ fn expired() -> (u64, u64, u64) {
     (alpha_kept, alpha_refunded, tao_burned)
 }
 
+/// Alpha the `LongAlphaSqueezeBurned` events since the last reset report, in order.
+fn alpha_squeezed() -> Vec<u64> {
+    lending_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::LongAlphaSqueezeBurned { alpha, .. } => Some(alpha),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn a_long_expires_with_emission_flags_off() {
     new_test_ext().execute_with(|| {
@@ -128,8 +139,15 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         run_lending_to(7_201);
 
         // The interest is settled first, from the collateral. Then the long defaults for
-        // its lifted TAO alone: a long owes no interest at its expiry.
+        // its lifted TAO alone: a long owes no interest at its expiry. Excess alpha over
+        // the open's lifted alpha (interest sales plus kept collateral) is burned
+        // (Karl / Jacob, 2026-12-10–11).
         let (alpha_kept, alpha_refunded, tao_burned) = expired();
+        let burned = {
+            let squeezed = alpha_squeezed();
+            assert_eq!(squeezed.len(), 1, "{squeezed:?}");
+            squeezed[0]
+        };
         assert_eq!(
             lending_events(),
             vec![
@@ -139,6 +157,11 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
                     burned: proceeds,
                     alpha_sold: sell,
                     rate_bps: 2_000,
+                },
+                Event::LongAlphaSqueezeBurned {
+                    who: alice(),
+                    netuid,
+                    alpha: burned,
                 },
                 Event::LongExpired {
                     who: alice(),
@@ -155,11 +178,14 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         // All the collateral that the interest left is kept or refunded.
         assert_eq!(alpha_kept + alpha_refunded, pos.collateral - sell);
         // The pool keeps the least collateral whose sale pays the lifted TAO, on the pool
-        // as the interest sale left it: before the kept alpha and the lifted alpha went in.
-        let (pays, one_less) =
-            with_reserves_lowered(netuid, 0, opened.lifted_alpha + alpha_kept, || {
-                (sale(netuid, alpha_kept), sale(netuid, alpha_kept - 1))
-            });
+        // as the interest sale left it: before the kept alpha and the lifted alpha went
+        // in, and before the excess burn took alpha back out.
+        let (pays, one_less) = with_reserves_lowered(
+            netuid,
+            0,
+            opened.lifted_alpha + alpha_kept - burned,
+            || (sale(netuid, alpha_kept), sale(netuid, alpha_kept - 1)),
+        );
         assert!(pays >= LIFT && one_less < LIFT);
         // A little more than a tenth of the collateral: at the price of the open the
         // collateral was worth ten times the lifted TAO.
@@ -170,18 +196,16 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         assert_eq!(after.balance, before.balance);
         // The rest of the collateral is back on the holder's stake.
         assert_eq!(after.stake, before.stake + alpha_refunded);
-        // The pool got the alpha of the interest sale, the lifted alpha and the kept
-        // collateral, and paid the TAO of the interest sale. The interest sale pays no
-        // swap fee: the block author got nothing.
+        // The pool got the interest sale, the lifted alpha and the kept collateral, then
+        // lost the excess burn. The interest sale pays no swap fee.
         assert_eq!(
             after.pool_alpha,
-            before.pool_alpha + sell + opened.lifted_alpha + alpha_kept
+            before.pool_alpha + sell + opened.lifted_alpha + alpha_kept - burned
         );
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author_held);
         assert_eq!(after.pool_tao, before.pool_tao - proceeds);
-        // Invariants 5 and 6: no alpha was minted or burned, and the only TAO that left
-        // issuance is the interest.
-        assert_eq!(after.alpha_issuance, before.alpha_issuance);
+        // The excess alpha left issuance; the only TAO that left issuance is the interest.
+        assert_eq!(after.alpha_issuance, before.alpha_issuance - burned);
         assert_eq!(after.tao_issuance, before.tao_issuance - proceeds);
         assert_no_long_left(alice(), netuid);
         assert_invariants();
@@ -234,23 +258,29 @@ fn an_expiry_below_water_keeps_all_the_collateral_and_the_stakers_take_the_gap()
         // pool keeps it all and its stakers take the gap. The holder gets no alpha back.
         let charge = long_charges();
         assert_eq!(charge.len(), 1);
-        let (_, burned, alpha_sold, rate) = charge[0];
+        let (_, interest_tao, alpha_sold, rate) = charge[0];
         assert!(rate > 2_000);
         let (alpha_kept, alpha_refunded, tao_burned) = expired();
         assert_eq!(
             (alpha_kept, alpha_refunded),
             (pos.collateral - alpha_sold, 0)
         );
-        assert_eq!(tao_burned, burned);
+        assert_eq!(tao_burned, interest_tao);
+        let alpha_burned = {
+            let squeezed = alpha_squeezed();
+            assert_eq!(squeezed.len(), 1, "{squeezed:?}");
+            squeezed[0]
+        };
         let after = snapshot(alice(), netuid);
         assert_eq!(after.stake, before.stake);
         assert_eq!(after.balance, before.balance);
+        // Deposit of collateral + lifted alpha, then the excess-alpha burn.
         assert_eq!(
             after.pool_alpha,
-            before.pool_alpha + pos.collateral + opened.lifted_alpha
+            before.pool_alpha + pos.collateral + opened.lifted_alpha - alpha_burned
         );
-        assert_eq!(after.alpha_issuance, before.alpha_issuance);
-        assert_eq!(after.tao_issuance, before.tao_issuance - burned);
+        assert_eq!(after.alpha_issuance, before.alpha_issuance - alpha_burned);
+        assert_eq!(after.tao_issuance, before.tao_issuance - interest_tao);
         // The gap `D - sale(A)`: most of the lifted TAO.
         assert!(LIFT - worth > 2 * LIFT / 3);
         assert_no_long_left(alice(), netuid);
@@ -260,6 +290,7 @@ fn an_expiry_below_water_keeps_all_the_collateral_and_the_stakers_take_the_gap()
 
 // Decision of 2026-12-03: a default of a long whose trade fails. All of the long's alpha,
 // its collateral and its lifted alpha, goes into the pool, and nothing goes to the holder.
+// Karl / Jacob 2026-12-10–11: excess over the open's lifted alpha is then burned.
 #[test]
 fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool() {
     new_test_ext().execute_with(|| {
@@ -278,8 +309,14 @@ fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool
         // The hook did not fail. The collateral sells for nothing, so the rate is the cap
         // and no part of the collateral pays the interest: all of it is put up for the
         // interest sale. The pool does not take that trade. The sale counts as done all
-        // the same: the alpha goes into the pool, nothing is burned, and no interest is
-        // left unpaid. The default then has no collateral left to keep or to refund.
+        // the same: the alpha goes into the pool, and no interest is left unpaid. The
+        // default then has no collateral left to keep or to refund. Excess alpha over
+        // the open's lifted alpha (the interest sales of the long's life) is burned.
+        let burned = {
+            let squeezed = alpha_squeezed();
+            assert_eq!(squeezed.len(), 1, "{squeezed:?}");
+            squeezed[0]
+        };
         assert_eq!(
             lending_events(),
             vec![
@@ -289,6 +326,11 @@ fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool
                     burned: 0,
                     alpha_sold: pos.collateral,
                     rate_bps: 20_000,
+                },
+                Event::LongAlphaSqueezeBurned {
+                    who: alice(),
+                    netuid,
+                    alpha: burned,
                 },
                 Event::LongExpired {
                     who: alice(),
@@ -304,12 +346,13 @@ fn an_expiry_on_a_pool_that_cannot_be_sold_into_puts_all_the_alpha_into_the_pool
         let after = snapshot(alice(), netuid);
         // Nothing went to the holder: no stake and no TAO.
         assert_eq!((after.stake, after.balance), (before.stake, before.balance));
-        // All of the long's alpha is in the pool.
+        // Deposit then excess burn: net pool alpha is the lift return less any prior
+        // interest that counted toward the cap.
         assert_eq!(
             after.pool_alpha,
-            before.pool_alpha + pos.collateral + opened.lifted_alpha
+            before.pool_alpha + pos.collateral + opened.lifted_alpha - burned
         );
-        assert_eq!(after.alpha_issuance, before.alpha_issuance);
+        assert_eq!(after.alpha_issuance, before.alpha_issuance - burned);
         assert_eq!(after.tao_issuance, before.tao_issuance);
         assert_no_long_left(alice(), netuid);
         assert_invariants();
@@ -535,7 +578,10 @@ fn a_long_of_a_dissolving_subnet_is_not_charged_and_does_not_expire() {
         let events = lending_events();
         assert!(events.iter().all(|event| match event {
             Event::LongInterestCharged { who, netuid, .. }
-            | Event::LongExpired { who, netuid, .. } => *who == bob() && *netuid == other,
+            | Event::LongExpired { who, netuid, .. }
+            | Event::LongAlphaSqueezeBurned { who, netuid, .. } => {
+                *who == bob() && *netuid == other
+            }
             _ => false,
         }));
         assert!(

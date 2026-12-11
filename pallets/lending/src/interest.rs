@@ -328,6 +328,17 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
     ) {
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
+        // Cap TAO restored (buy-back spend plus custody emptied into the pool, which
+        // includes L for a lift-funded short) at what the open took out.
+        if let Some(subnet) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
+            Self::maybe_burn_short_squeeze(
+                netuid,
+                who,
+                &subnet,
+                bought.tao_spent.saturating_add(bought.tao_to_pool),
+                pos.proceeds.saturating_add(pos.lifted_tao),
+            );
+        }
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
         let residual_alpha = match pos.kind {

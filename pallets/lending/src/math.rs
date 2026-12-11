@@ -156,6 +156,44 @@ pub fn pro_rata_floor(pot: u64, alpha: u64, total_alpha: u128) -> u64 {
         .min(pot)
 }
 
+/// The TAO a short owes at dissolution for buying back only its own `q` from the frozen
+/// pool snapshot `(price, alpha)`: `floor(floor(q × price) × alpha / (alpha − q))`.
+/// Unbounded (`None`) when `q >= alpha` or the product does not fit.
+#[must_use]
+pub fn settle_short_owed(q: u64, price: Price, alpha: u64) -> Option<u64> {
+    let remaining = alpha.checked_sub(q).filter(|left| *left > 0)?;
+    let owed = mul_div_floor(
+        u128::from(value_floor(q, price)),
+        u128::from(alpha),
+        u128::from(remaining),
+    )?;
+    u64::try_from(owed).ok()
+}
+
+/// The alpha a long must sell into the frozen pool snapshot `(price, alpha)` to raise
+/// `tao` TAO under the same constant-product model the short buy-back uses: with
+/// `T = floor(alpha × price)`, `ceil(tao × alpha / (T − tao))`, rounded up in the pool's
+/// favour (Karl / Jacob, 2026-12-10–11). `None` when the pool cannot pay `tao` (empty
+/// reserve, `tao >= T`, or overflow): the caller then sells all available alpha.
+#[must_use]
+pub fn settle_long_alpha_for_debt(tao: u64, price: Price, alpha: u64) -> Option<u64> {
+    if tao == 0 {
+        return Some(0);
+    }
+    let tao_reserve = value_floor(alpha, price);
+    let left = tao_reserve.checked_sub(tao).filter(|left| *left > 0)?;
+    let needed = mul_div_ceil(u128::from(tao), u128::from(alpha), u128::from(left))?;
+    u64::try_from(needed).ok()
+}
+
+/// Excess of a cumulative restoration over the amount originally removed from the pool:
+/// `max(0, restored − removed)`. Used by the short TAO and long alpha squeeze caps
+/// (Karl / Jacob, 2026-12-10–11).
+#[must_use]
+pub fn restoration_excess(restored: u64, originally_removed: u64) -> u64 {
+    restored.saturating_sub(originally_removed)
+}
+
 /// The TAO one alpha gets when `pot` is split over `total_alpha`, as a price. Zero for a
 /// split over no alpha.
 #[must_use]
