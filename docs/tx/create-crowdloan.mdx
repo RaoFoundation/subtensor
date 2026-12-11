@@ -20,7 +20,7 @@ recover the deposit.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.create`](/code/pallets/crowdloan/src/lib.rs#L345-L468) |
+| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.create`](/code/pallets/crowdloan/src/lib.rs#L354-L479) |
 
 ## Parameters
 
@@ -80,7 +80,7 @@ result = sub.execute_tool("create_crowdloan", {...}, wallet)
 
 ## On-chain implementation
 
-`Crowdloan.create` — [`pallets/crowdloan/src/lib.rs#L352`](/code/pallets/crowdloan/src/lib.rs#L345-L468):
+`Crowdloan.create` — [`pallets/crowdloan/src/lib.rs#L361`](/code/pallets/crowdloan/src/lib.rs#L354-L479):
 
 ```rust
 #[pallet::call_index(0)]
@@ -165,6 +165,8 @@ pub fn create(
                 if !T::Preimages::have(&bounded) {
                     T::Preimages::note(encoded.into())?;
                 }
+                // Record that this crowdloan holds a pick()-acquired lookup reference.
+                PreimageOwned::<T>::insert(crowdloan_id, ());
                 bounded
             }
         };
@@ -209,6 +211,6 @@ pub fn create(
 }
 ```
 
-Delegates to [`max_finalize_call_weight`](/code/pallets/crowdloan/src/lib.rs#L1083).
+Delegates to [`max_finalize_call_weight`](/code/pallets/crowdloan/src/lib.rs#L1100).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

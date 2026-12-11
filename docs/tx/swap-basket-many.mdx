@@ -14,7 +14,7 @@ alpha unit (TAO for netuid 0).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_basket_many`](/code/pallets/subtensor/src/macros/dispatches.rs#L2412-L2423) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.swap_basket_many`](/code/pallets/subtensor/src/macros/dispatches.rs#L2416-L2427) |
 
 ## Parameters
 
@@ -66,7 +66,7 @@ result = sub.execute_tool("swap_basket_many", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.swap_basket_many` — [`pallets/subtensor/src/macros/dispatches.rs#L2414`](/code/pallets/subtensor/src/macros/dispatches.rs#L2412-L2423):
+`SubtensorModule.swap_basket_many` — [`pallets/subtensor/src/macros/dispatches.rs#L2418`](/code/pallets/subtensor/src/macros/dispatches.rs#L2416-L2427):
 
 ```rust
 #[pallet::call_index(151)]

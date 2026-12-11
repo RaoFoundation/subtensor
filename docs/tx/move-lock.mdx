@@ -16,7 +16,7 @@ existing lock on the subnet to move.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_lock`](/code/pallets/subtensor/src/macros/dispatches.rs#L2860-L2869) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.move_lock`](/code/pallets/subtensor/src/macros/dispatches.rs#L2864-L2873) |
 
 ## Parameters
 
@@ -68,7 +68,7 @@ result = sub.execute_tool("move_lock", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.move_lock` — [`pallets/subtensor/src/macros/dispatches.rs#L2862`](/code/pallets/subtensor/src/macros/dispatches.rs#L2860-L2869):
+`SubtensorModule.move_lock` — [`pallets/subtensor/src/macros/dispatches.rs#L2866`](/code/pallets/subtensor/src/macros/dispatches.rs#L2864-L2873):
 
 ```rust
 #[pallet::call_index(137)]

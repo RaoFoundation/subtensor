@@ -366,8 +366,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 663,
-          "url": "/code/pallets/lending/src/lib.rs#L663",
+          "line": 681,
+          "url": "/code/pallets/lending/src/lib.rs#L681",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -411,8 +411,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 275,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L275",
+          "line": 284,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L284",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -429,8 +429,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 277,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L277",
+          "line": 286,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L286",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -825,8 +825,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 669,
-          "url": "/code/pallets/lending/src/lib.rs#L669",
+          "line": 687,
+          "url": "/code/pallets/lending/src/lib.rs#L687",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -897,8 +897,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 259,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L259",
+          "line": 268,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L268",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -915,8 +915,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 257,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L257",
+          "line": 266,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L266",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1005,8 +1005,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 713,
-          "url": "/code/pallets/lending/src/lib.rs#L713",
+          "line": 731,
+          "url": "/code/pallets/lending/src/lib.rs#L731",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1023,8 +1023,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 709,
-          "url": "/code/pallets/lending/src/lib.rs#L709",
+          "line": 727,
+          "url": "/code/pallets/lending/src/lib.rs#L727",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1068,8 +1068,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 287,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L287",
+          "line": 296,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L296",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1086,8 +1086,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 307,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L307",
+          "line": 316,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L316",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1167,8 +1167,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 255,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L255",
+          "line": 264,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L264",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1212,8 +1212,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 283,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L283",
+          "line": 292,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L292",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1230,8 +1230,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 267,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L267",
+          "line": 276,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L276",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1248,8 +1248,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 251,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L251",
+          "line": 260,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L260",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1329,8 +1329,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 690,
-          "url": "/code/pallets/lending/src/lib.rs#L690",
+          "line": 708,
+          "url": "/code/pallets/lending/src/lib.rs#L708",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1806,8 +1806,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 269,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L269",
+          "line": 278,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L278",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1824,8 +1824,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 279,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L279",
+          "line": 288,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L288",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1842,8 +1842,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 271,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L271",
+          "line": 280,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L280",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -1860,8 +1860,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 681,
-          "url": "/code/pallets/lending/src/lib.rs#L681",
+          "line": 699,
+          "url": "/code/pallets/lending/src/lib.rs#L699",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -1995,8 +1995,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 291,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L291",
+          "line": 300,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L300",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2013,8 +2013,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 249,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L249",
+          "line": 258,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L258",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2137,8 +2137,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 651,
-          "url": "/code/pallets/lending/src/lib.rs#L651",
+          "line": 669,
+          "url": "/code/pallets/lending/src/lib.rs#L669",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -2614,8 +2614,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 305,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L305",
+          "line": 314,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L314",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -2668,8 +2668,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 303,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L303",
+          "line": 312,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L312",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3211,8 +3211,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 261,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L261",
+          "line": 270,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L270",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         },
         {
@@ -3225,8 +3225,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 684,
-          "url": "/code/pallets/lending/src/lib.rs#L684",
+          "line": 702,
+          "url": "/code/pallets/lending/src/lib.rs#L702",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3305,8 +3305,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 705,
-          "url": "/code/pallets/lending/src/lib.rs#L705",
+          "line": 723,
+          "url": "/code/pallets/lending/src/lib.rs#L723",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3359,8 +3359,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 661,
-          "url": "/code/pallets/lending/src/lib.rs#L661",
+          "line": 679,
+          "url": "/code/pallets/lending/src/lib.rs#L679",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -3467,8 +3467,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 265,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L265",
+          "line": 274,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L274",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3575,8 +3575,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 295,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L295",
+          "line": 304,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L304",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3737,8 +3737,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 273,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L273",
+          "line": 282,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L282",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -3755,8 +3755,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 692,
-          "url": "/code/pallets/lending/src/lib.rs#L692",
+          "line": 710,
+          "url": "/code/pallets/lending/src/lib.rs#L710",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4403,8 +4403,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 702,
-          "url": "/code/pallets/lending/src/lib.rs#L702",
+          "line": 720,
+          "url": "/code/pallets/lending/src/lib.rs#L720",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4421,8 +4421,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 698,
-          "url": "/code/pallets/lending/src/lib.rs#L698",
+          "line": 716,
+          "url": "/code/pallets/lending/src/lib.rs#L716",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -4502,8 +4502,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 297,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L297",
+          "line": 306,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L306",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4520,8 +4520,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 293,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L293",
+          "line": 302,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L302",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4592,8 +4592,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 299,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L299",
+          "line": 308,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L308",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4725,8 +4725,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 301,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L301",
+          "line": 310,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L310",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4743,8 +4743,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 253,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L253",
+          "line": 262,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L262",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -4968,8 +4968,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 281,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L281",
+          "line": 290,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L290",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5076,8 +5076,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 659,
-          "url": "/code/pallets/lending/src/lib.rs#L659",
+          "line": 677,
+          "url": "/code/pallets/lending/src/lib.rs#L677",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5474,8 +5474,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 289,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L289",
+          "line": 298,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L298",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -5771,15 +5771,15 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 263,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L263",
+          "line": 272,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L272",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         },
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 694,
-          "url": "/code/pallets/lending/src/lib.rs#L694",
+          "line": 712,
+          "url": "/code/pallets/lending/src/lib.rs#L712",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -5922,8 +5922,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 655,
-          "url": "/code/pallets/lending/src/lib.rs#L655",
+          "line": 673,
+          "url": "/code/pallets/lending/src/lib.rs#L673",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6651,8 +6651,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 674,
-          "url": "/code/pallets/lending/src/lib.rs#L674",
+          "line": 692,
+          "url": "/code/pallets/lending/src/lib.rs#L692",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6669,8 +6669,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 648,
-          "url": "/code/pallets/lending/src/lib.rs#L648",
+          "line": 666,
+          "url": "/code/pallets/lending/src/lib.rs#L666",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6696,8 +6696,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 666,
-          "url": "/code/pallets/lending/src/lib.rs#L666",
+          "line": 684,
+          "url": "/code/pallets/lending/src/lib.rs#L684",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6759,8 +6759,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 715,
-          "url": "/code/pallets/lending/src/lib.rs#L715",
+          "line": 733,
+          "url": "/code/pallets/lending/src/lib.rs#L733",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -6984,8 +6984,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 653,
-          "url": "/code/pallets/lending/src/lib.rs#L653",
+          "line": 671,
+          "url": "/code/pallets/lending/src/lib.rs#L671",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -7398,8 +7398,8 @@
         {
           "pallet": "Lending",
           "path": "pallets/lending/src/lib.rs",
-          "line": 657,
-          "url": "/code/pallets/lending/src/lib.rs#L657",
+          "line": 675,
+          "url": "/code/pallets/lending/src/lib.rs#L675",
           "raw_url": "/code/raw/pallets/lending/src/lib.rs"
         }
       ]
@@ -7795,8 +7795,8 @@
         {
           "pallet": "Crowdloan",
           "path": "pallets/crowdloan/src/lib.rs",
-          "line": 285,
-          "url": "/code/pallets/crowdloan/src/lib.rs#L285",
+          "line": 294,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L294",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]

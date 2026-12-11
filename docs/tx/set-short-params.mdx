@@ -16,7 +16,7 @@ Verify the effect afterwards with the `lending_params` read (`short`).
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_short_params`](/code/pallets/lending/src/lib.rs#L880-L885), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_short_params`](/code/pallets/lending/src/lib.rs#L898-L903), `Sudo.sudo` |
 
 ## Verify
 
@@ -76,7 +76,7 @@ result = sub.execute_tool("set_short_params", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_short_params` — [`pallets/lending/src/lib.rs#L882`](/code/pallets/lending/src/lib.rs#L880-L885):
+`Lending.set_short_params` — [`pallets/lending/src/lib.rs#L900`](/code/pallets/lending/src/lib.rs#L898-L903):
 
 ```rust
 #[pallet::call_index(11)]

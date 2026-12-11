@@ -14,7 +14,7 @@ it is off. Verify the effect afterwards with the `lending_params` read
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_buy_longing_enabled`](/code/pallets/lending/src/lib.rs#L952-L959), `Sudo.sudo` |
+| `coldkey` | root (chain sudo) | Lending | [`Lending.set_is_buy_longing_enabled`](/code/pallets/lending/src/lib.rs#L970-L977), `Sudo.sudo` |
 
 ## Verify
 
@@ -72,7 +72,7 @@ result = sub.execute_tool("set_buy_longing_enabled", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.set_is_buy_longing_enabled` — [`pallets/lending/src/lib.rs#L954`](/code/pallets/lending/src/lib.rs#L952-L959):
+`Lending.set_is_buy_longing_enabled` — [`pallets/lending/src/lib.rs#L972`](/code/pallets/lending/src/lib.rs#L970-L977):
 
 ```rust
 #[pallet::call_index(16)]
