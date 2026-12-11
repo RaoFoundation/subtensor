@@ -191,6 +191,15 @@ pub mod pallet {
     pub type HasMigrationRun<T: Config> =
         StorageMap<_, Identity, BoundedVec<u8, MigrationKeyMaxLen>, bool, ValueQuery>;
 
+    /// Marks crowdloans that acquired a per-crowdloan preimage lookup reference at creation.
+    ///
+    /// New crowdloans created with a non-inline finalization call insert an entry here when
+    /// `Preimages::pick` is used. Legacy crowdloans (created via `bound` without a per-crowdloan
+    /// request) have no entry, so `finalize` / `dissolve` must not call `Preimages::drop` for
+    /// them — doing so could delete a shared preimage still needed by another live crowdloan.
+    #[pallet::storage]
+    pub type PreimageOwned<T: Config> = StorageMap<_, Twox64Concat, CrowdloanId, (), OptionQuery>;
+
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
     pub enum Event<T: Config> {
@@ -424,6 +433,8 @@ pub mod pallet {
                         if !T::Preimages::have(&bounded) {
                             T::Preimages::note(encoded.into())?;
                         }
+                        // Record that this crowdloan holds a pick()-acquired lookup reference.
+                        PreimageOwned::<T>::insert(crowdloan_id, ());
                         bounded
                     }
                 };
@@ -750,8 +761,11 @@ pub mod pallet {
                 Error::<T>::FundsNotSettled
             );
 
-            // Release the stored preimage once finalization commits.
-            if let Some(ref call) = crowdloan.call {
+            // Release a pick()-acquired preimage reference once finalization commits.
+            // Legacy crowdloans have no PreimageOwned entry and must not drop a shared preimage.
+            if let Some(ref call) = crowdloan.call
+                && PreimageOwned::<T>::take(crowdloan_id).is_some()
+            {
                 T::Preimages::drop(call);
             }
 
@@ -877,8 +891,11 @@ pub mod pallet {
             )?;
             Contributions::<T>::remove(crowdloan_id, &crowdloan.creator);
 
-            // Clear the call from the preimage storage
-            if let Some(call) = crowdloan.call {
+            // Release a pick()-acquired preimage reference. Legacy crowdloans have no
+            // PreimageOwned entry and must not drop a shared preimage.
+            if let Some(call) = crowdloan.call
+                && PreimageOwned::<T>::take(crowdloan_id).is_some()
+            {
                 T::Preimages::drop(&call);
             }
 
