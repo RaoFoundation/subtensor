@@ -725,7 +725,7 @@
     },
     "BasketSellAllowanceExceeded": {
       "code": "policy_violation",
-      "description": "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining inflation-matched sell allowance. Each fund may extract at most `cumulative TAO emission \u00d7 fund basis / total basis \u2212 already extracted` TAO from that subnet (cumulative emission accrues from pool-side inflation each coinbase block). Sell a smaller amount, or wait for more inflation TAO to accrue. Claiming sells only the allowed part and leaves unsold entitlement claimable later; subnet dissolution is exempt.",
+      "description": "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining inflation-matched sell allowance. Each fund may extract at most `cumulative TAO emission \u00d7 fund basis / total basis \u2212 already extracted` TAO from that subnet (cumulative emission accrues from pool-side inflation each coinbase block; it starts at 0 and is never seeded from pool TAO). Sell a smaller amount, or wait for more inflation TAO to accrue. Claiming sells the allowed part, reserves unsold alpha for that staker, and burns the full owed shares so uncapped holdings cannot be re-drained; subnet dissolution is exempt.",
       "docs_url": "/docs/errors/chain/BasketSellAllowanceExceeded",
       "markdown_url": "/llms.mdx/docs/errors/chain/BasketSellAllowanceExceeded/content.md",
       "pallets": [
@@ -735,8 +735,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 528,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L528",
+          "line": 530,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L530",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]
