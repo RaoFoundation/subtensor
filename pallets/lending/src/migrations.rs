@@ -16,6 +16,11 @@
 //! added after lift-funded shorts already existed on some chains; without a backfill the
 //! book starts at zero and the try-state check `2b` fails
 //! (`SPEC-v2.3.md`, update 46).
+//!
+//! Version 5 backfills [`ScheduleTicket`] from every [`Schedule`] entry so unschedule and
+//! "is scheduled" stay O(1) after the ticket-lookup map was added. Without this, open
+//! positions scheduled before the upgrade would keep a `Schedule` row the new code cannot
+//! find by key. Contiguous after Karl's excess-burn v5 was reverted from release-505.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
@@ -32,14 +37,14 @@ use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, ShortFunding, ShortLiftTotal,
-    ShortParamsStore, ShortYieldPerRootProportion,
+    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
+    ShortFunding, ShortLiftTotal, ShortParamsStore, ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
 
 /// The storage version this migration stores.
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -122,6 +127,19 @@ fn migrate_short_lift_total<T: Config>() -> (u64, u64) {
     (read, written)
 }
 
+/// Fills [`ScheduleTicket`] from every existing [`Schedule`] key: `(window, ticket)` for
+/// each `(lane, side, netuid, who)`.
+fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
+    let mut reads = 0u64;
+    let mut writes = 0u64;
+    for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+        reads = reads.saturating_add(1);
+        ScheduleTicket::<T>::insert((lane, side, netuid, who), (window, place));
+        writes = writes.saturating_add(1);
+    }
+    (reads, writes)
+}
+
 /// The parameter groups and switches before the upgrade, for its post-checks.
 #[cfg(feature = "try-runtime")]
 #[derive(Decode, Encode)]
@@ -188,6 +206,12 @@ pub fn initialize<T: Config>() -> Weight {
     let (lift_read, lift_written) = migrate_short_lift_total::<T>();
     reads = reads.saturating_add(lift_read);
     writes = writes.saturating_add(lift_written);
+    // Backfill ticket lookups while the on-chain layout is still below v5.
+    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(5) {
+        let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
+        reads = reads.saturating_add(ticket_read);
+        writes = writes.saturating_add(ticket_written);
+    }
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
@@ -333,7 +357,13 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     }
     ensure!(
         StorageVersion::get::<Pallet<T>>() == StorageVersion::new(VERSION),
-        "lending: the migration did not store version 4"
+        "lending: the migration did not store version 5"
     );
+    for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+        ensure!(
+            ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),
+            "lending: ScheduleTicket was not backfilled from Schedule"
+        );
+    }
     Ok(())
 }

@@ -14,7 +14,7 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore,
+    Error, Event, LendingParamsStore, LongParamsStore, ShortParamsStore, ShortSlowPrice,
     longs::LiftedPool,
     math::{value_floor, within_share},
     params::{LendingParams, LongParams},
@@ -118,6 +118,9 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         open_standard(alice(), first);
         System::set_block_number(12);
         open_standard(alice(), second);
+        // Seed slow prices, then pump only the live mid-block spot on `second`.
+        step_lending(1);
+        let slow = ShortSlowPrice::<Test>::get(second).expect("slow price seeded");
         set_spot(second, 1.0);
 
         let view = Lending::position_view(&alice(), second).unwrap();
@@ -127,16 +130,21 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert_eq!(view.custody, custody(alice(), second));
         assert_eq!(view.notional, value_floor(Q, spot(second)));
         assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
-        // Interest rate uses opening TAO `P`, not live spot: a pumped spot does not stretch it.
-        assert_eq!(view.rate_bps, pos.rate_bps(2_000, 20_000));
-        assert_eq!(view.rate_bps, 2_000);
+        // Interest rate stretches with ShortSlowPrice, not the live mid-block spot.
+        assert_eq!(ShortSlowPrice::<Test>::get(second), Some(slow));
+        assert_eq!(view.rate_bps, pos.rate_bps(2_000, 20_000, slow));
         assert_eq!(view.ends_from, 12 + 50_400);
 
         let all = Lending::positions_of(&alice());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], Lending::position_view(&alice(), first).unwrap());
         assert_eq!(all[1], view);
-        assert_eq!(all[0].rate_bps, 2_000);
+        assert_eq!(
+            all[0].rate_bps,
+            position(alice(), first)
+                .unwrap()
+                .rate_bps(2_000, 20_000, Lending::short_interest_price(first))
+        );
         assert_eq!(all[0].ends_from, 1 + 50_400);
         assert!(Lending::positions_of(&bob()).is_empty());
     });

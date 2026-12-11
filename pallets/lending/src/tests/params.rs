@@ -314,8 +314,8 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert!(crate::LongYieldPerRootProportion::<Test>::exists());
         assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
         assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
-        // The migration records the latest layout (interest-sold by side) at version 5.
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(4));
+        // The migration records the latest layout (ScheduleTicket backfill) at version 5.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
     });
 }
 
@@ -851,10 +851,11 @@ fn a_raise_of_the_rate_is_charged_from_the_next_block() {
         ));
         assert_eq!(Lending::market_view(netuid).unwrap().base_rate_bps, 4_000);
         let pos = position(alice(), netuid).unwrap();
-        // 900 blocks at this fixture's 20% and 900 blocks at 40%.
-        let mut sums = flat_sums(2_000, 900);
-        sums.step(4_000, 20_000, 900);
-        let owed = crate::math::accrue(pos.opening_tao(), pos.holdings(), &sums, 0).owed;
+        // 900 blocks at this fixture's 20% and 900 blocks at 40%, at the live slow price.
+        let price = Lending::short_interest_price(netuid);
+        let mut sums = flat_sums_at(2_000, 900, price);
+        sums.step(4_000, 20_000, 900, price);
+        let owed = crate::math::accrue(pos.opening_tao(), pos.q, pos.holdings(), &sums, 0).owed;
         System::reset_events();
         run_lending_to(1_801);
         let charged: Vec<(U256, u64)> = lending_events()

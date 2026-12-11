@@ -278,7 +278,11 @@ impl<T: Config> Pallet<T> {
         if amount == 0 {
             return 0;
         }
-        let rate_bps = before.rate_bps(Self::base_rate_bps(netuid, lending), lending.rate_cap_bps);
+        let rate_bps = before.rate_bps(
+            Self::base_rate_bps(netuid, lending),
+            lending.rate_cap_bps,
+            Self::short_interest_price(netuid),
+        );
         let tao = Self::burn_short_interest(custody, amount);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
