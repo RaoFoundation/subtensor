@@ -187,7 +187,7 @@ fn the_debt_index_belongs_to_a_subnet_with_open_shorts_and_is_never_behind_a_pos
     fails_with(
         |netuid| {
             Positions::<Test>::mutate(netuid, alice(), |pos| {
-                pos.as_mut().unwrap().accrual.seen = flat_sums(spot(netuid), 2_000, 1);
+                pos.as_mut().unwrap().accrual.seen = flat_sums(2_000, 1);
             });
         },
         "a position has accrued past its subnet's debt sums",

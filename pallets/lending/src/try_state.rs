@@ -251,7 +251,7 @@ impl<T: Config> Pallet<T> {
                 "9: accrual remainder is a rao or more"
             );
             let base = Self::base_rate_bps(netuid, &lending);
-            let rate = pos.rate_bps(Self::spot_price(netuid), base, lending.rate_cap_bps);
+            let rate = pos.rate_bps(base, lending.rate_cap_bps);
             ensure!(
                 lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
                 "9: apr <= base <= rate <= cap does not hold"
