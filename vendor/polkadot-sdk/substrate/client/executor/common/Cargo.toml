@@ -26,6 +26,7 @@ sp-wasm-interface.default-features = true
 sp-wasm-interface.workspace = true
 thiserror = { workspace = true }
 wasm-instrument = { workspace = true, default-features = true }
+wasmparser = { workspace = true, features = ["features", "hash-collections", "std", "validate"] }
 
 [features]
 default = []
