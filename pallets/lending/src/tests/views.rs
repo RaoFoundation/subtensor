@@ -120,8 +120,9 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert_eq!(view.custody, custody(alice(), second));
         assert_eq!(view.notional, value_floor(Q, spot(second)));
         assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
-        assert_eq!(view.rate_bps, pos.rate_bps(spot(second), 2_000, 20_000));
-        assert!(view.rate_bps > 4_000);
+        // Interest rate uses opening TAO `P`, not live spot: a pumped spot does not stretch it.
+        assert_eq!(view.rate_bps, pos.rate_bps(2_000, 20_000));
+        assert_eq!(view.rate_bps, 2_000);
         assert_eq!(view.ends_from, 12 + 50_400);
 
         let all = Lending::positions_of(&alice());

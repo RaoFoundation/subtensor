@@ -15,7 +15,7 @@ A short lets an account bet that a subnet's alpha price will fall.
 
 * At open the chain **mints** `q` new alpha and **sells it into the subnet's pool** with the normal swap (fees included). The sale's TAO, the proceeds `P`, is locked in a custody account for the position.
 * The holder also locks collateral `C`, in TAO, in the same custody account.
-* The short owes `q` alpha. It pays interest on the value of that debt. The interest is taken from `C` and is burned as TAO (update 37). The pool is not touched, and `q` is not lowered.
+* The short owes `q` alpha. It pays interest on its opening TAO value `P` (update 46). The interest is taken from `C` and is burned as TAO (update 37). The pool is not touched, and `q` is not lowered.
 * Everything a short pays after its open comes out of its custody account: `P` and `C`. The chain never takes TAO from the holder's free balance.
 * The short ends in one of four ways, and each one retires the debt:
   * **close**: the holder buys `q` back;
@@ -41,8 +41,8 @@ Notation:
 Lending adds `ShortSettlePrice`, an average of unclamped spot price, and `ShortSettleAlpha`, an average of `SubnetAlphaIn`, used only for the dissolution settlement of shorts. It also adds `ShortSlowPrice`, a separate slow average used only for short cover at open (update 42). It adds no price storage to pallet-subtensor.
 
 * **Spot** is the price of the subnet's pool, as the swap reports it. Inside lending, spot is the price for:
-  * the minimum size (section 3), read at the start of the block of the open;
-  * the utilisation `u` and the debt value that interest is charged on (section 7), read once per block.
+  * the minimum size (section 3), read at the start of the block of the open.
+  * Spot is **not** the price short interest is charged on (update 46): interest uses the opening TAO value `P`.
 * **Cover** (section 4) uses `max(start-of-block spot, ShortSlowPrice)` (update 42).
 * **The start of a block** (update 31). The checks of an open read the spot price and the pool TAO as they were at the start of the block: after the chain's own block step, before any extrinsic of the block and before lending's own trades of the block. A buy or a sale earlier in the same block does not move them. The chain records them once per block for every live subnet, while any switch of the pallet is on. In the same hook it seeds or steps `ShortSlowPrice` from the live spot.
 * **`ShortSlowPrice`** (update 42) is lending-owned, per subnet, half-life 25 blocks (~5 minutes): `next = a * spot + (1 - a) * old` with `a = 1 - 2^(-1/25)` ≈ 0.02735. It is seeded from the live spot the first time the block hook records a subnet, never mid-block after trades. It is not `ShortSettlePrice` and not `SubnetMovingPrice`.
@@ -147,18 +147,18 @@ with short `apr_bps` = **18%** and short `rate_cap_bps` = **200%** at launch. Wa
 
 Why: the base can follow the same staking-yield approximation on both sides. The APR is a floor and the cap an upper bound; with no margin and a cap that can hold the rate below the yield, this rule does not guarantee that borrowing costs more than staking earns.
 
-**Rate.** With utilisation `u = q × spot / (C + P)`:
+**Rate.** With utilisation `u = P / (C + P)` (update 46):
 
 `rate = min(cap, base × max(1, u))`
 
-The rate is linear above `u = 1` and has no exponent parameter. The rate rule is final and has no other terms.
+`P` is the short's opening TAO value: the sale proceeds locked at open. Live spot does not enter `u`. For a covered short `P ≤ C + P`, so `u ≤ 1` and the rate is the base rate. The rate is linear above `u = 1` and has no exponent parameter. The rate rule is final and has no other terms.
 
 One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, whatever its utilisation.
 
 **Accrual and charge.**
 
-* Interest accrues per block on the debt value `q × spot`, at the rate read from that block's spot, `C`, `P` and `y`. The spot of a block is the pool price at the start of the block, after the chain's own block step.
-* A move of the price counts for the blocks that it lasts. A pump of one block changes the interest of a charge by one block's part of what the same pump would add over all the blocks of the charge.
+* Interest accrues per block on the opening TAO value `P`, at the rate read from that block's `C`, `P` and `y` (update 46). Live spot does not enter the amount.
+* A move of the live spot does not change the interest of a short. A pump or a crush after open leaves the charge the same.
 * It is **charged** from `C` once in every window of `charge_interval_blocks`, default **1,800 (4 times a day)**, at a random block of the window (update 34).
 * **The windows.** The chain's blocks are cut into windows of `charge_interval_blocks`, the same for every position: window `n` is the blocks `n × interval` to `(n + 1) × interval − 1`. A short is charged once in each window after the one it was opened in. After a charge, its next charge is in the next window. There is no grid of each position any more.
 * **The block of a charge is random and is decided at that block.** At each block of the window, a short that has not been charged in the window is charged with probability one over the blocks the window has left, this block included. So it is charged exactly once in the window, every block of the window is equally likely, and it has been charged by the last block. The coin of a block reads the hash of the parent block, mixed with the id of the position and the window. Nothing about the block is stored, and nothing on chain can compute it before that block. Section "The schedule" below has the rule in full.
@@ -186,18 +186,19 @@ One exception: an **overdue** short (section 9) is at the cap, `rate = cap`, wha
 
 **How accrual is computed.** No short is visited per block.
 
-* Each subnet with open shorts has a **debt index** (`DebtIndexes[netuid]`): three running sums. Every block, `on_initialize` reads the subnet's spot and its base rate once, and adds one term to each sum:
-  * `base × spot`;
-  * `base × spot²`;
-  * `cap × spot`.
+* Each subnet with open shorts has a **debt index** (`DebtIndexes[netuid]`): three running sums. Every block, `on_initialize` reads the subnet's base rate once (not the live spot), and adds one term to each sum at a unit price of one:
+  * `base`;
+  * `base` (stretched branch);
+  * `cap`.
 * A position stores the three sums of its last accrual. At a charge or a close, `Δ` is the growth of a sum since then, and the interest for those blocks is:
 
-  `q × min(Δ(cap × spot), max(Δ(base × spot), q / (C + P) × Δ(base × spot²))) / (10,000 × 2,628,000)`
+  `P × min(Δ(cap), max(Δ(base), P / (C + P) × Δ(stretched))) / (10,000 × 2,628,000)`
 
-* `C` and `P` do not change between two accruals. The three terms are the three branches of the rate rule, summed over the blocks: the base rate, `base × u`, and the cap.
-* For an overdue short (section 9) the interest is the cap branch alone: `q × Δ(cap × spot) / (10,000 × 2,628,000)`.
-* The result is the exact per-block sum when the position is in one branch for every block between two accruals. The usual case is `u ≤ 1` in every block: the rate is the base rate, and the interest is the base rate on the debt value of each block.
-* When the blocks between two accruals are in different branches, the debt value and the base rate of each block still count in full. The `max(1, u)` step and the cap are then applied to the blocks as a whole, not block by block. The result is never below the base-rate interest and never above the cap interest of those blocks.
+  (with the same 64.64 unit-price scaling the sums keep for the shared accrual denominator).
+* `C` and `P` do not change between two accruals, except for the rare dust write-down of custody (FILL-IN below). The three terms are the three branches of the rate rule, summed over the blocks: the base rate, `base × u`, and the cap.
+* For an overdue short (section 9) the interest is the cap branch alone: `P × Δ(cap) / (10,000 × 2,628,000)`.
+* The result is the exact per-block sum when the position is in one branch for every block between two accruals. The usual case is `u ≤ 1` in every block: the rate is the base rate, and the interest is the base rate on the opening TAO value `P`.
+* When the blocks between two accruals are in different branches, the opening TAO and the base rate of each block still count in full. The `max(1, u)` step and the cap are then applied to the blocks as a whole, not block by block. The result is never below the base-rate interest and never above the cap interest of those blocks.
 * The work per block is one step per subnet with open shorts. It does not grow with the number of positions. A charge or a close costs the same after one block as after a thousand.
 * A subnet gets its index with its first short and loses it with its last. A short accrues from the block after its open to the block in which it ends.
 
@@ -420,7 +421,7 @@ Removed: mint floors, mint gates, the deposit, the minimum pool size, the per-bl
 
 These updates are applied in the sections above.
 
-1. **No 7-day slow price inside lending.** That average is dropped. Lending uses the pool's spot price before the short's own sale for the minimum size, and block by block for the utilisation and the interest (sections 2, 3 and 7). Cover uses `max(start-of-block spot, ShortSlowPrice)` with a 25-block half-life (update 42). The separate `ShortSettlePrice` average is only for deregistration settlement.
+1. **No 7-day slow price inside lending.** That average is dropped. Lending uses the pool's spot price before the short's own sale for the minimum size (sections 2 and 3). Short interest no longer uses live spot (update 46). Cover uses `max(start-of-block spot, ShortSlowPrice)` with a 25-block half-life (update 42). The separate `ShortSettlePrice` average is only for deregistration settlement.
 2. **Efficient accrual.** Interest is accrued with per-subnet running sums, with no work per position per block (section 7).
 3. **Deregistration settlement price.** `S_dereg` is the frozen slow average of the real buy-back cost price. `SubnetMovingPrice` remains the deregistration-ranking price. The settlement average is seeded from the live pool spot (update 41; section 10).
 4. **Expiry.** Unchanged: an automatic full close with no slippage bound. Holders should close before expiry with their own limit (section 9). Update 12 changes what happens when the full close cannot be paid.
@@ -543,3 +544,10 @@ These updates are applied in the sections above.
 43. **Previous block hash in the schedule ticket (2026-12-10).** Decided by Jacob on 2026-12-10: "I want the simple solution which is the previous block hash." The ticket is `blake2_256("lending/ticket", lane, window, side, netuid, holder, parent_hash)` where `parent_hash` is the parent of the block in which the entry is scheduled. No per-block limit and no window-start randomness redesign. Because the ticket is fixed at schedule time, remove/contains look up the stored entry by `(lane, window, side, netuid, holder)` instead of recomputing the ticket. `spec_version` stays 502.
 44. **Open-interest cap counts lifted TAO plus sale proceeds (2026-12-10).** Decided by Jacob: the 1% short limit counts each short's lifted TAO `L` plus its sale proceeds `P`, across all open shorts plus the new open. It does not cap shorts at 1% of pool alpha. New book `ShortLiftTotal`; minted shorts add zero. The short interest rate is unchanged. `spec_version` stays 502.
 45. **Room freed by a closed short is usable only from the next block (2026-12-10).** Decided by Jacob on Igor's fix: a close must not give its room back within the same block. Opens later in that block are checked as if the closed short's counted amount (`L + P`) were still in the book (`ShortClosedCountedThisBlock`). From the next block on, the freed room is available to anyone. Opens made earlier in the same block still count: the cap is not switched to a start-of-block snapshot of the book alone. `spec_version` stays 502.
+46. **Short interest uses opening TAO value `P`, not live spot (2026-12-11).** Decided by Jacob on 2026-12-11. A short that dumps the subnet's price (or sits on a weak subnet near removal) must not pay almost nothing in interest. Interest accrues on the short's **opening TAO value**: the sale proceeds `P` already stored on the position (`Position.proceeds` / `opening_tao()`). It does **not** use `q × live spot`, and it does **not** use lifted TAO `L` (still the pool's; never interest). Utilisation is `u = P / (C + P)`. The debt index steps base/cap rates only; it no longer reads spot. Long interest and buying-long interest are unchanged. Short auto-close / expiry logic is unchanged. No new position field and no storage migration: `P` was already stored. `spec_version` stays 505.
+    * **FILL-IN (stated for implementers; not restated by Jacob):**
+      * Exact field: `proceeds` (`P`), not `lifted_tao` (`L`), not `floor(q × spot)` at open (that notional is not stored), and not `max(P, q × spot_at_open)`.
+      * There is **no partial close** of a short: close is all-or-nothing, so no pro-rata rewrite of `P` mid-life from a partial exit.
+      * Custody dust write-down (`follow_custody`) can lower stored `proceeds` after a burn leaves the account below the existential deposit; later interest then follows the written-down `P`. That path is rare.
+      * Views still report `notional = floor(q × spot)` for display; that field is not the interest base.
+      * Update 32's "short far under water at extreme spot pays the cap" case for **live** spot is superseded for ordinary accrual: live spot no longer stretches a short. Overdue shorts still pay the cap. The math still saturates a stretched sum at extreme rates.

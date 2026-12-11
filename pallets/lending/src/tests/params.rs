@@ -722,9 +722,9 @@ fn a_raise_of_the_rate_is_charged_from_the_next_block() {
         assert_eq!(Lending::market_view(netuid).unwrap().base_rate_bps, 4_000);
         let pos = position(alice(), netuid).unwrap();
         // 900 blocks at this fixture's 20% and 900 blocks at 40%.
-        let mut sums = flat_sums(spot(netuid), 2_000, 900);
-        sums.step(spot(netuid), 4_000, 20_000, 900);
-        let owed = crate::math::accrue(pos.q, pos.holdings(), &sums, 0).owed;
+        let mut sums = flat_sums(2_000, 900);
+        sums.step(4_000, 20_000, 900);
+        let owed = crate::math::accrue(pos.opening_tao(), pos.holdings(), &sums, 0).owed;
         System::reset_events();
         run_lending_to(1_801);
         let charged: Vec<(U256, u64)> = lending_events()

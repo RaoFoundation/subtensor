@@ -4,10 +4,10 @@
 //! `docs/lending/SPEC-longs.md` (longs).
 //!
 //! A short sells alpha into the subnet's pool and locks the proceeds and the holder's
-//! collateral in a custody account. It owes the alpha back and pays interest on its value at
-//! the pool's spot price: the interest is taken from the collateral and burned as TAO, and
-//! the pool is not touched. It ends by a close, an expiry, a default or the dissolution of
-//! its subnet.
+//! collateral in a custody account. It owes the alpha back and pays interest on its opening
+//! TAO value (the sale proceeds `P`): the interest is taken from the collateral and burned
+//! as TAO, and the pool is not touched. Live spot does not set the interest. It ends by a
+//! close, an expiry, a default or the dissolution of its subnet.
 //!
 //! A short gets the alpha it sells in one of two ways, which root chooses for new opens
 //! ([`ShortFunding`]). A lift-funded short, the default, lifts the alpha and TAO in the

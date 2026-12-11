@@ -209,20 +209,21 @@ pub fn debt_sums(netuid: NetUid) -> DebtSums {
         .sums
 }
 
-/// The debt sums of `blocks` blocks at one spot price, base rate and the launch cap.
-pub fn flat_sums(spot: U64F64, base_bps: u32, blocks: u64) -> DebtSums {
+/// The debt sums of `blocks` blocks at one base rate and the launch cap. Short interest
+/// does not read the live spot: the opening TAO value is fixed on the position.
+pub fn flat_sums(base_bps: u32, blocks: u64) -> DebtSums {
     let mut sums = DebtSums::default();
-    sums.step(spot, base_bps, 20_000, blocks);
+    sums.step(base_bps, 20_000, blocks);
     sums
 }
 
-/// What `pos` accrues over `blocks` blocks at the spot price of `netuid` as it is now and
-/// the base rate `base_bps`: the model of a window in which neither moves.
-pub fn flat_interest(pos: &Position<u64>, netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
+/// What `pos` accrues over `blocks` blocks at the base rate `base_bps` on its opening TAO
+/// value `P`: the model of a window in which the rate does not move.
+pub fn flat_interest(pos: &Position<u64>, _netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
     accrue(
-        pos.q,
+        pos.opening_tao(),
         pos.holdings(),
-        &flat_sums(spot(netuid), base_bps, blocks),
+        &flat_sums(base_bps, blocks),
         pos.accrual.remainder,
     )
 }

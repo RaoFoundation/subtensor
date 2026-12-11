@@ -170,10 +170,19 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
             .saturating_add(self.lifted_tao)
     }
 
-    /// The debt value at `spot`: `floor(q * spot)`.
+    /// The debt value at `spot`: `floor(q * spot)`. Views and settlement still read this;
+    /// short interest does not: it uses [`Self::opening_tao`].
     #[must_use]
     pub fn notional(&self, spot: Price) -> u64 {
         value_floor(self.q, spot)
+    }
+
+    /// The opening TAO value interest accrues on: the sale proceeds `P` locked at open.
+    /// Lifted TAO `L` is the pool's and is never this value. Dust write-downs of custody
+    /// can lower the stored `proceeds` later; interest then follows the written-down `P`.
+    #[must_use]
+    pub fn opening_tao(&self) -> u64 {
+        self.proceeds
     }
 
     /// What the position holds against its debt: `C + P`. The lifted TAO `L` of a
@@ -183,36 +192,37 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         u128::from(self.collateral).saturating_add(u128::from(self.proceeds))
     }
 
-    /// The yearly rate in bps of the position as it stands at the spot price `spot`, on a
-    /// subnet whose base rate is `base_bps`: `min(cap, base * max(1, u))` with
-    /// `u = q * spot / (C + P)`. An overdue position is at the cap.
+    /// The yearly rate in bps of the position as it stands, on a subnet whose base rate is
+    /// `base_bps`: `min(cap, base * max(1, u))` with `u = P / (C + P)`. Live spot does not
+    /// enter it. An overdue position is at the cap.
     #[must_use]
-    pub fn rate_bps(&self, spot: Price, base_bps: u32, cap_bps: u32) -> u32 {
+    pub fn rate_bps(&self, base_bps: u32, cap_bps: u32) -> u32 {
         if self.overdue {
             return cap_bps;
         }
         rate_bps(
             base_bps,
             cap_bps,
-            u128::from(self.notional(spot)),
+            u128::from(self.opening_tao()),
             self.holdings(),
         )
     }
 
     /// Accrues the position to the debt sums `sums` of its subnet: adds the interest of the
     /// blocks since its last accrual (`math::accrue`, or `math::accrue_at_cap` for an
-    /// overdue position) to what it owes and takes `min(due, C)` from the collateral.
-    /// Interest the collateral cannot pay stays in `accrual.due`.
+    /// overdue position) on its opening TAO value `P` and takes `min(due, C)` from the
+    /// collateral. Interest the collateral cannot pay stays in `accrual.due`.
     ///
     /// Returns what the collateral pays: the caller burns that TAO.
     /// Accruing never defaults a position: only the scheduled charge acts on a collateral
     /// of zero with interest still due.
     pub fn accrue_to(&mut self, sums: &DebtSums) -> u64 {
         let window = sums.since(&self.accrual.seen);
+        let debt = self.opening_tao();
         let accrued = if self.overdue {
-            accrue_at_cap(self.q, &window, self.accrual.remainder)
+            accrue_at_cap(debt, &window, self.accrual.remainder)
         } else {
-            accrue(self.q, self.holdings(), &window, self.accrual.remainder)
+            accrue(debt, self.holdings(), &window, self.accrual.remainder)
         };
         let due = self.accrual.due.saturating_add(accrued.owed);
         let amount = due.min(self.collateral);

@@ -559,6 +559,8 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 
 47. **The long-rate migration is cut (2026-12-09).** Decided by Jacob on 2026-12-09 16:40 UTC (`SPEC-v2.3.md`, update 40): "Cut the long-cap migration... Nothing is released, so no real chain has the old setting." The start-up step no longer copies the shared APR and cap into `LongParams` and no longer reads a stored three-field layout. The long cap comes only from the `LongParams` defaults (200%) unless root sets it. The removal of the old work-budget key and the position migration stay; the storage version stays 3, which still marks the position migration.
 
+48. **Short interest uses opening TAO `P`, not live spot (2026-12-11).** Decided by Jacob on 2026-12-11 (`SPEC-v2.3.md`, update 46). Long interest and buying-long interest are unchanged: they still accrue on lifted TAO. Short auto-close is unchanged.
+
 ## 19. Open points for Jacob
 
 These are the places the decisions left a gap. Each line is the simplest choice, already written into the sections above. Decision 35 (2026-12-04) settles the points that it names: points 1, 4, 9, 10, 14, 27 and 28. The other points are still the simplest choice, not a decision.
