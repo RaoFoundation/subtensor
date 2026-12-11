@@ -2681,6 +2681,9 @@ mod pallet_benchmarks {
             set_reserves::<T>(netuid, reserve_tao, reserve_alpha);
             SubnetMovingPrice::<T>::insert(netuid, I96F32::from_num(1));
             SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(1));
+            // Nonzero last-block TAO emission so selling a holding is allowed.
+            SubnetTaoInEmission::<T>::insert(netuid, TaoBalance::from(1_000_000_000_u64));
+            SubnetExcessTao::<T>::insert(netuid, TaoBalance::ZERO);
             if i < h {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
@@ -2751,6 +2754,9 @@ mod pallet_benchmarks {
             set_reserves::<T>(netuid, reserve_tao, reserve_alpha);
             SubnetMovingPrice::<T>::insert(netuid, I96F32::from_num(1));
             SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(1));
+            // Nonzero last-block TAO emission so selling a holding is allowed.
+            SubnetTaoInEmission::<T>::insert(netuid, TaoBalance::from(1_000_000_000_u64));
+            SubnetExcessTao::<T>::insert(netuid, TaoBalance::ZERO);
             if i < h {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
