@@ -38,13 +38,48 @@ export default function Page() {
               href='https://github.com/RaoFoundation/subtensor/pull/3434'
             >
               release-503 (PR #3434)
-            </Link>{' '}
-            with the lending fixes from{' '}
+            </Link>
+            , the lending fixes from{' '}
             <Link
               className={styles.inline_link}
               href='https://github.com/RaoFoundation/subtensor/pull/3442'
             >
               lending-v2.3-shorts (PR #3442)
+            </Link>
+            , and follow-ups{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3432'
+            >
+              #3432
+            </Link>
+            ,{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3433'
+            >
+              #3433
+            </Link>
+            ,{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3438'
+            >
+              #3438
+            </Link>
+            ,{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3439'
+            >
+              #3439
+            </Link>
+            , and{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3440'
+            >
+              #3440
             </Link>
             . Contributors can target <code>release-505</code> with further changes before the
             mainnet push. The notes below will grow as more pull requests land.
@@ -101,6 +136,57 @@ export default function Page() {
               ).
             </li>
             <li>Paired Python SDK 11.3.12 / bittensor-core 0.1.19 (btcli lending, shield carriers).</li>
+          </ul>
+        </section>
+
+        <section className={styles.section} id='follow-ups'>
+          <h2 className={styles.subtitle}>Follow-ups merged into release-505</h2>
+          <ul className={styles.list}>
+            <li>
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3432'
+              >
+                PR #3432
+              </Link>
+              : pin accepted runtime WebAssembly rules.
+            </li>
+            <li>
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3433'
+              >
+                PR #3433
+              </Link>
+              : include deferred dividends in basket claim preview.
+            </li>
+            <li>
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3438'
+              >
+                PR #3438
+              </Link>
+              : btcli fund-safety and wallet prompt fixes.
+            </li>
+            <li>
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3439'
+              >
+                PR #3439
+              </Link>
+              : shielded mortality / CRv3 epoch schedule matching.
+            </li>
+            <li>
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3440'
+              >
+                PR #3440
+              </Link>
+              : SDK policy keystore and wrapper call limits.
+            </li>
           </ul>
         </section>
 
