@@ -743,19 +743,15 @@ impl<T: Config> Pallet<T> {
         }
 
         // Record the proportion of this tempo's miner emission that was withheld from
-        // miners (directed to owner/immune hotkeys, whether recycled or burned). This
-        // no longer scales the subnet's share of chain emission. When miner incentive
-        // was actually distributed, also sync that withhold into the emission weight
-        // vector (burn or recycle slot) so the eTAO vector shows the burn term.
-        // Skip the sync when total incentive is zero: a zero withhold would look like
-        // "nothing burned" and wrongly undo a prior full miner→burn move.
+        // miners (directed to owner/immune hotkeys, whether recycled or burned).
+        // MinerBurned is observational only: the payout already withholds once by
+        // recycling/burning owner-directed incentive above. Live SubnetEmissionWeights
+        // are not mutated from MinerBurned — syncing withheld into the miner→burn
+        // weight slots would double-withhold (halve the miner slot on the next tempo).
         let withheld_proportion: U96F32 = U96F32::saturating_from_num(withheld_incentive.to_u64())
             .checked_div(U96F32::saturating_from_num(total_incentive.to_u64()))
             .unwrap_or_else(|| U96F32::saturating_from_num(0));
         MinerBurned::<T>::insert(netuid, withheld_proportion);
-        if !total_incentive.is_zero() {
-            Self::sync_emission_weights_from_miner_withheld(netuid, withheld_proportion);
-        }
 
         // Distribute alpha divs. Split take vs nominators first so nominator
         // shares can never be floor-captured into owner collateral. Full
@@ -853,6 +849,7 @@ impl<T: Config> Pallet<T> {
         BTreeMap<T::AccountId, U96F32>,
         bool,
         bool,
+        bool,
     ) {
         let zero = asfloat!(0.0);
         let skip_zero_dividends = Self::get_epoch_consensus(netuid) == EpochConsensus::Null;
@@ -883,10 +880,14 @@ impl<T: Config> Pallet<T> {
 
         let mut prop_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
         let mut root_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
+        let mut alpha_paid = false;
         let mut root_paid = false;
         for (hotkey, [alpha_u, root_u, take_u]) in units {
             let alpha_payout = asfloat!(pending_validator_alpha)
                 .saturating_mul(alpha_u.checked_div(total_alpha).unwrap_or(zero));
+            if alpha_payout.saturating_to_num::<u64>() > 0 {
+                alpha_paid = true;
+            }
             let root_payout = asfloat!(pending_root_alpha)
                 .saturating_mul(root_u.checked_div(total_root).unwrap_or(zero));
             // Root-earned childkey take is priced strictly from `pending_root_alpha` and
@@ -910,6 +911,7 @@ impl<T: Config> Pallet<T> {
             prop_alpha_dividends,
             root_alpha_dividends,
             total_alpha == zero && total_root != zero,
+            alpha_paid,
             root_paid,
         )
     }
@@ -927,7 +929,7 @@ impl<T: Config> Pallet<T> {
             BTreeMap<T::AccountId, U96F32>,
         ),
     ) {
-        let (incentives, alpha_dividends, root_alpha_dividends, _, _) =
+        let (incentives, alpha_dividends, root_alpha_dividends, _, _, _) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 pending_root_alpha,
@@ -982,7 +984,7 @@ impl<T: Config> Pallet<T> {
         let root_alpha = pending_root_alpha;
         let owner_cut = pending_owner_cut;
 
-        let (incentives, alpha_dividends, root_alpha_dividends, root_only, root_paid) =
+        let (incentives, alpha_dividends, root_alpha_dividends, root_only, alpha_paid, root_paid) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 root_alpha,
@@ -991,8 +993,10 @@ impl<T: Config> Pallet<T> {
                 tao_weight,
             );
 
-        // A root-only epoch has no recipient for the local validator budget.
-        if root_only {
+        // A root-only epoch, or one where every local alpha slice floors to zero, has
+        // no recipient for the local validator budget. `root_only` implies
+        // `!alpha_paid`, so this recycles the budget at most once.
+        if root_only || (!validator_alpha.is_zero() && !alpha_paid) {
             Self::recycle_subnet_alpha(netuid, validator_alpha);
         }
 

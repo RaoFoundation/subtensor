@@ -1,7 +1,6 @@
 //! `close_long` (`SPEC-longs.md` section 6; invariants 5 and 13): the interest is settled
 //! from the collateral first, the pool gets back exactly what was lifted, the holder gets
-//! back the collateral that is left. Excess alpha restored over the open's lifted alpha
-//! (including interest sales) is burned (Karl / Jacob, 2026-12-10–11).
+//! back the collateral that is left, and nothing is minted or burned but the interest.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -59,13 +58,6 @@ fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
 
         System::reset_events();
         assert_ok!(close(alice(), netuid));
-        let alpha_burned = lending_events()
-            .iter()
-            .find_map(|event| match event {
-                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                _ => None,
-            })
-            .expect("interest sales restore alpha above the lift; the excess burns");
         assert_eq!(
             lending_events(),
             vec![
@@ -75,11 +67,6 @@ fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
                     burned: proceeds,
                     alpha_sold: sell,
                     rate_bps: 2_000,
-                },
-                Event::LongAlphaSqueezeBurned {
-                    who: alice(),
-                    netuid,
-                    alpha: alpha_burned,
                 },
                 Event::LongClosed {
                     who: alice(),
@@ -92,14 +79,11 @@ fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
             ]
         );
         // Invariant 13: the pool got back exactly the stored lift, TAO and alpha, at
-        // whatever the price is now, then lost the excess-alpha burn. The interest sale
-        // pays no swap fee: the block author got nothing.
+        // whatever the price is now. The interest sale is the only other move of the pool,
+        // and it pays no swap fee: the block author got nothing.
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author_held);
         assert_eq!(pool_tao(netuid), pool + LIFT - proceeds);
-        assert_eq!(
-            pool_alpha(netuid),
-            pool_a + pos.lifted_alpha + sell - alpha_burned
-        );
+        assert_eq!(pool_alpha(netuid), pool_a + pos.lifted_alpha + sell);
         assert_eq!(
             TotalStake::<Test>::get().to_u64(),
             total_stake + LIFT - proceeds
@@ -107,8 +91,8 @@ fn a_close_settles_the_interest_and_puts_back_exactly_what_was_lifted() {
         // The holder paid the lifted TAO and got back all the collateral the interest left.
         assert_eq!(balance(&alice()), held - LIFT);
         assert_eq!(stake(alice(), netuid), staked + LONG_COLLATERAL - sell);
-        // Excess alpha left issuance; the only TAO that left issuance is the interest.
-        assert_eq!(alpha_issuance(netuid), alpha_issued - alpha_burned);
+        // Invariant 5: no alpha was minted or burned, and no TAO but the interest.
+        assert_eq!(alpha_issuance(netuid), alpha_issued);
         assert_eq!(alpha_out(netuid), outside - pos.lifted_alpha - sell);
         assert_eq!(tao_issuance(), tao_issued - proceeds);
         // Every record of the position is gone.
@@ -229,13 +213,6 @@ fn a_close_never_takes_unpaid_interest_from_the_holder() {
         );
         System::reset_events();
         assert_ok!(close(alice(), netuid));
-        let alpha_burned = lending_events()
-            .iter()
-            .find_map(|event| match event {
-                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                _ => None,
-            })
-            .expect("collateral sold for interest counts toward the excess cap");
         assert_eq!(
             lending_events(),
             vec![
@@ -245,11 +222,6 @@ fn a_close_never_takes_unpaid_interest_from_the_holder() {
                     burned: worth,
                     alpha_sold: 1_000_000,
                     rate_bps: 20_000,
-                },
-                Event::LongAlphaSqueezeBurned {
-                    who: alice(),
-                    netuid,
-                    alpha: alpha_burned,
                 },
                 Event::LongClosed {
                     who: alice(),
@@ -273,8 +245,7 @@ fn a_close_never_takes_unpaid_interest_from_the_holder() {
 
 // A close on a pool that takes no sale at all. The collateral sells for nothing, so all of
 // it is put up for the interest, and the pool takes none of it as a trade. The sale counts
-// as done all the same: the alpha goes into the pool, and the close goes through. Excess
-// over the open's lifted alpha is then burned.
+// as done all the same: the alpha goes into the pool, and the close goes through.
 #[test]
 fn a_close_goes_through_when_the_pool_takes_no_sale() {
     new_test_ext().execute_with(|| {
@@ -289,16 +260,8 @@ fn a_close_goes_through_when_the_pool_takes_no_sale() {
         let staked = stake(alice(), netuid);
         let pool_a = pool_alpha(netuid);
         let issued = tao_issuance();
-        let alpha_issued = alpha_issuance(netuid);
         System::reset_events();
         assert_ok!(close(alice(), netuid));
-        let alpha_burned = lending_events()
-            .iter()
-            .find_map(|event| match event {
-                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                _ => None,
-            })
-            .expect("interest alpha above the lift burns");
         assert_eq!(
             lending_events(),
             vec![
@@ -308,11 +271,6 @@ fn a_close_goes_through_when_the_pool_takes_no_sale() {
                     burned: 0,
                     alpha_sold: LONG_COLLATERAL,
                     rate_bps: 20_000,
-                },
-                Event::LongAlphaSqueezeBurned {
-                    who: alice(),
-                    netuid,
-                    alpha: alpha_burned,
                 },
                 Event::LongClosed {
                     who: alice(),
@@ -328,9 +286,8 @@ fn a_close_goes_through_when_the_pool_takes_no_sale() {
         assert_eq!(stake(alice(), netuid), staked);
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + LONG_COLLATERAL + pos.lifted_alpha - alpha_burned
+            pool_a + LONG_COLLATERAL + pos.lifted_alpha
         );
-        assert_eq!(alpha_issuance(netuid), alpha_issued - alpha_burned);
         assert_eq!(pool_tao(netuid), LIFT);
         assert_eq!(tao_issuance(), issued);
         assert!(long(alice(), netuid).is_none());

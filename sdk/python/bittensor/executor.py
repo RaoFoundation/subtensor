@@ -2204,10 +2204,11 @@ class Executor:
         try:
             # An inclusion-only failure can be retracted. Keep the signed
             # inner nonce reserved until finality makes it safe to reuse.
-            # The proposer can still dispatch a whitelisted inner call when
-            # Safe Mode filters the carrier's dispatch.
-            filtered = result.error is not None and result.error.name == "CallFiltered"
-            follow_inner = result.success or (filtered and result.block_hash is not None)
+            # A landed carrier (any error, including Safe Mode CallFiltered)
+            # can still have its decrypted inner dispatched/succeeded, so
+            # always scan for the inner before reporting failure or freeing
+            # the reserved inner nonce.
+            follow_inner = result.success or result.block_hash is not None
             release_inner = (
                 wait_for_finalization and not follow_inner and result.block_hash is not None
             )

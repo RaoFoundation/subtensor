@@ -114,6 +114,7 @@ class GrandpaApi:
 class LendingRuntimeApi:
     params = Method('LendingRuntimeApi', 'params')
     market = Method('LendingRuntimeApi', 'market')
+    market_v2 = Method('LendingRuntimeApi', 'market_v2')
     position = Method('LendingRuntimeApi', 'position')
     positions_of = Method('LendingRuntimeApi', 'positions_of')
     quote_open_short = Method('LendingRuntimeApi', 'quote_open_short')

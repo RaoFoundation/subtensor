@@ -278,7 +278,11 @@ impl<T: Config> Pallet<T> {
         if amount == 0 {
             return 0;
         }
-        let rate_bps = before.rate_bps(Self::base_rate_bps(netuid, lending), lending.rate_cap_bps);
+        let rate_bps = before.rate_bps(
+            Self::base_rate_bps(netuid, lending),
+            lending.rate_cap_bps,
+            Self::short_interest_price(netuid),
+        );
         let tao = Self::burn_short_interest(custody, amount);
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
@@ -286,8 +290,9 @@ impl<T: Config> Pallet<T> {
             tao,
             rate_bps,
         });
-        let written_off = Self::follow_custody(pos, custody);
-        Self::lower_proceeds_total(netuid, written_off);
+        let (proceeds_off, lift_off) = Self::follow_custody(pos, custody);
+        Self::lower_proceeds_total(netuid, proceeds_off);
+        Self::lower_short_lift_total(netuid, lift_off);
         tao
     }
 
@@ -331,14 +336,23 @@ impl<T: Config> Pallet<T> {
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
-        if outstanding == 0 {
-            crate::ShortSettlePrice::<T>::remove(netuid);
-            crate::ShortSettleAlpha::<T>::remove(netuid);
-        }
+        // Keep the freeze snapshot while any long (or short) remains open.
+        Self::drop_idle_settle_snapshot(netuid);
         Self::drop_idle_debt_index(netuid);
         Self::release_short_share(netuid, pos.proceeds, pos.lifted_tao);
         if residual > 0 {
             ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
+        }
+    }
+
+    /// Drops the dissolution settle snapshot of `netuid` when the subnet has no open
+    /// short and no open long left.
+    pub(crate) fn drop_idle_settle_snapshot(netuid: NetUid) {
+        if SyntheticOutstanding::<T>::get(netuid) == 0
+            && crate::LongLiftTotal::<T>::get(netuid) == 0
+        {
+            crate::ShortSettlePrice::<T>::remove(netuid);
+            crate::ShortSettleAlpha::<T>::remove(netuid);
         }
     }
 
@@ -499,22 +513,23 @@ impl<T: Config> Pallet<T> {
         done
     }
 
-    /// The anti-squeeze cap on TAO a short restores to the pool (Karl / Jacob, 2026-12-10–11).
-    /// Over the short's life its own flows took `originally_removed = L + P` out of the
-    /// pool at the open (`P` alone for a minted short) and put `restored` back at this
-    /// end (buy-back cost plus lifted TAO returned, plus any custody emptied into the
-    /// pool or the removal pot). When `restored` is above `originally_removed` the excess
-    /// is burned from `subnet` (the subnet account or the pot) and taken out of the TAO
-    /// reserve, so the pool does not keep a gain from the short. The holder's cost and
-    /// refund do not change: only where the gain goes. Returns the TAO burned. It cannot
-    /// fail. Applies to holder close, chain end, default and deregistration.
+    /// The anti-squeeze cap of the chain's end of a short. Over the short's life its own
+    /// flows took `L + P` out of the pool's TAO reserve at the open (the lift and the
+    /// sale's proceeds) and put `cost + L` back at the end (the buy-back and the lifted
+    /// TAO); a minted short took `P` and put `cost` back. When `cost` is above `proceeds`
+    /// the pool gained `cost - proceeds` from a losing short. That gain is burned from the
+    /// subnet account, which holds it, and taken out of the TAO reserve, so the reserve
+    /// and the account stay in step and the pool's TAO is at its level before the open,
+    /// as far as this short's flows go. The holder's cost and refund do not change: only
+    /// where the gain goes. Returns the TAO burned. It cannot fail.
     pub(crate) fn burn_squeeze_gain(
         netuid: NetUid,
         subnet: &T::AccountId,
-        restored: u64,
-        originally_removed: u64,
+        cost: u64,
+        proceeds: u64,
     ) -> u64 {
-        let gain = crate::math::restoration_excess(restored, originally_removed)
+        let gain = cost
+            .saturating_sub(proceeds)
             .min(SubnetTAO::<T>::get(netuid).to_u64());
         if gain == 0 {
             return 0;
@@ -522,26 +537,6 @@ impl<T: Config> Pallet<T> {
         let burned = Self::burn(subnet, gain);
         pallet_subtensor::Pallet::<T>::lending_withdraw_tao(netuid, TaoBalance::from(burned))
             .to_u64()
-    }
-
-    /// Burns the short's TAO restoration excess, if any, and emits [`Event::ShortSqueezeBurned`]
-    /// when the burn is above zero.
-    pub(crate) fn maybe_burn_short_squeeze(
-        netuid: NetUid,
-        who: &T::AccountId,
-        subnet: &T::AccountId,
-        restored: u64,
-        originally_removed: u64,
-    ) -> u64 {
-        let tao = Self::burn_squeeze_gain(netuid, subnet, restored, originally_removed);
-        if tao > 0 {
-            Self::deposit_event(Event::ShortSqueezeBurned {
-                who: who.clone(),
-                netuid,
-                tao,
-            });
-        }
-        tao
     }
 
     /// The admission checks of an open: shorting is on and the subnet is not being dissolved.
@@ -862,15 +857,18 @@ impl<T: Config> Pallet<T> {
                 alpha_returned: pos.q,
             });
         }
-        // Cap TAO restored to the pool at what the open took out (L + P): burn the excess
-        // of (cost + L) over (P + L), i.e. cost − P. Applies to holder and chain closes.
-        Self::maybe_burn_short_squeeze(
-            netuid,
-            who,
-            &subnet,
-            cost.saturating_add(pos.lifted_tao),
-            pos.proceeds.saturating_add(pos.lifted_tao),
-        );
+        // The chain's end of a short puts back into the pool no more TAO than the short
+        // took out at its open: its buy-back's TAO above the proceeds is burned.
+        if by == CloseBy::Chain {
+            let tao = Self::burn_squeeze_gain(netuid, &subnet, cost, pos.proceeds);
+            if tao > 0 {
+                Self::deposit_event(Event::ShortSqueezeBurned {
+                    who: who.clone(),
+                    netuid,
+                    tao,
+                });
+            }
+        }
         Self::retire(netuid, who, &pos, 0);
         let refund = refund.saturating_add(Self::sweep(&custody, who));
         Self::deposit_event(match by {

@@ -238,58 +238,35 @@ fn run(exit: Exit) -> Outcome {
     out.unwrap()
 }
 
-/// Karl excess-alpha burn raises the pool price before refunded collateral is sold. On
-/// dump-cover fixtures that edge tops out under 2,700 bps (AfterDefault with a large
-/// pump); Midway dumps stay at or below a plain sale. Same root cause as Group 2 Option B.
-const DUMP_COVER_KARL_EDGE_BPS: i128 = 2_700;
-
-fn within_karl_edge_bps(outcome: i128, baseline: i128, max_bps: i128) -> bool {
-    if outcome <= baseline {
-        return true;
-    }
-    if baseline <= 0 {
-        return false;
-    }
-    (outcome - baseline).saturating_mul(10_000) <= baseline.saturating_mul(max_bps)
-}
-
-fn pool_tao_within_karl_edge(outcome_tao: u64, plain_tao: u64) -> bool {
-    if outcome_tao >= plain_tao {
-        return true;
-    }
-    if plain_tao == 0 {
-        return false;
-    }
-    let drop = u128::from(plain_tao.saturating_sub(outcome_tao));
-    drop.saturating_mul(10_000)
-        <= u128::from(plain_tao).saturating_mul(DUMP_COVER_KARL_EDGE_BPS as u128)
-}
-
-/// Checks that `exit` does not beat a plain sale beyond the Karl-burn edge, and that the
-/// pool does not lose TAO beyond that same edge. Trades alone leave the invariant whole;
-/// Karl's excess alpha burn shrinks the alpha reserve, so `whole` may fall below one.
+/// Checks that `exit` gained no more than the plain exit `plain`, and that the pool did
+/// not lose: its invariant is what it was, and it holds at least the TAO the plain exit
+/// left it.
 fn assert_no_gain(exit: &Exit, outcome: &Outcome, plain: &Outcome) {
     assert!(outcome.lifted > 0, "{exit:?}: nothing was lifted");
     assert!(
-        within_karl_edge_bps(outcome.gain, plain.gain, DUMP_COVER_KARL_EDGE_BPS),
-        "{exit:?}: the long paid {} and the plain exit {} (max {} bps Karl burn edge)",
+        outcome.gain <= plain.gain,
+        "{exit:?}: the long paid {} and the plain exit {}",
         outcome.gain,
-        plain.gain,
-        DUMP_COVER_KARL_EDGE_BPS
+        plain.gain
     );
-    // The invariant must not grow from the attack. A drop is only from excess-alpha
-    // burns that restore more than the open removed.
     assert!(
-        outcome.whole <= 1.0 + 1e-9,
-        "{exit:?}: the pool invariant grew to {}",
+        outcome.whole >= 1.0 - 1e-12,
+        "{exit:?}: the pool is left with {} of itself",
         outcome.whole
     );
+    // All the alpha is in the pool at the end of both exits, so the pools compare by
+    // their TAO.
     assert!(
-        pool_tao_within_karl_edge(outcome.pool_tao, plain.pool_tao),
-        "{exit:?}: the pool holds {} TAO, and {} after a plain exit (max {} bps Karl burn edge)",
+        outcome.pool_alpha.abs_diff(plain.pool_alpha) < 2 * RAO,
+        "{exit:?}: the pool holds {} alpha, and {} after a plain exit",
+        outcome.pool_alpha,
+        plain.pool_alpha
+    );
+    assert!(
+        outcome.pool_tao >= plain.pool_tao,
+        "{exit:?}: the pool holds {} TAO, and {} after a plain exit",
         outcome.pool_tao,
-        plain.pool_tao,
-        DUMP_COVER_KARL_EDGE_BPS
+        plain.pool_tao
     );
 }
 
@@ -298,7 +275,7 @@ fn assert_no_gain(exit: &Exit, outcome: &Outcome, plain: &Outcome) {
 // into the pool, and never repays. At lift caps of 1%, 5%, 10% and 20%, on a
 // constant-product pool and on pools of alpha weight 0.4 and 0.6, whenever the dump
 // happens: the holder ends with no more TAO than a plain sale of all its alpha pays, and
-// the pool does not lose TAO (its invariant may fall from Karl excess-alpha burns).
+// the pool is whole.
 #[test]
 fn an_exit_through_a_long_that_is_never_repaid_gains_nothing_at_any_lift_cap() {
     let stake = 400_000 * RAO;
@@ -394,14 +371,7 @@ fn an_exit_split_over_ten_longs_gains_nothing() {
                 };
                 let outcome = run(split);
                 assert_no_gain(&split, &outcome, &plain);
-                let single_gain = run(single).gain;
-                assert!(
-                    within_karl_edge_bps(outcome.gain, single_gain, DUMP_COVER_KARL_EDGE_BPS),
-                    "{split:?}: split paid {} and the one long {} (max {} bps Karl burn edge)",
-                    outcome.gain,
-                    single_gain,
-                    DUMP_COVER_KARL_EDGE_BPS
-                );
+                assert!(outcome.gain <= run(single).gain, "{split:?}");
             }
         }
     }
@@ -582,31 +552,16 @@ fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
             };
             assert!(tao_burned > 0);
             // The collateral does not sell for the lifted TAO on the dumped pool: the pool
-            // keeps all that the interest left, less any excess-alpha burn (Karl).
+            // keeps all that the interest left.
             let sold: u64 = charges.iter().map(|charge| charge.2).sum();
             assert_eq!(alpha_kept, collateral - sold);
             assert_eq!(alpha_refunded, 0);
-            let alpha_burned: u64 = events
-                .iter()
-                .filter_map(|event| match event {
-                    Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                    _ => None,
-                })
-                .sum();
-            // Karl: excess alpha restored above the original lift burns from the pool, so
-            // the invariant may shrink. Without a burn it stays at least whole.
-            if alpha_burned == 0 {
-                assert!(
-                    invariant() >= whole_pool,
-                    "weight {weight}: {}",
-                    invariant() / whole_pool
-                );
-            } else {
-                assert!(
-                    invariant() > 0.0,
-                    "weight {weight}: burn {alpha_burned} left an empty pool"
-                );
-            }
+            // The pool is whole: its invariant is at least what it was before the open.
+            assert!(
+                invariant() >= whole_pool,
+                "weight {weight}: {}",
+                invariant() / whole_pool
+            );
             assert_invariants();
         });
     }

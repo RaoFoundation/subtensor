@@ -2208,6 +2208,12 @@ type Migrations = (
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap::seed_basket_sell_cap::Migration<
         Runtime,
     >,
+    // v2: rebuild SubnetBasketLiveAlpha from escrow + pending and seed per-fund
+    // BasketLiveAlpha watermarks. Separate stamp so chains that already ran v1 do not
+    // re-run the escrow-only seed; try-runtime checks totals include pending.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
+        Runtime,
+    >,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
@@ -3278,12 +3284,17 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
         fn params() -> pallet_lending::views::ParamsView {
             Lending::params_view()
         }
 
-        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
+        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketViewV1> {
+            Lending::market_view(netuid).map(Into::into)
+        }
+
+        fn market_v2(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
             Lending::market_view(netuid)
         }
 

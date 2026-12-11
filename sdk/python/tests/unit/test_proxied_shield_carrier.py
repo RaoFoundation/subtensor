@@ -16,7 +16,7 @@ from bittensor._transport.extrinsics import shielded_ciphertext_size
 from bittensor.balance import Balance
 from bittensor.client import Client
 from bittensor.intents.transfer import Transfer
-from bittensor.shielding import compose_shield_carrier
+from bittensor.shielding import compose_shield_carrier, shield_carrier_fee_payer
 from bittensor.sp_core import Keypair
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import ALICE, BOB, dev_wallet
@@ -522,3 +522,71 @@ def test_cli_explicit_multisig_op_refuses_proxied_carrier(fake, wallet_dir):
     assert exc.value.exit_code == 2
     assert any("--proxied-carrier cannot apply to a multisig approval" in m for m, _ in errors)
     assert fake.submissions == []
+
+
+async def test_shield_carrier_fee_payer_uses_consent_for_ordinary_accounts():
+    """Consent alone sponsors the carrier fee when AccountPolicy is unrestricted."""
+    substrate = FakeSubstrate()
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
+
+
+async def test_shield_carrier_fee_payer_requires_account_policy_for_pq_real():
+    """After PQ upgrade, consent for an ineligible classical delegate does not sponsor.
+
+    Matches ``is_real_pays_fee``: RealPaysFeeConsentV1 AND AccountPolicy::contains.
+    """
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    # PQ-required real (ML-DSA); classical ALICE fails AccountPolicy.
+    substrate.seed(
+        "HashedAccounts", "MlDsaAccounts", [BOB], {"descriptor": b"\x02\x05" + b"\x00" * 64}
+    )
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    # Eligible PQ delegate restores real-pays-fee.
+    substrate.seed(
+        "HashedAccounts", "MlDsaAccounts", [ALICE], {"descriptor": b"\x02\x05" + b"\x01" * 64}
+    )
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
+
+
+async def test_shield_carrier_fee_payer_honors_mldsa65_commitment_as_pq():
+    """A nonzero MlDsa65 ``PqCommitmentOf`` is non-ECC PQ (``is_non_ecc_pq_bound``).
+
+    That raises the real's floor to PqRequired and lets a delegate with the same
+    commitment class meet the floor — P384Rolling alone must not.
+    """
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    mldsa = {"alg": "MlDsa65", "hash": "0x" + "ab" * 32}
+    p384 = {"alg": "P384Rolling", "hash": "0x" + "cd" * 32}
+    # Rolling ECC commitment only → Committed floor; classical ALICE fails.
+    substrate.seed("PqKeys", "PqCommitmentOf", [BOB], p384)
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    # P384Rolling on the delegate meets Committed.
+    substrate.seed("PqKeys", "PqCommitmentOf", [ALICE], p384)
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
+
+    # Nonzero MlDsa65 on the real upgrades to PqRequired; P384 delegate no longer qualifies.
+    substrate.seed("PqKeys", "PqCommitmentOf", [BOB], mldsa)
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    # MlDsa65 commitment on the delegate satisfies PqRequired.
+    substrate.seed("PqKeys", "PqCommitmentOf", [ALICE], mldsa)
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
+
+
+async def test_shield_carrier_fee_payer_propagates_policy_read_failures():
+    """Failed PQ/policy reads must not be treated as absent (unrestricted) storage."""
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    original_exists = substrate.storage_exists
+
+    async def exists(module, storage, params=None, block_hash=None):
+        if module == "HashedAccounts" and storage == "MlDsaAccounts":
+            raise RuntimeError("rpc unavailable")
+        return await original_exists(module, storage, params, block_hash=block_hash)
+
+    substrate.storage_exists = exists
+    with pytest.raises(RuntimeError, match="rpc unavailable"):
+        await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE)

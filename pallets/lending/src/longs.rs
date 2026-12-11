@@ -65,12 +65,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use crate::{
     Config, Error, Event, HolderPositions, IsLongingEnabled, LendingParamsStore,
-    LongCollateralTotal, LongInterestAlphaSold, LongLiftTotal, LongParamsStore, LongPositions,
-    Pallet,
-    math::{
-        RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, restoration_excess, value_floor,
-        within_share,
-    },
+    LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
+    math::{RateSums, dump_cover_alpha, interest_at_cap, lifted_alpha, value_floor, within_share},
     params::{LendingParams, LongParams},
     pool::Pool,
     types::{LongAccrual, LongPosition, Side},
@@ -427,7 +423,6 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn settle_long_interest(
         netuid: NetUid,
         who: &T::AccountId,
-        side: Side,
         pos: &mut LongOf<T>,
         rates: &RateSums,
         long: &LongParams,
@@ -446,9 +441,6 @@ impl<T: Config> Pallet<T> {
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {
-            LongInterestAlphaSold::<T>::mutate((netuid, side, who), |sold| {
-                *sold = sold.saturating_add(alpha_sold);
-            });
             Self::deposit_event(Event::LongInterestCharged {
                 who: who.clone(),
                 netuid,
@@ -462,82 +454,6 @@ impl<T: Config> Pallet<T> {
             alpha_sold,
             burned,
         }
-    }
-
-    /// Caps cumulative alpha restored to the pool at the lifted alpha the open removed
-    /// (Karl / Jacob, 2026-12-10–11). `restored_now` is the alpha this settlement just put
-    /// into the pool (lift return, kept collateral, and for a buying-long close the alpha
-    /// sold for the debt). Interest sales already counted in [`LongInterestAlphaSold`] are
-    /// included. Excess is burned from the pool's alpha reserve. Clears the interest book.
-    /// Returns the alpha burned. It cannot fail.
-    pub(crate) fn burn_long_alpha_excess(
-        netuid: NetUid,
-        who: &T::AccountId,
-        side: Side,
-        restored_now: u64,
-        lifted_alpha: u64,
-    ) -> u64 {
-        let already = LongInterestAlphaSold::<T>::take((netuid, side, who));
-        let excess = restoration_excess(already.saturating_add(restored_now), lifted_alpha);
-        if excess == 0 {
-            return 0;
-        }
-        let burned = pallet_subtensor::Pallet::<T>::lending_burn_pool_alpha(
-            netuid,
-            AlphaBalance::from(excess),
-        )
-        .to_u64();
-        if burned > 0 {
-            Self::deposit_event(Event::LongAlphaSqueezeBurned {
-                who: who.clone(),
-                netuid,
-                alpha: burned,
-            });
-        }
-        burned
-    }
-
-    /// The alpha a dissolution of `pos` would restore to the pool before the excess cap,
-    /// and the holder's remaining equity, against the frozen snapshot `(price, alpha)`.
-    /// `alpha_for_debt` is sold (conceptually) to repay the lifted TAO; the rest of the
-    /// collateral is equity. Pool-bound alpha is `lifted_alpha + alpha_for_debt`.
-    #[must_use]
-    pub(crate) fn long_dissolution_legs(
-        pos: &LongOf<T>,
-        price: crate::math::Price,
-        alpha: u64,
-    ) -> (u64, u64, u64) {
-        let needed = crate::math::settle_long_alpha_for_debt(pos.lifted_tao, price, alpha)
-            .unwrap_or(u64::MAX);
-        let alpha_for_debt = needed.min(pos.collateral);
-        let equity = pos.collateral.saturating_sub(alpha_for_debt);
-        let pool_bound = pos.lifted_alpha.saturating_add(alpha_for_debt);
-        (alpha_for_debt, equity, pool_bound)
-    }
-
-    /// Pool-bound alpha that survives the excess cap at dissolution: interest already
-    /// returned plus `pool_bound`, capped at `lifted_alpha`. The burned remainder is
-    /// excluded from the pot split (Karl / Jacob, 2026-12-10–11). Also clears the
-    /// interest book and emits [`Event::LongAlphaSqueezeBurned`] when anything is excluded.
-    pub(crate) fn long_dissolution_protocol_alpha(
-        netuid: NetUid,
-        who: &T::AccountId,
-        side: Side,
-        lifted_alpha: u64,
-        pool_bound: u64,
-    ) -> u64 {
-        let already = LongInterestAlphaSold::<T>::take((netuid, side, who));
-        let total = already.saturating_add(pool_bound);
-        let excess = restoration_excess(total, lifted_alpha);
-        let kept = pool_bound.saturating_sub(excess.min(pool_bound));
-        if excess > 0 {
-            Self::deposit_event(Event::LongAlphaSqueezeBurned {
-                who: who.clone(),
-                netuid,
-                alpha: excess,
-            });
-        }
-        kept
     }
 
     /// Returns `alpha` of the collateral of a long, of either kind, to a stake of its
@@ -582,7 +498,6 @@ impl<T: Config> Pallet<T> {
     /// alpha.
     pub(crate) fn retire_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         LongPositions::<T>::remove(netuid, who);
-        LongInterestAlphaSold::<T>::remove((netuid, Side::Long, who));
         Self::drop_position_records(Side::Long, netuid, who, pos.charge_by, pos.opened_at);
         // The long no longer uses its hotkey: the hotkey leaves the holder's list of
         // staking hotkeys if no stake and no other open long keep it there.
@@ -615,9 +530,10 @@ impl<T: Config> Pallet<T> {
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
         Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded)?;
-        let restored = pos.lifted_alpha.saturating_add(alpha_kept);
-        pallet_subtensor::Pallet::<T>::lending_deposit_alpha(netuid, AlphaBalance::from(restored));
-        Self::burn_long_alpha_excess(netuid, who, Side::Long, restored, pos.lifted_alpha);
+        pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
+            netuid,
+            AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),
+        );
         Self::retire_long(netuid, who, pos);
         let who = who.clone();
         let (lifted_tao, lifted_alpha) = (pos.lifted_tao, pos.lifted_alpha);
@@ -662,14 +578,8 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let interest = Self::settle_long_interest(
-            netuid,
-            who,
-            Side::Long,
-            &mut pos,
-            &rates,
-            &LongParamsStore::<T>::get(),
-        );
+        let interest =
+            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
         // A long with no collateral left defaults: nothing goes back to the holder, so
         // this default cannot fail. A long whose expiry was refused (`Self::expire_long`)
         // is tried again here.
@@ -728,7 +638,6 @@ impl<T: Config> Pallet<T> {
             let interest = Self::settle_long_interest(
                 netuid,
                 who,
-                Side::Long,
                 &mut pos,
                 &rates,
                 &LongParamsStore::<T>::get(),
@@ -862,14 +771,8 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
-        let interest = Self::settle_long_interest(
-            netuid,
-            who,
-            Side::Long,
-            &mut pos,
-            &rates,
-            &LongParamsStore::<T>::get(),
-        );
+        let interest =
+            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
         ensure!(
             CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
                 .to_u64()
@@ -885,7 +788,6 @@ impl<T: Config> Pallet<T> {
         .map_err(|_| Error::<T>::InsufficientBalance)?;
         // The collateral goes back to a stake the holder can use, or the close is refused.
         Self::return_collateral(netuid, who, &pos.hotkey, pos.collateral)?;
-        Self::burn_long_alpha_excess(netuid, who, Side::Long, pos.lifted_alpha, pos.lifted_alpha);
         Self::retire_long(netuid, who, &pos);
         Self::deposit_event(Event::LongClosed {
             who: who.clone(),

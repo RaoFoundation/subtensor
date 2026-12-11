@@ -6,8 +6,8 @@ use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongPositions, Config, Event, HolderPositions, LongInterestAlphaSold, LongPositions, Pallet,
-    Positions, WeightInfo, types::Side,
+    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions, WeightInfo,
+    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -51,8 +51,9 @@ impl<T: Config> Pallet<T> {
                     let from = Self::custody_of(old, netuid, pos.opened_at);
                     let to = Self::custody_of(new, netuid, pos.opened_at);
                     Self::sweep(&from, &to);
-                    let written_off = Self::follow_custody(&mut pos, &to);
-                    Self::lower_proceeds_total(netuid, written_off);
+                    let (proceeds_off, lift_off) = Self::follow_custody(&mut pos, &to);
+                    Self::lower_proceeds_total(netuid, proceeds_off);
+                    Self::lower_short_lift_total(netuid, lift_off);
                     Positions::<T>::insert(netuid, new, pos);
                     (pos.charge_by, pos.opened_at)
                 }
@@ -62,10 +63,6 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     LongPositions::<T>::insert(netuid, new, pos);
-                    let sold = LongInterestAlphaSold::<T>::take((netuid, Side::Long, old));
-                    if sold > 0 {
-                        LongInterestAlphaSold::<T>::insert((netuid, Side::Long, new), sold);
-                    }
                     moved
                 }
                 Side::BuyLong => {
@@ -74,10 +71,6 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
-                    let sold = LongInterestAlphaSold::<T>::take((netuid, Side::BuyLong, old));
-                    if sold > 0 {
-                        LongInterestAlphaSold::<T>::insert((netuid, Side::BuyLong, new), sold);
-                    }
                     moved
                 }
             };

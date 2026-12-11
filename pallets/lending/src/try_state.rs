@@ -23,8 +23,8 @@ use subtensor_runtime_common::Token;
 use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    Schedule, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions,
+    Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal,
+    SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -251,7 +251,8 @@ impl<T: Config> Pallet<T> {
                 "9: accrual remainder is a rao or more"
             );
             let base = Self::base_rate_bps(netuid, &lending);
-            let rate = pos.rate_bps(base, lending.rate_cap_bps);
+            let price = Self::short_interest_price(netuid);
+            let rate = pos.rate_bps(base, lending.rate_cap_bps, price);
             ensure!(
                 lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
                 "9: apr <= base <= rate <= cap does not hold"
@@ -285,7 +286,7 @@ impl<T: Config> Pallet<T> {
         for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
             let (charge_by, opened_at) =
                 blocks(side, netuid, &who).ok_or("10: schedule entry without a position")?;
-            let window = u64::from_be_bytes(window);
+            let window_num = u64::from_be_bytes(window);
             let expected: u64 = match lane {
                 Lane::Charge => charge_by.saturated_into(),
                 Lane::ShortEnd | Lane::LongEnd => Self::end_set(opened_at),
@@ -295,13 +296,23 @@ impl<T: Config> Pallet<T> {
                 "10: schedule entry in the lane of another side"
             );
             ensure!(
-                window == expected,
+                window_num == expected,
                 "10: schedule entry is not in the window of its position"
             );
             // Ticket includes the parent hash at schedule time, so it cannot be recomputed
-            // here. The stored place is the ticket; uniqueness of (lane, window, who) is
-            // enough.
-            let _ = place;
+            // here. The lookup must name this exact window and place.
+            ensure!(
+                ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),
+                "10: schedule entry without a matching ticket lookup"
+            );
+        }
+        for (lane, side, netuid, who) in ScheduleTicket::<T>::iter_keys() {
+            let (window, place) = ScheduleTicket::<T>::get((lane, side, netuid, &who))
+                .ok_or("10: ticket lookup vanished while iterating")?;
+            ensure!(
+                Schedule::<T>::contains_key((lane, window, place, (side, netuid, who.clone()))),
+                "10: ticket lookup without a schedule entry"
+            );
         }
         let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
             (

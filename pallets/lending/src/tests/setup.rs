@@ -152,7 +152,8 @@ pub fn begin_block_on(netuid: NetUid) {
 }
 
 /// The moving price of `netuid`: the deregistration ranking reads it. Dissolution
-/// settlement no longer seeds from it; shorts use the live pool spot instead.
+/// settlement seeds from `max(ShortSlowPrice, moving)` when the slow cover EMA exists,
+/// else live spot.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }
@@ -209,21 +210,27 @@ pub fn debt_sums(netuid: NetUid) -> DebtSums {
         .sums
 }
 
-/// The debt sums of `blocks` blocks at one base rate and the launch cap. Short interest
-/// does not read the live spot: the opening TAO value is fixed on the position.
-pub fn flat_sums(base_bps: u32, blocks: u64) -> DebtSums {
+/// The debt sums of `blocks` blocks at one base rate, the launch cap, and `price`.
+pub fn flat_sums_at(base_bps: u32, blocks: u64, price: crate::math::Price) -> DebtSums {
     let mut sums = DebtSums::default();
-    sums.step(base_bps, 20_000, blocks);
+    sums.step(base_bps, 20_000, blocks, price);
     sums
 }
 
+/// The debt sums of `blocks` blocks at one base rate, the launch cap, and unit price.
+pub fn flat_sums(base_bps: u32, blocks: u64) -> DebtSums {
+    flat_sums_at(base_bps, blocks, crate::math::Price::from_num(1))
+}
+
 /// What `pos` accrues over `blocks` blocks at the base rate `base_bps` on its opening TAO
-/// value `P`: the model of a window in which the rate does not move.
-pub fn flat_interest(pos: &Position<u64>, _netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
+/// value `P`, stretched with the subnet's current short-interest price.
+pub fn flat_interest(pos: &Position<u64>, netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
+    let price = Lending::short_interest_price(netuid);
     accrue(
         pos.opening_tao(),
+        pos.q,
         pos.holdings(),
-        &flat_sums(base_bps, blocks),
+        &flat_sums_at(base_bps, blocks, price),
         pos.accrual.remainder,
     )
 }

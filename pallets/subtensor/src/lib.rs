@@ -2227,6 +2227,14 @@ pub mod pallet {
         DefaultZeroTao<T>,
     >;
 
+    /// MAP ( validator_hotkey, netuid ) --> this fund's tracked live alpha (escrow + pending).
+    /// Mutated only in lockstep with [`SubnetBasketLiveAlpha`]. Settle uses this watermark,
+    /// never a re-read of escrow+pending, so dividends cannot desync fund holdings from the
+    /// subnet total.
+    #[pallet::storage]
+    pub type BasketLiveAlpha<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Identity, NetUid, u64, ValueQuery>;
+
     /// MAP ( validator_hotkey, netuid ) --> last settled [`SubnetBasketSellRate`] (`R_last`).
     #[pallet::storage]
     pub type BasketSellRateLast<T: Config> = StorageDoubleMap<
@@ -2907,23 +2915,24 @@ pub mod pallet {
     /// (incentive) emission that was withheld from miners during emission distribution
     /// because the recipient hotkey is owned by the subnet owner (immune key). Counts
     /// emission that is either recycled or burned, so the value is independent of the
-    /// subnet's RecycleOrBurn configuration. Recorded for observability and to drive
-    /// the automatic emission-weight update; it does **not** scale the subnet's share
-    /// of chain emission.
+    /// subnet's RecycleOrBurn configuration. Observational only: coinbase already
+    /// withholds once in payout and must **not** mutate live
+    /// [`SubnetEmissionWeights`] from this value. It does **not** scale the
+    /// subnet's share of chain emission.
     #[pallet::storage]
     pub type MinerBurned<T> =
         StorageMap<_, Identity, NetUid, U96F32, ValueQuery, DefaultMinerBurned<T>>;
 
     /// Parts of `u64::MAX` last moved from the miner slot into the burn slot by
-    /// `sync_emission_weights_from_miner_withheld`. Cleared and reapplied each
-    /// tempo that actually distributes miner incentive, so a stable withhold
-    /// rate does not ratchet the vector.
+    /// the historical `sync_emission_weights_from_miner_withheld` helper. Coinbase
+    /// no longer calls that sync; these rows remain for dissolution cleanup of
+    /// any pre-fix state.
     #[pallet::storage]
     pub type MinerBurnedAutoBurn<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// Parts of `u64::MAX` last moved from the miner slot into the recycle slot
-    /// by `sync_emission_weights_from_miner_withheld`. Same undo/reapply rule as
-    /// `MinerBurnedAutoBurn`.
+    /// by the historical `sync_emission_weights_from_miner_withheld` helper. Same
+    /// coinbase rule as `MinerBurnedAutoBurn`.
     #[pallet::storage]
     pub type MinerBurnedAutoRecycle<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 

@@ -193,17 +193,18 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
     }
 
     /// The yearly rate in bps of the position as it stands, on a subnet whose base rate is
-    /// `base_bps`: `min(cap, base * max(1, u))` with `u = P / (C + P)`. Live spot does not
-    /// enter it. An overdue position is at the cap.
+    /// `base_bps`: `min(cap, base * max(1, u))` with `u = q * price / (C + P)`. `price` is
+    /// the slow cover price (`ShortSlowPrice`), not live one-block spot. An overdue
+    /// position is at the cap.
     #[must_use]
-    pub fn rate_bps(&self, base_bps: u32, cap_bps: u32) -> u32 {
+    pub fn rate_bps(&self, base_bps: u32, cap_bps: u32, price: Price) -> u32 {
         if self.overdue {
             return cap_bps;
         }
         rate_bps(
             base_bps,
             cap_bps,
-            u128::from(self.opening_tao()),
+            u128::from(self.notional(price)),
             self.holdings(),
         )
     }
@@ -222,7 +223,13 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         let accrued = if self.overdue {
             accrue_at_cap(debt, &window, self.accrual.remainder)
         } else {
-            accrue(debt, self.holdings(), &window, self.accrual.remainder)
+            accrue(
+                debt,
+                self.q,
+                self.holdings(),
+                &window,
+                self.accrual.remainder,
+            )
         };
         let due = self.accrual.due.saturating_add(accrued.owed);
         let amount = due.min(self.collateral);

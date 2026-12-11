@@ -165,7 +165,7 @@ async when awaited. Blocking mode connects lazily and needs no `close()`.
 ```python
 import bittensor as bt
 
-sub = bt.Subtensor()          # defaults to finney; "test" | "local" | "ws://..."
+sub = bt.Subtensor()  # defaults to finney; "test" | "local" | "ws://..."
 
 # Typed namespaces — every read in the catalog, one namespace per
 # category, with autocomplete and typed returns
@@ -189,9 +189,11 @@ Async is the same surface awaited:
 import asyncio
 import bittensor as bt
 
+
 async def main():
-    async with bt.Subtensor() as client:   # or: client = await bt.Subtensor()
+    async with bt.Subtensor() as client:  # or: client = await bt.Subtensor()
         bal = await client.balances.get("5F...coldkey")
+
 
 asyncio.run(main())
 ```
@@ -204,6 +206,7 @@ through a single policy-gated choke point.
 
 ```python
 from bittensor.wallet import Wallet
+
 wallet = Wallet(name="my_coldkey", hotkey="my_hotkey")
 
 async with bt.Subtensor() as client:
@@ -242,11 +245,13 @@ for a subnet's alpha (`.tao` on an alpha balance raises). Use strings/`Decimal`
 for exact large amounts.
 
 ```python
-bt.Balance.from_tao("10000000.123456789")   # exact TAO
-bt.Balance.from_alpha(2.5, netuid=42)       # subnet-42 alpha, prints with the
-                                             # subnet's on-chain token symbol
-                                             # (α₄₂ before a client connects)
-bt.tao(1.5); bt.alpha(2.5, 42); bt.rao(1_500_000_000)
+bt.Balance.from_tao("10000000.123456789")  # exact TAO
+bt.Balance.from_alpha(2.5, netuid=42)  # subnet-42 alpha, prints with the
+# subnet's on-chain token symbol
+# (α₄₂ before a client connects)
+bt.tao(1.5)
+bt.alpha(2.5, 42)
+bt.rao(1_500_000_000)
 ```
 
 Alpha is never summed across subnets or silently treated as TAO. To value stake
@@ -279,10 +284,15 @@ These compose with any intent:
 - **Atomic batch** — several intents in one all-or-nothing extrinsic:
 
   ```python
-  await client.execute(bt.Batch(intents=[
-      {"op": "transfer", "dest_ss58": "5F...", "amount_tao": 1.0},
-      {"op": "add_stake", "hotkey_ss58": "5F...", "netuid": 1, "amount_tao": 2.0},
-  ]), wallet)
+  await client.execute(
+      bt.Batch(
+          intents=[
+              {"op": "transfer", "dest_ss58": "5F...", "amount_tao": 1.0},
+              {"op": "add_stake", "hotkey_ss58": "5F...", "netuid": 1, "amount_tao": 2.0},
+          ]
+      ),
+      wallet,
+  )
   ```
 
 - **MEV-shielded** — encrypt the call so the mempool can't front-run it (a

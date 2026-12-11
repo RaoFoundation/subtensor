@@ -529,16 +529,24 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Reflect a tempo's owner-key withhold of miner incentive in the emission
-    /// weight vector: move `miner × withheld` parts from the miner slot into
-    /// burn or recycle (per `RecycleOrBurn`), leave owner/validator/gamma
+    /// Historical ratchet: move `miner × withheld` parts from the miner slot
+    /// into burn or recycle (per `RecycleOrBurn`), leave owner/validator/gamma
     /// untouched, and emit [`Event::SubnetEmissionWeightsSet`].
     ///
+    /// **Must not be used from coinbase.** Payout already withholds owner-directed
+    /// miner incentive once; applying this sync on top double-withholds by
+    /// shrinking the live miner slot for the next tempo. Kept only as a helper
+    /// for direct call sites / migration archaeology — coinbase records
+    /// [`MinerBurned`] observably and does not mutate
+    /// [`SubnetEmissionWeights`] from withhold.
+    ///
     /// Previous auto-moved parts are undone first and then reapplied from the
-    /// restored miner slot, so a stable withhold rate does not ratchet. Call
-    /// only when this tempo actually distributed miner incentive; a zero
+    /// restored miner slot, so a stable withhold rate does not ratchet. A zero
     /// incentive total would look like `withheld = 0` and wrongly undo a prior
     /// full burn.
+    #[deprecated(
+        note = "do not call from coinbase; MinerBurned is observational only and must not mutate SubnetEmissionWeights"
+    )]
     pub fn sync_emission_weights_from_miner_withheld(netuid: NetUid, withheld_proportion: U96F32) {
         if netuid.is_root() {
             return;
@@ -671,6 +679,9 @@ impl<T: Config> Pallet<T> {
         Self::ensure_validator_share_above_root_baseline(netuid, new_validator)?;
 
         SubnetEmissionWeights::<T>::insert(netuid, Self::emission_weights_to_vec(merged));
+        // Hand-set weights supersede the coinbase auto-withhold watermarks.
+        MinerBurnedAutoBurn::<T>::remove(netuid);
+        MinerBurnedAutoRecycle::<T>::remove(netuid);
 
         Self::deposit_event(Event::SubnetEmissionWeightsSet {
             netuid,
@@ -773,6 +784,9 @@ impl<T: Config> Pallet<T> {
         shares: GammaEmission,
     ) {
         SubnetEmissionWeights::<T>::insert(netuid, Self::emission_weights_to_vec(weights));
+        // Hand-set weights supersede the coinbase auto-withhold watermarks.
+        MinerBurnedAutoBurn::<T>::remove(netuid);
+        MinerBurnedAutoRecycle::<T>::remove(netuid);
         if shares.is_empty() {
             SubnetGammaEmission::<T>::remove(netuid);
         } else {

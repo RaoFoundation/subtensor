@@ -565,24 +565,6 @@ impl<T: Config> Pallet<T> {
         Self::increase_provided_alpha_reserve(netuid, alpha);
     }
 
-    /// Takes up to `alpha` out of the pool's alpha reserve and recycles it (issuance falls):
-    /// the reverse of a deposit that put excess alpha into the pool. Used by the long
-    /// anti-squeeze cap (Karl / Jacob, 2026-12-10–11): cumulative alpha restored to the
-    /// pool, inclusive of interest sales, is capped at the lifted alpha the open removed.
-    /// Returns the alpha burned. It cannot fail.
-    pub fn lending_burn_pool_alpha(netuid: NetUid, alpha: AlphaBalance) -> AlphaBalance {
-        let taken = alpha.min(crate::SubnetAlphaIn::<T>::get(netuid));
-        if taken.is_zero() {
-            return AlphaBalance::ZERO;
-        }
-        Self::decrease_provided_alpha_reserve(netuid, taken);
-        // Move onto AlphaOut for a moment so recycle_subnet_alpha's books stay consistent:
-        // it subtracts from AlphaOut and from total issuance.
-        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(taken));
-        Self::recycle_subnet_alpha(netuid, taken);
-        taken
-    }
-
     /// Charges `weight` to `meter` whether or not the meter has room for it: work that runs
     /// whole in one block is charged in full. If the weight does not fit, the meter comes
     /// out full, with all of the weight counted, so nothing else is taken from it in this

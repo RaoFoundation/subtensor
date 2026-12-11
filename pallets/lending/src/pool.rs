@@ -21,9 +21,12 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetTAO};
 use subtensor_runtime_common::{NetUid, Token};
 
+use alloc::collections::BTreeSet;
+
 use crate::{
-    BlockStartPools, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, Pallet,
-    ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice, SyntheticOutstanding,
+    BlockStartPools, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled,
+    LongLiftTotal, Pallet, ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice,
+    SyntheticOutstanding,
     math::{Price, short_slow_price_weight},
     types::BlockStartPool,
 };
@@ -98,15 +101,19 @@ impl<T: Config> Pallet<T> {
         ShortSlowPrice::<T>::insert(netuid, next);
     }
 
-    /// Advances the slow spot price and alpha reserve of each subnet with open shorts by
-    /// the same step as `SubnetMovingPrice`. The price starts at the live pool spot
-    /// ([`Self::spot_price`]) and the reserve at the current `SubnetAlphaIn`. Both hold
-    /// before start_call and while dissolution is pending, and are removed when no shorts
-    /// remain.
+    /// Advances the slow spot price and alpha reserve of each subnet with any open
+    /// position (shorts or longs) by the same step as `SubnetMovingPrice`. The price
+    /// starts at the live pool spot ([`Self::spot_price`]) and the reserve at the current
+    /// `SubnetAlphaIn`. Both hold before start_call and while dissolution is pending
+    /// (the dissolving skip freezes them), and are removed when no position remains.
     pub(crate) fn update_short_settle_prices() -> Weight {
         let mut reads = 0u64;
         let mut writes = 0u64;
-        for (netuid, _) in SyntheticOutstanding::<T>::iter() {
+        // Union of subnets with open shorts or open longs (either kind).
+        let netuids: BTreeSet<_> = SyntheticOutstanding::<T>::iter_keys()
+            .chain(LongLiftTotal::<T>::iter_keys())
+            .collect();
+        for netuid in netuids {
             // The walk, dissolution state, old price, old alpha, mechanism and both seeds.
             // A step adds three EMA reads, `SubnetAlphaIn` and the swap price's four.
             reads = reads.saturating_add(6);
@@ -115,8 +122,21 @@ impl<T: Config> Pallet<T> {
             }
             let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
             let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
-                // Seed from the real pool price, not the emission-clamped moving price.
-                ShortSettlePrice::<T>::insert(netuid, Self::spot_price(netuid));
+                // Seed from max(ShortSlowPrice, SubnetMovingPrice) when the slow cover
+                // EMA exists; else the live spot. Using max with the moving price stops a
+                // thin-subnet 20-minute slow depression from suppressing settlement while
+                // still ignoring a one-block live dump when ShortSlowPrice is warm.
+                reads = reads.saturating_add(2);
+                let seed = match ShortSlowPrice::<T>::get(netuid) {
+                    Some(slow) => {
+                        let moving = Price::saturating_from_num(
+                            pallet_subtensor::SubnetMovingPrice::<T>::get(netuid).to_num::<f64>(),
+                        );
+                        slow.max(moving)
+                    }
+                    None => Self::spot_price(netuid),
+                };
+                ShortSettlePrice::<T>::insert(netuid, seed);
                 ShortSettleAlpha::<T>::insert(netuid, alpha);
                 writes = writes.saturating_add(2);
                 continue;
