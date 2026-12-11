@@ -181,7 +181,9 @@ async def compose_shield_carrier(
     )
 
 
-async def _storage_present(substrate, module: str, storage: str, params: list) -> bool:
+async def _storage_present(
+    substrate, module: str, storage: str, params: list, *, block_hash: Optional[str] = None
+) -> bool:
     """True when ``module.storage(params)`` exists; missing storage items are absent.
 
     ``StorageFunctionNotFound`` means the runtime has no such map (treat as
@@ -189,7 +191,7 @@ async def _storage_present(substrate, module: str, storage: str, params: list) -
     do not silently treat a failed PQ/policy read as "no registration".
     """
     try:
-        return await substrate.storage_exists(module, storage, params)
+        return await substrate.storage_exists(module, storage, params, block_hash=block_hash)
     except StorageFunctionNotFound:
         return False
 
@@ -224,15 +226,17 @@ def _is_nonzero_mldsa65_commitment(record: Any) -> bool:
     return bool(digest) and digest != bytes(32)
 
 
-async def _pq_commitment_of(substrate, account: str) -> Any:
+async def _pq_commitment_of(substrate, account: str, *, block_hash: Optional[str] = None) -> Any:
     """Return the decoded ``PqKeys.PqCommitmentOf`` entry, or ``None`` if absent."""
     try:
-        return await substrate.query("PqKeys", "PqCommitmentOf", [account])
+        return await substrate.query("PqKeys", "PqCommitmentOf", [account], block_hash=block_hash)
     except StorageFunctionNotFound:
         return None
 
 
-async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -> bool:
+async def _proxy_account_policy_allows(
+    substrate, *, real: str, delegate: str, block_hash: Optional[str] = None
+) -> bool:
     """Mirror ``HashedProxyPolicy`` / ``compatible_authority(real, delegate)``.
 
     ``pallet_proxy::is_real_pays_fee`` requires both RealPaysFee consent and
@@ -240,14 +244,22 @@ async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -
     recovery, a stored consent for a classical delegate must not make ``real``
     pay fees the runtime would refuse to sponsor.
     """
-    real_mldsa = await _storage_present(substrate, "HashedAccounts", "MlDsaAccounts", [real])
-    real_derived = await _storage_present(substrate, "HashedAccounts", "DerivedAuthorities", [real])
-    real_hashed = await _storage_present(substrate, "HashedAccounts", "Accounts", [real])
-    real_stateless = await _storage_present(
-        substrate, "HashedAccounts", "StatelessPqAuthorities", [real]
+    real_mldsa = await _storage_present(
+        substrate, "HashedAccounts", "MlDsaAccounts", [real], block_hash=block_hash
     )
-    real_pq_key = await _storage_present(substrate, "PqKeys", "PqKeyOf", [real])
-    real_commitment = await _pq_commitment_of(substrate, real)
+    real_derived = await _storage_present(
+        substrate, "HashedAccounts", "DerivedAuthorities", [real], block_hash=block_hash
+    )
+    real_hashed = await _storage_present(
+        substrate, "HashedAccounts", "Accounts", [real], block_hash=block_hash
+    )
+    real_stateless = await _storage_present(
+        substrate, "HashedAccounts", "StatelessPqAuthorities", [real], block_hash=block_hash
+    )
+    real_pq_key = await _storage_present(
+        substrate, "PqKeys", "PqKeyOf", [real], block_hash=block_hash
+    )
+    real_commitment = await _pq_commitment_of(substrate, real, block_hash=block_hash)
     # ``is_non_ecc_pq_bound``: revealed PqKeyOf or nonzero MlDsa65 commitment.
     real_non_ecc_pq = real_pq_key or _is_nonzero_mldsa65_commitment(real_commitment)
     # ``is_bound``: any PqKeyOf or any PqCommitmentOf entry.
@@ -269,20 +281,32 @@ async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -
         return True
 
     delegate_verified = await _storage_present(
-        substrate, "HashedAccounts", "VerifiedDerivedPq", [delegate]
+        substrate,
+        "HashedAccounts",
+        "VerifiedDerivedPq",
+        [delegate],
+        block_hash=block_hash,
     )
     delegate_mldsa = await _storage_present(
-        substrate, "HashedAccounts", "MlDsaAccounts", [delegate]
+        substrate, "HashedAccounts", "MlDsaAccounts", [delegate], block_hash=block_hash
     )
     delegate_stateless = await _storage_present(
-        substrate, "HashedAccounts", "StatelessPqAuthorities", [delegate]
+        substrate,
+        "HashedAccounts",
+        "StatelessPqAuthorities",
+        [delegate],
+        block_hash=block_hash,
     )
-    delegate_pq_key = await _storage_present(substrate, "PqKeys", "PqKeyOf", [delegate])
-    delegate_hashed = await _storage_present(substrate, "HashedAccounts", "Accounts", [delegate])
+    delegate_pq_key = await _storage_present(
+        substrate, "PqKeys", "PqKeyOf", [delegate], block_hash=block_hash
+    )
+    delegate_hashed = await _storage_present(
+        substrate, "HashedAccounts", "Accounts", [delegate], block_hash=block_hash
+    )
     delegate_derived = await _storage_present(
-        substrate, "HashedAccounts", "DerivedAuthorities", [delegate]
+        substrate, "HashedAccounts", "DerivedAuthorities", [delegate], block_hash=block_hash
     )
-    delegate_commitment = await _pq_commitment_of(substrate, delegate)
+    delegate_commitment = await _pq_commitment_of(substrate, delegate, block_hash=block_hash)
     delegate_non_ecc_pq = delegate_pq_key or _is_nonzero_mldsa65_commitment(delegate_commitment)
     delegate_pq_bound = delegate_pq_key or delegate_commitment is not None
 
@@ -301,7 +325,9 @@ async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -
     )
 
 
-async def shield_carrier_fee_payer(substrate, *, real: str, delegate: str) -> str:
+async def shield_carrier_fee_payer(
+    substrate, *, real: str, delegate: str, block_hash: Optional[str] = None
+) -> str:
     """The account charged for ``delegate``'s proxied carrier ``Proxy.proxy(real, ...)``.
 
     Matches ``pallet_proxy::is_real_pays_fee``: ``real`` pays only when it has
@@ -309,15 +335,26 @@ async def shield_carrier_fee_payer(substrate, *, real: str, delegate: str) -> st
     ``AccountPolicy`` still allows that pair (post-quantum / hashed delegates).
     Otherwise the signing delegate pays.
 
+    All consent and AccountPolicy reads use one block hash so a mid-scan
+    consent revoke or PQ migration cannot mix states from different heads.
+    Pass ``block_hash`` when the caller will also check balances at that pin;
+    otherwise the current chain head is pinned once here.
+
     Missing consent storage (older runtime) is treated as no opt-in. Unexpected
     RPC/decode failures propagate so preview cannot invent a payer from a
     failed policy read.
     """
+    if block_hash is None:
+        block_hash = await substrate.block_hash()
     try:
-        consent = await substrate.storage_exists("Proxy", "RealPaysFeeConsentV1", [real, delegate])
+        consent = await substrate.storage_exists(
+            "Proxy", "RealPaysFeeConsentV1", [real, delegate], block_hash=block_hash
+        )
     except StorageFunctionNotFound:
         return delegate
     if not consent:
         return delegate
-    eligible = await _proxy_account_policy_allows(substrate, real=real, delegate=delegate)
+    eligible = await _proxy_account_policy_allows(
+        substrate, real=real, delegate=delegate, block_hash=block_hash
+    )
     return real if eligible else delegate

@@ -590,3 +590,29 @@ async def test_shield_carrier_fee_payer_propagates_policy_read_failures():
     substrate.storage_exists = exists
     with pytest.raises(RuntimeError, match="rpc unavailable"):
         await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE)
+
+
+async def test_shield_carrier_fee_payer_pins_all_reads_to_one_block():
+    """Consent and AccountPolicy lookups must share one block hash."""
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    pin = "0x" + "ab" * 32
+    seen: list[str | None] = []
+    original_exists = substrate.storage_exists
+    original_query = substrate.query
+
+    async def exists(module, storage, params=None, block_hash=None):
+        seen.append(block_hash)
+        return await original_exists(module, storage, params, block_hash=block_hash)
+
+    async def query(module, storage, params=None, block_hash=None):
+        seen.append(block_hash)
+        return await original_query(module, storage, params, block_hash=block_hash)
+
+    substrate.storage_exists = exists
+    substrate.query = query
+    assert (
+        await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE, block_hash=pin) == BOB
+    )
+    assert seen
+    assert all(hash_ == pin for hash_ in seen)
