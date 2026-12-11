@@ -551,15 +551,6 @@ impl<T: Config> Pallet<T> {
             "do_set_children( coldkey:{coldkey:?} hotkey:{netuid:?} netuid:{hotkey:?} children:{children:?} )"
         );
 
-        // Ensure the hotkey passes the rate limit.
-        ensure!(
-            TransactionType::SetChildren.passes_rate_limit_on_subnet::<T>(
-                &hotkey, // Specific to a hotkey.
-                netuid,  // Specific to a subnet.
-            ),
-            Error::<T>::TxRateLimitExceeded
-        );
-
         // Check that this delegation is not on the root network. Child hotkeys are not valid on root.
         ensure!(
             !netuid.is_root(),
@@ -624,9 +615,12 @@ impl<T: Config> Pallet<T> {
             return Ok(());
         }
 
-        // Calculate cool-down block
-        let cooldown_block =
-            Self::get_current_block_as_u64().saturating_add(PendingChildKeyCooldown::<T>::get());
+        // Activation delay is one subnet tempo. The legacy global
+        // `PendingChildKeyCooldown` may shorten (not lengthen) that delay when
+        // root sets it below the subnet tempo (e.g. 0 in tests / zombienet).
+        // On mainnet the stored value is typically 7_200, so `min` yields tempo.
+        let delay = PendingChildKeyCooldown::<T>::get().min(u64::from(Self::get_tempo(netuid)));
+        let cooldown_block = Self::get_current_block_as_u64().saturating_add(delay);
 
         // Insert or update PendingChildKeys
         PendingChildKeys::<T>::insert(netuid, hotkey.clone(), (children.clone(), cooldown_block));
@@ -670,7 +664,7 @@ impl<T: Config> Pallet<T> {
     pub fn do_set_pending_children(netuid: NetUid) {
         let current_block = Self::get_current_block_as_u64();
 
-        // If the childkey cools down before the subnet start call + PendingChildKeyCooldown:
+        // If the childkey cools down before the subnet start call + one tempo:
         //   - If Start call happened: Normal track
         //   - If Start call didn't happen: Apply immediately
         // TODO: This check may be removed after all ck are applied after the runtime upgrade
