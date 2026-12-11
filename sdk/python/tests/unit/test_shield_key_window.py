@@ -879,3 +879,35 @@ async def test_safe_mode_failed_carrier_can_still_return_the_inner_success(monke
     )
     assert result.success
     assert result.data["shielded"]
+
+
+async def test_landed_carrier_error_still_follows_inner_before_reporting_failure(monkeypatch):
+    """Any landed carrier (not only CallFiltered) must scan the inner outcome.
+
+    A Shield carrier can be included with a carrier-side error while the
+    decrypted inner extrinsic still executes. Reporting failure or freeing
+    ``nonce + 1`` before that scan loses the real outcome (Spiigot #2).
+    """
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    released: list[tuple] = []
+    monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
+    carrier = replace(
+        success_result(100),
+        success=False,
+        error=ChainError("proxy denied", "NotProxy"),
+    )
+    substrate.pending_results.append(carrier)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        dev_wallet().coldkey,
+        {},
+        period=8,
+        wait_for_inclusion=True,
+        wait_for_finalization=False,
+    )
+    assert result.success
+    assert result.data["shielded"]
+    assert released == []

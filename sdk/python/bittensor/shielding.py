@@ -181,15 +181,97 @@ async def compose_shield_carrier(
     )
 
 
+async def _storage_present(substrate, module: str, storage: str, params: list) -> bool:
+    """True when ``module.storage(params)`` exists; missing storage items are absent."""
+    try:
+        return await substrate.storage_exists(module, storage, params)
+    except StorageFunctionNotFound:
+        return False
+    except Exception:
+        return False
+
+
+async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -> bool:
+    """Mirror ``HashedProxyPolicy`` / ``compatible_authority(real, delegate)``.
+
+    ``pallet_proxy::is_real_pays_fee`` requires both RealPaysFee consent and
+    ``T::AccountPolicy::contains(&(real, delegate))``. After PQ migration or
+    recovery, a stored consent for a classical delegate must not make ``real``
+    pay fees the runtime would refuse to sponsor.
+    """
+    real_mldsa = await _storage_present(substrate, "HashedAccounts", "MlDsaAccounts", [real])
+    real_derived = await _storage_present(substrate, "HashedAccounts", "DerivedAuthorities", [real])
+    real_hashed = await _storage_present(substrate, "HashedAccounts", "Accounts", [real])
+    real_stateless = await _storage_present(
+        substrate, "HashedAccounts", "StatelessPqAuthorities", [real]
+    )
+    real_pq_key = await _storage_present(substrate, "PqKeys", "PqKeyOf", [real])
+    real_pq_commitment = await _storage_present(substrate, "PqKeys", "PqCommitmentOf", [real])
+
+    # SecurityFloor for ``real`` (see runtime hashed_auth::compatible_authority).
+    if real_mldsa or real_derived:
+        floor = "pq"
+    elif real_hashed:
+        floor = "pq" if (real_pq_key or real_stateless) else "committed"
+    elif real_stateless or real_pq_key:
+        floor = "pq"
+    elif real_pq_commitment:
+        floor = "committed"
+    else:
+        floor = "unrestricted"
+
+    if floor == "unrestricted":
+        return True
+
+    delegate_verified = await _storage_present(
+        substrate, "HashedAccounts", "VerifiedDerivedPq", [delegate]
+    )
+    delegate_mldsa = await _storage_present(
+        substrate, "HashedAccounts", "MlDsaAccounts", [delegate]
+    )
+    delegate_stateless = await _storage_present(
+        substrate, "HashedAccounts", "StatelessPqAuthorities", [delegate]
+    )
+    delegate_pq_key = await _storage_present(substrate, "PqKeys", "PqKeyOf", [delegate])
+    delegate_hashed = await _storage_present(substrate, "HashedAccounts", "Accounts", [delegate])
+    delegate_derived = await _storage_present(
+        substrate, "HashedAccounts", "DerivedAuthorities", [delegate]
+    )
+    delegate_pq_commitment = await _storage_present(
+        substrate, "PqKeys", "PqCommitmentOf", [delegate]
+    )
+
+    if floor == "pq":
+        # PqRequired: verified derived, ML-DSA, stateless PQ, or non-ECC PqKey.
+        return bool(delegate_verified or delegate_mldsa or delegate_stateless or delegate_pq_key)
+    # Committed: any protected hashed authority, stateless PQ, or any PqKeys binding.
+    return bool(
+        delegate_hashed
+        or delegate_mldsa
+        or delegate_derived
+        or delegate_stateless
+        or delegate_pq_key
+        or delegate_pq_commitment
+    )
+
+
 async def shield_carrier_fee_payer(substrate, *, real: str, delegate: str) -> str:
     """The account charged for ``delegate``'s proxied carrier ``Proxy.proxy(real, ...)``.
 
-    ``real`` pays when it has opted in with ``Proxy.set_real_pays_fee`` for
-    ``delegate``; otherwise the signing delegate pays. A failed read reports
-    the delegate, which is the more conservative balance to check.
+    Matches ``pallet_proxy::is_real_pays_fee``: ``real`` pays only when it has
+    opted in with ``Proxy.set_real_pays_fee`` for ``delegate`` *and*
+    ``AccountPolicy`` still allows that pair (post-quantum / hashed delegates).
+    Otherwise the signing delegate pays. A failed read reports the delegate,
+    which is the more conservative balance to check.
     """
     try:
         consent = await substrate.storage_exists("Proxy", "RealPaysFeeConsentV1", [real, delegate])
     except Exception:
         return delegate
-    return real if consent else delegate
+    if not consent:
+        return delegate
+    try:
+        eligible = await _proxy_account_policy_allows(substrate, real=real, delegate=delegate)
+    except Exception:
+        return delegate
+    return real if eligible else delegate

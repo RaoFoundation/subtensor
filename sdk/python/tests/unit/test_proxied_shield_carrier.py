@@ -16,7 +16,7 @@ from bittensor._transport.extrinsics import shielded_ciphertext_size
 from bittensor.balance import Balance
 from bittensor.client import Client
 from bittensor.intents.transfer import Transfer
-from bittensor.shielding import compose_shield_carrier
+from bittensor.shielding import compose_shield_carrier, shield_carrier_fee_payer
 from bittensor.sp_core import Keypair
 from tests.harness.fake_substrate import FakeSubstrate
 from tests.harness.samples import ALICE, BOB, dev_wallet
@@ -522,3 +522,30 @@ def test_cli_explicit_multisig_op_refuses_proxied_carrier(fake, wallet_dir):
     assert exc.value.exit_code == 2
     assert any("--proxied-carrier cannot apply to a multisig approval" in m for m, _ in errors)
     assert fake.submissions == []
+
+
+async def test_shield_carrier_fee_payer_uses_consent_for_ordinary_accounts():
+    """Consent alone sponsors the carrier fee when AccountPolicy is unrestricted."""
+    substrate = FakeSubstrate()
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
+
+
+async def test_shield_carrier_fee_payer_requires_account_policy_for_pq_real():
+    """After PQ upgrade, consent for an ineligible classical delegate does not sponsor.
+
+    Matches ``is_real_pays_fee``: RealPaysFeeConsentV1 AND AccountPolicy::contains.
+    """
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    # PQ-required real (ML-DSA); classical ALICE fails AccountPolicy.
+    substrate.seed(
+        "HashedAccounts", "MlDsaAccounts", [BOB], {"descriptor": b"\x02\x05" + b"\x00" * 64}
+    )
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    # Eligible PQ delegate restores real-pays-fee.
+    substrate.seed(
+        "HashedAccounts", "MlDsaAccounts", [ALICE], {"descriptor": b"\x02\x05" + b"\x01" * 64}
+    )
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
