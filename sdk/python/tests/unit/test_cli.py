@@ -1688,7 +1688,7 @@ def test_child_set_submits_guarded_hashed_receiving_address(fake, scheme):
     assert guard.function == "check_registered"
     assert guard.params["descriptor"] == {"Classical": descriptor}
     assert assignment.function == "set_children"
-    assert assignment.params["children"] == [(round(0.5 * (2**64 - 1)), child.ss58_address)]
+    assert assignment.params["children"] == [((2**64 - 1) // 2, child.ss58_address)]
 
 
 @pytest.mark.parametrize("crypto", [0, 1, 4, 6, 7, 8])
