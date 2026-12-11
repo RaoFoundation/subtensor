@@ -152,7 +152,8 @@ pub fn begin_block_on(netuid: NetUid) {
 }
 
 /// The moving price of `netuid`: the deregistration ranking reads it. Dissolution
-/// settlement seeds from `ShortSlowPrice` (else live spot), never from this clamped price.
+/// settlement seeds from `max(ShortSlowPrice, moving)` when the slow cover EMA exists,
+/// else live spot.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }

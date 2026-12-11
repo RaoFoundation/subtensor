@@ -760,6 +760,34 @@ fn a_one_block_dump_does_not_pin_settle_seed_when_slow_price_is_warm() {
 }
 
 #[test]
+fn settle_seed_takes_max_of_slow_cover_and_moving_price() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        // Warm ShortSlowPrice, then leave it depressed while moving sits higher.
+        step_lending(5);
+        let opened = Lending::quote_open_short(netuid, Q).unwrap();
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            opened.min_collateral,
+            0,
+        ));
+        crate::ShortSlowPrice::<Test>::insert(netuid, U64F64::from_num(0.5));
+        set_moving(netuid, 1.0);
+        ShortSettlePrice::<Test>::remove(netuid);
+        ShortSettleAlpha::<Test>::remove(netuid);
+        step_lending(1);
+        assert_eq!(
+            ShortSettlePrice::<Test>::get(netuid),
+            Some(U64F64::from_num(1.0)),
+            "seed must be max(slow=0.5, moving=1.0)"
+        );
+    });
+}
+
+#[test]
 fn a_fresh_start_call_seeds_settlement_from_the_slow_cover_price() {
     new_test_ext().execute_with(|| {
         minted_shorts();
@@ -892,7 +920,7 @@ fn the_settlement_price_seeds_from_slow_cover_above_one_tao() {
         let current = spot(netuid);
         assert!(current > U64F64::from_num(1));
         assert_eq!(moving(netuid), U64F64::from_num(1));
-        // Settlement seeds from ShortSlowPrice, never the capped moving price.
+        // Settlement seeds from max(ShortSlowPrice, moving); here slow (2) > moving (1).
         assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed));
         assert!(seed > U64F64::from_num(1));
         assert_eq!(

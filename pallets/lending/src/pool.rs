@@ -122,13 +122,20 @@ impl<T: Config> Pallet<T> {
             }
             let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
             let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
-                // Seed from the unclamped 25-block EMA when it exists; else the live spot.
-                // Never the emission-clamped moving price. Works for shorts-only, longs-only,
-                // or mixed books. One dump of live spot before the first position opens must
-                // not pin settlement to that dump when ShortSlowPrice is already populated.
-                reads = reads.saturating_add(1);
-                let seed = ShortSlowPrice::<T>::get(netuid)
-                    .unwrap_or_else(|| Self::spot_price(netuid));
+                // Seed from max(ShortSlowPrice, SubnetMovingPrice) when the slow cover
+                // EMA exists; else the live spot. Using max with the moving price stops a
+                // thin-subnet 20-minute slow depression from suppressing settlement while
+                // still ignoring a one-block live dump when ShortSlowPrice is warm.
+                reads = reads.saturating_add(2);
+                let seed = match ShortSlowPrice::<T>::get(netuid) {
+                    Some(slow) => {
+                        let moving = Price::saturating_from_num(
+                            pallet_subtensor::SubnetMovingPrice::<T>::get(netuid).to_num::<f64>(),
+                        );
+                        slow.max(moving)
+                    }
+                    None => Self::spot_price(netuid),
+                };
                 ShortSettlePrice::<T>::insert(netuid, seed);
                 ShortSettleAlpha::<T>::insert(netuid, alpha);
                 writes = writes.saturating_add(2);
