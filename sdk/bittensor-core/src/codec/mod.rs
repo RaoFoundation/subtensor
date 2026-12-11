@@ -317,6 +317,26 @@ mod corpus_tests {
         );
     }
 
+    #[test]
+    fn oversized_eras_and_non_ascii_type_names_do_not_panic() {
+        let rt = runtime();
+        let era = |period: u128| {
+            let mut out = Vec::new();
+            let value = Value::record(vec![
+                ("period".into(), Value::Uint(period)),
+                ("current".into(), Value::Int(100)),
+            ]);
+            rt.encode_era_value(&value, &mut out).unwrap();
+            out
+        };
+        assert_eq!(era(u128::from(u64::MAX)), era(1 << 16));
+        assert_eq!(
+            crate::codec::extrinsic::era_birth(u64::MAX, 100),
+            crate::codec::extrinsic::era_birth(1 << 16, 100)
+        );
+        assert_eq!(crate::codec::decode::convert_type_string("İ<T>"), "İ");
+    }
+
     // Legacy Root swap inputs must not compose as an immediate signed swap on v500.
     // PROTECTED_REGRESSION: changes require explicit human approval.
     #[test]
