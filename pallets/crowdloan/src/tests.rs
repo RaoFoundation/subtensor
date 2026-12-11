@@ -3570,6 +3570,210 @@ fn test_shared_lookup_preimage_refcounting() {
         });
 }
 
+/// Insert a crowdloan that mimics the pre-upgrade `bound()` path: the call is stored as a
+/// Lookup without a per-crowdloan `pick()` reference and without a `PreimageOwned` entry.
+fn insert_legacy_crowdloan(
+    creator: U256,
+    call: RuntimeCall,
+    deposit: BalanceOf<Test>,
+    cap: BalanceOf<Test>,
+    end: BlockNumberFor<Test>,
+) -> CrowdloanId {
+    let crowdloan_id = pallet_crowdloan::NextCrowdloanId::<Test>::get();
+    pallet_crowdloan::NextCrowdloanId::<Test>::put(crowdloan_id + 1);
+
+    let funds_account = pallet_crowdloan::Pallet::<Test>::funds_account(crowdloan_id);
+    System::inc_providers(&funds_account);
+
+    // `bound` notes the bytes once without incrementing a per-crowdloan request count.
+    // A second crowdloan with the same call reuses that single shared status entry.
+    let bounded = pallet_preimage::Pallet::<Test>::bound(call).unwrap();
+    assert!(
+        bounded.lookup_needed(),
+        "legacy shared-preimage tests require a non-inline call"
+    );
+
+    assert_ok!(Balances::transfer_allow_death(
+        RuntimeOrigin::signed(creator),
+        funds_account,
+        deposit,
+    ));
+
+    pallet_crowdloan::Crowdloans::<Test>::insert(
+        crowdloan_id,
+        CrowdloanInfo {
+            creator,
+            deposit,
+            min_contribution: 10.into(),
+            end,
+            cap,
+            funds_account,
+            raised: deposit,
+            target_address: None,
+            call: Some(bounded),
+            finalized: false,
+            contributors_count: 1,
+        },
+    );
+    pallet_crowdloan::Contributions::<Test>::insert(crowdloan_id, creator, deposit);
+
+    assert!(
+        pallet_crowdloan::PreimageOwned::<Test>::get(crowdloan_id).is_none(),
+        "legacy crowdloans must not have PreimageOwned entries"
+    );
+
+    crowdloan_id
+}
+
+#[test]
+fn test_legacy_shared_preimage_survives_first_dissolve_and_finalize() {
+    TestState::default()
+        .with_balance(U256::from(1), 600.into())
+        .with_balance(U256::from(2), 600.into())
+        .build_and_execute(|| {
+            let (creator, contributor, dest) = (U256::from(1), U256::from(2), U256::from(42));
+            let shared = || {
+                weighted_call(
+                    Some(dest),
+                    Some(Weight::from_parts(10_000_000_000, 1_024)),
+                    None,
+                    Pays::Yes,
+                    vec![0xAA; 256],
+                )
+            };
+
+            // Two legacy crowdloans sharing one `bound()` preimage, with no PreimageOwned flags.
+            let a = insert_legacy_crowdloan(creator, *shared(), 50.into(), 100.into(), 50);
+            let b = insert_legacy_crowdloan(creator, *shared(), 50.into(), 100.into(), 50);
+            let bounded = pallet_crowdloan::Crowdloans::<Test>::get(a)
+                .unwrap()
+                .call
+                .unwrap();
+            assert!(Preimage::have(&bounded));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(a).is_none());
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(b).is_none());
+
+            // Dissolving the first must not delete the shared preimage.
+            assert_ok!(Crowdloan::dissolve(RuntimeOrigin::signed(creator), a));
+            assert!(Preimage::have(&bounded));
+
+            // The second can still finalize and settle funds.
+            fund(contributor, b);
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), b));
+            assert_eq!(Balances::free_balance(dest), 100.into());
+            // Legacy path never acquired a pick() reference, so the noted preimage remains.
+            assert!(Preimage::have(&bounded));
+        });
+}
+
+#[test]
+fn test_legacy_shared_preimage_survives_first_finalize() {
+    TestState::default()
+        .with_balance(U256::from(1), 600.into())
+        .with_balance(U256::from(2), 600.into())
+        .build_and_execute(|| {
+            let (creator, contributor, dest) = (U256::from(1), U256::from(2), U256::from(42));
+            let shared = || {
+                weighted_call(
+                    Some(dest),
+                    Some(Weight::from_parts(10_000_000_000, 1_024)),
+                    None,
+                    Pays::Yes,
+                    vec![0xBB; 256],
+                )
+            };
+
+            let a = insert_legacy_crowdloan(creator, *shared(), 50.into(), 100.into(), 50);
+            let b = insert_legacy_crowdloan(creator, *shared(), 50.into(), 100.into(), 50);
+            let bounded = pallet_crowdloan::Crowdloans::<Test>::get(a)
+                .unwrap()
+                .call
+                .unwrap();
+            assert!(Preimage::have(&bounded));
+
+            fund(contributor, a);
+            fund(contributor, b);
+
+            // Finalizing the first must leave the shared preimage for the second.
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), a));
+            assert_eq!(Balances::free_balance(dest), 100.into());
+            assert!(Preimage::have(&bounded));
+
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), b));
+            assert_eq!(Balances::free_balance(dest), 200.into());
+            assert!(Preimage::have(&bounded));
+        });
+}
+
+#[test]
+fn test_new_shared_preimage_refcount_across_finalize_and_dissolve() {
+    TestState::default()
+        .with_balance(U256::from(1), 800.into())
+        .with_balance(U256::from(2), 800.into())
+        .build_and_execute(|| {
+            let (creator, contributor, dest) = (U256::from(1), U256::from(2), U256::from(42));
+            let shared = |byte: u8| {
+                weighted_call(
+                    Some(dest),
+                    Some(Weight::from_parts(10_000_000_000, 1_024)),
+                    None,
+                    Pays::Yes,
+                    vec![byte; 256],
+                )
+            };
+            let stored_call = |id| {
+                pallet_crowdloan::Crowdloans::<Test>::get(id)
+                    .unwrap()
+                    .call
+                    .unwrap()
+            };
+
+            // Two new crowdloans: each `create` acquires a pick() reference and PreimageOwned.
+            let (a, b) = (
+                create_crowdloan(creator, shared(0xDD)),
+                create_crowdloan(creator, shared(0xDD)),
+            );
+            let bounded = stored_call(a);
+            assert!(bounded.lookup_needed() && Preimage::have(&bounded));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(a).is_some());
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(b).is_some());
+
+            fund(contributor, a);
+            fund(contributor, b);
+
+            // Finalizing the first releases one reference; the second still has the preimage.
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), a));
+            assert_eq!(Balances::free_balance(dest), 100.into());
+            assert!(Preimage::have(&bounded));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(a).is_none());
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(b).is_some());
+
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), b));
+            assert_eq!(Balances::free_balance(dest), 200.into());
+            assert!(!Preimage::have(&bounded));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(b).is_none());
+
+            // Dissolve path: first dissolve leaves the shared preimage; second releases it.
+            let (c, d) = (
+                create_crowdloan(creator, shared(0xEF)),
+                create_crowdloan(creator, shared(0xEF)),
+            );
+            let bounded2 = stored_call(c);
+            assert!(Preimage::have(&bounded2));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(c).is_some());
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(d).is_some());
+
+            assert_ok!(Crowdloan::dissolve(RuntimeOrigin::signed(creator), c));
+            assert!(Preimage::have(&bounded2));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(c).is_none());
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(d).is_some());
+
+            assert_ok!(Crowdloan::dissolve(RuntimeOrigin::signed(creator), d));
+            assert!(!Preimage::have(&bounded2));
+            assert!(pallet_crowdloan::PreimageOwned::<Test>::get(d).is_none());
+        });
+}
+
 #[test]
 fn test_create_weight_includes_inner_call_weight() {
     TestState::default().build_and_execute(|| {
