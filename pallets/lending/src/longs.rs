@@ -480,9 +480,11 @@ impl<T: Config> Pallet<T> {
         if excess == 0 {
             return 0;
         }
-        let burned =
-            pallet_subtensor::Pallet::<T>::lending_burn_pool_alpha(netuid, AlphaBalance::from(excess))
-                .to_u64();
+        let burned = pallet_subtensor::Pallet::<T>::lending_burn_pool_alpha(
+            netuid,
+            AlphaBalance::from(excess),
+        )
+        .to_u64();
         if burned > 0 {
             Self::deposit_event(Event::LongAlphaSqueezeBurned {
                 who: who.clone(),

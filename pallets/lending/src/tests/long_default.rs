@@ -180,12 +180,10 @@ fn an_expiry_settles_the_interest_and_then_defaults_the_long() {
         // The pool keeps the least collateral whose sale pays the lifted TAO, on the pool
         // as the interest sale left it: before the kept alpha and the lifted alpha went
         // in, and before the excess burn took alpha back out.
-        let (pays, one_less) = with_reserves_lowered(
-            netuid,
-            0,
-            opened.lifted_alpha + alpha_kept - burned,
-            || (sale(netuid, alpha_kept), sale(netuid, alpha_kept - 1)),
-        );
+        let (pays, one_less) =
+            with_reserves_lowered(netuid, 0, opened.lifted_alpha + alpha_kept - burned, || {
+                (sale(netuid, alpha_kept), sale(netuid, alpha_kept - 1))
+            });
         assert!(pays >= LIFT && one_less < LIFT);
         // A little more than a tenth of the collateral: at the price of the open the
         // collateral was worth ten times the lifted TAO.

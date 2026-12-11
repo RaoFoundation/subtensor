@@ -386,9 +386,7 @@ fn a_holders_close_with_the_price_up_burns_the_excess() {
                 tao_issuance(),
                 close.issuance_before_end - interest_charged() - burned
             );
-            assert!(
-                pool_tao(netuid) <= close.pool_after_open + close.lifted + close.proceeds
-            );
+            assert!(pool_tao(netuid) <= close.pool_after_open + close.lifted + close.proceeds);
             assert!(pool_tao(netuid) <= close.pool_before_open);
             assert_invariants();
         });

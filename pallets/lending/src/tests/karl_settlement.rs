@@ -13,9 +13,7 @@
 )]
 
 use frame_support::assert_ok;
-use pallet_subtensor::{
-    NetworkRegisteredAt, SubnetAlphaIn, SubnetTAO, TaoInRefundDeploymentBlock,
-};
+use pallet_subtensor::{NetworkRegisteredAt, SubnetAlphaIn, SubnetTAO, TaoInRefundDeploymentBlock};
 use sp_core::U256;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
@@ -73,8 +71,8 @@ fn long_squeezed(events: &[Event<Test>]) -> Vec<u64> {
 }
 
 fn settle_snapshot(netuid: NetUid) -> (substrate_fixed::types::U64F64, u64) {
-    let price = crate::ShortSettlePrice::<Test>::get(netuid)
-        .unwrap_or_else(|| Lending::spot_price(netuid));
+    let price =
+        crate::ShortSettlePrice::<Test>::get(netuid).unwrap_or_else(|| Lending::spot_price(netuid));
     let alpha = crate::ShortSettleAlpha::<Test>::get(netuid)
         .unwrap_or_else(|| SubnetAlphaIn::<Test>::get(netuid).to_u64());
     (price, alpha)
@@ -150,20 +148,14 @@ fn buy_long_dereg_wealth(close_first: bool) -> u64 {
 fn waiting_into_dereg_does_not_beat_closing_a_long_just_before() {
     let closed = long_dereg_wealth(true);
     let waited = long_dereg_wealth(false);
-    assert!(
-        waited <= closed,
-        "wait={waited} beat close={closed}"
-    );
+    assert!(waited <= closed, "wait={waited} beat close={closed}");
 }
 
 #[test]
 fn waiting_into_dereg_does_not_beat_closing_a_buy_long_just_before() {
     let closed = buy_long_dereg_wealth(true);
     let waited = buy_long_dereg_wealth(false);
-    assert!(
-        waited <= closed,
-        "wait={waited} beat close={closed}"
-    );
+    assert!(waited <= closed, "wait={waited} beat close={closed}");
 }
 
 #[test]
@@ -238,10 +230,7 @@ fn post_june_counts_protocol_alpha_and_pre_june_counts_none() {
         let (price, alpha) = settle_snapshot(netuid);
         let (_, _, pool_bound) = karl_legs(&pos, price, alpha);
         let already = LongInterestAlphaSold::<Test>::get(netuid, alice());
-        assert_eq!(
-            protocol_of(pos.lifted_alpha, pool_bound, already, false),
-            0
-        );
+        assert_eq!(protocol_of(pos.lifted_alpha, pool_bound, already, false), 0);
 
         flag(netuid);
         System::reset_events();
@@ -354,9 +343,11 @@ fn excess_burn_on_long_expiry_close_default_and_dereg() {
         open_standard_long(alice(), netuid);
         System::reset_events();
         run_lending_to(7_201);
-        assert!(lending_events()
-            .iter()
-            .any(|event| matches!(event, Event::LongExpired { .. })));
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::LongExpired { .. }))
+        );
         assert!(!long_squeezed(&lending_events()).is_empty());
         assert_invariants();
     });
@@ -386,9 +377,11 @@ fn excess_burn_on_long_expiry_close_default_and_dereg() {
         });
         System::reset_events();
         run_lending_to(1_801);
-        assert!(lending_events()
-            .iter()
-            .any(|event| matches!(event, Event::LongDefaulted { .. })));
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::LongDefaulted { .. }))
+        );
         // Interest sales plus the lift return exceed lifted alpha whenever anything was
         // restored; the squeeze event fires when the excess is positive.
         assert_invariants();
@@ -402,9 +395,11 @@ fn excess_burn_on_long_expiry_close_default_and_dereg() {
         System::reset_events();
         let events = dissolve_to_completion(netuid);
         assert!(!long_squeezed(&events).is_empty());
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, Event::LongSettledOnDissolution { .. })));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::LongSettledOnDissolution { .. }))
+        );
         assert_invariants();
     });
 }
@@ -418,9 +413,11 @@ fn excess_burn_on_buy_long_expiry_close_default_and_dereg() {
         assert_ok!(open_buy_long(alice(), netuid, LIFT, LONG_COLLATERAL));
         System::reset_events();
         run_lending_to(7_201);
-        assert!(lending_events()
-            .iter()
-            .any(|event| matches!(event, Event::BuyLongExpired { .. })));
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::BuyLongExpired { .. }))
+        );
         assert!(!long_squeezed(&lending_events()).is_empty());
         assert_invariants();
     });
@@ -453,9 +450,11 @@ fn excess_burn_on_buy_long_expiry_close_default_and_dereg() {
         });
         System::reset_events();
         run_lending_to(1_801);
-        assert!(lending_events()
-            .iter()
-            .any(|event| matches!(event, Event::BuyLongDefaulted { .. })));
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::BuyLongDefaulted { .. }))
+        );
         assert_invariants();
     });
 
@@ -467,9 +466,11 @@ fn excess_burn_on_buy_long_expiry_close_default_and_dereg() {
         System::reset_events();
         let events = dissolve_to_completion(netuid);
         assert!(!long_squeezed(&events).is_empty());
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, Event::LongSettledOnDissolution { .. })));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::LongSettledOnDissolution { .. }))
+        );
         assert_invariants();
     });
 }
@@ -497,7 +498,10 @@ fn with_lifts_is_the_pot_alone_and_shares_use_equity() {
             .into_iter()
             .find_map(|event| match event {
                 Event::LongSettledOnDissolution {
-                    paid, refund, price, ..
+                    paid,
+                    refund,
+                    price,
+                    ..
                 } => Some((paid, refund, price)),
                 _ => None,
             })

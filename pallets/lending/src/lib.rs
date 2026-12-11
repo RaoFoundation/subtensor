@@ -343,15 +343,8 @@ pub mod pallet {
     /// counts it toward the originally removed lifted alpha, with the alpha restored at
     /// close, default, expiry or deregistration. Cleared when the position ends.
     #[pallet::storage]
-    pub type LongInterestAlphaSold<T: Config> = StorageDoubleMap<
-        _,
-        Identity,
-        NetUid,
-        Twox64Concat,
-        T::AccountId,
-        u64,
-        ValueQuery,
-    >;
+    pub type LongInterestAlphaSold<T: Config> =
+        StorageDoubleMap<_, Identity, NetUid, Twox64Concat, T::AccountId, u64, ValueQuery>;
 
     /// The debt index of every subnet with open positions: the running sums interest accrues
     /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`

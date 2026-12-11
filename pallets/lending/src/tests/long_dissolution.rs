@@ -26,9 +26,7 @@ use crate::{
     BuyLongPositions, Event, HolderPositions, LongInterestAlphaSold, LongPositions,
     ShortSettleAlpha, ShortSettlePrice, TotalPositions, WeightInfo,
     dissolution::{Dissolved, PotSplit},
-    math::{
-        mul_div_floor, pot_price, pro_rata_floor, settle_long_alpha_for_debt, value_floor,
-    },
+    math::{mul_div_floor, pot_price, pro_rata_floor, settle_long_alpha_for_debt, value_floor},
     types::LongPosition,
 };
 
@@ -136,7 +134,12 @@ fn karl_legs(pos: &LongPosition<U256, u64>, price: U64F64, alpha: u64) -> (u64, 
 
 /// Protocol-owned alpha after the excess cap. Pre-June returns 0; still mirrors the
 /// production excess used for the squeeze event.
-fn karl_protocol(lifted_alpha: u64, pool_bound: u64, already: u64, counts_pool: bool) -> (u64, u64) {
+fn karl_protocol(
+    lifted_alpha: u64,
+    pool_bound: u64,
+    already: u64,
+    counts_pool: bool,
+) -> (u64, u64) {
     let total = already.saturating_add(pool_bound);
     let excess = total.saturating_sub(lifted_alpha);
     let kept = pool_bound.saturating_sub(excess.min(pool_bound));
@@ -363,7 +366,10 @@ fn a_long_whose_share_is_below_its_debt_gets_nothing() {
         System::reset_events();
         let done = settle_now(netuid);
         let price = price_of(&split);
-        assert_eq!(settled_longs(&lending_events()), vec![(who, price, LIFT, 0)]);
+        assert_eq!(
+            settled_longs(&lending_events()),
+            vec![(who, price, LIFT, 0)]
+        );
         assert_eq!(balance(&who), held);
         assert_eq!(
             (done.debts_deducted, done.long_shares, done.pot_taken),
@@ -675,8 +681,9 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
             assert_eq!(balance(who), held + refund);
             left_the_pot += refund;
         }
-        let per_alpha =
-            |index: usize| u128::from(seen[index].3) * u128::from(RAO) / u128::from(equities[index]);
+        let per_alpha = |index: usize| {
+            u128::from(seen[index].3) * u128::from(RAO) / u128::from(equities[index])
+        };
         // Match events to holders by who, not by order.
         let refund_of = |who: U256| seen.iter().find(|entry| entry.0 == who).unwrap().3;
         let per = |index: usize| {
@@ -688,7 +695,8 @@ fn the_cleanup_pays_stakers_and_longs_at_one_rate_and_never_more_than_the_pot() 
         let gains = staker_gains(&before);
         let expected_left = split_pot.saturating_sub(u128::from(left_the_pot));
         for gain in &gains {
-            let exact = (expected_left * u128::from(START_STAKE) / (counted + protocol_total)) as u64;
+            let exact =
+                (expected_left * u128::from(START_STAKE) / (counted + protocol_total)) as u64;
             assert!(gain.abs_diff(exact) <= 2, "{gain} against {exact}");
             let staker_rate = u128::from(*gain) * u128::from(RAO) / u128::from(START_STAKE);
             assert!(staker_rate.abs_diff(per(0)) <= 1, "{staker_rate}");
@@ -792,10 +800,7 @@ fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot()
         let refunds: u64 = seen.iter().map(|long| long.3).sum();
         let long_shares = refunds;
         let split_pot = u128::from(pot_before + shorts_paid);
-        assert!(
-            u128::from(long_shares) * (counted + equity_total)
-                <= split_pot * equity_total
-        );
+        assert!(u128::from(long_shares) * (counted + equity_total) <= split_pot * equity_total);
         let left = u128::from(pot_before + shorts_paid - refunds);
         let mut gains = 0u64;
         for (((who, _), before), value) in stakers.iter().zip(&before).zip(&values) {
@@ -857,10 +862,7 @@ fn each_share_is_on_the_pot_plus_the_lift_total_and_each_debt_is_deducted_from_i
         let (price_snap, alpha_snap) = settle_snapshot(netuid);
         let equity_one = karl_legs(&pos_one, price_snap, alpha_snap).1;
         let equity_two = karl_legs(&pos_two, price_snap, alpha_snap).1;
-        let (pot_v, alpha) = (
-            u128::from(split.pot),
-            split.alpha + split.returned_alpha,
-        );
+        let (pot_v, alpha) = (u128::from(split.pot), split.alpha + split.returned_alpha);
         assert_eq!(pot_v, u128::from(POOL_TAO - lift_one - lift_two));
         assert_eq!(split.lifted, lift_one + lift_two);
         assert_eq!(split.with_lifts(), split.pot);
@@ -1007,7 +1009,10 @@ fn a_pot_that_cannot_pay_every_long_is_split_in_proportion() {
         let split = begin(netuid);
         assert_eq!(split.pot, left_in_pool);
         let (price_snap, alpha_snap) = settle_snapshot(netuid);
-        assert_eq!(karl_legs(&long(thin, netuid).unwrap(), price_snap, alpha_snap).1, 0);
+        assert_eq!(
+            karl_legs(&long(thin, netuid).unwrap(), price_snap, alpha_snap).1,
+            0
+        );
         let equities: Vec<u64> = positions
             .iter()
             .map(|pos| karl_legs(pos, price_snap, alpha_snap).1)
@@ -1021,7 +1026,10 @@ fn a_pot_that_cannot_pay_every_long_is_split_in_proportion() {
             .to_u64()
             .min(split.pot);
         assert_eq!(payable, payable_target);
-        assert!(owed_in_all > u128::from(payable), "{owed_in_all} vs {payable}");
+        assert!(
+            owed_in_all > u128::from(payable),
+            "{owed_in_all} vs {payable}"
+        );
         assert!(
             owed.iter().all(|owed| *owed > 0),
             "equities={equities:?} owed={owed:?}"

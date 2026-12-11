@@ -204,8 +204,7 @@ impl<T: Config> Pallet<T> {
         );
 
         if !longs.is_empty() {
-            let counts_pool =
-                pallet_subtensor::Pallet::<T>::dissolution_counts_pool_alpha(netuid);
+            let counts_pool = pallet_subtensor::Pallet::<T>::dissolution_counts_pool_alpha(netuid);
             // First pass: legs of each long against the frozen snapshot, and the
             // capped protocol alpha after the excess burn exclusion.
             let mut equity_total = 0u128;
@@ -215,12 +214,7 @@ impl<T: Config> Pallet<T> {
                 let (alpha_for_debt, equity, pool_bound) =
                     Self::long_dissolution_legs(pos, price, alpha);
                 let protocol = if counts_pool {
-                    Self::long_dissolution_protocol_alpha(
-                        netuid,
-                        who,
-                        pos.lifted_alpha,
-                        pool_bound,
-                    )
+                    Self::long_dissolution_protocol_alpha(netuid, who, pos.lifted_alpha, pool_bound)
                 } else {
                     // Legacy (pre-June): exclude pool-owned alpha. Still clear the
                     // interest book and report any excess that would have been burned.
@@ -341,16 +335,18 @@ impl<T: Config> Pallet<T> {
         let claims: Vec<LongClaim> = longs
             .iter()
             .zip(legs.iter())
-            .map(|((_, _, pos), &(_alpha_for_debt, equity, protocol_alpha))| {
-                let share = pro_rata_floor(split.with_lifts(), equity, denominator);
-                LongClaim {
-                    share,
-                    debt: pos.lifted_tao,
-                    owed: share,
-                    equity,
-                    protocol_alpha,
-                }
-            })
+            .map(
+                |((_, _, pos), &(_alpha_for_debt, equity, protocol_alpha))| {
+                    let share = pro_rata_floor(split.with_lifts(), equity, denominator);
+                    LongClaim {
+                        share,
+                        debt: pos.lifted_tao,
+                        owed: share,
+                        equity,
+                        protocol_alpha,
+                    }
+                },
+            )
             .collect();
         let owed_in_all: u128 = claims.iter().fold(0u128, |sum, claim| {
             sum.saturating_add(u128::from(claim.owed))

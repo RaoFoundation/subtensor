@@ -227,24 +227,16 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
         assert_eq!(
             seen,
             vec![
-                (
-                    alice(),
-                    settle_price,
-                    alice_net,
-                    alice_held - alice_gross
-                ),
+                (alice(), settle_price, alice_net, alice_held - alice_gross),
                 (bob(), settle_price, bob_net, 0),
             ]
         );
         let mut burns = squeezed(&events);
         burns.sort();
-        let mut expected_burns = vec![
-            (alice(), alice_burned),
-            (bob(), bob_burned),
-        ]
-        .into_iter()
-        .filter(|(_, tao)| *tao > 0)
-        .collect::<Vec<_>>();
+        let mut expected_burns = vec![(alice(), alice_burned), (bob(), bob_burned)]
+            .into_iter()
+            .filter(|(_, tao)| *tao > 0)
+            .collect::<Vec<_>>();
         expected_burns.sort();
         assert_eq!(burns, expected_burns);
         assert_eq!(balance(&alice()), balances.0 + alice_held - alice_gross);
@@ -368,13 +360,7 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         let mut expected_net = 0;
         for pos in opened.values() {
             let held = pos.proceeds + pos.collateral;
-            let (_, _, net) = settle_net(
-                pos.q,
-                frozen,
-                alpha,
-                held,
-                pos.proceeds + pos.lifted_tao,
-            );
+            let (_, _, net) = settle_net(pos.q, frozen, alpha, held, pos.proceeds + pos.lifted_tao);
             expected_net += net;
         }
         System::reset_events();
@@ -385,13 +371,7 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
             assert_eq!(price, frozen);
             let pos = opened.get(&who).expect("settled once");
             let held = pos.proceeds + pos.collateral;
-            let (_, _, net) = settle_net(
-                pos.q,
-                frozen,
-                alpha,
-                held,
-                pos.proceeds + pos.lifted_tao,
-            );
+            let (_, _, net) = settle_net(pos.q, frozen, alpha, held, pos.proceeds + pos.lifted_tao);
             assert_eq!(paid, net);
         }
         assert_eq!(
@@ -883,13 +863,7 @@ fn the_settlement_price_seeds_from_spot_above_one_tao() {
 
         let pos = position(alice(), netuid).unwrap();
         let held = pos.proceeds + pos.collateral;
-        let (_, _, net) = settle_net(
-            Q,
-            current,
-            2_000 * RAO,
-            held,
-            pos.proceeds + pos.lifted_tao,
-        );
+        let (_, _, net) = settle_net(Q, current, 2_000 * RAO, held, pos.proceeds + pos.lifted_tao);
         flag(netuid);
         System::reset_events();
         settle_now(netuid);
@@ -960,13 +934,8 @@ fn splitting_shorts_lowers_their_total_payment_but_never_spends_more_than_custod
                 let pos = position(*who, netuid).unwrap();
                 assert!(each <= pos.proceeds + pos.collateral);
                 let held = pos.proceeds + pos.collateral;
-                let (_, _, net) = settle_net(
-                    pos.q,
-                    price,
-                    alpha,
-                    held,
-                    pos.proceeds + pos.lifted_tao,
-                );
+                let (_, _, net) =
+                    settle_net(pos.q, price, alpha, held, pos.proceeds + pos.lifted_tao);
                 expected_net += net;
                 held
             })
@@ -1178,10 +1147,7 @@ fn settlement_edge_the_holder_account_does_not_exist() {
         // the settlement goes on.
         assert_eq!(seen[1], (dust_ghost, price, dust_net, 0));
         assert_eq!(balance(&dust_ghost), 0);
-        assert_eq!(
-            tao_issuance(),
-            issued - 8 - ghost_burned - dust_burned
-        );
+        assert_eq!(tao_issuance(), issued - 8 - ghost_burned - dust_burned);
         assert_eq!(balance(&pot), pot_before + ghost_net + dust_net);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
