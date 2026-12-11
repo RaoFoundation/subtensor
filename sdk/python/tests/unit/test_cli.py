@@ -1142,6 +1142,125 @@ def test_saved_multisig_burned_registration_requires_an_explicit_cap(fake, monke
     assert not fake.submissions
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("root", "swap", "--from", "1", "--to", "2", "--amount", "1"),
+        ("root", "allocate", "--amount", "1"),
+    ],
+    ids=["swap", "allocate"],
+)
+def test_root_trade_aborts_when_its_quote_is_interrupted(fake, monkeypatch, command):
+    async def interrupted(self, name, **params):
+        raise KeyboardInterrupt
+
+    submitted: list = []
+    monkeypatch.setattr(Client, "read", interrupted)
+    monkeypatch.setattr(
+        cli_context.AppContext, "submit", lambda self, intent, **_kw: submitted.append(intent)
+    )
+    result = invoke("--yes", *command, "--hotkey", BOB_HOT)
+    assert result.exit_code == 130, result.output
+    assert not submitted
+
+
+def test_root_swap_aborts_on_a_zero_quote(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    async def failed_simulation(self, name, **params):
+        if name.startswith("quote_"):
+            return SimpleNamespace(tao=Balance.from_rao(0), alpha=Balance.from_rao(0, 2))
+        return [] if name == "validator_basket" else None
+
+    submitted: list = []
+    monkeypatch.setattr(Client, "read", failed_simulation)
+    monkeypatch.setattr(
+        cli_context.AppContext, "submit", lambda self, intent, **_kw: submitted.append(intent)
+    )
+    result = invoke(
+        "--yes", "root", "swap", "--from", "1", "--to", "2", "--amount", "1", "--hotkey", BOB_HOT
+    )
+    assert result.exit_code == 1, result.output
+    assert "no quote for this swap" in result.output
+    assert not submitted
+
+
+def test_upgrade_sign_checks_membership_of_the_external_signer(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    import bittensor.cli.commands.upgrade as upgrade_commands
+    from tests.harness.samples import ALICE
+
+    async def ledger_account(self, role="coldkey", *, pick_account=False):
+        return SimpleNamespace(ss58_address=ALICE)
+
+    async def verified(client, bundle):
+        raise ValueError("checks reached")
+
+    monkeypatch.setattr(cli_context.AppContext, "resolve_signing_wallet", ledger_account)
+    monkeypatch.setattr(
+        upgrade_commands, "_bundle_or_exit", lambda *_a, **_kw: SimpleNamespace(manifest=None)
+    )
+    monkeypatch.setattr(upgrade_commands.uh, "run_proposal_checks", verified)
+    result = invoke(
+        "--signer",
+        "ledger",
+        "-w",
+        _WALLET_NAME,
+        "upgrade",
+        "sign",
+        "--multisig-threshold",
+        "2",
+        "--signatories",
+        f"{ALICE},{BOB}",
+    )
+    assert "checks reached" in result.output, result.output
+
+
+@pytest.mark.parametrize(("answer", "enabled"), [("n", False), ("y", True)])
+def test_prompted_boolean_flag_selects_its_flag(fake, monkeypatch, answer, enabled):
+    import sys
+
+    from bittensor.cli import prompt
+
+    submitted: list = []
+    monkeypatch.setattr(prompt, "interactive", lambda _ctx: True)
+    monkeypatch.setattr(
+        prompt, "ask", lambda _console, app_ctx, spec: (spec.parse(app_ctx, answer), answer)
+    )
+    monkeypatch.setattr(
+        cli_context.AppContext, "submit", lambda self, intent, **_kw: submitted.append(intent)
+    )
+    monkeypatch.setattr(sys, "argv", ["btcli", "--yes", "lock", "mode", "--netuid", "1"])
+    with contextlib.suppress(SystemExit):
+        prompt.run_app(app)
+    assert [intent.enabled for intent in submitted] == [enabled]
+
+
+@pytest.mark.parametrize(("answer", "flag"), [("n", "--no-enabled"), ("y", "--enabled")])
+def test_prompted_tx_boolean_replays_as_its_flag(fake, monkeypatch, answer, flag):
+    import sys
+
+    from bittensor.cli import prompt
+
+    hints: list = []
+    monkeypatch.setattr(prompt, "_entered_tokens", [])
+    monkeypatch.setattr(prompt, "interactive", lambda _ctx: True)
+    monkeypatch.setattr(
+        prompt, "ask", lambda _console, app_ctx, spec: (spec.parse(app_ctx, answer), answer)
+    )
+    monkeypatch.setattr(cli_context.AppContext, "submit", lambda self, intent, **_kw: None)
+    monkeypatch.setattr(
+        prompt, "_flush_command_hint", lambda _code: hints.append(prompt.replay_command())
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["btcli", "--yes", "tx", "set-perpetual-lock", "--netuid", "1"]
+    )
+    with contextlib.suppress(SystemExit):
+        prompt.run_app(app)
+    assert hints and hints[0].endswith(f" {flag}"), hints
+
+
 class TestResolveHotkeySs58:
     """Hand-written CLI commands must resolve ``--hotkey`` like generated ``tx``."""
 
