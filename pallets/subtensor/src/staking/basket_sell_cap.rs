@@ -22,6 +22,35 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
 
 impl<T: Config> Pallet<T> {
+    /// If this subnet has no durable sell basis yet, seed each fund's basis from its
+    /// current escrow holding (same choice as [`crate::migrations::migrate_seed_basket_sell_cap`]).
+    /// When that seeds at least one fund and cumulative inflation is still zero, also seed
+    /// cumulative from [`crate::SubnetTAO`] so established pools are not frozen. New subnets
+    /// that receive dividends through the flush path grow basis without hitting this, so their
+    /// cumulative stays inflation-only.
+    fn ensure_basket_sell_cap_seeded(netuid: NetUid) {
+        if netuid.is_root() || BasketSellBasisTotal::<T>::get(netuid) > 0 {
+            return;
+        }
+        let escrow = Self::get_beta_escrow_account_id();
+        let mut seeded = false;
+        for (hotkey, _) in BasketShares::<T>::iter() {
+            let alpha =
+                Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &escrow, netuid).to_u64();
+            if alpha == 0 {
+                continue;
+            }
+            Self::increase_basket_sell_basis(&hotkey, netuid, alpha);
+            seeded = true;
+        }
+        if seeded && SubnetCumulativeTaoEmission::<T>::get(netuid).is_zero() {
+            let pool = SubnetTAO::<T>::get(netuid);
+            if !pool.is_zero() {
+                SubnetCumulativeTaoEmission::<T>::insert(netuid, pool);
+            }
+        }
+    }
+
     /// TAO this fund may still extract by selling `netuid` alpha.
     ///
     /// `floor(cumulative_inflation * fund_basis / total_basis) - extracted`, or zero when
@@ -41,6 +70,7 @@ impl<T: Config> Pallet<T> {
         if netuid.is_root() {
             return TaoBalance::from(u64::MAX);
         }
+        Self::ensure_basket_sell_cap_seeded(netuid);
         let mut basis = BasketSellBasis::<T>::get(hotkey, netuid);
         let mut total = BasketSellBasisTotal::<T>::get(netuid);
         if count_pending_as_basis {

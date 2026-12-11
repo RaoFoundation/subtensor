@@ -2528,11 +2528,13 @@ mod pallet_benchmarks {
         SubnetMechanism::<T>::insert(netuid, 1);
         SubnetworkN::<T>::insert(netuid, 1);
         Subtensor::<T>::set_tao_weight(u64::MAX);
+        let reserve_tao = TaoBalance::from(100_000_000_000_000_u64);
         set_reserves::<T>(
             netuid,
-            TaoBalance::from(100_000_000_000_000_u64),
+            reserve_tao,
             AlphaBalance::from(100_000_000_000_000_u64),
         );
+        SubnetCumulativeTaoEmission::<T>::insert(netuid, reserve_tao);
         RootClaimableThreshold::<T>::insert(NetUid::ROOT, I96F32::from_num(0));
 
         let escrow = Subtensor::<T>::get_beta_escrow_account_id();
@@ -2551,6 +2553,7 @@ mod pallet_benchmarks {
                 netuid,
                 holding_alpha,
             );
+            Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding_alpha.to_u64());
             BasketShares::<T>::insert(&hotkey, 1_u64);
             BasketRate::<T>::insert(&hotkey, I96F32::from_num(1));
             SubnetAlphaOut::<T>::mutate(netuid, |alpha| {
