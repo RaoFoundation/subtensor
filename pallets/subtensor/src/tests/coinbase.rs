@@ -2262,185 +2262,70 @@ fn test_burn_key_sorting() {
 }
 
 #[test]
-fn test_calculate_dividend_distribution_totals() {
-    new_test_ext(1).execute_with(|| {
-        let mut stake_map: BTreeMap<U256, (AlphaBalance, AlphaBalance)> = BTreeMap::new();
-        let mut dividends: BTreeMap<U256, U96F32> = BTreeMap::new();
-
-        let pending_validator_alpha = AlphaBalance::from(183_123_567_452_u64);
-        let pending_root_alpha = AlphaBalance::from(837_120_949_872_u64);
-        let tao_weight: U96F32 = U96F32::from_num(0.18); // 18%
-
-        let hotkeys = [U256::from(0), U256::from(1)];
-        // Root dividends only accrue to root-registered hotkeys.
-        Uids::<Test>::insert(NetUid::ROOT, hotkeys[0], 0u16);
-        Uids::<Test>::insert(NetUid::ROOT, hotkeys[1], 1u16);
-
-        // Stake map and dividends shouldn't matter for this test.
-        stake_map.insert(hotkeys[0], (4_859_302.into(), 2_342_352.into()));
-        stake_map.insert(hotkeys[1], (23_423.into(), 859_273.into()));
-        dividends.insert(hotkeys[0], 77_783_738_u64.into());
-        dividends.insert(hotkeys[1], 19_283_940_u64.into());
-
-        let (alpha_dividends, root_alpha_dividends) =
-            SubtensorModule::calculate_dividend_distribution(
-                pending_validator_alpha,
-                pending_root_alpha,
-                tao_weight,
-                stake_map,
-                dividends,
+fn test_calculate_dividend_distribution_totals_variants() {
+    let cases = [
+        (183_123_567_452_u64, 837_120_949_872_u64, 0.18),
+        (0_u64, 837_120_949_872_u64, 0.18),
+        (183_123_567_452_u64, 0_u64, 0.0),
+        (183_123_567_452_u64, 0_u64, 0.18),
+    ];
+    for (pending_validator_alpha, pending_root_alpha, tao_weight_f) in cases {
+        new_test_ext(1).execute_with(|| {
+            let netuid = add_dynamic_network(&U256::from(10), &U256::from(11));
+            let hk0 = U256::from(1);
+            let hk1 = U256::from(2);
+            let ck = U256::from(3);
+            register_ok_neuron(netuid, hk0, ck, 0);
+            register_ok_neuron(netuid, hk1, ck, 0);
+            Uids::<Test>::insert(NetUid::ROOT, hk0, 0u16);
+            Uids::<Test>::insert(NetUid::ROOT, hk1, 1u16);
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk0,
+                &ck,
+                netuid,
+                4_859_302.into(),
+            );
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk0,
+                &ck,
+                NetUid::ROOT,
+                2_342_352.into(),
+            );
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk1,
+                &ck,
+                netuid,
+                23_423.into(),
+            );
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk1,
+                &ck,
+                NetUid::ROOT,
+                859_273.into(),
             );
 
-        // Verify the total of each dividends type is close to the inputs.
-        let total_alpha_dividends = alpha_dividends.values().sum::<U96F32>();
-        let total_root_alpha_dividends = root_alpha_dividends.values().sum::<U96F32>();
+            let hotkey_emission = vec![
+                (hk0, AlphaBalance::ZERO, AlphaBalance::from(77_783_738_u64)),
+                (hk1, AlphaBalance::ZERO, AlphaBalance::from(19_283_940_u64)),
+            ];
+            let (_, (alpha_dividends, root_alpha_dividends)) =
+                SubtensorModule::calculate_dividend_and_incentive_distribution(
+                    netuid,
+                    AlphaBalance::from(pending_root_alpha),
+                    AlphaBalance::from(pending_validator_alpha),
+                    hotkey_emission,
+                    U96F32::from_num(tao_weight_f),
+                );
 
-        assert_abs_diff_eq!(
-            total_alpha_dividends.to_num::<u64>(),
-            u64::from(pending_validator_alpha),
-            epsilon = 1_000
-        );
-        assert_abs_diff_eq!(
-            total_root_alpha_dividends.to_num::<u64>(),
-            pending_root_alpha.to_u64(),
-            epsilon = 1_000
-        );
-    });
-}
-
-#[test]
-fn test_calculate_dividend_distribution_total_only_tao() {
-    new_test_ext(1).execute_with(|| {
-        let mut stake_map: BTreeMap<U256, (AlphaBalance, AlphaBalance)> = BTreeMap::new();
-        let mut dividends: BTreeMap<U256, U96F32> = BTreeMap::new();
-
-        let pending_validator_alpha = AlphaBalance::ZERO;
-        let pending_root_alpha = AlphaBalance::from(837_120_949_872_u64);
-        let tao_weight: U96F32 = U96F32::from_num(0.18); // 18%
-
-        let hotkeys = [U256::from(0), U256::from(1)];
-        // Root dividends only accrue to root-registered hotkeys.
-        Uids::<Test>::insert(NetUid::ROOT, hotkeys[0], 0u16);
-        Uids::<Test>::insert(NetUid::ROOT, hotkeys[1], 1u16);
-
-        // Stake map and dividends shouldn't matter for this test.
-        stake_map.insert(hotkeys[0], (4_859_302.into(), 2_342_352.into()));
-        stake_map.insert(hotkeys[1], (23_423.into(), 859_273.into()));
-        dividends.insert(hotkeys[0], 77_783_738_u64.into());
-        dividends.insert(hotkeys[1], 19_283_940_u64.into());
-
-        let (alpha_dividends, root_alpha_dividends) =
-            SubtensorModule::calculate_dividend_distribution(
-                pending_validator_alpha,
-                pending_root_alpha,
-                tao_weight,
-                stake_map,
-                dividends,
-            );
-
-        // Verify the total of each dividends type is close to the inputs.
-        let total_alpha_dividends = alpha_dividends.values().sum::<U96F32>();
-        let total_root_alpha_dividends = root_alpha_dividends.values().sum::<U96F32>();
-
-        assert_abs_diff_eq!(
-            total_alpha_dividends.to_num::<u64>(),
-            u64::from(pending_validator_alpha),
-            epsilon = 1_000
-        );
-        assert_abs_diff_eq!(
-            total_root_alpha_dividends.to_num::<u64>(),
-            pending_root_alpha.to_u64(),
-            epsilon = 1_000
-        );
-    });
-}
-
-#[test]
-fn test_calculate_dividend_distribution_total_no_tao_weight() {
-    new_test_ext(1).execute_with(|| {
-        let mut stake_map: BTreeMap<U256, (AlphaBalance, AlphaBalance)> = BTreeMap::new();
-        let mut dividends: BTreeMap<U256, U96F32> = BTreeMap::new();
-
-        let pending_validator_alpha = AlphaBalance::from(183_123_567_452_u64);
-        let pending_tao = TaoBalance::ZERO; // If tao weight is 0, then only alpha dividends should be input.
-        let tao_weight: U96F32 = U96F32::from_num(0.0); // 0%
-
-        let hotkeys = [U256::from(0), U256::from(1)];
-
-        // Stake map and dividends shouldn't matter for this test.
-        stake_map.insert(hotkeys[0], (4_859_302.into(), 2_342_352.into()));
-        stake_map.insert(hotkeys[1], (23_423.into(), 859_273.into()));
-        dividends.insert(hotkeys[0], 77_783_738_u64.into());
-        dividends.insert(hotkeys[1], 19_283_940_u64.into());
-
-        let (alpha_dividends, tao_dividends) = SubtensorModule::calculate_dividend_distribution(
-            pending_validator_alpha,
-            //   pending_tao,
-            AlphaBalance::ZERO,
-            tao_weight,
-            stake_map,
-            dividends,
-        );
-
-        // Verify the total of each dividends type is close to the inputs.
-        let total_alpha_dividends = alpha_dividends.values().sum::<U96F32>();
-        let total_tao_dividends = tao_dividends.values().sum::<U96F32>();
-
-        assert_abs_diff_eq!(
-            total_alpha_dividends.to_num::<u64>(),
-            u64::from(pending_validator_alpha),
-            epsilon = 1_000
-        );
-        assert_abs_diff_eq!(
-            total_tao_dividends.to_num::<u64>(),
-            pending_tao.to_u64(),
-            epsilon = 1_000
-        );
-    });
-}
-
-#[test]
-fn test_calculate_dividend_distribution_total_only_alpha() {
-    new_test_ext(1).execute_with(|| {
-        let mut stake_map: BTreeMap<U256, (AlphaBalance, AlphaBalance)> = BTreeMap::new();
-        let mut dividends: BTreeMap<U256, U96F32> = BTreeMap::new();
-
-        let pending_validator_alpha = AlphaBalance::from(183_123_567_452_u64);
-        let pending_tao = TaoBalance::ZERO;
-        let tao_weight: U96F32 = U96F32::from_num(0.18); // 18%
-
-        let hotkeys = [U256::from(0), U256::from(1)];
-
-        // Stake map and dividends shouldn't matter for this test.
-        stake_map.insert(hotkeys[0], (4_859_302.into(), 2_342_352.into()));
-        stake_map.insert(hotkeys[1], (23_423.into(), 859_273.into()));
-        dividends.insert(hotkeys[0], 77_783_738_u64.into());
-        dividends.insert(hotkeys[1], 19_283_940_u64.into());
-
-        let (alpha_dividends, tao_dividends) = SubtensorModule::calculate_dividend_distribution(
-            pending_validator_alpha,
-            //   pending_tao,
-            AlphaBalance::ZERO,
-            tao_weight,
-            stake_map,
-            dividends,
-        );
-
-        // Verify the total of each dividends type is close to the inputs.
-        let total_alpha_dividends = alpha_dividends.values().sum::<U96F32>();
-        let total_tao_dividends = tao_dividends.values().sum::<U96F32>();
-
-        assert_abs_diff_eq!(
-            total_alpha_dividends.to_num::<u64>(),
-            u64::from(pending_validator_alpha),
-            epsilon = 1_000
-        );
-        assert_abs_diff_eq!(
-            total_tao_dividends.to_num::<u64>(),
-            pending_tao.to_u64(),
-            epsilon = 1_000
-        );
-    });
+            let total_alpha = alpha_dividends.values().sum::<U96F32>().to_num::<u64>();
+            let total_root = root_alpha_dividends
+                .values()
+                .sum::<U96F32>()
+                .to_num::<u64>();
+            assert_abs_diff_eq!(total_alpha, pending_validator_alpha, epsilon = 1_000);
+            assert_abs_diff_eq!(total_root, pending_root_alpha, epsilon = 1_000);
+        });
+    }
 }
 
 /// Thin ALPHA + large root stake, hotkey not on root: ALPHA must only claim
@@ -2448,34 +2333,60 @@ fn test_calculate_dividend_distribution_total_only_alpha() {
 #[test]
 fn test_calculate_dividend_distribution_no_root_uid_does_not_divert_to_alpha() {
     new_test_ext(1).execute_with(|| {
-        let mut stake_map: BTreeMap<U256, (AlphaBalance, AlphaBalance)> = BTreeMap::new();
-        let mut dividends: BTreeMap<U256, U96F32> = BTreeMap::new();
-
+        let netuid = add_dynamic_network(&U256::from(10), &U256::from(11));
         let pending_validator_alpha = AlphaBalance::from(1_000_000_000_u64);
         let pending_root_alpha = AlphaBalance::from(1_000_000_000_u64);
         let tao_weight: U96F32 = U96F32::from_num(0.18);
 
-        // ~2α / ~4083.7τ root → ~735 weighted root → ~737 eff (Finney-shaped).
+        let ck = U256::from(3);
         let thin = U256::from(1);
         let alpha_stake: u64 = 2_000_000_000;
         let root_stake: u64 = 4_083_700_000_000;
-        stake_map.insert(thin, (alpha_stake.into(), root_stake.into()));
-        dividends.insert(thin, U96F32::from_num(1_000_000_000_u64));
+        register_ok_neuron(netuid, thin, ck, 0);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &thin,
+            &ck,
+            netuid,
+            alpha_stake.into(),
+        );
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &thin,
+            &ck,
+            NetUid::ROOT,
+            root_stake.into(),
+        );
         // Intentionally no root UID for `thin`.
 
         // Peer with only ALPHA and a root UID, same epoch dividend — baseline.
         let peer = U256::from(2);
+        register_ok_neuron(netuid, peer, ck, 0);
         Uids::<Test>::insert(NetUid::ROOT, peer, 0u16);
-        stake_map.insert(peer, (alpha_stake.into(), 0.into()));
-        dividends.insert(peer, U96F32::from_num(1_000_000_000_u64));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &peer,
+            &ck,
+            netuid,
+            alpha_stake.into(),
+        );
 
-        let (alpha_dividends, root_alpha_dividends) =
-            SubtensorModule::calculate_dividend_distribution(
-                pending_validator_alpha,
+        let hotkey_emission = vec![
+            (
+                thin,
+                AlphaBalance::ZERO,
+                AlphaBalance::from(1_000_000_000_u64),
+            ),
+            (
+                peer,
+                AlphaBalance::ZERO,
+                AlphaBalance::from(1_000_000_000_u64),
+            ),
+        ];
+        let (_, (alpha_dividends, root_alpha_dividends)) =
+            SubtensorModule::calculate_dividend_and_incentive_distribution(
+                netuid,
                 pending_root_alpha,
+                pending_validator_alpha,
+                hotkey_emission,
                 tao_weight,
-                stake_map,
-                dividends,
             );
 
         let thin_alpha = alpha_dividends
@@ -2491,14 +2402,11 @@ fn test_calculate_dividend_distribution_no_root_uid_does_not_divert_to_alpha() {
             .copied()
             .unwrap_or(U96F32::from_num(0));
 
-        // No root UID ⇒ no root-basket credit.
         assert_eq!(thin_root.to_num::<u64>(), 0);
 
-        // ALPHA claim is the alpha fraction of eff, not ~50% of the validator pool.
         let weighted_root = U96F32::from_num(root_stake) * tao_weight;
         let eff = U96F32::from_num(alpha_stake) + weighted_root;
         let alpha_frac = U96F32::from_num(alpha_stake) / eff;
-        // peer has alpha_prop=1, thin has alpha_prop=alpha_frac; same D ⇒ shares.
         let expected_thin_share = alpha_frac / (alpha_frac + U96F32::from_num(1));
         let expected_thin_alpha =
             U96F32::from_num(pending_validator_alpha.to_u64()) * expected_thin_share;
@@ -2508,12 +2416,7 @@ fn test_calculate_dividend_distribution_no_root_uid_does_not_divert_to_alpha() {
             expected_thin_alpha.to_num::<u64>(),
             epsilon = 1_000
         );
-        // Must be far below the pre-fix diversion (~half the pool).
-        assert!(
-            thin_alpha.to_num::<u64>() < pending_validator_alpha.to_u64() / 20,
-            "thin α got {} — still diverting ineligible root into ALPHA",
-            thin_alpha.to_num::<u64>()
-        );
+        assert!(thin_alpha.to_num::<u64>() < pending_validator_alpha.to_u64() / 20);
         assert!(peer_alpha > thin_alpha);
     });
 }
@@ -2611,126 +2514,6 @@ fn test_calculate_dividend_and_incentive_distribution_all_to_validators() {
             AlphaBalance::from(dividends_total + incentives_total),
             pending_alpha
         );
-    });
-}
-
-#[test]
-fn test_calculate_dividends_and_incentives() {
-    new_test_ext(1).execute_with(|| {
-        let sn_owner_hk = U256::from(0);
-        let sn_owner_ck = U256::from(1);
-        let netuid = add_dynamic_network(&sn_owner_hk, &sn_owner_ck);
-
-        // Register a single neuron.
-        let hotkey = U256::from(1);
-        let coldkey = U256::from(2);
-        register_ok_neuron(netuid, hotkey, coldkey, 0);
-        // Give non-zero alpha
-        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-            &hotkey,
-            &coldkey,
-            netuid,
-            1.into(),
-        );
-
-        let divdends = AlphaBalance::from(123_456_789);
-        let incentive = AlphaBalance::from(683_051_923);
-        let total_emission = divdends + incentive;
-
-        // Hotkey, Incentive, Dividend
-        let hotkey_emission = vec![(hotkey, incentive, divdends)];
-
-        let (incentives, dividends) =
-            SubtensorModule::calculate_dividends_and_incentives(netuid, hotkey_emission);
-
-        let incentives_total = incentives
-            .values()
-            .copied()
-            .fold(AlphaBalance::ZERO, |acc, x| acc + x);
-        let dividends_total =
-            AlphaBalance::from(dividends.values().sum::<U96F32>().to_num::<u64>());
-
-        assert_eq!(dividends_total + incentives_total, total_emission);
-    });
-}
-
-#[test]
-fn test_calculate_dividends_and_incentives_only_validators() {
-    new_test_ext(1).execute_with(|| {
-        let sn_owner_hk = U256::from(0);
-        let sn_owner_ck = U256::from(1);
-        let netuid = add_dynamic_network(&sn_owner_hk, &sn_owner_ck);
-
-        // Register a single neuron.
-        let hotkey = U256::from(1);
-        let coldkey = U256::from(2);
-        register_ok_neuron(netuid, hotkey, coldkey, 0);
-        // Give non-zero alpha
-        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-            &hotkey,
-            &coldkey,
-            netuid,
-            1.into(),
-        );
-
-        let divdends = AlphaBalance::from(123_456_789);
-        let incentive = AlphaBalance::ZERO;
-
-        // Hotkey, Incentive, Dividend
-        let hotkey_emission = vec![(hotkey, incentive, divdends)];
-
-        let (incentives, dividends) =
-            SubtensorModule::calculate_dividends_and_incentives(netuid, hotkey_emission);
-
-        let incentives_total = incentives
-            .values()
-            .copied()
-            .fold(AlphaBalance::ZERO, |acc, x| acc + x);
-        let dividends_total =
-            AlphaBalance::from(dividends.values().sum::<U96F32>().to_num::<u64>());
-
-        assert_eq!(dividends_total, divdends);
-        assert_eq!(incentives_total, AlphaBalance::ZERO);
-    });
-}
-
-#[test]
-fn test_calculate_dividends_and_incentives_only_miners() {
-    new_test_ext(1).execute_with(|| {
-        let sn_owner_hk = U256::from(0);
-        let sn_owner_ck = U256::from(1);
-        let netuid = add_dynamic_network(&sn_owner_hk, &sn_owner_ck);
-
-        // Register a single neuron.
-        let hotkey = U256::from(1);
-        let coldkey = U256::from(2);
-        register_ok_neuron(netuid, hotkey, coldkey, 0);
-        // Give non-zero alpha
-        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
-            &hotkey,
-            &coldkey,
-            netuid,
-            1.into(),
-        );
-
-        let divdends = AlphaBalance::ZERO;
-        let incentive = AlphaBalance::from(123_456_789);
-
-        // Hotkey, Incentive, Dividend
-        let hotkey_emission = vec![(hotkey, incentive, divdends)];
-
-        let (incentives, dividends) =
-            SubtensorModule::calculate_dividends_and_incentives(netuid, hotkey_emission);
-
-        let incentives_total = incentives
-            .values()
-            .copied()
-            .fold(AlphaBalance::ZERO, |acc, x| acc + x);
-        let dividends_total =
-            AlphaBalance::from(dividends.values().sum::<U96F32>().to_num::<u64>());
-
-        assert_eq!(incentives_total, incentive);
-        assert_eq!(dividends_total, divdends);
     });
 }
 
@@ -5170,5 +4953,184 @@ fn test_nominator_dividends_to_memberless_pool_go_to_owner() {
             netuid,
         );
         assert!(depositor_after > depositor_alpha);
+    });
+}
+
+#[test]
+fn root_parent_childkey_take_is_paid_from_root_pool_without_diluting_alpha() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        add_network(netuid, 1, 0);
+
+        let (alpha_hk, alpha_ck) = (U256::from(10), U256::from(11));
+        let (parent_hk, parent_ck) = (U256::from(20), U256::from(21));
+        let (child_hk, child_ck) = (U256::from(30), U256::from(31));
+        register_ok_neuron(netuid, alpha_hk, alpha_ck, 0);
+        register_ok_neuron(netuid, parent_hk, parent_ck, 0);
+        register_ok_neuron(netuid, child_hk, child_ck, 0);
+        Uids::<Test>::insert(NetUid::ROOT, parent_hk, 0u16);
+
+        // Honest subnet alpha validator vs root-only parent delegating 100% to 0-stake child at 18%.
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &alpha_hk,
+            &alpha_ck,
+            netuid,
+            100_000_000_000_000u64.into(),
+        );
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &parent_hk,
+            &parent_ck,
+            NetUid::ROOT,
+            500_000_000_000_000u64.into(),
+        );
+        mock_set_children_no_epochs(netuid, &parent_hk, &[(u64::MAX, child_hk)]);
+        ChildkeyTake::<Test>::insert(child_hk, netuid, sp_runtime::PerU16::from_percent(18));
+
+        let pending_alpha = AlphaBalance::from(1_000_000_000u64);
+        let pending_root = AlphaBalance::from(400_000_000u64);
+        let tao_weight = U96F32::from_num(0.18);
+        let hotkey_emission = vec![
+            (alpha_hk, AlphaBalance::ZERO, AlphaBalance::from(100_000u64)),
+            (child_hk, AlphaBalance::ZERO, AlphaBalance::from(90_000u64)),
+        ];
+
+        let (_, (alpha_divs, root_divs)) =
+            SubtensorModule::calculate_dividend_and_incentive_distribution(
+                netuid,
+                pending_root,
+                pending_alpha,
+                hotkey_emission.clone(),
+                tao_weight,
+            );
+
+        // Honest alpha validator keeps 100% of `pending_alpha` (zero dilution).
+        assert_abs_diff_eq!(
+            alpha_divs[&alpha_hk].saturating_to_num::<u64>(),
+            pending_alpha.to_u64(),
+            epsilon = 2
+        );
+        // Root parent gets 82% of `pending_root` on its root basket; child gets 18% of `pending_root`
+        // on its subnet-alpha payout path and 0 on root baskets.
+        let parent_root_paid = root_divs[&parent_hk].saturating_to_num::<u64>();
+        let child_paid = alpha_divs[&child_hk].saturating_to_num::<u64>();
+        assert_eq!(
+            root_divs
+                .get(&child_hk)
+                .copied()
+                .unwrap_or_default()
+                .saturating_to_num::<u64>(),
+            0
+        );
+        assert_abs_diff_eq!(
+            parent_root_paid,
+            pending_root.to_u64() * 82 / 100,
+            epsilon = 10_000
+        );
+        assert_abs_diff_eq!(
+            child_paid,
+            pending_root.to_u64() * 18 / 100,
+            epsilon = 10_000
+        );
+        assert_abs_diff_eq!(
+            parent_root_paid + child_paid,
+            pending_root.to_u64(),
+            epsilon = 2
+        );
+
+        // Even with 1 rao of own alpha on the child, parent's root-derived take stays on the root pool.
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &child_hk,
+            &child_ck,
+            netuid,
+            1u64.into(),
+        );
+        let (_, (alpha_divs_dust, root_divs_dust)) =
+            SubtensorModule::calculate_dividend_and_incentive_distribution(
+                netuid,
+                pending_root,
+                pending_alpha,
+                hotkey_emission.clone(),
+                tao_weight,
+            );
+        assert_abs_diff_eq!(
+            alpha_divs_dust[&alpha_hk].saturating_to_num::<u64>(),
+            pending_alpha.to_u64(),
+            epsilon = 2
+        );
+        assert_abs_diff_eq!(
+            root_divs_dust[&parent_hk].saturating_to_num::<u64>()
+                + alpha_divs_dust[&child_hk].saturating_to_num::<u64>(),
+            pending_root.to_u64(),
+            epsilon = 2
+        );
+
+        // Removing parent's root UID makes its root-derived take ineligible for both pools.
+        Uids::<Test>::remove(NetUid::ROOT, parent_hk);
+        let (_, (alpha_divs2, root_divs2)) =
+            SubtensorModule::calculate_dividend_and_incentive_distribution(
+                netuid,
+                pending_root,
+                pending_alpha,
+                hotkey_emission,
+                tao_weight,
+            );
+        assert_abs_diff_eq!(
+            alpha_divs2[&alpha_hk].saturating_to_num::<u64>(),
+            pending_alpha.to_u64(),
+            epsilon = 2
+        );
+        assert_eq!(alpha_divs2[&child_hk].saturating_to_num::<u64>(), 0);
+        assert_eq!(root_divs2[&parent_hk].saturating_to_num::<u64>(), 0);
+
+        // Live-path coverage for a non-root-UID validator with thin alpha + large root stake:
+        // its own root stake must not divert into `pending_alpha` either.
+        let (thin_hk, thin_ck) = (U256::from(40), U256::from(41));
+        register_ok_neuron(netuid, thin_hk, thin_ck, 0);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &thin_hk,
+            &thin_ck,
+            netuid,
+            2_000_000_000u64.into(),
+        );
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &thin_hk,
+            &thin_ck,
+            NetUid::ROOT,
+            4_083_700_000_000u64.into(),
+        );
+        let (_, (alpha_thin, root_thin)) =
+            SubtensorModule::calculate_dividend_and_incentive_distribution(
+                netuid,
+                pending_root,
+                pending_alpha,
+                vec![
+                    (alpha_hk, AlphaBalance::ZERO, AlphaBalance::from(100_000u64)),
+                    (thin_hk, AlphaBalance::ZERO, AlphaBalance::from(100_000u64)),
+                ],
+                tao_weight,
+            );
+        assert_eq!(root_thin[&thin_hk].saturating_to_num::<u64>(), 0);
+        assert!(alpha_thin[&thin_hk].saturating_to_num::<u64>() < pending_alpha.to_u64() / 20);
+
+        // Dust conservation: fractional root childkey take < 1 rao floors to 0 before merging
+        // with fractional alpha payout, so `root_paid == false` never over-mints when recycled.
+        Uids::<Test>::insert(NetUid::ROOT, parent_hk, 0u16);
+        let (_, (alpha_dust, root_dust)) =
+            SubtensorModule::calculate_dividend_and_incentive_distribution(
+                netuid,
+                AlphaBalance::from(1u64),
+                AlphaBalance::from(1u64),
+                vec![
+                    (alpha_hk, AlphaBalance::ZERO, AlphaBalance::from(1u64)),
+                    (child_hk, AlphaBalance::ZERO, AlphaBalance::from(1u64)),
+                ],
+                tao_weight,
+            );
+        let total_rao_paid = alpha_dust
+            .values()
+            .chain(root_dust.values())
+            .map(|v| v.saturating_to_num::<u64>())
+            .sum::<u64>();
+        assert!(total_rao_paid <= 2);
     });
 }

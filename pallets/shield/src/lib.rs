@@ -129,6 +129,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type NextKeyExpiresAt<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
 
+    /// Block number of the last `announce_next_key` inherent to enforce once-per-block execution.
+    #[pallet::storage]
+    pub type LastAnnouncedBlock<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
+
     /// Stores whether some migration has been run.
     #[pallet::storage]
     pub type HasMigrationRun<T: Config> =
@@ -283,6 +287,10 @@ pub mod pallet {
 
             let author = T::FindAuthors::find_current_author().ok_or(Error::<T>::Unreachable)?;
             let now = <frame_system::Pallet<T>>::block_number();
+            ensure!(
+                LastAnnouncedBlock::<T>::get() != Some(now),
+                Error::<T>::Unreachable
+            );
 
             // 1. CurrentKey ← PendingKey
             if let Some(pending_key) = PendingKey::<T>::take() {
@@ -329,6 +337,8 @@ pub mod pallet {
             } else {
                 NextKeyExpiresAt::<T>::kill();
             }
+
+            LastAnnouncedBlock::<T>::put(now);
 
             Ok(())
         }
@@ -671,9 +681,11 @@ impl<T: Config> Pallet<T> {
             return None;
         }
 
-        ExtrinsicOf::<Block>::decode(&mut &plaintext[..]).inspect_err(
-            |e| log::debug!(target: LOG_TARGET, "Failed to decode shielded transaction: {:?}", e),
-        ).ok()
+        <ExtrinsicOf<Block> as codec::DecodeAll>::decode_all(&mut &plaintext[..])
+            .inspect_err(|e| {
+                log::debug!(target: LOG_TARGET, "Failed to decode shielded transaction: {:?}", e)
+            })
+            .ok()
     }
 }
 

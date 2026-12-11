@@ -144,23 +144,8 @@ pub fn fee_weight_cap_459(call: &RuntimeCall) -> Option<Weight> {
 /// Number of `StakingHotkeys` walks the declaration of `call` includes.
 fn staking_walks(call: &RuntimeCall) -> u64 {
     match call {
-        RuntimeCall::SubtensorModule(
-            SubtensorCall::remove_stake { .. }
-            | SubtensorCall::remove_stake_limit { .. }
-            | SubtensorCall::remove_stake_full_limit { .. }
-            | SubtensorCall::move_stake { .. }
-            | SubtensorCall::move_stake_limit { .. }
-            | SubtensorCall::transfer_stake { .. }
-            | SubtensorCall::transfer_stake_and_hotkey { .. }
-            | SubtensorCall::swap_stake { .. }
-            | SubtensorCall::swap_stake_limit { .. },
-        ) => 1,
-        RuntimeCall::SubtensorModule(
-            SubtensorCall::unstake_all { .. } | SubtensorCall::unstake_all_alpha { .. },
-        ) => {
-            // Match unstake_all_worst_case_work exactly, including small networks.
-            u64::from(pallet_subtensor::TotalNetworks::<Runtime>::get())
-                .min(u64::from(pallet_subtensor::MAX_UNSTAKE_ALL_LEGS))
+        RuntimeCall::SubtensorModule(subtensor_call) => {
+            pallet_subtensor::Pallet::<Runtime>::declared_staking_hotkeys_walks(subtensor_call)
         }
         _ => 0,
     }

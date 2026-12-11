@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 503,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v503-upgrade/page.tsx",
+  "public_path": "/releases/v503-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "sudo signers"
+  ],
+  "summary": "V503 raises the runtime spec version from 502 to 503 and keeps transaction version 3. V503 adds the Lending pallet at index 35 with shorts, longs that keep the borrowed TAO, and buying longs on subnet alpha, each with its own root switch that starts off, plus a LendingRuntimeApi and 13 calls (see the V503 Lending guide). Refresh runtime metadata and rebuild signing payloads after activation, and regenerate and review pending root parameter proposals before approving."
+}

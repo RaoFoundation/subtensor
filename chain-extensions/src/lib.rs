@@ -681,6 +681,8 @@ where
 
         match func_id {
             FunctionId::GetStakeInfoForHotkeyColdkeyNetuidV1 => {
+                env.charge_weight(T::DbWeight::get().reads(11))?;
+
                 let (hotkey, coldkey, netuid): (T::AccountId, T::AccountId, NetUid) = env
                     .read_as()
                     .map_err(|_| DispatchError::Other("Failed to decode input parameters"))?;
@@ -698,6 +700,8 @@ where
                 Ok(RetVal::Converging(Output::Success as u32))
             }
             FunctionId::GetSubnetRegistrationStateV1 => {
+                env.charge_weight(T::DbWeight::get().reads(2))?;
+
                 let netuid: NetUid = env
                     .read_as()
                     .map_err(|_| DispatchError::Other("Failed to decode input parameters"))?;
@@ -715,6 +719,8 @@ where
                 Ok(RetVal::Converging(Output::Success as u32))
             }
             FunctionId::GetColdkeyLockV1 => {
+                env.charge_weight(T::DbWeight::get().reads(8))?;
+
                 let (coldkey, netuid): (T::AccountId, NetUid) = env
                     .read_as()
                     .map_err(|_| DispatchError::Other("Failed to decode input parameters"))?;
@@ -766,9 +772,27 @@ where
 
                 Ok(RetVal::Converging(Output::Success as u32))
             }
-            FunctionId::AddStakeV1 => {
-                let origin = RawOrigin::Signed(env.caller());
-                Self::dispatch_add_stake_v1(env, origin)
+            FunctionId::GetAlphaPriceV1 => {
+                env.charge_weight(T::DbWeight::get().reads(4))?;
+
+                let netuid: NetUid = env
+                    .read_as()
+                    .map_err(|_| DispatchError::Other("Failed to decode input parameters"))?;
+
+                let current_alpha_price =
+                    <pallet_subtensor_swap::Pallet<T> as SwapHandler>::current_alpha_price(
+                        netuid.into(),
+                    );
+
+                let price = current_alpha_price.saturating_mul(U64F64::from_num(1_000_000_000));
+                let price: u64 = price.saturating_to_num();
+
+                let encoded_result = price.encode();
+
+                env.write_output(&encoded_result)
+                    .map_err(|_| DispatchError::Other("Failed to write output"))?;
+
+                Ok(RetVal::Converging(Output::Success as u32))
             }
 
             // Calling a contract does not authorize it to act as its caller.
@@ -787,6 +811,13 @@ where
             | FunctionId::CallerSetColdkeyAutoStakeHotkeyV1
             | FunctionId::CallerAddProxyV1
             | FunctionId::CallerRemoveProxyV1 => Err(DispatchError::BadOrigin),
+
+            _ if env.is_read_only() => Err(pallet_contracts::Error::<T>::StateChangeDenied.into()),
+
+            FunctionId::AddStakeV1 => {
+                let origin = RawOrigin::Signed(env.caller());
+                Self::dispatch_add_stake_v1(env, origin)
+            }
 
             FunctionId::RemoveStakeV1 => {
                 let origin = RawOrigin::Signed(env.caller());
@@ -843,26 +874,6 @@ where
             FunctionId::RemoveProxyV1 => {
                 let origin = RawOrigin::Signed(env.caller());
                 Self::dispatch_remove_proxy_v1(env, origin)
-            }
-            FunctionId::GetAlphaPriceV1 => {
-                let netuid: NetUid = env
-                    .read_as()
-                    .map_err(|_| DispatchError::Other("Failed to decode input parameters"))?;
-
-                let current_alpha_price =
-                    <pallet_subtensor_swap::Pallet<T> as SwapHandler>::current_alpha_price(
-                        netuid.into(),
-                    );
-
-                let price = current_alpha_price.saturating_mul(U64F64::from_num(1_000_000_000));
-                let price: u64 = price.saturating_to_num();
-
-                let encoded_result = price.encode();
-
-                env.write_output(&encoded_result)
-                    .map_err(|_| DispatchError::Other("Failed to write output"))?;
-
-                Ok(RetVal::Converging(Output::Success as u32))
             }
             FunctionId::RecycleAlphaV1 => {
                 let weight =
@@ -995,6 +1006,7 @@ where
     T: pallet_contracts::Config,
 {
     fn func_id(&self) -> u16;
+    fn is_read_only(&mut self) -> bool;
     fn charge_weight(&mut self, weight: Weight) -> Result<(), DispatchError>;
     fn read_as<U: Decode + MaxEncodedLen>(&mut self) -> Result<U, DispatchError>;
     fn write_output(&mut self, data: &[u8]) -> Result<(), DispatchError>;
@@ -1033,6 +1045,10 @@ where
 {
     fn func_id(&self) -> u16 {
         self.env.func_id()
+    }
+
+    fn is_read_only(&mut self) -> bool {
+        self.env.ext().is_read_only()
     }
 
     fn charge_weight(&mut self, weight: Weight) -> Result<(), DispatchError> {

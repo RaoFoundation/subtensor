@@ -23,12 +23,23 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v502',
+    tag: 'v503',
     date: 'Proposed',
-    title: 'Runtime',
+    title: 'Runtime and Python SDK',
     summary:
-      'Raises the runtime spec to 502 and adds the Lending pallet for shorts, longs, and ' +
-      'buying longs on subnet alpha, all switched off at launch.',
+      'Raises the runtime spec from 502 to 503 and introduces Lending for shorts, longs, and ' +
+      'buying longs on subnet alpha, all switched off at launch. Ships Python SDK 11.3.13 / ' +
+      'bittensor-core 0.1.20.',
+    href: '/releases/v503-upgrade',
+  },
+  {
+    tag: 'v502',
+    date: 'Released',
+    title: 'Runtime Hardening',
+    summary:
+      'Raises the runtime spec to 502 (transaction_version 3) with runtime hardening across ' +
+      'transaction validation, staking, swaps, crowdloans, commitments, and EVM and contract ' +
+      'metering.',
     href: '/releases/v502-upgrade',
   },
   {

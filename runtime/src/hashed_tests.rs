@@ -1795,3 +1795,60 @@ mod composable_accounts {
         });
     }
 }
+
+#[test]
+fn bare_inherents_and_unvalidated_bare_calls_are_rejected_by_construction() {
+    use frame_support::traits::fungible::Mutate;
+    use sp_runtime::transaction_validity::{TransactionValidityError, UnknownTransaction};
+
+    ext().execute_with(|| {
+        System::initialize(&1, &H256::zero(), &sp_runtime::Digest::default());
+        let pair = sr25519::Pair::from_seed(&[7u8; 32]);
+        let who: AccountId = pair.public().into();
+        assert!(Balances::mint_into(&who, TaoBalance::new(10_000_000_000u64)).is_ok());
+
+        let announce = UncheckedExtrinsic::new_bare(RuntimeCall::MevShield(
+            pallet_shield::Call::announce_next_key { enc_key: None },
+        ));
+        let swap_bare = UncheckedExtrinsic::new_bare(RuntimeCall::SubtensorModule(
+            pallet_subtensor::Call::swap_coldkey {
+                destination_coldkey: AccountId::new([2u8; 32]),
+            },
+        ));
+        let batch_bare = UncheckedExtrinsic::new_bare(RuntimeCall::Utility(
+            pallet_subtensor_utility::Call::batch { calls: vec![] },
+        ));
+        let signed_remark = legacy(
+            &pair,
+            RuntimeCall::System(SystemCall::remark { remark: vec![] }),
+        );
+
+        assert!(!hashed_extrinsic::is_unshieldable_tx(&announce));
+        assert!(!hashed_extrinsic::is_unshieldable_tx(&swap_bare));
+        assert!(!hashed_extrinsic::is_unshieldable_tx(&batch_bare));
+        assert!(hashed_extrinsic::is_unshieldable_tx(&signed_remark));
+
+        assert_eq!(
+            Executive::apply_extrinsic(UncheckedExtrinsic::new_bare(RuntimeCall::Timestamp(
+                pallet_timestamp::Call::set { now: 0 }
+            ))),
+            Ok(Ok(()))
+        );
+        assert_eq!(Executive::apply_extrinsic(signed_remark), Ok(Ok(())));
+
+        for bare in [swap_bare, batch_bare] {
+            assert_eq!(
+                Executive::apply_extrinsic(bare),
+                Err(TransactionValidityError::Unknown(
+                    UnknownTransaction::NoUnsignedValidator
+                ))
+            );
+        }
+        assert_eq!(
+            Executive::apply_extrinsic(announce),
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::BadMandatory
+            ))
+        );
+    });
+}

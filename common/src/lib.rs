@@ -29,6 +29,7 @@ mod currency;
 mod evm_context;
 mod pq_signature;
 mod proxy;
+pub mod small_order;
 mod transaction_error;
 
 /// Balance of an account.
