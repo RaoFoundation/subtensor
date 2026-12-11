@@ -135,6 +135,8 @@ class SubtensorModule:
     BasketSellBasis = Item('SubtensorModule', 'BasketSellBasis', 'u64')
     BasketSellBasisTotal = Item('SubtensorModule', 'BasketSellBasisTotal', 'u64')
     BasketExtractedTao = Item('SubtensorModule', 'BasketExtractedTao', 'TaoBalance')
+    BasketCapDeferredAlpha = Item('SubtensorModule', 'BasketCapDeferredAlpha', 'AlphaBalance')
+    BasketCapDeferredAlphaTotal = Item('SubtensorModule', 'BasketCapDeferredAlphaTotal', 'AlphaBalance')
     SubnetRootSellTao = Item('SubtensorModule', 'SubnetRootSellTao', 'TaoBalance')
     SubnetAlphaIn = Item('SubtensorModule', 'SubnetAlphaIn', 'AlphaBalance')
     SubnetAlphaOut = Item('SubtensorModule', 'SubnetAlphaOut', 'AlphaBalance')
