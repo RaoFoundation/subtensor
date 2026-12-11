@@ -44,11 +44,12 @@
 //! block that the hash of the parent block decides at that block ([`schedule`]). No one
 //! knows the block ahead of time.
 //!
-//! The pallet keeps a slow buy-back price average for dissolution settlement and no pool of
-//! its own. Inside lending the price is the pool's spot price and the swap's own simulation;
-//! a dissolution settles shorts at their subnet's slow buy-back price. The pallet reads the
-//! live pool from `pallet_subtensor`, and trades through its swap, so every quote and
-//! every execution uses the one curve the chain trades on.
+//! The pallet keeps a slow buy-back price average for dissolution settlement, a separate
+//! slow cover price for short opens (half-life 25 blocks), and no pool of its own. Inside
+//! lending the price is the pool's spot price and the swap's own simulation; a dissolution
+//! settles shorts at their subnet's slow buy-back price. The pallet reads the live pool
+//! from `pallet_subtensor`, and trades through its swap, so every quote and every
+//! execution uses the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
 //!   below;
@@ -258,6 +259,9 @@ pub mod pallet {
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The slow average unclamped spot price used by a subnet's shorts at dissolution.
+    /// Seeded from the live pool spot (`spot_price`), not from the emission-clamped
+    /// `SubnetMovingPrice`, then stepped with the same factor as that moving price while
+    /// shorts remain open.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
@@ -266,6 +270,14 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
+    /// Slow spot price used only for short cover at open: half-life 25 blocks (~5 minutes).
+    /// Seeded from the live pool spot at the start of a block the first time a subnet is
+    /// recorded, then stepped each block in the lending hook before any extrinsic. Cover
+    /// uses `max(start-of-block spot, this)`. Not [`ShortSettlePrice`] and not
+    /// `SubnetMovingPrice`. Decided by Jacob on 2026-12-10.
+    #[pallet::storage]
+    pub type ShortSlowPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
+
     /// Minted alpha that defaulted minted shorts could not buy back, in rao. It stays in the
     /// subnet's alpha issuance and is never burned. A lift-funded short adds nothing: it
     /// minted nothing.
@@ -273,9 +285,23 @@ pub mod pallet {
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The proceeds of the open shorts of a subnet, in rao TAO: the sum of their stored `P`.
-    /// The open-interest cap reads it.
+    /// The open-interest cap reads it with [`ShortLiftTotal`] and
+    /// [`ShortClosedCountedThisBlock`].
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The lifted TAO of the open shorts of a subnet, in rao: the sum of their stored `L`.
+    /// Zero for every minted short. The open-interest cap counts it with the proceeds
+    /// (Jacob, 2026-12-10: L + P toward the 1% limit).
+    #[pallet::storage]
+    pub type ShortLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The counted amount (`L + P`) of shorts closed in the current block, in rao TAO.
+    /// The open-interest cap still counts it until the next block, so a close cannot free
+    /// room for a reopen in the same block (Igor / Jacob, 2026-12-10). Cleared at the
+    /// start of every block in the lending hook.
+    #[pallet::storage]
+    pub type ShortClosedCountedThisBlock<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The lifted TAO of the open longs of a subnet, in rao: the sum of their stored `L`. The
     /// lift cap reads it.
@@ -614,8 +640,9 @@ pub mod pallet {
         /// The position is below `min_notional`: a short's size at the spot price of the
         /// start of the block, a long's lifted TAO.
         BelowMinNotional,
-        /// The open would take the proceeds of the subnet's shorts past
-        /// `max_short_share_bps` of its pool TAO at the start of the block, less the
+        /// The open would take the counted amount of the subnet's shorts (each short's
+        /// lifted TAO plus its proceeds, including shorts closed earlier in this block)
+        /// past `max_short_share_bps` of its pool TAO at the start of the block, less the
         /// proceeds of this short.
         ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
@@ -700,6 +727,8 @@ pub mod pallet {
         /// their storage access (`Self::block_start_weight`). The hook has no upper bound
         /// fixed in advance: its weight follows the positions that fire.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
+            // Room freed by closes in the previous block is available from this block.
+            Self::clear_short_closed_counted_this_block();
             let short_settle_price = Self::update_short_settle_prices();
             let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);

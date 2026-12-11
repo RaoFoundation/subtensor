@@ -692,6 +692,9 @@ fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot()
                 (open_for(index, netuid, lift, 6_000 * RAO), lift)
             })
             .collect();
+        // Thirty lift shorts would exceed the 1% L+P open-interest cap; this case is about
+        // dissolution settlement, not the cap.
+        uncap(netuid);
         let shorters: Vec<U256> = (0..30).map(trader).collect();
         for who in &shorters {
             assert_ok!(Lending::open_short(

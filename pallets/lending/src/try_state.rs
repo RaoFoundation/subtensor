@@ -12,7 +12,6 @@
 //! accrued past its subnet's sums.
 
 use alloc::collections::BTreeMap;
-use codec::Encode;
 use frame_support::ensure;
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_runtime::{SaturatedConversion, TryRuntimeError};
@@ -24,10 +23,11 @@ use subtensor_runtime_common::Token;
 use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    Schedule, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
+    Schedule, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
-    schedule::{Lane, ticket},
+    schedule::Lane,
     types::Side,
 };
 
@@ -59,15 +59,19 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Invariants 1 and 2: per subnet, the sum of `q` over its open shorts is
-    /// `SyntheticOutstanding` and the sum of their stored `P` is `ShortProceedsTotal`.
+    /// `SyntheticOutstanding`, the sum of their stored `P` is `ShortProceedsTotal`, and the
+    /// sum of their stored `L` is `ShortLiftTotal`.
     fn check_books() -> Result<(), TryRuntimeError> {
         let mut minted = BTreeMap::<NetUid, u128>::new();
         let mut proceeds = BTreeMap::<NetUid, u128>::new();
+        let mut short_lifted = BTreeMap::<NetUid, u128>::new();
         for (netuid, _, pos) in Positions::<T>::iter() {
             let q = minted.entry(netuid).or_default();
             *q = q.saturating_add(u128::from(pos.q));
             let p = proceeds.entry(netuid).or_default();
             *p = p.saturating_add(u128::from(pos.proceeds));
+            let l = short_lifted.entry(netuid).or_default();
+            *l = l.saturating_add(u128::from(pos.lifted_tao));
             ensure!(
                 pos.kind == crate::types::ShortKind::Lift || pos.lifted_tao == 0,
                 "2: a minted short has lifted TAO"
@@ -77,6 +81,9 @@ impl<T: Config> Pallet<T> {
             .map(|(netuid, total)| (netuid, u128::from(total)))
             .collect();
         let stored_proceeds: BTreeMap<NetUid, u128> = ShortProceedsTotal::<T>::iter()
+            .map(|(netuid, total)| (netuid, u128::from(total)))
+            .collect();
+        let stored_short_lifted: BTreeMap<NetUid, u128> = ShortLiftTotal::<T>::iter()
             .map(|(netuid, total)| (netuid, u128::from(total)))
             .collect();
         for netuid in minted.keys().chain(stored_minted.keys()) {
@@ -91,6 +98,13 @@ impl<T: Config> Pallet<T> {
                 proceeds.get(netuid).copied().unwrap_or(0)
                     == stored_proceeds.get(netuid).copied().unwrap_or(0),
                 "2: ShortProceedsTotal is not the sum of the shorts' proceeds"
+            );
+        }
+        for netuid in short_lifted.keys().chain(stored_short_lifted.keys()) {
+            ensure!(
+                short_lifted.get(netuid).copied().unwrap_or(0)
+                    == stored_short_lifted.get(netuid).copied().unwrap_or(0),
+                "2b: ShortLiftTotal is not the sum of the shorts' lifted TAO"
             );
         }
         // Invariant 1 of the longs: per subnet, the sum of `L` over its open longs is
@@ -284,11 +298,10 @@ impl<T: Config> Pallet<T> {
                 window == expected,
                 "10: schedule entry is not in the window of its position"
             );
-            ensure!(
-                who.using_encoded(|who| ticket(lane, window, side, netuid, who))
-                    == u64::from_be_bytes(place),
-                "10: schedule entry is not at the place of its ticket"
-            );
+            // Ticket includes the parent hash at schedule time, so it cannot be recomputed
+            // here. The stored place is the ticket; uniqueness of (lane, window, who) is
+            // enough.
+            let _ = place;
         }
         let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
             (

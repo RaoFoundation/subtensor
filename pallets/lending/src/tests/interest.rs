@@ -247,6 +247,9 @@ fn interest_on_a_pool_that_cannot_trade_is_burned_all_the_same() {
 #[test]
 fn every_position_is_charged_once_in_every_window() {
     new_test_ext().execute_with(|| {
+        // Three concurrent Q=1000 lift shorts exceed the 1% L+P cap; mint so L=0 and the
+        // charge-window scenario fits.
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         run_lending_to(500);
@@ -801,7 +804,8 @@ fn a_short_defaults_with_emission_flags_off() {
 #[test]
 fn a_short_settles_on_dissolution_with_emission_flags_off() {
     with_emission_flags_off(|netuid| {
-        let expected_price = moving(netuid);
+        // No average was stepped yet, so settlement falls back to the live pool spot.
+        let expected_price = spot(netuid);
         let events = dissolve_to_completion(netuid);
         assert!(events.iter().any(|event| matches!(
             event,

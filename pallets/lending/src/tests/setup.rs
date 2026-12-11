@@ -42,8 +42,8 @@ pub use crate::schedule::{END_SET_BLOCKS, Lane};
 pub use crate::types::Side;
 use crate::{
     BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
-    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal,
-    SyntheticOutstanding,
+    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortLiftTotal,
+    ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
     positions::{CloseBy, Closed},
@@ -151,8 +151,8 @@ pub fn begin_block_on(netuid: NetUid) {
     Lending::record_block_start_pool(netuid, System::block_number());
 }
 
-/// The moving price of `netuid`: the deregistration ranking reads it, and it seeds the
-/// price at which a dissolution settles the subnet's shorts.
+/// The moving price of `netuid`: the deregistration ranking reads it. Dissolution
+/// settlement no longer seeds from it; shorts use the live pool spot instead.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }
@@ -1003,8 +1003,11 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
         || SyntheticOutstanding::<Test>::contains_key(netuid)
         || crate::ShortSettlePrice::<Test>::contains_key(netuid)
         || crate::ShortSettleAlpha::<Test>::contains_key(netuid)
+        || crate::ShortSlowPrice::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)
         || ShortProceedsTotal::<Test>::contains_key(netuid)
+        || ShortLiftTotal::<Test>::contains_key(netuid)
+        || crate::ShortClosedCountedThisBlock::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)
         || LongCollateralTotal::<Test>::contains_key(netuid)
         || crate::BlockStartPools::<Test>::contains_key(netuid)
@@ -1067,9 +1070,11 @@ pub fn assert_invariants() {
     }
     let mut minted = std::collections::BTreeMap::<NetUid, u64>::new();
     let mut proceeds = std::collections::BTreeMap::<NetUid, u64>::new();
+    let mut short_lifted = std::collections::BTreeMap::<NetUid, u64>::new();
     for (netuid, who, pos) in Positions::<Test>::iter() {
         *minted.entry(netuid).or_default() += pos.q;
         *proceeds.entry(netuid).or_default() += pos.proceeds;
+        *short_lifted.entry(netuid).or_default() += pos.lifted_tao;
         assert_eq!(
             balance(&Lending::custody_of(&who, netuid, pos.opened_at)),
             pos.custody_books(),
@@ -1088,6 +1093,13 @@ pub fn assert_invariants() {
             total,
             proceeds.get(&netuid).copied().unwrap_or(0),
             "invariant 2 on {netuid:?}"
+        );
+    }
+    for (netuid, total) in ShortLiftTotal::<Test>::iter() {
+        assert_eq!(
+            total,
+            short_lifted.get(&netuid).copied().unwrap_or(0),
+            "invariant 2b on {netuid:?}"
         );
     }
 }

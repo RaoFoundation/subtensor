@@ -22,7 +22,8 @@ use subtensor_runtime_common::{NetUid, Token};
 use crate::{
     BuyLongPositions, Config, Error, HolderPositions, IsBuyLongingEnabled, IsLongingEnabled,
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
-    Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    Positions, ResidualAlpha, ShortClosedCountedThisBlock, ShortLiftTotal, ShortParamsStore,
+    ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
     params::{LendingParams, LongParams, ShortParams},
     positions::CloseBy,
@@ -54,7 +55,7 @@ pub struct LongParamsView {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("cdc83fbb1056905c")]
+#[freeze_struct("8e274925391789e0")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -71,7 +72,8 @@ pub struct MarketView {
     pub short_proceeds_total: u64,
     /// The largest proceeds one more short can add under the open-interest cap, in rao TAO:
     /// `p` with `total + p <= share * (pool_tao - p)`. The swap fee of the sale lowers it a
-    /// little further.
+    /// little further. `total` is open shorts' `P + L` plus shorts closed earlier in this
+    /// block.
     pub cap_room: u64,
     /// The stakers' yearly yield `y`, in bps.
     pub staker_yield_bps: u32,
@@ -266,6 +268,9 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
         let short_proceeds_total = ShortProceedsTotal::<T>::get(netuid);
+        let short_counted = short_proceeds_total
+            .saturating_add(ShortLiftTotal::<T>::get(netuid))
+            .saturating_add(ShortClosedCountedThisBlock::<T>::get(netuid));
         let long_lift_total = LongLiftTotal::<T>::get(netuid);
         let staker_yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
         let base_rate_bps = lending.base_rate_bps(staker_yield_bps);
@@ -276,7 +281,7 @@ impl<T: Config> Pallet<T> {
             synthetic_outstanding: SyntheticOutstanding::<T>::get(netuid),
             residual_alpha: ResidualAlpha::<T>::get(netuid),
             short_proceeds_total,
-            cap_room: Self::cap_room(pool_tao, short_proceeds_total, short.max_short_share_bps),
+            cap_room: Self::cap_room(pool_tao, short_counted, short.max_short_share_bps),
             staker_yield_bps,
             base_rate_bps,
             long_lift_total,
@@ -502,14 +507,18 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// What `open_short(netuid, q, ..)` would do on the pool as it is now, or the error it
-    /// would fail with before it reads the caller: the checks on the switch, the subnet,
-    /// the size, the supply cap, the minimum size and the open-interest cap. The sale is
-    /// run and rolled back.
+    /// What `open_short(netuid, q, ..)` would do, or the error it would fail with before it
+    /// reads the caller: the checks on the switch, the subnet, the size, the supply cap,
+    /// the minimum size and the open-interest cap. The checks read the same start-of-block
+    /// pool the open reads (spot, slow cover price, and the 1% L+P limit). The sale is run
+    /// and rolled back.
     pub fn quote_open_short(netuid: NetUid, q: u64) -> Result<OpenQuote, DispatchError> {
         with_transaction(|| {
             let quote = (|| {
                 Self::ensure_open_allowed(netuid)?;
+                // Same pool the open's checks read: a trade earlier in this block must not
+                // move the preview's size, cover, or open-interest cap.
+                let pool = Self::block_start_pool(netuid).ok_or(Error::<T>::ShortingDisabled)?;
                 let sale = Self::fund_and_check(
                     netuid,
                     crate::ShortFunding::<T>::get(),
@@ -517,7 +526,7 @@ impl<T: Config> Pallet<T> {
                     0,
                     &ShortParamsStore::<T>::get(),
                     &LendingParamsStore::<T>::get(),
-                    &Self::live_pool(netuid),
+                    &pool,
                 )?;
                 let cover = sale.cover.ok_or(Error::<T>::Overflow)?;
                 Ok(OpenQuote {

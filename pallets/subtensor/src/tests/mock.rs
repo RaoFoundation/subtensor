@@ -369,9 +369,9 @@ parameter_types! {
 
 pub struct MockHotkeyOwnerPolicy;
 impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
-    fn allows_owner(coldkey: &U256, hotkey: &U256) -> bool {
-        let protected = ProtectedOwnerAccounts::get();
-        !protected.contains(hotkey) || protected.contains(coldkey)
+    fn allows_owner(_coldkey: &U256, _hotkey: &U256) -> bool {
+        // Mirrors runtime: any coldkey may own any hotkey. Coldkey swaps stay gated.
+        true
     }
     fn allows_coldkey_swap(old: &U256, new: &U256) -> bool {
         let protected = ProtectedOwnerAccounts::get();
