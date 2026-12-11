@@ -1,0 +1,8 @@
+{
+  "kind": "runtime",
+  "spec_version": 505,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v505-upgrade/page.tsx",
+  "public_path": "/releases/v505-upgrade",
+  "audiences": ["node operators", "wallets and indexers", "Lending users"],
+  "summary": "V505 includes the Lending pallet, proxied MEV Shield, sponsored proxy fees, and fixes for root claim previews and runtime Wasm validation. Transaction version stays at 3. Refresh runtime metadata and rebuild signing payloads prepared before the upgrade."
+}
