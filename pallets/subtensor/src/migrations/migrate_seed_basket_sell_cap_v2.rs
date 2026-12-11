@@ -143,7 +143,7 @@ pub mod seed_basket_sell_cap_v2 {
                             .saturating_add(BasketLiveAlpha::<T>::get(&hotkey, netuid));
                     }
                     // Pending-only funds (no shares row) still contribute.
-                    for (hotkey, pending_netuid) in PendingBasketDeposits::<T>::iter() {
+                    for (hotkey, pending_netuid, _pending) in PendingBasketDeposits::<T>::iter() {
                         if pending_netuid != netuid || seen.contains(&hotkey) {
                             continue;
                         }

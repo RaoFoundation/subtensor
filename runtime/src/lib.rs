@@ -3284,12 +3284,17 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
         fn params() -> pallet_lending::views::ParamsView {
             Lending::params_view()
         }
 
-        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
+        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketViewV1> {
+            Lending::market_view(netuid).map(Into::into)
+        }
+
+        fn market_v2(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
             Lending::market_view(netuid)
         }
 

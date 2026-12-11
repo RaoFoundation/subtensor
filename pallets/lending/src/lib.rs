@@ -6,8 +6,9 @@
 //! A short sells alpha into the subnet's pool and locks the proceeds and the holder's
 //! collateral in a custody account. It owes the alpha back and pays interest on its opening
 //! TAO value (the sale proceeds `P`): the interest is taken from the collateral and burned
-//! as TAO, and the pool is not touched. Live spot does not set the interest. It ends by a
-//! close, an expiry, a default or the dissolution of its subnet.
+//! as TAO, and the pool is not touched. The rate stretches with the slow cover price
+//! (`ShortSlowPrice`), not with live one-block spot. It ends by a close, an expiry, a
+//! default or the dissolution of its subnet.
 //!
 //! A short gets the alpha it sells in one of two ways, which root chooses for new opens
 //! ([`ShortFunding`]). A lift-funded short, the default, lifts the alpha and TAO in the
@@ -282,9 +283,10 @@ pub mod pallet {
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The slow average unclamped spot price used at dissolution for shorts and longs.
-    /// Seeded from the live pool spot (`spot_price`), not from the emission-clamped
-    /// `SubnetMovingPrice`, then stepped with the same factor as that moving price while
-    /// any position remains open; frozen while the subnet is dissolving.
+    /// Seeded from [`ShortSlowPrice`] when that average is already populated, else from the
+    /// live pool spot (`spot_price`), never from the emission-clamped `SubnetMovingPrice`,
+    /// then stepped with the same factor as that moving price while any position remains
+    /// open; frozen while the subnet is dissolving.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
@@ -338,24 +340,6 @@ pub mod pallet {
     #[pallet::storage]
     pub type LongCollateralTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// Cumulative alpha a long has already returned to the pool via interest sales, in rao.
-    /// Keyed by `(netuid, side, who)` so a regular long and a buying long on the same
-    /// subnet keep independent books (Jacob review #1 on PR #3444). The long anti-squeeze
-    /// cap (Karl / Jacob, 2026-12-10–11) counts it toward the originally removed lifted
-    /// alpha, with the alpha restored at close, default, expiry or deregistration. Cleared
-    /// when that position ends. Coldkey swap moves the entry with the position.
-    #[pallet::storage]
-    pub type LongInterestAlphaSold<T: Config> = StorageNMap<
-        _,
-        (
-            NMapKey<Identity, NetUid>,
-            NMapKey<Twox64Concat, Side>,
-            NMapKey<Twox64Concat, T::AccountId>,
-        ),
-        u64,
-        ValueQuery,
-    >;
-
     /// The debt index of every subnet with open positions: the running sums interest accrues
     /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`
     /// adds one block to each every block. A subnet gets its entry with its first position
@@ -393,6 +377,23 @@ pub mod pallet {
             NMapKey<Blake2_128Concat, (Side, NetUid, <T as frame_system::Config>::AccountId)>,
         ),
         (),
+        OptionQuery,
+    >;
+
+    /// Exact `Schedule` ticket of a position in a lane: `(window, ticket)`. The ticket mixes
+    /// in the parent hash at schedule time, so remove and contains cannot recompute it.
+    /// This map makes unschedule and "is scheduled" one lookup instead of a scan of the
+    /// window. Kept apart from `Position` / `LongPosition` so those layouts stay unchanged.
+    #[pallet::storage]
+    pub type ScheduleTicket<T: Config> = StorageNMap<
+        _,
+        (
+            NMapKey<Identity, Lane>,
+            NMapKey<Twox64Concat, Side>,
+            NMapKey<Identity, NetUid>,
+            NMapKey<Blake2_128Concat, <T as frame_system::Config>::AccountId>,
+        ),
+        (BlockKey, TicketKey),
         OptionQuery,
     >;
 
@@ -633,11 +634,11 @@ pub mod pallet {
             alpha_refunded: u64,
             tao_burned: u64,
         },
-        /// A long was settled when its subnet was dissolved (Karl / Jacob, 2026-12-10–11):
-        /// enough of its locked alpha was treated as sold against the frozen pool snapshot
-        /// to repay `paid` of its lifted TAO (or all of it if the alpha was short), and the
-        /// remaining equity received `refund` of the pot. `price` is the TAO one alpha got
-        /// in that split.
+        /// A long was settled when its subnet was dissolved: its collateral got the share
+        /// the same alpha gets as stake, of the subnet's pot with the lifted TAO of its
+        /// longs counted in it. `price` is the TAO one alpha got in that split. Of the
+        /// share, `paid` (the long's debt, TAO the holder has already) was deducted and
+        /// `refund` went to the holder out of the pot.
         LongSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -645,26 +646,16 @@ pub mod pallet {
             paid: u64,
             refund: u64,
         },
-        /// A short's end restored more TAO to the pool than the short took out at its open
-        /// (`L + P` for a lift-funded short, `P` for a minted one). `tao`, the excess, was
-        /// taken out of the pool's TAO reserve (or out of the removal pot at deregistration)
-        /// and burned. Applies to every settlement type (Karl / Jacob, 2026-12-10–11):
-        /// holder close, chain end, default and deregistration. The holder's cost and
-        /// refund are unchanged.
+        /// The chain closed a short at its end (an expiry or an overdue retry) and its
+        /// buy-back put more TAO into the pool than the short took out of the pool at its
+        /// open (`cost` above the proceeds `P`; the lifted TAO goes back as it came out).
+        /// `tao`, the difference, was taken out of the pool's TAO reserve and burned: the
+        /// pool does not profit from the end of a losing short. The holder's cost and
+        /// refund are those of `ShortExpired`, unchanged.
         ShortSqueezeBurned {
             who: T::AccountId,
             netuid: NetUid,
             tao: u64,
-        },
-        /// A long's end restored more alpha to the pool than the open removed (`lifted_alpha`),
-        /// counting interest sales and linked escrow kept or sold for the debt. `alpha`, the
-        /// excess, was taken out of the pool's alpha reserve and recycled (Karl / Jacob,
-        /// 2026-12-10–11). At deregistration the excess is only excluded from the pot split;
-        /// this event still reports it.
-        LongAlphaSqueezeBurned {
-            who: T::AccountId,
-            netuid: NetUid,
-            alpha: u64,
         },
     }
 

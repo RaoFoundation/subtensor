@@ -3,14 +3,16 @@
 //!
 //! Accrual. A short owes interest for every block on its opening TAO value `P` (the sale
 //! proceeds locked at open), at that block's rate `min(cap, base_b * max(1, u))` with
-//! `u = P / (C + P)` and `base_b = min(max(apr, y_b), cap)`. Live spot does not enter the
-//! amount or the rate. No short is visited per block. Each subnet with open shorts has a
-//! debt index (`DebtIndexes`): three running sums of per-block rate terms that do not
-//! depend on any position (`math::DebtSums`). `on_initialize` reads the subnet's base rate
-//! once per block and adds one term to each sum: the only per-block work, and it is per
-//! subnet. A position keeps the sums it last accrued to. Its interest over the blocks since
-//! is a function of its `P`, its `C + P` and the difference of the sums (`math::accrue`), so
-//! a charge or a close costs the same after one block as after a thousand.
+//! `u = q * ShortSlowPrice / (C + P)` and `base_b = min(max(apr, y_b), cap)`. Live one-block
+//! spot does not enter the amount or the rate: the stretch uses the 25-block EMA. No short
+//! is visited per block. Each subnet with open shorts has a debt index (`DebtIndexes`):
+//! three running sums of per-block rate terms that do not depend on any position
+//! (`math::DebtSums`). `on_initialize` reads the subnet's base rate and slow price once per
+//! block and adds one term to each sum: the only per-block work, and it is per subnet. A
+//! position keeps the sums it last accrued to. Its interest over the blocks since is a
+//! function of its `P`, its `q`, its `C + P` and the difference of the sums
+//! (`math::accrue`), so a charge or a close costs the same after one block as after a
+//! thousand.
 //!
 //! The index is stepped before anything else in a block reads it, so a short opened in a
 //! block starts to accrue with the next block, and a short that ends in a block has paid
@@ -60,9 +62,9 @@ use subtensor_runtime_common::NetUid;
 
 use crate::{
     Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, LongParamsStore, Pallet,
-    Positions, SyntheticOutstanding, WeightInfo,
+    Positions, ShortSlowPrice, SyntheticOutstanding, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
-    math::{DebtSums, RateSums},
+    math::{DebtSums, Price, RateSums},
     params::LendingParams,
     schedule::Lane,
     types::{DebtIndex, ShortKind, Side},
@@ -107,10 +109,18 @@ impl<T: Config> Pallet<T> {
         stepped
     }
 
+    /// Slow cover price used for short interest stretch: [`ShortSlowPrice`], falling back
+    /// to the live pool spot when that average has not been seeded yet.
+    #[must_use]
+    pub(crate) fn short_interest_price(netuid: NetUid) -> Price {
+        ShortSlowPrice::<T>::get(netuid).unwrap_or_else(|| Self::spot_price(netuid))
+    }
+
     /// Brings one debt index up to `now` and returns it. Every block it had not counted is
     /// added at the base rates read now (shorts on opening TAO, longs on lifted TAO): on a
     /// running chain that is this block alone, added by `on_initialize`, and a later call
-    /// in the block adds nothing. Short sums do not read the live spot.
+    /// in the block adds nothing. Short sums stretch with [`ShortSlowPrice`], not live
+    /// one-block spot.
     fn step_debt_index(
         netuid: NetUid,
         mut index: DebtIndex<BlockNumberFor<T>>,
@@ -121,7 +131,10 @@ impl<T: Config> Pallet<T> {
         if blocks > 0 {
             let short_yield_bps = Self::short_staker_yield_bps(netuid);
             let base_bps = lending.base_rate_bps(short_yield_bps);
-            index.sums.step(base_bps, lending.rate_cap_bps, blocks);
+            let price = Self::short_interest_price(netuid);
+            index
+                .sums
+                .step(base_bps, lending.rate_cap_bps, blocks, price);
             let long = LongParamsStore::<T>::get();
             index.rates.step(
                 long.base_rate_bps(Self::long_staker_yield_bps(netuid)),
@@ -326,17 +339,6 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
     ) {
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
-        // Cap TAO restored (buy-back spend plus custody emptied into the pool, which
-        // includes L for a lift-funded short) at what the open took out.
-        if let Some(subnet) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
-            Self::maybe_burn_short_squeeze(
-                netuid,
-                who,
-                &subnet,
-                bought.tao_spent.saturating_add(bought.tao_to_pool),
-                pos.proceeds.saturating_add(pos.lifted_tao),
-            );
-        }
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
         let residual_alpha = match pos.kind {

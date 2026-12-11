@@ -679,6 +679,9 @@ impl<T: Config> Pallet<T> {
         Self::ensure_validator_share_above_root_baseline(netuid, new_validator)?;
 
         SubnetEmissionWeights::<T>::insert(netuid, Self::emission_weights_to_vec(merged));
+        // Hand-set weights supersede the coinbase auto-withhold watermarks.
+        MinerBurnedAutoBurn::<T>::remove(netuid);
+        MinerBurnedAutoRecycle::<T>::remove(netuid);
 
         Self::deposit_event(Event::SubnetEmissionWeightsSet {
             netuid,
@@ -781,6 +784,9 @@ impl<T: Config> Pallet<T> {
         shares: GammaEmission,
     ) {
         SubnetEmissionWeights::<T>::insert(netuid, Self::emission_weights_to_vec(weights));
+        // Hand-set weights supersede the coinbase auto-withhold watermarks.
+        MinerBurnedAutoBurn::<T>::remove(netuid);
+        MinerBurnedAutoRecycle::<T>::remove(netuid);
         if shares.is_empty() {
             SubnetGammaEmission::<T>::remove(netuid);
         } else {

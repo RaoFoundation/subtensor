@@ -111,7 +111,26 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
             "rate_cap_bps": 20_000,
         },
     },
+    # v1 MarketViewV1 shape (no long_staker_yield_bps) for older-runtime fallback.
     ("LendingRuntimeApi", "market"): {
+        "pool_tao": 1_000 * 10**9,
+        "pool_alpha": 1_000 * 10**9,
+        "spot_price": {"bits": 2**64},
+        "synthetic_outstanding": 0,
+        "residual_alpha": 0,
+        "short_proceeds_total": 0,
+        "cap_room": 9 * 10**9,
+        "staker_yield_bps": 0,
+        "base_rate_bps": 1_800,
+        "long_lift_total": 0,
+        "long_cap_room": 9 * 10**9,
+        "long_staker_yield_bps": 0,
+        "long_base_rate_bps": 1_800,
+        "in_emission_set": True,
+        "is_dissolving": False,
+    },
+    # v2 MarketView: adds long_staker_yield_bps (LendingRuntimeApi::market_v2).
+    ("LendingRuntimeApi", "market_v2"): {
         "pool_tao": 1_000 * 10**9,
         "pool_alpha": 1_000 * 10**9,
         "spot_price": {"bits": 2**64},

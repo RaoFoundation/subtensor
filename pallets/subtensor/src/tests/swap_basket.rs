@@ -2483,8 +2483,8 @@ fn test_basket_sell_allowance_pending_live_alpha_caps_at_inflation() {
             *total = total.saturating_add(pending.into());
         });
         SubtensorModule::enqueue_basket_deposit(&fund.hotkey, fund.netuid_a, pending.into());
-        assert!(PendingBasketDeposits::<Test>::get(&fund.hotkey, fund.netuid_a) > 0.into());
-        let live = BasketLiveAlpha::<Test>::get(&fund.hotkey, fund.netuid_a);
+        assert!(PendingBasketDeposits::<Test>::get(fund.hotkey, fund.netuid_a) > 0.into());
+        let live = BasketLiveAlpha::<Test>::get(fund.hotkey, fund.netuid_a);
         assert_eq!(
             live,
             SubtensorModule::basket_live_holding_alpha(&fund.hotkey, fund.netuid_a)
@@ -2523,11 +2523,11 @@ fn test_seed_basket_sell_cap_v2_includes_pending() {
         });
         // Bypass note path: install raw pending + wipe watermarks as if pre-v2.
         PendingBasketDeposits::<Test>::insert(
-            &fund.hotkey,
+            fund.hotkey,
             fund.netuid_a,
             AlphaBalance::from(pending),
         );
-        BasketLiveAlpha::<Test>::remove(&fund.hotkey, fund.netuid_a);
+        BasketLiveAlpha::<Test>::remove(fund.hotkey, fund.netuid_a);
         SubnetBasketLiveAlpha::<Test>::insert(fund.netuid_a, escrow_live); // v1-style escrow-only
 
         let mig = b"seed_basket_sell_cap_v2".to_vec();
@@ -2539,12 +2539,12 @@ fn test_seed_basket_sell_cap_v2_includes_pending() {
 
         let expected = escrow_live.saturating_add(pending);
         assert_eq!(
-            BasketLiveAlpha::<Test>::get(&fund.hotkey, fund.netuid_a),
+            BasketLiveAlpha::<Test>::get(fund.hotkey, fund.netuid_a),
             expected
         );
         assert_eq!(SubnetBasketLiveAlpha::<Test>::get(fund.netuid_a), expected);
         assert_eq!(
-            BasketSellRateLast::<Test>::get(&fund.hotkey, fund.netuid_a),
+            BasketSellRateLast::<Test>::get(fund.hotkey, fund.netuid_a),
             U64F64::from_num(0)
         );
     });
@@ -2568,7 +2568,7 @@ fn test_hotkey_rotation_does_not_inflate_sell_allowance() {
         assert!(banked > 0);
         let r = SubnetBasketSellRate::<Test>::get(fund.netuid_a);
         assert!(r > U64F64::from_num(0));
-        let live = BasketLiveAlpha::<Test>::get(&fund.hotkey, fund.netuid_a);
+        let live = BasketLiveAlpha::<Test>::get(fund.hotkey, fund.netuid_a);
         assert!(live > 0);
 
         let new_hotkey = U256::from(9002);
@@ -2578,7 +2578,7 @@ fn test_hotkey_rotation_does_not_inflate_sell_allowance() {
         // Destination starts empty: R_last defaults to 0. Post-move settle would mint
         // live×R again (~another full `banked`, since this sole holder absorbed all ΔT).
         assert_eq!(
-            BasketSellRateLast::<Test>::get(&new_hotkey, fund.netuid_a),
+            BasketSellRateLast::<Test>::get(new_hotkey, fund.netuid_a),
             U64F64::from_num(0)
         );
         let inflated_if_buggy = banked.saturating_mul(2);
@@ -2597,10 +2597,10 @@ fn test_hotkey_rotation_does_not_inflate_sell_allowance() {
             after + 2 < inflated_if_buggy,
             "must not re-accrue live×R on rotation"
         );
-        assert_eq!(BasketLiveAlpha::<Test>::get(&fund.hotkey, fund.netuid_a), 0);
-        assert_eq!(BasketLiveAlpha::<Test>::get(&new_hotkey, fund.netuid_a), live);
+        assert_eq!(BasketLiveAlpha::<Test>::get(fund.hotkey, fund.netuid_a), 0);
+        assert_eq!(BasketLiveAlpha::<Test>::get(new_hotkey, fund.netuid_a), live);
         assert_eq!(
-            BasketSellAllowance::<Test>::get(&fund.hotkey, fund.netuid_a),
+            BasketSellAllowance::<Test>::get(fund.hotkey, fund.netuid_a),
             0.into()
         );
     });
@@ -2620,8 +2620,8 @@ fn test_dissolution_clears_basket_sell_cap_state() {
         let _ = SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, netuid);
         assert!(SubnetBasketSellRate::<Test>::get(netuid) > U64F64::from_num(0));
         assert!(SubnetBasketLiveAlpha::<Test>::get(netuid) > 0);
-        assert!(BasketLiveAlpha::<Test>::get(&fund.hotkey, netuid) > 0);
-        assert!(BasketSellAllowance::<Test>::get(&fund.hotkey, netuid) > 0.into());
+        assert!(BasketLiveAlpha::<Test>::get(fund.hotkey, netuid) > 0);
+        assert!(BasketSellAllowance::<Test>::get(fund.hotkey, netuid) > 0.into());
 
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         let mut iterations = 0;
@@ -2635,13 +2635,13 @@ fn test_dissolution_clears_basket_sell_cap_state() {
         assert!(!SubnetBasketSellRate::<Test>::contains_key(netuid));
         assert!(!SubnetBasketLiveAlpha::<Test>::contains_key(netuid));
         assert!(!SubnetCumulativeTaoEmission::<Test>::contains_key(netuid));
-        assert_eq!(BasketLiveAlpha::<Test>::get(&fund.hotkey, netuid), 0);
+        assert_eq!(BasketLiveAlpha::<Test>::get(fund.hotkey, netuid), 0);
         assert_eq!(
-            BasketSellAllowance::<Test>::get(&fund.hotkey, netuid),
+            BasketSellAllowance::<Test>::get(fund.hotkey, netuid),
             0.into()
         );
         assert_eq!(
-            BasketSellRateLast::<Test>::get(&fund.hotkey, netuid),
+            BasketSellRateLast::<Test>::get(fund.hotkey, netuid),
             U64F64::from_num(0)
         );
 

@@ -24,7 +24,7 @@ use pallet_lending::{
     params::{LendingParams, LongParams, ShortParams},
     weights::{SubstrateWeight, WeightInfo},
 };
-use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
+use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV2;
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
     SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalStake,

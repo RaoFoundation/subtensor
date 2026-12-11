@@ -25,15 +25,14 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, Positions, ResidualAlpha,
-    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
-    WeightInfo,
+    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice, SyntheticOutstanding,
+    TotalPositions, WeightInfo,
     dissolution::Dissolved,
-    math::{mul_div_floor, restoration_excess, value_floor},
+    math::{mul_div_floor, value_floor},
     types::{Position, ShortKind},
 };
 
 /// The `ShortSettledOnDissolution` events in `events`, as `(who, price, paid, refund)`.
-/// `paid` is the net amount left in the pot after the short's TAO restoration excess burn.
 fn settled(events: &[Event<Test>]) -> Vec<(U256, U64F64, u64, u64)> {
     events
         .iter()
@@ -45,17 +44,6 @@ fn settled(events: &[Event<Test>]) -> Vec<(U256, U64F64, u64, u64)> {
                 refund,
                 ..
             } => Some((*who, *price, *paid, *refund)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The TAO each `ShortSqueezeBurned` event reports.
-fn squeezed(events: &[Event<Test>]) -> Vec<(U256, u64)> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Event::ShortSqueezeBurned { who, tao, .. } => Some((*who, *tao)),
             _ => None,
         })
         .collect()
@@ -74,20 +62,6 @@ fn settle_owed(q: u64, price: U64F64, alpha: u64) -> u64 {
             )
         })
         .map_or(u64::MAX, |owed| owed.try_into().unwrap())
-}
-
-/// Gross custody payout, the excess burned over `originally_removed = L + P`, and the net
-/// that remains in the pot / is reported on `ShortSettledOnDissolution.paid`.
-fn settle_net(
-    q: u64,
-    price: U64F64,
-    alpha: u64,
-    held: u64,
-    originally_removed: u64,
-) -> (u64, u64, u64) {
-    let gross = settle_owed(q, price, alpha).min(held);
-    let burned = restoration_excess(gross, originally_removed);
-    (gross, burned, gross.saturating_sub(burned))
 }
 
 /// Makes `netuid` a legacy subnet: its owner is refunded its lock at dissolution, less the
@@ -200,46 +174,27 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
                 .any(|event| matches!(event, Event::InterestCharged { .. }))
         );
 
-        // Each short owes only its own buy-back on the averaged pool. Excess over `L + P`
-        // is burned from the pot; the event's `paid` is the net that remains.
+        // Each short owes only its own buy-back on the averaged pool.
+        let owed = settle_owed(Q, settle_price, settle_alpha);
+        let bob_q = bob_pos.q;
+        let bob_owed = settle_owed(bob_q, settle_price, settle_alpha)
+            .min(bob_pos.proceeds + bob_pos.collateral);
+        // Alice holds more than she owes: she pays `q * S_dereg` and gets the rest back.
         let alice_held = alice_pos.proceeds + alice_pos.collateral;
-        let bob_held = bob_pos.proceeds + bob_pos.collateral;
-        let (alice_gross, alice_burned, alice_net) = settle_net(
-            Q,
-            settle_price,
-            settle_alpha,
-            alice_held,
-            alice_pos.proceeds + alice_pos.lifted_tao,
-        );
-        let (bob_gross, bob_burned, bob_net) = settle_net(
-            bob_pos.q,
-            settle_price,
-            settle_alpha,
-            bob_held,
-            bob_pos.proceeds + bob_pos.lifted_tao,
-        );
-        // Alice holds more than she owes: she pays the gross debt and gets the rest back.
-        assert!(alice_held > alice_gross);
+        assert!(alice_held > owed);
         // Bob holds less: all of it goes into the pot, and nothing is asked beyond it.
-        assert_eq!(bob_gross, bob_held);
+        let bob_held = bob_pos.proceeds + bob_pos.collateral;
+        assert!(bob_held < owed);
         let mut seen = settled(&events);
         seen.sort();
         assert_eq!(
             seen,
             vec![
-                (alice(), settle_price, alice_net, alice_held - alice_gross),
-                (bob(), settle_price, bob_net, 0),
+                (alice(), settle_price, owed, alice_held - owed),
+                (bob(), settle_price, bob_owed, 0),
             ]
         );
-        let mut burns = squeezed(&events);
-        burns.sort();
-        let mut expected_burns = vec![(alice(), alice_burned), (bob(), bob_burned)]
-            .into_iter()
-            .filter(|(_, tao)| *tao > 0)
-            .collect::<Vec<_>>();
-        expected_burns.sort();
-        assert_eq!(burns, expected_burns);
-        assert_eq!(balance(&alice()), balances.0 + alice_held - alice_gross);
+        assert_eq!(balance(&alice()), balances.0 + alice_held - owed);
         assert_eq!(balance(&bob()), balances.1);
         assert_eq!(balance(&alice_custody), 0);
         assert_eq!(balance(&bob_custody), 0);
@@ -252,9 +207,9 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
         assert_eq!(scheduled_ends(), 0);
         assert!(HolderPositions::<Test>::get(alice()).is_empty());
 
-        // What the shorts paid net of excess burn went into the pot. The cleanup split
-        // that pot over all the alpha it counts: each staker has its share by its alpha.
-        let paid = alice_net + bob_net;
+        // What the shorts paid went into the pot. The cleanup split the pot, with that in
+        // it, over all the alpha it counts: each staker has its share by its alpha.
+        let paid = owed + bob_owed;
         let pot = u128::from(pot_before + paid);
         for ((who, before), value) in stakers.iter().zip(&stakers_before).zip(&staked) {
             let share = (pot * value / counted) as u64;
@@ -263,8 +218,9 @@ fn a_dissolution_settles_each_short_at_the_slow_buy_back_price() {
             // It is more than the share of the pot with no payment in it.
             assert!(gain > (u128::from(pot_before) * value / counted) as u64);
         }
-        // Excess restoration TAO left issuance; the cleanup may recycle more of the pool.
-        assert!(tao_issuance() <= tao_issued.saturating_sub(alice_burned + bob_burned));
+        // Lending burned nothing: no settlement TAO left issuance except what the cleanup
+        // recycles of the pool itself.
+        assert!(tao_issuance() <= tao_issued);
         // No alpha was burned: the minted alpha stayed where the sale put it.
         let _ = alpha_issued;
         assert_invariants();
@@ -286,27 +242,16 @@ fn settle_with_prices(spot_price: f64, settle_price: f64) -> (u64, u64, u64, u64
         // different settlement level write it explicitly.
         ShortSettlePrice::<Test>::insert(netuid, U64F64::from_num(settle_price));
         let frozen = ShortSettlePrice::<Test>::get(netuid).unwrap();
-        let settle_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
         let at_spot = settle_owed(Q, spot(netuid), pool_alpha(netuid));
-        let at_average = settle_owed(Q, frozen, settle_alpha);
+        let at_average = settle_owed(Q, frozen, ShortSettleAlpha::<Test>::get(netuid).unwrap());
         let pos = position(alice(), netuid).unwrap();
-        let held = pos.proceeds + pos.collateral;
-        let (gross, burned, net) = settle_net(
-            pos.q,
-            frozen,
-            settle_alpha,
-            held,
-            pos.proceeds + pos.lifted_tao,
-        );
         let events = dissolve_to_completion(netuid);
         let seen = settled(&events);
         assert_eq!(seen.len(), 1);
         let (who, price, paid, refund) = seen[0];
         assert_eq!((who, price), (alice(), frozen));
-        // The holder's refund is on the gross payout; the event's `paid` is net after burn.
-        assert_eq!(paid, net);
-        assert_eq!(refund, held - gross);
-        assert_eq!(paid + refund + burned, held);
+        // Invariant 11: all of custody is paid or refunded.
+        assert_eq!(paid + refund, pos.proceeds + pos.collateral);
         out = (paid, refund, at_spot, at_average);
         assert_invariants();
     });
@@ -344,10 +289,8 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
-        let mut opened = std::collections::BTreeMap::new();
         for index in 0..6 {
             open_small(trader(index), netuid);
-            opened.insert(trader(index), position(trader(index), netuid).unwrap());
         }
         set_spot(netuid, 0.2);
         step_lending(1);
@@ -357,28 +300,19 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         set_spot(netuid, 3.0);
         let frozen = ShortSettlePrice::<Test>::get(netuid).unwrap();
         let alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
-        let mut expected_net = 0;
-        for pos in opened.values() {
-            let held = pos.proceeds + pos.collateral;
-            let (_, _, net) = settle_net(pos.q, frozen, alpha, held, pos.proceeds + pos.lifted_tao);
-            expected_net += net;
-        }
         System::reset_events();
         let done = settle_now(netuid);
         let all = settled(&lending_events());
         assert_eq!(all.len(), 6);
-        for (who, price, paid, _) in all {
+        for (_, price, paid, _) in all {
             assert_eq!(price, frozen);
-            let pos = opened.get(&who).expect("settled once");
-            let held = pos.proceeds + pos.collateral;
-            let (_, _, net) = settle_net(pos.q, frozen, alpha, held, pos.proceeds + pos.lifted_tao);
-            assert_eq!(paid, net);
+            assert_eq!(paid, settle_owed(120 * RAO, frozen, alpha));
         }
         assert_eq!(
             done,
             Dissolved {
                 shorts: 6,
-                paid_into_pot: expected_net,
+                paid_into_pot: 6 * settle_owed(120 * RAO, frozen, alpha),
                 ..Dissolved::default()
             }
         );
@@ -386,21 +320,26 @@ fn every_short_is_settled_at_the_slow_buy_back_price_the_settlement_reads() {
         let other = another_subnet(1);
         open_small(trader(7), other);
         set_spot(other, 0.125);
-        let other_pos = position(trader(7), other).unwrap();
-        let other_alpha = pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64();
-        let (_, _, other_net) = settle_net(
-            other_pos.q,
-            U64F64::from_num(0.125),
-            other_alpha,
-            other_pos.proceeds + other_pos.collateral,
-            other_pos.proceeds + other_pos.lifted_tao,
-        );
         assert_ok!(SubtensorModule::do_dissolve_network(other));
         System::reset_events();
-        assert_eq!(settle_now(other).paid_into_pot, other_net);
+        assert_eq!(
+            settle_now(other).paid_into_pot,
+            settle_owed(
+                120 * RAO,
+                U64F64::from_num(0.125),
+                pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64(),
+            )
+        );
         let all = settled(&lending_events());
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].2, other_net);
+        assert_eq!(
+            all[0].2,
+            settle_owed(
+                120 * RAO,
+                U64F64::from_num(0.125),
+                pallet_subtensor::SubnetAlphaIn::<Test>::get(other).to_u64()
+            )
+        );
         assert_invariants();
     });
 }
@@ -523,7 +462,7 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             expected,
-            db.reads_writes(4, 9)
+            db.reads_writes(4, 8)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(20))
         );
         // More positions weigh more, in a line, and the stakers of the subnet weigh
@@ -588,7 +527,7 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
                 netuid,
                 counted_alpha(netuid)
             )),
-            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 9)
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 8)
         );
         // The whole cleanup ends and leaves nothing of lending behind.
         dissolve_rest(netuid);
@@ -597,9 +536,8 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
 }
 
 /// One edge case of the settlement: the books of the short, what its custody holds and the
-/// settlement price. Returns `(net paid, refund)` and checks that the settlement did not
-/// fail, removed the short and left custody empty. Excess over `proceeds` (minted, `L = 0`)
-/// is burned from the pot.
+/// settlement price. Returns `(paid, refund)` and checks that the settlement did not fail,
+/// removed the short and left custody empty.
 fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: f64) -> (u64, u64) {
     let mut outcome = (0, 0);
     new_test_ext().execute_with(|| {
@@ -615,33 +553,25 @@ fn settle_edge(q: u64, proceeds: u64, collateral: u64, custody_tao: u64, price: 
         let reserve = pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64();
         let holder_before = balance(&alice());
         let issued = tao_issuance();
-        let (gross, burned, net) = settle_net(q, settle_price, pool_alpha(netuid), held, proceeds);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         let done = settle_now(netuid);
-        let events = lending_events();
-        let seen = settled(&events);
+        let seen = settled(&lending_events());
         assert_eq!(seen.len(), 1);
         let (_, _, paid, refund) = seen[0];
-        // Gross custody split is unchanged; the event's `paid` is net after the excess burn.
-        assert_eq!(paid, net);
-        assert_eq!(refund, held - gross);
-        assert_eq!(paid + refund + burned, held);
+        // Invariant 11: settled once, at the frozen price, with `paid + refund = custody`.
+        assert_eq!(paid + refund, held);
         assert_eq!(
-            squeezed(&events),
-            if burned > 0 {
-                vec![(alice(), burned)]
-            } else {
-                vec![]
-            }
+            paid,
+            settle_owed(q, settle_price, pool_alpha(netuid)).min(held)
         );
         assert_eq!(balance(&pot), pot_before + paid);
         assert_eq!(balance(&alice()), holder_before + refund);
         assert_eq!(balance(&custody_account), 0);
-        assert_eq!(tao_issuance(), issued - burned);
+        assert_eq!(tao_issuance(), issued);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(books(netuid), (0, 0, 0));
-        // What the short paid net is in the pot the cleanup splits.
+        // What the short paid is in the pot the cleanup splits.
         assert_eq!(done.paid_into_pot, paid);
         assert_eq!(
             pallet_subtensor::SubnetTAO::<Test>::get(netuid).to_u64(),
@@ -663,35 +593,29 @@ fn settlement_edge_custody_is_empty() {
 
 #[test]
 fn settlement_edge_custody_equals_what_is_owed() {
-    // 1,000 alpha at 0.25 on the 1,000-alpha averaged pool owe about 250.5 TAO gross;
-    // the excess over the open's 100 TAO of proceeds is burned, so the pot keeps 100.
+    // 1,000 alpha at 0.25 on the 1,000-alpha averaged pool owe about 250.5 TAO.
     let owed = 250_501_002_004;
-    assert_eq!(
-        settle_edge(Q, 100 * RAO, 150 * RAO, owed, 0.25),
-        (100 * RAO, 0)
-    );
+    assert_eq!(settle_edge(Q, 100 * RAO, 150 * RAO, owed, 0.25), (owed, 0));
 }
 
 #[test]
 fn settlement_edge_owed_is_above_custody() {
-    // Gross pays all of custody; excess over proceeds burns, so the pot keeps proceeds.
     assert_eq!(
         settle_edge(Q, 100 * RAO, 150 * RAO, 250 * RAO, 0.75),
-        (100 * RAO, 0)
+        (250 * RAO, 0)
     );
     // Far above: no floor and nothing asked beyond custody.
     assert_eq!(
         settle_edge(Q, 100 * RAO, 150 * RAO, 250 * RAO, 1_000_000.0),
-        (100 * RAO, 0)
+        (250 * RAO, 0)
     );
 }
 
 #[test]
 fn settlement_edge_owed_is_below_custody() {
-    // Gross owed is about 250.5 TAO; the refund is unchanged, the pot keeps only proceeds.
     assert_eq!(
         settle_edge(Q, 100 * RAO, 300 * RAO, 400 * RAO, 0.25),
-        (100 * RAO, 149_498_997_996)
+        (250_501_002_004, 149_498_997_996)
     );
     // A moving price of zero: the short owes nothing and takes everything back.
     assert_eq!(
@@ -705,7 +629,7 @@ fn settlement_edge_custody_holds_more_than_the_books() {
     // Someone sent TAO to the custody account. The amounts are read from custody.
     assert_eq!(
         settle_edge(Q, 100 * RAO, 300 * RAO, 450 * RAO, 0.25),
-        (100 * RAO, 199_498_997_996)
+        (250_501_002_004, 199_498_997_996)
     );
 }
 
@@ -728,46 +652,6 @@ fn an_unstarted_subnets_zero_seed_cannot_be_used_to_drain_a_short() {
 }
 
 #[test]
-fn a_fresh_start_call_seeds_settlement_from_the_live_spot() {
-    new_test_ext().execute_with(|| {
-        minted_shorts();
-        let netuid = lending_subnet();
-        // Even with a zero emission moving price, the settlement average seeds from spot.
-        pallet_subtensor::SubnetMovingPrice::<Test>::remove(netuid);
-        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
-        let owner = pallet_subtensor::SubnetOwner::<Test>::get(netuid);
-        assert_ok!(SubtensorModule::start_call(
-            RuntimeOrigin::signed(owner),
-            netuid
-        ));
-        assert!(SubtensorModule::moving_price_step(netuid).is_some());
-        assert_eq!(moving(netuid), U64F64::from_num(0));
-        assert!(spot(netuid) > U64F64::from_num(0));
-        let opened = Lending::quote_open_short(netuid, Q).unwrap();
-        assert_ok!(Lending::open_short(
-            RuntimeOrigin::signed(alice()),
-            netuid,
-            Q,
-            opened.min_collateral,
-            0,
-        ));
-        // After the open's sale, seed from whatever the pool price is now.
-        let live = spot(netuid);
-        step_lending(1);
-        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(live));
-        assert!(live > moving(netuid));
-        flag(netuid);
-        System::reset_events();
-        let done = settle_now(netuid);
-        assert!(done.paid_into_pot > 0);
-        let event = settled(&lending_events());
-        assert_eq!(event.len(), 1);
-        assert_eq!(event[0].1, live);
-        assert!(opened.proceeds > 0);
-    });
-}
-
-#[test]
 fn the_settlement_price_seeds_steps_freezes_and_stops() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
@@ -776,9 +660,10 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
 
         open_standard(alice(), netuid);
-        let seed_spot = spot(netuid);
+        let slow = ShortSlowPrice::<Test>::get(netuid).expect("slow cover price is seeded");
+        let seed = slow.max(moving(netuid));
         step_lending(1);
-        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed_spot));
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed));
         assert_eq!(
             ShortSettleAlpha::<Test>::get(netuid),
             Some(pool_alpha(netuid))
@@ -861,19 +746,14 @@ fn the_settlement_price_seeds_from_spot_above_one_tao() {
             Some(pool_alpha(netuid))
         );
 
-        let pos = position(alice(), netuid).unwrap();
-        let held = pos.proceeds + pos.collateral;
-        let (_, _, net) = settle_net(Q, current, 2_000 * RAO, held, pos.proceeds + pos.lifted_tao);
         flag(netuid);
         System::reset_events();
         settle_now(netuid);
         let seen = settled(&lending_events());
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].1, current);
-        assert_eq!(seen[0].2, net);
-        // Gross owed is still above a unit-priced floor; the event reports the net.
-        assert!(settle_owed(Q, current, 2_000 * RAO) > value_floor(Q, U64F64::from_num(1)));
-        assert!(net <= pos.proceeds + pos.lifted_tao);
+        assert_eq!(seen[0].2, settle_owed(Q, current, 2_000 * RAO));
+        assert!(seen[0].2 > value_floor(Q, U64F64::from_num(1)));
     });
 }
 
@@ -886,13 +766,12 @@ fn a_short_whose_q_reaches_the_averaged_reserve_pays_only_its_custody() {
         step_lending(1);
         ShortSettlePrice::<Test>::insert(netuid, U64F64::from_num(2));
         ShortSettleAlpha::<Test>::insert(netuid, Q);
-        let pos = position(alice(), netuid).unwrap();
-        let held = pos.proceeds + pos.collateral;
-        // Gross pays all of custody; the pot keeps only up to `L + P`.
-        let net = held.min(pos.proceeds + pos.lifted_tao);
+        let held = position(alice(), netuid)
+            .map(|pos| pos.proceeds + pos.collateral)
+            .unwrap();
         flag(netuid);
         let done = settle_now(netuid);
-        assert_eq!(done.paid_into_pot, net);
+        assert_eq!(done.paid_into_pot, held);
         assert_eq!(settled(&lending_events())[0].3, 0);
         assert_invariants();
     });
@@ -927,26 +806,19 @@ fn splitting_shorts_lowers_their_total_payment_but_never_spends_more_than_custod
         assert_eq!(alone, 250_500_000_000);
         assert_eq!(each, 125_124_875_124);
         assert_eq!(alone - 2 * each, 250_249_752);
-        let mut expected_net = 0;
         let custody: u64 = [alice(), bob()]
             .iter()
             .map(|who| {
                 let pos = position(*who, netuid).unwrap();
                 assert!(each <= pos.proceeds + pos.collateral);
-                let held = pos.proceeds + pos.collateral;
-                let (_, _, net) =
-                    settle_net(pos.q, price, alpha, held, pos.proceeds + pos.lifted_tao);
-                expected_net += net;
-                held
+                pos.proceeds + pos.collateral
             })
             .sum();
         assert!(2 * each < alone);
         assert!(2 * each < custody);
         flag(netuid);
         let done = settle_now(netuid);
-        // Net after excess burn is at most the open removals; still below a lone short's
-        // gross debt.
-        assert_eq!(done.paid_into_pot, expected_net);
+        assert_eq!(done.paid_into_pot, 2 * each);
         assert!(done.paid_into_pot < alone);
         assert_invariants();
     });
@@ -1118,8 +990,7 @@ fn settlement_edge_the_holder_account_does_not_exist() {
         let ghost = U256::from(8_001);
         let dust_ghost = U256::from(8_002);
         let price = spot(netuid);
-        let alpha = pool_alpha(netuid);
-        let owed = settle_owed(Q, price, alpha);
+        let owed = settle_owed(Q, price, pool_alpha(netuid));
         craft_short(ghost, netuid, Q, 100 * RAO, 300 * RAO, 400 * RAO);
         // This one holds 8 rao more than it owes.
         craft_short(dust_ghost, netuid, Q, 100 * RAO, 0, owed + 8);
@@ -1128,27 +999,24 @@ fn settlement_edge_the_holder_account_does_not_exist() {
         let issued = tao_issuance();
         let pot = SubtensorModule::get_subnet_account_id(netuid).unwrap();
         let pot_before = balance(&pot);
-        let (_, ghost_burned, ghost_net) = settle_net(Q, price, alpha, 400 * RAO, 100 * RAO);
-        let (_, dust_burned, dust_net) = settle_net(Q, price, alpha, owed + 8, 100 * RAO);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         settle_now(netuid);
-        let events = lending_events();
-        let mut seen = settled(&events);
+        let mut seen = settled(&lending_events());
         seen.sort();
         // Fallback settlement uses the live pool spot; the per-position reserve factor
         // adds about 0.2% over that spot debt.
         assert!(owed > 100 * RAO && owed < 101 * RAO);
-        // The first refund creates the holder's account. Event `paid` is net after burn.
-        assert_eq!(seen[0], (ghost, price, ghost_net, 400 * RAO - owed));
+        // The first refund creates the holder's account.
+        assert_eq!(seen[0], (ghost, price, owed, 400 * RAO - owed));
         assert_eq!(balance(&ghost), 400 * RAO - owed);
         // The second cannot be credited: 8 rao is below the existential deposit of an
         // account that does not exist. It is burned, as the chain burns any such dust, and
         // the settlement goes on.
-        assert_eq!(seen[1], (dust_ghost, price, dust_net, 0));
+        assert_eq!(seen[1], (dust_ghost, price, owed, 0));
         assert_eq!(balance(&dust_ghost), 0);
-        assert_eq!(tao_issuance(), issued - 8 - ghost_burned - dust_burned);
-        assert_eq!(balance(&pot), pot_before + ghost_net + dust_net);
+        assert_eq!(tao_issuance(), issued - 8);
+        assert_eq!(balance(&pot), pot_before + 2 * owed);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
         assert_invariants();
@@ -1173,35 +1041,24 @@ fn settlement_edge_a_fresh_pot_account() {
         craft_short(bob(), netuid, 1_000, 100 * RAO, 300 * RAO, 400 * RAO);
         let issued = tao_issuance();
         let price = spot(netuid);
-        let alpha = pool_alpha(netuid);
-        let (alice_gross, alice_burned, alice_net) =
-            settle_net(Q, price, alpha, 400 * RAO, 100 * RAO);
-        let (bob_gross, _, bob_net_full) = settle_net(1_000, price, alpha, 400 * RAO, 100 * RAO);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
         System::reset_events();
         let done = settle_now(netuid);
-        let small = settle_owed(1_000, price, alpha);
+        let owed = settle_owed(Q, price, pool_alpha(netuid));
+        let small = settle_owed(1_000, price, pool_alpha(netuid));
         assert_eq!(small, 99);
-        assert_eq!(bob_gross, small);
         let mut seen = settled(&lending_events());
         seen.sort();
         // Alice's payment creates the pot account. Bob's 99 rao join it if he is settled
         // after her; if he is settled first, they cannot be credited to an account that does
         // not exist and are burned. Either way nothing fails and nothing is left in custody.
-        // Alice's event `paid` is net after the excess burn over her proceeds.
-        assert_eq!(
-            seen[0],
-            (alice(), price, alice_net, 400 * RAO - alice_gross)
-        );
+        assert_eq!(seen[0], (alice(), price, owed, 400 * RAO - owed));
         let (_, _, bob_paid, bob_refund) = seen[1];
-        assert!(bob_paid == bob_net_full || bob_paid == 0);
+        assert!(bob_paid == small || bob_paid == 0);
         assert_eq!(bob_refund, 400 * RAO - small);
-        assert_eq!(balance(&pot), alice_net + bob_paid);
-        // Alice's excess left issuance. If Bob settled first into a missing pot, his
-        // gross payment is burned as dust too.
-        let missing_pot_burn = if bob_paid == 0 { small } else { 0 };
-        assert_eq!(tao_issuance(), issued - alice_burned - missing_pot_burn);
-        assert_eq!(done.paid_into_pot, alice_net + bob_paid);
+        assert_eq!(balance(&pot), owed + bob_paid);
+        assert_eq!(tao_issuance(), issued - (small - bob_paid));
+        assert_eq!(done.paid_into_pot, owed + bob_paid);
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
@@ -1224,9 +1081,6 @@ fn the_settlement_charges_no_interest() {
         assert!(flat_interest(&pos, netuid, 2_000, 999).owed > 0);
         assert_eq!(pos.collateral, 48 * RAO);
         assert_ok!(SubtensorModule::do_dissolve_network(netuid));
-        let settle_price = ShortSettlePrice::<Test>::get(netuid).unwrap_or_else(|| spot(netuid));
-        let settle_alpha =
-            ShortSettleAlpha::<Test>::get(netuid).unwrap_or_else(|| pool_alpha(netuid));
         let (tao_issued, alpha_issued) = (tao_issuance(), alpha_issuance(netuid));
         System::reset_events();
         settle_now(netuid);
@@ -1236,31 +1090,22 @@ fn the_settlement_charges_no_interest() {
                 .iter()
                 .any(|event| matches!(event, Event::InterestCharged { .. }))
         );
-        // Each short pays out of all it held. The refund is on the gross payout; event
-        // `paid` is net after the excess burn over `L + P`.
+        // Each short pays out of all it held, the collateral in full: `paid + refund` is
+        // its proceeds and its collateral.
         let seen = settled(&events);
         assert_eq!(seen.len(), 4);
-        let burned: u64 = squeezed(&events).into_iter().map(|(_, tao)| tao).sum();
-        for (who, _, paid, refund) in &seen {
-            if *who == trader(0) {
-                let held = pos.proceeds + pos.collateral;
-                let (gross, excess, net) = settle_net(
-                    pos.q,
-                    settle_price,
-                    settle_alpha,
-                    held,
-                    pos.proceeds + pos.lifted_tao,
-                );
-                assert_eq!(*paid, net);
-                assert_eq!(*refund, held - gross);
-                assert_eq!(*paid + *refund + excess, held);
+        for (who, _, paid, refund) in seen {
+            let opened = if who == trader(0) { pos.proceeds } else { 0 };
+            if who == trader(0) {
+                assert_eq!(paid + refund, opened + pos.collateral);
             }
-            assert!(*paid + *refund > 0);
+            assert!(paid + refund > 48 * RAO);
         }
-        // No TAO was burned for interest; excess restoration may leave issuance. No alpha
-        // was burned.
-        assert_eq!(tao_issuance(), tao_issued - burned);
-        assert_eq!(alpha_issuance(netuid), alpha_issued);
+        // No TAO and no alpha was burned for interest.
+        assert_eq!(
+            (tao_issuance(), alpha_issuance(netuid)),
+            (tao_issued, alpha_issued)
+        );
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
     });
     // A settlement the cleanup reaches later charges nothing either: the scheduled charge
@@ -1285,9 +1130,7 @@ fn the_settlement_charges_no_interest() {
         );
         let seen = settled(&events);
         assert_eq!(seen.len(), 1);
-        let held = pos.proceeds + pos.collateral;
-        let burned: u64 = squeezed(&events).into_iter().map(|(_, tao)| tao).sum();
-        assert_eq!(seen[0].2 + seen[0].3 + burned, held);
+        assert_eq!(seen[0].2 + seen[0].3, pos.proceeds + pos.collateral);
         assert!(!DebtIndexes::<Test>::contains_key(netuid));
     });
 }
@@ -1345,7 +1188,10 @@ fn dissolve_twin(legacy: bool, forget_lending: bool) -> Payout {
                 Positions::<Test>::remove(netuid, who);
                 HolderPositions::<Test>::remove(who);
             }
+            // Drop both maps: leaving tickets without Schedule entries fails try-state
+            // check 10 ("ticket lookup without a schedule entry").
             let _ = crate::Schedule::<Test>::clear(u32::MAX, None);
+            let _ = crate::ScheduleTicket::<Test>::clear(u32::MAX, None);
             TotalPositions::<Test>::kill();
             SyntheticOutstanding::<Test>::remove(netuid);
             ShortProceedsTotal::<Test>::remove(netuid);
@@ -1497,8 +1343,7 @@ fn the_netuid_can_be_used_again_after_the_cleanup() {
 
 /// A property test of the settlement: random books, random custody balances (more, less or
 /// equal to the books, zero, at the existential deposit) and random prices. It never fails,
-/// settles each short once, in the one call, and gross payout plus refund is custody; the
-/// event's `paid` is that gross less the excess burn over proceeds.
+/// settles each short once, in the one call, and `paid + refund` is what custody held.
 #[test]
 fn property_settlement_never_fails_and_conserves_custody() {
     for seed in 1..=20u64 {
@@ -1531,12 +1376,11 @@ fn property_settlement_never_fails_and_conserves_custody() {
                     custody_tao
                 };
                 craft_short(who, netuid, q.max(1), proceeds, collateral, custody_tao);
-                held.insert(who, (custody_tao, q.max(1), proceeds, balance(&who)));
+                held.insert(who, (custody_tao, q.max(1), balance(&who)));
             }
             let price = U64F64::from_num(rng.range(0, 3_000) as f64 / 1_000.0);
-            let alpha = pool_alpha(netuid);
             ShortSettlePrice::<Test>::insert(netuid, price);
-            ShortSettleAlpha::<Test>::insert(netuid, alpha);
+            ShortSettleAlpha::<Test>::insert(netuid, pool_alpha(netuid));
             let pot = SubtensorModule::get_subnet_account_id(netuid).unwrap();
             let pot_before = balance(&pot);
             let issued = tao_issuance();
@@ -1544,19 +1388,16 @@ fn property_settlement_never_fails_and_conserves_custody() {
             System::reset_events();
             let done = settle_now(netuid);
             assert_eq!(u64::from(done.shorts), count, "seed {seed}");
-            let events = lending_events();
-            let seen = settled(&events);
+            let seen = settled(&lending_events());
             assert_eq!(seen.len() as u64, count, "seed {seed}");
             let mut paid_total = 0;
             let mut burned_dust = 0;
-            let mut burned_excess = 0;
             for (who, at, paid, refund) in seen {
-                let (custody_tao, q, proceeds, before) = held.remove(&who).expect("settled once");
+                let (custody_tao, q, before) = held.remove(&who).expect("settled once");
                 assert_eq!(at, price);
-                let (gross, excess, net) = settle_net(q, price, alpha, custody_tao, proceeds);
-                assert_eq!(paid, net, "seed {seed}");
-                burned_excess += excess;
-                let rest = custody_tao - gross;
+                let owed = settle_owed(q, price, pool_alpha(netuid)).min(custody_tao);
+                assert_eq!(paid, owed, "seed {seed}");
+                let rest = custody_tao - owed;
                 // The refund reaches the holder unless it is dust for an account that does
                 // not exist, which is burned.
                 if before == 0 && rest < EXISTENTIAL_DEPOSIT {
@@ -1570,11 +1411,7 @@ fn property_settlement_never_fails_and_conserves_custody() {
             }
             assert!(held.is_empty());
             assert_eq!(balance(&pot), pot_before + paid_total, "seed {seed}");
-            assert_eq!(
-                tao_issuance(),
-                issued - burned_dust - burned_excess,
-                "seed {seed}"
-            );
+            assert_eq!(tao_issuance(), issued - burned_dust, "seed {seed}");
             assert_eq!(done.paid_into_pot, paid_total, "seed {seed}");
             assert!(!has_lending_records(netuid));
             assert_eq!(TotalPositions::<Test>::get(), 0);
@@ -1582,4 +1419,147 @@ fn property_settlement_never_fails_and_conserves_custody() {
             assert_invariants();
         });
     }
+}
+
+// PROTECTED_REGRESSION: settle seed uses max(ShortSlowPrice, moving); changes require explicit human approval.
+#[test]
+fn settle_seed_takes_max_of_slow_cover_and_moving_price() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        step_lending(5);
+        let opened = Lending::quote_open_short(netuid, Q).unwrap();
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            opened.min_collateral,
+            0,
+        ));
+        crate::ShortSlowPrice::<Test>::insert(netuid, U64F64::from_num(0.5));
+        set_moving(netuid, 1.0);
+        ShortSettlePrice::<Test>::remove(netuid);
+        ShortSettleAlpha::<Test>::remove(netuid);
+        step_lending(1);
+        assert_eq!(
+            ShortSettlePrice::<Test>::get(netuid),
+            Some(U64F64::from_num(1.0)),
+            "seed must be max(slow=0.5, moving=1.0)"
+        );
+    });
+}
+
+/// A one-block live dump before the first short opens must not pin `ShortSettlePrice` to
+/// that dump when `ShortSlowPrice` is already populated.
+#[test]
+fn a_one_block_dump_does_not_pin_settle_seed_when_slow_price_is_warm() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        step_lending(50);
+        let warm = ShortSlowPrice::<Test>::get(netuid).expect("slow cover price is seeded");
+        assert!(warm > U64F64::from_num(0.05));
+        set_spot(netuid, 0.005);
+        let dumped = spot(netuid);
+        assert!(dumped < warm / U64F64::from_num(5));
+        step_lending(1);
+        let lagged = ShortSlowPrice::<Test>::get(netuid).unwrap();
+        assert!(lagged > dumped);
+        assert!(lagged > warm.saturating_mul(U64F64::from_num(0.85)));
+        set_spot(netuid, 0.1);
+        open_standard(alice(), netuid);
+        let seed_from = ShortSlowPrice::<Test>::get(netuid).unwrap();
+        assert!(seed_from > dumped.saturating_mul(U64F64::from_num(5)));
+        step_lending(1);
+        let settled = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        // max(slow, moving): moving is typically near starting spot; seed is at least the slow EMA.
+        assert!(settled >= seed_from.min(moving(netuid).max(seed_from)));
+        assert_eq!(settled, seed_from.max(moving(netuid)));
+        assert!(settled > dumped);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_fresh_start_call_seeds_settlement_from_the_slow_cover_price() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        pallet_subtensor::SubnetMovingPrice::<Test>::remove(netuid);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
+        let owner = pallet_subtensor::SubnetOwner::<Test>::get(netuid);
+        assert_ok!(SubtensorModule::start_call(
+            RuntimeOrigin::signed(owner),
+            netuid
+        ));
+        assert!(SubtensorModule::moving_price_step(netuid).is_some());
+        assert_eq!(moving(netuid), U64F64::from_num(0));
+        assert!(spot(netuid) > U64F64::from_num(0));
+        step_lending(5);
+        let opened = Lending::quote_open_short(netuid, Q).unwrap();
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            opened.min_collateral,
+            0,
+        ));
+        let slow = ShortSlowPrice::<Test>::get(netuid).expect("slow cover price is seeded");
+        let live = spot(netuid);
+        step_lending(1);
+        // moving is 0, so max(slow, 0) == slow.
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(slow));
+        assert!(live > moving(netuid));
+        flag(netuid);
+        System::reset_events();
+        let done = settle_now(netuid);
+        assert!(done.paid_into_pot > 0);
+        let event = settled(&lending_events());
+        assert_eq!(event.len(), 1);
+        assert_eq!(event[0].1, slow);
+        assert!(opened.proceeds > 0);
+    });
+}
+
+#[test]
+fn the_settlement_price_seeds_from_slow_cover_above_one_tao() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        uncap(netuid);
+        set_moving(netuid, 1.0);
+        assert_ok!(Lending::open_short(
+            RuntimeOrigin::signed(alice()),
+            netuid,
+            Q,
+            4_000 * RAO,
+            0,
+        ));
+        begin_block_on(netuid);
+        pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(4_000 * RAO));
+        pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(2_000 * RAO));
+        crate::ShortSlowPrice::<Test>::insert(netuid, U64F64::from_num(2));
+
+        let seed = ShortSlowPrice::<Test>::get(netuid).unwrap();
+        step_lending(1);
+        let current = spot(netuid);
+        assert!(current > U64F64::from_num(1));
+        assert_eq!(moving(netuid), U64F64::from_num(1));
+        // max(slow=2, moving=1) == 2.
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed));
+        assert!(seed > U64F64::from_num(1));
+        assert_eq!(
+            ShortSettleAlpha::<Test>::get(netuid),
+            Some(pool_alpha(netuid))
+        );
+
+        flag(netuid);
+        System::reset_events();
+        settle_now(netuid);
+        let seen = settled(&lending_events());
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, seed);
+        assert_eq!(seen[0].2, settle_owed(Q, seed, 2_000 * RAO));
+        assert!(seen[0].2 > value_floor(Q, U64F64::from_num(1)));
+    });
 }
