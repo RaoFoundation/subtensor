@@ -117,8 +117,8 @@ impl<T: Config> Pallet<T> {
     ///   the fund's guarded NAV;
     /// * both origin and destination (when not root) must have `SubtokenEnabled`;
     /// * the origin (when not root) must fit the fund's inflation-matched sell
-    ///   allowance — cumulative TAO emission × fund basis / total basis, minus TAO
-    ///   already extracted (`BasketSellAllowanceExceeded`).
+    ///   allowance — TAO banked while holding live alpha as subnet inflation accrued
+    ///   (`BasketSellAllowanceExceeded`).
     ///
     /// AMM fees are charged like any user swap; the block-author fee is settled through the
     /// same helpers `stake_into_subnet` / `unstake_from_subnet` use.
@@ -670,6 +670,9 @@ impl<T: Config> Pallet<T> {
             return Ok(alpha.to_u64());
         }
         Self::ensure_basket_sell_within_allowance(hotkey, netuid, alpha)?;
+        // Settle + shrink live total before the escrow debit so the last accrual uses
+        // the pre-sale holding and total_live_alpha stays in sync.
+        Self::note_basket_holding_decrease(hotkey, netuid, alpha.to_u64());
         let alpha_removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid, alpha);
         ensure!(alpha_removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
@@ -681,7 +684,7 @@ impl<T: Config> Pallet<T> {
 
         let fee_outflow = Self::settle_alpha_fee_to_author(netuid, out.fee_to_block_author)?;
         Self::record_protocol_outflow(netuid, out.amount_paid_out.saturating_add(fee_outflow));
-        // Count TAO the fund received from the pool against its inflation-matched allowance.
+        // Count TAO the fund received from the pool against its banked sell allowance.
         Self::record_basket_extraction(hotkey, netuid, out.amount_paid_out);
         Ok(out.amount_paid_out.to_u64())
     }
@@ -709,15 +712,15 @@ impl<T: Config> Pallet<T> {
         Self::settle_tao_fee_to_author(netuid, out.fee_to_block_author)?;
         // Same basis as `stake_into_subnet`: what entered the pool, fee excluded.
         Self::record_protocol_inflow(netuid, out.amount_paid_in);
+        // Settle against the pre-buy holding, then grow live total before the credit so
+        // newly bought alpha does not absorb past inflation.
+        Self::note_basket_holding_increase(hotkey, netuid, out.amount_paid_out.to_u64());
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             hotkey,
             escrow,
             netuid,
             out.amount_paid_out,
         );
-        // Bought alpha grows the non-decreasing sell basis so later sells of this holding
-        // share in the inflation-matched allowance.
-        Self::increase_basket_sell_basis(hotkey, netuid, out.amount_paid_out.to_u64());
         Ok(out.amount_paid_out)
     }
 

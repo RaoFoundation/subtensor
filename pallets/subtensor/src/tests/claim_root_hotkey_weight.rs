@@ -47,7 +47,7 @@ use crate::{
     BasketRowsOpenedAt, BasketShares, BasketTradingEnabled, DeferredBasketConversions,
     DeferredBasketDebts, DeferredBasketRates, Error, MAX_ROOT_CLAIM_HOTKEY_WORK,
     MAX_ROOT_CLAIM_WORK, MIN_ROOT_CLAIM_HOTKEY_WORK, PendingBasketDeposits, RootClaimableThreshold,
-    SubnetAlphaIn, SubnetAlphaOut, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLimit,
+    SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice, SubnetLimit,
     SubnetMovingPrice, SubnetTAO,
 };
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
@@ -423,8 +423,6 @@ pub(super) fn priced_subnet(index: u32) -> NetUid {
     }
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
-    // Seed cumulative inflation TAO so claim sells have an allowance.
-    SubnetCumulativeTaoEmission::<Test>::insert(netuid, tao);
     netuid
 }
 
@@ -448,6 +446,10 @@ pub(super) fn real_fund(rows: &[u64], stakes: &[u64]) -> RealFund {
                 (*alpha).into(),
             );
             SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, *alpha);
+            SubtensorModule::accrue_subnet_cumulative_tao_emission(
+                netuid,
+                TaoBalance::from(100_000 * TAO),
+            );
             netuid
         })
         .collect();
@@ -1346,8 +1348,6 @@ fn traded_fund() -> TradedFund {
         add_balance_to_coldkey_account(&account, TaoBalance::from(reserve));
         SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
         SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
-        // Seed cumulative inflation TAO so selling a holding via swap_basket is allowed.
-        SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(reserve));
     }
     SubtensorModule::set_tao_weight(u64::MAX);
     zero_claim_threshold();

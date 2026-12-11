@@ -521,8 +521,8 @@ mod errors {
         /// took the whole amount.
         LendingSwapNotFilled,
         /// A root-basket sale of this subnet's alpha would extract more TAO than the
-        /// fund's remaining inflation-matched sell allowance
-        /// (`cumulative TAO emission × fund basis / total basis − already extracted`).
+        /// fund's remaining inflation-matched sell allowance (banked while the fund held
+        /// live alpha as subnet inflation accrued; see `SubnetBasketSellRate`).
         /// Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount.
         /// Claiming sells the allowed part, reserves unsold alpha for that staker, and
         /// burns the full owed shares so uncapped holdings cannot be re-drained;

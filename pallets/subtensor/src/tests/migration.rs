@@ -7231,7 +7231,12 @@ fn test_migrate_seed_beta_basket_v2_after_v1_already_ran() {
         let pool_tao = TaoBalance::from(1_000_000_000_000u64);
         SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
-        SubnetCumulativeTaoEmission::<Test>::insert(netuid, pool_tao);
+        // Register live holdings (if not already) and accrue unlock for the claim sale.
+        let held = SubtensorModule::basket_live_escrow_alpha(&hotkey, netuid);
+        if held > 0 && crate::SubnetBasketLiveAlpha::<Test>::get(netuid) == 0 {
+            SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, held);
+        }
+        SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, pool_tao);
         let root_before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey,
             &coldkey,

@@ -285,16 +285,15 @@ check names the exact error you see when it refuses the trade.
 ### Inflation-matched sell allowance → `BasketSellAllowanceExceeded`
 
 A root basket may not extract more TAO from a subnet by selling that
-subnet's alpha than its share of the subnet's cumulative inflation TAO.
-Cumulative emission accrues each coinbase block from pool-side
-`SubnetTaoInEmission` + `SubnetExcessTao`. Each fund's share is its
-non-decreasing sell basis (dividend credits and basket buys) over the
-subnet total — sales do not shrink the basis, so validators cannot snipe
-a shared allowance. Cumulative emission starts at 0 (never seeded from
-pool TAO) and grows only from forward inflation. A refused `swap_basket`
-moves nothing. Claims sell the allowed part, reserve unsold alpha for
-that staker, and burn the full owed shares so uncapped holdings cannot
-be re-drained; subnet dissolution is exempt.
+subnet's alpha than the unlock it has banked while holding that alpha.
+Each coinbase block, pool-side `SubnetTaoInEmission` + `SubnetExcessTao`
+bumps a per-subnet sell-rate index by `ΔT / total_live_alpha`. Funds
+settle `live_holding × ΔR` into a banked allowance before holding changes
+or sells; sales spend that bank. New holdings do not receive past
+inflation, and a sold-out fund stops absorbing future bumps. A refused
+`swap_basket` moves nothing. Claims sell the allowed part, reserve unsold
+alpha for that staker, and burn the full owed shares so uncapped holdings
+cannot be re-drained; subnet dissolution is exempt.
 
 ### Configurable price band per leg → `SlippageTooHigh`
 

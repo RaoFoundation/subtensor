@@ -28,7 +28,7 @@ use crate::{
     BasketDailyTurnoverCap, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradingEnabled, Error,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, NetworksAdded, Owner, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMovingPrice,
+    SubnetAlphaOut, SubnetFastMovingPrice, SubnetMovingPrice,
     SubnetTAO, TotalStake,
 };
 use frame_support::storage::{TransactionOutcome, with_transaction};
@@ -74,8 +74,6 @@ fn make_pool(seed: u64, tao: u64, alpha: u64, slow: f64, fast: f64) -> NetUid {
     add_balance_to_coldkey_account(&subnet_acct(netuid), TaoBalance::from(tao));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(slow));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(fast));
-    // Seed cumulative inflation TAO (upgrade-migration style) so sells have allowance.
-    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(tao));
     netuid
 }
 
@@ -109,8 +107,12 @@ fn grant_fund_alpha(netuid: NetUid, alpha: u64) {
         alpha.into(),
     );
     SubnetAlphaOut::<Test>::mutate(netuid, |t| *t = t.saturating_add(alpha.into()));
-    // Mirror a dividend credit / prior buy: grow the non-decreasing sell basis.
+    // Register live holdings, then accrue a large unlock so sells can succeed.
     SubtensorModule::increase_basket_sell_basis(&hotkey(), netuid, alpha);
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(
+        netuid,
+        SubnetTAO::<Test>::get(netuid),
+    );
 }
 
 /// Alpha the attacker holds outside the pool.

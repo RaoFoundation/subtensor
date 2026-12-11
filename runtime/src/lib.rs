@@ -2180,10 +2180,9 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
-    // Inflation-matched basket sell cap: seed each fund's BasketSellBasis from current
-    // escrow holdings so shares stay non-snipeable as inflation accrues. Cumulative
-    // emission starts at 0 (never from SubnetTAO) and grows only from forward inflation.
-    // One-shot, stamped in HasMigrationRun.
+    // Inflation-matched basket sell cap: seed SubnetBasketLiveAlpha from current escrow
+    // holdings; R / banked allowance / cumulative start at 0 and grow only from forward
+    // inflation while funds hold live alpha. One-shot, stamped in HasMigrationRun.
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap::seed_basket_sell_cap::Migration<
         Runtime,
     >,

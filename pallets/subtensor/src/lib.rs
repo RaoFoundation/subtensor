@@ -988,6 +988,11 @@ pub mod pallet {
     pub fn DefaultZeroI96F32<T: Config>() -> I96F32 {
         I96F32::saturating_from_num(0)
     }
+    /// Default zero for U64F64 accumulators (additive identity).
+    #[pallet::type_value]
+    pub fn DefaultZeroU64F64<T: Config>() -> U64F64 {
+        U64F64::saturating_from_num(0)
+    }
     /// Default one for U64F64 accumulators (multiplicative identity).
     #[pallet::type_value]
     pub fn DefaultOneU64F64<T: Config>() -> U64F64 {
@@ -2186,28 +2191,29 @@ pub mod pallet {
     /// MAP ( netuid ) --> cumulative pool-side TAO emission | Running sum of each block's
     /// `SubnetTaoInEmission + SubnetExcessTao` (inflation TAO injected into the subnet).
     /// Starts at 0 for every subnet (never seeded from [`SubnetTAO`]) and grows only from
-    /// forward inflation. Root basket sells on a subnet are capped by each fund's share of
-    /// this total.
+    /// forward inflation. Observability companion to the live-holdings sell-rate index
+    /// [`SubnetBasketSellRate`].
     #[pallet::storage]
     pub type SubnetCumulativeTaoEmission<T: Config> =
         StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
 
-    /// MAP ( validator_hotkey, netuid ) --> non-decreasing alpha basis for sell allowance.
-    /// Grows when the fund receives dividend alpha into the holding, buys the subnet via
-    /// `swap_basket`, or buys via `stake_into_basket` deposits. Sales do not shrink it
-    /// (avoids share-of-holdings sniping). Seeded once at upgrade from escrow holdings.
+    /// MAP ( netuid ) --> cumulative sell-allowance TAO per unit of live basket alpha (`R`).
+    /// Bumped each coinbase block by `ΔT / SubnetBasketLiveAlpha` when live alpha > 0.
+    /// Funds settle `live_holding × (R − R_last)` into [`BasketSellAllowance`].
     #[pallet::storage]
-    pub type BasketSellBasis<T: Config> =
-        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Identity, NetUid, u64, ValueQuery>;
+    pub type SubnetBasketSellRate<T: Config> =
+        StorageMap<_, Identity, NetUid, U64F64, ValueQuery, DefaultZeroU64F64<T>>;
 
-    /// MAP ( netuid ) --> sum of all funds' [`BasketSellBasis`] on that subnet.
+    /// MAP ( netuid ) --> sum of all funds' live escrow alpha on that subnet (including
+    /// alpha reserved in [`BasketCapDeferredAlpha`]). Kept in sync on every holding change.
     #[pallet::storage]
-    pub type BasketSellBasisTotal<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+    pub type SubnetBasketLiveAlpha<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// MAP ( validator_hotkey, netuid ) --> cumulative TAO this fund extracted by selling
-    /// that subnet's basket alpha (claims, `swap_basket` sells, deferred dividend sells).
+    /// MAP ( validator_hotkey, netuid ) --> banked TAO this fund may still extract by
+    /// selling that subnet's basket alpha. Settled from [`SubnetBasketSellRate`] before
+    /// holding changes and before sells; decreased by realized extraction.
     #[pallet::storage]
-    pub type BasketExtractedTao<T: Config> = StorageDoubleMap<
+    pub type BasketSellAllowance<T: Config> = StorageDoubleMap<
         _,
         Blake2_128Concat,
         T::AccountId,
@@ -2216,6 +2222,19 @@ pub mod pallet {
         TaoBalance,
         ValueQuery,
         DefaultZeroTao<T>,
+    >;
+
+    /// MAP ( validator_hotkey, netuid ) --> last settled [`SubnetBasketSellRate`] (`R_last`).
+    #[pallet::storage]
+    pub type BasketSellRateLast<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        U64F64,
+        ValueQuery,
+        DefaultZeroU64F64<T>,
     >;
 
     /// MAP ( validator_hotkey, (staker_coldkey, netuid) ) --> alpha reserved for that

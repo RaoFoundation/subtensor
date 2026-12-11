@@ -2534,7 +2534,6 @@ mod pallet_benchmarks {
             reserve_tao,
             AlphaBalance::from(100_000_000_000_000_u64),
         );
-        SubnetCumulativeTaoEmission::<T>::insert(netuid, reserve_tao);
         RootClaimableThreshold::<T>::insert(NetUid::ROOT, I96F32::from_num(0));
 
         let escrow = Subtensor::<T>::get_beta_escrow_account_id();
@@ -2562,6 +2561,8 @@ mod pallet_benchmarks {
             Subtensor::<T>::enqueue_basket_deposit(&hotkey, netuid, 1_000u64.into());
             assert_ok!(Subtensor::<T>::snapshot_deferred_dividends(&hotkey));
         }
+        // Accrue unlock after live holdings exist so claim sells can clear.
+        Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
         SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(2));
 
         let subnets = sp_std::collections::btree_set::BTreeSet::from([NetUid::ROOT]);
@@ -2684,13 +2685,12 @@ mod pallet_benchmarks {
             set_reserves::<T>(netuid, reserve_tao, reserve_alpha);
             SubnetMovingPrice::<T>::insert(netuid, I96F32::from_num(1));
             SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(1));
-            // Seed cumulative inflation + sell basis so selling a holding is allowed.
-            SubnetCumulativeTaoEmission::<T>::insert(netuid, reserve_tao);
             if i < h {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
                 );
                 Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding.to_u64());
+                Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
             }
         }
 
@@ -2757,13 +2757,12 @@ mod pallet_benchmarks {
             set_reserves::<T>(netuid, reserve_tao, reserve_alpha);
             SubnetMovingPrice::<T>::insert(netuid, I96F32::from_num(1));
             SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(1));
-            // Seed cumulative inflation + sell basis so selling a holding is allowed.
-            SubnetCumulativeTaoEmission::<T>::insert(netuid, reserve_tao);
             if i < h {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
                 );
                 Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding.to_u64());
+                Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
             }
         }
 

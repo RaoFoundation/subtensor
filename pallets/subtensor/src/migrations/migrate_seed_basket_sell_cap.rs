@@ -1,23 +1,25 @@
-//! Seed the inflation-matched basket sell-basis at upgrade.
+//! Seed the live-holdings basket sell-cap accumulator at upgrade.
 //!
-//! * [`crate::BasketSellBasis`] / [`crate::BasketSellBasisTotal`] ← each fund's current
-//!   escrow holding on each subnet (so shares are ready as inflation accrues, without
-//!   any hot-path scan).
-//! * [`crate::SubnetCumulativeTaoEmission`] is **not** seeded: it starts at 0 and grows
-//!   only from pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) each
-//!   coinbase block. Existing low-emission subnets are capped immediately.
-//! * [`crate::BasketExtractedTao`] left at zero (no historical extraction recorded).
+//! * [`crate::SubnetBasketLiveAlpha`] ← sum of current escrow holdings per subnet
+//! * [`crate::SubnetBasketSellRate`] (`R`) left at 0
+//! * Per-fund [`crate::BasketSellAllowance`] / [`crate::BasketSellRateLast`] left at 0
+//! * [`crate::SubnetCumulativeTaoEmission`] left at 0 (grows only from forward
+//!   `SubnetTaoInEmission + SubnetExcessTao` each coinbase block)
+//!
+//! Existing funds then earn unlock strictly from inflation that arrives while they
+//! hold live alpha. Hot paths never scan all funds.
 
 use super::*;
 use frame_support::{traits::Get, weights::Weight};
 use log;
 use scale_info::prelude::string::String;
 use sp_std::vec::Vec;
+use substrate_fixed::types::U64F64;
 
 /// `HasMigrationRun` key for this migration.
 pub const MIGRATION_NAME: &[u8] = b"seed_basket_sell_cap_v1";
 
-/// One-shot seed of per-fund sell bases from current escrow holdings.
+/// One-shot seed of per-subnet live alpha totals from current escrow holdings.
 pub fn migrate_seed_basket_sell_cap<T: Config>() -> Weight {
     let mig_name: Vec<u8> = MIGRATION_NAME.to_vec();
     let mig_name_str = String::from_utf8_lossy(&mig_name);
@@ -30,7 +32,8 @@ pub fn migrate_seed_basket_sell_cap<T: Config>() -> Weight {
 
     log::info!("Running migration '{mig_name_str}'");
 
-    // Seed each fund's basis from current escrow holdings. Cumulative inflation stays 0.
+    // Sum each fund's current escrow holding into the subnet live-alpha total.
+    // R / R_last / banked allowance / cumulative stay at zero.
     for (hotkey, _) in BasketShares::<T>::iter() {
         total_weight = total_weight.saturating_add(T::DbWeight::get().reads(1));
         for (netuid, alpha) in Pallet::<T>::get_basket_holdings(&hotkey) {
@@ -39,10 +42,12 @@ pub fn migrate_seed_basket_sell_cap<T: Config>() -> Weight {
                 continue;
             }
             let amount = alpha.to_u64();
-            BasketSellBasis::<T>::insert(&hotkey, netuid, amount);
-            BasketSellBasisTotal::<T>::mutate(netuid, |total| {
+            SubnetBasketLiveAlpha::<T>::mutate(netuid, |total| {
                 *total = total.saturating_add(amount);
             });
+            // Pin R_last at the current R (0) so the first settle after upgrade does not
+            // invent entitlement from a missing watermark.
+            BasketSellRateLast::<T>::insert(&hotkey, netuid, U64F64::saturating_from_num(0));
             total_weight = total_weight.saturating_add(T::DbWeight::get().writes(2));
         }
     }
@@ -87,7 +92,6 @@ pub mod seed_basket_sell_cap {
                 "the migration must be stamped"
             );
             if !already_run {
-                // Cumulative must stay at zero at upgrade: it grows only from inflation.
                 for netuid in Pallet::<T>::get_all_subnet_netuids() {
                     if netuid.is_root() {
                         continue;
@@ -95,6 +99,11 @@ pub mod seed_basket_sell_cap {
                     ensure!(
                         SubnetCumulativeTaoEmission::<T>::get(netuid).is_zero(),
                         "cumulative emission must not seed from SubnetTAO"
+                    );
+                    ensure!(
+                        SubnetBasketSellRate::<T>::get(netuid)
+                            == U64F64::saturating_from_num(0),
+                        "sell-rate index R must start at 0"
                     );
                 }
             }

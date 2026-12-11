@@ -382,14 +382,14 @@ impl<T: Config> Pallet<T> {
             ensure!(!bought.is_zero(), Error::<T>::AmountTooLow);
             // Record the buy as protocol inflow (TAO entered the pool).
             Self::record_protocol_inflow(*dest_netuid, tao_s.into());
+            // Settle pre-buy, then grow live total before the credit (no retroactive unlock).
+            Self::note_basket_holding_increase(hotkey, *dest_netuid, bought.to_u64());
             Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 &escrow,
                 *dest_netuid,
                 bought,
             );
-            // Deposit buys grow the non-decreasing sell basis (same as swap_basket buys).
-            Self::increase_basket_sell_basis(hotkey, *dest_netuid, bought.to_u64());
         }
 
         let nav_after = Self::try_get_validator_basket_nav_tao(hotkey)?;
@@ -893,6 +893,10 @@ impl<T: Config> Pallet<T> {
 
                 *realized = realized.saturating_add(1);
 
+                if !netuid.is_root() {
+                    // Settle + shrink live total before the escrow debit.
+                    Self::note_basket_holding_decrease(hotkey, *netuid, take);
+                }
                 Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                     hotkey,
                     &escrow,
@@ -2043,30 +2047,42 @@ impl<T: Config> Pallet<T> {
             BasketLiquidityUsed::<T>::insert(new_hotkey, netuid, carried);
         }
 
-        // Sell basis and extracted TAO follow the fund so a hotkey swap cannot reset the
-        // inflation-matched allowance. Basis totals are unchanged (same subnet totals).
-        let basis_rows: sp_std::vec::Vec<_> =
-            BasketSellBasis::<T>::iter_prefix(old_hotkey).collect();
-        moved_rows = moved_rows.saturating_add(basis_rows.len() as u32);
-        for (netuid, old_basis) in basis_rows {
-            BasketSellBasis::<T>::remove(old_hotkey, netuid);
-            if old_basis == 0 {
+        // Banked sell allowance and R_last follow the fund so a hotkey swap cannot reset
+        // the inflation-matched unlock. Subnet live-alpha totals are unchanged (same escrow).
+        // Settle both sides first so pending R accrual is banked before the merge.
+        let settle_netuids: BTreeSet<_> = BasketSellRateLast::<T>::iter_prefix(old_hotkey)
+            .map(|(netuid, _)| netuid)
+            .chain(BasketSellAllowance::<T>::iter_prefix(old_hotkey).map(|(netuid, _)| netuid))
+            .chain(BasketSellRateLast::<T>::iter_prefix(new_hotkey).map(|(netuid, _)| netuid))
+            .chain(BasketSellAllowance::<T>::iter_prefix(new_hotkey).map(|(netuid, _)| netuid))
+            .collect();
+        moved_rows = moved_rows.saturating_add(settle_netuids.len() as u32);
+        for netuid in settle_netuids {
+            Self::settle_basket_sell_allowance(old_hotkey, netuid);
+            Self::settle_basket_sell_allowance(new_hotkey, netuid);
+        }
+        let allowance_rows: sp_std::vec::Vec<_> =
+            BasketSellAllowance::<T>::iter_prefix(old_hotkey).collect();
+        moved_rows = moved_rows.saturating_add(allowance_rows.len() as u32);
+        for (netuid, old_allowance) in allowance_rows {
+            BasketSellAllowance::<T>::remove(old_hotkey, netuid);
+            if old_allowance.is_zero() {
                 continue;
             }
-            BasketSellBasis::<T>::mutate(new_hotkey, netuid, |basis| {
-                *basis = basis.saturating_add(old_basis);
+            BasketSellAllowance::<T>::mutate(new_hotkey, netuid, |allowance| {
+                *allowance = allowance.saturating_add(old_allowance);
             });
         }
-        let extracted_rows: sp_std::vec::Vec<_> =
-            BasketExtractedTao::<T>::iter_prefix(old_hotkey).collect();
-        moved_rows = moved_rows.saturating_add(extracted_rows.len() as u32);
-        for (netuid, old_extracted) in extracted_rows {
-            BasketExtractedTao::<T>::remove(old_hotkey, netuid);
-            if old_extracted.is_zero() {
-                continue;
-            }
-            BasketExtractedTao::<T>::mutate(new_hotkey, netuid, |extracted| {
-                *extracted = extracted.saturating_add(old_extracted);
+        let rate_last_rows: sp_std::vec::Vec<_> =
+            BasketSellRateLast::<T>::iter_prefix(old_hotkey).collect();
+        moved_rows = moved_rows.saturating_add(rate_last_rows.len() as u32);
+        for (netuid, old_r_last) in rate_last_rows {
+            BasketSellRateLast::<T>::remove(old_hotkey, netuid);
+            // Keep the later watermark so the merged fund does not double-settle.
+            BasketSellRateLast::<T>::mutate(new_hotkey, netuid, |r_last| {
+                if old_r_last > *r_last {
+                    *r_last = old_r_last;
+                }
             });
         }
 
@@ -2210,6 +2226,8 @@ impl<T: Config> Pallet<T> {
         }
 
         with_transaction(|| {
+            // Settle + shrink live total before the escrow debit (dust / dissolution).
+            Self::note_basket_holding_decrease(hotkey, netuid, holding_alpha.to_u64());
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 escrow,

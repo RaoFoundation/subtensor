@@ -112,14 +112,14 @@ impl<T: Config> Pallet<T> {
         let real_alpha = Self::mul_div_u64(alpha.to_u64(), root, total);
         let fund_alpha = alpha.to_u64().saturating_sub(real_alpha);
         if fund_alpha > 0 && escrow_stake > 0 && BasketShares::<T>::get(hotkey) > 0 {
+            // Settle pre-credit, then grow live total before the escrow credit.
+            Self::note_basket_holding_increase(hotkey, netuid, fund_alpha);
             Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 &escrow,
                 netuid,
                 fund_alpha.into(),
             );
-            // Escrow yield credited immediately into the holding.
-            Self::increase_basket_sell_basis(hotkey, netuid, fund_alpha);
         } else if fund_alpha > 0 {
             Self::recycle_subnet_alpha(netuid, fund_alpha.into());
         }
@@ -483,8 +483,9 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
-            // Pending alpha is not yet in BasketSellBasis; count it for the allowance math,
-            // sell only what fits, then commit that amount into the durable basis.
+            // Pending alpha is not in escrow / total_live_alpha, so it does not absorb past
+            // inflation. Cap against the fund's already-banked allowance only; do not touch
+            // live-alpha totals (the alpha never entered escrow).
             let alpha =
                 Self::clamp_alpha_to_basket_sell_allowance_with_pending(hotkey, netuid, alpha);
             if alpha == 0 {
@@ -503,7 +504,6 @@ impl<T: Config> Pallet<T> {
                     SubnetRootSellTao::<T>::mutate(netuid, |total| {
                         *total = total.saturating_add(tao.into())
                     });
-                    Self::increase_basket_sell_basis(hotkey, netuid, alpha);
                     Self::record_basket_extraction(hotkey, netuid, tao.into());
                     Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                         hotkey,
