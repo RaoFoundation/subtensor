@@ -121,6 +121,9 @@ impl<T: Config> Pallet<T> {
                 // disabled this block does not display stale values from an earlier block.
                 SubnetExcessTao::<T>::insert(*netuid_i, TaoBalance::ZERO);
                 SubnetTaoInEmission::<T>::insert(*netuid_i, TaoBalance::ZERO);
+                // Accrue the amounts actually recorded below into the cumulative counter
+                // used by the root-basket sell allowance.
+                let mut block_inflation_tao = TaoBalance::ZERO;
 
                 if tao_to_swap_with > TaoBalance::ZERO {
                     // Turn excess_tao portion of credit into TaoBalance on subnet account
@@ -146,6 +149,8 @@ impl<T: Config> Pallet<T> {
                                     let actual_excess: TaoBalance =
                                         buy_swap_result_ok.amount_paid_in;
                                     SubnetExcessTao::<T>::insert(*netuid_i, actual_excess);
+                                    block_inflation_tao =
+                                        block_inflation_tao.saturating_add(actual_excess);
                                     Self::record_protocol_inflow(*netuid_i, actual_excess);
                                 }
                                 Err(error) => {
@@ -221,12 +226,14 @@ impl<T: Config> Pallet<T> {
                 // reservoir.
                 if !price_active_tao.is_zero() {
                     SubnetTaoInEmission::<T>::insert(*netuid_i, price_active_tao);
+                    block_inflation_tao = block_inflation_tao.saturating_add(price_active_tao);
                     Self::increase_provided_tao_reserve(*netuid_i, price_active_tao);
                     TotalStake::<T>::mutate(|total| {
                         *total = total.saturating_add(price_active_tao);
                     });
                     Self::record_protocol_inflow(*netuid_i, price_active_tao);
                 }
+                Self::accrue_subnet_cumulative_tao_emission(*netuid_i, block_inflation_tao);
             }
         }
 
@@ -332,7 +339,7 @@ impl<T: Config> Pallet<T> {
             // Every share below is a fraction of the *total* alpha_out, read from the
             // subnet's emission weight vector `[burn, recycle, owner, validator, miner]`.
             // Burn destroys alpha (counts toward issuance); recycle removes it from
-            // SubnetAlphaOut and TotalAlphaIssuance. Combined burn+recycle is capped at 33%.
+            // SubnetAlphaOut and TotalAlphaIssuance.
             let weights = Self::get_subnet_emission_weights(*netuid_i);
             let share = |index: EmissionIndex| -> U96F32 {
                 alpha_out_i.saturating_mul(Self::emission_weight_to_fixed(
@@ -736,11 +743,19 @@ impl<T: Config> Pallet<T> {
         }
 
         // Record the proportion of this tempo's miner emission that was withheld from
-        // miners (directed to owner/immune hotkeys, whether recycled or burned).
+        // miners (directed to owner/immune hotkeys, whether recycled or burned). This
+        // no longer scales the subnet's share of chain emission. When miner incentive
+        // was actually distributed, also sync that withhold into the emission weight
+        // vector (burn or recycle slot) so the eTAO vector shows the burn term.
+        // Skip the sync when total incentive is zero: a zero withhold would look like
+        // "nothing burned" and wrongly undo a prior full miner→burn move.
         let withheld_proportion: U96F32 = U96F32::saturating_from_num(withheld_incentive.to_u64())
             .checked_div(U96F32::saturating_from_num(total_incentive.to_u64()))
             .unwrap_or_else(|| U96F32::saturating_from_num(0));
         MinerBurned::<T>::insert(netuid, withheld_proportion);
+        if !total_incentive.is_zero() {
+            Self::sync_emission_weights_from_miner_withheld(netuid, withheld_proportion);
+        }
 
         // Distribute alpha divs. Split take vs nominators first so nominator
         // shares can never be floor-captured into owner collateral. Full

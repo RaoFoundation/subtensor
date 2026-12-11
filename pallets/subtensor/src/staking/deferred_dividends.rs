@@ -112,6 +112,8 @@ impl<T: Config> Pallet<T> {
         let real_alpha = Self::mul_div_u64(alpha.to_u64(), root, total);
         let fund_alpha = alpha.to_u64().saturating_sub(real_alpha);
         if fund_alpha > 0 && escrow_stake > 0 && BasketShares::<T>::get(hotkey) > 0 {
+            // Settle pre-credit, then grow live total before the escrow credit.
+            Self::note_basket_holding_increase(hotkey, netuid, fund_alpha);
             Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 &escrow,
@@ -122,6 +124,8 @@ impl<T: Config> Pallet<T> {
             Self::recycle_subnet_alpha(netuid, fund_alpha.into());
         }
         if real_alpha == 0 {
+            let prev = PendingBasketDeposits::<T>::get(hotkey, netuid);
+            Self::note_basket_holding_decrease(hotkey, netuid, prev.to_u64());
             PendingBasketDeposits::<T>::remove(hotkey, netuid);
             return Ok(());
         }
@@ -158,6 +162,14 @@ impl<T: Config> Pallet<T> {
         // Dissolution scans this fund index even if all shareholders/root
         // stakers have exited and only deferred dividend rights remain.
         BasketShares::<T>::mutate(hotkey, |_| {});
+        // Replace pending with this credit's real_alpha. Callers that must keep a
+        // prior balance restore it afterward; live-total accounting is adjusted for
+        // the net delta at the call site (see [`Self::enqueue_root_dividend`]).
+        let prev = PendingBasketDeposits::<T>::get(hotkey, netuid).to_u64();
+        if prev > 0 {
+            Self::note_basket_holding_decrease(hotkey, netuid, prev);
+        }
+        Self::note_basket_holding_increase(hotkey, netuid, real_alpha);
         PendingBasketDeposits::<T>::insert(hotkey, netuid, AlphaBalance::from(real_alpha));
         Ok(())
     }
@@ -181,9 +193,16 @@ impl<T: Config> Pallet<T> {
         let outcome = frame_support::storage::with_transaction(|| {
             match Self::record_deferred_dividend(hotkey, netuid, alpha, &mut None) {
                 Ok(()) => {
-                    PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
-                        *pending = pending.saturating_add(old)
-                    });
+                    // `record_deferred_dividend` replaced pending with this credit's
+                    // real_alpha and adjusted live totals for that replace. Restore
+                    // the prior balance (and its live-total share) so net live growth
+                    // equals only the new real_alpha.
+                    if !old.is_zero() {
+                        Self::note_basket_holding_increase(hotkey, netuid, old.to_u64());
+                        PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
+                            *pending = pending.saturating_add(old)
+                        });
+                    }
                     frame_support::storage::TransactionOutcome::Commit(Ok(()))
                 }
                 Err(error) => frame_support::storage::TransactionOutcome::Rollback(Err(error)),
@@ -485,6 +504,9 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
+            // Staker deferred-dividend claims are not clamped by sell allowance. Shrink
+            // live holdings as the sold pending leaves the queue, and debit realized TAO
+            // from the fund's banked allowance so the validator cannot double-dip.
             let tao =
                 frame_support::storage::with_storage_layer(|| -> Result<u64, DispatchError> {
                     // Reserve the paid entitlement before the sale and before its TAO
@@ -492,12 +514,14 @@ impl<T: Config> Pallet<T> {
                     claim.reserve(index, alpha)?;
                     let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
                     ensure!(tao > 0, Error::<T>::AmountTooLow);
+                    Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
                         *pending = pending.saturating_sub(alpha.into())
                     });
                     SubnetRootSellTao::<T>::mutate(netuid, |total| {
                         *total = total.saturating_add(tao.into())
                     });
+                    Self::record_basket_extraction(hotkey, netuid, tao.into());
                     Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                         hotkey,
                         coldkey,
@@ -654,6 +678,8 @@ impl<T: Config> Pallet<T> {
                 );
             }
             Self::credit_root_reserves(tao.into());
+            // Dissolution is sell-cap exempt, but live totals must still drop the pending.
+            Self::note_basket_holding_decrease(hotkey, netuid, alpha.to_u64());
             PendingBasketDeposits::<T>::remove(hotkey, netuid);
             Ok(())
         })

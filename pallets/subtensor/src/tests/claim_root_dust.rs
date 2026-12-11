@@ -102,6 +102,11 @@ fn setup_fund(rows: &[u64], stakes: &[u64]) -> Fund {
                 netuid,
                 (*alpha).into(),
             );
+            SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, *alpha);
+            SubtensorModule::accrue_subnet_cumulative_tao_emission(
+                netuid,
+                TaoBalance::from(100_000 * TAO),
+            );
             netuid
         })
         .collect();

@@ -41,6 +41,7 @@
     "BasketLiquidityCapExceeded",
     "BasketMinOutNotMet",
     "BasketSameSubnet",
+    "BasketSellAllowanceExceeded",
     "BasketSwapBatchEmpty",
     "BasketTradingDisabled",
     "BasketTradingFrozen",

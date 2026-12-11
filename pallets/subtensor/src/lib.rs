@@ -989,6 +989,11 @@ pub mod pallet {
     pub fn DefaultZeroI96F32<T: Config>() -> I96F32 {
         I96F32::saturating_from_num(0)
     }
+    /// Default zero for U64F64 accumulators (additive identity).
+    #[pallet::type_value]
+    pub fn DefaultZeroU64F64<T: Config>() -> U64F64 {
+        U64F64::saturating_from_num(0)
+    }
     /// Default one for U64F64 accumulators (multiplicative identity).
     #[pallet::type_value]
     pub fn DefaultOneU64F64<T: Config>() -> U64F64 {
@@ -2185,6 +2190,56 @@ pub mod pallet {
     pub type SubnetExcessTao<T: Config> =
         StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
 
+    /// MAP ( netuid ) --> cumulative pool-side TAO emission | Running sum of each block's
+    /// `SubnetTaoInEmission + SubnetExcessTao` (inflation TAO injected into the subnet).
+    /// Starts at 0 for every subnet (never seeded from [`SubnetTAO`]) and grows only from
+    /// forward inflation. Observability companion to the live-holdings sell-rate index
+    /// [`SubnetBasketSellRate`].
+    #[pallet::storage]
+    pub type SubnetCumulativeTaoEmission<T: Config> =
+        StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
+
+    /// MAP ( netuid ) --> cumulative sell-allowance TAO per unit of live basket alpha (`R`).
+    /// Bumped each coinbase block by `ΔT / SubnetBasketLiveAlpha` when live alpha > 0.
+    /// Funds settle `live_holding × (R − R_last)` into [`BasketSellAllowance`].
+    #[pallet::storage]
+    pub type SubnetBasketSellRate<T: Config> =
+        StorageMap<_, Identity, NetUid, U64F64, ValueQuery, DefaultZeroU64F64<T>>;
+
+    /// MAP ( netuid ) --> sum of all funds' live escrow alpha on that subnet. Kept in sync
+    /// on every holding change.
+    #[pallet::storage]
+    pub type SubnetBasketLiveAlpha<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// MAP ( validator_hotkey, netuid ) --> banked TAO this fund may still extract by
+    /// `swap_basket`-selling that subnet's basket alpha. Settled from
+    /// [`SubnetBasketSellRate`] before holding changes and before sells; decreased by
+    /// realized extraction (including uncapped staker claims, saturating at 0).
+    #[pallet::storage]
+    pub type BasketSellAllowance<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        TaoBalance,
+        ValueQuery,
+        DefaultZeroTao<T>,
+    >;
+
+    /// MAP ( validator_hotkey, netuid ) --> last settled [`SubnetBasketSellRate`] (`R_last`).
+    #[pallet::storage]
+    pub type BasketSellRateLast<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        U64F64,
+        ValueQuery,
+        DefaultZeroU64F64<T>,
+    >;
+
     /// MAP ( netuid ) --> root_sell_tao | Returns the TAO received from root dividend sells on this subnet on the last block.
     #[pallet::storage]
     pub type SubnetRootSellTao<T: Config> =
@@ -2852,10 +2907,25 @@ pub mod pallet {
     /// (incentive) emission that was withheld from miners during emission distribution
     /// because the recipient hotkey is owned by the subnet owner (immune key). Counts
     /// emission that is either recycled or burned, so the value is independent of the
-    /// subnet's RecycleOrBurn configuration.
+    /// subnet's RecycleOrBurn configuration. Recorded for observability and to drive
+    /// the automatic emission-weight update; it does **not** scale the subnet's share
+    /// of chain emission.
     #[pallet::storage]
     pub type MinerBurned<T> =
         StorageMap<_, Identity, NetUid, U96F32, ValueQuery, DefaultMinerBurned<T>>;
+
+    /// Parts of `u64::MAX` last moved from the miner slot into the burn slot by
+    /// `sync_emission_weights_from_miner_withheld`. Cleared and reapplied each
+    /// tempo that actually distributes miner incentive, so a stable withhold
+    /// rate does not ratchet the vector.
+    #[pallet::storage]
+    pub type MinerBurnedAutoBurn<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// Parts of `u64::MAX` last moved from the miner slot into the recycle slot
+    /// by `sync_emission_weights_from_miner_withheld`. Same undo/reapply rule as
+    /// `MinerBurnedAutoBurn`.
+    #[pallet::storage]
+    pub type MinerBurnedAutoRecycle<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// MAP ( netuid ) --> blocks_since_last_step, capped at the subnet's `tempo + 1`
     #[pallet::storage]

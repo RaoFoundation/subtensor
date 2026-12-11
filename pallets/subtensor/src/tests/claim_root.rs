@@ -4,13 +4,14 @@ use crate::staking::BasketFlushWork;
 use crate::tests::mock::*;
 use crate::weights::WeightInfo;
 use crate::{
-    AlphaV2, BasketClaimed, BasketRate, BasketRedeemedTao, BasketShares, BurnIncreaseMult,
-    DefaultMinRootClaimAmount, Error, Keys, LastEpochBlock, MAX_ROOT_CLAIM_HOTKEY_WORK,
-    MAX_ROOT_CLAIM_THRESHOLD, MAX_ROOT_CLAIM_WORK, NetworksAdded, NumStakingColdkeys,
-    PendingBasketDeposits, RegistrationsThisInterval, RootAlphaDividendsPerSubnet,
-    RootClaimableThreshold, StakingColdkeys, StakingColdkeysByIndex, StakingHotkeys, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice, SubnetOwnerHotkey,
-    SubnetProtocolFlow, SubnetTAO, SubnetworkN, Tempo, TotalStake, Uids,
+    AlphaV2, BasketClaimed, BasketRate, BasketRedeemedTao, BasketSellAllowance, BasketSellRateLast,
+    BasketShares, BasketTradingEnabled, BurnIncreaseMult, DefaultMinRootClaimAmount, Error, Keys,
+    LastEpochBlock, MAX_ROOT_CLAIM_HOTKEY_WORK, MAX_ROOT_CLAIM_THRESHOLD, MAX_ROOT_CLAIM_WORK,
+    NetworksAdded, NumStakingColdkeys, Owner, PendingBasketDeposits, RegistrationsThisInterval,
+    RootAlphaDividendsPerSubnet, RootClaimableThreshold, StakingColdkeys, StakingColdkeysByIndex,
+    StakingHotkeys, SubnetAlphaIn, SubnetAlphaOut, SubnetBasketLiveAlpha, SubnetBasketSellRate,
+    SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice,
+    SubnetOwnerHotkey, SubnetProtocolFlow, SubnetTAO, SubnetworkN, Tempo, TotalStake, Uids,
 };
 use approx::assert_abs_diff_eq;
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo, RawOrigin};
@@ -30,16 +31,55 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 /// Ensure a subnet has deep, balanced AMM reserves so basket swaps execute with negligible
 /// slippage and never fail for lack of liquidity. Also funds the subnet free-balance pot so
 /// protocol redeploys can physically move sold TAO onto destination accounts.
+///
+/// Seeds a large [`crate::SubnetCumulativeTaoEmission`] budget. Production never does this
+/// (cumulative starts at 0); in tests the first sell-cap settle materializes that budget into
+/// `R` once live alpha exists, so ordinary claim/sell fixtures keep working without an extra
+/// coinbase. Cap-specific tests that need a tight budget should [`reset_subnet_sell_rate`]
+/// afterward.
 pub(super) fn fund_pool(netuid: NetUid) {
     let tao = TaoBalance::from(1_000_000_000_000u64);
     SubnetTAO::<Test>::insert(netuid, tao);
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+    // Test-only unlock budget materialized into R on first settle with live holdings.
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, tao);
     // Production seeds the fast EMA from spot on its first block update. These tests install
     // reserves directly, so mirror that lifecycle step explicitly.
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
     if let Some(subnet_account) = SubtensorModule::get_subnet_account_id(netuid) {
         add_balance_to_coldkey_account(&subnet_account, tao);
     }
+}
+
+/// Accrue `tao` of pool-side inflation on `netuid` so funds with live holdings bank unlock.
+pub(super) fn accrue_sell_unlock(netuid: NetUid, tao: u64) {
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, TaoBalance::from(tao));
+}
+
+/// Default deep-pool unlock used by claim fixtures after holdings exist (~1000 TAO).
+pub(super) fn unlock_sells_for_pool(netuid: NetUid) {
+    accrue_sell_unlock(netuid, 1_000_000_000_000u64);
+}
+
+/// Credit banked sell allowance directly (test fixtures that buy into a subnet and
+/// immediately sell it without waiting for new inflation while holding).
+pub(super) fn grant_sell_allowance(hotkey: &U256, netuid: NetUid, tao: u64) {
+    BasketSellRateLast::<Test>::insert(hotkey, netuid, SubnetBasketSellRate::<Test>::get(netuid));
+    BasketSellAllowance::<Test>::mutate(hotkey, netuid, |allowance| {
+        *allowance = allowance.saturating_add(TaoBalance::from(tao));
+    });
+}
+
+/// Clear banked allowance / rate watermarks on a fund+subnet (cap-specific tests).
+pub(super) fn clear_fund_sell_unlock(hotkey: &U256, netuid: NetUid) {
+    BasketSellAllowance::<Test>::remove(hotkey, netuid);
+    BasketSellRateLast::<Test>::remove(hotkey, netuid);
+}
+
+/// Reset the subnet sell-rate index (and cumulative) so a test can accrue a precise unlock.
+pub(super) fn reset_subnet_sell_rate(netuid: NetUid) {
+    SubnetBasketSellRate::<Test>::remove(netuid);
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::ZERO);
 }
 
 /// Claims are fund-level and consult only the ROOT threshold entry; zero it for tests that
@@ -53,12 +93,23 @@ pub(super) fn zero_claim_threshold() {
 /// `distribute_emission` directly call this where the pre-queue code deposited inline.
 /// The chain drain flushes one hotkey per block; here every queued hotkey is flushed at
 /// once so assertions see all deposits landed.
+///
+/// After flush, accrues a large inflation unlock on every subnet that now has live basket
+/// alpha so ordinary claim/sell fixtures succeed. Cap-specific tests that need a tight
+/// budget should [`reset_subnet_sell_rate`] / [`clear_fund_sell_unlock`] afterward and
+/// accrue a precise amount.
 pub(super) fn flush_baskets() {
     let hotkeys: BTreeSet<U256> = crate::PendingBasketDeposits::<Test>::iter_keys()
         .map(|(hotkey, _)| hotkey)
         .collect();
     for hotkey in hotkeys {
         let _ = SubtensorModule::settle_basket_deposits_for_test(&hotkey);
+    }
+    let netuids: BTreeSet<NetUid> = SubnetBasketLiveAlpha::<Test>::iter()
+        .filter_map(|(netuid, live)| (live > 0).then_some(netuid))
+        .collect();
+    for netuid in netuids {
+        unlock_sells_for_pool(netuid);
     }
 }
 
@@ -736,6 +787,218 @@ fn test_subnet_owner_root_validator_dividend_is_basketed_and_claimable() {
             pallet_alpha_assets::AlphaBurned::<Test>::get(netuid),
             burned_before.saturating_add(miner_incentive.into()),
             "claiming the Root Reborn dividend must not add to burned alpha"
+        );
+    });
+}
+
+// =============================================================================
+// Beta basket: inflation-matched sell allowance on claims
+// =============================================================================
+
+/// Staker `claim_root` always pays the full pro-rata share even when
+/// `BasketSellAllowance` is smaller than the TAO that sale realizes. The claim still
+/// settles the live-holdings accumulator and debits realized TAO from
+/// `BasketSellAllowance` (saturating at 0).
+#[test]
+fn test_root_claim_pays_full_share_and_debits_sell_allowance() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(1001);
+        let hotkey = U256::from(1002);
+        let coldkey = U256::from(1003);
+
+        let netuid = add_dynamic_network(&hotkey, &owner);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+        // Deepen the pool so the full claim sale fills cleanly.
+        let reserve = 1_000_000_000_000_000u64;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(reserve));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(reserve));
+        let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        add_balance_to_coldkey_account(&account, TaoBalance::from(reserve));
+        SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
+        SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
+
+        SubtensorModule::set_tao_weight(u64::MAX);
+        zero_claim_threshold();
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &coldkey,
+            NetUid::ROOT,
+            2_000_000u64.into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &owner,
+            netuid,
+            10_000_000u64.into(),
+        );
+        register_on_root(&hotkey, 0);
+
+        let dividend = 25_000_000_000u64;
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            dividend.into(),
+            AlphaBalance::ZERO,
+        );
+        flush_baskets();
+        assert!(escrow_alpha(&hotkey, netuid) > 0);
+        let owed_before = SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey);
+        assert!(owed_before > 0);
+        let shares_total = BasketShares::<Test>::get(hotkey);
+        assert!(shares_total > 0);
+
+        // Replace the flush helper's large unlock with a tiny budget far below the
+        // claimant's full share. Claims must still sell the full share.
+        let allowance_tao = 1_000_000_000u64; // 1 TAO
+        reset_subnet_sell_rate(netuid);
+        clear_fund_sell_unlock(&hotkey, netuid);
+        accrue_sell_unlock(netuid, allowance_tao);
+        let banked_before =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&hotkey, netuid).to_u64();
+        assert!(
+            banked_before > 0 && banked_before <= allowance_tao,
+            "fixture must bank a tiny positive unlock, got {banked_before}"
+        );
+
+        let root_before = root_stake_of(&hotkey, &coldkey);
+        let held_before = escrow_alpha(&hotkey, netuid);
+        let expected_take =
+            SubtensorModule::mul_div_u64(held_before, owed_before, shares_total);
+        assert!(
+            expected_take > 0,
+            "fixture must owe a positive alpha slice"
+        );
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(coldkey),
+            hotkey
+        ));
+        let root_after = root_stake_of(&hotkey, &coldkey);
+        let held_after = escrow_alpha(&hotkey, netuid);
+        let sold = held_before.saturating_sub(held_after);
+
+        assert!(root_after > root_before, "claim must pay the staker");
+        assert_eq!(
+            sold, expected_take,
+            "claim must sell the full pro-rata alpha slice even when allowance is smaller"
+        );
+        assert!(
+            SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey) <= 1,
+            "full owed shares burn on an uncapped claim"
+        );
+        let remaining = BasketSellAllowance::<Test>::get(hotkey, netuid).to_u64();
+        assert_eq!(
+            remaining, 0,
+            "claim must debit realized TAO from BasketSellAllowance (saturating at 0), got {remaining}"
+        );
+    });
+}
+
+/// When `BasketSellAllowance` is 0, `claim_root` still pays the staker's full share of
+/// cash and alpha, debits allowance (saturating at 0), and the validator cannot then
+/// sell remaining alpha via `swap_basket`.
+#[test]
+fn test_claim_with_zero_allowance_pays_full_and_blocks_swap_basket() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(2001);
+        let hotkey = U256::from(2002);
+        let cold_a = U256::from(2003);
+        let cold_b = U256::from(2004);
+
+        let netuid = add_dynamic_network(&hotkey, &owner);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+        let reserve = 1_000_000_000_000_000u64;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(reserve));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(reserve));
+        let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        add_balance_to_coldkey_account(&account, TaoBalance::from(reserve));
+        SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
+        SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
+        SubtensorModule::set_tao_weight(u64::MAX);
+        zero_claim_threshold();
+        register_on_root(&hotkey, 0);
+        Owner::<Test>::insert(hotkey, owner);
+        BasketTradingEnabled::<Test>::put(true);
+
+        let stake_each = 100_000_000u64;
+        let cash = 100_000_000u64;
+        let alpha = 100_000_000u64;
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &cold_a,
+            NetUid::ROOT,
+            stake_each.into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &cold_b,
+            NetUid::ROOT,
+            stake_each.into(),
+        );
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            NetUid::ROOT,
+            cash.into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            netuid,
+            alpha.into(),
+        );
+        BasketShares::<Test>::insert(hotkey, stake_each.saturating_mul(2));
+        BasketRate::<Test>::insert(hotkey, I96F32::from_num(1));
+        // Register live holdings; zero inflation so allowance stays empty.
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, alpha);
+        reset_subnet_sell_rate(netuid);
+        clear_fund_sell_unlock(&hotkey, netuid);
+        assert_eq!(
+            SubtensorModule::remaining_basket_sell_allowance_tao(&hotkey, netuid).to_u64(),
+            0
+        );
+
+        let root_a0 = root_stake_of(&hotkey, &cold_a);
+        let held_before = escrow_alpha(&hotkey, netuid);
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(cold_a),
+            hotkey
+        ));
+        let gain = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a0);
+        let held_after = escrow_alpha(&hotkey, netuid);
+        let sold = held_before.saturating_sub(held_after);
+        // Half cash (~50M) plus half alpha sold (~50M at 1:1) ≈ 100M.
+        assert!(
+            (gain as i64 - (cash / 2 + alpha / 2) as i64).unsigned_abs() <= 5,
+            "zero-allowance claim must still pay full share of cash and alpha, got {gain}"
+        );
+        assert_eq!(sold, alpha / 2, "claim must sell A's full alpha slice");
+        assert_eq!(
+            BasketSellAllowance::<Test>::get(hotkey, netuid).to_u64(),
+            0,
+            "claim debits allowance saturating at 0"
+        );
+        assert!(
+            SubtensorModule::get_basket_owed_shares(&hotkey, &cold_a) <= 1,
+            "A's shares burn after the uncapped claim"
+        );
+
+        // Remaining alpha belongs to B; the validator still cannot sell it via swap_basket.
+        let trade = held_after.min(1_000_000);
+        assert!(trade > 0, "fund must retain B's alpha after A's claim");
+        crate::assert_noop_ignore_postinfo!(
+            SubtensorModule::swap_basket(
+                RuntimeOrigin::signed(owner),
+                hotkey,
+                netuid,
+                NetUid::ROOT,
+                trade.into(),
+                0
+            ),
+            Error::<Test>::BasketSellAllowanceExceeded
         );
     });
 }
@@ -3037,12 +3300,14 @@ fn test_root_basket_claim_preserves_composition() {
             netuid_b,
             4_000_000u64.into(),
         );
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid_b, 4_000_000u64);
         SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey,
             &escrow,
             netuid_c,
             2_000_000u64.into(),
         );
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid_c, 2_000_000u64);
         BasketShares::<Test>::insert(hotkey, 6_000_000u64);
 
         SubtensorModule::distribute_emission(
@@ -3334,7 +3599,8 @@ fn test_root_basket_rounding_zero_take_sells_minimum_unit() {
         zero_claim_threshold();
 
         // High-price pool: spot ~= 100 TAO per alpha.
-        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(100_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(100_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
 
         let stake = 2_000_000u64;
@@ -3356,6 +3622,8 @@ fn test_root_basket_rounding_zero_take_sells_minimum_unit() {
             netuid,
             5_000u64.into(),
         );
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, 5_000u64);
+        accrue_sell_unlock(netuid, pool_tao.to_u64());
         BasketShares::<Test>::insert(hotkey, 1_000_000u64);
         BasketRate::<Test>::insert(hotkey, I96F32::from_num(0.00005)); // owed = 100
 
@@ -3406,7 +3674,8 @@ fn test_root_basket_rounding_zero_root_row_does_not_block_payable_rows() {
         zero_claim_threshold();
 
         // High-price pool: 1 alpha realizes meaningful TAO.
-        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(100_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(100_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
 
         // Alice 99 / Bob 1 of root stake; rate = 1 ⇒ owed shares match stake units.
@@ -3440,6 +3709,8 @@ fn test_root_basket_rounding_zero_root_row_does_not_block_payable_rows() {
             netuid,
             1_000u64.into(),
         );
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, 1_000u64);
+        accrue_sell_unlock(netuid, pool_tao.to_u64());
         BasketShares::<Test>::insert(hotkey, 100u64);
         BasketRate::<Test>::insert(hotkey, I96F32::from_num(1));
 
@@ -3533,6 +3804,8 @@ fn test_root_basket_claim_writes_off_only_claimants_terminal_garbage_slice() {
             healthy,
             1_000_000u64.into(),
         );
+        SubtensorModule::increase_basket_sell_basis(&hotkey, healthy, 1_000_000u64);
+        unlock_sells_for_pool(healthy);
         mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey,
             &escrow,
@@ -3569,10 +3842,11 @@ fn test_root_basket_claim_chunks_oversized_executable_holding() {
         // A liquid high-price pool keeps ample TAO output reserve even after selling more
         // than 1000x its alpha input reserve. This isolates the engine's per-call input guard
         // from a genuinely terminal reserve condition.
-        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(1_000_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000u64));
         let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
-        add_balance_to_coldkey_account(&subnet_account, TaoBalance::from(1_000_000_000_000_000u64));
+        add_balance_to_coldkey_account(&subnet_account, pool_tao);
 
         SubtensorModule::set_tao_weight(u64::MAX);
         zero_claim_threshold();
@@ -3593,6 +3867,8 @@ fn test_root_basket_claim_chunks_oversized_executable_holding() {
             netuid,
             oversized.into(),
         );
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, oversized);
+        accrue_sell_unlock(netuid, pool_tao.to_u64());
         BasketShares::<Test>::insert(hotkey, 1u64);
         BasketRate::<Test>::insert(hotkey, I96F32::from_num(1));
 

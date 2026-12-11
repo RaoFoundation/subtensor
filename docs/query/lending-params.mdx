@@ -27,11 +27,8 @@ are 100%) and durations in blocks:
   `charge_interval_blocks` (the blocks between two interest charges) are
   shared. `apr_bps` and `rate_cap_bps` are the independent short settings.
   `yield_margin_bps` is retained for compatibility but ignored by both sides.
-  Each side's base is its APR or that side's staker yield
-  (`X × root_proportion`), whichever is higher, capped by that side's cap.
-  `short_yield_per_root_proportion` and `long_yield_per_root_proportion` are
-  the sudo-settable multipliers `X_short` and `X_long` (default 2).
-  A change of a parameter is live at once.
+  Each side's base is its APR or the subnet staker yield, whichever is higher,
+  capped by that side's cap. A change of a parameter is live at once.
 
 **Category:** Lending
 
@@ -66,9 +63,7 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Storage [`Lending.ShortYieldPerRootProportion`](/code/pallets/lending/src/lib.rs#L198)
-- Storage [`Lending.LongYieldPerRootProportion`](/code/pallets/lending/src/lib.rs#L205)
-- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L3276-L3278)
-- Runtime API [`LendingRuntimeApi.long_params`](/code/runtime/src/lib.rs#L3311-L3313)
+- Runtime API [`LendingRuntimeApi.params`](/code/runtime/src/lib.rs#L3282-L3284)
+- Runtime API [`LendingRuntimeApi.long_params`](/code/runtime/src/lib.rs#L3317-L3319)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

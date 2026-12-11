@@ -127,10 +127,9 @@ impl<T: Config> Pallet<T> {
         let escrow = Self::get_beta_escrow_account_id();
         Self::alpha_iter_prefix((hotkey, &escrow))
             .map(|(netuid, _)| {
-                (
-                    netuid,
-                    Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, &escrow, netuid),
-                )
+                let alpha =
+                    Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, &escrow, netuid);
+                (netuid, alpha)
             })
             .filter(|(_, alpha)| !alpha.is_zero())
             .collect()
@@ -379,6 +378,8 @@ impl<T: Config> Pallet<T> {
             ensure!(!bought.is_zero(), Error::<T>::AmountTooLow);
             // Record the buy as protocol inflow (TAO entered the pool, fee excluded).
             Self::record_protocol_inflow(*dest_netuid, paid_in);
+            // Settle pre-buy, then grow live total before the credit (no retroactive unlock).
+            Self::note_basket_holding_increase(hotkey, *dest_netuid, bought.to_u64());
             Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 &escrow,
@@ -858,8 +859,13 @@ impl<T: Config> Pallet<T> {
                 if take == 0 {
                     continue;
                 }
+
                 *realized = realized.saturating_add(1);
 
+                if !netuid.is_root() {
+                    // Settle + shrink live total before the escrow debit.
+                    Self::note_basket_holding_decrease(hotkey, *netuid, take);
+                }
                 Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                     hotkey,
                     &escrow,
@@ -906,10 +912,11 @@ impl<T: Config> Pallet<T> {
                     Err(err) => return TransactionOutcome::Rollback(Err(err)),
                 };
 
-                // Record root sell (reduces protocol cost).
+                // Record root sell (reduces protocol cost) and the fund's extraction.
                 SubnetRootSellTao::<T>::mutate(*netuid, |total| {
                     *total = total.saturating_add(tao);
                 });
+                Self::record_basket_extraction(hotkey, *netuid, tao);
 
                 // Shares are minted and quoted against full-liquidation NAV. Selling a raw
                 // alpha fraction on a concave AMM curve realizes more than the same NAV
@@ -979,11 +986,15 @@ impl<T: Config> Pallet<T> {
                 return TransactionOutcome::Rollback(Err(error));
             }
 
-            // Consume the claimed shares and advance the watermark. The whole entitlement
-            // is burned, skipped rows included: the fund keeps exactly `owed / P` of every
-            // skipped row for its remaining holders, and no price enters this accounting.
+            // Burn the full owed shares once this claim realized value (or wrote off
+            // terminal garbage). Staker claims are not clamped by sell allowance.
+            let shares_to_burn = owed_shares;
+            // Nothing liquidated and nothing written off: leave the watermark.
+            if shares_to_burn == 0 && written_off == 0 && total_tao == 0 {
+                return TransactionOutcome::Rollback(Ok(0));
+            }
             let remaining = BasketShares::<T>::mutate(hotkey, |p| {
-                *p = p.saturating_sub(owed_shares);
+                *p = p.saturating_sub(shares_to_burn);
                 *p
             });
             if remaining == 0 {
@@ -992,7 +1003,7 @@ impl<T: Config> Pallet<T> {
                 Self::retire_beta_display_state(hotkey);
             }
             BasketClaimed::<T>::mutate(hotkey, coldkey, |claimed| {
-                *claimed = claimed.saturating_add(i128::from(owed_shares));
+                *claimed = claimed.saturating_add(i128::from(shares_to_burn));
             });
             if BasketClaimed::<T>::get(hotkey, coldkey) >= 0 {
                 HotkeySwapBasketCredits::<T>::remove(coldkey, hotkey);
@@ -1186,6 +1197,9 @@ impl<T: Config> Pallet<T> {
             }
             match Self::try_realizable_tao_for_alpha(netuid, alpha.to_u64()) {
                 Ok(Some(value)) if value < threshold => {
+                    // Dust consolidation is exempt from the inflation-matched sell cap:
+                    // proceeds stay in the fund's root cash slot (fund hygiene), and the
+                    // amounts are below the claim threshold by definition.
                     if Self::convert_basket_holding_to_root(hotkey, &escrow, netuid) {
                         swept = swept.saturating_add(1);
                     }
@@ -2000,6 +2014,45 @@ impl<T: Config> Pallet<T> {
             BasketLiquidityUsed::<T>::insert(new_hotkey, netuid, carried);
         }
 
+        // Banked sell allowance and R_last follow the fund so a hotkey swap cannot reset
+        // the inflation-matched unlock. Subnet live-alpha totals are unchanged (same escrow).
+        // Settle both sides first so pending R accrual is banked before the merge.
+        let settle_netuids: BTreeSet<_> = BasketSellRateLast::<T>::iter_prefix(old_hotkey)
+            .map(|(netuid, _)| netuid)
+            .chain(BasketSellAllowance::<T>::iter_prefix(old_hotkey).map(|(netuid, _)| netuid))
+            .chain(BasketSellRateLast::<T>::iter_prefix(new_hotkey).map(|(netuid, _)| netuid))
+            .chain(BasketSellAllowance::<T>::iter_prefix(new_hotkey).map(|(netuid, _)| netuid))
+            .collect();
+        moved_rows = moved_rows.saturating_add(settle_netuids.len() as u32);
+        for netuid in settle_netuids {
+            Self::settle_basket_sell_allowance(old_hotkey, netuid);
+            Self::settle_basket_sell_allowance(new_hotkey, netuid);
+        }
+        let allowance_rows: sp_std::vec::Vec<_> =
+            BasketSellAllowance::<T>::iter_prefix(old_hotkey).collect();
+        moved_rows = moved_rows.saturating_add(allowance_rows.len() as u32);
+        for (netuid, old_allowance) in allowance_rows {
+            BasketSellAllowance::<T>::remove(old_hotkey, netuid);
+            if old_allowance.is_zero() {
+                continue;
+            }
+            BasketSellAllowance::<T>::mutate(new_hotkey, netuid, |allowance| {
+                *allowance = allowance.saturating_add(old_allowance);
+            });
+        }
+        let rate_last_rows: sp_std::vec::Vec<_> =
+            BasketSellRateLast::<T>::iter_prefix(old_hotkey).collect();
+        moved_rows = moved_rows.saturating_add(rate_last_rows.len() as u32);
+        for (netuid, old_r_last) in rate_last_rows {
+            BasketSellRateLast::<T>::remove(old_hotkey, netuid);
+            // Keep the later watermark so the merged fund does not double-settle.
+            BasketSellRateLast::<T>::mutate(new_hotkey, netuid, |r_last| {
+                if old_r_last > *r_last {
+                    *r_last = old_r_last;
+                }
+            });
+        }
+
         moved_rows
     }
 
@@ -2063,6 +2116,7 @@ impl<T: Config> Pallet<T> {
                     return (false, cursor);
                 }
             }
+            // Dissolution is exempt from the inflation-matched sell cap so teardown cannot stall.
             Self::convert_basket_holding_to_root(&hotkey, &escrow, netuid);
             cursor = Some(BasketShares::<T>::hashed_key_for(hotkey));
         }
@@ -2072,6 +2126,10 @@ impl<T: Config> Pallet<T> {
 
     /// Returns `true` when the holding was converted (false: nothing held, or the
     /// conversion rolled back on a failed swap).
+    ///
+    /// Dissolution and dust consolidation call this path: teardown must not stall, and
+    /// dust proceeds stay in the fund's root cash (hygiene, not a claimant extraction).
+    /// Neither path debits [`BasketSellAllowance`].
     fn convert_basket_holding_to_root(
         hotkey: &T::AccountId,
         escrow: &T::AccountId,
@@ -2094,6 +2152,8 @@ impl<T: Config> Pallet<T> {
             };
 
         with_transaction(|| {
+            // Settle + shrink live total before the escrow debit (dust / dissolution).
+            Self::note_basket_holding_decrease(hotkey, netuid, holding_alpha.to_u64());
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 escrow,

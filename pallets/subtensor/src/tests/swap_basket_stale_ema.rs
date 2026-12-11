@@ -28,7 +28,8 @@ use crate::{
     BasketDailyTurnoverCap, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradingEnabled, Error,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, NetworksAdded, Owner, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO, TotalStake,
+    SubnetAlphaOut, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMovingPrice,
+    SubnetTAO, TotalStake,
 };
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use frame_support::{assert_noop, assert_ok};
@@ -70,6 +71,9 @@ fn make_pool(seed: u64, tao: u64, alpha: u64, slow: f64, fast: f64) -> NetUid {
     remove_owner_registration_stake(netuid);
     SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
+    // Test-only unlock budget: first sell-cap settle materializes this into R once the
+    // fund holds live alpha (same pattern as claim_root::fund_pool).
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(tao));
     add_balance_to_coldkey_account(&subnet_acct(netuid), TaoBalance::from(tao));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(slow));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(fast));
@@ -106,6 +110,9 @@ fn grant_fund_alpha(netuid: NetUid, alpha: u64) {
         alpha.into(),
     );
     SubnetAlphaOut::<Test>::mutate(netuid, |t| *t = t.saturating_add(alpha.into()));
+    // Register live holdings, then accrue a large unlock so sells can succeed.
+    SubtensorModule::increase_basket_sell_basis(&hotkey(), netuid, alpha);
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, SubnetTAO::<Test>::get(netuid));
 }
 
 /// Alpha the attacker holds outside the pool.
