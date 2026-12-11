@@ -236,10 +236,8 @@ impl<T: Config> Pallet<T> {
     /// - `refund`: Any unswapped portion of the input amount, refunded to the caller.
     ///
     /// # Simulation Mode
-    /// When `simulate` is set to `true`, the function:
-    /// 1. Executes all logic without persisting any state changes (i.e., performs a dry run).
-    /// 2. Skips reserve checks — it may return an `amount_paid_out` greater than the available
-    ///    reserve.
+    /// When `simulate` is set to `true`, the function executes all validation and reserve checks
+    /// without persisting any state changes (i.e., performs a dry run).
     ///
     /// Use simulation mode to preview the outcome of a swap without modifying the blockchain state.
     pub(crate) fn do_swap<Order>(
@@ -269,8 +267,6 @@ impl<T: Config> Pallet<T> {
         }
 
         transactional::with_transaction(|| {
-            let reserve = Order::ReserveOut::reserve(netuid.into());
-
             let result = Self::ensure_swap_input_within_reserve_limit::<Order>(
                 netuid,
                 order.amount(),
@@ -280,20 +276,8 @@ impl<T: Config> Pallet<T> {
             .map_err(Into::into);
 
             if simulate || result.is_err() {
-                // Simulation only
                 TransactionOutcome::Rollback(result)
             } else {
-                // Should persist changes
-
-                // Check if reserves are overused
-                if let Ok(ref swap_result) = result
-                    && reserve < swap_result.amount_paid_out
-                {
-                    return TransactionOutcome::Commit(Err(
-                        Error::<T>::InsufficientLiquidity.into()
-                    ));
-                }
-
                 TransactionOutcome::Commit(result)
             }
         })
@@ -326,8 +310,9 @@ impl<T: Config> Pallet<T> {
         Order: OrderT,
         BasicSwapStep<T, Order::PaidIn, Order::PaidOut>: SwapStep<T, Order::PaidIn, Order::PaidOut>,
     {
+        let reserve_out = Order::ReserveOut::reserve(netuid);
         ensure!(
-            Order::ReserveOut::reserve(netuid).to_u64() >= T::MinimumReserve::get().get(),
+            reserve_out.to_u64() >= T::MinimumReserve::get().get(),
             Error::<T>::ReservesTooLow
         );
 
@@ -351,7 +336,7 @@ impl<T: Config> Pallet<T> {
             drop_fees,
         );
 
-        let swap_result = swap_step.execute()?;
+        let swap_result = swap_step.execute(reserve_out)?;
 
         log::trace!("Delta out: {}", swap_result.delta_out);
         log::trace!("Fees: {}", swap_result.fee_paid);

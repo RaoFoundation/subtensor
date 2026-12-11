@@ -15,7 +15,7 @@ service.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_service`](/code/pallets/subtensor/src/macros/dispatches.rs#L3286-L3295) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.set_service`](/code/pallets/subtensor/src/macros/dispatches.rs#L3292-L3301) |
 
 ## Parameters
 
@@ -68,7 +68,7 @@ result = sub.execute_tool("set_service", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.set_service` — [`pallets/subtensor/src/macros/dispatches.rs#L3288`](/code/pallets/subtensor/src/macros/dispatches.rs#L3286-L3295):
+`SubtensorModule.set_service` — [`pallets/subtensor/src/macros/dispatches.rs#L3294`](/code/pallets/subtensor/src/macros/dispatches.rs#L3292-L3301):
 
 ```rust
 #[pallet::call_index(169)]
@@ -83,6 +83,6 @@ pub fn set_service(
 }
 ```
 
-Delegates to [`do_set_service`](/code/pallets/subtensor/src/subnets/serving.rs#L162).
+Delegates to [`do_set_service`](/code/pallets/subtensor/src/subnets/serving.rs#L170).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

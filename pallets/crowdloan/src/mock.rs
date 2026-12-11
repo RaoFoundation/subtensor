@@ -150,8 +150,8 @@ impl pallet_crowdloan::Config for Test {
 pub(crate) mod pallet_test {
     use super::*;
     use frame_support::{
-        dispatch::DispatchResult,
-        pallet_prelude::{OptionQuery, StorageValue},
+        dispatch::{DispatchResult, DispatchResultWithPostInfo, Pays, PostDispatchInfo},
+        pallet_prelude::{OptionQuery, StorageValue, ValueQuery, Weight},
     };
     use frame_system::pallet_prelude::OriginFor;
     use subtensor_runtime_common::TaoBalance;
@@ -174,6 +174,9 @@ pub(crate) mod pallet_test {
 
     #[pallet::storage]
     pub type PassedCrowdloanId<T: Config> = StorageValue<_, CrowdloanId, OptionQuery>;
+
+    #[pallet::storage]
+    pub type DynamicCallWeight<T: Config> = StorageValue<_, Weight, ValueQuery>;
 
     #[pallet::call]
     impl<T: Config> Pallet<T> {
@@ -233,6 +236,25 @@ pub(crate) mod pallet_test {
         #[pallet::call_index(3)]
         pub fn failing_extrinsic(origin: OriginFor<T>) -> DispatchResult {
             Err(Error::<T>::ShouldFail.into())
+        }
+
+        #[pallet::call_index(5)]
+        #[pallet::weight((*declared_weight).unwrap_or_else(DynamicCallWeight::<T>::get))]
+        pub fn weighted_action(
+            origin: OriginFor<T>,
+            settle_to: Option<AccountOf<T>>,
+            declared_weight: Option<Weight>,
+            actual_weight: Option<Weight>,
+            pays_fee: Pays,
+            _payload: Vec<u8>,
+        ) -> DispatchResultWithPostInfo {
+            if let Some(dest) = settle_to {
+                Self::transfer_funds(origin, dest)?;
+            }
+            Ok(PostDispatchInfo {
+                actual_weight,
+                pays_fee,
+            })
         }
     }
 }

@@ -150,6 +150,21 @@ fn test_serving_tls_ok() {
             stored_certificate.public_key.clone().into_inner(),
             new_certificate.get(1..).expect("Certificate should exist")
         );
+        assert_noop!(
+            SubtensorModule::serve_axon_tls(
+                <<Test as Config>::RuntimeOrigin>::signed(hotkey_account_id),
+                netuid,
+                version,
+                ip,
+                port,
+                ip_type,
+                protocol,
+                placeholder1,
+                placeholder2,
+                vec![1u8; 66]
+            ),
+            Error::<Test>::InvalidValue
+        );
     });
 }
 

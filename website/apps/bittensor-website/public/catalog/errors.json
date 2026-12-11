@@ -582,8 +582,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 282,
-          "url": "/code/pallets/shield/src/lib.rs#L282",
+          "line": 267,
+          "url": "/code/pallets/shield/src/lib.rs#L267",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -1052,6 +1052,24 @@
           "path": "pallets/crowdloan/src/lib.rs",
           "line": 287,
           "url": "/code/pallets/crowdloan/src/lib.rs#L287",
+          "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
+        }
+      ]
+    },
+    "CallWeightExceeded": {
+      "code": "limit_exceeded",
+      "description": "The stored finalization call (including preimage lookup overhead) exceeds the static weight budget allowed for `finalize`. Use a lighter finalization call.",
+      "docs_url": "/docs/errors/chain/CallWeightExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/CallWeightExceeded/content.md",
+      "pallets": [
+        "Crowdloan"
+      ],
+      "sources": [
+        {
+          "pallet": "Crowdloan",
+          "path": "pallets/crowdloan/src/lib.rs",
+          "line": 307,
+          "url": "/code/pallets/crowdloan/src/lib.rs#L307",
           "raw_url": "/code/raw/pallets/crowdloan/src/lib.rs"
         }
       ]
@@ -7344,8 +7362,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 286,
-          "url": "/code/pallets/shield/src/lib.rs#L286",
+          "line": 271,
+          "url": "/code/pallets/shield/src/lib.rs#L271",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -7840,8 +7858,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 284,
-          "url": "/code/pallets/shield/src/lib.rs#L284",
+          "line": 269,
+          "url": "/code/pallets/shield/src/lib.rs#L269",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]
@@ -8011,8 +8029,8 @@
         {
           "pallet": "MevShield",
           "path": "pallets/shield/src/lib.rs",
-          "line": 288,
-          "url": "/code/pallets/shield/src/lib.rs#L288",
+          "line": 273,
+          "url": "/code/pallets/shield/src/lib.rs#L273",
           "raw_url": "/code/raw/pallets/shield/src/lib.rs"
         }
       ]

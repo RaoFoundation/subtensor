@@ -24,6 +24,12 @@ impl<T: Config> CheckServingEndpoints<T> {
     }
 
     pub fn check(who: &T::AccountId, call: &Call<T>) -> Result<(), Error<T>> {
+        if let Call::serve_axon_tls { certificate, .. } = call {
+            ensure!(
+                certificate.len() <= crate::subnets::serving::MAX_NEURON_CERTIFICATE_LEN,
+                Error::<T>::InvalidValue
+            );
+        }
         match call {
             Call::serve_axon {
                 netuid,
@@ -258,6 +264,32 @@ mod tests {
                 serve_prometheus_call(netuid),
                 RuntimeOrigin::signed(hotkey)
             ));
+        });
+    }
+
+    #[test]
+    fn oversized_tls_certificate_blocks_axon_tls() {
+        new_test_ext(0).execute_with(|| {
+            let (netuid, hotkey) = (NetUid::from(1), U256::from(1));
+            register_hotkey(netuid, hotkey, U256::from(2));
+            let call = |len| {
+                RuntimeCall::SubtensorModule(SubtensorCall::serve_axon_tls {
+                    netuid,
+                    version: 1,
+                    ip: u128::from(u32::from_be_bytes([8, 8, 8, 8])),
+                    port: 1,
+                    ip_type: 4,
+                    protocol: 0,
+                    placeholder1: 0,
+                    placeholder2: 0,
+                    certificate: vec![1; len],
+                })
+            };
+            assert_eq!(
+                err(dispatch_with_ext(call(66), RuntimeOrigin::signed(hotkey))),
+                Error::<Test>::InvalidValue.into()
+            );
+            assert_ok!(dispatch_with_ext(call(65), RuntimeOrigin::signed(hotkey)));
         });
     }
 }

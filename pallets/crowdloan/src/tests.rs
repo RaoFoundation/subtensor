@@ -1,13 +1,20 @@
 #![cfg(test)]
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
-use frame_support::{StorageDoubleMap, assert_err, assert_ok, traits::StorePreimage};
+use frame_support::{
+    StorageDoubleMap, assert_err, assert_noop, assert_ok,
+    dispatch::{GetDispatchInfo, Pays, PostDispatchInfo},
+    traits::{QueryPreimage, StorePreimage},
+    weights::Weight,
+};
 use frame_system::pallet_prelude::BlockNumberFor;
 use sp_core::U256;
 use sp_runtime::DispatchError;
 use subtensor_runtime_common::TaoBalance;
 
-use crate::{BalanceOf, CrowdloanId, CrowdloanInfo, mock::*, pallet as pallet_crowdloan};
+use crate::{
+    BalanceOf, CrowdloanId, CrowdloanInfo, mock::*, pallet as pallet_crowdloan, weights::WeightInfo,
+};
 
 #[test]
 fn test_create_succeeds() {
@@ -1633,11 +1640,21 @@ fn test_finalize_succeeds_with_target_address() {
             // run some more blocks past the end of the contribution period
             run_to_block(60);
 
+            // A transfer-only crowdloan does not reserve the stored-call budget.
+            let base_weight = <Test as pallet_crowdloan::Config>::WeightInfo::finalize();
+            assert_eq!(
+                pallet_crowdloan::Pallet::<Test>::finalize_weight(crowdloan_id),
+                base_weight
+            );
+
             // finalize the crowdloan
-            assert_ok!(Crowdloan::finalize(
-                RuntimeOrigin::signed(creator),
-                crowdloan_id
-            ));
+            assert_eq!(
+                Crowdloan::finalize(RuntimeOrigin::signed(creator), crowdloan_id),
+                Ok(PostDispatchInfo {
+                    actual_weight: Some(base_weight),
+                    pays_fee: Pays::Yes,
+                })
+            );
 
             // ensure the target address has received the funds
             assert_eq!(
@@ -3342,4 +3359,241 @@ fn test_update_cap_fails_if_new_cap_is_too_low() {
                 pallet_crowdloan::Error::<Test>::CapTooLow
             );
         });
+}
+
+fn weighted_call(
+    settle_to: Option<U256>,
+    declared_weight: Option<Weight>,
+    actual_weight: Option<Weight>,
+    pays_fee: Pays,
+    payload: Vec<u8>,
+) -> Box<RuntimeCall> {
+    Box::new(RuntimeCall::TestPallet(
+        pallet_test::Call::weighted_action {
+            settle_to,
+            declared_weight,
+            actual_weight,
+            pays_fee,
+            payload,
+        },
+    ))
+}
+
+fn create_crowdloan(creator: U256, call: Box<RuntimeCall>) -> CrowdloanId {
+    let id = pallet_crowdloan::NextCrowdloanId::<Test>::get();
+    assert_ok!(Crowdloan::create(
+        RuntimeOrigin::signed(creator),
+        50.into(),
+        10.into(),
+        100.into(),
+        50,
+        Some(call),
+        None,
+    ));
+    id
+}
+
+fn fund(contributor: U256, id: CrowdloanId) {
+    assert_ok!(Crowdloan::contribute(
+        RuntimeOrigin::signed(contributor),
+        id,
+        50.into()
+    ));
+}
+
+#[test]
+fn test_finalize_static_weight_cap_and_post_dispatch_refund() {
+    let max_call = pallet_crowdloan::Pallet::<Test>::max_finalize_call_weight();
+
+    TestState::default()
+        .with_balance(U256::from(1), 500.into())
+        .with_balance(U256::from(2), 500.into())
+        .build_and_execute(|| {
+            // A crowdloan that does not exist yet may be created with a call in the same batch.
+            let finalize_info =
+                RuntimeCall::Crowdloan(pallet_crowdloan::Call::finalize { crowdloan_id: 999 })
+                    .get_dispatch_info();
+            assert_eq!(finalize_info.call_weight, max_call);
+            assert_eq!(finalize_info.pays_fee, Pays::Yes);
+
+            let (creator, contributor, dest) = (U256::from(1), U256::from(2), U256::from(42));
+            let too_heavy = max_call.saturating_add(Weight::from_parts(1, 0));
+
+            // create rejects calls exceeding the static finalize budget.
+            assert_noop!(
+                Crowdloan::create(
+                    RuntimeOrigin::signed(creator),
+                    50.into(),
+                    10.into(),
+                    100.into(),
+                    50,
+                    Some(weighted_call(
+                        Some(dest),
+                        Some(too_heavy),
+                        None,
+                        Pays::Yes,
+                        vec![]
+                    )),
+                    None,
+                ),
+                pallet_crowdloan::Error::<Test>::CallWeightExceeded
+            );
+
+            // Call that fits at create, then grows dynamically past max_call, is rejected before dispatch.
+            let initial = Weight::from_parts(10_000_000_000, 1_024);
+            pallet_test::DynamicCallWeight::<Test>::put(initial);
+            let id = create_crowdloan(
+                creator,
+                weighted_call(Some(dest), None, None, Pays::Yes, vec![]),
+            );
+            fund(contributor, id);
+
+            pallet_test::DynamicCallWeight::<Test>::put(too_heavy);
+            assert_err!(
+                Crowdloan::finalize(RuntimeOrigin::signed(creator), id),
+                pallet_crowdloan::Error::<Test>::CallWeightExceeded
+            );
+            assert!(pallet_test::PassedCrowdloanId::<Test>::get().is_none());
+
+            // Within budget succeeds and refunds unused inner weight while keeping Pays::Yes.
+            let actual_inner = Weight::from_parts(4_000_000_000, 512);
+            let id = create_crowdloan(
+                creator,
+                weighted_call(
+                    Some(dest),
+                    Some(initial),
+                    Some(actual_inner),
+                    Pays::No,
+                    vec![0xAB; 256],
+                ),
+            );
+            fund(contributor, id);
+            let bounded = pallet_crowdloan::Crowdloans::<Test>::get(id)
+                .unwrap()
+                .call
+                .unwrap();
+            let preimage_weight = pallet_crowdloan::Pallet::<Test>::preimage_lookup_weight(
+                bounded.lookup_len().unwrap(),
+            );
+            assert_eq!(
+                Crowdloan::finalize(RuntimeOrigin::signed(creator), id).unwrap(),
+                PostDispatchInfo {
+                    actual_weight: Some(pallet_crowdloan::Pallet::<Test>::call_dispatch_weight(
+                        preimage_weight,
+                        actual_inner,
+                    )),
+                    pays_fee: Pays::Yes,
+                }
+            );
+            assert!(!Preimage::have(&bounded));
+
+            // Failed finalize (FundsNotSettled) never refunds weight.
+            let id = create_crowdloan(
+                creator,
+                weighted_call(None, Some(initial), None, Pays::Yes, vec![]),
+            );
+            fund(contributor, id);
+            assert_err!(
+                Crowdloan::finalize(RuntimeOrigin::signed(creator), id),
+                pallet_crowdloan::Error::<Test>::FundsNotSettled
+            );
+        });
+}
+
+// PROTECTED_REGRESSION: dissolving one crowdloan must not drop a preimage another crowdloan still needs to finalize; changes require explicit human approval.
+#[test]
+fn test_shared_lookup_preimage_refcounting() {
+    use codec::Encode;
+    use sp_runtime::traits::Hash;
+
+    TestState::default()
+        .with_balance(U256::from(1), 600.into())
+        .with_balance(U256::from(2), 600.into())
+        .with_balance(U256::from(3), 100.into())
+        .build_and_execute(|| {
+            let (creator, contributor, depositor, dest) =
+                (U256::from(1), U256::from(2), U256::from(3), U256::from(42));
+            let shared = |byte: u8| {
+                weighted_call(
+                    Some(dest),
+                    Some(Weight::from_parts(10_000_000_000, 1_024)),
+                    None,
+                    Pays::Yes,
+                    vec![byte; 256],
+                )
+            };
+            let stored_call = |id| {
+                pallet_crowdloan::Crowdloans::<Test>::get(id)
+                    .unwrap()
+                    .call
+                    .unwrap()
+            };
+
+            // Two crowdloans sharing a fresh >128B call: dissolving one leaves the other intact.
+            let (a, b) = (
+                create_crowdloan(creator, shared(0xCC)),
+                create_crowdloan(creator, shared(0xCC)),
+            );
+            let bounded = stored_call(a);
+            assert!(bounded.lookup_needed() && Preimage::have(&bounded));
+            assert_ok!(Crowdloan::dissolve(RuntimeOrigin::signed(creator), b));
+            assert!(Preimage::have(&bounded));
+            fund(contributor, a);
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), a));
+            assert_eq!(Balances::free_balance(dest), 100.into());
+            assert!(!Preimage::have(&bounded));
+
+            // Pre-existing Unrequested preimage stays available for its original depositor.
+            let pre_noted = shared(0xEE);
+            let encoded = pre_noted.encode();
+            let hash = <Test as frame_system::Config>::Hashing::hash(&encoded);
+            assert_ok!(Preimage::note_preimage(
+                RuntimeOrigin::signed(depositor),
+                encoded
+            ));
+            let (c, d) = (
+                create_crowdloan(creator, pre_noted.clone()),
+                create_crowdloan(creator, pre_noted),
+            );
+            let bounded_pre = stored_call(c);
+            assert_ok!(Crowdloan::dissolve(RuntimeOrigin::signed(creator), d));
+            assert!(Preimage::have(&bounded_pre));
+            fund(contributor, c);
+            assert_ok!(Crowdloan::finalize(RuntimeOrigin::signed(creator), c));
+            assert_eq!(Balances::free_balance(dest), 200.into());
+            assert!(Preimage::have(&bounded_pre));
+            assert_ok!(Preimage::unnote_preimage(
+                RuntimeOrigin::signed(depositor),
+                hash
+            ));
+            assert!(!Preimage::have(&bounded_pre));
+        });
+}
+
+#[test]
+fn test_create_weight_includes_inner_call_weight() {
+    TestState::default().build_and_execute(|| {
+        let heavy = weighted_call(
+            None,
+            Some(Weight::from_parts(500_000_000_000, 10_000)),
+            None,
+            Pays::Yes,
+            vec![0xAA; 256],
+        );
+        let inner_weight = heavy.get_dispatch_info().call_weight;
+        let expected = <Test as pallet_crowdloan::Config>::WeightInfo::create()
+            .saturating_add(pallet_crowdloan::Pallet::<Test>::preimage_lookup_weight(
+                codec::Encode::encoded_size(&*heavy) as u32,
+            ))
+            .saturating_add(inner_weight);
+        let create_call = RuntimeCall::Crowdloan(pallet_crowdloan::Call::create {
+            deposit: 50.into(),
+            min_contribution: 10.into(),
+            cap: 100.into(),
+            end: 50,
+            call: Some(heavy),
+            target_address: None,
+        });
+        assert_eq!(create_call.get_dispatch_info().call_weight, expected);
+    });
 }
