@@ -575,6 +575,8 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NonAssociatedColdKey
         );
 
+        ensure!(children.len() <= 5, Error::<T>::TooManyChildren);
+
         // Ensure there are no duplicates in the list of children.
         let mut unique_children = Vec::new();
         for (_, child_i) in &children {
