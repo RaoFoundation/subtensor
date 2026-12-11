@@ -31,6 +31,18 @@ impl<T: Config> Pallet<T> {
             .collect()
     }
 
+    /// True when the subnet received no TAO emission on the last coinbase block.
+    ///
+    /// Coinbase records the subnet's TAO allocation as [`SubnetTaoInEmission`] (pool
+    /// injection) plus [`SubnetExcessTao`] (chain buys). Their sum is zero when the
+    /// subnet's final TAO emission share is zero — including after the emission gate
+    /// or `SubnetEmissionEnabled` redistribution zeros it — even if participant-side
+    /// [`SubnetAlphaOutEmission`] still accrued.
+    pub fn subnet_has_zero_tao_emission(netuid: NetUid) -> bool {
+        SubnetTaoInEmission::<T>::get(netuid).is_zero()
+            && SubnetExcessTao::<T>::get(netuid).is_zero()
+    }
+
     pub fn get_subnet_block_emissions(
         subnets_to_emit_to: &[NetUid],
         block_emission: U96F32,

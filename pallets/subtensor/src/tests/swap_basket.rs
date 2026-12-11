@@ -26,9 +26,9 @@ use crate::{
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradeRefillBlocks,
     BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
     DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, Error, Event, MAX_BASKET_SWAP_LEGS,
-    MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetEmissionEnabled,
+    MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetExcessTao,
     SubnetFastMovingPrice, SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow,
-    SubtokenEnabled, TotalStake, Uids,
+    SubnetTaoInEmission, SubtokenEnabled, TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -132,6 +132,14 @@ fn setup_fund() -> Fund {
 
     BasketTradingEnabled::<Test>::put(true);
     BasketDailyTurnoverCap::<Test>::put(u16::MAX);
+
+    // Happy-path trades need a nonzero last-block TAO emission on the origin.
+    // Coinbase records that as SubnetTaoInEmission + SubnetExcessTao; zero means
+    // the subnet currently receives no TAO emission and swap_basket refuses the sale.
+    for netuid in [netuid_a, netuid_b] {
+        SubnetTaoInEmission::<Test>::insert(netuid, TaoBalance::from(1_000_000_000u64));
+        SubnetExcessTao::<Test>::insert(netuid, TaoBalance::ZERO);
+    }
 
     Fund {
         coldkey,
@@ -721,7 +729,7 @@ fn test_swap_basket_rejects_subtoken_disabled_destination() {
 }
 
 #[test]
-fn test_swap_basket_rejects_origin_with_emission_disabled() {
+fn test_swap_basket_rejects_origin_with_zero_tao_emission() {
     new_test_ext(1).execute_with(|| {
         let fund = setup_fund();
         let before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
@@ -729,15 +737,18 @@ fn test_swap_basket_rejects_origin_with_emission_disabled() {
             &SubtensorModule::get_beta_escrow_account_id(),
             fund.netuid_a,
         );
-        SubnetEmissionEnabled::<Test>::insert(fund.netuid_a, false);
+        // Zero TAO emission this block (share gated out, disabled, or otherwise
+        // allocated nothing): SubnetTaoInEmission and SubnetExcessTao are both zero.
+        SubnetTaoInEmission::<Test>::insert(fund.netuid_a, TaoBalance::ZERO);
+        SubnetExcessTao::<Test>::insert(fund.netuid_a, TaoBalance::ZERO);
         crate::assert_noop_ignore_postinfo!(
             swap(&fund, fund.netuid_a, fund.netuid_b, TRADE),
-            Error::<Test>::BasketOriginEmissionDisabled
+            Error::<Test>::BasketOriginZeroEmission
         );
         // Selling into root cash is also refused; the holding stays in the fund.
         crate::assert_noop_ignore_postinfo!(
             swap(&fund, fund.netuid_a, NetUid::ROOT, TRADE),
-            Error::<Test>::BasketOriginEmissionDisabled
+            Error::<Test>::BasketOriginZeroEmission
         );
         let after = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
             &fund.hotkey,
@@ -745,9 +756,12 @@ fn test_swap_basket_rejects_origin_with_emission_disabled() {
             fund.netuid_a,
         );
         assert_eq!(after, before);
-        // Buying a non-emitting destination from an emitting origin is still allowed.
-        SubnetEmissionEnabled::<Test>::insert(fund.netuid_a, true);
-        SubnetEmissionEnabled::<Test>::insert(fund.netuid_b, false);
+        // Excess-only TAO emission still counts as nonzero emission.
+        SubnetExcessTao::<Test>::insert(fund.netuid_a, TaoBalance::from(1_000_000_000u64));
+        assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
+        // Buying a zero-emission destination from a nonzero-emission origin is allowed.
+        SubnetTaoInEmission::<Test>::insert(fund.netuid_b, TaoBalance::ZERO);
+        SubnetExcessTao::<Test>::insert(fund.netuid_b, TaoBalance::ZERO);
         assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
     });
 }

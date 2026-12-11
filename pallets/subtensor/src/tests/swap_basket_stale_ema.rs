@@ -28,7 +28,8 @@ use crate::{
     BasketDailyTurnoverCap, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradingEnabled, Error,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, NetworksAdded, Owner, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO, TotalStake,
+    SubnetAlphaOut, SubnetExcessTao, SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO,
+    SubnetTaoInEmission, TotalStake,
 };
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use frame_support::{assert_noop, assert_ok};
@@ -73,6 +74,9 @@ fn make_pool(seed: u64, tao: u64, alpha: u64, slow: f64, fast: f64) -> NetUid {
     add_balance_to_coldkey_account(&subnet_acct(netuid), TaoBalance::from(tao));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(slow));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(fast));
+    // Nonzero last-block TAO emission so selling this holding via swap_basket is allowed.
+    SubnetTaoInEmission::<Test>::insert(netuid, TaoBalance::from(TAO));
+    SubnetExcessTao::<Test>::insert(netuid, TaoBalance::ZERO);
     netuid
 }
 

@@ -705,11 +705,11 @@
         }
       ]
     },
-    "BasketOriginEmissionDisabled": {
-      "code": "disabled",
-      "description": "`swap_basket` tried to sell a holding whose subnet has TAO emission off (`SubnetEmissionEnabled` is false). Root baskets may not sell that alpha into another subnet (or into root cash) while emission is off; the holding stays in the fund until root turns emission back on. Claiming the basket to root TAO is unchanged.",
-      "docs_url": "/docs/errors/chain/BasketOriginEmissionDisabled",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketOriginEmissionDisabled/content.md",
+    "BasketOriginZeroEmission": {
+      "code": "policy_violation",
+      "description": "`swap_basket` tried to sell a holding whose subnet received no TAO emission on the last coinbase block (`SubnetTaoInEmission` and `SubnetExcessTao` are both zero \u2014 including when the emission gate or share redistribution zeros the subnet). Root baskets may not sell that alpha into another subnet (or into root cash) while TAO emission is zero; the holding stays in the fund until the subnet receives TAO emission again. Claiming the basket to root TAO is unchanged.",
+      "docs_url": "/docs/errors/chain/BasketOriginZeroEmission",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BasketOriginZeroEmission/content.md",
       "pallets": [
         "SubtensorModule"
       ],
@@ -717,8 +717,8 @@
         {
           "pallet": "SubtensorModule",
           "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 526,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L526",
+          "line": 527,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L527",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]

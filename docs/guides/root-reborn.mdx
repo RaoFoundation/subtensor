@@ -161,9 +161,10 @@ Trade with your **coldkey** (or a `BasketTrading` proxy): sell `amount` of
 one holding — or TAO from the fund's cash slot, netuid 0 — and buy another
 with the proceeds. Fund shares, rates, and every staker's entitlement are
 untouched; only the composition of the escrow holdings changes. A holding
-whose subnet has TAO emission off (`SubnetEmissionEnabled` false) cannot be
-sold; the alpha stays in the fund until emission is turned back on
-(`BasketOriginEmissionDisabled`). Claiming the basket to root TAO is
+whose subnet currently has zero TAO emission (`SubnetTaoInEmission` and
+`SubnetExcessTao` both zero) cannot be sold; the alpha stays in the fund
+until the subnet receives TAO emission again
+(`BasketOriginZeroEmission`). Claiming the basket to root TAO is
 unchanged.
 
 `btcli root swap` needs the SDK release that ships with runtime v461,

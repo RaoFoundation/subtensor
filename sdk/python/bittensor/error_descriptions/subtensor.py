@@ -156,12 +156,13 @@ DESCRIPTIONS: dict[str, str] = {
         "trade sells one holding to buy another; pick two different subnets (netuid 0 is "
         "the fund's TAO cash slot)."
     ),
-    "BasketOriginEmissionDisabled": (
-        "`swap_basket` tried to sell a holding whose subnet has TAO emission off "
-        "(`SubnetEmissionEnabled` is false). Root baskets may not sell that alpha into "
-        "another subnet (or into root cash) while emission is off; the holding stays in "
-        "the fund until root turns emission back on. Claiming the basket to root TAO is "
-        "unchanged."
+    "BasketOriginZeroEmission": (
+        "`swap_basket` tried to sell a holding whose subnet received no TAO emission on "
+        "the last coinbase block (`SubnetTaoInEmission` and `SubnetExcessTao` are both "
+        "zero — including when the emission gate or share redistribution zeros the "
+        "subnet). Root baskets may not sell that alpha into another subnet (or into root "
+        "cash) while TAO emission is zero; the holding stays in the fund until the subnet "
+        "receives TAO emission again. Claiming the basket to root TAO is unchanged."
     ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "

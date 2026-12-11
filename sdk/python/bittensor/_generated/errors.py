@@ -254,7 +254,7 @@ ERRORS: dict[tuple[int, int], ErrorInfo] = {
     (7, 211): ErrorInfo('SubtensorModule', 'NewColdKeyIsSameWithOld', 'The new coldkey is the same as the old one.'),
     (7, 212): ErrorInfo('SubtensorModule', 'ColdkeySwapDestinationHasLendingPositions', 'The destination coldkey of a coldkey swap holds an open lending position. The swap is refused when it is requested with its destination in clear and when it is carried out; nothing moves.'),
     (7, 213): ErrorInfo('SubtensorModule', 'LendingSwapNotFilled', 'A lending swap leg was filled only in part: the pool hit its price limit before it took the whole amount.'),
-    (7, 214): ErrorInfo('SubtensorModule', 'BasketOriginEmissionDisabled', "`swap_basket`: the origin subnet's TAO emission is off (`SubnetEmissionEnabled` is false), so the root basket may not sell that holding. The alpha stays in the fund until emission is turned back on (or the holding is claimed to root TAO)."),
+    (7, 214): ErrorInfo('SubtensorModule', 'BasketOriginZeroEmission', "`swap_basket`: the origin subnet received no TAO emission on the last coinbase block (`SubnetTaoInEmission` and `SubnetExcessTao` are both zero), so the root basket may not sell that holding. The alpha stays in the fund until the subnet receives TAO emission again (or the holding is claimed to root TAO)."),
     (11, 0): ErrorInfo('Utility', 'TooManyCalls', 'Too many calls batched.'),
     (11, 1): ErrorInfo('Utility', 'InvalidDerivedAccount', 'Bad input data for derived account ID'),
     (11, 2): ErrorInfo('Utility', 'SafeDerivationFailed', 'No full-width off-curve account could be derived within the fixed bound.'),
