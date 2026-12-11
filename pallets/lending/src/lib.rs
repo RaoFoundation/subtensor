@@ -315,6 +315,21 @@ pub mod pallet {
     #[pallet::storage]
     pub type LongCollateralTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
+    /// Cumulative alpha a long (walk-away or buying) has already returned to the pool via
+    /// interest sales, in rao. The long anti-squeeze cap (Karl / Jacob, 2026-12-10–11)
+    /// counts it toward the originally removed lifted alpha, with the alpha restored at
+    /// close, default, expiry or deregistration. Cleared when the position ends.
+    #[pallet::storage]
+    pub type LongInterestAlphaSold<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Twox64Concat,
+        T::AccountId,
+        u64,
+        ValueQuery,
+    >;
+
     /// The debt index of every subnet with open positions: the running sums interest accrues
     /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`
     /// adds one block to each every block. A subnet gets its entry with its first position
@@ -588,11 +603,11 @@ pub mod pallet {
             alpha_refunded: u64,
             tao_burned: u64,
         },
-        /// A long was settled when its subnet was dissolved: its collateral got the share
-        /// the same alpha gets as stake, of the subnet's pot with the lifted TAO of its
-        /// longs counted in it. `price` is the TAO one alpha got in that split. Of the
-        /// share, `paid` (the long's debt, TAO the holder has already) was deducted and
-        /// `refund` went to the holder out of the pot.
+        /// A long was settled when its subnet was dissolved (Karl / Jacob, 2026-12-10–11):
+        /// enough of its locked alpha was treated as sold against the frozen pool snapshot
+        /// to repay `paid` of its lifted TAO (or all of it if the alpha was short), and the
+        /// remaining equity received `refund` of the pot. `price` is the TAO one alpha got
+        /// in that split.
         LongSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -600,16 +615,26 @@ pub mod pallet {
             paid: u64,
             refund: u64,
         },
-        /// The chain closed a short at its end (an expiry or an overdue retry) and its
-        /// buy-back put more TAO into the pool than the short took out of the pool at its
-        /// open (`cost` above the proceeds `P`; the lifted TAO goes back as it came out).
-        /// `tao`, the difference, was taken out of the pool's TAO reserve and burned: the
-        /// pool does not profit from the end of a losing short. The holder's cost and
-        /// refund are those of `ShortExpired`, unchanged.
+        /// A short's end restored more TAO to the pool than the short took out at its open
+        /// (`L + P` for a lift-funded short, `P` for a minted one). `tao`, the excess, was
+        /// taken out of the pool's TAO reserve (or out of the removal pot at deregistration)
+        /// and burned. Applies to every settlement type (Karl / Jacob, 2026-12-10–11):
+        /// holder close, chain end, default and deregistration. The holder's cost and
+        /// refund are unchanged.
         ShortSqueezeBurned {
             who: T::AccountId,
             netuid: NetUid,
             tao: u64,
+        },
+        /// A long's end restored more alpha to the pool than the open removed (`lifted_alpha`),
+        /// counting interest sales and linked escrow kept or sold for the debt. `alpha`, the
+        /// excess, was taken out of the pool's alpha reserve and recycled (Karl / Jacob,
+        /// 2026-12-10–11). At deregistration the excess is only excluded from the pot split;
+        /// this event still reports it.
+        LongAlphaSqueezeBurned {
+            who: T::AccountId,
+            netuid: NetUid,
+            alpha: u64,
         },
     }
 

@@ -20,6 +20,7 @@ mod long_close;
 mod long_cover;
 mod long_default;
 mod long_dissolution;
+mod karl_settlement;
 mod long_hotkey;
 mod long_interest;
 mod long_open;

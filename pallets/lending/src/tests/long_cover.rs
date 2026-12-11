@@ -552,16 +552,31 @@ fn the_headroom_pays_the_most_interest_a_long_can_owe_after_a_dump() {
             };
             assert!(tao_burned > 0);
             // The collateral does not sell for the lifted TAO on the dumped pool: the pool
-            // keeps all that the interest left.
+            // keeps all that the interest left, less any excess-alpha burn (Karl).
             let sold: u64 = charges.iter().map(|charge| charge.2).sum();
             assert_eq!(alpha_kept, collateral - sold);
             assert_eq!(alpha_refunded, 0);
-            // The pool is whole: its invariant is at least what it was before the open.
-            assert!(
-                invariant() >= whole_pool,
-                "weight {weight}: {}",
-                invariant() / whole_pool
-            );
+            let alpha_burned: u64 = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                    _ => None,
+                })
+                .sum();
+            // Karl: excess alpha restored above the original lift burns from the pool, so
+            // the invariant may shrink. Without a burn it stays at least whole.
+            if alpha_burned == 0 {
+                assert!(
+                    invariant() >= whole_pool,
+                    "weight {weight}: {}",
+                    invariant() / whole_pool
+                );
+            } else {
+                assert!(
+                    invariant() > 0.0,
+                    "weight {weight}: burn {alpha_burned} left an empty pool"
+                );
+            }
             assert_invariants();
         });
     }

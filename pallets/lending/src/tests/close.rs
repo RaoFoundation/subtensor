@@ -56,24 +56,33 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
         assert_eq!(quote.interest, interest);
         let refund = opened.proceeds + opened.collateral - interest - quote.cost;
         assert_eq!(quote.refund, refund);
-        assert_eq!(
-            lending_events(),
-            vec![
-                Event::InterestCharged {
-                    who: alice(),
-                    netuid,
-                    tao: interest,
-                    rate_bps: 2_000,
-                },
-                Event::PositionClosed {
-                    who: alice(),
-                    netuid,
-                    alpha: Q,
-                    cost: quote.cost,
-                    refund,
-                },
-            ]
-        );
+        // Holder close restores `cost + L`; anything above `P + L` is burned
+        // (Karl / Jacob, 2026-12-10–11).
+        let squeezed = quote
+            .cost
+            .saturating_add(opened.lifted_tao)
+            .saturating_sub(opened.proceeds.saturating_add(opened.lifted_tao));
+        let mut expected = vec![Event::InterestCharged {
+            who: alice(),
+            netuid,
+            tao: interest,
+            rate_bps: 2_000,
+        }];
+        if squeezed > 0 {
+            expected.push(Event::ShortSqueezeBurned {
+                who: alice(),
+                netuid,
+                tao: squeezed,
+            });
+        }
+        expected.push(Event::PositionClosed {
+            who: alice(),
+            netuid,
+            alpha: Q,
+            cost: quote.cost,
+            refund,
+        });
+        assert_eq!(lending_events(), expected);
         // The buy-back cost a little more than the sale paid: the round trip pays two fees.
         assert!(quote.cost > opened.proceeds);
 
@@ -102,16 +111,18 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
 
         // Invariant 6: the alpha bought is burned, all of `q`, and no other alpha.
         assert_eq!(alpha_issuance(netuid), issued);
-        // Invariant 7: the interest left issuance, and no other TAO. None of it went to
-        // the pool. The cost of the holder's buy-back went to the pool, less the
-        // author's fee.
-        assert_eq!(tao_issuance(), tao_issued - interest);
+        // Interest and the squeeze excess left issuance. The holder's buy-back went into
+        // the pool, less the author's fee and less the burned excess over `P + L`.
+        assert_eq!(tao_issuance(), tao_issued - interest - squeezed);
         let author_fee = balance(&U256::from(BLOCK_AUTHOR)) - author_before;
         assert!(author_fee > 0);
-        assert_eq!(pool_tao(netuid), pool_before + quote.cost - author_fee);
+        assert_eq!(
+            pool_tao(netuid),
+            pool_before + quote.cost + opened.lifted_tao - author_fee - squeezed
+        );
         assert_eq!(
             TotalStake::<Test>::get().to_u64(),
-            stake_before + quote.cost - author_fee
+            stake_before + quote.cost + opened.lifted_tao - author_fee - squeezed
         );
         assert_invariants();
     });

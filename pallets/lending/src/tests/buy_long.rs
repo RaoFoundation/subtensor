@@ -139,8 +139,20 @@ fn a_buying_long_locks_the_bought_alpha_and_pays_the_holder_no_tao() {
             staked - LONG_COLLATERAL + collateral_returned
         );
         assert!(stake(alice(), netuid) < staked);
-        // The pool has its alpha back, and the alpha the round trip cost the holder.
-        assert_eq!(pool_alpha(netuid), pool.1 + alpha_sold - alpha_bought);
+        // The pool has its alpha back and the round-trip alpha, less any excess over the
+        // open's lifted alpha (Karl / Jacob, 2026-12-10–11). Same-block close: no interest
+        // yet, so the excess is the alpha sold for the debt.
+        let alpha_burned: u64 = lending_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(
+            pool_alpha(netuid),
+            pool.1 + alpha_sold - alpha_bought - alpha_burned
+        );
         assert_eq!((lift_total(netuid), collateral_total(netuid)), (0, 0));
         assert_invariants();
     });
@@ -504,9 +516,17 @@ fn an_expired_buying_long_defaults_and_nothing_is_taken_from_the_holder() {
         assert_eq!(stake(alice(), netuid), staked + alpha_refunded);
         assert!(alpha_refunded > LONG_COLLATERAL - 200 * RAO);
         let sold_for_interest: u64 = long_charges().iter().map(|charge| charge.2).sum();
+        let alpha_burned: u64 = lending_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                _ => None,
+            })
+            .sum();
+        assert!(alpha_burned > 0, "excess alpha over the lift must burn");
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + sold_for_interest + lifted_alpha + alpha_kept
+            pool_a + sold_for_interest + lifted_alpha + alpha_kept - alpha_burned
         );
         // The holder never received the lifted TAO, and none is asked of it.
         assert_eq!(balance(&alice()), held);
