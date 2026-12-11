@@ -23,6 +23,16 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v502',
+    date: 'Proposed',
+    title: 'Runtime Hardening',
+    summary:
+      'Raises the runtime spec to 502 (transaction_version 3) with runtime hardening across ' +
+      'transaction validation, staking, swaps, crowdloans, commitments, and EVM and contract ' +
+      'metering.',
+    href: '/releases/v502-upgrade',
+  },
+  {
     tag: 'v501',
     date: 'Proposed',
     title: 'Runtime and Python SDK',

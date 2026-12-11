@@ -137,6 +137,9 @@ impl Balancer {
     ///
     /// Note: ∆x may be negative
     fn exp_scaled(&self, x: u64, dx: i128, base_quote: bool) -> U64F64 {
+        if dx == 0 {
+            return U64F64::from_num(1);
+        }
         let x_plus_dx = if dx >= 0 {
             x.saturating_add(dx as u64)
         } else {
@@ -218,6 +221,14 @@ impl Balancer {
     ///   - x is base reserve
     ///   - y is quote reserve
     pub fn calculate_price(&self, x: u64, y: u64) -> U64F64 {
+        if x == 0 {
+            return if y == 0 {
+                U64F64::from_num(0)
+            } else {
+                U64F64::from_bits(u128::MAX)
+            };
+        }
+
         let w2_fixed = U64F64::saturating_from_num(self.get_quote_weight().deconstruct());
         let w1_fixed = U64F64::saturating_from_num(self.get_base_weight().deconstruct());
         let x_fixed = U64F64::saturating_from_num(x);
@@ -1347,5 +1358,17 @@ mod tests {
             * ((tao_reserve as f64 / ((tao_reserve - tao_delta) as f64)).powf(0.25 / 0.75) - 1.0);
 
         assert_eq!(dx, dx_expected as u64,);
+    }
+
+    #[test]
+    fn test_calculate_price_zero_base_reserve_returns_max_or_zero() {
+        let bal = Balancer::default();
+        assert_eq!(bal.calculate_price(0, 0), U64F64::from_num(0));
+        assert_eq!(bal.calculate_price(0, 1), U64F64::from_bits(u128::MAX));
+        assert_eq!(
+            bal.calculate_price(0, 1_000_000_000),
+            U64F64::from_bits(u128::MAX)
+        );
+        assert_eq!(bal.calculate_price(1, 0), U64F64::from_num(0));
     }
 }

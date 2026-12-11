@@ -793,3 +793,63 @@ mod external_oog_atomicity_tests {
         });
     }
 }
+
+// PROTECTED_REGRESSION: block-context opcodes must reuse one lookup per execution to keep block production within its booked weight; changes require explicit human approval.
+#[test]
+fn evm_block_context_is_cached_per_execution() {
+    use crate::{Aura, AuraRotationBlockAuthor, Runtime, System, Timestamp};
+    use codec::Encode;
+    use evm::backend::Backend;
+    use sp_consensus_aura::{AURA_ENGINE_ID, Slot};
+    use sp_runtime::{Digest, DigestItem};
+
+    sp_io::TestExternalities::default().execute_with(|| {
+        let set_context = |number: u32, author: u8| {
+            let slot = Slot::from(u64::from(number));
+            System::initialize(
+                &number,
+                &H256::zero(),
+                &Digest {
+                    logs: vec![DigestItem::PreRuntime(AURA_ENGINE_ID, slot.encode())],
+                },
+            );
+            AuraRotationBlockAuthor::set(&Some((number, slot, Some([author; 32].into()))));
+            pallet_aura::CurrentSlot::<Runtime>::put(slot);
+            Timestamp::set_timestamp(u64::from(number) * Aura::slot_duration());
+            pallet_base_fee::BaseFeePerGas::<Runtime>::put(U256::from(number));
+            pallet_evm_chain_id::ChainId::<Runtime>::put(u64::from(number));
+        };
+
+        let vicinity = Vicinity::default();
+        let config = <Runtime as pallet_evm::Config>::config();
+        let new_state = || {
+            SubstrateStackState::<Runtime>::new(
+                &vicinity,
+                StackSubstateMetadata::new(21_000, config),
+                None,
+                None,
+            )
+        };
+        let context = |state: &SubstrateStackState<'_, '_, Runtime>| {
+            (
+                state.block_coinbase(),
+                state.block_number(),
+                state.block_timestamp(),
+                state.block_base_fee_per_gas(),
+                state.chain_id(),
+            )
+        };
+        let expected = |number: u32, author| {
+            let timestamp = U256::from(u64::from(number) * Aura::slot_duration() / 1_000);
+            let number = U256::from(number);
+            (H160::repeat_byte(author), number, timestamp, number, number)
+        };
+
+        set_context(1, 7);
+        let state = new_state();
+        assert_eq!(context(&state), expected(1, 7));
+        set_context(2, 8);
+        assert_eq!(context(&state), expected(1, 7));
+        assert_eq!(context(&new_state()), expected(2, 8));
+    });
+}

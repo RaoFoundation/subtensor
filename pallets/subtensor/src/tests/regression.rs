@@ -1900,3 +1900,60 @@ fn coldkey_swap_fits_a_block_at_the_largest_subnet_count() {
         );
     });
 }
+
+// PROTECTED_REGRESSION: validator emission without an eligible local recipient must not inflate ALPHA issuance; changes require explicit human approval.
+#[test]
+fn root_only_epoch_recycles_unassigned_validator_alpha() {
+    use crate::{Delegates, PendingRootAlphaDivs, PendingValidatorEmission, Uids};
+
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey = U256::from(2);
+        let coldkey = U256::from(3);
+        add_network(netuid, 1, 0);
+        register_ok_neuron(netuid, hotkey, coldkey, 0);
+        Uids::<Test>::insert(NetUid::ROOT, hotkey, 0);
+        Delegates::<Test>::insert(hotkey, sp_runtime::PerU16::zero());
+        SubtensorModule::set_tao_weight(u64::MAX);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &coldkey,
+            NetUid::ROOT,
+            1_000_000_000_000u64.into(),
+        );
+
+        let local_budget = AlphaBalance::from(2_000_000_000u64);
+        let root_budget = AlphaBalance::from(1_000_000_000u64);
+        let issuance_before = pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid);
+        let outstanding_before = SubnetAlphaOut::<Test>::get(netuid);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(
+            netuid,
+            local_budget.saturating_add(root_budget),
+        ));
+        PendingValidatorEmission::<Test>::insert(netuid, local_budget);
+        PendingRootAlphaDivs::<Test>::insert(netuid, root_budget);
+
+        let epoch_block = SubtensorModule::get_current_block_as_u64().saturating_add(1);
+        System::set_block_number(epoch_block);
+        let emissions = SubtensorModule::drain_pending(&[netuid], epoch_block);
+        assert!(emissions.contains_key(&netuid));
+        SubtensorModule::distribute_emissions_to_subnets(&emissions);
+
+        assert_eq!(
+            PendingValidatorEmission::<Test>::get(netuid),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            PendingBasketDeposits::<Test>::get(hotkey, netuid),
+            root_budget
+        );
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid),
+            outstanding_before.saturating_add(root_budget),
+        );
+        assert_eq!(
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid),
+            issuance_before.saturating_add(root_budget),
+        );
+    });
+}

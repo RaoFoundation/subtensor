@@ -27,6 +27,8 @@ pub fn expand_outer_validate_unsigned(
 ) -> TokenStream {
 	let mut pallet_names = Vec::new();
 	let mut pallet_attrs = Vec::new();
+	let mut inherent_names = Vec::new();
+	let mut inherent_attrs = Vec::new();
 	let mut query_validate_unsigned_part_macros = Vec::new();
 
 	for pallet_decl in pallet_decls {
@@ -41,6 +43,10 @@ pub fn expand_outer_validate_unsigned(
 				#path::__substrate_validate_unsigned_check::is_validate_unsigned_part_defined!(#name);
 			});
 		}
+		if pallet_decl.exists_part("Inherent") {
+			inherent_names.push(&pallet_decl.name);
+			inherent_attrs.push(pallet_decl.get_attributes());
+		}
 	}
 
 	quote! {
@@ -53,12 +59,15 @@ pub fn expand_outer_validate_unsigned(
 				#[allow(unreachable_patterns)]
 				match call {
 					#(
+						#inherent_attrs
+						RuntimeCall::#inherent_names(inner_call)
+							if <#inherent_names as #scrate::inherent::ProvideInherent>::is_inherent(inner_call) => Ok(()),
+					)*
+					#(
 						#pallet_attrs
 						RuntimeCall::#pallet_names(inner_call) => #pallet_names::pre_dispatch(inner_call),
 					)*
-					// pre-dispatch should not stop inherent extrinsics, validation should prevent
-					// including arbitrary (non-inherent) extrinsics to blocks.
-					_ => Ok(()),
+					_ => Err(#scrate::unsigned::UnknownTransaction::NoUnsignedValidator.into()),
 				}
 			}
 

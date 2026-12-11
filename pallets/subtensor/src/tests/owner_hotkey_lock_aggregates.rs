@@ -122,7 +122,11 @@ fn demotion_then_full_unlock_case(perpetual: bool) {
             &original_owner_hotkey
         ));
         step_block(10);
-        SubtensorModule::force_reduce_lock(&staker, netuid, locked);
+        assert_ok!(SubtensorModule::do_move_lock(
+            &staker,
+            &original_owner_hotkey,
+            netuid
+        ));
         assert_eq!(lock_rows_mass(netuid, &hotkey), 0);
         assert_eq!(hotkey_aggregate_mass(netuid, &hotkey), 0);
         assert_eq!(
@@ -236,10 +240,11 @@ fn owner_hotkey_update_keeps_lock_aggregates_consistent_on_transfer_lock() {
 }
 
 #[test]
-fn owner_hotkey_update_keeps_lock_aggregates_consistent_on_force_reduce() {
+fn owner_hotkey_update_keeps_lock_aggregates_consistent_on_move_lock() {
     new_test_ext(1).execute_with(|| {
         let coldkey = U256::from(1);
         let hotkey = U256::from(2);
+        let other_hotkey = U256::from(1002);
         let netuid = setup(coldkey, hotkey, 100_000_000_000, true);
         let locked: AlphaBalance = 1_000_000_000u64.into();
         assert_ok!(SubtensorModule::do_lock_stake(
@@ -251,7 +256,11 @@ fn owner_hotkey_update_keeps_lock_aggregates_consistent_on_force_reduce() {
             netuid,
             &hotkey
         ));
-        SubtensorModule::force_reduce_lock(&coldkey, netuid, locked);
+        assert_ok!(SubtensorModule::do_move_lock(
+            &coldkey,
+            &other_hotkey,
+            netuid
+        ));
         assert_eq!(
             hotkey_aggregate_mass(netuid, &hotkey),
             lock_rows_mass(netuid, &hotkey)

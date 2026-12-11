@@ -22,7 +22,7 @@ use alloc::{
 	collections::{btree_map::BTreeMap, btree_set::BTreeSet},
 	vec::Vec,
 };
-use core::{marker::PhantomData, mem};
+use core::{cell::OnceCell, marker::PhantomData, mem};
 use ethereum::AuthorizationList;
 use evm::{
 	backend::Backend as BackendT,
@@ -1121,6 +1121,12 @@ pub struct Recorded {
 /// Substrate backend for EVM.
 pub struct SubstrateStackState<'vicinity, 'config, T> {
 	vicinity: &'vicinity Vicinity,
+	// Resolve block context at most once per execution, including across nested calls.
+	block_number: OnceCell<U256>,
+	block_coinbase: OnceCell<H160>,
+	block_timestamp: OnceCell<U256>,
+	block_base_fee_per_gas: OnceCell<U256>,
+	chain_id: OnceCell<U256>,
 	substate: SubstrateStackSubstate<'config>,
 	original_storage: BTreeMap<(H160, H256), H256>,
 	transient_storage: BTreeMap<(H160, H256), H256>,
@@ -1151,6 +1157,11 @@ impl<'vicinity, 'config, T: Config> SubstrateStackState<'vicinity, 'config, T> {
 		let storage_meter = storage_limit.map(StorageMeter::new);
 		Self {
 			vicinity,
+			block_number: OnceCell::new(),
+			block_coinbase: OnceCell::new(),
+			block_timestamp: OnceCell::new(),
+			block_base_fee_per_gas: OnceCell::new(),
+			chain_id: OnceCell::new(),
 			substate: SubstrateStackSubstate {
 				metadata,
 				deletes: BTreeSet::new(),
@@ -1254,17 +1265,21 @@ where
 	}
 
 	fn block_number(&self) -> U256 {
-		let number: u128 = frame_system::Pallet::<T>::block_number().unique_saturated_into();
-		U256::from(number)
+		*self.block_number.get_or_init(|| {
+			let number: u128 = frame_system::Pallet::<T>::block_number().unique_saturated_into();
+			U256::from(number)
+		})
 	}
 
 	fn block_coinbase(&self) -> H160 {
-		Pallet::<T>::find_author()
+		*self.block_coinbase.get_or_init(Pallet::<T>::find_author)
 	}
 
 	fn block_timestamp(&self) -> U256 {
-		let now: u128 = T::Timestamp::now().unique_saturated_into();
-		U256::from(now / 1000)
+		*self.block_timestamp.get_or_init(|| {
+			let now: u128 = T::Timestamp::now().unique_saturated_into();
+			U256::from(now / 1000)
+		})
 	}
 
 	fn block_difficulty(&self) -> U256 {
@@ -1280,12 +1295,13 @@ where
 	}
 
 	fn block_base_fee_per_gas(&self) -> U256 {
-		let (base_fee, _) = T::FeeCalculator::min_gas_price();
-		base_fee
+		*self
+			.block_base_fee_per_gas
+			.get_or_init(|| T::FeeCalculator::min_gas_price().0)
 	}
 
 	fn chain_id(&self) -> U256 {
-		U256::from(T::ChainId::get())
+		*self.chain_id.get_or_init(|| U256::from(T::ChainId::get()))
 	}
 
 	fn exists(&self, _address: H160) -> bool {

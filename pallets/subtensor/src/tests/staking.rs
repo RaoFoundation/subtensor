@@ -2461,7 +2461,7 @@ fn test_clear_small_nominations() {
 }
 
 #[test]
-fn test_clear_small_nomination_removes_staking_hotkey_after_failed_unstake() {
+fn test_clear_small_nomination_preserves_stake_and_invariants_after_failed_unstake() {
     new_test_ext(1).execute_with(|| {
         let owner = U256::from(1);
         let hotkey = U256::from(2);
@@ -2476,15 +2476,20 @@ fn test_clear_small_nomination_removes_staking_hotkey_after_failed_unstake() {
             netuid,
             1.into(),
         );
+        let alpha_out_before = SubnetAlphaOut::<Test>::get(netuid);
+        let balance_before = Balances::free_balance(coldkey);
         assert!(StakingHotkeys::<Test>::get(coldkey).contains(&hotkey));
 
         SubtensorModule::clear_small_nomination_if_required(&hotkey, &coldkey, netuid);
 
+        // Failed unstake must roll back cleanly instead of burning user stake.
         assert_eq!(
             SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid),
-            AlphaBalance::ZERO
+            AlphaBalance::from(1u64)
         );
-        assert!(!StakingHotkeys::<Test>::contains_key(coldkey));
+        assert!(StakingHotkeys::<Test>::get(coldkey).contains(&hotkey));
+        assert_eq!(SubnetAlphaOut::<Test>::get(netuid), alpha_out_before);
+        assert_eq!(Balances::free_balance(coldkey), balance_before);
     });
 }
 

@@ -208,7 +208,7 @@ where
         tao_amount: TaoBalance,
     ) -> Result<(AlphaBalance, TaoBalance, NetUid), TransactionValidityError> {
         if alpha_vec.len() != 1 {
-            return Ok((0.into(), 0.into(), NetUid::ROOT));
+            return Err(InvalidTransaction::Payment.into());
         }
 
         if let Some((hotkey, netuid)) = alpha_vec.first() {
@@ -269,7 +269,7 @@ where
                 InvalidTransaction::Payment.into()
             })
         } else {
-            Ok((0.into(), 0.into(), NetUid::ROOT))
+            Err(InvalidTransaction::Payment.into())
         }
     }
 
