@@ -113,6 +113,9 @@ impl<T: Config> Pallet<T> {
                 // disabled this block does not display stale values from an earlier block.
                 SubnetExcessTao::<T>::insert(*netuid_i, TaoBalance::ZERO);
                 SubnetTaoInEmission::<T>::insert(*netuid_i, TaoBalance::ZERO);
+                // Accrue the amounts actually recorded below into the cumulative counter
+                // used by the root-basket sell allowance.
+                let mut block_inflation_tao = TaoBalance::ZERO;
 
                 if tao_to_swap_with > TaoBalance::ZERO {
                     // Turn excess_tao portion of credit into TaoBalance on subnet account
@@ -138,6 +141,8 @@ impl<T: Config> Pallet<T> {
                                     let actual_excess: TaoBalance =
                                         buy_swap_result_ok.amount_paid_in;
                                     SubnetExcessTao::<T>::insert(*netuid_i, actual_excess);
+                                    block_inflation_tao =
+                                        block_inflation_tao.saturating_add(actual_excess);
                                     Self::record_protocol_inflow(*netuid_i, actual_excess);
                                 }
                                 Err(error) => {
@@ -213,12 +218,14 @@ impl<T: Config> Pallet<T> {
                 // reservoir.
                 if !price_active_tao.is_zero() {
                     SubnetTaoInEmission::<T>::insert(*netuid_i, price_active_tao);
+                    block_inflation_tao = block_inflation_tao.saturating_add(price_active_tao);
                     Self::increase_provided_tao_reserve(*netuid_i, price_active_tao);
                     TotalStake::<T>::mutate(|total| {
                         *total = total.saturating_add(price_active_tao);
                     });
                     Self::record_protocol_inflow(*netuid_i, price_active_tao);
                 }
+                Self::accrue_subnet_cumulative_tao_emission(*netuid_i, block_inflation_tao);
             }
         }
 

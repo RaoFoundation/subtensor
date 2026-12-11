@@ -705,24 +705,6 @@
         }
       ]
     },
-    "BasketOriginZeroEmission": {
-      "code": "policy_violation",
-      "description": "`swap_basket` tried to sell a holding whose subnet received no TAO emission on the last coinbase block (`SubnetTaoInEmission` and `SubnetExcessTao` are both zero \u2014 including when the emission gate or share redistribution zeros the subnet). Root baskets may not sell that alpha into another subnet (or into root cash) while TAO emission is zero; the holding stays in the fund until the subnet receives TAO emission again. Claiming the basket to root TAO is unchanged.",
-      "docs_url": "/docs/errors/chain/BasketOriginZeroEmission",
-      "markdown_url": "/llms.mdx/docs/errors/chain/BasketOriginZeroEmission/content.md",
-      "pallets": [
-        "SubtensorModule"
-      ],
-      "sources": [
-        {
-          "pallet": "SubtensorModule",
-          "path": "pallets/subtensor/src/macros/errors.rs",
-          "line": 527,
-          "url": "/code/pallets/subtensor/src/macros/errors.rs#L527",
-          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
-        }
-      ]
-    },
     "BasketSameSubnet": {
       "code": "invalid_argument",
       "description": "`swap_basket` was called with the same origin and destination netuid. A basket trade sells one holding to buy another; pick two different subnets (netuid 0 is the fund's TAO cash slot).",
@@ -737,6 +719,24 @@
           "path": "pallets/subtensor/src/macros/errors.rs",
           "line": 404,
           "url": "/code/pallets/subtensor/src/macros/errors.rs#L404",
+          "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
+        }
+      ]
+    },
+    "BasketSellAllowanceExceeded": {
+      "code": "policy_violation",
+      "description": "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining inflation-matched sell allowance. Each fund may extract at most `cumulative TAO emission \u00d7 fund basis / total basis \u2212 already extracted` TAO from that subnet (cumulative emission accrues from pool-side inflation each coinbase block). Sell a smaller amount, or wait for more inflation TAO to accrue. Claiming sells only the allowed part and leaves unsold entitlement claimable later; subnet dissolution is exempt.",
+      "docs_url": "/docs/errors/chain/BasketSellAllowanceExceeded",
+      "markdown_url": "/llms.mdx/docs/errors/chain/BasketSellAllowanceExceeded/content.md",
+      "pallets": [
+        "SubtensorModule"
+      ],
+      "sources": [
+        {
+          "pallet": "SubtensorModule",
+          "path": "pallets/subtensor/src/macros/errors.rs",
+          "line": 528,
+          "url": "/code/pallets/subtensor/src/macros/errors.rs#L528",
           "raw_url": "/code/raw/pallets/subtensor/src/macros/errors.rs"
         }
       ]

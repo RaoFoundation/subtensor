@@ -60,6 +60,13 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
+            // Match the live path: pending counts as virtual basis; only the sold amount
+            // is committed into the durable sell basis and extraction counters.
+            let alpha =
+                Self::clamp_alpha_to_basket_sell_allowance_with_pending(hotkey, netuid, alpha);
+            if alpha == 0 {
+                continue;
+            }
             let tao =
                 frame_support::storage::with_storage_layer(|| -> Result<u64, DispatchError> {
                     // Reserve the paid entitlement before the sale and before its TAO
@@ -105,6 +112,8 @@ impl<T: Config> Pallet<T> {
                     SubnetRootSellTao::<T>::mutate(netuid, |total| {
                         *total = total.saturating_add(tao.into())
                     });
+                    Self::increase_basket_sell_basis(hotkey, netuid, alpha);
+                    Self::record_basket_extraction(hotkey, netuid, tao.into());
                     Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                         hotkey,
                         coldkey,

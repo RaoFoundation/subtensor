@@ -22,13 +22,14 @@ use crate::tests::claim_root::{
 use crate::tests::mock::*;
 use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketClaimed, BasketConcentrationCap, BasketDailyTurnoverCap,
-    BasketLiquidityCap, BasketRate, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
-    BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradeRefillBlocks,
-    BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
-    DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, Error, Event, MAX_BASKET_SWAP_LEGS,
-    MIN_BASKET_TRADE_TAO, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetExcessTao,
-    SubnetFastMovingPrice, SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow,
-    SubnetTaoInEmission, SubtokenEnabled, TotalStake, Uids,
+    BasketExtractedTao, BasketLiquidityCap, BasketRate, BasketSellBasis, BasketSellBasisTotal,
+    BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps, BasketTradePriceReference,
+    BasketTradePriceReferenceMode, BasketTradeRefillBlocks, BasketTradingEnabled,
+    BasketTradingFrozen, ColdkeySwapAnnouncements, DEFAULT_BASKET_DAILY_TURNOVER_CAP,
+    DefaultMinStake, Error, Event, MAX_BASKET_SWAP_LEGS, MIN_BASKET_TRADE_TAO, NetworksAdded,
+    Owner, SubnetAlphaIn, SubnetAlphaOut, SubnetCumulativeTaoEmission, SubnetFastMovingPrice,
+    SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake,
+    Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -133,12 +134,11 @@ fn setup_fund() -> Fund {
     BasketTradingEnabled::<Test>::put(true);
     BasketDailyTurnoverCap::<Test>::put(u16::MAX);
 
-    // Happy-path trades need a nonzero last-block TAO emission on the origin.
-    // Coinbase records that as SubnetTaoInEmission + SubnetExcessTao; zero means
-    // the subnet currently receives no TAO emission and swap_basket refuses the sale.
+    // Happy-path trades need an inflation-matched sell allowance on the origin.
+    // Dividend flush already grew BasketSellBasis; seed cumulative from the deep pool
+    // (same as the upgrade migration) so the fund can sell.
     for netuid in [netuid_a, netuid_b] {
-        SubnetTaoInEmission::<Test>::insert(netuid, TaoBalance::from(1_000_000_000u64));
-        SubnetExcessTao::<Test>::insert(netuid, TaoBalance::ZERO);
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid, SubnetTAO::<Test>::get(netuid));
     }
 
     Fund {
@@ -729,7 +729,7 @@ fn test_swap_basket_rejects_subtoken_disabled_destination() {
 }
 
 #[test]
-fn test_swap_basket_rejects_origin_with_zero_tao_emission() {
+fn test_swap_basket_rejects_when_sell_allowance_exhausted() {
     new_test_ext(1).execute_with(|| {
         let fund = setup_fund();
         let before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
@@ -737,18 +737,16 @@ fn test_swap_basket_rejects_origin_with_zero_tao_emission() {
             &SubtensorModule::get_beta_escrow_account_id(),
             fund.netuid_a,
         );
-        // Zero TAO emission this block (share gated out, disabled, or otherwise
-        // allocated nothing): SubnetTaoInEmission and SubnetExcessTao are both zero.
-        SubnetTaoInEmission::<Test>::insert(fund.netuid_a, TaoBalance::ZERO);
-        SubnetExcessTao::<Test>::insert(fund.netuid_a, TaoBalance::ZERO);
+        // No cumulative inflation TAO: the fund cannot extract any TAO yet.
+        SubnetCumulativeTaoEmission::<Test>::insert(fund.netuid_a, TaoBalance::ZERO);
         crate::assert_noop_ignore_postinfo!(
             swap(&fund, fund.netuid_a, fund.netuid_b, TRADE),
-            Error::<Test>::BasketOriginZeroEmission
+            Error::<Test>::BasketSellAllowanceExceeded
         );
         // Selling into root cash is also refused; the holding stays in the fund.
         crate::assert_noop_ignore_postinfo!(
             swap(&fund, fund.netuid_a, NetUid::ROOT, TRADE),
-            Error::<Test>::BasketOriginZeroEmission
+            Error::<Test>::BasketSellAllowanceExceeded
         );
         let after = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
             &fund.hotkey,
@@ -756,13 +754,84 @@ fn test_swap_basket_rejects_origin_with_zero_tao_emission() {
             fund.netuid_a,
         );
         assert_eq!(after, before);
-        // Excess-only TAO emission still counts as nonzero emission.
-        SubnetExcessTao::<Test>::insert(fund.netuid_a, TaoBalance::from(1_000_000_000u64));
+        // Accruing inflation TAO opens the allowance gradually.
+        SubtensorModule::accrue_subnet_cumulative_tao_emission(
+            fund.netuid_a,
+            TaoBalance::from(TRADE * 2),
+        );
         assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
-        // Buying a zero-emission destination from a nonzero-emission origin is allowed.
-        SubnetTaoInEmission::<Test>::insert(fund.netuid_b, TaoBalance::ZERO);
-        SubnetExcessTao::<Test>::insert(fund.netuid_b, TaoBalance::ZERO);
+        // Destination cumulative does not gate a buy into that subnet.
+        SubnetCumulativeTaoEmission::<Test>::insert(fund.netuid_b, TaoBalance::ZERO);
         assert_ok!(swap(&fund, fund.netuid_a, fund.netuid_b, TRADE));
+    });
+}
+
+#[test]
+fn test_basket_sell_allowance_is_not_snipeable_across_funds() {
+    new_test_ext(1).execute_with(|| {
+        let fund_a = setup_fund();
+        // Second validator fund on the same origin subnet, equal basis.
+        let cold_b = U256::from(3001);
+        let hot_b = U256::from(3002);
+        let staker_b = U256::from(3003);
+        Owner::<Test>::insert(hot_b, cold_b);
+        register_on_root(&hot_b, 1);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hot_b,
+            &staker_b,
+            NetUid::ROOT,
+            2_000_000u64.into(),
+        );
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        let half = DIVIDEND / 2;
+        // Equal non-decreasing bases; sales must not let either fund consume the other's share.
+        BasketSellBasis::<Test>::insert(fund_a.hotkey, fund_a.netuid_a, half);
+        BasketSellBasis::<Test>::insert(hot_b, fund_a.netuid_a, half);
+        BasketSellBasisTotal::<Test>::insert(fund_a.netuid_a, DIVIDEND);
+        BasketExtractedTao::<Test>::remove(fund_a.hotkey, fund_a.netuid_a);
+        // Give fund B a holding large enough to attempt a snipe.
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hot_b,
+            &escrow,
+            fund_a.netuid_a,
+            half.into(),
+        );
+        BasketShares::<Test>::insert(hot_b, half);
+        // Cumulative = 2 * TRADE: each equal-basis fund may extract about one TRADE.
+        // (A half-TRADE sale can fall below MIN_BASKET_TRADE_TAO after fees.)
+        let cumulative = TRADE.saturating_mul(2);
+        SubnetCumulativeTaoEmission::<Test>::insert(fund_a.netuid_a, TaoBalance::from(cumulative));
+        let fund_b = Fund {
+            coldkey: cold_b,
+            hotkey: hot_b,
+            staker: staker_b,
+            netuid_a: fund_a.netuid_a,
+            netuid_b: fund_a.netuid_b,
+        };
+        // Double TRADE exceeds either fund's half-share allowance.
+        let oversize = TRADE.saturating_mul(2);
+        crate::assert_noop_ignore_postinfo!(
+            swap(&fund_a, fund_a.netuid_a, fund_a.netuid_b, oversize),
+            Error::<Test>::BasketSellAllowanceExceeded
+        );
+        crate::assert_noop_ignore_postinfo!(
+            swap(&fund_b, fund_a.netuid_a, fund_a.netuid_b, oversize),
+            Error::<Test>::BasketSellAllowanceExceeded
+        );
+        // Each may sell one TRADE (its share); neither can take the other's remainder.
+        assert_ok!(swap(&fund_a, fund_a.netuid_a, fund_a.netuid_b, TRADE));
+        assert_ok!(swap(&fund_b, fund_a.netuid_a, fund_a.netuid_b, TRADE));
+        crate::assert_noop_ignore_postinfo!(
+            swap(&fund_a, fund_a.netuid_a, fund_a.netuid_b, TRADE),
+            Error::<Test>::BasketSellAllowanceExceeded
+        );
+        crate::assert_noop_ignore_postinfo!(
+            swap(&fund_b, fund_a.netuid_a, fund_a.netuid_b, TRADE),
+            Error::<Test>::BasketSellAllowanceExceeded
+        );
+        let extracted_a = BasketExtractedTao::<Test>::get(fund_a.hotkey, fund_a.netuid_a).to_u64();
+        let extracted_b = BasketExtractedTao::<Test>::get(hot_b, fund_a.netuid_a).to_u64();
+        assert!(extracted_a + extracted_b <= cumulative);
     });
 }
 

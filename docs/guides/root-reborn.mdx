@@ -160,12 +160,12 @@ and the `validator-root-weights` read are gone; see
 Trade with your **coldkey** (or a `BasketTrading` proxy): sell `amount` of
 one holding — or TAO from the fund's cash slot, netuid 0 — and buy another
 with the proceeds. Fund shares, rates, and every staker's entitlement are
-untouched; only the composition of the escrow holdings changes. A holding
-whose subnet currently has zero TAO emission (`SubnetTaoInEmission` and
-`SubnetExcessTao` both zero) cannot be sold; the alpha stays in the fund
-until the subnet receives TAO emission again
-(`BasketOriginZeroEmission`). Claiming the basket to root TAO is
-unchanged.
+untouched; only the composition of the escrow holdings changes. Selling a
+subnet's alpha is limited by the fund's inflation-matched sell allowance
+(cumulative pool-side TAO emission × the fund's non-decreasing basis share,
+minus TAO already extracted); exceeding it fails with
+`BasketSellAllowanceExceeded`. Claims sell only the allowed part and leave
+unsold entitlement claimable later.
 
 `btcli root swap` needs the SDK release that ships with runtime v461,
 which is live on testnet and not on mainnet yet. Install

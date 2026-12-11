@@ -11,10 +11,11 @@ running: `alpha_out` still pays miners and validators each epoch, the owner
 cut and root proportion are untouched, and pending emissions are preserved.
 The flag decides whether the subnet's market demand translates into actual
 TAO flowing into its pool. When it zeros the subnet's TAO allocation for a
-block, a root basket may not [`swap-basket`](/docs/tx/swap-basket) sell that
-holding for the same reason any other zero-TAO-emission subnet is blocked
-(`BasketOriginZeroEmission`); the alpha stays in the fund until the subnet
-receives TAO emission again. Claiming the basket to root TAO is unchanged.
+block, cumulative inflation TAO for that subnet does not grow, so root
+baskets cannot extract more TAO via [`swap-basket`](/docs/tx/swap-basket)
+sells than they have already been allowed (`BasketSellAllowanceExceeded`
+once the fund's remaining allowance is exhausted). Claims sell only the
+allowed part and leave unsold entitlement claimable later.
 
 ## How it works
 

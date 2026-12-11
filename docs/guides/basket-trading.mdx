@@ -282,18 +282,17 @@ pass every check below. The numbers are the launch defaults;
 [governance](#governance-knobs) can move the caps and the budget. Each
 check names the exact error you see when it refuses the trade.
 
-### Origin must have nonzero TAO emission → `BasketOriginZeroEmission`
+### Inflation-matched sell allowance → `BasketSellAllowanceExceeded`
 
-A root basket may not sell a holding whose subnet received no TAO emission
-on the last coinbase block — `SubnetTaoInEmission` and `SubnetExcessTao`
-are both zero. That covers subnets whose final TAO share is zero after the
-price EMA and emission gate (or after share redistribution), not merely
-subnets whose [`subnet_emission_enabled`](/docs/hyperparameters/subnet-emission-enabled)
-flag is off. The refused trade moves nothing: the alpha stays in the fund
-until the subnet receives TAO emission again. Selling the fund's cash slot
-(netuid 0) and buying a zero-emission destination from a nonzero-emission
-origin are both still allowed. Claiming the basket to root TAO is
-unchanged.
+A root basket may not extract more TAO from a subnet by selling that
+subnet's alpha than its share of the subnet's cumulative inflation TAO.
+Cumulative emission accrues each coinbase block from pool-side
+`SubnetTaoInEmission` + `SubnetExcessTao`. Each fund's share is its
+non-decreasing sell basis (dividend credits and basket buys) over the
+subnet total — sales do not shrink the basis, so validators cannot snipe
+a shared allowance. A refused `swap_basket` moves nothing. Claims sell
+only the allowed part and leave unsold entitlement claimable later;
+subnet dissolution is exempt.
 
 ### Configurable price band per leg → `SlippageTooHigh`
 

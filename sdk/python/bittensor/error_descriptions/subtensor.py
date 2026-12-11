@@ -156,13 +156,14 @@ DESCRIPTIONS: dict[str, str] = {
         "trade sells one holding to buy another; pick two different subnets (netuid 0 is "
         "the fund's TAO cash slot)."
     ),
-    "BasketOriginZeroEmission": (
-        "`swap_basket` tried to sell a holding whose subnet received no TAO emission on "
-        "the last coinbase block (`SubnetTaoInEmission` and `SubnetExcessTao` are both "
-        "zero — including when the emission gate or share redistribution zeros the "
-        "subnet). Root baskets may not sell that alpha into another subnet (or into root "
-        "cash) while TAO emission is zero; the holding stays in the fund until the subnet "
-        "receives TAO emission again. Claiming the basket to root TAO is unchanged."
+    "BasketSellAllowanceExceeded": (
+        "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining "
+        "inflation-matched sell allowance. Each fund may extract at most "
+        "`cumulative TAO emission × fund basis / total basis − already extracted` TAO "
+        "from that subnet (cumulative emission accrues from pool-side inflation each "
+        "coinbase block). Sell a smaller amount, or wait for more inflation TAO to "
+        "accrue. Claiming sells only the allowed part and leaves unsold entitlement "
+        "claimable later; subnet dissolution is exempt."
     ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "

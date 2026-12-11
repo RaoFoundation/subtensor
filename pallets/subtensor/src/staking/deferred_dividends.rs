@@ -118,6 +118,8 @@ impl<T: Config> Pallet<T> {
                 netuid,
                 fund_alpha.into(),
             );
+            // Escrow yield credited immediately into the holding.
+            Self::increase_basket_sell_basis(hotkey, netuid, fund_alpha);
         } else if fund_alpha > 0 {
             Self::recycle_subnet_alpha(netuid, fund_alpha.into());
         }
@@ -481,6 +483,13 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
+            // Pending alpha is not yet in BasketSellBasis; count it for the allowance math,
+            // sell only what fits, then commit that amount into the durable basis.
+            let alpha =
+                Self::clamp_alpha_to_basket_sell_allowance_with_pending(hotkey, netuid, alpha);
+            if alpha == 0 {
+                continue;
+            }
             let tao =
                 frame_support::storage::with_storage_layer(|| -> Result<u64, DispatchError> {
                     // Reserve the paid entitlement before the sale and before its TAO
@@ -494,6 +503,8 @@ impl<T: Config> Pallet<T> {
                     SubnetRootSellTao::<T>::mutate(netuid, |total| {
                         *total = total.saturating_add(tao.into())
                     });
+                    Self::increase_basket_sell_basis(hotkey, netuid, alpha);
+                    Self::record_basket_extraction(hotkey, netuid, tao.into());
                     Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                         hotkey,
                         coldkey,

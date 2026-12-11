@@ -47,8 +47,8 @@ use crate::{
     BasketRowsOpenedAt, BasketShares, BasketTradingEnabled, DeferredBasketConversions,
     DeferredBasketDebts, DeferredBasketRates, Error, MAX_ROOT_CLAIM_HOTKEY_WORK,
     MAX_ROOT_CLAIM_WORK, MIN_ROOT_CLAIM_HOTKEY_WORK, PendingBasketDeposits, RootClaimableThreshold,
-    SubnetAlphaIn, SubnetAlphaOut, SubnetExcessTao, SubnetFastMovingPrice, SubnetLimit,
-    SubnetMovingPrice, SubnetTAO, SubnetTaoInEmission,
+    SubnetAlphaIn, SubnetAlphaOut, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLimit,
+    SubnetMovingPrice, SubnetTAO,
 };
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
 use frame_support::weights::Weight;
@@ -423,6 +423,8 @@ pub(super) fn priced_subnet(index: u32) -> NetUid {
     }
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
+    // Seed cumulative inflation TAO so claim sells have an allowance.
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, tao);
     netuid
 }
 
@@ -445,6 +447,7 @@ pub(super) fn real_fund(rows: &[u64], stakes: &[u64]) -> RealFund {
                 netuid,
                 (*alpha).into(),
             );
+            SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, *alpha);
             netuid
         })
         .collect();
@@ -1343,9 +1346,8 @@ fn traded_fund() -> TradedFund {
         add_balance_to_coldkey_account(&account, TaoBalance::from(reserve));
         SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
         SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
-        // Nonzero last-block TAO emission so selling a holding via swap_basket is allowed.
-        SubnetTaoInEmission::<Test>::insert(netuid, TaoBalance::from(1_000_000_000u64));
-        SubnetExcessTao::<Test>::insert(netuid, TaoBalance::ZERO);
+        // Seed cumulative inflation TAO so selling a holding via swap_basket is allowed.
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(reserve));
     }
     SubtensorModule::set_tao_weight(u64::MAX);
     zero_claim_threshold();

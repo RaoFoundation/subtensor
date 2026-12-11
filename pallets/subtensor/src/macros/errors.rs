@@ -520,10 +520,11 @@ mod errors {
         /// A lending swap leg was filled only in part: the pool hit its price limit before it
         /// took the whole amount.
         LendingSwapNotFilled,
-        /// `swap_basket`: the origin subnet received no TAO emission on the last coinbase
-        /// block (`SubnetTaoInEmission` and `SubnetExcessTao` are both zero), so the root
-        /// basket may not sell that holding. The alpha stays in the fund until the subnet
-        /// receives TAO emission again (or the holding is claimed to root TAO).
-        BasketOriginZeroEmission,
+        /// A root-basket sale of this subnet's alpha would extract more TAO than the
+        /// fund's remaining inflation-matched sell allowance
+        /// (`cumulative TAO emission × fund basis / total basis − already extracted`).
+        /// Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount.
+        /// Claiming leaves unsold entitlement held for a later claim; dissolution is exempt.
+        BasketSellAllowanceExceeded,
     }
 }

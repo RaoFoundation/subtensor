@@ -28,8 +28,8 @@ use crate::{
     BasketDailyTurnoverCap, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradingEnabled, Error,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, NetworksAdded, Owner, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetExcessTao, SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO,
-    SubnetTaoInEmission, TotalStake,
+    SubnetAlphaOut, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMovingPrice,
+    SubnetTAO, TotalStake,
 };
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use frame_support::{assert_noop, assert_ok};
@@ -74,9 +74,8 @@ fn make_pool(seed: u64, tao: u64, alpha: u64, slow: f64, fast: f64) -> NetUid {
     add_balance_to_coldkey_account(&subnet_acct(netuid), TaoBalance::from(tao));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(slow));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(fast));
-    // Nonzero last-block TAO emission so selling this holding via swap_basket is allowed.
-    SubnetTaoInEmission::<Test>::insert(netuid, TaoBalance::from(TAO));
-    SubnetExcessTao::<Test>::insert(netuid, TaoBalance::ZERO);
+    // Seed cumulative inflation TAO (upgrade-migration style) so sells have allowance.
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(tao));
     netuid
 }
 
@@ -110,6 +109,8 @@ fn grant_fund_alpha(netuid: NetUid, alpha: u64) {
         alpha.into(),
     );
     SubnetAlphaOut::<Test>::mutate(netuid, |t| *t = t.saturating_add(alpha.into()));
+    // Mirror a dividend credit / prior buy: grow the non-decreasing sell basis.
+    SubtensorModule::increase_basket_sell_basis(&hotkey(), netuid, alpha);
 }
 
 /// Alpha the attacker holds outside the pool.

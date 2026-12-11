@@ -814,6 +814,8 @@ impl<T: Config> Pallet<T> {
             Self::recycle_subnet_alpha(origin_netuid, root_alpha);
             return Ok(None);
         };
+        // Dividend alpha that stayed in the holding grows the non-decreasing sell basis.
+        Self::increase_basket_sell_basis(hotkey, origin_netuid, root_alpha.to_u64());
         Ok(Some(origin_after.saturating_sub(origin_before)))
     }
 

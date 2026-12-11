@@ -116,10 +116,9 @@ impl<T: Config> Pallet<T> {
     /// * the destination holding may not end above [`crate::BasketConcentrationCap`] of
     ///   the fund's guarded NAV;
     /// * both origin and destination (when not root) must have `SubtokenEnabled`;
-    /// * the origin (when not root) must have nonzero TAO emission on the last
-    ///   coinbase block — a root basket may not sell dividends of a subnet whose
-    ///   current TAO emission allocation is zero (price share, emission gate, or
-    ///   otherwise); the holding stays in the fund (`BasketOriginZeroEmission`).
+    /// * the origin (when not root) must fit the fund's inflation-matched sell
+    ///   allowance — cumulative TAO emission × fund basis / total basis, minus TAO
+    ///   already extracted (`BasketSellAllowanceExceeded`).
     ///
     /// AMM fees are charged like any user swap; the block-author fee is settled through the
     /// same helpers `stake_into_subnet` / `unstake_from_subnet` use.
@@ -359,10 +358,6 @@ impl<T: Config> Pallet<T> {
         );
         if !origin_netuid.is_root() {
             Self::ensure_subtoken_enabled(origin_netuid)?;
-            ensure!(
-                !Self::subnet_has_zero_tao_emission(origin_netuid),
-                Error::<T>::BasketOriginZeroEmission
-            );
         }
         if !destination_netuid.is_root() {
             Self::ensure_subtoken_enabled(destination_netuid)?;
@@ -373,10 +368,9 @@ impl<T: Config> Pallet<T> {
 
     /// Reads [`Self::check_swap_basket`] performs at most: the trading flag, the freeze
     /// row, the seed state, the owner, root membership, two `NetworksAdded`, two
-    /// `SubtokenEnabled` lookups, `SubnetTaoInEmission` and `SubnetExcessTao` on the
-    /// origin, plus the escrow holding read that follows.
+    /// `SubtokenEnabled` lookups, plus the escrow holding read that follows.
     pub fn swap_basket_precheck_weight() -> Weight {
-        T::DbWeight::get().reads(12)
+        T::DbWeight::get().reads(10)
     }
 
     /// Conservative weight charged by transaction validation for one basket leg. Validation
@@ -514,6 +508,8 @@ impl<T: Config> Pallet<T> {
         let holdings_before = state.rows.len() as u64;
 
         // --- 1. Sell leg: origin holding -> free TAO on the origin pot.
+        // Inflation-matched sell allowance is checked inside the sell (estimated) and
+        // recorded from the actual TAO taken out of the pool.
         let tao_mid: u64 =
             Self::sell_basket_leg(hotkey, escrow, origin_netuid, amount.into(), state)?;
         ensure!(
@@ -673,6 +669,7 @@ impl<T: Config> Pallet<T> {
             );
             return Ok(alpha.to_u64());
         }
+        Self::ensure_basket_sell_within_allowance(hotkey, netuid, alpha)?;
         let alpha_removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, netuid, alpha);
         ensure!(alpha_removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
@@ -684,6 +681,8 @@ impl<T: Config> Pallet<T> {
 
         let fee_outflow = Self::settle_alpha_fee_to_author(netuid, out.fee_to_block_author)?;
         Self::record_protocol_outflow(netuid, out.amount_paid_out.saturating_add(fee_outflow));
+        // Count TAO the fund received from the pool against its inflation-matched allowance.
+        Self::record_basket_extraction(hotkey, netuid, out.amount_paid_out);
         Ok(out.amount_paid_out.to_u64())
     }
 
@@ -716,6 +715,9 @@ impl<T: Config> Pallet<T> {
             netuid,
             out.amount_paid_out,
         );
+        // Bought alpha grows the non-decreasing sell basis so later sells of this holding
+        // share in the inflation-matched allowance.
+        Self::increase_basket_sell_basis(hotkey, netuid, out.amount_paid_out.to_u64());
         Ok(out.amount_paid_out)
     }
 

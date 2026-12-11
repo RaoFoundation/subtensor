@@ -20,9 +20,9 @@ use crate::tests::mock::*;
 use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketConcentrationCap, BasketDailyTurnoverCap, BasketLiquidityCap,
     BasketLiquidityUsed, BasketTradeBucket, BasketTradingEnabled, Error, Owner,
-    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaIn, SubnetAlphaOut, SubnetExcessTao,
-    SubnetFastMovingPrice, SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubnetTaoInEmission,
-    SubtokenEnabled, TotalStake,
+    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaIn, SubnetAlphaOut,
+    SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMechanism, SubnetMovingPrice,
+    SubnetTAO, SubtokenEnabled, TotalStake,
 };
 use frame_support::dispatch::GetDispatchInfo;
 use frame_support::pallet_prelude::Weight;
@@ -50,9 +50,8 @@ fn make_pool(hotkey: &U256, coldkey: &U256, tao: u64, alpha: u64) -> NetUid {
     add_balance_to_coldkey_account(&subnet_account, TaoBalance::from(tao));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(tao as f64 / alpha as f64));
     SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(tao as f64 / alpha as f64));
-    // Nonzero last-block TAO emission so selling this holding via swap_basket is allowed.
-    SubnetTaoInEmission::<Test>::insert(netuid, TaoBalance::from(TAO));
-    SubnetExcessTao::<Test>::insert(netuid, TaoBalance::ZERO);
+    // Seed cumulative inflation TAO (upgrade-migration style) so sells have allowance.
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(tao));
     netuid
 }
 
@@ -292,6 +291,7 @@ fn hold(hotkey: &U256, netuid: NetUid, alpha: u64) {
         netuid,
         alpha.into(),
     );
+    SubtensorModule::increase_basket_sell_basis(hotkey, netuid, alpha);
 }
 
 /// Appreciate `netuid` by moving the pool along its constant-product curve: TAO reserve
@@ -303,6 +303,8 @@ fn appreciate(netuid: NetUid, num: u64) {
     let alpha = SubnetAlphaIn::<Test>::get(netuid).to_u64() / num;
     SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
+    // Keep sell allowance at least as large as the new pool so winner sells still clear.
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(tao));
     let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
     add_balance_to_coldkey_account(&subnet_account, TaoBalance::from(tao));
     pin_ema_to_spot(netuid);

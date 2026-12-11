@@ -30,8 +30,8 @@ use crate::{
     BasketClaimForfeitCapTao, BasketClaimRowDustBps, BasketClaimRowDustCapTao,
     BasketClaimSliceDustTao, BasketRate, BasketShares, DEFAULT_BASKET_CLAIM_FORFEIT_CAP_TAO,
     DEFAULT_BASKET_CLAIM_ROW_DUST_BPS, DEFAULT_BASKET_CLAIM_ROW_DUST_CAP_TAO,
-    DEFAULT_BASKET_CLAIM_SLICE_DUST_TAO, Event, SubnetAlphaIn, SubnetFastMovingPrice,
-    SubnetMovingPrice, SubnetTAO,
+    DEFAULT_BASKET_CLAIM_SLICE_DUST_TAO, Event, SubnetAlphaIn, SubnetCumulativeTaoEmission,
+    SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO,
 };
 use frame_support::dispatch::{GetDispatchInfo, Pays};
 use frame_support::{assert_ok, assert_storage_noop};
@@ -57,6 +57,7 @@ fn deep_pool(netuid: NetUid) {
     let tao = TaoBalance::from(100_000 * TAO);
     SubnetTAO::<Test>::insert(netuid, tao);
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(100_000 * TAO));
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, tao);
     if let Some(subnet_account) = SubtensorModule::get_subnet_account_id(netuid) {
         add_balance_to_coldkey_account(&subnet_account, tao);
     }
@@ -102,6 +103,7 @@ fn setup_fund(rows: &[u64], stakes: &[u64]) -> Fund {
                 netuid,
                 (*alpha).into(),
             );
+            SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, *alpha);
             netuid
         })
         .collect();

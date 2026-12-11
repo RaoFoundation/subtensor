@@ -2183,6 +2183,40 @@ pub mod pallet {
     pub type SubnetExcessTao<T: Config> =
         StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
 
+    /// MAP ( netuid ) --> cumulative pool-side TAO emission | Running sum of each block's
+    /// `SubnetTaoInEmission + SubnetExcessTao` (inflation TAO injected into the subnet).
+    /// Seeds at upgrade from [`SubnetTAO`] so established subnets are not frozen. Root
+    /// basket sells on a subnet are capped by each fund's share of this total.
+    #[pallet::storage]
+    pub type SubnetCumulativeTaoEmission<T: Config> =
+        StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
+
+    /// MAP ( validator_hotkey, netuid ) --> non-decreasing alpha basis for sell allowance.
+    /// Grows when the fund receives dividend alpha into the holding, buys the subnet via
+    /// `swap_basket`, or buys via `stake_into_basket` deposits. Sales do not shrink it
+    /// (avoids share-of-holdings sniping).
+    #[pallet::storage]
+    pub type BasketSellBasis<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Identity, NetUid, u64, ValueQuery>;
+
+    /// MAP ( netuid ) --> sum of all funds' [`BasketSellBasis`] on that subnet.
+    #[pallet::storage]
+    pub type BasketSellBasisTotal<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// MAP ( validator_hotkey, netuid ) --> cumulative TAO this fund extracted by selling
+    /// that subnet's basket alpha (claims, `swap_basket` sells, deferred dividend sells).
+    #[pallet::storage]
+    pub type BasketExtractedTao<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        TaoBalance,
+        ValueQuery,
+        DefaultZeroTao<T>,
+    >;
+
     /// MAP ( netuid ) --> root_sell_tao | Returns the TAO received from root dividend sells on this subnet on the last block.
     #[pallet::storage]
     pub type SubnetRootSellTao<T: Config> =
