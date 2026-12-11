@@ -609,9 +609,7 @@ impl<T: Config> Pallet<T> {
         );
         ensure!(!alpha.is_zero(), Error::<T>::AmountTooLow);
 
-        let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid);
-        let already_locked = Self::get_miner_collateral_locked(netuid, &hotkey, &coldkey);
-        let free_alpha = stake.saturating_sub(already_locked);
+        let free_alpha = Self::available_to_unstake_from_hotkey(&coldkey, &hotkey, netuid);
         let from_stake = free_alpha.min(alpha);
         let shortfall_alpha = alpha.saturating_sub(from_stake);
 
@@ -646,15 +644,6 @@ impl<T: Config> Pallet<T> {
                 let mut added = AlphaBalance::ZERO;
 
                 if !from_stake.is_zero() {
-                    // Re-check coverage inside the transaction: stake may have
-                    // moved since the preflight read.
-                    let stake_now =
-                        Self::get_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid);
-                    let locked_now = Self::get_miner_collateral_locked(netuid, &hotkey, &coldkey);
-                    ensure!(
-                        stake_now.saturating_sub(locked_now) >= from_stake,
-                        Error::<T>::StakeUnavailable
-                    );
                     Self::credit_miner_collateral(netuid, &hotkey, &coldkey, from_stake, false)?;
                     added = added.saturating_add(from_stake);
                 }

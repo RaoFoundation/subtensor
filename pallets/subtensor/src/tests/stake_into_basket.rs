@@ -9,7 +9,8 @@ use crate::tests::claim_root::{
 use crate::tests::mock::*;
 use crate::{
     BasketClaimed, BasketShares, DefaultMinStake, Error, PendingBasketDeposits, StakingHotkeys,
-    SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice, SubnetTAO, TotalStake,
+    SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice, SubnetProtocolFlow, SubnetTAO,
+    TotalStake,
 };
 use approx::assert_abs_diff_eq;
 use frame_support::dispatch::GetDispatchInfo;
@@ -1956,5 +1957,40 @@ fn test_dissolution_root_cash_cannot_capture_pending_dividend() {
         assert_eq!(escrow_alpha(&hotkey, holding), 0);
         assert!(escrow_alpha(&hotkey, NetUid::ROOT) > 0);
         assert_eq!(fund_shares(&hotkey), shares_after);
+    });
+}
+
+#[test]
+fn test_stake_into_basket_settles_author_fee_and_records_net_protocol_inflow() {
+    new_test_ext(1).execute_with(|| {
+        let (_owner, hotkey, netuid) = setup_stake_in_env();
+        open_fund_with_alpha(&hotkey, netuid);
+
+        let (bob, amount) = (U256::from(2001), 10_000_000u64);
+        add_balance_to_coldkey_account(&bob, TaoBalance::from(2 * amount));
+
+        let subnet_acct = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        let author = U256::from(MOCK_BLOCK_BUILDER);
+        let bal_before = Balances::free_balance(subnet_acct).to_u64();
+        let tao_before = SubnetTAO::<Test>::get(netuid).to_u64();
+        let author_before = Balances::free_balance(author).to_u64();
+        let flow_before = SubnetProtocolFlow::<Test>::get(netuid);
+
+        assert_ok!(SubtensorModule::do_stake_into_basket(
+            bob,
+            hotkey,
+            amount.into()
+        ));
+
+        let bal_delta = Balances::free_balance(subnet_acct).to_u64() - bal_before;
+        let tao_delta = SubnetTAO::<Test>::get(netuid).to_u64() - tao_before;
+        let author_fee = Balances::free_balance(author).to_u64() - author_before;
+        let flow_delta = SubnetProtocolFlow::<Test>::get(netuid) - flow_before;
+
+        assert!(author_fee > 0);
+        assert_eq!(bal_delta, tao_delta);
+        assert_eq!(tao_delta + author_fee, amount);
+        assert_eq!(flow_delta, tao_delta as i64);
+        assert!(flow_delta < amount as i64);
     });
 }

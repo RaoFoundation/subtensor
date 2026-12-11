@@ -8,7 +8,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V505 Upgrade: Runtime and Python SDK',
   description:
-    'Runtime spec 505 ships lending short-cap and schedule fixes from lending-v2.3-shorts, with Python SDK 11.3.12 / bittensor-core 0.1.19.',
+    'Runtime spec 505 merges release-503 with lending-v2.3-shorts fixes, paired with Python SDK 11.3.12 / bittensor-core 0.1.19.',
   alternates: {canonical: '/releases/v505-upgrade'},
 };
 
@@ -28,15 +28,25 @@ export default function Page() {
           <p>
             V505 raises the runtime <code>spec_version</code> from <strong>502</strong> to{' '}
             <strong>505</strong>. The <code>transaction_version</code> stays at <strong>3</strong>.
-            Specs 503 and 504 are unused on this train.
+            Specs 503 and 504 are not used as separate mainnet ships on this train: their content
+            lands in V505.
           </p>
           <p>
-            This release starts from the lending fixes merged from{' '}
-            <code>lending-v2.3-shorts</code> (
-            <Link className={styles.inline_link} href='https://github.com/RaoFoundation/subtensor/pull/3442'>
-              PR #3442
+            This staging branch merges{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3434'
+            >
+              release-503 (PR #3434)
+            </Link>{' '}
+            with the lending fixes from{' '}
+            <Link
+              className={styles.inline_link}
+              href='https://github.com/RaoFoundation/subtensor/pull/3442'
+            >
+              lending-v2.3-shorts (PR #3442)
             </Link>
-            ). Contributors can target <code>release-505</code> with further changes before the
+            . Contributors can target <code>release-505</code> with further changes before the
             mainnet push. The notes below will grow as more pull requests land.
           </p>
           <p>
@@ -49,8 +59,49 @@ export default function Page() {
             <Link className={styles.inline_link} href='/releases/v502-upgrade'>
               V502 release notes
             </Link>{' '}
-            for the lending pallet that this release builds on.
+            for the hardening release this train follows, and the{' '}
+            <Link className={styles.inline_link} href='/releases/v503-upgrade'>
+              V503 notes
+            </Link>{' '}
+            for the Lending guide that V505 carries forward.
           </p>
+        </section>
+
+        <section className={styles.section} id='from-release-503'>
+          <h2 className={styles.subtitle}>From release-503</h2>
+          <ul className={styles.list}>
+            <li>
+              The Lending pallet for shorts, longs and buying longs on subnet alpha, each switched
+              off until root turns it on. See the{' '}
+              <Link className={styles.inline_link} href='/releases/v503-upgrade/lending'>
+                Lending guide
+              </Link>
+              .
+            </li>
+            <li>
+              Proxied MEV Shield carriers: a proxy delegate can submit a shielded transaction for
+              its real account (
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3419'
+              >
+                PR #3419
+              </Link>
+              ).
+            </li>
+            <li>
+              <code>RealPaysFee</code>: a delegate that has never held TAO can transact when its
+              real account pays the fee (
+              <Link
+                className={styles.inline_link}
+                href='https://github.com/RaoFoundation/subtensor/pull/3422'
+              >
+                PR #3422
+              </Link>
+              ).
+            </li>
+            <li>Paired Python SDK 11.3.12 / bittensor-core 0.1.19 (btcli lending, shield carriers).</li>
+          </ul>
         </section>
 
         <section className={styles.section} id='lending-fixes'>

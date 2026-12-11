@@ -529,6 +529,7 @@ class MevShield:
     AuthorKeys = Item('MevShield', 'AuthorKeys', 'BoundedVec')
     PendingKeyExpiresAt = Item('MevShield', 'PendingKeyExpiresAt', 'u32')
     NextKeyExpiresAt = Item('MevShield', 'NextKeyExpiresAt', 'u32')
+    LastAnnouncedBlock = Item('MevShield', 'LastAnnouncedBlock', 'u32')
     HasMigrationRun = Item('MevShield', 'HasMigrationRun', 'bool')
     MaxPendingExtrinsicsLimit = Item('MevShield', 'MaxPendingExtrinsicsLimit', 'u32')
     ExtrinsicLifetime = Item('MevShield', 'ExtrinsicLifetime', 'u32')

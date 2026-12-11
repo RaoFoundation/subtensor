@@ -204,6 +204,22 @@ fn announce_fails_when_no_current_author() {
 }
 
 #[test]
+fn announce_rejects_second_call_in_same_block() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+        set_authors(Some(author(1)), None);
+        assert_ok!(MevShield::announce_next_key(
+            RuntimeOrigin::none(),
+            Some(valid_pk())
+        ));
+        assert_noop!(
+            MevShield::announce_next_key(RuntimeOrigin::none(), None),
+            Error::<Test>::Unreachable
+        );
+    });
+}
+
+#[test]
 fn submit_encrypted_emits_event() {
     new_test_ext().execute_with(|| {
         System::set_block_number(1);

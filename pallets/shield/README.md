@@ -30,8 +30,16 @@ This gives users a full 12-24s submission window (two block periods) instead of 
    ciphertext = key_hash(16) || kem_len(2) || kem_ct || nonce(24) || aead_ct
    ```
 
-3. User submits `submit_encrypted(ciphertext)` signed with their account, using a short mortal era (<=8 blocks).
+3. User submits `submit_encrypted(ciphertext)` signed with their account, using a short mortal era (<=8 blocks). A proxy delegate may instead submit `Proxy::proxy(real, submit_encrypted(ciphertext))` (see [Carrier locations](#carrier-locations)).
 4. The block author decrypts and includes the inner extrinsic in the same block.
+
+### Carrier locations
+
+`Config::CarrierLocator` decides which signed outer calls carry a ciphertext. The transaction extension, the proposer's recognizer, and the runtime's mortality check all use it, so they agree on what a carrier is. The default `()` accepts only a top-level `submit_encrypted`.
+
+The subtensor runtime's `ShieldCarrierLocator` also accepts `submit_encrypted` wrapped in exactly one `Proxy::proxy`. The wrapped carrier dispatches as the real account, where it only emits an event, so the real's `RealPaysFee` opt-in can cover the carrier fee. The decrypted inner extrinsic is applied separately and needs its own signature and proxy authorization. `proxy_announced`, nested proxies, and batches are not carriers. Every proxy type that admits recipient guards (all non-deprecated types except `Validate` and `Weights`) is granted `submit_encrypted`; `store_encrypted` stays `Any`-only.
+
+The Python SDK builds either shape: `submit_shielded(..., proxy_for=real, proxied_carrier=True)`, or `btcli ... --proxy-for real --proxied-carrier` on the CLI.
 
 ### Transaction extension
 
@@ -39,7 +47,7 @@ This gives users a full 12-24s submission window (two block periods) instead of 
 
 ### Mortal era enforcement
 
-`CheckMortality` (in the runtime) wraps Substrate's `CheckMortality` and rejects `submit_encrypted` calls with immortal or >8-block eras. This ensures stale encrypted transactions are evicted from the pool within a few blocks.
+`CheckMortality` (in the runtime) wraps Substrate's `CheckMortality` and rejects carriers (top-level or proxied, as `CarrierLocator` finds them) with immortal or >8-block eras. This ensures stale encrypted transactions are evicted from the pool within a few blocks.
 
 ## Storage
 

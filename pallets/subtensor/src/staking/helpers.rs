@@ -1,6 +1,7 @@
 use crate::migrations::migrate_alpha_v2::retired::Alpha;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use frame_support::storage::with_storage_layer;
 use safe_math::*;
 use share_pool::SafeFloat;
 use sp_runtime::PerU16;
@@ -275,34 +276,20 @@ impl<T: Config> Pallet<T> {
                     .safe_div(T::SwapInterface::current_alpha_price(netuid))
                     .saturating_to_num::<u64>();
             if alpha_stake > 0.into() && alpha_stake < min_alpha_stake.into() {
-                // Log the clearing of a small nomination
-                // Remove the stake from the nominator account. (this is a more forceful unstake operation which )
-                // Actually deletes the staking account.
-                // Do not apply any fees
-                if Self::unstake_from_subnet(
-                    hotkey,
-                    coldkey,
-                    coldkey,
-                    netuid,
-                    alpha_stake,
-                    T::SwapInterface::min_price(),
-                    false,
-                    false,
-                )
-                .is_err()
-                {
-                    // Ignore errors if unstaking fails
-                    // Just clear small alpha
-                    let alpha =
-                        Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid);
-                    Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
-                        hotkey, coldkey, netuid, alpha,
-                    );
-                    Self::maybe_remove_staking_hotkey(hotkey, coldkey);
-                }
-
-                // Reduce lock (if exists) by the cleaned stake amount
-                Self::force_reduce_lock(coldkey, netuid, alpha_stake);
+                // Roll back on any unstake failure (locked stake, collateral, pending basket
+                // deposit, or AMM reserve error) instead of burning user stake or bypassing locks.
+                let _ = with_storage_layer(|| {
+                    Self::unstake_from_subnet(
+                        hotkey,
+                        coldkey,
+                        coldkey,
+                        netuid,
+                        alpha_stake,
+                        T::SwapInterface::min_price(),
+                        false,
+                        false,
+                    )
+                });
             }
         }
     }

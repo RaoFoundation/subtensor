@@ -8,5 +8,5 @@
     "wallets and indexers",
     "sudo signers"
   ],
-  "summary": "V505 raises the runtime spec version from 502 to 505 and keeps transaction version 3. It merges the lending fixes from lending-v2.3-shorts (PR #3442): the open-interest cap counts lifted TAO plus proceeds, ShortSlowPrice cover, schedule tickets that mix in the previous block hash, and a storage-version 4 backfill of ShortLiftTotal. Refresh runtime metadata and rebuild signing payloads after activation."
+  "summary": "V505 raises the runtime spec version from 502 to 505 and keeps transaction version 3. It merges release-503 (Lending pallet, RealPaysFee, proxied MEV Shield) with the lending-v2.3-shorts fixes from PR #3442 (L+P open-interest cap, ShortSlowPrice cover, parent-hash schedule tickets, and a storage-version 4 ShortLiftTotal backfill). Refresh runtime metadata and rebuild signing payloads after activation."
 }

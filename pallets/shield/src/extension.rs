@@ -64,9 +64,7 @@ where
         };
 
         // Ensure the transaction is a shielded transaction, else we just skip the extension.
-        let Some(ciphertext) = IsSubType::<Call<T>>::is_sub_type(call)
-            .and_then(crate::Pallet::<T>::carrier_ciphertext)
-        else {
+        let Some(ciphertext) = crate::Pallet::<T>::carrier_ciphertext_in(call) else {
             return Ok((Default::default(), (), origin));
         };
 
