@@ -12,6 +12,7 @@ use crate::{
     SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
     subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
+use alloc::collections::BTreeMap;
 use frame_support::{
     assert_noop, assert_ok,
     dispatch::{DispatchClass, GetDispatchInfo},
@@ -21,7 +22,7 @@ use pallet_subtensor_proxy::{Announcements, Call as ProxyCall, Proxies};
 use sp_core::U256;
 use sp_runtime::traits::Hash;
 use sp_std::collections::btree_set::BTreeSet;
-use substrate_fixed::types::{I96F32, U64F64};
+use substrate_fixed::types::{I96F32, U64F64, U96F32};
 use subtensor_runtime_common::{AlphaBalance, MechId, NetUid, ProxyType, TaoBalance, Token};
 
 // Legacy SDKs must not compose an immediate self-swap from the former Root call's named fields.
@@ -2071,6 +2072,127 @@ fn root_only_epoch_recycles_unassigned_validator_alpha() {
         assert_eq!(
             pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid),
             issuance_before.saturating_add(root_budget),
+        );
+    });
+}
+
+// Half of miner incentive on an owner/immune hotkey must withhold once in payout.
+// Syncing that withhold into SubnetEmissionWeights would shrink the miner slot and
+// leave miners with ~25% of the original miner budget on the next tempo.
+// PROTECTED_REGRESSION: miners must not be double-withheld via SubnetEmissionWeights sync; changes require explicit human approval.
+#[test]
+fn miner_withhold_half_does_not_double_withhold_via_emission_weights() {
+    use crate::{EmissionIndex, MinerBurned, MinerBurnedAutoBurn, Owner};
+
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(5_201);
+        let owner_hk = U256::from(5_202);
+        let miner_ck = U256::from(5_203);
+        let miner_hk = U256::from(5_204);
+        Owner::<Test>::insert(miner_hk, miner_ck);
+
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        remove_owner_registration_stake(netuid);
+        let weights_before = SubtensorModule::get_subnet_emission_weights(netuid);
+        let miner_share_before = weights_before[EmissionIndex::Miner.position()];
+        assert!(miner_share_before > 0);
+        let miner_stake_before =
+            SubtensorModule::get_stake_for_hotkey_on_subnet(&miner_hk, netuid).to_u64();
+
+        let half = AlphaBalance::from(10_000_000u64);
+        let mut incentives = BTreeMap::new();
+        incentives.insert(miner_hk, half);
+        incentives.insert(owner_hk, half);
+        SubtensorModule::distribute_dividends_and_incentives(
+            netuid,
+            AlphaBalance::ZERO,
+            incentives,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+
+        let miner_paid = SubtensorModule::get_stake_for_hotkey_on_subnet(&miner_hk, netuid)
+            .to_u64()
+            - miner_stake_before;
+        // ~50% of the miner slot budget, not ~25% from a second withhold via weights.
+        assert_eq!(miner_paid, half.to_u64());
+        assert!(
+            (MinerBurned::<Test>::get(netuid).to_num::<f64>() - 0.5).abs() < 1e-9,
+            "MinerBurned must record the half withhold"
+        );
+        let weights_after = SubtensorModule::get_subnet_emission_weights(netuid);
+        assert_eq!(weights_after, weights_before);
+        assert_eq!(
+            weights_after[EmissionIndex::Miner.position()],
+            miner_share_before
+        );
+        assert!(!MinerBurnedAutoBurn::<Test>::contains_key(netuid));
+    });
+}
+
+// After a full owner withhold the miner slot must stay intact so that when
+// withhold drops, miners receive again without a manual emission-weights reset.
+// PROTECTED_REGRESSION: miners must not be double-withheld via SubnetEmissionWeights sync; changes require explicit human approval.
+#[test]
+fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
+    use crate::{EmissionIndex, MinerBurned, MinerBurnedAutoBurn, Owner};
+
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(5_301);
+        let owner_hk = U256::from(5_302);
+        let miner_ck = U256::from(5_303);
+        let miner_hk = U256::from(5_304);
+        Owner::<Test>::insert(miner_hk, miner_ck);
+
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        remove_owner_registration_stake(netuid);
+        let weights_before = SubtensorModule::get_subnet_emission_weights(netuid);
+        let miner_share_before = weights_before[EmissionIndex::Miner.position()];
+        assert!(miner_share_before > 0);
+
+        let full = AlphaBalance::from(10_000_000u64);
+        let mut full_withhold = BTreeMap::new();
+        full_withhold.insert(owner_hk, full);
+        SubtensorModule::distribute_dividends_and_incentives(
+            netuid,
+            AlphaBalance::ZERO,
+            full_withhold,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        assert!((MinerBurned::<Test>::get(netuid).to_num::<f64>() - 1.0).abs() < 1e-9);
+        let after_full = SubtensorModule::get_subnet_emission_weights(netuid);
+        assert_eq!(after_full, weights_before);
+        assert_ne!(
+            after_full[EmissionIndex::Miner.position()],
+            0,
+            "full withhold must not zero the miner slot via SubnetEmissionWeights sync"
+        );
+        assert!(!MinerBurnedAutoBurn::<Test>::contains_key(netuid));
+
+        let miner_stake_before =
+            SubtensorModule::get_stake_for_hotkey_on_subnet(&miner_hk, netuid).to_u64();
+        let mut no_withhold = BTreeMap::new();
+        no_withhold.insert(miner_hk, full);
+        SubtensorModule::distribute_dividends_and_incentives(
+            netuid,
+            AlphaBalance::ZERO,
+            no_withhold,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        let miner_paid = SubtensorModule::get_stake_for_hotkey_on_subnet(&miner_hk, netuid)
+            .to_u64()
+            - miner_stake_before;
+        assert_eq!(
+            miner_paid,
+            full.to_u64(),
+            "after withhold drops, miners receive again without a manual weights reset"
+        );
+        assert!(MinerBurned::<Test>::get(netuid) < U96F32::saturating_from_num(1e-9));
+        assert_eq!(
+            SubtensorModule::get_subnet_emission_weights(netuid),
+            weights_before
         );
     });
 }

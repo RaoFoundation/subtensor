@@ -385,7 +385,7 @@ impl<T: Config> Pallet<T> {
         // Flat write charge for the `::remove(netuid)` list below. Bump this when
         // adding or removing entries from that list so the weight stays in step.
         let removal_weight = T::DbWeight::get()
-            .writes(95)
+            .writes(98)
             .saturating_add(Self::remove_gamma_emission_target_weight());
         if !weight_meter.can_consume(removal_weight) {
             return false;
@@ -421,6 +421,9 @@ impl<T: Config> Pallet<T> {
         SubnetEmaProtocolFlow::<T>::remove(netuid);
         SubnetExcessTao::<T>::remove(netuid);
         SubnetRootSellTao::<T>::remove(netuid);
+        SubnetBasketSellRate::<T>::remove(netuid);
+        SubnetBasketLiveAlpha::<T>::remove(netuid);
+        SubnetCumulativeTaoEmission::<T>::remove(netuid);
         TokenSymbol::<T>::remove(netuid);
         SubnetMechanism::<T>::remove(netuid);
         SubnetOwnerHotkey::<T>::remove(netuid);
@@ -851,17 +854,19 @@ impl<T: Config> Pallet<T> {
                         // for a later block. What the positions owe is in the pot after it,
                         // and the walk below pays it with the rest of the pot. The weight
                         // of the call is charged in full.
-                        let (weight, returned_alpha) = T::Lending::on_dissolve(
+                        let (weight, returned_alpha, alpha_debit) = T::Lending::on_dissolve(
                             netuid,
                             status.subnet_total_alpha_value.unwrap_or_default(),
                         );
                         // The alpha the longs lifted is counted back, so a lift changes no
-                        // one's share of the pot.
+                        // one's share of the pot. Unabsorbed interest excess above the lift
+                        // is debited so the cleanup denominator matches the pot split.
                         status.subnet_total_alpha_value = Some(
                             status
                                 .subnet_total_alpha_value
                                 .unwrap_or_default()
-                                .saturating_add(returned_alpha),
+                                .saturating_add(returned_alpha)
+                                .saturating_sub(alpha_debit),
                         );
                         Self::charge_in_full(weight_meter, weight);
                     } else {

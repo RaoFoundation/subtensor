@@ -24,7 +24,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     BuyLongPositions, Event, HolderPositions, LongInterestAlphaSold, LongPositions,
-    ShortSettleAlpha, ShortSettlePrice, TotalPositions, WeightInfo,
+    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions, WeightInfo,
     dissolution::{Dissolved, PotSplit},
     math::{mul_div_floor, pot_price, pro_rata_floor, settle_long_alpha_for_debt, value_floor},
     types::LongPosition,
@@ -132,18 +132,24 @@ fn karl_legs(pos: &LongPosition<U256, u64>, price: U64F64, alpha: u64) -> (u64, 
     (alpha_for_debt, equity, pool_bound)
 }
 
-/// Protocol-owned alpha after the excess cap. Pre-June returns 0; still mirrors the
-/// production excess used for the squeeze event.
+/// Protocol-owned alpha after the excess cap, plus unabsorbed interest excess.
+/// Returns `(kept_for_count, excess, unabsorbed)`. Pre-June kept and unabsorbed are 0;
+/// excess still mirrors the squeeze event.
 fn karl_protocol(
     lifted_alpha: u64,
     pool_bound: u64,
     already: u64,
     counts_pool: bool,
-) -> (u64, u64) {
+) -> (u64, u64, u64) {
     let total = already.saturating_add(pool_bound);
     let excess = total.saturating_sub(lifted_alpha);
     let kept = pool_bound.saturating_sub(excess.min(pool_bound));
-    (if counts_pool { kept } else { 0 }, excess)
+    let unabsorbed = already.saturating_sub(lifted_alpha);
+    (
+        if counts_pool { kept } else { 0 },
+        excess,
+        if counts_pool { unabsorbed } else { 0 },
+    )
 }
 
 /// Expected pot split for the subnet's open longs of both kinds.
@@ -152,6 +158,7 @@ fn expected_split(netuid: NetUid) -> PotSplit {
     let counts_pool = SubtensorModule::dissolution_counts_pool_alpha(netuid);
     let mut equity_total = 0u128;
     let mut protocol_total = 0u128;
+    let mut unabsorbed_total = 0u128;
     for (side, who, pos) in LongPositions::<Test>::iter_prefix(netuid)
         .map(|(who, pos)| (Side::Long, who, pos))
         .chain(
@@ -161,14 +168,16 @@ fn expected_split(netuid: NetUid) -> PotSplit {
     {
         let (_alpha_for_debt, equity, pool_bound) = karl_legs(&pos, price, alpha);
         let already = LongInterestAlphaSold::<Test>::get((netuid, side, who));
-        let (protocol, _) = karl_protocol(pos.lifted_alpha, pool_bound, already, counts_pool);
+        let (protocol, _, unabsorbed) =
+            karl_protocol(pos.lifted_alpha, pool_bound, already, counts_pool);
         equity_total += u128::from(equity);
         protocol_total += u128::from(protocol);
+        unabsorbed_total += u128::from(unabsorbed);
     }
     PotSplit {
         pot: pot(netuid),
         lifted: lift_total(netuid),
-        alpha: counted_alpha(netuid) + equity_total,
+        alpha: counted_alpha(netuid) + equity_total - unabsorbed_total,
         returned_alpha: protocol_total,
     }
 }
@@ -269,6 +278,7 @@ fn the_collateral_of_a_long_gets_the_pot_share_of_staked_alpha_less_its_debt() {
                 long_shares: own,
                 pot_taken: own,
                 returned_alpha: split.returned_alpha,
+                unabsorbed_alpha: 0,
             }
         );
         assert_eq!(pot(netuid), split.pot - own);
@@ -551,6 +561,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
                 long_shares: shares,
                 pot_taken: refunds,
                 returned_alpha: split.returned_alpha,
+                unabsorbed_alpha: 0,
             }
         );
         assert_eq!(pot(netuid), pot_before + from_shorts - refunds);
@@ -892,6 +903,7 @@ fn each_share_is_on_the_pot_plus_the_lift_total_and_each_debt_is_deducted_from_i
                 long_shares: share_one + share_two,
                 pot_taken: share_one + share_two,
                 returned_alpha: split.returned_alpha,
+                unabsorbed_alpha: 0,
             }
         );
 
@@ -1354,4 +1366,147 @@ fn legacy_dissolution_does_not_count_lifted_alpha_back() {
         }
         assert_eq!(run.holder_delta, i128::from(run.lift + run.refund));
     }
+}
+
+// PROTECTED_REGRESSION: longs-only books must seed, step, and freeze ShortSettlePrice /
+// ShortSettleAlpha so dissolution prices equity on the frozen snapshot, not a live spot
+// after the basket moves.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn longs_only_settle_snapshot_seeds_steps_freezes_and_prices_dissolution() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
+        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
+        assert!(SyntheticOutstanding::<Test>::get(netuid) == 0);
+        assert!(lift_total(netuid) > 0);
+
+        let seed_spot = spot(netuid);
+        let seed_alpha = pool_alpha(netuid);
+        step_lending(1);
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed_spot));
+        assert_eq!(ShortSettleAlpha::<Test>::get(netuid), Some(seed_alpha));
+
+        pallet_subtensor::SubnetMovingAlpha::<Test>::set(substrate_fixed::types::I96F32::from_num(
+            0.5,
+        ));
+        pallet_subtensor::EMAPriceHalvingBlocks::<Test>::insert(netuid, 10);
+        let old = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let old_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
+        let current = spot(netuid);
+        let current_alpha = pool_alpha(netuid);
+        let step = SubtensorModule::moving_price_step(netuid).unwrap();
+        step_lending(1);
+        let next = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let next_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
+        let expected = step * current + (U64F64::from_num(1) - step) * old;
+        let expected_alpha = step * U64F64::from_num(current_alpha)
+            + (U64F64::from_num(1) - step) * U64F64::from_num(old_alpha);
+        let tolerance = U64F64::from_num(1) / U64F64::from_num(1u64 << 32);
+        assert!(
+            next.saturating_sub(expected) <= tolerance
+                || expected.saturating_sub(next) <= tolerance
+        );
+        assert_eq!(next_alpha, expected_alpha.to_num::<u64>());
+
+        // Flag freezes the average; a later basket move must not change it.
+        flag(netuid);
+        set_spot(netuid, 0.05);
+        let live_after = spot(netuid);
+        assert!(live_after < next);
+        step_lending(10);
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(next));
+        assert_eq!(ShortSettleAlpha::<Test>::get(netuid), Some(next_alpha));
+
+        let pos = long(who, netuid).unwrap();
+        let (_, equity_frozen, _) = karl_legs(&pos, next, next_alpha);
+        let (_, equity_live, _) = karl_legs(&pos, live_after, pool_alpha(netuid));
+        assert_ne!(
+            equity_frozen, equity_live,
+            "live basket must diverge from the frozen snapshot"
+        );
+        let split = expected_split(netuid);
+        assert_eq!(settle_snapshot(netuid), (next, next_alpha));
+        let expected_share = share(&split, equity_frozen);
+
+        System::reset_events();
+        let done = settle_now(netuid);
+        assert_eq!(done.longs, 1);
+        assert_eq!(done.pot_taken, expected_share);
+        assert_eq!(done.unabsorbed_alpha, 0);
+        let settled = settled_longs(&lending_events());
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].2, LIFT);
+        assert_eq!(settled[0].3, expected_share);
+        assert!(!has_lending_records(netuid));
+        assert_invariants();
+    });
+}
+
+// PROTECTED_REGRESSION: when LongInterestAlphaSold already exceeds lifted_alpha, post-June
+// pot alpha and cleanup counted alpha debit unabsorbed = already − lifted_alpha; the
+// squeeze event still reports the full excess. Pre-June leaves the pot/count undebited.
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn post_june_debits_unabsorbed_interest_excess_from_pot_alpha() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        assert!(SubtensorModule::dissolution_counts_pool_alpha(netuid));
+        let who = open_for(1, netuid, LIFT, LONG_COLLATERAL);
+        let pos = long(who, netuid).unwrap();
+        let already = pos.lifted_alpha.saturating_add(5_000 * RAO);
+        LongInterestAlphaSold::<Test>::insert((netuid, Side::Long, who), already);
+        let (price, alpha) = settle_snapshot(netuid);
+        let (_alpha_for_debt, equity, pool_bound) = karl_legs(&pos, price, alpha);
+        let (protocol, excess, unabsorbed) =
+            karl_protocol(pos.lifted_alpha, pool_bound, already, true);
+        assert_eq!(protocol, 0);
+        assert_eq!(unabsorbed, already - pos.lifted_alpha);
+        assert_eq!(excess, already + pool_bound - pos.lifted_alpha);
+
+        let counted = counted_alpha(netuid);
+        let pot_before = pot(netuid);
+        let denom = counted + u128::from(equity) - u128::from(unabsorbed);
+        let expected_share = pro_rata_floor(pot_before, equity, denom);
+
+        flag(netuid);
+        System::reset_events();
+        let done = settle_now(netuid);
+        assert_eq!(long_squeezed(&lending_events()), vec![excess]);
+        assert_eq!(done.returned_alpha, 0);
+        assert_eq!(done.unabsorbed_alpha, u128::from(unabsorbed));
+        assert_eq!(done.pot_taken, expected_share);
+        assert_invariants();
+    });
+
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        TaoInRefundDeploymentBlock::<Test>::put(NetworkRegisteredAt::<Test>::get(netuid));
+        assert!(!SubtensorModule::dissolution_counts_pool_alpha(netuid));
+        let who = open_for(2, netuid, LIFT, LONG_COLLATERAL);
+        let pos = long(who, netuid).unwrap();
+        let already = pos.lifted_alpha.saturating_add(5_000 * RAO);
+        LongInterestAlphaSold::<Test>::insert((netuid, Side::Long, who), already);
+        let (price, alpha) = settle_snapshot(netuid);
+        let (_alpha_for_debt, equity, pool_bound) = karl_legs(&pos, price, alpha);
+        let (protocol, excess, unabsorbed) =
+            karl_protocol(pos.lifted_alpha, pool_bound, already, false);
+        assert_eq!((protocol, unabsorbed), (0, 0));
+        assert_eq!(excess, already + pool_bound - pos.lifted_alpha);
+
+        let counted = counted_alpha(netuid);
+        let pot_before = pot(netuid);
+        // Legacy: no unabsorbed debit and no protocol count-back.
+        let denom = counted + u128::from(equity);
+        let expected_share = pro_rata_floor(pot_before, equity, denom);
+
+        flag(netuid);
+        System::reset_events();
+        let done = settle_now(netuid);
+        assert_eq!(long_squeezed(&lending_events()), vec![excess]);
+        assert_eq!(done.returned_alpha, 0);
+        assert_eq!(done.unabsorbed_alpha, 0);
+        assert_eq!(done.pot_taken, expected_share);
+        assert_invariants();
+    });
 }

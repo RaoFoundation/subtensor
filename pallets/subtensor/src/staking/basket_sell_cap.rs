@@ -8,7 +8,8 @@
 //! ## Accumulator (same pattern as [`crate::BasketRate`])
 //!
 //! Per subnet:
-//! * [`crate::SubnetBasketLiveAlpha`] — total live escrow alpha across all funds
+//! * [`crate::SubnetBasketLiveAlpha`] — total live alpha across all funds (escrow +
+//!   pending), kept in lockstep with per-fund watermarks
 //! * [`crate::SubnetBasketSellRate`] (`R`) — cumulative sell-allowance TAO per unit
 //!   of live alpha (`U64F64` so small per-block inflation does not round to zero)
 //!
@@ -17,18 +18,23 @@
 //! `ΔT` from 0 (never seeded from [`crate::SubnetTAO`]) for observability.
 //!
 //! Per fund (`hotkey`, `netuid`):
+//! * [`crate::BasketLiveAlpha`] — this fund's tracked live alpha watermark (escrow +
+//!   pending). Mutated only via [`Self::note_basket_holding_increase`] /
+//!   [`Self::note_basket_holding_decrease`] in lockstep with the subnet total.
+//!   Settle reads this watermark; it never re-derives from escrow+pending.
 //! * [`crate::BasketSellAllowance`] — banked TAO the fund may still extract via
 //!   `swap_basket`
 //! * [`crate::BasketSellRateLast`] (`R_last`) — last settled `R`
 //!
 //! Before any change to a fund's live holding on `netuid`, and before reading or
 //! consuming allowance on a sell: settle
-//! `allowance += live_holding × (R − R_last)` and set `R_last = R`. Live holding
-//! is escrow alpha plus queued [`crate::PendingBasketDeposits`], so deferred
-//! dividends keep earning unlock. Sales (including uncapped staker claims) subtract
-//! realized TAO from the banked allowance (saturating at 0) so the validator cannot
-//! double-dip on a later `swap_basket`. New holdings never receive past inflation;
-//! sold-out funds stop absorbing future bumps.
+//! `allowance += BasketLiveAlpha × (R − R_last)` and set `R_last = R`. Live holding
+//! is the tracked watermark (escrow alpha plus queued [`crate::PendingBasketDeposits`]
+//! when those notes ran), so deferred dividends keep earning unlock. Sales (including
+//! uncapped staker claims) subtract realized TAO from the banked allowance
+//! (saturating at 0) so the validator cannot double-dip on a later `swap_basket`.
+//! New holdings never receive past inflation; sold-out funds stop absorbing future
+//! bumps.
 //!
 //! Staker `claim_root` / deferred-dividend claims always pay their full share and
 //! are never clamped by this allowance. Only validator `swap_basket` sells are
@@ -51,6 +57,9 @@ impl<T: Config> Pallet<T> {
 
     /// Live alpha that absorbs sell-rate bumps: escrow + pending dividend deposits
     /// not yet flushed into escrow.
+    ///
+    /// Prefer [`crate::BasketLiveAlpha`] for settle; this helper is for migration,
+    /// diagnostics, and tests that rebuild the watermark from source balances.
     pub fn basket_live_holding_alpha(hotkey: &T::AccountId, netuid: NetUid) -> u64 {
         Self::basket_live_escrow_alpha(hotkey, netuid)
             .saturating_add(PendingBasketDeposits::<T>::get(hotkey, netuid).to_u64())
@@ -58,8 +67,8 @@ impl<T: Config> Pallet<T> {
 
     /// Bank accrued sell allowance for this fund on `netuid` up to the current `R`.
     ///
-    /// Uses the fund's current live holding (escrow plus
-    /// [`crate::PendingBasketDeposits`]) so deferred dividends keep earning unlock.
+    /// Uses the fund's tracked [`crate::BasketLiveAlpha`] watermark (never a re-read of
+    /// escrow plus pending) so dividends cannot desync fund holdings from the subnet total.
     pub fn settle_basket_sell_allowance(hotkey: &T::AccountId, netuid: NetUid) {
         if netuid.is_root() {
             return;
@@ -72,7 +81,7 @@ impl<T: Config> Pallet<T> {
             BasketSellRateLast::<T>::insert(hotkey, netuid, r);
             return;
         }
-        let live = Self::basket_live_holding_alpha(hotkey, netuid);
+        let live = BasketLiveAlpha::<T>::get(hotkey, netuid);
         if live > 0 {
             let delta_r = r.saturating_sub(r_last);
             let accrued = delta_r
@@ -158,11 +167,15 @@ impl<T: Config> Pallet<T> {
     ///
     /// Call **before** crediting the escrow holding so settlement uses the pre-increase
     /// live amount and newly added alpha does not absorb past inflation.
+    /// Updates [`crate::BasketLiveAlpha`] in lockstep with [`crate::SubnetBasketLiveAlpha`].
     pub fn note_basket_holding_increase(hotkey: &T::AccountId, netuid: NetUid, alpha: u64) {
         if netuid.is_root() || alpha == 0 {
             return;
         }
         Self::settle_basket_sell_allowance(hotkey, netuid);
+        BasketLiveAlpha::<T>::mutate(hotkey, netuid, |live| {
+            *live = live.saturating_add(alpha);
+        });
         SubnetBasketLiveAlpha::<T>::mutate(netuid, |total| {
             *total = total.saturating_add(alpha);
         });
@@ -176,14 +189,39 @@ impl<T: Config> Pallet<T> {
 
     /// Settle, then decrease this fund's tracked live alpha on `netuid` by `alpha`
     /// (sells, write-offs, dissolution conversion, dust consolidation).
+    /// Updates [`crate::BasketLiveAlpha`] in lockstep with [`crate::SubnetBasketLiveAlpha`].
     pub fn note_basket_holding_decrease(hotkey: &T::AccountId, netuid: NetUid, alpha: u64) {
         if netuid.is_root() || alpha == 0 {
             return;
         }
         Self::settle_basket_sell_allowance(hotkey, netuid);
+        BasketLiveAlpha::<T>::mutate(hotkey, netuid, |live| {
+            *live = live.saturating_sub(alpha);
+        });
+        if BasketLiveAlpha::<T>::get(hotkey, netuid) == 0 {
+            BasketLiveAlpha::<T>::remove(hotkey, netuid);
+        }
         SubnetBasketLiveAlpha::<T>::mutate(netuid, |total| {
             *total = total.saturating_sub(alpha);
         });
+    }
+
+    /// Clear per-fund sell-cap rows for `(hotkey, netuid)` after the holding is gone
+    /// (dissolution conversion / dust write-off). Any leftover live watermark is also
+    /// subtracted from [`crate::SubnetBasketLiveAlpha`]; network-parameter cleanup still
+    /// removes the subnet aggregates on full teardown.
+    pub fn clear_basket_sell_cap_for_fund(hotkey: &T::AccountId, netuid: NetUid) {
+        if netuid.is_root() {
+            return;
+        }
+        BasketSellAllowance::<T>::remove(hotkey, netuid);
+        BasketSellRateLast::<T>::remove(hotkey, netuid);
+        let live = BasketLiveAlpha::<T>::take(hotkey, netuid);
+        if live > 0 {
+            SubnetBasketLiveAlpha::<T>::mutate(netuid, |total| {
+                *total = total.saturating_sub(live);
+            });
+        }
     }
 
     /// Subtract realized TAO from the fund's banked sell allowance (after settle).

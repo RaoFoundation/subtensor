@@ -823,6 +823,11 @@ impl<T: Config> Pallet<T> {
             return Ok(None);
         };
         if assigned > 0 {
+            // Settle already ran above; bump the per-fund watermark in lockstep with
+            // the subnet total (same as note_increase without a second settle).
+            BasketLiveAlpha::<T>::mutate(hotkey, origin_netuid, |live| {
+                *live = live.saturating_add(assigned);
+            });
             SubnetBasketLiveAlpha::<T>::mutate(origin_netuid, |total| {
                 *total = total.saturating_add(assigned);
             });

@@ -1968,29 +1968,16 @@ pub struct OnHashedRegistered;
 /// Read-only authority preconditions checked before installing a PQ identity.
 /// Every existing delegate must already have a permanent floor.
 ///
-/// `check_hotkey_owner` is enabled when registering a new `HashedAccounts` PQ
-/// identity, and skipped for pre-freeze `PqKeys` binding on an existing account
-/// because any third party can associate an unowned address as a hotkey without
-/// the target's consent (`Owner[account]`), while `SubtensorModule` enforces
-/// hotkey owner policy at use time.
+/// A preexisting classical hotkey owner is allowed: Jacob signed off that
+/// classical associate then ML-DSA register (and the reverse) both succeed.
+/// `SubtensorModule` still enforces hotkey owner policy at use time, and
+/// coldkey swaps keep matching-strength checks via `allows_coldkey_swap`.
 fn check_pq_authority_ready_inner(
     account: &AccountId,
     allow_self_proxy: bool,
     check_alias: bool,
-    check_hotkey_owner: bool,
 ) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
-    if check_hotkey_owner {
-        ensure!(
-            pallet_subtensor::Owner::<Runtime>::try_get(account)
-                .ok()
-                .is_none_or(|owner| crate::HashedAccounts::authority_meets(
-                    &owner,
-                    SecurityFloor::PqRequired
-                )),
-            DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
-        );
-    }
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
         proxies.iter().all(|proxy| {
@@ -2049,11 +2036,11 @@ fn check_pq_authority_ready_inner(
 }
 
 fn check_pq_authority_preconditions(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, false, false)
+    check_pq_authority_ready_inner(account, false, false)
 }
 
 fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, true, true)
+    check_pq_authority_ready_inner(account, false, true)
 }
 
 /// Reject, rather than silently erase, alternate control routes when installing
@@ -2285,7 +2272,7 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
             subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
             DispatchError::Other("OnCurveStatelessPqRequiresRegistration")
         );
-        check_pq_authority_ready_inner(account, true, false, true)
+        check_pq_authority_ready_inner(account, true, false)
     }
 
     fn on_sponsored_deposit(

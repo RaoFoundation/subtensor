@@ -743,19 +743,15 @@ impl<T: Config> Pallet<T> {
         }
 
         // Record the proportion of this tempo's miner emission that was withheld from
-        // miners (directed to owner/immune hotkeys, whether recycled or burned). This
-        // no longer scales the subnet's share of chain emission. When miner incentive
-        // was actually distributed, also sync that withhold into the emission weight
-        // vector (burn or recycle slot) so the eTAO vector shows the burn term.
-        // Skip the sync when total incentive is zero: a zero withhold would look like
-        // "nothing burned" and wrongly undo a prior full miner→burn move.
+        // miners (directed to owner/immune hotkeys, whether recycled or burned).
+        // MinerBurned is observational only: the payout already withholds once by
+        // recycling/burning owner-directed incentive above. Live SubnetEmissionWeights
+        // are not mutated from MinerBurned — syncing withheld into the miner→burn
+        // weight slots would double-withhold (halve the miner slot on the next tempo).
         let withheld_proportion: U96F32 = U96F32::saturating_from_num(withheld_incentive.to_u64())
             .checked_div(U96F32::saturating_from_num(total_incentive.to_u64()))
             .unwrap_or_else(|| U96F32::saturating_from_num(0));
         MinerBurned::<T>::insert(netuid, withheld_proportion);
-        if !total_incentive.is_zero() {
-            Self::sync_emission_weights_from_miner_withheld(netuid, withheld_proportion);
-        }
 
         // Distribute alpha divs. Split take vs nominators first so nominator
         // shares can never be floor-captured into owner collateral. Full

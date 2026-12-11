@@ -79,7 +79,8 @@ pub struct PotSplit {
     /// in rao. Recorded for diagnostics; the share no longer counts it in (the simulated
     /// alpha sale handles each long's debt instead).
     pub lifted: u64,
-    /// The alpha the cleanup counted plus the equity of the subnet's longs, in rao.
+    /// The alpha the cleanup counted plus the equity of the subnet's longs, less any
+    /// unabsorbed interest excess already restored above the lift (post-June), in rao.
     pub alpha: u128,
     /// Protocol-owned alpha counted back on a subnet whose cleanup count includes pool
     /// alpha: capped pool-bound alpha of the longs (lift return plus alpha sold for the
@@ -114,6 +115,9 @@ pub struct Dissolved {
     /// The capped pool-bound alpha of the longs, in rao, counted back for the cleanup's
     /// split on a post-June subnet.
     pub returned_alpha: u128,
+    /// Interest alpha already restored above the lift that the pot denominator debited
+    /// (post-June). The cleanup subtracts it from `subnet_total_alpha_value`.
+    pub unabsorbed_alpha: u128,
 }
 
 /// What one long of a dissolved subnet gets in the split of the pot.
@@ -209,38 +213,39 @@ impl<T: Config> Pallet<T> {
             // capped protocol alpha after the excess burn exclusion.
             let mut equity_total = 0u128;
             let mut protocol_total = 0u128;
+            let mut unabsorbed_total = 0u128;
             let mut legs: Vec<(u64, u64, u64)> = Vec::with_capacity(longs.len());
             for (side, who, pos) in &longs {
                 let (alpha_for_debt, equity, pool_bound) =
                     Self::long_dissolution_legs(pos, price, alpha);
+                let (protocol, unabsorbed) = Self::long_dissolution_protocol_alpha(
+                    netuid,
+                    who,
+                    *side,
+                    pos.lifted_alpha,
+                    pool_bound,
+                );
                 let protocol = if counts_pool {
-                    Self::long_dissolution_protocol_alpha(
-                        netuid,
-                        who,
-                        *side,
-                        pos.lifted_alpha,
-                        pool_bound,
-                    )
+                    // Post-June: debit unabsorbed interest excess from the pot alpha.
+                    unabsorbed_total = unabsorbed_total.saturating_add(u128::from(unabsorbed));
+                    protocol
                 } else {
                     // Legacy (pre-June): exclude pool-owned alpha. Still clear the
                     // interest book and report any excess that would have been burned.
-                    let _ = Self::long_dissolution_protocol_alpha(
-                        netuid,
-                        who,
-                        *side,
-                        pos.lifted_alpha,
-                        pool_bound,
-                    );
+                    // Unabsorbed does not debit the pot on legacy cleanups.
                     0
                 };
                 equity_total = equity_total.saturating_add(u128::from(equity));
                 protocol_total = protocol_total.saturating_add(u128::from(protocol));
                 legs.push((alpha_for_debt, equity, protocol));
             }
+            done.unabsorbed_alpha = unabsorbed_total;
             let split = PotSplit {
                 pot: SubnetTAO::<T>::get(netuid).to_u64(),
                 lifted: LongLiftTotal::<T>::get(netuid),
-                alpha: counted_alpha.saturating_add(equity_total),
+                alpha: counted_alpha
+                    .saturating_add(equity_total)
+                    .saturating_sub(unabsorbed_total),
                 returned_alpha: protocol_total,
             };
             Self::settle_longs(netuid, longs, legs, &split, &mut done);
