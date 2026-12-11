@@ -585,6 +585,26 @@ mod benchmarks {
         assert_eq!(LendingParamsStore::<T>::get(), params);
     }
 
+    #[benchmark]
+    fn set_short_yield_per_root_proportion() {
+        migrations::initialize::<T>();
+
+        #[extrinsic_call]
+        _(RawOrigin::Root, 3u32);
+
+        assert_eq!(crate::ShortYieldPerRootProportion::<T>::get(), 3);
+    }
+
+    #[benchmark]
+    fn set_long_yield_per_root_proportion() {
+        migrations::initialize::<T>();
+
+        #[extrinsic_call]
+        _(RawOrigin::Root, 4u32);
+
+        assert_eq!(crate::LongYieldPerRootProportion::<T>::get(), 4);
+    }
+
     /// The hook of a block with a short open and nothing else to do: no expiry due and no
     /// charge due. It steps the one debt index.
     #[benchmark]

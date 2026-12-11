@@ -185,7 +185,8 @@ def show_market(
         {
             "pool reserves": f"{market['pool_tao']} and {market['pool_alpha']}",
             "alpha price": f"{market['spot_price']:,.6f} TAO per alpha",
-            "staker yield": _yearly(market["staker_yield_bps"]),
+            "short staker yield": _yearly(market["staker_yield_bps"]),
+            "long staker yield": _yearly(market["long_staker_yield_bps"]),
             "smallest position": f"{params['lending']['min_notional_tao']} of value",
             "shorts": {
                 "new shorts": _open_status(params["shorting_enabled"], market, "shorts"),
@@ -260,11 +261,17 @@ def show_params(ctx: typer.Context):
                 if params.get("short_funding", "mint") == "lift"
                 else "minted"
             ),
+            "yield multiplier on root proportion": str(
+                params.get("short_yield_per_root_proportion", 2)
+            ),
             "collateral and sale TAO needed": f"{_times(short['cover_bps'])} the short's value",
             "cap on all shorts": f"{_percent(short['max_short_share_bps'])} of the pool TAO",
             "longest duration": _blocks(short["max_short_duration_blocks"], seconds),
         },
         "borrows and longs": {
+            "yield multiplier on root proportion": str(
+                params.get("long_yield_per_root_proportion", 2)
+            ),
             "cover scale": _times(long["dump_cover_bps"]) if long["dump_cover_bps"] else "off",
             "cap on all loans": f"{_percent(long['max_long_share_bps'])} of the pool TAO",
             "longest duration": _blocks(long["max_long_duration_blocks"], seconds),
@@ -712,6 +719,24 @@ _ROOT_HELP = {
             "btcli lending set-short-funding --kind lift",
         ],
     ),
+    "set_short_yield_per_root_proportion": (
+        "Set the short-side multiplier on root proportion for the short staker yield. "
+        "Short base rate is min(short cap, max(short APR, X_short × root proportion)). "
+        "Default is 2.",
+        [
+            "btcli lending params",
+            "btcli lending set-short-yield-per-root-proportion --multiplier 2",
+        ],
+    ),
+    "set_long_yield_per_root_proportion": (
+        "Set the long-side multiplier on root proportion for the long staker yield. "
+        "Long base rate is min(long cap, max(long APR, X_long × root proportion)). "
+        "Default is 2.",
+        [
+            "btcli lending params",
+            "btcli lending set-long-yield-per-root-proportion --multiplier 2",
+        ],
+    ),
     "set_short_params": (
         "Change the settings of shorts: how much collateral a short must lock (cover, "
         "in basis points; 10,000 = 1 times), the share of a pool all shorts may take, "
@@ -750,6 +775,8 @@ for _alias, _op in (
     ("set-longing-enabled", "set_longing_enabled"),
     ("set-buy-longing-enabled", "set_buy_longing_enabled"),
     ("set-short-funding", "set_short_funding"),
+    ("set-short-yield-per-root-proportion", "set_short_yield_per_root_proportion"),
+    ("set-long-yield-per-root-proportion", "set_long_yield_per_root_proportion"),
     ("set-short-params", "set_short_params"),
     ("set-long-params", "set_long_params"),
     ("set-lending-params", "set_lending_params"),

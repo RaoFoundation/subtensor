@@ -144,21 +144,37 @@ impl<T: Config> Pallet<T> {
         <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
-    /// The base rate of `netuid` under `lending`: `min(max(apr, y), cap)` with `y` the
-    /// staker yield lending reads, twice the subnet's root proportion.
+    /// The short staker yield of `netuid`: `X_short × root_proportion` in bps, with
+    /// `X_short` from [`crate::ShortYieldPerRootProportion`].
     #[must_use]
-    pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
-        lending.base_rate_bps(pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
+    pub fn short_staker_yield_bps(netuid: NetUid) -> u32 {
+        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
             netuid,
-        ))
+            crate::ShortYieldPerRootProportion::<T>::get(),
+        )
     }
 
-    /// The long base rate: long APR/cap and the same subnet staker yield as shorts.
+    /// The long staker yield of `netuid`: `X_long × root_proportion` in bps, with
+    /// `X_long` from [`crate::LongYieldPerRootProportion`].
+    #[must_use]
+    pub fn long_staker_yield_bps(netuid: NetUid) -> u32 {
+        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
+            netuid,
+            crate::LongYieldPerRootProportion::<T>::get(),
+        )
+    }
+
+    /// The base rate of `netuid` under `lending`: `min(max(apr, y_short), cap)` with
+    /// `y_short` the short-side staker yield.
+    #[must_use]
+    pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
+        lending.base_rate_bps(Self::short_staker_yield_bps(netuid))
+    }
+
+    /// The long base rate: long APR/cap and the long-side staker yield.
     #[must_use]
     pub fn long_base_rate_bps(netuid: NetUid) -> u32 {
-        LongParamsStore::<T>::get().base_rate_bps(
-            pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid),
-        )
+        LongParamsStore::<T>::get().base_rate_bps(Self::long_staker_yield_bps(netuid))
     }
 
     /// Every open is limited to a dynamic balancer. Stable one-for-one pools cannot open

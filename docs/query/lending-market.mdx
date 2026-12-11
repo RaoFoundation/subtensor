@@ -10,8 +10,10 @@ dynamic-mechanism subnets that are not dissolving. `in_emission_set` reports
 whether the chain emits to the subnet; it is not an admission requirement.
 
 - `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.
-- `staker_yield_bps`: the yearly yield of the subnet's stakers as lending
-  reads it, in bps: twice the subnet's root proportion.
+- `staker_yield_bps`: the short-side yearly yield as lending reads it, in bps:
+  `X_short × root_proportion` (default `X_short = 2`).
+- `long_staker_yield_bps`: the long-side yearly yield, in bps:
+  `X_long × root_proportion` (default `X_long = 2`).
 - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
   utilisation), `short_alpha_owed` (the alpha the open shorts owe),
   `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most

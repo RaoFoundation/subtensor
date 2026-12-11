@@ -2204,3 +2204,13 @@ class Lending:
     def set_short_params(params: 'ShortParams') -> Call:
         'Replaces `ShortParams` at once.'
         return Call('Lending', 'set_short_params', {'params': params})
+
+    @staticmethod
+    def set_short_yield_per_root_proportion(multiplier: 'u32') -> Call:
+        'Sets the short-side multiplier on root proportion for the short staker yield: `y_short = multiplier × root_proportion`. Default 2.'
+        return Call('Lending', 'set_short_yield_per_root_proportion', {'multiplier': multiplier})
+
+    @staticmethod
+    def set_long_yield_per_root_proportion(multiplier: 'u32') -> Call:
+        'Sets the long-side multiplier on root proportion for the long staker yield: `y_long = multiplier × root_proportion`. Default 2.'
+        return Call('Lending', 'set_long_yield_per_root_proportion', {'multiplier': multiplier})

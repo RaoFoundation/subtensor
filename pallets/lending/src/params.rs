@@ -16,8 +16,18 @@ use scale_info::TypeInfo;
 use subtensor_macros::freeze_struct;
 
 use crate::{
-    Config, Error, Event, LendingParamsStore, LongParamsStore, Pallet, ShortParamsStore, math::RAO,
+    Config, Error, Event, LendingParamsStore, LongParamsStore, LongYieldPerRootProportion, Pallet,
+    ShortParamsStore, ShortYieldPerRootProportion, math::RAO,
 };
+
+/// FILL-IN (Jacob, 2026-12-10): highest yield-per-root-proportion multiplier root can set.
+/// At `r = 1`, `y = MAX_YIELD_PER_ROOT_PROPORTION × 10,000` bps equals the max
+/// `rate_cap_bps` of 10,000,000. The yield math saturates, so a larger value would not
+/// wrap, but this keeps the floor from exceeding every side's rate cap.
+pub const MAX_YIELD_PER_ROOT_PROPORTION: u32 = 1_000;
+
+/// Default multiplier: today's hardcoded `YIELD_PER_ROOT_PROPORTION = 2`.
+pub const DEFAULT_YIELD_PER_ROOT_PROPORTION: u32 = 2;
 
 /// The highest `max_short_share_bps` root can set: no limit but the type.
 ///
@@ -264,6 +274,30 @@ impl<T: Config> Pallet<T> {
         let old = LendingParamsStore::<T>::get();
         LendingParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::LendingParamsSet { old, new });
+        Ok(())
+    }
+
+    /// `set_short_yield_per_root_proportion`: validates and replaces the short multiplier.
+    pub(crate) fn do_set_short_yield_per_root_proportion(new: u32) -> DispatchResult {
+        ensure!(
+            new <= MAX_YIELD_PER_ROOT_PROPORTION,
+            Error::<T>::InvalidParams
+        );
+        let old = ShortYieldPerRootProportion::<T>::get();
+        ShortYieldPerRootProportion::<T>::put(new);
+        Self::deposit_event(Event::ShortYieldPerRootProportionSet { old, new });
+        Ok(())
+    }
+
+    /// `set_long_yield_per_root_proportion`: validates and replaces the long multiplier.
+    pub(crate) fn do_set_long_yield_per_root_proportion(new: u32) -> DispatchResult {
+        ensure!(
+            new <= MAX_YIELD_PER_ROOT_PROPORTION,
+            Error::<T>::InvalidParams
+        );
+        let old = LongYieldPerRootProportion::<T>::get();
+        LongYieldPerRootProportion::<T>::put(new);
+        Self::deposit_event(Event::LongYieldPerRootProportionSet { old, new });
         Ok(())
     }
 }

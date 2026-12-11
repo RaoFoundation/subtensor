@@ -55,7 +55,7 @@ pub struct LongParamsView {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("8e274925391789e0")]
+#[freeze_struct("fc5836e48874d526")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -75,16 +75,18 @@ pub struct MarketView {
     /// little further. `total` is open shorts' `P + L` plus shorts closed earlier in this
     /// block.
     pub cap_room: u64,
-    /// The stakers' yearly yield `y`, in bps.
+    /// The short-side stakers' yearly yield `y_short = X_short × root_proportion`, in bps.
     pub staker_yield_bps: u32,
-    /// The short base rate `min(max(short APR, y), short cap)`, in bps.
+    /// The short base rate `min(max(short APR, y_short), short cap)`, in bps.
     pub base_rate_bps: u32,
     /// The lifted TAO of the open longs, in rao.
     pub long_lift_total: u64,
     /// The largest lift one more long can add under the lift cap, in rao TAO: `l` with
     /// `total + l <= share * (pool_tao - l)`.
     pub long_cap_room: u64,
-    /// The long base rate `min(max(long APR, y), long cap)`, in bps.
+    /// The long-side stakers' yearly yield `y_long = X_long × root_proportion`, in bps.
+    pub long_staker_yield_bps: u32,
+    /// The long base rate `min(max(long APR, y_long), long cap)`, in bps.
     pub long_base_rate_bps: u32,
     /// Whether the coinbase emits to the subnet now. This does not gate opening a position.
     pub in_emission_set: bool,
@@ -272,7 +274,8 @@ impl<T: Config> Pallet<T> {
             .saturating_add(ShortLiftTotal::<T>::get(netuid))
             .saturating_add(ShortClosedCountedThisBlock::<T>::get(netuid));
         let long_lift_total = LongLiftTotal::<T>::get(netuid);
-        let staker_yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
+        let staker_yield_bps = Self::short_staker_yield_bps(netuid);
+        let long_staker_yield_bps = Self::long_staker_yield_bps(netuid);
         let base_rate_bps = lending.base_rate_bps(staker_yield_bps);
         Some(MarketView {
             pool_tao,
@@ -286,7 +289,8 @@ impl<T: Config> Pallet<T> {
             base_rate_bps,
             long_lift_total,
             long_cap_room: Self::cap_room(pool_tao, long_lift_total, long.max_long_share_bps),
-            long_base_rate_bps: long.base_rate_bps(staker_yield_bps),
+            long_staker_yield_bps,
+            long_base_rate_bps: long.base_rate_bps(long_staker_yield_bps),
             in_emission_set: pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
             is_dissolving,
         })

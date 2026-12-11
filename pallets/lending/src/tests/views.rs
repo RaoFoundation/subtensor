@@ -63,7 +63,14 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             ),
             (0, 0, 0)
         );
-        assert_eq!((empty.staker_yield_bps, empty.base_rate_bps), (0, 2_000));
+        assert_eq!(
+            (
+                empty.staker_yield_bps,
+                empty.long_staker_yield_bps,
+                empty.base_rate_bps
+            ),
+            (0, 0, 2_000)
+        );
         assert!(empty.in_emission_set && !empty.is_dissolving);
         // The room under a 1% cap on the pool as a sale leaves it: `T / 101`.
         assert_eq!(empty.cap_room, POOL_TAO / 101);
@@ -297,6 +304,7 @@ fn market_shows_the_lift_total_the_room_under_the_lift_cap_and_the_long_base_rat
         // The largest lift the 1% cap allows on a pool with no long.
         assert_eq!(empty.long_cap_room, POOL_TAO / 101);
         assert_eq!(empty.base_rate_bps, 1_800);
+        assert_eq!(empty.long_staker_yield_bps, empty.staker_yield_bps);
         assert_eq!(empty.long_base_rate_bps, 2_000);
 
         open_standard_long(alice(), netuid);
