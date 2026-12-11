@@ -385,9 +385,7 @@ where
                 if shared_force.as_ref() != Some(&force_proxy_type) {
                     return None;
                 }
-                let Some(shared) = shared_proxy_type.as_ref() else {
-                    return None;
-                };
+                let shared = shared_proxy_type.as_ref()?;
                 if !proxy_type_allows_call_tree::<T>(shared, proxied_call, 0) {
                     return None;
                 }
