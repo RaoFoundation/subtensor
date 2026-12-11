@@ -58,7 +58,7 @@ use sp_core::hashing::blake2_256;
 use sp_runtime::SaturatedConversion;
 use subtensor_runtime_common::NetUid;
 
-use crate::{Config, LendingParamsStore, Pallet, Schedule, types::Side};
+use crate::{Config, LendingParamsStore, Pallet, Schedule, ScheduleTicket, types::Side};
 
 /// The length of the window in which the chain ends a position that has reached its
 /// maximum duration, in blocks: one day.
@@ -259,45 +259,30 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    /// Finds the stored ticket of `(side, netuid, who)` in `lane`/`window`, if any.
-    /// Needed because the ticket includes the parent hash at schedule time, so remove and
-    /// contains cannot recompute it.
-    fn find_scheduled_ticket(
+    /// Inserts a schedule entry and its O(1) ticket lookup.
+    fn insert_scheduled(
         lane: Lane,
         window: u64,
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
-    ) -> Option<TicketKey> {
-        for (found, found_window, place, (s, n, w)) in
-            Schedule::<T>::iter_keys_from(Self::raw_key(lane, Some(window), Some(0)))
-        {
-            if found != lane || u64::from_be_bytes(found_window) != window {
-                break;
-            }
-            if s == side && n == netuid && &w == who {
-                return Some(place);
-            }
-        }
-        None
+    ) {
+        let key = Self::schedule_key(lane, window, side, netuid, who);
+        let place = key.2;
+        ScheduleTicket::<T>::insert(
+            (lane, side, netuid, who.clone()),
+            (window.to_be_bytes(), place),
+        );
+        Schedule::<T>::insert(key, ());
     }
 
-    /// Full key of an existing schedule entry, if present.
-    #[allow(clippy::type_complexity)]
-    fn existing_schedule_key(
-        lane: Lane,
-        window: u64,
-        side: Side,
-        netuid: NetUid,
-        who: &T::AccountId,
-    ) -> Option<(Lane, BlockKey, TicketKey, (Side, NetUid, T::AccountId))> {
-        let place = Self::find_scheduled_ticket(lane, window, side, netuid, who)?;
-        Some((
-            lane,
-            window.to_be_bytes(),
-            place,
-            (side, netuid, who.clone()),
-        ))
+    /// Removes a schedule entry by its O(1) ticket lookup, if any. The caller's `window` is
+    /// ignored when a lookup exists: the stored window is the one that holds the entry.
+    fn remove_scheduled(lane: Lane, side: Side, netuid: NetUid, who: &T::AccountId) {
+        if let Some((window, place)) = ScheduleTicket::<T>::take((lane, side, netuid, who.clone()))
+        {
+            Schedule::<T>::remove((lane, window, place, (side, netuid, who.clone())));
+        }
     }
 
     /// The last block of the window of the next charge of a position that is opened or
@@ -318,10 +303,7 @@ impl<T: Config> Pallet<T> {
         charge_by: BlockNumberFor<T>,
     ) {
         let window: u64 = charge_by.saturated_into();
-        Schedule::<T>::insert(
-            Self::schedule_key(Lane::Charge, window, side, netuid, who),
-            (),
-        );
+        Self::insert_scheduled(Lane::Charge, window, side, netuid, who);
     }
 
     /// Removes the charge of a position from the window that ends at `charge_by`.
@@ -329,12 +311,9 @@ impl<T: Config> Pallet<T> {
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
-        charge_by: BlockNumberFor<T>,
+        _charge_by: BlockNumberFor<T>,
     ) {
-        let window: u64 = charge_by.saturated_into();
-        if let Some(key) = Self::existing_schedule_key(Lane::Charge, window, side, netuid, who) {
-            Schedule::<T>::remove(key);
-        }
+        Self::remove_scheduled(Lane::Charge, side, netuid, who);
     }
 
     /// Whether the position has its charge in the window that ends at `charge_by`.
@@ -346,7 +325,8 @@ impl<T: Config> Pallet<T> {
         charge_by: BlockNumberFor<T>,
     ) -> bool {
         let window: u64 = charge_by.saturated_into();
-        Self::find_scheduled_ticket(Lane::Charge, window, side, netuid, who).is_some()
+        ScheduleTicket::<T>::get((Lane::Charge, side, netuid, who))
+            .is_some_and(|(stored, _)| stored == window.to_be_bytes())
     }
 
     /// The set of a position opened at `opened_at`: positions of one set share the last
@@ -401,7 +381,7 @@ impl<T: Config> Pallet<T> {
         opened_at: BlockNumberFor<T>,
     ) {
         let (lane, set) = (Lane::end_of(side), Self::end_set(opened_at));
-        Schedule::<T>::insert(Self::schedule_key(lane, set, side, netuid, who), ());
+        Self::insert_scheduled(lane, set, side, netuid, who);
     }
 
     /// Removes the end of a position opened at `opened_at` from its set.
@@ -409,12 +389,9 @@ impl<T: Config> Pallet<T> {
         side: Side,
         netuid: NetUid,
         who: &T::AccountId,
-        opened_at: BlockNumberFor<T>,
+        _opened_at: BlockNumberFor<T>,
     ) {
-        let (lane, set) = (Lane::end_of(side), Self::end_set(opened_at));
-        if let Some(key) = Self::existing_schedule_key(lane, set, side, netuid, who) {
-            Schedule::<T>::remove(key);
-        }
+        Self::remove_scheduled(Lane::end_of(side), side, netuid, who);
     }
 
     /// Whether the end of a position opened at `opened_at` is still to come: the chain has
@@ -427,7 +404,8 @@ impl<T: Config> Pallet<T> {
         opened_at: BlockNumberFor<T>,
     ) -> bool {
         let (lane, set) = (Lane::end_of(side), Self::end_set(opened_at));
-        Self::find_scheduled_ticket(lane, set, side, netuid, who).is_some()
+        ScheduleTicket::<T>::get((lane, side, netuid, who))
+            .is_some_and(|(stored, _)| stored == set.to_be_bytes())
     }
 
     /// Where the window `window` of `lane` stands at `now`.
@@ -558,7 +536,7 @@ impl<T: Config> Pallet<T> {
         fired
     }
 
-    /// Takes a fired position out of `Schedule`.
+    /// Takes a fired position out of `Schedule` and its ticket lookup.
     pub(crate) fn take_fired(lane: Lane, entry: &FiredEntry<T::AccountId>) {
         Schedule::<T>::remove((
             lane,
@@ -566,6 +544,7 @@ impl<T: Config> Pallet<T> {
             entry.ticket.to_be_bytes(),
             (entry.side, entry.netuid, entry.who.clone()),
         ));
+        ScheduleTicket::<T>::remove((lane, entry.side, entry.netuid, entry.who.clone()));
     }
 
     /// The weight of `reads` reads of `Schedule` keys by the walks of a block: the

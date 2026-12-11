@@ -111,7 +111,7 @@ fn underwater_at_expiry(netuid: NetUid) -> u64 {
 /// year. Live spot does not enter short interest.
 fn interest_at_cap(_netuid: NetUid, debt: u64, blocks: u64, remainder: u128) -> u64 {
     let mut sums = DebtSums::default();
-    sums.step(2_000, 20_000, blocks);
+    sums.step(2_000, 20_000, blocks, crate::math::Price::from_num(1));
     accrue_at_cap(debt, &sums, remainder).owed
 }
 
@@ -325,9 +325,14 @@ fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_ope
             chain_close_next_block(alice(), netuid),
             Err(Error::<Test>::CloseInsolvent.into())
         );
-        // The rate of the short before its expiry: opening TAO keeps it at the base rate.
+        // The rate of the short before its expiry follows ShortSlowPrice after the pump.
         let rate = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
-        assert_eq!(rate, 2_000);
+        let price = Lending::short_interest_price(netuid);
+        assert_eq!(
+            rate,
+            before.rate_bps(2_000, 20_000, price)
+        );
+        assert!(rate >= 2_000);
         let issued = (alpha_issuance(netuid), tao_issuance());
         let holder = balance(&alice());
         let pool = (pool_tao(netuid), pool_alpha(netuid));

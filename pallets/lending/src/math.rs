@@ -267,16 +267,18 @@ pub fn rate_bps(base_bps: u32, cap_bps: u32, num: u128, den: u128) -> u32 {
 /// The debt sums of a subnet: three running sums with one term per block, from which the
 /// interest of any short over any span of blocks follows without work per block per short.
 ///
-/// Short interest is on the short's opening TAO value (`P`, the sale proceeds), not on the
-/// live spot price. For block `b` with base rate `base_b` and rate cap `cap_b`:
+/// Short interest is on the short's opening TAO value (`P`, the sale proceeds). The rate
+/// stretches with the slow cover price (`ShortSlowPrice`), not with live one-block spot.
+/// For block `b` with base rate `base_b`, rate cap `cap_b`, and slow price `price_b`:
 ///
 /// - `base` adds `base_b` (scaled by a unit 64.64 price of one);
-/// - `stretched` adds `base_b` at that same unit squared;
+/// - `stretched` adds `base_b * price_b` in the same Q64 units as `base`;
 /// - `capped` adds `cap_b` at that unit.
 ///
-/// Rates are in bps. The unit price keeps the same `ACCRUAL_DEN` as before. The sums
-/// saturate; they do not wrap.
-#[freeze_struct("7aa6afc3d7b2ac92")]
+/// Accrual then forms `u = q * price / (C + P)` from `P * q * stretched / (C + P)`. Rates
+/// are in bps. The unit price keeps the same `ACCRUAL_DEN` as before. The sums saturate;
+/// they do not wrap.
+#[freeze_struct("d3ee1915eba41df5")]
 #[derive(
     Clone,
     Copy,
@@ -293,27 +295,28 @@ pub fn rate_bps(base_bps: u32, cap_bps: u32, num: u128, den: u128) -> u32 {
 pub struct DebtSums {
     /// Sum of `base_b` at unit price: what one rao of opening TAO owes at the base rate.
     pub base: U256,
-    /// Sum of `base_b` at unit price squared: with `P / (C + P)`, what one rao of opening
-    /// TAO owes at the rate `base * u` of a position whose opening TAO exceeds its holdings.
+    /// Sum of `base_b * price_b` in Q64 units: with `u = q * price / (C + P)`, what one rao
+    /// of opening TAO owes at the rate `base * u` of a short whose alpha mark exceeds its
+    /// holdings.
     pub stretched: U256,
     /// Sum of `cap_b` at unit price: what one rao of opening TAO owes at the rate cap.
     pub capped: U256,
 }
 
 impl DebtSums {
-    /// Adds `blocks` blocks at the base rate `base_bps` and the rate cap `cap_bps`. Short
-    /// interest does not read the live spot: the opening TAO value is fixed on the position.
-    pub fn step(&mut self, base_bps: u32, cap_bps: u32, blocks: u64) {
+    /// Adds `blocks` blocks at the base rate `base_bps`, the rate cap `cap_bps`, and the
+    /// slow cover price `price` (usually [`crate::ShortSlowPrice`]).
+    pub fn step(&mut self, base_bps: u32, cap_bps: u32, blocks: u64, price: Price) {
         // Unit 64.64 price of one: keeps `ACCRUAL_DEN` and remainder units unchanged.
-        let price = U256::from(Q64);
+        let unit = U256::from(Q64);
+        let price_bits = U256::from(price.to_bits());
         let blocks = U256::from(blocks);
         let base = U256::from(base_bps).saturating_mul(blocks);
         let cap = U256::from(cap_bps).saturating_mul(blocks);
-        self.base = self.base.saturating_add(base.saturating_mul(price));
-        self.stretched = self
-            .stretched
-            .saturating_add(base.saturating_mul(price.saturating_mul(price)));
-        self.capped = self.capped.saturating_add(cap.saturating_mul(price));
+        self.base = self.base.saturating_add(base.saturating_mul(unit));
+        // `base_b * price.to_bits()` is already in Q64 units, matching `base_b * Q64`.
+        self.stretched = self.stretched.saturating_add(base.saturating_mul(price_bits));
+        self.capped = self.capped.saturating_add(cap.saturating_mul(unit));
     }
 
     /// The sums added since `earlier`: the window between two accruals.
@@ -424,39 +427,41 @@ pub struct Accrued {
     pub remainder: u128,
 }
 
-/// The interest a short with opening TAO value `debt` (`P`) and holdings `C + P` owes over
-/// `window`, the debt sums added between two of its accruals. Its holdings do not change
-/// inside a window. Live spot does not enter the amount.
+/// The interest a short with opening TAO value `debt` (`P`), alpha owed `q`, and holdings
+/// `C + P` owes over `window`, the debt sums added between two of its accruals. Its
+/// holdings do not change inside a window. Live one-block spot does not enter the amount:
+/// `window.stretched` already carries the slow cover price of each block.
 ///
 /// Per block the short owes `debt * rate_b / (10,000 * blocks per year)` with
-/// `rate_b = min(cap_b, base_b * max(1, u))` and `u = debt / (C + P)`. Summed over the
-/// window, the three branches of the rate are:
+/// `rate_b = min(cap_b, base_b * max(1, u))` and `u = q * price / (C + P)`. Summed over
+/// the window, the three branches of the rate are:
 ///
 /// - at the base rate: `debt * window.base`;
-/// - at `base * u`: `debt * debt * window.stretched / (C + P)`;
+/// - at `base * u`: `debt * q * window.stretched / (C + P)`;
 /// - at the cap: `debt * window.capped`.
 ///
-/// The short owes `min(at the cap, max(at the base rate, at base * u))`. With a covered
-/// short `debt = P ≤ C + P`, so `u ≤ 1` and every block is at the base rate. A window that
-/// mixes branches is charged on its averages. The result is never below the base-rate
-/// amount and never above the cap amount of the window.
+/// The short owes `min(at the cap, max(at the base rate, at base * u))`. A crushed-spot
+/// short (`u < 1`) still pays the full base rate on `P`. An underwater short
+/// (`q * ShortSlowPrice > C + P`) scales up toward the rate cap. A window that mixes
+/// branches is charged on its averages. The result is never below the base-rate amount and
+/// never above the cap amount of the window.
 ///
 /// `remainder` is the value the previous accrual returned (below `ACCRUAL_DEN`), so a span
 /// accrued in pieces in one branch gives the same total as the span accrued at once.
 #[must_use]
-pub fn accrue(debt: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Accrued {
+pub fn accrue(debt: u64, q: u64, holdings: u128, window: &DebtSums, remainder: u128) -> Accrued {
     let debt = U256::from(debt);
     let at_base = debt.saturating_mul(window.base);
     let at_cap = debt.saturating_mul(window.capped);
-    // Debt against no holdings pays the cap. `stretched` is in 128.128 bits: the divisor
-    // brings it to the 64.64 bits of the other two.
+    // Debt against no holdings pays the cap. `window.stretched` already sums
+    // `base_b * price.to_bits()` in Q64 units, so no extra `Q64` factor is needed.
     let stretched = if holdings == 0 {
         at_cap
     } else {
         mul_div_wide(
-            debt.saturating_mul(debt),
+            debt.saturating_mul(U256::from(q)),
             window.stretched,
-            U256::from(holdings).saturating_mul(U256::from(Q64)),
+            U256::from(holdings),
         )
     };
     let total = at_base
@@ -684,19 +689,25 @@ mod tests {
         }
     }
 
-    /// The debt sums of `blocks` blocks at the base rate `APR` and the cap `CAP`.
+    /// Unit 64.64 price of one: crushed-spot / parity tests use this so `q * price ≈ q`.
+    fn unit() -> Price {
+        Price::from_num(1)
+    }
+
+    /// The debt sums of `blocks` blocks at the base rate `APR`, the cap `CAP`, and unit price.
     fn flat(blocks: u64) -> DebtSums {
         let mut sums = DebtSums::default();
-        sums.step(APR, CAP, blocks);
+        sums.step(APR, CAP, blocks, unit());
         sums
     }
 
-    /// The per-block rule on a fixed opening TAO `debt`, summed block by block.
-    fn per_block(debt: u64, holdings: u128, blocks: &[(u32, u32)]) -> f64 {
+    /// The per-block rule with mark `q * price` over holdings, summed block by block.
+    fn per_block(debt: u64, q: u64, price: f64, holdings: u128, blocks: &[(u32, u32)]) -> f64 {
+        let mark = q as f64 * price;
         blocks
             .iter()
             .map(|(base, cap)| {
-                let u = debt as f64 / holdings as f64;
+                let u = mark / holdings as f64;
                 let rate = (f64::from(*base) * u.max(1.0)).min(f64::from(*cap));
                 debt as f64 * rate / (10_000.0 * 2_628_000.0)
             })
@@ -706,7 +717,7 @@ mod tests {
     fn sums_of(blocks: &[(u32, u32)]) -> DebtSums {
         let mut sums = DebtSums::default();
         for (base, cap) in blocks {
-            sums.step(*base, *cap, 1);
+            sums.step(*base, *cap, 1, unit());
         }
         sums
     }
@@ -714,28 +725,28 @@ mod tests {
     #[test]
     fn one_year_at_twenty_percent() {
         let year = u64::try_from(BLOCKS_PER_YEAR).unwrap();
-        // Opening TAO of 10 TAO, covered four times.
+        // Opening TAO of 10 TAO, covered four times, mark at parity with `q = P`.
         let debt = 10 * RAO;
         let holdings = u128::from(40 * RAO);
-        let accrued = accrue(debt, holdings, &flat(year), 0);
+        let accrued = accrue(debt, debt, holdings, &flat(year), 0);
         // 20% of the opening TAO.
         assert!(accrued.owed.abs_diff(debt / 5) <= 1, "{}", accrued.owed);
-        // Holdings below the opening TAO: the cap, 200% a year, is twice the debt.
-        let capped = accrue(debt, 1, &flat(year), 0);
+        // Mark far above holdings: the cap, 200% a year, is twice the debt.
+        let capped = accrue(debt, debt, 1, &flat(year), 0);
         assert!(capped.owed.abs_diff(2 * debt) <= 2, "{}", capped.owed);
     }
 
     #[test]
     fn nothing_accrues_on_no_debt_or_an_empty_window() {
         assert_eq!(
-            accrue(0, 40 * u128::from(RAO), &flat(360), 5),
+            accrue(0, 0, 40 * u128::from(RAO), &flat(360), 5),
             Accrued {
                 owed: 0,
                 remainder: 5
             }
         );
         assert_eq!(
-            accrue(100 * RAO, 40 * u128::from(RAO), &DebtSums::default(), 5),
+            accrue(100 * RAO, 100 * RAO, 40 * u128::from(RAO), &DebtSums::default(), 5),
             Accrued {
                 owed: 0,
                 remainder: 5
@@ -747,12 +758,13 @@ mod tests {
     fn the_sums_add_one_term_per_block_and_a_step_of_many_blocks_is_their_sum() {
         let mut by_block = DebtSums::default();
         for _ in 0..1_800 {
-            by_block.step(APR, CAP, 1);
+            by_block.step(APR, CAP, 1, unit());
         }
         assert_eq!(by_block, flat(1_800));
         let one = U256::from(Q64);
         assert_eq!(by_block.base, U256::from(APR) * one * 1_800);
-        assert_eq!(by_block.stretched, U256::from(APR) * one * one * 1_800);
+        // Unit price: stretched accumulates `base_b * Q64`, same units as `base`.
+        assert_eq!(by_block.stretched, U256::from(APR) * one * 1_800);
         assert_eq!(by_block.capped, U256::from(CAP) * one * 1_800);
         // The window between two readings is their difference, and never negative.
         let later = flat(2_000);
@@ -764,14 +776,14 @@ mod tests {
     #[test]
     fn the_remainder_carries_so_split_accrual_equals_one_accrual() {
         let debt = 100 * RAO;
-        // Covered: holdings above opening TAO so every block is at the base rate.
+        // Covered: holdings above the mark so every block is at the base rate.
         let holdings = u128::from(400 * RAO);
-        let whole = accrue(debt, holdings, &flat(1_800), 0);
+        let whole = accrue(debt, debt, holdings, &flat(1_800), 0);
         let one = flat(1);
         let mut owed = 0;
         let mut remainder = 0;
         for _ in 0..1_800 {
-            let step = accrue(debt, holdings, &one, remainder);
+            let step = accrue(debt, debt, holdings, &one, remainder);
             assert!(step.owed == 7_610 || step.owed == 7_611);
             assert!(step.remainder < ACCRUAL_DEN);
             owed += step.owed;
@@ -800,8 +812,8 @@ mod tests {
                 .iter()
                 .all(|(base, cap)| f64::from(*base) * u >= f64::from(*cap));
             assert!(covered || stretched || capped);
-            let owed = accrue(debt, holdings, &sums, 0).owed as f64;
-            let model = per_block(debt, holdings, &blocks);
+            let owed = accrue(debt, debt, holdings, &sums, 0).owed as f64;
+            let model = per_block(debt, debt, 1.0, holdings, &blocks);
             assert!(
                 (owed - model).abs() <= model * 1e-9 + 2.0,
                 "{owed} / {model}"
@@ -813,17 +825,47 @@ mod tests {
     fn a_window_that_mixes_branches_is_between_the_base_and_the_cap_amounts() {
         let debt = 200 * RAO;
         let holdings = u128::from(150 * RAO);
-        // Opening TAO above holdings: every block is stretched at a steady rate.
+        // Mark above holdings (`q = P`, unit price): every block is stretched.
         let blocks: Vec<(u32, u32)> = (0..1_800u32).map(|_| (APR, CAP)).collect();
         let sums = sums_of(&blocks);
-        let owed = accrue(debt, holdings, &sums, 0).owed;
-        let at_base = accrue(debt, u128::MAX, &sums, 0).owed;
-        let at_cap = accrue(debt, 0, &sums, 0).owed;
+        let owed = accrue(debt, debt, holdings, &sums, 0).owed;
+        let at_base = accrue(debt, 0, u128::MAX, &sums, 0).owed;
+        let at_cap = accrue(debt, debt, 0, &sums, 0).owed;
         assert!(at_base <= owed && owed <= at_cap);
         // u = 200/150 = 4/3: the window pays 4/3 of its base-rate amount.
         assert!(owed.abs_diff(at_base / 3 * 4) <= 10, "{owed} {at_base}");
-        let model = per_block(debt, holdings, &blocks);
+        let model = per_block(debt, debt, 1.0, holdings, &blocks);
         assert!((owed as f64 - model).abs() <= model * 1e-9 + 2.0);
+    }
+
+    #[test]
+    fn crushed_spot_still_pays_the_base_rate_on_opening_tao() {
+        let debt = 100 * RAO;
+        let holdings = u128::from(200 * RAO);
+        // Mark well below holdings: u < 1, so max(1, u) keeps the base rate.
+        let q = 10 * RAO;
+        let window = flat(1_800);
+        let owed = accrue(debt, q, holdings, &window, 0).owed;
+        let at_base = accrue(debt, 0, holdings, &window, 0).owed;
+        assert_eq!(owed, at_base);
+        assert!(owed > 0);
+    }
+
+    #[test]
+    fn underwater_short_pays_twice_the_base_rate_up_to_the_cap() {
+        let debt = 100 * RAO;
+        let holdings = u128::from(100 * RAO);
+        // q * price = 2 * (C + P): pays 2× base, still under a 10× cap.
+        let q = 200 * RAO;
+        let window = flat(1_800);
+        let owed = accrue(debt, q, holdings, &window, 0).owed;
+        let at_base = accrue(debt, 0, holdings, &window, 0).owed;
+        let at_cap = accrue_at_cap(debt, &window, 0).owed;
+        assert!(owed.abs_diff(at_base.saturating_mul(2)) <= 2, "{owed} {at_base}");
+        assert!(owed < at_cap);
+        // Push the mark past the 10× cap: the cap wins.
+        let capped = accrue(debt, 2_000 * RAO, holdings, &window, 0).owed;
+        assert_eq!(capped, at_cap);
     }
 
     #[test]
@@ -834,10 +876,10 @@ mod tests {
             stretched: U256::MAX,
             capped: U256::MAX / 2,
         };
-        sums.step(u32::MAX, u32::MAX, u64::MAX);
+        sums.step(u32::MAX, u32::MAX, u64::MAX, unit());
         assert_eq!(sums.stretched, U256::MAX);
         for holdings in [0, 1, u128::MAX] {
-            let top = accrue(u64::MAX, holdings, &sums, ACCRUAL_DEN - 1);
+            let top = accrue(u64::MAX, u64::MAX, holdings, &sums, ACCRUAL_DEN - 1);
             assert_eq!(top.owed, u64::MAX);
             assert!(top.remainder < ACCRUAL_DEN);
         }
@@ -870,7 +912,7 @@ mod tests {
         assert_eq!(sums.stretched, U256::MAX);
         assert!(sums.base < U256::MAX && sums.capped < U256::MAX);
         let seen = sums;
-        sums.step(APR, CAP, 10);
+        sums.step(APR, CAP, 10, unit());
         assert_eq!(sums.stretched, U256::MAX);
         let window = sums.since(&seen);
         // The plain difference of the two readings is zero. The window is not.
@@ -878,18 +920,18 @@ mod tests {
         assert_eq!(window.stretched, U256::MAX);
         assert_eq!(window.base, sums.base - seen.base);
         assert_eq!(window.capped, sums.capped - seen.capped);
-        // Opening TAO far above holdings: pays the cap of the ten blocks.
+        // Mark far above holdings: pays the cap of the ten blocks.
         let (debt, holdings) = (1_000 * RAO, u128::from(RAO));
         let at_cap = accrue_at_cap(debt, &window, 0).owed;
-        let owed = accrue(debt, holdings, &window, 0).owed;
-        let at_base = accrue(debt, u128::MAX, &window, 0).owed;
+        let owed = accrue(debt, debt, holdings, &window, 0).owed;
+        let at_base = accrue(debt, 0, u128::MAX, &window, 0).owed;
         assert!(at_cap > 0 && at_base > 0);
         assert_eq!(owed, at_cap);
         // Sums that are not at their top subtract as before.
         let mut low = DebtSums::default();
-        low.step(APR, CAP, 5);
+        low.step(APR, CAP, 5, unit());
         let first = low;
-        low.step(APR, CAP, 7);
+        low.step(APR, CAP, 7, unit());
         assert_eq!(low.since(&first), flat(7));
     }
 
@@ -915,11 +957,11 @@ mod tests {
         assert_eq!(accrue_long(RAO, 0, &rates, 0).owed, 1_000 * RAO);
         assert_eq!(accrue_long(u64::MAX, 0, &rates, 0).owed, u64::MAX);
         let mut sums = DebtSums::default();
-        sums.step(cap, cap, year);
+        sums.step(cap, cap, year, unit());
         // Opening TAO of 100 TAO at 1,000× a year: 100,000 TAO.
-        let owed = accrue(100 * RAO, 0, &sums, 0).owed;
+        let owed = accrue(100 * RAO, 100 * RAO, 0, &sums, 0).owed;
         assert!(owed.abs_diff(100_000 * RAO) <= 1_000, "{owed}");
-        assert_eq!(accrue(u64::MAX, 0, &sums, 0).owed, u64::MAX);
+        assert_eq!(accrue(u64::MAX, u64::MAX, 0, &sums, 0).owed, u64::MAX);
     }
 
     #[test]

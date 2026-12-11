@@ -310,8 +310,11 @@ impl<T: Config> Pallet<T> {
             position,
             custody: Self::custody_of(who, netuid, position.opened_at),
             notional: position.notional(spot),
-            rate_bps: position
-                .rate_bps(Self::base_rate_bps(netuid, &lending), lending.rate_cap_bps),
+            rate_bps: position.rate_bps(
+                Self::base_rate_bps(netuid, &lending),
+                lending.rate_cap_bps,
+                Self::short_interest_price(netuid),
+            ),
             ends_from: Self::ends_from(Side::Short, position.opened_at),
             ends_by: Self::ends_by(Side::Short, position.opened_at),
         })

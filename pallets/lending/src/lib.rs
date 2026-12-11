@@ -6,8 +6,9 @@
 //! A short sells alpha into the subnet's pool and locks the proceeds and the holder's
 //! collateral in a custody account. It owes the alpha back and pays interest on its opening
 //! TAO value (the sale proceeds `P`): the interest is taken from the collateral and burned
-//! as TAO, and the pool is not touched. Live spot does not set the interest. It ends by a
-//! close, an expiry, a default or the dissolution of its subnet.
+//! as TAO, and the pool is not touched. The rate stretches with the slow cover price
+//! (`ShortSlowPrice`), not with live one-block spot. It ends by a close, an expiry, a
+//! default or the dissolution of its subnet.
 //!
 //! A short gets the alpha it sells in one of two ways, which root chooses for new opens
 //! ([`ShortFunding`]). A lift-funded short, the default, lifts the alpha and TAO in the
@@ -133,7 +134,7 @@ pub mod pallet {
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(6);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -282,9 +283,9 @@ pub mod pallet {
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The slow average unclamped spot price used by a subnet's shorts at dissolution.
-    /// Seeded from the live pool spot (`spot_price`), not from the emission-clamped
-    /// `SubnetMovingPrice`, then stepped with the same factor as that moving price while
-    /// shorts remain open.
+    /// Seeded from [`ShortSlowPrice`] when that average is already populated, else from the
+    /// live pool spot (`spot_price`), never from the emission-clamped `SubnetMovingPrice`,
+    /// then stepped with the same factor as that moving price while shorts remain open.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
@@ -393,6 +394,23 @@ pub mod pallet {
             NMapKey<Blake2_128Concat, (Side, NetUid, <T as frame_system::Config>::AccountId)>,
         ),
         (),
+        OptionQuery,
+    >;
+
+    /// Exact `Schedule` ticket of a position in a lane: `(window, ticket)`. The ticket mixes
+    /// in the parent hash at schedule time, so remove and contains cannot recompute it.
+    /// This map makes unschedule and "is scheduled" one lookup instead of a scan of the
+    /// window. Kept apart from `Position` / `LongPosition` so those layouts stay unchanged.
+    #[pallet::storage]
+    pub type ScheduleTicket<T: Config> = StorageNMap<
+        _,
+        (
+            NMapKey<Identity, Lane>,
+            NMapKey<Twox64Concat, Side>,
+            NMapKey<Identity, NetUid>,
+            NMapKey<Blake2_128Concat, <T as frame_system::Config>::AccountId>,
+        ),
+        (BlockKey, TicketKey),
         OptionQuery,
     >;
 

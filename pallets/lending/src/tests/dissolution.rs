@@ -25,8 +25,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, Positions, ResidualAlpha,
-    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
-    WeightInfo,
+    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice, SyntheticOutstanding,
+    TotalPositions, WeightInfo,
     dissolution::Dissolved,
     math::{mul_div_floor, restoration_excess, value_floor},
     types::{Position, ShortKind},
@@ -727,12 +727,44 @@ fn an_unstarted_subnets_zero_seed_cannot_be_used_to_drain_a_short() {
     });
 }
 
+/// A one-block live dump before the first short opens must not pin `ShortSettlePrice` to
+/// that dump when `ShortSlowPrice` is already populated.
 #[test]
-fn a_fresh_start_call_seeds_settlement_from_the_live_spot() {
+fn a_one_block_dump_does_not_pin_settle_seed_when_slow_price_is_warm() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
-        // Even with a zero emission moving price, the settlement average seeds from spot.
+        // Warm the 25-block EMA near the starting pool spot.
+        step_lending(50);
+        let warm = ShortSlowPrice::<Test>::get(netuid).expect("slow cover price is seeded");
+        assert!(warm > U64F64::from_num(0.05));
+        // Dump live spot for one block only, far below the warm EMA.
+        set_spot(netuid, 0.005);
+        let dumped = spot(netuid);
+        assert!(dumped < warm / U64F64::from_num(5));
+        step_lending(1);
+        let lagged = ShortSlowPrice::<Test>::get(netuid).unwrap();
+        assert!(lagged > dumped);
+        assert!(lagged > warm.saturating_mul(U64F64::from_num(0.85)));
+        // Restore live spot so the open clears min notional; ShortSlowPrice stays lagged.
+        set_spot(netuid, 0.1);
+        open_standard(alice(), netuid);
+        let seed_from = ShortSlowPrice::<Test>::get(netuid).unwrap();
+        assert!(seed_from > dumped.saturating_mul(U64F64::from_num(5)));
+        step_lending(1);
+        let settled = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        assert_eq!(settled, seed_from);
+        assert!(settled > dumped);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_fresh_start_call_seeds_settlement_from_the_slow_cover_price() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let netuid = lending_subnet();
+        // Even with a zero emission moving price, settlement seeds from ShortSlowPrice.
         pallet_subtensor::SubnetMovingPrice::<Test>::remove(netuid);
         pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(netuid);
         let owner = pallet_subtensor::SubnetOwner::<Test>::get(netuid);
@@ -743,6 +775,8 @@ fn a_fresh_start_call_seeds_settlement_from_the_live_spot() {
         assert!(SubtensorModule::moving_price_step(netuid).is_some());
         assert_eq!(moving(netuid), U64F64::from_num(0));
         assert!(spot(netuid) > U64F64::from_num(0));
+        // Warm ShortSlowPrice before the first short so settle can seed from it.
+        step_lending(5);
         let opened = Lending::quote_open_short(netuid, Q).unwrap();
         assert_ok!(Lending::open_short(
             RuntimeOrigin::signed(alice()),
@@ -751,10 +785,11 @@ fn a_fresh_start_call_seeds_settlement_from_the_live_spot() {
             opened.min_collateral,
             0,
         ));
-        // After the open's sale, seed from whatever the pool price is now.
+        // Seed from the slow cover EMA already running, not the post-sale live spot.
+        let slow = ShortSlowPrice::<Test>::get(netuid).expect("slow cover price is seeded");
         let live = spot(netuid);
         step_lending(1);
-        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(live));
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(slow));
         assert!(live > moving(netuid));
         flag(netuid);
         System::reset_events();
@@ -762,7 +797,7 @@ fn a_fresh_start_call_seeds_settlement_from_the_live_spot() {
         assert!(done.paid_into_pot > 0);
         let event = settled(&lending_events());
         assert_eq!(event.len(), 1);
-        assert_eq!(event[0].1, live);
+        assert_eq!(event[0].1, slow);
         assert!(opened.proceeds > 0);
     });
 }
@@ -776,9 +811,9 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
 
         open_standard(alice(), netuid);
-        let seed_spot = spot(netuid);
+        let seed = ShortSlowPrice::<Test>::get(netuid).expect("slow cover price is seeded");
         step_lending(1);
-        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed_spot));
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed));
         assert_eq!(
             ShortSettleAlpha::<Test>::get(netuid),
             Some(pool_alpha(netuid))
@@ -831,7 +866,7 @@ fn the_settlement_price_seeds_steps_freezes_and_stops() {
 }
 
 #[test]
-fn the_settlement_price_seeds_from_spot_above_one_tao() {
+fn the_settlement_price_seeds_from_slow_cover_above_one_tao() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
@@ -849,13 +884,17 @@ fn the_settlement_price_seeds_from_spot_above_one_tao() {
         // Spot = 4_000 / 2_000 = 2 TAO. The averaged alpha reserve is 2,000 alpha.
         pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(4_000 * RAO));
         pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(2_000 * RAO));
+        // Drive the slow cover EMA to the above-parity pool before the first settle seed.
+        crate::ShortSlowPrice::<Test>::insert(netuid, U64F64::from_num(2));
 
+        let seed = ShortSlowPrice::<Test>::get(netuid).unwrap();
         step_lending(1);
         let current = spot(netuid);
         assert!(current > U64F64::from_num(1));
         assert_eq!(moving(netuid), U64F64::from_num(1));
-        // The settlement average seeds from the real pool price, not the capped moving price.
-        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(current));
+        // Settlement seeds from ShortSlowPrice, never the capped moving price.
+        assert_eq!(ShortSettlePrice::<Test>::get(netuid), Some(seed));
+        assert!(seed > U64F64::from_num(1));
         assert_eq!(
             ShortSettleAlpha::<Test>::get(netuid),
             Some(pool_alpha(netuid))
@@ -863,16 +902,17 @@ fn the_settlement_price_seeds_from_spot_above_one_tao() {
 
         let pos = position(alice(), netuid).unwrap();
         let held = pos.proceeds + pos.collateral;
-        let (_, _, net) = settle_net(Q, current, 2_000 * RAO, held, pos.proceeds + pos.lifted_tao);
+        let settle = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let (_, _, net) = settle_net(Q, settle, 2_000 * RAO, held, pos.proceeds + pos.lifted_tao);
         flag(netuid);
         System::reset_events();
         settle_now(netuid);
         let seen = settled(&lending_events());
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].1, current);
+        assert_eq!(seen[0].1, settle);
         assert_eq!(seen[0].2, net);
         // Gross owed is still above a unit-priced floor; the event reports the net.
-        assert!(settle_owed(Q, current, 2_000 * RAO) > value_floor(Q, U64F64::from_num(1)));
+        assert!(settle_owed(Q, settle, 2_000 * RAO) > value_floor(Q, U64F64::from_num(1)));
         assert!(net <= pos.proceeds + pos.lifted_tao);
     });
 }
@@ -1346,6 +1386,7 @@ fn dissolve_twin(legacy: bool, forget_lending: bool) -> Payout {
                 HolderPositions::<Test>::remove(who);
             }
             let _ = crate::Schedule::<Test>::clear(u32::MAX, None);
+            let _ = crate::ScheduleTicket::<Test>::clear(u32::MAX, None);
             TotalPositions::<Test>::kill();
             SyntheticOutstanding::<Test>::remove(netuid);
             ShortProceedsTotal::<Test>::remove(netuid);

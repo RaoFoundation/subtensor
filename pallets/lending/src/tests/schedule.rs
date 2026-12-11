@@ -18,7 +18,7 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, ShortParamsStore,
+    Event, Schedule, ScheduleTicket, ShortParamsStore,
     params::ShortParams,
     schedule::{END_WINDOW_BLOCKS, arc, draw, fires, on_arc, ticket, window_end},
 };
@@ -712,6 +712,68 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         let collected = Lending::collect_due(3_599);
         assert_eq!(collected.taken(), 150 - charged);
         assert!(collected.reads <= 5 + collected.taken());
+        assert_invariants();
+    });
+}
+
+// Unschedule is a single lookup of `ScheduleTicket` then one delete of `Schedule`: many
+// other positions in the same window do not make removal scan them.
+#[test]
+fn unschedule_is_o1_with_many_positions_in_the_same_window() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        let holders: Vec<U256> = (0..80).map(trader).collect();
+        for who in &holders {
+            open_small(*who, netuid);
+        }
+        let target = holders[40];
+        let pos = position(target, netuid).unwrap();
+        let window: u64 = pos.charge_by;
+        let before = scheduled_in(Lane::Charge, window);
+        assert!(before >= 80);
+        assert!(ScheduleTicket::<Test>::contains_key((
+            Lane::Charge,
+            Side::Short,
+            netuid,
+            target
+        )));
+        // Remove one charge while dozens share the window: no scan of those entries.
+        Lending::unschedule_charge(Side::Short, netuid, &target, pos.charge_by);
+        assert!(!ScheduleTicket::<Test>::contains_key((
+            Lane::Charge,
+            Side::Short,
+            netuid,
+            target
+        )));
+        assert_eq!(scheduled_in(Lane::Charge, window), before - 1);
+        // Every other holder's charge and end tickets remain.
+        for who in holders.iter().filter(|who| **who != target) {
+            let open = position(*who, netuid).unwrap();
+            assert!(Lending::charge_is_scheduled(
+                Side::Short,
+                netuid,
+                who,
+                open.charge_by
+            ));
+            assert!(Lending::end_is_scheduled(
+                Side::Short,
+                netuid,
+                who,
+                open.opened_at
+            ));
+        }
+        // Re-schedule restores the O(1) lookup to the same window.
+        Lending::schedule_charge(Side::Short, netuid, &target, pos.charge_by);
+        let (stored_window, place) =
+            ScheduleTicket::<Test>::get((Lane::Charge, Side::Short, netuid, target)).unwrap();
+        assert_eq!(u64::from_be_bytes(stored_window), window);
+        assert!(Schedule::<Test>::contains_key((
+            Lane::Charge,
+            stored_window,
+            place,
+            (Side::Short, netuid, target)
+        )));
         assert_invariants();
     });
 }
