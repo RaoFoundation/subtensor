@@ -239,9 +239,11 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
 
         // The live pool would let both through: its spot and its TAO rose. The quote
         // matches the open and still refuses both on the calm start-of-block checks.
+        // Lift-funded room divides by `2*BPS + share`, so a +10k TAO pump grows room by
+        // ~49.75 RAO at the default 100 bps share — still clearly above the calm room.
         assert!(value_floor(too_small, spot(netuid)) >= min_notional);
         let live_room = Lending::market_view(netuid).unwrap().cap_room;
-        assert!(live_room > calm_room + 50 * RAO);
+        assert!(live_room > calm_room + 40 * RAO);
         assert_eq!(
             Lending::quote_open_short(netuid, too_small),
             Err(Error::<Test>::BelowMinNotional.into())

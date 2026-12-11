@@ -25,8 +25,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     DebtIndexes, Error, Event, HolderPositions, LendingParamsStore, Positions, ResidualAlpha,
-    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice, SyntheticOutstanding, TotalPositions,
-    WeightInfo,
+    ShortProceedsTotal, ShortSettleAlpha, ShortSettlePrice, ShortSlowPrice, SyntheticOutstanding,
+    TotalPositions, WeightInfo,
     dissolution::Dissolved,
     math::{mul_div_floor, value_floor},
     types::{Position, ShortKind},
@@ -1188,7 +1188,10 @@ fn dissolve_twin(legacy: bool, forget_lending: bool) -> Payout {
                 Positions::<Test>::remove(netuid, who);
                 HolderPositions::<Test>::remove(who);
             }
+            // Drop both maps: leaving tickets without Schedule entries fails try-state
+            // check 10 ("ticket lookup without a schedule entry").
             let _ = crate::Schedule::<Test>::clear(u32::MAX, None);
+            let _ = crate::ScheduleTicket::<Test>::clear(u32::MAX, None);
             TotalPositions::<Test>::kill();
             SyntheticOutstanding::<Test>::remove(netuid);
             ShortProceedsTotal::<Test>::remove(netuid);
