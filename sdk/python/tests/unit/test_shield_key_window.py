@@ -375,13 +375,19 @@ async def test_shield_scan_records_inner_inclusion_before_returning(finalized, m
 
 
 @pytest.mark.parametrize("finalized", [False, True])
-async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
+async def test_failed_shield_carrier_keeps_inner_nonce_until_expiry_is_proven(
     monkeypatch, finalized
 ):
+    """A landed carrier failure must not free ``nonce + 1`` just because the
+    carrier errored. The inner may still have executed; only a proven
+    ``ShieldInnerExpired`` outcome may release the reserved inner nonce.
+    """
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     key = dev_wallet().coldkey
     substrate._nonces[key.ss58_address] = 63
+    # No extrinsic_id → ``_resolve_shielded_inner`` cannot scan and returns the
+    # carrier failure unchanged; that is not expiry, so n+1 stays reserved.
     submit = AsyncMock(return_value=ExtrinsicResult(success=False, block_hash="0xcarrier"))
     release = Mock()
     monkeypatch.setattr(substrate, "submit", submit)
@@ -397,10 +403,7 @@ async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
         wait_for_finalization=finalized,
     )
     assert not receipt.success
-    if finalized:
-        release.assert_called_once_with(key.ss58_address, 64, 1)
-    else:
-        release.assert_not_called()
+    release.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError, RpcConnectionError])
