@@ -1607,6 +1607,37 @@ mod tests {
         });
     }
 
+    // PROTECTED_REGRESSION: governance recovery must stop an ineligible delegate from charging the recovered account; changes require explicit human approval.
+    #[test]
+    fn recovered_account_stops_paying_an_ineligible_delegates_fees() {
+        new_test_ext().execute_with(|| {
+            add_proxy(&real_a(), &signer());
+            enable_real_pays_fee(&real_a(), &signer());
+            let key = pallet_pq_keys::ml_dsa_65_public_from_seed(&[3; 32]);
+            assert_ok!(crate::PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                pallet_pq_keys::RecoveryTarget::Native(real_a()),
+                pallet_pq_keys::PqScheme::MlDsa65,
+                frame_support::BoundedVec::truncate_from(key.to_vec())
+            ));
+            let call = proxy_call(real_a(), call_remark());
+            let info = call.get_dispatch_info();
+            let real_before = crate::Balances::free_balance(real_a());
+            let signer_before = crate::Balances::free_balance(signer());
+            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            assert_ok!(ext.test_run(
+                RuntimeOrigin::signed(signer()),
+                &call,
+                &info,
+                0,
+                0,
+                |_origin| Ok(Default::default())
+            ));
+            assert_eq!(crate::Balances::free_balance(real_a()), real_before);
+            assert!(crate::Balances::free_balance(signer()) < signer_before);
+        });
+    }
+
     // Full lifecycle for the proxy opt-in path: the real pays the protocol fee for its
     // delegate, and the delegate's tip is never billed to the real. The tip is a free field
     // in the signed extrinsic, so without this bound a delegate could spend the real's whole
