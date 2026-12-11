@@ -522,6 +522,7 @@ class SyncClient:
         proxy_type=None,
         shielded=None,
         period=DEFAULT_ERA_PERIOD,
+        proxied_carrier=False,
     ):
         return self._call(
             self._client.preflight(
@@ -531,12 +532,27 @@ class SyncClient:
                 proxy_type=proxy_type,
                 shielded=shielded,
                 period=period,
+                proxied_carrier=proxied_carrier,
             )
         )
 
-    def estimate_shielded_carrier_fee(self, fee_payer, call, *, period=MEV_SHIELD_ERA_PERIOD):
+    def estimate_shielded_carrier_fee(
+        self,
+        fee_payer,
+        call,
+        *,
+        period=MEV_SHIELD_ERA_PERIOD,
+        carrier_real=None,
+        carrier_proxy_type=None,
+    ):
         return self._call(
-            self._client.estimate_shielded_carrier_fee(fee_payer, call, period=period)
+            self._client.estimate_shielded_carrier_fee(
+                fee_payer,
+                call,
+                period=period,
+                carrier_real=carrier_real,
+                carrier_proxy_type=carrier_proxy_type,
+            )
         )
 
     def plan(self, intent, wallet, **kwargs):

@@ -378,10 +378,11 @@ impl<T: Config> Pallet<T> {
                 Self::credit_root_slot(hotkey, &escrow, tao_s.into());
                 continue;
             }
-            let bought = Self::swap_basket_tao_for_alpha_chunks(*dest_netuid, tao_s.into())?;
+            let (bought, paid_in) =
+                Self::swap_basket_tao_for_alpha_chunks(*dest_netuid, tao_s.into())?;
             ensure!(!bought.is_zero(), Error::<T>::AmountTooLow);
-            // Record the buy as protocol inflow (TAO entered the pool).
-            Self::record_protocol_inflow(*dest_netuid, tao_s.into());
+            // Record the buy as protocol inflow (TAO entered the pool, fee excluded).
+            Self::record_protocol_inflow(*dest_netuid, paid_in);
             // Settle pre-buy, then grow live total before the credit (no retroactive unlock).
             Self::note_basket_holding_increase(hotkey, *dest_netuid, bought.to_u64());
             Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
@@ -737,7 +738,7 @@ impl<T: Config> Pallet<T> {
         outcome.flush = flush_work;
         Self::settle_deferred_debts(hotkey, coldkey)?;
         ensure!(flush_completed, Error::<T>::BasketDepositPending);
-        let (deferred_tao, deferred_rows) =
+        let (deferred_tao, _, deferred_rows) =
             Self::claim_deferred_dividends(hotkey, coldkey, ignore_minimum_condition)?;
         outcome.tao = deferred_tao;
         outcome.realized = outcome.realized.saturating_add(deferred_rows);
@@ -2379,28 +2380,30 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Buy basket alpha in reserve-bounded chunks for oversized user deposits. Swap fees are
-    /// charged: the depositor pays their own entry cost.
+    /// charged: the depositor pays their own entry cost. Returns `(bought_alpha, paid_in_tao)`.
     pub(crate) fn swap_basket_tao_for_alpha_chunks(
         netuid: NetUid,
         tao: TaoBalance,
-    ) -> Result<AlphaBalance, DispatchError> {
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
         with_transaction(|| {
             let result = (|| {
                 if tao.is_zero() {
-                    return Ok(AlphaBalance::ZERO);
+                    return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
                 }
                 if SubnetMechanism::<T>::get(netuid) != 1 {
-                    return Self::swap_tao_for_alpha(
+                    let out = Self::swap_tao_for_alpha(
                         netuid,
                         tao,
                         T::SwapInterface::max_price(),
                         false,
-                    )
-                    .map(|out| out.amount_paid_out);
+                    )?;
+                    return Ok((out.amount_paid_out, out.amount_paid_in));
                 }
 
                 let mut remaining = tao.to_u64();
                 let mut total_alpha = 0u64;
+                let mut total_paid_in = 0u64;
+                let mut total_author_fee = 0u64;
                 while remaining > 0 {
                     let maximum =
                         T::SwapInterface::max_swap_input::<GetAlphaForTao<T>>(netuid).to_u64();
@@ -2422,11 +2425,17 @@ impl<T: Config> Pallet<T> {
                     ensure!(consumed > 0, Error::<T>::AmountTooLow);
                     remaining = remaining.saturating_sub(consumed);
                     total_alpha = total_alpha.saturating_add(out.amount_paid_out.to_u64());
+                    total_paid_in = total_paid_in.saturating_add(out.amount_paid_in.to_u64());
+                    total_author_fee =
+                        total_author_fee.saturating_add(out.fee_to_block_author.to_u64());
                 }
-                Ok(total_alpha.into())
+                if total_author_fee > 0 {
+                    Self::settle_tao_fee_to_author(netuid, total_author_fee.into())?;
+                }
+                Ok((total_alpha.into(), total_paid_in.into()))
             })();
             match result {
-                Ok(alpha) => TransactionOutcome::Commit(Ok(alpha)),
+                Ok(out) => TransactionOutcome::Commit(Ok(out)),
                 Err(err) => TransactionOutcome::Rollback(Err(err)),
             }
         })

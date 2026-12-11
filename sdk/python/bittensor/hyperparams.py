@@ -15,6 +15,7 @@ fraction for normalized parameters, a TAO amount for rao parameters.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Optional, Union
 
 from ._generated import storage as st
@@ -619,13 +620,16 @@ def proportion_to_raw(
     value: Union[int, float, str],
     denominator: int,
     label: str = "proportion",
+    *,
+    round_down: bool = False,
 ) -> int:
     """Convert a normalized-proportion input to its raw fixed-point integer.
 
     The same convention as :func:`to_raw`'s fraction kinds, reusable for values
     that aren't hyperparameters (takes, child proportions, emission splits):
     an integer is the raw on-chain value (bounded by ``denominator``); a float
-    or a string with a decimal point is the human 0..1 fraction.
+    or a string with a decimal point is the human 0..1 fraction. ``round_down``
+    truncates, so shares whose decimals sum to 1 never sum past ``denominator``.
     """
     if isinstance(value, bool):
         raise ValueError(f"{label} takes a 0..1 fraction or a raw integer, not a boolean")
@@ -652,10 +656,13 @@ def proportion_to_raw(
             f"a fractional {label} must be within 0..1 (e.g. 0.18); got {value}. "
             f"Pass a plain integer for the raw 0..{denominator} form."
         )
-    try:
-        return round(value * denominator)
-    except OverflowError:
-        raise ValueError(f"{label} value is out of range") from None
+    scaled = _decimal(value) * denominator
+    return int(scaled) if round_down else round(scaled)
+
+
+def _decimal(value: float) -> Fraction:
+    # The float's shortest form is the decimal the caller wrote: 0.1, not 0.1000000000000000055.
+    return Fraction(str(value))
 
 
 # Codec width inferred from the storage value's type identity when the hand
@@ -792,7 +799,7 @@ def _to_raw_unchecked(name: str, kind: str, value: Union[int, float, str, bool])
                 f"{name} is a normalized fraction: pass 0..1 (e.g. 0.5), or the "
                 f"raw integer 0..{denominator} without a decimal point"
             )
-        return _check_raw(name, round(value * denominator))
+        return _check_raw(name, round(_decimal(value) * denominator))
     if kind == "rao":
         if value < 0:
             raise ValueError(f"{name} cannot be negative")

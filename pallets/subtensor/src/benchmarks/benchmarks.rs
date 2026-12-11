@@ -3237,16 +3237,22 @@ mod pallet_benchmarks {
     #[benchmark]
     fn check_evm_key_association_extension() {
         let netuid = NetUid::from(1);
+        let coldkey: T::AccountId = account("coldkey", 0, 1);
         let hotkey: T::AccountId = account("hotkey", 0, 1);
         let block_number = T::EvmKeyAssociateRateLimit::get().saturating_add(1);
+        let evm_secret_key = benchmark_evm_secret_key();
+        let evm_key = evm_key_from_secret_key(&evm_secret_key);
+        let signature =
+            signature_for_associate_evm_key::<T>(&hotkey, block_number, &evm_secret_key);
         let call = Call::<T>::associate_evm_key {
             netuid,
-            evm_key: H160::zero(),
+            evm_key,
             block_number,
-            signature: ecdsa::Signature::from_raw([0_u8; 65]),
+            signature,
         };
 
         setup_extension_neuron::<T>(netuid, &hotkey);
+        Owner::<T>::insert(&hotkey, &coldkey);
         set_benchmark_block_number::<T>(block_number);
 
         #[block]

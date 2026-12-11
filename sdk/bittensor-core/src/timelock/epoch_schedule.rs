@@ -4,9 +4,7 @@
 //! reveal blocks for timelock-encrypted commits.  See `constants.rs` for
 //! chain-verified bounds.
 
-use crate::timelock::constants::{
-    max_simulation_blocks, COMMIT_INCLUSION_BLOCK_OFFSET, MAX_TEMPO_U64,
-};
+use crate::timelock::constants::{max_simulation_blocks, COMMIT_INCLUSION_BLOCK_OFFSET};
 
 /// Snapshot of on-chain epoch schedule state at a given block.
 ///
@@ -41,7 +39,7 @@ impl std::fmt::Display for EpochScheduleError {
 
 impl std::error::Error for EpochScheduleError {}
 
-/// Port of `run_coinbase.rs:1043-1057`.
+/// Port of `run_coinbase.rs` `should_run_epoch_with_tempo`.
 pub fn should_run_epoch(state: &EpochScheduleState, block: u64) -> bool {
     let tempo = state.tempo;
     if tempo == 0 {
@@ -51,16 +49,16 @@ pub fn should_run_epoch(state: &EpochScheduleState, block: u64) -> bool {
     if pending > 0 && block >= pending {
         return true;
     }
-    if state.blocks_since_last_step > MAX_TEMPO_U64 {
+    if state.blocks_since_last_step > u64::from(tempo) {
         return true;
     }
     let blocks_since = block.saturating_sub(state.last_epoch_block);
     blocks_since >= tempo as u64
 }
 
-/// Port of `weights.rs:1275-1282` — the epoch index used by
-/// `reveal_crv3_commits` (runs **before** `run_coinbase` in `block_step`).
-pub fn current_epoch_pre_run_coinbase(state: &EpochScheduleState, block: u64) -> u64 {
+/// Port of `weights.rs` `current_epoch_with_lookahead`: the epoch index seen by
+/// `reveal_crv3_commits` (before `run_coinbase`) and by extrinsics (after it).
+pub fn current_epoch_with_lookahead(state: &EpochScheduleState, block: u64) -> u64 {
     let base = state.subnet_epoch_index;
     if should_run_epoch(state, block) {
         base.saturating_add(1)
@@ -124,15 +122,17 @@ pub fn predict_first_reveal_block(
     };
 
     // Commit epoch: extrinsic runs after run_coinbase at extrinsic_block
-    let commit_epoch = current_epoch_pre_run_coinbase(&post_before_extrinsic, extrinsic_block);
+    let post_extrinsic = simulate_run_coinbase(&post_before_extrinsic, extrinsic_block);
+    let commit_epoch = current_epoch_with_lookahead(&post_extrinsic, extrinsic_block);
 
     let target_epoch = commit_epoch + reveal_period_epochs;
 
     let max_sim = max_simulation_blocks(reveal_period_epochs);
 
-    let mut post_prev = post_before_extrinsic;
-    for r in extrinsic_block..=extrinsic_block.saturating_add(max_sim) {
-        if current_epoch_pre_run_coinbase(&post_prev, r) == target_epoch {
+    // Reveals run before extrinsics, so the commit's own block cannot reveal it.
+    let mut post_prev = post_extrinsic;
+    for r in extrinsic_block + 1..=extrinsic_block.saturating_add(max_sim) {
+        if current_epoch_with_lookahead(&post_prev, r) == target_epoch {
             return Ok(r);
         }
         post_prev = simulate_run_coinbase(&post_prev, r);
@@ -218,7 +218,8 @@ mod integration {
             } else {
                 advance_blocks(&case.state, head_block + 1, extrinsic_block - 1)
             };
-            let commit_epoch = current_epoch_pre_run_coinbase(&post_before, extrinsic_block);
+            let post_extrinsic = simulate_run_coinbase(&post_before, extrinsic_block);
+            let commit_epoch = current_epoch_with_lookahead(&post_extrinsic, extrinsic_block);
             assert_eq!(
                 commit_epoch, case.expected_commit_epoch,
                 "case {}",
@@ -234,7 +235,6 @@ mod integration {
             .expect("expected reveal block");
         assert!(reveal_block > case.state.current_block);
 
-        let prior = reveal_block.saturating_sub(1);
         let head = case.state.current_block;
         let extrinsic_block = head + COMMIT_INCLUSION_BLOCK_OFFSET;
         let post_before = if extrinsic_block == head + 1 {
@@ -242,18 +242,21 @@ mod integration {
         } else {
             advance_blocks(&case.state, head + 1, extrinsic_block - 1)
         };
-        let commit_epoch = current_epoch_pre_run_coinbase(&post_before, extrinsic_block);
+        let post_extrinsic = simulate_run_coinbase(&post_before, extrinsic_block);
+        let commit_epoch = current_epoch_with_lookahead(&post_extrinsic, extrinsic_block);
         let target_epoch = commit_epoch + case.reveal_period_epochs;
 
-        let mut post_prev = post_before;
-        for r in extrinsic_block..prior {
-            if current_epoch_pre_run_coinbase(&post_prev, r) == target_epoch {
-                panic!("reveal block {prior} should not satisfy equality yet (found at {r})");
+        let mut post_prev = post_extrinsic;
+        for r in extrinsic_block + 1..reveal_block {
+            if current_epoch_with_lookahead(&post_prev, r) == target_epoch {
+                panic!(
+                    "reveal block {reveal_block} should not satisfy equality yet (found at {r})"
+                );
             }
             post_prev = simulate_run_coinbase(&post_prev, r);
         }
         assert_eq!(
-            current_epoch_pre_run_coinbase(&post_prev, reveal_block),
+            current_epoch_with_lookahead(&post_prev, reveal_block),
             target_epoch
         );
     }

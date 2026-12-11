@@ -188,6 +188,7 @@ def _check_usage(app_ctx: AppContext, options: dict[str, Any]) -> None:
     other_signers = {
         "`--proxy-for`": app_ctx.proxy_for not in (None, "self"),
         "`--force-proxy-type`": app_ctx.force_proxy_type is not None,
+        "`--proxied-carrier`": app_ctx.proxied_carrier,
         "`--signatory`": bool(app_ctx.signatory_wallet or app_ctx.signatory_wallets),
         "an external signer": app_ctx.uses_external_signer(),
     }

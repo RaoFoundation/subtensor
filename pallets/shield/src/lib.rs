@@ -74,6 +74,27 @@ impl<RuntimeCall> ExtrinsicDecryptor<RuntimeCall> for () {
     }
 }
 
+/// Locates the shield call that carries a ciphertext inside a signed outer call.
+///
+/// The transaction extension, the proposer's recognizer and the runtime's
+/// mortality policy all go through this, so they agree on which outer calls
+/// are carriers. A runtime may accept carriers wrapped in another call (for
+/// example a proxy call, so that the real account pays the carrier's fee); the
+/// wrapper must dispatch the carrier itself, so its effect stays inert.
+pub trait CarrierLocator<RuntimeCall, ShieldCall> {
+    /// Return the shield call carried by `call`, if any.
+    fn locate(call: &RuntimeCall) -> Option<&ShieldCall>;
+}
+
+/// Default: only a top-level shield call is a carrier.
+impl<RuntimeCall: IsSubType<ShieldCall>, ShieldCall> CarrierLocator<RuntimeCall, ShieldCall>
+    for ()
+{
+    fn locate(call: &RuntimeCall) -> Option<&ShieldCall> {
+        call.is_sub_type()
+    }
+}
+
 #[frame_support::pallet]
 pub mod pallet {
     use super::*;
@@ -94,6 +115,10 @@ pub mod pallet {
 
         /// Decryptor for stored extrinsics.
         type ExtrinsicDecryptor: ExtrinsicDecryptor<<Self as pallet::Config>::RuntimeCall>;
+
+        /// Which signed outer calls carry a `submit_encrypted` ciphertext.
+        /// `()` accepts only a top-level `submit_encrypted`.
+        type CarrierLocator: CarrierLocator<<Self as frame_system::Config>::RuntimeCall, Call<Self>>;
 
         /// Weight information for extrinsics in this pallet.
         type WeightInfo: WeightInfo;
@@ -128,6 +153,10 @@ pub mod pallet {
     /// Updated every block during rotation.
     #[pallet::storage]
     pub type NextKeyExpiresAt<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
+
+    /// Block number of the last `announce_next_key` inherent to enforce once-per-block execution.
+    #[pallet::storage]
+    pub type LastAnnouncedBlock<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
 
     /// Stores whether some migration has been run.
     #[pallet::storage]
@@ -283,6 +312,10 @@ pub mod pallet {
 
             let author = T::FindAuthors::find_current_author().ok_or(Error::<T>::Unreachable)?;
             let now = <frame_system::Pallet<T>>::block_number();
+            ensure!(
+                LastAnnouncedBlock::<T>::get() != Some(now),
+                Error::<T>::Unreachable
+            );
 
             // 1. CurrentKey ← PendingKey
             if let Some(pending_key) = PendingKey::<T>::take() {
@@ -329,6 +362,8 @@ pub mod pallet {
             } else {
                 NextKeyExpiresAt::<T>::kill();
             }
+
+            LastAnnouncedBlock::<T>::put(now);
 
             Ok(())
         }
@@ -592,7 +627,8 @@ impl<T: Config> Pallet<T> {
     where
         Block::Extrinsic: Checkable<Context>,
         CheckedOf<Block::Extrinsic, Context>: Applyable,
-        ApplyableCallOf<CheckedOf<Block::Extrinsic, Context>>: IsSubType<Call<T>>,
+        T::CarrierLocator:
+            CarrierLocator<ApplyableCallOf<CheckedOf<Block::Extrinsic, Context>>, Call<T>>,
     {
         // Prevent stack overflows by limiting the depth of the extrinsic.
         let encoded = uxt.encode();
@@ -613,7 +649,7 @@ impl<T: Config> Pallet<T> {
             .ok()?;
         let call = xt.call();
 
-        let ciphertext = Self::carrier_ciphertext(IsSubType::<Call<T>>::is_sub_type(call)?)?;
+        let ciphertext = Self::carrier_ciphertext(T::CarrierLocator::locate(call)?)?;
         ShieldedTransaction::parse(ciphertext)
     }
 
@@ -624,6 +660,12 @@ impl<T: Config> Pallet<T> {
             Call::submit_encrypted { ciphertext } => Some(ciphertext.as_slice()),
             _ => None,
         }
+    }
+
+    /// The ciphertext carried by a signed outer call, wherever
+    /// [`Config::CarrierLocator`] accepts the carrier.
+    pub fn carrier_ciphertext_in(call: &<T as frame_system::Config>::RuntimeCall) -> Option<&[u8]> {
+        Self::carrier_ciphertext(T::CarrierLocator::locate(call)?)
     }
 
     pub fn is_shielded_using_current_key(key_hash: &[u8; 16]) -> bool {
@@ -671,9 +713,11 @@ impl<T: Config> Pallet<T> {
             return None;
         }
 
-        ExtrinsicOf::<Block>::decode(&mut &plaintext[..]).inspect_err(
-            |e| log::debug!(target: LOG_TARGET, "Failed to decode shielded transaction: {:?}", e),
-        ).ok()
+        <ExtrinsicOf<Block> as codec::DecodeAll>::decode_all(&mut &plaintext[..])
+            .inspect_err(|e| {
+                log::debug!(target: LOG_TARGET, "Failed to decode shielded transaction: {:?}", e)
+            })
+            .ok()
     }
 }
 

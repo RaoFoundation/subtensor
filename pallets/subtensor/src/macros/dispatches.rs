@@ -3060,15 +3060,21 @@ mod dispatches {
         /// # Events
         /// Emits `CollateralLocked` on success.
         #[pallet::call_index(144)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral())]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral()
+            .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()))]
         pub fn add_collateral(
             origin: OriginFor<T>,
             netuid: NetUid,
             hotkey: T::AccountId,
             alpha: AlphaBalance,
             limit_price: TaoBalance,
-        ) -> DispatchResult {
-            Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price)
+        ) -> DispatchResultWithPostInfo {
+            let coldkey = ensure_signed(origin.clone())?;
+            Self::with_actual_weight(
+                Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price),
+                <T as crate::pallet::Config>::WeightInfo::add_collateral()
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+            )
         }
 
         /// Sets the self-maintaining collateral floor for the signer's hotkey

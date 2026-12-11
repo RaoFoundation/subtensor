@@ -1006,9 +1006,7 @@ fn ensure_deposit_guarded_shield_valid(
     if core::ptr::eq(unwrapped, call) {
         return Ok(());
     }
-    if let RuntimeCall::MevShield(shield_call) = unwrapped
-        && let Some(ciphertext) = crate::MevShield::carrier_ciphertext(shield_call)
-    {
+    if let Some(ciphertext) = crate::MevShield::carrier_ciphertext_in(unwrapped) {
         let era_too_long = match era {
             sp_runtime::generic::Era::Immortal => true,
             sp_runtime::generic::Era::Mortal(period, _) => period > 8,
@@ -2700,6 +2698,63 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
         &descriptor,
         0
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn deposit_guarded_proxied_shield_enforces_era_cap_and_ciphertext_parse() {
+    use sp_runtime::generic::Era;
+
+    let mut valid_wire = alloc::vec![0xAB; 16];
+    valid_wire.extend_from_slice(&1088u16.to_le_bytes());
+    valid_wire.extend_from_slice(&[0xCC; 1088]);
+    valid_wire.extend_from_slice(&[0xDD; 24]);
+    valid_wire.extend_from_slice(&[0xEE; 64]);
+
+    let wrap_deposit_guard = |inner: RuntimeCall| {
+        RuntimeCall::Utility(crate::pallet_utility::Call::batch_all {
+            calls: alloc::vec![
+                RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit {
+                        max_deposit: crate::TaoBalance::new(0),
+                    }
+                ),
+                inner,
+            ],
+        })
+    };
+    let proxied_carrier =
+        |ciphertext: alloc::vec::Vec<u8>| {
+            wrap_deposit_guard(RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
+                real: AccountId::new([9; 32]).into(),
+                force_proxy_type: Some(crate::ProxyType::SmallTransfer),
+                call: Box::new(RuntimeCall::MevShield(
+                    pallet_shield::Call::submit_encrypted {
+                        ciphertext: frame_support::BoundedVec::<
+                            u8,
+                            pallet_shield::MaxEncryptedCarrier,
+                        >::truncate_from(ciphertext),
+                    },
+                )),
+            }))
+        };
+
+    let valid_proxied = proxied_carrier(valid_wire);
+    assert!(ensure_deposit_guarded_shield_valid(Era::mortal(8, 1), &valid_proxied).is_ok());
+    assert_eq!(
+        ensure_deposit_guarded_shield_valid(Era::Immortal, &valid_proxied),
+        Err(InvalidTransaction::Stale.into())
+    );
+    assert_eq!(
+        ensure_deposit_guarded_shield_valid(Era::mortal(16, 1), &valid_proxied),
+        Err(InvalidTransaction::Stale.into())
+    );
+
+    let bad_ciphertext = proxied_carrier(alloc::vec![0u8; 5]);
+    assert_eq!(
+        ensure_deposit_guarded_shield_valid(Era::mortal(8, 1), &bad_ciphertext),
+        Err(subtensor_runtime_common::CustomTransactionError::FailedShieldedTxParsing.into())
+    );
 }
 
 /// Alternative authorities must also use committed, rotating keys.

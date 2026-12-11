@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use fp_evm::{ExitError, ExitSucceed, LinearCostPrecompile, PrecompileFailure};
 
 use crate::{PrecompileExt, parse_slice};
@@ -49,7 +49,7 @@ where
             }
         })?;
 
-        if pk.verify(msg, &sig).is_ok() {
+        if pk.verify_strict(msg, &sig).is_ok() {
             buf[31] = 1u8;
         };
 

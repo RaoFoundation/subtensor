@@ -1535,3 +1535,76 @@ def test_root_claim_followup_forwards_validate_signer(fake, wallet_dir, monkeypa
         RemoveStake(ALICE_HOT, 0, 1.0, claim=False), validate_signer=validator
     )
     assert seen == [validator]
+
+
+def test_root_claim_followup_reads_and_claims_as_the_proxied_account(fake, wallet_dir, monkeypatch):
+    import asyncio
+
+    import bittensor.cli.prompt as prompt_mod
+    from bittensor.receiving import receiving_address
+    from bittensor.sp_core import CRYPTO_HASHED, Keypair
+
+    proxied = Keypair.create_from_seed(bytes([4]) * 32, CRYPTO_HASHED).public_only()
+    ctx = cli_context.AppContext(
+        network="local",
+        wallet_name="cold_b",
+        hotkey_name="default",
+        wallet_path=wallet_dir,
+        dry_run=False,
+        assume_yes=False,
+        output=Output(json_mode=False),
+    )
+    owners: list[str] = []
+    claims: list[object] = []
+
+    async def fake_claimable(_substrate, owner, _hotkey):
+        owners.append(owner)
+        return 10**9
+
+    def fake_submit(intent, **kwargs):
+        claims.append(kwargs.get("proxy_for"))
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(cli_context, "_root_claimable_rao", fake_claimable)
+    monkeypatch.setattr(ctx, "run", lambda fn: asyncio.run(fn(SimpleNamespace(_substrate=None))))
+    monkeypatch.setattr(ctx, "submit", fake_submit)
+    monkeypatch.setattr(prompt_mod, "interactive", lambda _ctx: True)
+    monkeypatch.setattr(ctx.output, "confirm", lambda *_a, **_kw: True)
+    ctx._maybe_offer_root_claim(
+        RemoveStake(ALICE_HOT, 0, 1.0, claim=False),
+        origin=receiving_address(proxied),
+        signer=wallets.open_wallet(name="cold_b", path=wallet_dir),
+        proxy_for="team-proxy",
+    )
+    assert owners == [proxied.ss58_address]
+    assert claims == ["team-proxy"]
+
+
+def test_root_unstake_offers_the_claim_through_its_proxy(fake, positions, wallet_dir, monkeypatch):
+    real = coldkey(wallet_dir, "cold_c")
+    positions[real].append((ALICE_HOT, 0, 1.0))
+    seed_live_stake(fake, positions)
+    offered: list[tuple] = []
+    monkeypatch.setattr(
+        cli_context.AppContext,
+        "_maybe_offer_root_claim",
+        lambda self, intent, **kw: offered.append((kw["origin"], kw["proxy_for"])),
+    )
+    result = invoke(
+        "--yes",
+        "--no-mev-shield",
+        "stake",
+        "remove",
+        "--netuid",
+        "0",
+        "--hotkey",
+        ALICE_HOT,
+        "--amount",
+        "0.5",
+        "-w",
+        "cold_b",
+        "--proxy-for",
+        real,
+    )
+    assert result.exit_code == 0, result.output
+    assert offered == [(real, real)]

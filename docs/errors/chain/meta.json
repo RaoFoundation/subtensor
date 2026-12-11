@@ -62,6 +62,7 @@
     "CallDisabled",
     "CallFiltered",
     "CallUnavailable",
+    "CallWeightExceeded",
     "CanNotSetRootNetworkWeights",
     "CannotAddSelfAsDelegateDependency",
     "CannotAffordLockCost",

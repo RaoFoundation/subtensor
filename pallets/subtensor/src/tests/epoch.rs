@@ -3572,7 +3572,7 @@ fn test_yuma_3_bonds_reset() {
                     if epoch == 20 {
                         let hotkey = SubtensorModule::get_hotkey_for_net_and_uid(netuid, 3)
                             .expect("Hotkey not found");
-                        let _ = SubtensorModule::do_reset_bonds(netuid.into(), &hotkey);
+                        SubtensorModule::reset_bonds_for_subnet(netuid, &hotkey);
                     }
                 }
                 21 => {
@@ -4311,5 +4311,51 @@ fn same_hotkey_across_different_netuids_is_ok() {
 
         assert!(Pallet::<Test>::is_epoch_input_state_consistent(net_a));
         assert!(Pallet::<Test>::is_epoch_input_state_consistent(net_b));
+    });
+}
+
+#[test]
+fn reset_bonds_for_subnet_removes_emptied_rows_and_skips_null_consensus() {
+    let db = <Test as frame_system::Config>::DbWeight::get();
+    // Pure constant: requires no externalities or storage reads.
+    assert_eq!(
+        SubtensorModule::reset_bonds_weight(),
+        db.reads_writes(5 + 256, 256)
+    );
+
+    new_test_ext(0).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey = U256::from(10);
+        add_network(netuid, 100, 0);
+        SubnetworkN::<Test>::insert(netuid, 3);
+        MechanismCountCurrent::<Test>::insert(netuid, MechId::from(2));
+        Uids::<Test>::insert(netuid, hotkey, 1u16);
+        SubtensorModule::set_bonds_reset(netuid, true);
+
+        let idx0 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(0));
+        let idx1 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(1));
+        Bonds::<Test>::insert(idx0, 0u16, vec![(1, 20)]);
+        Bonds::<Test>::insert(idx0, 1u16, vec![(0, 5), (1, 15)]);
+        Bonds::<Test>::insert(idx1, 0u16, vec![(1, 30)]);
+
+        // Null consensus leaves frozen Yuma bonds untouched.
+        SubtensorModule::set_epoch_consensus(netuid, EpochConsensus::Null);
+        assert_eq!(
+            SubtensorModule::reset_bonds_for_subnet(netuid, &hotkey),
+            db.reads(2)
+        );
+        assert_eq!(Bonds::<Test>::get(idx0, 0u16), vec![(1, 20)]);
+        assert_eq!(Bonds::<Test>::get(idx0, 1u16), vec![(0, 5), (1, 15)]);
+        assert_eq!(Bonds::<Test>::get(idx1, 0u16), vec![(1, 30)]);
+
+        // Yuma resets across all mechanisms and deletes rows that become empty.
+        SubtensorModule::set_epoch_consensus(netuid, EpochConsensus::Yuma);
+        assert_eq!(
+            SubtensorModule::reset_bonds_for_subnet(netuid, &hotkey),
+            db.reads_writes(5 + 2 * 3, 3)
+        );
+        assert!(!Bonds::<Test>::contains_key(idx0, 0u16));
+        assert_eq!(Bonds::<Test>::get(idx0, 1u16), vec![(0, 5)]);
+        assert!(!Bonds::<Test>::contains_key(idx1, 0u16));
     });
 }

@@ -528,6 +528,33 @@ async def test_batched_multisig_deposits_aggregate_once_by_approval_origin(proxy
     assert not (await Executor(substrate).plan(intent, wallet, shielded=True, **kwargs)).ok
 
 
+async def test_multisig_member_is_not_charged_the_group_spend():
+    from bittensor.intents.multisig import MultisigExecute
+
+    substrate = chain()
+    intent = MultisigExecute(
+        threshold=2, other_signatories=[BOB], call=Transfer(BOB, Balance.from_tao(5)).to_dict()
+    )
+    substrate.seed("System", "Account", [ALICE], {"data": {"free": INNER + CARRIER}})
+    preview = await Executor(substrate).preflight(intent, dev_wallet(), shielded=True)
+    assert not preview.blocks
+    assert preview.required_free.rao == INNER + CARRIER
+
+
+async def test_member_own_spend_beside_a_multisig_call_is_charged():
+    from bittensor.intents import Batch
+    from bittensor.intents.multisig import MultisigExecute
+
+    substrate = chain()
+    group_call = MultisigExecute(
+        threshold=2, other_signatories=[BOB], call=Transfer(BOB, Balance.from_tao(5)).to_dict()
+    )
+    intent = Batch(intents=[Transfer(BOB, Balance.from_tao(5)).to_dict(), group_call.to_dict()])
+    substrate.seed("System", "Account", [ALICE], {"data": {"free": INNER + CARRIER}})
+    preview = await Executor(substrate).preflight(intent, dev_wallet(), shielded=True)
+    assert preview.blocks
+
+
 @pytest.mark.parametrize("opening", [False, True])
 async def test_nested_multisig_does_not_reserve_unexecuted_approval_branch(opening):
     from bittensor.intents.multisig import MultisigExecute

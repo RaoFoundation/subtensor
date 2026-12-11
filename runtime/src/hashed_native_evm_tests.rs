@@ -1033,6 +1033,190 @@ fn shield_recognizes_every_wallet_mode_without_rewriting_or_rotating_it() {
     }
 }
 
+/// A carrier wrapped in exactly one `Proxy::proxy` is recognized (so the
+/// proposer unshields it, and the real's `RealPaysFee` can cover its fee), and so
+/// is it by the admission extension and the mortality cap. Deeper or other
+/// wrappers are not carriers.
+#[test]
+fn shield_recognizes_a_carrier_inside_one_proxy_only() {
+    use sp_runtime::{generic::Era, traits::TransactionExtension};
+
+    super::mldsa::with_profiles(|| {
+        let wallet = Wallet::new(Mode::Sr);
+        let mut wire = vec![0xAB; 16];
+        wire.extend_from_slice(&1088u16.to_le_bytes());
+        wire.extend_from_slice(&[0xCC; 1088]);
+        wire.extend_from_slice(&[0xDD; 24]);
+        wire.extend_from_slice(&[0xEE; 64]);
+        let carrier = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: wire.try_into().unwrap(),
+        });
+        let real = || sp_runtime::MultiAddress::Id(AccountId::new([9; 32]));
+        let proxied = |call: RuntimeCall| {
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+                real: real(),
+                force_proxy_type: Some(ProxyType::SmallTransfer),
+                call: Box::new(call),
+            })
+        };
+
+        let parsed =
+            hashed_extrinsic::shielded_transaction(wallet.sign(proxied(carrier.clone()))).unwrap();
+        assert_eq!(parsed.key_hash, [0xAB; 16]);
+        assert_eq!(parsed.aead_ct, vec![0xEE; 64]);
+
+        let not_carriers = [
+            proxied(proxied(carrier.clone())),
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced {
+                delegate: real(),
+                real: real(),
+                force_proxy_type: None,
+                call: Box::new(carrier.clone()),
+            }),
+            RuntimeCall::Utility(pallet_utility::Call::batch {
+                calls: vec![carrier.clone()],
+            }),
+            proxied(super::call()),
+        ];
+        for call in not_carriers {
+            assert!(hashed_extrinsic::shielded_transaction(wallet.sign(call)).is_none());
+        }
+
+        // Admission rejects a malformed ciphertext inside the proxy, as it does at
+        // the top level.
+        let malformed = proxied(RuntimeCall::MevShield(
+            pallet_shield::Call::submit_encrypted {
+                ciphertext: vec![0u8; 5].try_into().unwrap(),
+            },
+        ));
+        let info = malformed.get_dispatch_info();
+        assert!(
+            pallet_shield::CheckShieldedTxValidity::<Runtime>::new()
+                .validate(
+                    RuntimeOrigin::signed(wallet.account.clone()),
+                    &malformed,
+                    &info,
+                    0,
+                    (),
+                    &sp_runtime::traits::TxBaseImplication(()),
+                    sp_runtime::transaction_validity::TransactionSource::External,
+                )
+                .is_err()
+        );
+
+        // The mortality cap applies to the proxied carrier.
+        let proxied_carrier = proxied(carrier);
+        let info = proxied_carrier.get_dispatch_info();
+        assert!(
+            check_mortality::CheckMortality::<Runtime>::from(Era::Immortal)
+                .validate(
+                    RuntimeOrigin::signed(wallet.account.clone()),
+                    &proxied_carrier,
+                    &info,
+                    0,
+                    Default::default(),
+                    &sp_runtime::traits::TxBaseImplication(()),
+                    sp_runtime::transaction_validity::TransactionSource::External,
+                )
+                .is_err()
+        );
+    });
+}
+
+/// End to end: the delegate signs both the proxied carrier (nonce n) and the
+/// inner `Proxy::proxy(real, transfer)` (nonce n + 1). With `RealPaysFee` the real
+/// pays both fees and the transfer, the delegate's balance is untouched, and a
+/// narrow `SmallTransfer` grant is enough for both.
+#[test]
+fn delegate_signs_proxied_carrier_and_inner_while_real_pays_both_fees() {
+    use sp_runtime::generic::Era;
+
+    super::mldsa::with_profiles(|| {
+        let delegate = Wallet::new(Mode::Sr);
+        let real = AccountId::new([9; 32]);
+        let dest = AccountId::new([8; 32]);
+        let ed = <Runtime as pallet_balances::Config>::ExistentialDeposit::get();
+        let _ = Balances::make_free_balance_be(&real, TaoBalance::new(1_000_000_000_000));
+        let _ = Balances::make_free_balance_be(&dest, ed);
+        // The delegate holds only the existential deposit its nonce needs.
+        let _ = Balances::make_free_balance_be(&delegate.account, ed);
+        assert_ok!(Proxy::add_proxy(
+            RuntimeOrigin::signed(real.clone()),
+            delegate.account.clone().into(),
+            ProxyType::SmallTransfer,
+            0,
+        ));
+        assert_ok!(Proxy::set_real_pays_fee(
+            RuntimeOrigin::signed(real.clone()),
+            delegate.account.clone().into(),
+            true,
+        ));
+        frame_system::BlockHash::<Runtime>::insert(1, sp_core::H256::repeat_byte(1));
+
+        let sign = |call: RuntimeCall, nonce: u32| {
+            let mut ext = extra(nonce);
+            ext.0.4 = check_mortality::CheckMortality::from(Era::mortal(8, 1));
+            let payload = SignedPayload::new(call.clone(), ext.clone()).unwrap();
+            let signature = Signature::Sr25519(payload.using_encoded(|m| pair(10).sign(m)));
+            UncheckedExtrinsic::new_signed(call, delegate.account.clone().into(), signature, ext)
+        };
+        let proxied = |call: RuntimeCall| {
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+                real: real.clone().into(),
+                force_proxy_type: Some(ProxyType::SmallTransfer),
+                call: Box::new(call),
+            })
+        };
+
+        let amount = TaoBalance::new(1_000);
+        let inner = sign(
+            proxied(RuntimeCall::Balances(
+                pallet_balances::Call::transfer_keep_alive {
+                    dest: dest.clone().into(),
+                    value: amount,
+                },
+            )),
+            1,
+        );
+        // Framing only: proposer-side decryption is covered by the Shield crate.
+        let mut ciphertext = vec![0xab; 16];
+        ciphertext.extend_from_slice(&1088u16.to_le_bytes());
+        ciphertext.extend_from_slice(&[0xcc; 1088]);
+        ciphertext.extend_from_slice(&[0xdd; 24]);
+        ciphertext.extend_from_slice(&inner.encode());
+        ciphertext.extend_from_slice(&[0xee; 16]);
+        let outer = sign(
+            proxied(RuntimeCall::MevShield(
+                pallet_shield::Call::submit_encrypted {
+                    ciphertext: ciphertext.try_into().unwrap(),
+                },
+            )),
+            0,
+        );
+        assert!(hashed_extrinsic::shielded_transaction(outer.clone()).is_some());
+
+        let real_before = Balances::free_balance(&real);
+        assert_ok!(Executive::apply_extrinsic(outer).unwrap());
+        assert_eq!(
+            pallet_proxy::LastCallResult::<Runtime>::get(&real),
+            Some(Ok(()))
+        );
+        let carrier_fee = real_before.saturating_sub(Balances::free_balance(&real));
+        assert!(carrier_fee > TaoBalance::new(0));
+
+        let real_before = Balances::free_balance(&real);
+        assert_ok!(Executive::apply_extrinsic(inner).unwrap());
+        assert_eq!(
+            pallet_proxy::LastCallResult::<Runtime>::get(&real),
+            Some(Ok(()))
+        );
+        assert!(real_before.saturating_sub(Balances::free_balance(&real)) > amount);
+        assert_eq!(Balances::free_balance(&dest), ed.saturating_add(amount));
+        assert_eq!(Balances::free_balance(&delegate.account), ed);
+        assert_eq!(System::account_nonce(&delegate.account), 2);
+    });
+}
+
 #[test]
 fn staking_fee_quotes_and_charges_preserve_account_wrapper_costs() {
     use crate::transaction_payment_wrapper::{

@@ -149,25 +149,6 @@ impl ConvictionModel {
         self.individual_lock_dirty = true;
     }
 
-    pub fn set_rolled_individual_lock(
-        &mut self,
-        lock: LockState,
-        now: u64,
-        unlock_rate: u64,
-        maturity_rate: u64,
-    ) {
-        self.individual_lock = Self::roll_forward_lock(
-            lock,
-            now,
-            unlock_rate,
-            maturity_rate,
-            self.owner_lock,
-            self.perpetual_lock,
-        )
-        .0;
-        self.individual_lock_dirty = true;
-    }
-
     pub fn roll_forward(&mut self, now: u64, unlock_rate: u64, maturity_rate: u64) {
         let mut rolled_individual_lock = Self::roll_forward_lock_without_dust_cleanup(
             self.individual_lock.clone(),
@@ -230,36 +211,6 @@ impl ConvictionModel {
         let (aggregate, aggregate_dirty) = self.aggregate_mut();
         *aggregate = Self::reduce_lock(aggregate, locked_mass, conviction);
         *aggregate_dirty = true;
-    }
-
-    pub fn force_reduce_individual(&mut self, amount: AlphaBalance, now: u64) {
-        let rolled = self.individual_lock.clone();
-        let new_locked_mass = rolled.locked_mass.saturating_sub(amount);
-        let locked_mass_diff = rolled.locked_mass.saturating_sub(new_locked_mass);
-
-        let conviction_diff = if new_locked_mass.is_zero() {
-            self.individual_lock = LockState {
-                locked_mass: AlphaBalance::ZERO,
-                conviction: U64F64::saturating_from_num(0),
-                last_update: now,
-            };
-            rolled.conviction
-        } else {
-            let removed_proportion = U64F64::saturating_from_num(u64::from(amount))
-                .safe_div(U64F64::saturating_from_num(u64::from(rolled.locked_mass)));
-            let new_conviction = rolled
-                .conviction
-                .saturating_mul(U64F64::saturating_from_num(1).saturating_sub(removed_proportion));
-            self.individual_lock = LockState {
-                locked_mass: new_locked_mass,
-                conviction: new_conviction,
-                last_update: now,
-            };
-            rolled.conviction.saturating_sub(new_conviction)
-        };
-        self.individual_lock_dirty = true;
-
-        self.reduce_aggregate(locked_mass_diff, conviction_diff);
     }
 
     fn aggregate_mut(&mut self) -> (&mut LockState, &mut bool) {
@@ -742,7 +693,8 @@ impl<T: Config> Pallet<T> {
             Error::<T>::HotKeyAccountNotExists
         );
 
-        let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
+        let lockable = Self::total_coldkey_alpha_on_subnet(coldkey, netuid)
+            .saturating_sub(Self::total_miner_collateral_for_coldkey(coldkey, netuid));
         let now = Self::get_current_block_as_u64();
 
         let mut model = match Self::read_conviction_model(coldkey, netuid, now) {
@@ -754,43 +706,35 @@ impl<T: Config> Pallet<T> {
         };
         model.roll_forward(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
 
-        if model.individual_lock().locked_mass.is_zero()
-            && model.individual_lock().conviction == U64F64::saturating_from_num(0)
-        {
-            ensure!(total >= amount, Error::<T>::InsufficientStakeForLock);
+        let before = model.individual_lock().clone();
+        let new_locked_mass = u64::from(before.locked_mass)
+            .checked_add(u64::from(amount))
+            .map(AlphaBalance::from)
+            .ok_or(Error::<T>::InsufficientStakeForLock)?;
+        ensure!(
+            new_locked_mass >= AlphaBalance::from(LOCK_STATE_ZERO_THRESHOLD),
+            Error::<T>::AmountTooLow
+        );
+        ensure!(
+            lockable >= new_locked_mass,
+            Error::<T>::InsufficientStakeForLock
+        );
 
-            model.set_rolled_individual_lock(
-                LockState {
-                    locked_mass: amount,
-                    conviction: U64F64::saturating_from_num(0),
-                    last_update: now,
-                },
-                now,
-                UnlockRate::<T>::get(),
-                MaturityRate::<T>::get(),
-            );
+        let conviction_delta = if model.owner_lock {
+            U64F64::saturating_from_num(u64::from(amount))
         } else {
-            let mut lock = model.individual_lock().clone();
-            lock.locked_mass = lock.locked_mass.saturating_add(amount);
-            ensure!(
-                total >= lock.locked_mass,
-                Error::<T>::InsufficientStakeForLock
-            );
-            model.set_rolled_individual_lock(
-                lock,
-                now,
-                UnlockRate::<T>::get(),
-                MaturityRate::<T>::get(),
-            );
-        }
-
-        model.roll_forward_aggregate(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
-        model.add_to_aggregate(&LockState {
-            locked_mass: amount,
-            conviction: U64F64::saturating_from_num(0),
+            U64F64::saturating_from_num(0)
+        };
+        model.set_individual_lock(LockState {
+            locked_mass: new_locked_mass,
+            conviction: before.conviction.saturating_add(conviction_delta),
             last_update: now,
         });
-        model.roll_forward_aggregate(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
+        model.add_to_aggregate(&LockState {
+            locked_mass: amount,
+            conviction: conviction_delta,
+            last_update: now,
+        });
         Self::save_conviction_model(coldkey, netuid, hotkey, model);
 
         Self::deposit_event(Event::StakeLocked {
@@ -801,18 +745,6 @@ impl<T: Config> Pallet<T> {
         });
 
         Ok(())
-    }
-
-    /// Reduces the coldkey lock by a specified alpha amount and the coldkey conviction
-    /// proportionally.
-    pub fn force_reduce_lock(coldkey: &T::AccountId, netuid: NetUid, amount: AlphaBalance) {
-        let now = Self::get_current_block_as_u64();
-        if let Some((hotkey, mut model)) = Self::read_conviction_model(coldkey, netuid, now) {
-            model.roll_forward(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
-            model.roll_forward_aggregate(now, UnlockRate::<T>::get(), MaturityRate::<T>::get());
-            model.force_reduce_individual(amount, now);
-            Self::save_conviction_model(coldkey, netuid, &hotkey, model);
-        }
     }
 
     /// Rolls the lock forward to now and persists it if the locked mass is zero. This is used when we want to
@@ -1678,6 +1610,10 @@ impl<T: Config> Pallet<T> {
                     Self::is_perpetual_lock(coldkey, netuid),
                 )
                 .0;
+                ensure!(
+                    removed.is_zero() || removed.locked_mass.is_zero() || !lock.is_zero(),
+                    Error::<T>::AmountTooLow
+                );
 
                 Lock::<T>::remove((coldkey.clone(), netuid, origin_hotkey.clone()));
                 Self::maybe_remove_locking_coldkey(&origin_hotkey, netuid, coldkey);
@@ -1844,8 +1780,9 @@ impl<T: Config> Pallet<T> {
                 last_update: now,
             });
 
-        // Calculate available stake by subtracting locked_mass from total alpha.
-        let unavailable = source_lock.locked_mass;
+        // Exclude both locked mass and bonded miner collateral from transferable free stake.
+        let collateral = Self::total_miner_collateral_for_coldkey(origin_coldkey, netuid);
+        let unavailable = source_lock.locked_mass.saturating_add(collateral);
         let available_stake = total_alpha.saturating_sub(unavailable);
 
         // Reduce remaining_to_transfer by min(remaining_to_transfer, available stake)
@@ -1906,6 +1843,7 @@ impl<T: Config> Pallet<T> {
             Self::ensure_can_receive_locked_alpha(destination_coldkey, locked_transfer)?;
         }
 
+        let source_emptied = source_lock.locked_mass.is_zero();
         source_lock = ConvictionModel::roll_forward_lock(
             source_lock,
             now,
@@ -1924,6 +1862,15 @@ impl<T: Config> Pallet<T> {
             Self::is_perpetual_lock(destination_coldkey, netuid),
         )
         .0;
+
+        if !destination_consented_to_locked_alpha && !locked_transfer.is_zero() {
+            let min_mass = AlphaBalance::from(LOCK_STATE_ZERO_THRESHOLD);
+            ensure!(
+                destination_lock.locked_mass >= min_mass
+                    && (source_emptied || source_lock.locked_mass >= min_mass),
+                Error::<T>::AmountTooLow
+            );
+        }
 
         // Upsert updated locks (only once per this fn) even if there were no updates because
         // of roll-forward
