@@ -1603,7 +1603,8 @@ pub mod pallet {
         T::InitialColdkeySwapReannouncementDelay::get()
     }
 
-    /// Default value for applying pending items (e.g. childkeys).
+    /// Default ceiling for pending-item cooldowns (legacy childkey cooldown storage).
+    /// Childkey scheduling uses `min(PendingChildKeyCooldown, subnet tempo)`.
     #[pallet::type_value]
     pub fn DefaultPendingCooldown<T: Config>() -> u64 {
         prod_or_fast!(7_200, 15)
@@ -4383,14 +4384,20 @@ pub mod pallet {
     #[pallet::storage]
     pub type HasMigrationRun<T: Config> = StorageMap<_, Identity, Vec<u8>, bool, ValueQuery>;
 
-    /// Default value for pending childkey cooldown (settable by root).
-    /// Uses the same value as DefaultPendingCooldown for consistency.
+    /// Default for `PendingChildKeyCooldown`.
+    ///
+    /// Scheduling uses `min(PendingChildKeyCooldown, get_tempo(netuid))`, so this
+    /// default (typically 7_200) yields a one-tempo delay unless root shortens it.
     #[pallet::type_value]
     pub fn DefaultPendingChildKeyCooldown<T: Config>() -> u64 {
         DefaultPendingCooldown::<T>::get()
     }
 
-    /// Storage value for pending childkey cooldown, settable by root.
+    /// Pending-childkey cooldown ceiling (blocks), settable by root.
+    ///
+    /// Still readable via RPC / EVM. Scheduling delay is
+    /// `min(this value, subnet tempo)` so production (7_200) tracks one tempo,
+    /// while root can shorten the delay (including to 0 for tests).
     #[pallet::storage]
     pub type PendingChildKeyCooldown<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultPendingChildKeyCooldown<T>>;

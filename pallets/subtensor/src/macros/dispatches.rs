@@ -1848,7 +1848,11 @@ mod dispatches {
             Self::do_burn_alpha(origin, hotkey, amount, netuid).map(|_| ())
         }
 
-        /// Sets the pending childkey cooldown (in blocks). Root only.
+        /// Sets the pending childkey cooldown ceiling (in blocks). Root only.
+        ///
+        /// Scheduling delay is `min(cooldown, subnet tempo)`. Values at or above
+        /// tempo (including the default 7_200) yield a one-tempo activation delay;
+        /// smaller values shorten it (0 disables the delay, used in tests).
         #[pallet::call_index(109)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::set_pending_childkey_cooldown())]
         pub fn set_pending_childkey_cooldown(

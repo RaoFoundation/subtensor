@@ -2735,18 +2735,10 @@ fn test_do_set_child_registration_disabled() {
     });
 }
 
-// 60: Test set_children rate limiting - Fail then succeed
-// This test ensures that an immediate second `set_children` transaction fails due to rate limiting:
-// - Sets up a network and registers a hotkey
-// - Performs a `set_children` transaction
-// - Attempts a second `set_children` transaction immediately
-// - Verifies that the second transaction fails with `TxRateLimitExceeded`
-// Then the rate limit period passes and the second transaction succeeds
-// - Steps blocks for the rate limit period
-// - Attempts the second transaction again and verifies it succeeds
-// SKIP_WASM_BUILD=1 RUST_LOG=debug cargo test --package pallet-subtensor --lib -- tests::children::test_set_children_rate_limit_fail_then_succeed --exact --show-output --nocapture
+// 60: Test set_children has no call rate limit — consecutive schedules succeed.
+// SKIP_WASM_BUILD=1 RUST_LOG=debug cargo test --package pallet-subtensor --lib -- tests::children::test_set_children_no_rate_limit_consecutive_calls --exact --show-output --nocapture
 #[test]
-fn test_set_children_rate_limit_fail_then_succeed() {
+fn test_set_children_no_rate_limit_consecutive_calls() {
     new_test_ext(1).execute_with(|| {
         let coldkey = U256::from(1);
         let hotkey = U256::from(2);
@@ -2758,41 +2750,35 @@ fn test_set_children_rate_limit_fail_then_succeed() {
         // Add network and register hotkey
         add_network(netuid, tempo, 0);
         register_ok_neuron(netuid, hotkey, coldkey, 0);
+        StakeThreshold::<Test>::put(0);
 
-        // First set_children transaction
-        mock_set_children(&coldkey, &hotkey, netuid, &[(100, child)]);
-
-        // Immediate second transaction should fail due to rate limit
-        assert_noop!(
-            SubtensorModule::do_schedule_children(
-                RuntimeOrigin::signed(coldkey),
-                hotkey,
-                netuid,
-                vec![(100, child2)]
-            ),
-            Error::<Test>::TxRateLimitExceeded
+        // First schedule
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(coldkey),
+            hotkey,
+            netuid,
+            vec![(100, child)]
+        ));
+        assert_eq!(
+            PendingChildKeys::<Test>::get(netuid, hotkey).0,
+            vec![(100, child)]
         );
 
-        // Verify first children assignment remains
-        let children = SubtensorModule::get_children(&hotkey, netuid);
-        assert_eq!(children, vec![(100, child)]);
-
-        // Try again after rate limit period has passed
-        // Check rate limit
-        let limit = TransactionType::SetChildren.rate_limit_on_subnet::<Test>(netuid);
-
-        // Step that many blocks
-        step_block(limit as u16);
-
-        // Verify rate limit passes
-        assert!(TransactionType::SetChildren.passes_rate_limit_on_subnet::<Test>(&hotkey, netuid));
-
-        // Try again
-        mock_set_children(&coldkey, &hotkey, netuid, &[(100, child2)]);
-
-        // Verify children assignment has changed
-        let children = SubtensorModule::get_children(&hotkey, netuid);
-        assert_eq!(children, vec![(100, child2)]);
+        // Immediate second schedule must succeed (no 150-block rate limit).
+        assert_eq!(
+            TransactionType::SetChildren.rate_limit_on_subnet::<Test>(netuid),
+            0
+        );
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(coldkey),
+            hotkey,
+            netuid,
+            vec![(100, child2)]
+        ));
+        assert_eq!(
+            PendingChildKeys::<Test>::get(netuid, hotkey).0,
+            vec![(100, child2)]
+        );
     });
 }
 
@@ -4208,8 +4194,6 @@ fn test_dividend_distribution_with_children_same_coldkey_owner() {
 #[test]
 fn test_pending_cooldown_as_expected() {
     let curr_block = 1;
-    // TODO: Fix when CHK splitting patched
-    // let expected_cooldown = prod_or_fast!(7200, 15);
 
     new_test_ext(curr_block).execute_with(|| {
         let coldkey = U256::from(1);
@@ -4219,10 +4203,10 @@ fn test_pending_cooldown_as_expected() {
         let netuid = NetUid::from(1);
         let proportion1: u64 = 1000;
         let proportion2: u64 = 2000;
-        let expected_cooldown = PendingChildKeyCooldown::<Test>::get();
+        let tempo = 13u16;
 
         // Add network and register hotkey
-        add_network(netuid, 13, 0);
+        add_network(netuid, tempo, 0);
         register_ok_neuron(netuid, hotkey, coldkey, 0);
 
         // Set multiple children
@@ -4233,13 +4217,69 @@ fn test_pending_cooldown_as_expected() {
             &[(proportion1, child1), (proportion2, child2)],
         );
 
-        // Verify pending map
+        // Verify pending map uses one subnet tempo when the global ceiling is larger.
+        let expected_delay = PendingChildKeyCooldown::<Test>::get()
+            .min(u64::from(SubtensorModule::get_tempo(netuid)));
+        assert_eq!(expected_delay, u64::from(tempo));
         let pending_children = PendingChildKeys::<Test>::get(netuid, hotkey);
         assert_eq!(
             pending_children.0,
             vec![(proportion1, child1), (proportion2, child2)]
         );
-        assert_eq!(pending_children.1, curr_block + expected_cooldown);
+        assert_eq!(pending_children.1, curr_block + expected_delay);
+    });
+}
+
+/// Scheduled childkeys activate after one subnet tempo, not after 7,200 blocks.
+#[test]
+fn test_childkey_activates_after_one_tempo_not_7200() {
+    new_test_ext(1).execute_with(|| {
+        let coldkey = U256::from(1);
+        let parent = U256::from(2);
+        let child = U256::from(3);
+        let netuid = NetUid::from(1);
+        let tempo = 13u16;
+        let proportion: u64 = 1000;
+
+        add_network(netuid, tempo, 0);
+        register_ok_neuron(netuid, parent, coldkey, 0);
+        StakeThreshold::<Test>::put(0);
+
+        let schedule_block = SubtensorModule::get_current_block_as_u64();
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(coldkey),
+            parent,
+            netuid,
+            vec![(proportion, child)],
+        ));
+
+        let cool_down_block = PendingChildKeys::<Test>::get(netuid, parent).1;
+        assert_eq!(
+            cool_down_block,
+            schedule_block.saturating_add(u64::from(tempo))
+        );
+        // Must not be the old 24h / 7,200-block default.
+        assert_ne!(cool_down_block, schedule_block.saturating_add(7_200));
+        assert!(SubtensorModule::get_children(&parent, netuid).is_empty());
+
+        // At the cool-down block itself, pending children are not yet applied
+        // (`cool_down_block < current_block` is required).
+        System::set_block_number(cool_down_block);
+        SubtensorModule::do_set_pending_children(netuid);
+        assert!(
+            PendingChildKeys::<Test>::contains_key(netuid, parent),
+            "must still be pending at cool_down_block"
+        );
+        assert!(SubtensorModule::get_children(&parent, netuid).is_empty());
+
+        // One block later (tempo + 1 from schedule), activation succeeds.
+        System::set_block_number(cool_down_block.saturating_add(1));
+        SubtensorModule::do_set_pending_children(netuid);
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, parent));
+        assert_eq!(
+            SubtensorModule::get_children(&parent, netuid),
+            vec![(proportion, child)]
+        );
     });
 }
 

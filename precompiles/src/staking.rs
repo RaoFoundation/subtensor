@@ -1492,6 +1492,8 @@ where
         .collect())
     }
 
+    /// Returns the global pending-childkey cooldown ceiling (blocks).
+    /// Actual activation delay is `min(this value, subnet tempo)`.
     #[precompile::public("getPendingChildKeyCooldown()")]
     #[precompile::view]
     fn get_pending_childkey_cooldown(handle: &mut impl PrecompileHandle) -> EvmResult<u64> {
