@@ -335,14 +335,23 @@ impl<T: Config> Pallet<T> {
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
-        if outstanding == 0 {
-            crate::ShortSettlePrice::<T>::remove(netuid);
-            crate::ShortSettleAlpha::<T>::remove(netuid);
-        }
+        // Keep the freeze snapshot while any long (or short) remains open.
+        Self::drop_idle_settle_snapshot(netuid);
         Self::drop_idle_debt_index(netuid);
         Self::release_short_share(netuid, pos.proceeds, pos.lifted_tao);
         if residual > 0 {
             ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
+        }
+    }
+
+    /// Drops the dissolution settle snapshot of `netuid` when the subnet has no open
+    /// short and no open long left.
+    pub(crate) fn drop_idle_settle_snapshot(netuid: NetUid) {
+        if SyntheticOutstanding::<T>::get(netuid) == 0
+            && crate::LongLiftTotal::<T>::get(netuid) == 0
+        {
+            crate::ShortSettlePrice::<T>::remove(netuid);
+            crate::ShortSettleAlpha::<T>::remove(netuid);
         }
     }
 

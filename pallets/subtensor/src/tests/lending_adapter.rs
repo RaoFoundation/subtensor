@@ -507,7 +507,7 @@ fn a_runtime_with_no_lending_admits_every_swap_and_settles_nothing() {
     );
     assert_eq!(
         <() as LendingInterface<U256>>::on_dissolve(NetUid::from(1), 1_000),
-        (Weight::zero(), 0)
+        (Weight::zero(), 0, 0)
     );
 }
 

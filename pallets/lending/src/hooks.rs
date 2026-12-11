@@ -136,9 +136,13 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             .saturating_add(Self::rekey_weight(T::MaxPositionsPerHolder::get()))
     }
 
-    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128) {
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128, u128) {
         let done = Self::dissolve_positions(netuid, counted_alpha);
-        (Self::dissolution_weight(&done), done.returned_alpha)
+        (
+            Self::dissolution_weight(&done),
+            done.returned_alpha,
+            done.unabsorbed_alpha,
+        )
     }
 
     /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`

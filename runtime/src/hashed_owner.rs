@@ -14,7 +14,8 @@ impl pallet_subtensor::HotkeyOwnerPolicy<AccountId> for HashedHotkeyOwnerPolicy 
 
     fn allows_coldkey_swap(old: &AccountId, new: &AccountId) -> bool {
         // This preserves all existing owner relationships without enumerating
-        // their hotkeys. Registration also rejects a weaker preexisting owner.
+        // their hotkeys. Registration no longer rejects a classical preexisting
+        // owner of an ML-DSA hotkey; coldkey-swap strength is still enforced here.
         compatible_authority(old, new)
     }
 

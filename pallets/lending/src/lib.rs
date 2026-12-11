@@ -282,15 +282,16 @@ pub mod pallet {
     #[pallet::storage]
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// The slow average unclamped spot price used by a subnet's shorts at dissolution.
+    /// The slow average unclamped spot price used at dissolution for shorts and longs.
     /// Seeded from [`ShortSlowPrice`] when that average is already populated, else from the
     /// live pool spot (`spot_price`), never from the emission-clamped `SubnetMovingPrice`,
-    /// then stepped with the same factor as that moving price while shorts remain open.
+    /// then stepped with the same factor as that moving price while any position remains
+    /// open; frozen while the subnet is dissolving.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
     /// The slow average `SubnetAlphaIn` reserve used with `ShortSettlePrice` to price each
-    /// short's own buy-back at dissolution, without other shorts' slippage.
+    /// short's own buy-back and each long's simulated debt sale at dissolution.
     #[pallet::storage]
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 

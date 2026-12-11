@@ -641,11 +641,13 @@ pub trait LendingInterface<AccountId> {
     /// with the lifted TAO of the longs counted in it, less the long's debt. The hook pays
     /// that to the holder and lowers `SubnetTAO` by what it paid out.
     ///
-    /// Returns the weight it used (a line in the positions of the subnet) and the lifted
-    /// alpha to count back into the cleanup's split. The latter is zero on a legacy subnet,
-    /// whose count excludes the pool's own alpha. The caller charges the weight in full
-    /// ([`Pallet::charge_in_full`]). A subnet with no position costs a few reads and writes.
-    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128);
+    /// Returns the weight it used (a line in the positions of the subnet), the lifted
+    /// alpha to count back into the cleanup's split, and any unabsorbed interest excess to
+    /// debit from that count. The returned alpha is zero on a legacy subnet, whose count
+    /// excludes the pool's own alpha; the debit is likewise zero there. The caller charges
+    /// the weight in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
+    /// few reads and writes.
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128, u128);
     /// Whether an open long of `coldkey`, of either kind, took its collateral from the
     /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
     /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
@@ -673,8 +675,8 @@ impl<AccountId> LendingInterface<AccountId> for () {
         Weight::zero()
     }
 
-    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
-        (Weight::zero(), 0)
+    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128, u128) {
+        (Weight::zero(), 0, 0)
     }
 
     fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {

@@ -90,11 +90,15 @@ fn karl_legs(
     (alpha_for_debt, equity, pool_bound)
 }
 
-fn protocol_of(lifted_alpha: u64, pool_bound: u64, already: u64, counts_pool: bool) -> u64 {
+fn protocol_of(lifted_alpha: u64, pool_bound: u64, already: u64, counts_pool: bool) -> (u64, u64) {
     let total = already.saturating_add(pool_bound);
     let excess = total.saturating_sub(lifted_alpha);
     let kept = pool_bound.saturating_sub(excess.min(pool_bound));
-    if counts_pool { kept } else { 0 }
+    let unabsorbed = already.saturating_sub(lifted_alpha);
+    (
+        if counts_pool { kept } else { 0 },
+        if counts_pool { unabsorbed } else { 0 },
+    )
 }
 
 /// Final TAO wealth after opening a long and either closing just before the flag
@@ -208,7 +212,7 @@ fn post_june_counts_protocol_alpha_and_pre_june_counts_none() {
         assert!(alpha_for_debt > 0 && equity > 0);
         assert!(SubtensorModule::dissolution_counts_pool_alpha(netuid));
         let already = LongInterestAlphaSold::<Test>::get((netuid, Side::Long, alice()));
-        let protocol = protocol_of(pos.lifted_alpha, pool_bound, already, true);
+        let (protocol, _unabsorbed) = protocol_of(pos.lifted_alpha, pool_bound, already, true);
         assert_eq!(protocol, pos.lifted_alpha);
 
         flag(netuid);
@@ -230,7 +234,10 @@ fn post_june_counts_protocol_alpha_and_pre_june_counts_none() {
         let (price, alpha) = settle_snapshot(netuid);
         let (_, _, pool_bound) = karl_legs(&pos, price, alpha);
         let already = LongInterestAlphaSold::<Test>::get((netuid, Side::Long, alice()));
-        assert_eq!(protocol_of(pos.lifted_alpha, pool_bound, already, false), 0);
+        assert_eq!(
+            protocol_of(pos.lifted_alpha, pool_bound, already, false),
+            (0, 0)
+        );
 
         flag(netuid);
         System::reset_events();
@@ -483,7 +490,7 @@ fn with_lifts_is_the_pot_alone_and_shares_use_equity() {
         let pos = long(alice(), netuid).unwrap();
         let (price, alpha) = settle_snapshot(netuid);
         let (_alpha_for_debt, equity, pool_bound) = karl_legs(&pos, price, alpha);
-        let protocol = protocol_of(pos.lifted_alpha, pool_bound, 0, true);
+        let (protocol, _unabsorbed) = protocol_of(pos.lifted_alpha, pool_bound, 0, true);
         flag(netuid);
         let pot = SubnetTAO::<Test>::get(netuid).to_u64();
         let counted = counted_alpha(netuid);

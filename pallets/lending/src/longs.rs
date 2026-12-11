@@ -516,20 +516,23 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Pool-bound alpha that survives the excess cap at dissolution: interest already
-    /// returned plus `pool_bound`, capped at `lifted_alpha`. The burned remainder is
-    /// excluded from the pot split (Karl / Jacob, 2026-12-10–11). Also clears the
-    /// interest book and emits [`Event::LongAlphaSqueezeBurned`] when anything is excluded.
+    /// returned plus `pool_bound`, capped at `lifted_alpha`. Returns `(kept, unabsorbed)`
+    /// where `unabsorbed = already.saturating_sub(lifted_alpha)` is the part of prior
+    /// interest restores that already exceeded the lift and must be debited from the
+    /// cleanup counted alpha (post-June). Emits [`Event::LongAlphaSqueezeBurned`] with
+    /// the full excess and clears the interest book.
     pub(crate) fn long_dissolution_protocol_alpha(
         netuid: NetUid,
         who: &T::AccountId,
         side: Side,
         lifted_alpha: u64,
         pool_bound: u64,
-    ) -> u64 {
+    ) -> (u64, u64) {
         let already = LongInterestAlphaSold::<T>::take((netuid, side, who));
         let total = already.saturating_add(pool_bound);
         let excess = restoration_excess(total, lifted_alpha);
         let kept = pool_bound.saturating_sub(excess.min(pool_bound));
+        let unabsorbed = already.saturating_sub(lifted_alpha);
         if excess > 0 {
             Self::deposit_event(Event::LongAlphaSqueezeBurned {
                 who: who.clone(),
@@ -537,7 +540,7 @@ impl<T: Config> Pallet<T> {
                 alpha: excess,
             });
         }
-        kept
+        (kept, unabsorbed)
     }
 
     /// Returns `alpha` of the collateral of a long, of either kind, to a stake of its
@@ -589,6 +592,7 @@ impl<T: Config> Pallet<T> {
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
         Self::lower_lift_total(netuid, pos.lifted_tao);
         Self::lower_collateral_total(netuid, pos.collateral);
+        Self::drop_idle_settle_snapshot(netuid);
         Self::drop_idle_debt_index(netuid);
     }
 
