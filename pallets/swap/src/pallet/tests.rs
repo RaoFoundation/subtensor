@@ -1269,3 +1269,151 @@ fn test_swap_storage_cleanup_is_wired_and_cleanup_only() {
         assert!(HasMigrationRun::<Test>::get(migration_name));
     });
 }
+
+// PROTECTED_REGRESSION: a fixed-point underflow on a skewed pool must not fill a buy above its limit price; changes require explicit human approval.
+#[test]
+fn test_skewed_buy_underflow_does_not_bypass_limit_price() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        let tao_reserve = 100_000_000_000_u64;
+        let alpha_reserve = 100_000_000_000_u64;
+        TaoReserve::set_mock_reserve(netuid, TaoBalance::from(tao_reserve));
+        AlphaReserve::set_mock_reserve(netuid, AlphaBalance::from(alpha_reserve));
+
+        // w2 = 0.95, w1 = 0.05 -> w2 / w1 = 19; 10x input underflows exp_quote_base to 0.
+        let skewed = Balancer::new(Perquintill::from_rational(95u128, 100u128)).unwrap();
+        assert_eq!(
+            skewed.exp_quote_base(tao_reserve, tao_reserve * 10),
+            U64F64::from_num(0)
+        );
+        SwapBalancer::<Test>::insert(netuid, skewed.clone());
+        PalSwapInitialized::<Test>::insert(netuid, true);
+
+        let spot = Pallet::<Test>::current_price(netuid);
+        let limit_price = spot * U64F64::from_num(2);
+        let res = Pallet::<Test>::do_swap(
+            netuid,
+            GetAlphaForTao::with_amount(tao_reserve * 1_000),
+            limit_price,
+            false,
+            false,
+        )
+        .unwrap();
+
+        let expected_net = skewed.calculate_quote_delta_in(spot, limit_price, tao_reserve);
+        assert_abs_diff_eq!(res.amount_paid_in.to_u64(), expected_net, epsilon = 2);
+        assert!(res.amount_paid_in.to_u64() + res.fee_paid.to_u64() < tao_reserve);
+        assert!(alpha_reserve - res.amount_paid_out.to_u64() >= MinimumReserves::get().get());
+        let post_price = skewed.calculate_price(
+            alpha_reserve - res.amount_paid_out.to_u64(),
+            tao_reserve + res.amount_paid_in.to_u64(),
+        );
+        assert!(post_price <= limit_price + U64F64::from_num(0.001));
+    });
+}
+
+// PROTECTED_REGRESSION: a swap must never drain a reserve to zero and disable the pool; changes require explicit human approval.
+#[test]
+fn test_swap_prevents_zero_reserve_and_rolls_back_on_error() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1);
+        let min_res = MinimumReserves::get().get();
+
+        // Skewed buy and sell whose exp_scaled underflows to 0 round output down to reserve - 1
+        // so reserves never reach 0 and 1000x limit-probe calls succeed on skewed pools too.
+        for (is_buy, quote_pct) in [(true, 95u128), (false, 5u128)] {
+            let reserve = 100_000_000_000_u64;
+            TaoReserve::set_mock_reserve(netuid, TaoBalance::from(reserve));
+            AlphaReserve::set_mock_reserve(netuid, AlphaBalance::from(reserve));
+            SwapBalancer::<Test>::insert(
+                netuid,
+                Balancer::new(Perquintill::from_rational(quote_pct, 100u128)).unwrap(),
+            );
+            PalSwapInitialized::<Test>::insert(netuid, true);
+
+            for simulate in [false, true] {
+                if is_buy {
+                    let res = Pallet::<Test>::do_swap(
+                        netuid,
+                        GetAlphaForTao::with_amount(reserve * 1_000),
+                        U64F64::from_bits(u128::MAX),
+                        false,
+                        simulate,
+                    )
+                    .unwrap();
+                    assert_eq!(res.amount_paid_out.to_u64(), reserve - 1);
+                } else {
+                    let res = Pallet::<Test>::do_swap(
+                        netuid,
+                        GetTaoForAlpha::with_amount(reserve * 1_000),
+                        U64F64::from_num(0),
+                        false,
+                        simulate,
+                    )
+                    .unwrap();
+                    assert_eq!(res.amount_paid_out.to_u64(), reserve - 1);
+                }
+            }
+        }
+
+        // Balanced 50/50 1000x probe (as used by get_max_amount_add/remove) leaves >= 1 and succeeds.
+        TaoReserve::set_mock_reserve(netuid, TaoBalance::from(500_000_000_u64));
+        AlphaReserve::set_mock_reserve(netuid, AlphaBalance::from(500_000_000_u64));
+        SwapBalancer::<Test>::insert(netuid, Balancer::default());
+        let probe = Pallet::<Test>::do_swap(
+            netuid,
+            GetTaoForAlpha::with_amount(500_000_000_u64 * 1_000),
+            U64F64::from_num(0),
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(500_000_000_u64 - probe.amount_paid_out.to_u64() >= 1);
+
+        // Zero-input swap on a zero-input-reserve pool returns (0, 0, 0).
+        assert_eq!(
+            Balancer::default().exp_base_quote(0, 0),
+            U64F64::from_num(1)
+        );
+        assert_eq!(
+            Balancer::default().exp_quote_base(0, 0),
+            U64F64::from_num(1)
+        );
+        TaoReserve::set_mock_reserve(netuid, TaoBalance::ZERO);
+        AlphaReserve::set_mock_reserve(netuid, AlphaBalance::from(min_res * 10));
+        let zero_in = Pallet::<Test>::do_swap(
+            netuid,
+            GetAlphaForTao::with_amount(0u64),
+            U64F64::from_bits(u128::MAX),
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                zero_in.amount_paid_in,
+                zero_in.amount_paid_out,
+                zero_in.fee_paid
+            ),
+            (TaoBalance::ZERO, AlphaBalance::ZERO, TaoBalance::ZERO)
+        );
+
+        // Failing swap on an uninitialized pool rolls back PalSwapInitialized and SwapBalancer.
+        let fresh = NetUid::from(99);
+        TaoReserve::set_mock_reserve(fresh, TaoBalance::from(1_000_u64));
+        AlphaReserve::set_mock_reserve(fresh, AlphaBalance::from(1_000_u64));
+        assert!(!PalSwapInitialized::<Test>::contains_key(fresh));
+        assert_noop!(
+            Pallet::<Test>::do_swap(
+                fresh,
+                GetAlphaForTao::with_amount(100_u64),
+                U64F64::from_num(0),
+                false,
+                false,
+            ),
+            Error::<Test>::PriceLimitExceeded
+        );
+        assert!(!PalSwapInitialized::<Test>::contains_key(fresh));
+        assert!(!SwapBalancer::<Test>::contains_key(fresh));
+    });
+}

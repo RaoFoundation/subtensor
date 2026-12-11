@@ -32,7 +32,6 @@ where
     /// `convert_deltas` runs a 256-bit bignum pow, by far the most expensive part of a
     /// swap, so the full-fill execution reuses this instead of recomputing it.
     requested_delta_out: PaidOut,
-    final_price: U64F64,
     fee: PaidIn,
 
     _phantom: PhantomData<(T, PaidIn, PaidOut)>,
@@ -72,34 +71,30 @@ where
             current_price,
             delta_in: PaidIn::ZERO,
             requested_delta_out,
-            final_price: target_price,
             fee,
             _phantom: PhantomData,
         }
     }
 
     /// Execute the swap step and return the result
-    pub(crate) fn execute(&mut self) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
+    pub(crate) fn execute(
+        &mut self,
+        reserve_out: PaidOut,
+    ) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
         self.determine_action();
-        self.process_swap()
+        self.process_swap(reserve_out)
     }
 
     /// Determine the appropriate action for this swap step
     fn determine_action(&mut self) {
-        let mut recalculate_fee = false;
-
-        // Calculate the stopping price: The price at which we either reach the limit price,
+        // Calculate the stopping price: the price at which we either reach the limit price,
         // or exchange the full amount.
-        if Self::price_is_closer(&self.target_price, &self.limit_price) {
-            // Case 1. target_quantity is the lowest, execute in full
-            self.final_price = self.target_price;
-            self.delta_in = self.requested_delta_in;
+        self.delta_in = if Self::price_is_closer(&self.target_price, &self.limit_price) {
+            self.requested_delta_in
         } else {
-            // Case 2. lim_quantity is the lowest
-            self.final_price = self.limit_price;
-            self.delta_in = Self::delta_in(self.netuid, self.current_price, self.limit_price);
-            recalculate_fee = true;
-        }
+            Self::delta_in(self.netuid, self.current_price, self.limit_price)
+                .min(self.requested_delta_in)
+        };
 
         log::trace!("\tCurrent Price    : {}", self.current_price);
         log::trace!("\tTarget Price     : {}", self.target_price);
@@ -107,8 +102,8 @@ where
         log::trace!("\tDelta In         : {}", self.delta_in);
 
         // Because on step creation we calculate fee off the total amount, we might need to
-        // recalculate it in case if we hit the limit price.
-        if recalculate_fee {
+        // recalculate it in case we hit the limit price.
+        if self.delta_in < self.requested_delta_in {
             let u16_max = U64F64::saturating_from_num(u16::MAX);
             let fee_rate = if self.drop_fees {
                 U64F64::saturating_from_num(0)
@@ -124,23 +119,30 @@ where
     }
 
     /// Process a single step of a swap
-    fn process_swap(&self) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
+    fn process_swap(
+        &self,
+        reserve_out: PaidOut,
+    ) -> Result<SwapStepResult<PaidIn, PaidOut>, Error<T>> {
         // Convert amounts, actual swap happens here. The full-fill case (limit price not
         // hit) reuses the output computed at construction; only a limit-clamped partial
         // fill pays for a second conversion.
-        let delta_out = if self.delta_in == self.requested_delta_in {
-            self.requested_delta_out
+        let (delta_out, fee_to_block_author) = if self.delta_in.is_zero() {
+            (PaidOut::ZERO, PaidIn::ZERO)
         } else {
-            Self::convert_deltas(self.netuid, self.delta_in)
+            let mut delta_out = if self.delta_in == self.requested_delta_in {
+                self.requested_delta_out
+            } else {
+                Self::convert_deltas(self.netuid, self.delta_in)
+            };
+            // A finite Balancer swap mathematically leaves strictly positive output reserve;
+            // when fixed-point power underflows to 0, round output down in the pool's favor.
+            if delta_out >= reserve_out {
+                delta_out = reserve_out.saturating_sub(PaidOut::from(1));
+            }
+            ensure!(!delta_out.is_zero(), Error::<T>::ReservesTooLow);
+            (delta_out, self.fee)
         };
         log::trace!("\tDelta Out        : {delta_out}");
-        let mut fee_to_block_author = 0.into();
-        if !self.delta_in.is_zero() {
-            ensure!(!delta_out.is_zero(), Error::<T>::ReservesTooLow);
-
-            // 100% of swap fees to to block builder
-            fee_to_block_author = self.fee;
-        }
 
         Ok(SwapStepResult {
             fee_paid: self.fee,

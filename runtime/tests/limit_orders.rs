@@ -453,6 +453,50 @@ fn limit_buy_order_executes_and_stakes_alpha() {
     });
 }
 
+// PROTECTED_REGRESSION: relayed limit orders must reject small-order makers before authorizing any spend; changes require explicit human approval.
+#[test]
+fn relayed_orders_reject_small_order_maker_without_spending_funds() {
+    new_test_ext().execute_with(|| {
+        let netuid = NetUid::from(1u16);
+        let maker = AccountId::new([0; 32]);
+        let relayer = Sr25519Keyring::Charlie.to_account_id();
+        setup_subnet(netuid);
+        fund_account(&maker);
+
+        let order = VersionedOrder::V1(Order {
+            signer: maker,
+            hotkey: Sr25519Keyring::Bob.to_account_id(),
+            netuid,
+            order_type: OrderType::LimitBuy,
+            amount: min_default_stake().into(),
+            limit_price: u64::MAX,
+            expiry: u64::MAX,
+            fee_rate: Perbill::zero(),
+            fee_recipient: relayer.clone(),
+            relayer: None,
+            max_slippage: None,
+            chain_id: 0,
+            partial_fills_enabled: false,
+        });
+        let signature = sp_core::ed25519::Pair::from_seed(&[42; 32]).sign(b"unrelated message");
+        let orders = make_order_batch(vec![SignedOrder {
+            order,
+            signature: MultiSignature::Ed25519(signature).into(),
+            partial_fill: None,
+        }]);
+        let origin = RuntimeOrigin::signed(relayer);
+
+        assert_noop!(
+            LimitOrders::execute_orders(origin.clone(), orders.clone(), true),
+            pallet_limit_orders::Error::<Runtime>::OrderSignerFrozen
+        );
+        assert_noop!(
+            LimitOrders::execute_batched_orders(origin, netuid, orders),
+            pallet_limit_orders::Error::<Runtime>::OrderSignerFrozen
+        );
+    });
+}
+
 /// End-to-end: a LimitBuy order whose `signer` is an ed25519 account, signed with
 /// the `<Bytes>…</Bytes>`-wrapped order-hash payload (the Ledger / `signRaw`
 /// envelope), executes against the pool, is marked Fulfilled, and credits staked

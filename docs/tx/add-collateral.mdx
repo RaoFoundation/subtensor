@@ -23,7 +23,7 @@ to clear unshielded at an unbounded AMM price.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_collateral`](/code/pallets/subtensor/src/macros/dispatches.rs#L3062-L3072) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.add_collateral`](/code/pallets/subtensor/src/macros/dispatches.rs#L3062-L3078) |
 
 ## Parameters
 
@@ -77,22 +77,28 @@ result = sub.execute_tool("add_collateral", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.add_collateral` — [`pallets/subtensor/src/macros/dispatches.rs#L3064`](/code/pallets/subtensor/src/macros/dispatches.rs#L3062-L3072):
+`SubtensorModule.add_collateral` — [`pallets/subtensor/src/macros/dispatches.rs#L3065`](/code/pallets/subtensor/src/macros/dispatches.rs#L3062-L3078):
 
 ```rust
 #[pallet::call_index(144)]
-#[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral())]
+#[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral()
+    .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()))]
 pub fn add_collateral(
     origin: OriginFor<T>,
     netuid: NetUid,
     hotkey: T::AccountId,
     alpha: AlphaBalance,
     limit_price: TaoBalance,
-) -> DispatchResult {
-    Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price)
+) -> DispatchResultWithPostInfo {
+    let coldkey = ensure_signed(origin.clone())?;
+    Self::with_actual_weight(
+        Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price),
+        <T as crate::pallet::Config>::WeightInfo::add_collateral()
+            .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+    )
 }
 ```
 
-Delegates to [`do_add_collateral`](/code/pallets/subtensor/src/subnets/collateral.rs#L588).
+Delegates to [`with_actual_weight`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1791), [`do_add_collateral`](/code/pallets/subtensor/src/subnets/collateral.rs#L588), [`staking_hotkeys_walk_actual`](/code/pallets/subtensor/src/staking/stake_utils.rs#L1730).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

@@ -38,7 +38,10 @@ built-in default**.
 - `btcli query <name>` — every [read](/docs/query); `query --help` lists
   them grouped by topic.
 - `btcli tx <name>` — every [transaction](/docs/tx); `tx --help` lists them
-  grouped by pallet. All support `--dry-run`, `--yes`, and `--proxy-for`.
+  grouped by pallet. All support `--dry-run`, `--yes`, and `--proxy-for`
+  (with `--force-proxy-type`, and `--proxied-carrier` to send a shielded
+  submission's [carrier](/docs/concepts/advanced#proxied-carriers) through
+  the proxy too).
 - Familiar workflows also have hand-written groups that wrap the same
   machinery: `wallet`, `stake`, `gamma`, `service`, `lending`, `subnets`,
   `weights`, `axon`, `proxy`, `multisig`, `crowd`, `lock`, `timelock`, `config`.

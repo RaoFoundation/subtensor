@@ -3,9 +3,10 @@ use core::marker::PhantomData;
 use fp_evm::{ExitError, PrecompileFailure};
 use frame_support::dispatch::{GetDispatchInfo, PostDispatchInfo};
 use pallet_evm::{ExitSucceed, Precompile, PrecompileHandle, PrecompileOutput};
-use precompile_utils::prelude::PrecompileHandleExt;
+use precompile_utils::{prelude::PrecompileHandleExt as _, solidity::modifier::FunctionModifier};
 use sp_runtime::traits::{Dispatchable, StaticLookup};
-use sp_std::vec::Vec;
+
+const WORD_GAS: u64 = 3;
 
 const AUTHORIZED_PREFIXES: [[u8; 16]; 10] = [
     // twox_128("SubtensorModule")
@@ -60,7 +61,7 @@ const AUTHORIZED_PREFIXES: [[u8; 16]; 10] = [
     ],
 ];
 
-use crate::PrecompileExt;
+use crate::{PrecompileExt, PrecompileHandleExt};
 
 pub struct StorageQueryPrecompile<R>(PhantomData<R>);
 
@@ -90,35 +91,91 @@ where
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
 {
     fn execute(handle: &mut impl PrecompileHandle) -> fp_evm::PrecompileResult {
-        let input = handle.input();
-
+        handle.check_function_modifier(FunctionModifier::View)?;
         if !AUTHORIZED_PREFIXES
             .iter()
-            .any(|prefix| input.starts_with(prefix))
+            .any(|p| handle.input().starts_with(p))
         {
             return Err(PrecompileFailure::Error {
                 exit_status: ExitError::Other("Invalid key".into()),
             });
         }
+        handle.record_db_reads::<R>(1)?;
+        handle.record_cost(
+            (handle.input().len() as u64)
+                .div_ceil(32)
+                .saturating_mul(WORD_GAS),
+        )?;
 
-        match sp_io::storage::get(input) {
-            Some(value) => {
-                handle.record_db_read::<R>(value.len())?;
-
-                Ok(PrecompileOutput {
-                    exit_status: ExitSucceed::Returned,
-                    output: value.to_vec(),
-                })
-            }
-            None => {
-                // We still record a read of 1 byte to avoid spamming.
-                handle.record_db_read::<R>(1)?;
-
-                Ok(PrecompileOutput {
-                    exit_status: ExitSucceed::Returned,
-                    output: Vec::new(),
-                })
-            }
+        if let Some(total_len) = sp_io::storage::read(handle.input(), &mut [], 0) {
+            let len = u64::from(total_len);
+            handle.record_cost(len.div_ceil(32).saturating_mul(WORD_GAS))?;
+            handle.record_external_cost(None, Some(len), None)?;
         }
+
+        Ok(PrecompileOutput {
+            exit_status: ExitSucceed::Returned,
+            output: sp_io::storage::get(handle.input())
+                .map(|b| b.to_vec())
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use super::*;
+    use crate::mock::{Runtime, addr_from_index, new_test_ext, precompiles, with_db_read_gas};
+    use precompile_utils::testing::PrecompileTesterExt;
+
+    #[test]
+    fn storage_query_meters_and_enforces_view_modifier() {
+        let (_guard, db_read) = with_db_read_gas();
+        new_test_ext().execute_with(|| {
+            let set = precompiles::<StorageQueryPrecompile<Runtime>>();
+            let (caller, addr) = (
+                addr_from_index(0x5001),
+                addr_from_index(StorageQueryPrecompile::<Runtime>::INDEX),
+            );
+            let key = |s: &[u8]| [AUTHORIZED_PREFIXES[0].as_slice(), s].concat();
+            let wgas = |n: usize| (n as u64).div_ceil(32) * WORD_GAS;
+
+            let k = key(b"small");
+            sp_io::storage::set(&k, &[0xAB; 64]);
+            set.prepare_test(caller, addr, k.clone())
+                .with_value(1u64)
+                .execute_reverts(|m| m == b"Function is not payable");
+            set.prepare_test(caller, addr, k.clone())
+                .with_static_call(true)
+                .with_target_gas(Some(0))
+                .execute_error(ExitError::OutOfGas);
+            set.prepare_test(caller, addr, k)
+                .execute_returns_raw(vec![0xAB; 64]);
+
+            for (s, val) in [
+                (b"missing".as_slice(), Vec::new()),
+                (
+                    b"large".as_slice(),
+                    (0..1024u32).map(|i| (i % 251) as u8).collect(),
+                ),
+            ] {
+                let k = key(s);
+                if !val.is_empty() {
+                    sp_io::storage::set(&k, &val);
+                }
+                let gas = db_read + wgas(k.len()) + wgas(val.len());
+                set.prepare_test(caller, addr, k.clone())
+                    .with_static_call(true)
+                    .with_target_gas(Some(gas - 1))
+                    .execute_error(ExitError::OutOfGas);
+                set.prepare_test(caller, addr, k)
+                    .with_static_call(true)
+                    .with_target_gas(Some(gas))
+                    .expect_cost(gas)
+                    .execute_returns_raw(val);
+            }
+        });
     }
 }

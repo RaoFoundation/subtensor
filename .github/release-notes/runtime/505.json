@@ -1,0 +1,8 @@
+{
+  "kind": "runtime",
+  "spec_version": 505,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v505-upgrade/page.tsx",
+  "public_path": "/releases/v505-upgrade",
+  "audiences": ["node operators", "lending users", "wallets and indexers"],
+  "summary": "V505 updates Lending short limits, slow prices, and position scheduling, and allows classical coldkeys to own post-quantum hotkeys. Transaction version stays at 3. Refresh runtime metadata and rebuild pending signing payloads after activation."
+}

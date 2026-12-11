@@ -206,11 +206,17 @@ fn supports_recipient_guards(proxy_type: &ProxyType) -> bool {
     !proxy_type.is_deprecated() && !matches!(proxy_type, ProxyType::Validate | ProxyType::Weights)
 }
 
+/// Calls added to every proxy type that `supports_recipient_guards`: the recipient
+/// guards, and the shield carrier so a delegate can submit a shielded transaction
+/// for the real (`Proxy::proxy(real, submit_encrypted)`). Neither spends the real's
+/// funds beyond the fee, which `RealPaysFee` already governs.
+type UniversalGrantCalls = (RecipientGuardCalls, MevShieldSubmitCalls);
+
 pub(crate) fn proxy_type_filter(proxy_type: &ProxyType, call: &RuntimeCall) -> bool {
     if ProxyDeniedPqBindCalls::contains(call) {
         return false;
     }
-    if supports_recipient_guards(proxy_type) && RecipientGuardCalls::contains(call) {
+    if supports_recipient_guards(proxy_type) && UniversalGrantCalls::contains(call) {
         return true;
     }
     match proxy_type {
@@ -317,7 +323,7 @@ fn proxy_filter_mode(proxy_type: ProxyType) -> FilterMode {
     if supports_recipient_guards(&proxy_type)
         && let FilterMode::Allow(ref mut calls) = mode
     {
-        for call in RecipientGuardCalls::call_infos() {
+        for call in UniversalGrantCalls::call_infos() {
             if !calls.contains(&call) {
                 calls.push(call);
             }
@@ -479,6 +485,7 @@ mod tests {
                 "HashedAccounts::check_registered",
                 "HashedAccounts::check_derived",
                 "Utility::batch_all",
+                "MevShield::submit_encrypted",
             ])
             .map(str::to_string)
             .collect()
@@ -488,6 +495,44 @@ mod tests {
         (0u8..=u8::MAX)
             .filter_map(|index| ProxyType::try_from(index).ok())
             .collect()
+    }
+
+    /// Every proxy type that admits the recipient guards can carry a shielded
+    /// transaction for its real (`Proxy::proxy(real, submit_encrypted)`), so the
+    /// real's `RealPaysFee` opt-in can cover the carrier fee. The hotkey grants and
+    /// deprecated types cannot, and `store_encrypted` stays reachable only by `Any`.
+    #[test]
+    fn shield_carrier_is_granted_to_every_guarded_proxy_type() {
+        use frame_support::pallet_prelude::BoundedVec;
+
+        let submit = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: BoundedVec::truncate_from(vec![0xAA; 64]),
+        });
+        let store = RuntimeCall::MevShield(pallet_shield::Call::store_encrypted {
+            encrypted_call: BoundedVec::truncate_from(vec![0xAA; 64]),
+        });
+        for proxy_type in all_proxy_types() {
+            let granted = supports_recipient_guards(&proxy_type);
+            assert_eq!(
+                proxy_type.filter(&submit),
+                granted,
+                "{proxy_type:?} submit_encrypted"
+            );
+            assert_eq!(
+                allowed_calls(proxy_type).contains("MevShield::submit_encrypted"),
+                granted,
+                "{proxy_type:?} advertised submit_encrypted"
+            );
+            assert_eq!(
+                proxy_type.filter(&store),
+                proxy_type == ProxyType::Any,
+                "{proxy_type:?} store_encrypted"
+            );
+        }
+        assert!(!ProxyType::Validate.filter(&submit));
+        assert!(!ProxyType::Weights.filter(&submit));
+        assert!(ProxyType::SmallTransfer.filter(&submit));
+        assert!(ProxyType::Staking.filter(&submit));
     }
 
     #[test]
@@ -1269,7 +1314,7 @@ mod tests {
         // Exactly subnet identity plus the owner-settable management config.
         let expected =
             &group_calls::<SubnetIdentityCalls>() | &group_calls::<SubnetManagementCalls>();
-        assert_eq!(owner, &expected | &group_calls::<RecipientGuardCalls>());
+        assert_eq!(owner, &expected | &group_calls::<UniversalGrantCalls>());
     }
 
     #[test]
@@ -1805,7 +1850,7 @@ mod tests {
         assert!(
             small
                 .iter()
-                .filter(|info| !RecipientGuardCalls::call_infos().contains(info))
+                .filter(|info| !UniversalGrantCalls::call_infos().contains(info))
                 .all(|info| matches!(info.constraint, Some(CallConstraint::ParamLessThan { .. })))
         );
 
