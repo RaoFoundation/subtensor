@@ -651,12 +651,8 @@ def root_allocate(
                 name = (await chain_identity_names(client, [hotkey])).get(hotkey)
             return name, summary["beta_price_tao"]
 
-        try:
-            with app_ctx.output.activity("quoting the fund…"):
-                name, beta_price_tao = app_ctx.run(_fund_context)
-        except Exception:
-            # Display-only context; a pricing hiccup must not block the buy.
-            name, beta_price_tao = None, None
+        with app_ctx.output.activity("quoting the fund…"):
+            name, beta_price_tao = app_ctx.run(_fund_context)
         _submit_allocation(hotkey, resolved, name=name, beta_price_tao=beta_price_tao)
         return
 

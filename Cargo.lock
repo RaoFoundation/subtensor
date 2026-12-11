@@ -17001,6 +17001,7 @@ dependencies = [
  "sp-wasm-interface",
  "thiserror 1.0.69",
  "wasm-instrument",
+ "wasmparser 0.244.0",
 ]
 
 [[package]]
@@ -20132,9 +20133,9 @@ dependencies = [
  "jobserver",
  "merkleized-metadata",
  "parity-scale-codec",
- "parity-wasm",
  "polkavm-linker 0.24.0",
  "sc-executor",
+ "sc-executor-common",
  "shlex",
  "sp-core",
  "sp-io",

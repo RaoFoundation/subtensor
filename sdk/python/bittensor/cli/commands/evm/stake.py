@@ -86,7 +86,7 @@ def stake_remove(
     hotkey_ss58 = app_ctx.resolve_address("hotkey_ss58", hotkey)
     assert hotkey_ss58 is not None
     hotkey_account = _native_account(app_ctx, hotkey_ss58, rpc_url)
-    amount = Balance.from_alpha(amount_alpha, netuid)
+    amount = Balance.from_amount(amount_alpha, netuid)
     data = _staking_call("removeStake", [hotkey_account, amount.rao, netuid])
     _submit_evm_tx(
         app_ctx,

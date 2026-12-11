@@ -1225,6 +1225,7 @@ class AppContext:
         user_set_proxy = (
             proxy_for is not None or self.proxy_for is not None or cfg.get("proxy_for") == "self"
         )
+        requested_proxy = self.proxy_for if proxy_for is None else proxy_for
         proxy_for = self.resolve_dispatch_proxy(proxy_for)
         if not user_set_proxy and proxy_for is None:
             # Inline import: cli.protected imports AppContext from this module.
@@ -1951,9 +1952,10 @@ class AppContext:
                 )
 
         use_shield = shield
+        signed_with = None
 
         async def _execute(client):
-            nonlocal use_shield
+            nonlocal use_shield, signed_with
             if use_shield and await client.read("mev_shield_next_key") is None:
                 # The MevShield pallet isn't active here (e.g. localnet). A
                 # forced / required shield must fail loudly; the built-in
@@ -1973,7 +1975,7 @@ class AppContext:
                     "[dim]MEV shield is not active on this network — submitting unshielded[/dim]"
                 )
                 use_shield = False
-            signer = local_signer or await self.resolve_signing_wallet(intent.signer)
+            signer = signed_with = local_signer or await self.resolve_signing_wallet(intent.signer)
             # Registered accounts sign only from finalized authority. Return a
             # finalized receipt so the next ordinary CLI command can safely use
             # the next rotating key generation.
@@ -2214,14 +2216,31 @@ class AppContext:
                 f"[dim]verify: `btcli query {intent.verify.replace('_', '-')} ...`[/dim]"
             )
         if result.success:
-            self._maybe_offer_root_claim(intent, validate_signer=validate_signer)
+            self._maybe_offer_root_claim(
+                intent,
+                origin=proxy_for,
+                signer=signed_with,
+                proxy_for=requested_proxy,
+                validate_signer=validate_signer,
+            )
         return result
 
     def _maybe_offer_root_claim(
-        self, intent, *, validate_signer: Optional[Callable[[Any], None]] = None
+        self,
+        intent,
+        *,
+        origin: Optional[str] = None,
+        signer: Any = None,
+        proxy_for: Optional[str] = None,
+        validate_signer: Optional[Callable[[Any], None]] = None,
     ) -> None:
         """After unstaking root principal (`btcli stake remove` on netuid 0),
         offer ``btcli root claim`` if yield is still owed.
+
+        The entitlement is read for the account the unstake dispatched as:
+        ``origin`` (the proxied account) or else the ``signer`` that signed it.
+        ``proxy_for`` is the caller's dispatch choice, passed on unchanged so
+        the claim routes the same way as the unstake.
 
         ``--claim`` already redeemed the basket in the same batch. ``--yes`` and
         non-interactive sessions print the leftover-yield hint and stop — they
@@ -2240,10 +2259,8 @@ class AppContext:
 
         async def _payout(client):
             try:
-                resolved = self.wallet()
-                if validate_signer is not None:
-                    validate_signer(resolved)
-                owner = public_view(resolved, "coldkey").ss58_address
+                owner = origin or public_view(signer, "coldkey").ss58_address
+                owner = parse_recipient(owner).account
             except Exception:
                 return 0
             rao = await _root_claimable_rao(client._substrate, owner, hotkey)
@@ -2254,7 +2271,8 @@ class AppContext:
             return
         amount = Balance.from_rao(rao)
         hint = (
-            f"{amount} remains claimable via `btcli root claim --hotkey {hotkey}` "
+            f"{amount} remains claimable via `btcli root claim --hotkey {hotkey}"
+            f"{f' --proxy-for {proxy_for}' if proxy_for else ''}` "
             "(unstaking root principal does not claim basket yield). "
             "A claim pays this validator's whole entitlement, not a slice of the unstake."
         )
@@ -2267,7 +2285,11 @@ class AppContext:
         if self.output.confirm(
             f"{amount} remains claimable. Claim this validator's whole basket entitlement now?"
         ):
-            self.submit(ClaimRootWithHotkey(hotkey_ss58=hotkey), validate_signer=validate_signer)
+            self.submit(
+                ClaimRootWithHotkey(hotkey_ss58=hotkey),
+                proxy_for=proxy_for,
+                validate_signer=validate_signer,
+            )
         else:
             self.output.message(hint)
 

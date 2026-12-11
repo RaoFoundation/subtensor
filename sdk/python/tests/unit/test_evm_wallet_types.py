@@ -282,3 +282,13 @@ def test_pubkey_command_accepts_complete_receiving_address(wallet_case):
     result = CliRunner().invoke(app, [*prefix, "evm", "pubkey", address])
     assert result.exit_code == 0, result.output or result.exception
     assert "0x" + bytes(wallet.coldkey.public_key).hex() in result.output
+
+
+@pytest.mark.parametrize("wallet_case", [1], indirect=True, ids=["sr"])
+def test_evm_stake_remove_on_root_encodes_tao(wallet_case):
+    wallet, _substrate, captured, prefix = wallet_case
+    args = ["evm", "stake", "remove", "--netuid", "0", "--amount-alpha", "1"]
+    result = CliRunner().invoke(app, [*prefix, *args])
+    assert result.exit_code == 0, result.output or result.exception
+    fn = get_precompile("staking-v2").function("removeStake")
+    assert captured[0]["data"] == encode_call(fn, [wallet.hotkey.ss58_address, 10**9, 0])

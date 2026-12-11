@@ -435,17 +435,20 @@ impl<T: Config> Pallet<T> {
     ///
     /// The work is linear in the number of deferred credits: [`DeferredClaim`] reads the
     /// rate states and the claimant's debts one time and writes the debts one time.
-    pub(super) fn claim_deferred_dividends(
+    pub(crate) fn claim_deferred_dividends(
         hotkey: &T::AccountId,
         coldkey: &T::AccountId,
         ignore_minimum: bool,
-    ) -> Result<(u64, u32), DispatchError> {
+    ) -> Result<(u64, u64, u32), DispatchError> {
         #[cfg(test)]
         if crate::tests::mock::reference_deferred_claims() {
-            return Self::claim_deferred_dividends_reference(hotkey, coldkey, ignore_minimum);
+            let (total, rows) =
+                Self::claim_deferred_dividends_reference(hotkey, coldkey, ignore_minimum)?;
+            return Ok((total, 0, rows));
         }
         let mut claim = DeferredClaim::<T>::open(hotkey, coldkey)?;
         let mut total = 0u64;
+        let mut skipped = 0u64;
         let mut rows = 0u32;
         for index in 0..claim.len() {
             let Some((netuid, rate)) = claim.state(index) else {
@@ -478,6 +481,7 @@ impl<T: Config> Pallet<T> {
                 || (!ignore_minimum
                     && I96F32::from_num(value) < RootClaimableThreshold::<T>::get(NetUid::ROOT))
             {
+                skipped = skipped.saturating_add(value);
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
@@ -560,6 +564,8 @@ impl<T: Config> Pallet<T> {
             total = total
                 .checked_add(cash)
                 .ok_or(sp_runtime::ArithmeticError::Overflow)?;
+        } else if cash > 0 {
+            skipped = skipped.saturating_add(cash);
         }
         if total > 0 {
             BasketRedeemedTao::<T>::mutate(hotkey, |redeemed| {
@@ -571,7 +577,7 @@ impl<T: Config> Pallet<T> {
                 tao: total.into(),
             });
         }
-        Ok((total, rows))
+        Ok((total, skipped, rows))
     }
 
     /// Close a dissolving origin into a separate cash entitlement, never into

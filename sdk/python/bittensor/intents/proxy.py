@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any, Optional
 
 from .._generated import calls
+from ._money import UNBOUNDED, Spend
 from .base import BuiltCall, Intent
 from .registry import build as build_intent
 from .registry import register
@@ -654,7 +655,8 @@ class ExecuteProxyAnnounced(Intent):
         # semantic_intent() would make the executor build it without the
         # Proxy.proxy_announced envelope. Carry its shielding policy separately,
         # including when exact saved bytes skip rebuilding the child call.
-        default, required = _announced_mev_policy(build_intent(self.inner_op, self.inner_args))
+        self._inner = build_intent(self.inner_op, self.inner_args)
+        default, required = _announced_mev_policy(self._inner)
         self.__dict__.update(mev_shield_default=default, mev_shield_required=required)
 
     def requires_build_for_policy(self) -> bool:
@@ -662,6 +664,16 @@ class ExecuteProxyAnnounced(Intent):
         # saved and rebuilt payloads. Saved bytes remain untouched; legacy
         # rebuilds reuse approved dynamic inputs through pinned_inputs.
         return True
+
+    # Saved call bytes are not checked against inner_args, so policy cannot bound them.
+    def spend(self) -> Spend:
+        return UNBOUNDED if self.announced_call_data else self._inner.spend()
+
+    def touches_netuids(self) -> list[int]:
+        return self._inner.touches_netuids()
+
+    def affects_all_subnets(self) -> bool:
+        return bool(self.announced_call_data) or self._inner.affects_all_subnets()
 
     async def build(self, substrate, wallet: Any):
         from .._transport.contract import CallBytes
@@ -704,7 +716,7 @@ class ExecuteProxyAnnounced(Intent):
             origin._wallet = getattr(wallet, "_wallet", wallet)
             inner_call, extras = await _compose_nested_intent_call(
                 substrate,
-                build_intent(self.inner_op, self.inner_args),
+                self._inner,
                 origin,
                 wrapper="announced proxy",
             )

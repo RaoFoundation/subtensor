@@ -166,13 +166,93 @@ def test_spend_of_whole_balance_moves_is_unbounded(op: str):
     assert build(op, INTENT_SAMPLES[op]).spend() is UNBOUNDED
 
 
+_STAKE_ON_7 = {"op": "add_stake", "hotkey_ss58": BOB_HOT, "netuid": 7, "amount_tao": 5.0}
+
+
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("multisig_execute", {"threshold": 2, "other_signatories": [BOB], "call": _STAKE_ON_7}),
+        ("multisig_threshold_1", {"other_signatories": [BOB], "call": _STAKE_ON_7}),
+        ("multisig_approve", {"threshold": 2, "other_signatories": [BOB], "call": _STAKE_ON_7}),
+        (
+            "execute_proxy_announced",
+            {
+                "delegate_ss58": BOB,
+                "real_ss58": ALICE,
+                "inner_op": "add_stake",
+                "inner_args": {k: v for k, v in _STAKE_ON_7.items() if k != "op"},
+            },
+        ),
+        (
+            # Saved bytes may differ from the in-policy inner_args they were announced with.
+            "execute_proxy_announced",
+            {
+                "delegate_ss58": BOB,
+                "real_ss58": ALICE,
+                "inner_op": "add_stake",
+                "inner_args": {"hotkey_ss58": BOB_HOT, "netuid": 1, "amount_tao": 0.5},
+                "announced_call_data": "0x00",
+            },
+        ),
+        (
+            "create_crowdloan",
+            {
+                "deposit_tao": 0.5,
+                "min_contribution_tao": 0.1,
+                "cap_tao": 10,
+                "end": 10**9,
+                "call": _STAKE_ON_7,
+            },
+        ),
+        ("swap_coldkey_announced", INTENT_SAMPLES["swap_coldkey_announced"]),
+        ("root_register", INTENT_SAMPLES["root_register"]),
+    ],
+)
+def test_policy_bounds_calls_dispatched_through_wrappers(op: str, args: dict):
+    violations = Policy(max_spend_tao=1, allowed_netuids=[1]).check(build(op, args), fee=None)
+    assert any("max_spend_tao" in violation for violation in violations), violations
+    assert any("allowed_netuids" in violation for violation in violations), violations
+
+
+@pytest.mark.parametrize("op", ["multisig_threshold_1", "create_crowdloan"])
+def test_inner_call_missing_arguments_is_a_value_error(op: str):
+    args = {**INTENT_SAMPLES[op], "call": {"op": "transfer"}}
+    args.pop("target_ss58", None)
+    with pytest.raises(
+        ValueError, match=r"Missing arguments for transfer: \['dest_ss58', 'amount_tao'\]"
+    ):
+        build(op, args)
+
+
+@pytest.mark.parametrize(
+    ("op", "args", "required"),
+    [
+        ("multisig_threshold_1", {}, True),
+        ("multisig_execute", {"threshold": 2}, True),
+        ("multisig_approve", {"threshold": 2}, True),
+        ("multisig_approve", {"threshold": 2, "timepoint": {"height": 1, "index": 0}}, False),
+    ],
+)
+def test_multisig_keeps_the_inner_call_shield_requirement(op: str, args: dict, required: bool):
+    call = {"op": "add_collateral", "netuid": 7, "amount_alpha": 1}
+    intent = build(op, {**args, "other_signatories": [BOB], "call": call})
+    assert intent.mev_shield_required is required
+
+
 class TestPolicyEnforcement:
     """Policy is the one enforcement point; prove it holds for every intent
     that declares a spend, not just hand-picked ones."""
 
     @pytest.mark.asyncio
-    async def test_spend_cap_blocks_every_spending_intent(self, client: Client, wallet):
+    async def test_spend_cap_blocks_every_spending_intent(
+        self, client: Client, substrate: FakeSubstrate, wallet
+    ):
         cap = Policy(max_spend_tao=0.000000001)  # 1 rao
+        # Covers the multisig opening deposit so multisig_execute reaches policy.
+        substrate.seed(
+            "System", "Account", [wallet.coldkey.ss58_address], {"data": {"free": 10**9}}
+        )
         blocked, leaked = [], []
         for op in sorted(REGISTRY):
             intent = build(op, INTENT_SAMPLES[op])
@@ -968,7 +1048,17 @@ class TestProportionInputs:
 
     def test_children_accept_fraction_proportions(self):
         intent = build("set_children", {"netuid": 1, "children": [[0.5, BOB]]})
-        assert intent.children == [[round(0.5 * self.U64_MAX), BOB]]
+        assert intent.children == [[self.U64_MAX // 2, BOB]]
+        intent = build("set_children", {"netuid": 1, "children": [[1.0, BOB]]})
+        assert intent.children == [[self.U64_MAX, BOB]]
+
+    @pytest.mark.parametrize(
+        "shares", [[0.5, 0.5], [0.9, 0.1], [0.1] * 5 + [0.5], ["0.45", "0.55"]]
+    )
+    def test_children_shares_summing_to_one_fit(self, shares):
+        children = [[share, f"child{i}"] for i, share in enumerate(shares)]
+        intent = build("set_children", {"netuid": 1, "children": children})
+        assert self.U64_MAX - len(shares) < sum(p for p, _ in intent.children) <= self.U64_MAX
 
     def test_children_accept_raw_shares(self):
         intent = build("set_children", {"netuid": 1, "children": [[2**63, BOB]]})
