@@ -29,6 +29,9 @@ type AccountIdOf<T> = <T as frame_system::Config>::AccountId;
 type LookupOf<T> = <T as frame_system::Config>::Lookup;
 
 const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
+/// Bound on `Utility::{batch,batch_all,force_batch}` nesting when fee sponsorship
+/// re-applies a proxy type filter to children (mirrors dispatch's recursive filter).
+const MAX_FEE_SPONSORSHIP_BATCH_DEPTH: u32 = 4;
 
 /// Runtime-supplied policy: which calls have their fee charged to the signing
 /// hotkey's coldkey. Keeping the concrete list in the runtime (see `fee_filters`)
@@ -212,16 +215,45 @@ where
     }
 }
 
+/// Re-apply `proxy_type`'s dispatch filter to `call` and, when `call` is a
+/// utility batch, to every child (bounded). Recipient-guard allow-lists admit
+/// `batch_all` by variant while dispatch still filters each child; fee
+/// sponsorship must do the same or a restricted delegate can bill `real` for a
+/// batch whose children fail with `CallFiltered`.
+fn proxy_type_allows_call_tree<T>(
+    proxy_type: &T::ProxyType,
+    call: &RuntimeCallOf<T>,
+    depth: u32,
+) -> bool
+where
+    T: pallet_proxy::Config + pallet_utility::Config,
+    RuntimeCallOf<T>: IsSubType<pallet_utility::Call<T>>,
+{
+    if depth > MAX_FEE_SPONSORSHIP_BATCH_DEPTH {
+        return false;
+    }
+    let proxy_call = <T as pallet_proxy::Config>::RuntimeCall::from_ref(call);
+    if !proxy_type_allows_call::<T>(proxy_type, proxy_call) {
+        return false;
+    }
+    match call.is_sub_type() {
+        Some(
+            pallet_utility::Call::batch { calls }
+            | pallet_utility::Call::batch_all { calls }
+            | pallet_utility::Call::force_batch { calls },
+        ) => calls.iter().all(|child| {
+            let child: &RuntimeCallOf<T> = child.into_ref();
+            proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
+        }),
+        _ => true,
+    }
+}
+
 /// A delegate may redirect fees to `real` only when it holds a zero-delay proxy whose
-/// filter permits `inner_call` (mirroring `Proxy::proxy` admission).
-///
-/// The deposit-guard wrapper (`batch_all([check_registration_deposit, inner])`) is
-/// itself allow-listed for many proxy types via recipient guards, while
-/// `batch_all` re-applies the proxy filter to its children at dispatch. Fee
-/// sponsorship therefore requires both the dispatched call and — when a guard is
-/// present — the unwrapped inner call to pass the same filter. Otherwise a
-/// leaked low-permission key could spam filtered or unannounced calls and still
-/// bill `real` after `CallFiltered` / `NotProxy` / `Unannounced`.
+/// filter permits `inner_call` (mirroring `Proxy::proxy` admission, including the
+/// recursive batch-child filter dispatch applies). Otherwise a leaked
+/// low-permission key could spam filtered or unannounced calls and still bill
+/// `real` after `CallFiltered` / `NotProxy` / `Unannounced`.
 fn proxy_allows_fee_sponsorship<T>(
     real: &AccountIdOf<T>,
     delegate: &AccountIdOf<T>,
@@ -229,7 +261,8 @@ fn proxy_allows_fee_sponsorship<T>(
     inner_call: &RuntimeCallOf<T>,
 ) -> bool
 where
-    T: pallet_proxy::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_utility::Call<T>>,
 {
     let Ok(def) = pallet_proxy::Pallet::<T>::find_proxy(real, delegate, force_proxy_type) else {
         return false;
@@ -237,18 +270,7 @@ where
     if !def.delay.is_zero() {
         return false;
     }
-    let proxy_call = <T as pallet_proxy::Config>::RuntimeCall::from_ref(inner_call);
-    if !proxy_type_allows_call::<T>(&def.proxy_type, proxy_call) {
-        return false;
-    }
-    let unwrapped = T::unwrap_deposit_guard(inner_call);
-    if !core::ptr::eq(unwrapped, inner_call) {
-        let unwrapped_call = <T as pallet_proxy::Config>::RuntimeCall::from_ref(unwrapped);
-        if !proxy_type_allows_call::<T>(&def.proxy_type, unwrapped_call) {
-            return false;
-        }
-    }
-    true
+    proxy_type_allows_call_tree::<T>(&def.proxy_type, inner_call, 0)
 }
 
 /// Determine who should pay the transaction fee for a proxy call.
@@ -299,6 +321,10 @@ where
 /// account, that real account has opted in to pay, and the outer real holds a zero-delay
 /// proxy for that real whose type filter permits each item's inner call.
 /// `outer_real` is used as the implicit delegate for `proxy` calls within the batch.
+///
+/// The `Proxies` definition is resolved once for the common `(real, outer_real,
+/// force_proxy_type)` and reused for every item's filter check so fee weight stays
+/// bounded by hop count rather than batch length.
 fn resolve_batch_proxy_payer<T>(
     inner_call: &RuntimeCallOf<T>,
     outer_real: &AccountIdOf<T>,
@@ -319,6 +345,10 @@ where
     }
 
     let mut common_real: Option<AccountIdOf<T>> = None;
+    // One Proxies lookup for the whole homogeneous batch; later items only
+    // re-check filters against the shared definition.
+    let mut shared_proxy_type: Option<T::ProxyType> = None;
+    let mut shared_force: Option<Option<T::ProxyType>> = None;
 
     for call in calls.iter() {
         let call_ref: &RuntimeCallOf<T> = call.into_ref();
@@ -327,30 +357,38 @@ where
         match &common_real {
             None => {
                 // Every item must have the same real and implicit delegate, so one
-                // RealPaysFee read covers the entire batch. Each item must also be a
-                // call the outer real is authorized to make as that real.
+                // RealPaysFee + Proxies read covers the entire batch.
                 if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, outer_real) {
                     return None;
                 }
-                if !proxy_allows_fee_sponsorship::<T>(
+                let Ok(def) = pallet_proxy::Pallet::<T>::find_proxy(
                     &inner_real,
                     outer_real,
-                    force_proxy_type,
-                    proxied_call,
-                ) {
+                    force_proxy_type.clone(),
+                ) else {
+                    return None;
+                };
+                if !def.delay.is_zero() {
                     return None;
                 }
+                if !proxy_type_allows_call_tree::<T>(&def.proxy_type, proxied_call, 0) {
+                    return None;
+                }
+                shared_proxy_type = Some(def.proxy_type);
+                shared_force = Some(force_proxy_type);
                 common_real = Some(inner_real);
             }
-            // All items must share the same real account.
+            // All items must share the same real account and forced proxy type so
+            // the shared definition remains the one dispatch would select.
             Some(existing) if *existing != inner_real => return None,
             Some(_) => {
-                if !proxy_allows_fee_sponsorship::<T>(
-                    &inner_real,
-                    outer_real,
-                    force_proxy_type,
-                    proxied_call,
-                ) {
+                if shared_force.as_ref() != Some(&force_proxy_type) {
+                    return None;
+                }
+                let Some(shared) = shared_proxy_type.as_ref() else {
+                    return None;
+                };
+                if !proxy_type_allows_call_tree::<T>(shared, proxied_call, 0) {
                     return None;
                 }
             }
@@ -433,8 +471,10 @@ where
 
     fn weight(&self, call: &RuntimeCallOf<T>) -> Weight {
         // Up to three RealPaysFee consent reads and three Proxies definition reads (filter /
-        // delay checks), plus margin for a final batch lookup and the sudo key read made for
-        // Operational calls (never proxy or batch; both are declared Normal).
+        // delay checks across at most three hops). A homogeneous proxy batch reuses one
+        // Proxies definition for every item, so batch length does not add storage reads.
+        // Margin covers a final batch shape check and the sudo key read for Operational
+        // calls (never proxy or batch; both are declared Normal).
         self.inner
             .weight(call)
             .saturating_add(T::DbWeight::get().reads(7))
@@ -1573,6 +1613,20 @@ mod tests {
             enable_real_pays_fee(&real_a(), &signer());
 
             let call = proxy_call(real_a(), deposit_guarded(call_remark()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn batch_all_with_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            // `batch_all` itself is recipient-guard allow-listed for SmallTransfer;
+            // a non-guard batch whose child fails the filter must not bill real.
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), batch_all_call(vec![call_remark()]));
             let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
             assert_eq!(fee_payer(&val), signer());
         });
