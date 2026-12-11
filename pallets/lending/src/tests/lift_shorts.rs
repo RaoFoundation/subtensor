@@ -29,7 +29,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::{mock::*, setup::*};
 use crate::{
     Event, Positions, ResidualAlpha, ShortFunding, ShortSettleAlpha, ShortSettlePrice,
-    math::{mul_div_floor, value_floor},
+    math::{mul_div_floor, restoration_excess, value_floor},
     types::{Accrual, Position, ShortKind},
 };
 
@@ -198,7 +198,8 @@ fn without_a_block_author_a_lift_funded_short_mints_nothing() {
     });
 }
 
-// (a) With no swap fee the close is the exact inverse of the open: the pool is restored.
+// (a) With no swap fee the close is the exact inverse of the open: the pool is restored
+// up to the anti-squeeze burn of any buy-back margin above `P`.
 #[test]
 fn with_no_fee_a_lift_funded_close_restores_the_pool() {
     new_test_ext().execute_with(|| {
@@ -212,14 +213,22 @@ fn with_no_fee_a_lift_funded_close_restores_the_pool() {
         assert_eq!(pool_tao(netuid), tao_before - pos.lifted_tao - pos.proceeds);
         System::reset_events();
         close(alice(), netuid);
-        let Some(Event::PositionClosed { cost, .. }) = lending_events().last().cloned() else {
+        let events = lending_events();
+        let Some(Event::PositionClosed { cost, .. }) = events.last().cloned() else {
             panic!();
         };
-        // The pool gets back the buy-back's cost and `L`, and its alpha: only the buy-back's
-        // margin and rounding are left in it.
-        assert_eq!(pool_tao(netuid), tao_before - pos.proceeds + cost);
-        assert!(pool_tao(netuid) >= tao_before);
-        assert!(pool_tao(netuid) - tao_before < tao_before / 10_000);
+        let burned = restoration_excess(
+            cost.saturating_add(pos.lifted_tao),
+            pos.proceeds.saturating_add(pos.lifted_tao),
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ShortSqueezeBurned { tao, .. } if *tao == burned
+        )) || burned == 0);
+        // The pool gets back the buy-back's cost and `L`, less the excess burn: at most
+        // `L + P` over the post-open reserve, so it returns to the pre-open level.
+        assert_eq!(pool_tao(netuid), tao_before - pos.proceeds + cost - burned);
+        assert!(pool_tao(netuid).abs_diff(tao_before) < tao_before / 10_000);
         assert!(pool_alpha(netuid) >= alpha_before - 1);
         assert!(pool_alpha(netuid).abs_diff(alpha_before) < alpha_before / 10_000);
         assert_invariants();
@@ -340,6 +349,18 @@ fn a_dissolution_settles_mixed_shorts_and_a_lift_funded_one_pays_its_lift() {
         let alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
         let owed = settle_owed(Q, price, alpha);
         let pot_before = pool_tao(netuid);
+        let alice_gross = (owed + lifted.lifted_tao).min(lifted.custody_books());
+        let alice_burned = restoration_excess(
+            alice_gross,
+            lifted.proceeds.saturating_add(lifted.lifted_tao),
+        );
+        let alice_net = alice_gross - alice_burned;
+        let bob_gross = owed.min(minted.custody_books());
+        let bob_burned = restoration_excess(
+            bob_gross,
+            minted.proceeds.saturating_add(minted.lifted_tao),
+        );
+        let bob_net = bob_gross - bob_burned;
         System::reset_events();
         let done = settle_now(netuid);
         let events = lending_events();
@@ -347,27 +368,27 @@ fn a_dissolution_settles_mixed_shorts_and_a_lift_funded_one_pays_its_lift() {
         assert_eq!(all.len(), 2);
         for (who, paid, refund) in all {
             if who == alice() {
-                assert_eq!(paid, owed + lifted.lifted_tao);
-                assert_eq!(paid + refund, lifted.custody_books());
+                assert_eq!(paid, alice_net);
+                assert_eq!(paid + refund + alice_burned, lifted.custody_books());
             } else {
-                assert_eq!(paid, owed);
-                assert_eq!(paid + refund, minted.custody_books());
+                assert_eq!(paid, bob_net);
+                assert_eq!(paid + refund + bob_burned, minted.custody_books());
             }
         }
         assert!(events.contains(&Event::ShortLiftReturned {
             who: alice(),
             netuid,
-            lifted_tao: lifted.lifted_tao,
+            lifted_tao: alice_net.min(lifted.lifted_tao),
             alpha_returned: 0,
         }));
-        assert_eq!(done.paid_into_pot, 2 * owed + lifted.lifted_tao);
+        assert_eq!(done.paid_into_pot, alice_net + bob_net);
         assert_eq!(pool_tao(netuid), pot_before + done.paid_into_pot);
         assert!(Positions::<Test>::iter_prefix(netuid).next().is_none());
     });
 }
 
 // (d) A lift-funded short whose custody cannot pay `L + owed` pays all of custody, its `L`
-// first, and the holder gets nothing.
+// first, and the holder gets nothing. Excess over `L + P` is burned from the pot.
 #[test]
 fn a_dissolution_caps_a_lift_funded_payment_at_custody() {
     new_test_ext().execute_with(|| {
@@ -378,17 +399,20 @@ fn a_dissolution_caps_a_lift_funded_payment_at_custody() {
         flag(netuid);
         // The settlement average is far above the price: the debt is more than custody.
         ShortSettlePrice::<Test>::insert(netuid, U64F64::from_num(10));
+        let gross = pos.custody_books();
+        let burned = restoration_excess(
+            gross,
+            pos.proceeds.saturating_add(pos.lifted_tao),
+        );
+        let net = gross - burned;
         System::reset_events();
         let done = settle_now(netuid);
-        assert_eq!(done.paid_into_pot, pos.custody_books());
-        assert_eq!(
-            settled(&lending_events()),
-            vec![(alice(), pos.custody_books(), 0)]
-        );
+        assert_eq!(done.paid_into_pot, net);
+        assert_eq!(settled(&lending_events()), vec![(alice(), net, 0)]);
         assert!(lending_events().contains(&Event::ShortLiftReturned {
             who: alice(),
             netuid,
-            lifted_tao: pos.lifted_tao,
+            lifted_tao: net.min(pos.lifted_tao),
             alpha_returned: 0,
         }));
     });
