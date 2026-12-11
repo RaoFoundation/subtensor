@@ -22,15 +22,19 @@
 //! independent interest books (Jacob review #1 on PR #3444). Existing entries move to
 //! the side that still holds a position; when both exist the book goes to the regular
 //! long (the shared counter was already ambiguous).
+//!
+//! Version 6 backfills [`ScheduleTicket`] from every [`Schedule`] entry so unschedule and
+//! "is scheduled" stay O(1) after the ticket-lookup map was added. Without this, open
+//! positions scheduled before the upgrade would keep a `Schedule` row the new code cannot
+//! find by key.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
 use frame_support::{
-    Identity,
-    Twox64Concat,
-    pallet_prelude::{StorageDoubleMap, ValueQuery}, // storage_alias expands StorageDoubleMap
+    Identity, Twox64Concat,
+    pallet_prelude::ValueQuery,
     storage::{storage_prefix, unhashed},
     storage_alias,
     traits::{Get, PalletInfoAccess, StorageVersion},
@@ -43,14 +47,14 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use crate::{
     BuyLongPositions, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled,
     LendingParamsStore, LongInterestAlphaSold, LongParamsStore, LongPositions,
-    LongYieldPerRootProportion, Pallet, Positions, ShortFunding, ShortLiftTotal, ShortParamsStore,
-    ShortYieldPerRootProportion,
+    LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket, ShortFunding,
+    ShortLiftTotal, ShortParamsStore, ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind, Side},
 };
 
 /// The storage version this migration stores.
-const VERSION: u16 = 5;
+const VERSION: u16 = 6;
 
 /// Pre-v5 layout: one interest-sold book per `(netuid, who)`, shared by both long kinds.
 #[storage_alias]
@@ -147,6 +151,19 @@ fn migrate_short_lift_total<T: Config>() -> (u64, u64) {
 
 /// Moves each pre-v5 [`LongInterestAlphaSold`] entry onto the side that still holds a
 /// position. Returns entries read and entries rewritten under the new key.
+/// Fills [`ScheduleTicket`] from every existing [`Schedule`] key: `(window, ticket)` for
+/// each `(lane, side, netuid, who)`.
+fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
+    let mut reads = 0u64;
+    let mut writes = 0u64;
+    for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+        reads = reads.saturating_add(1);
+        ScheduleTicket::<T>::insert((lane, side, netuid, who), (window, place));
+        writes = writes.saturating_add(1);
+    }
+    (reads, writes)
+}
+
 fn migrate_long_interest_alpha_sold_by_side<T: Config>() -> (u64, u64) {
     let mut read: u64 = 0;
     let mut written: u64 = 0;
@@ -243,6 +260,12 @@ pub fn initialize<T: Config>() -> Weight {
         let (sold_read, sold_written) = migrate_long_interest_alpha_sold_by_side::<T>();
         reads = reads.saturating_add(sold_read);
         writes = writes.saturating_add(sold_written);
+    }
+    // Backfill ticket lookups while the on-chain layout is still below v6.
+    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(6) {
+        let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
+        reads = reads.saturating_add(ticket_read);
+        writes = writes.saturating_add(ticket_written);
     }
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
@@ -389,7 +412,13 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     }
     ensure!(
         StorageVersion::get::<Pallet<T>>() == StorageVersion::new(VERSION),
-        "lending: the migration did not store version 5"
+        "lending: the migration did not store version 6"
     );
+    for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+        ensure!(
+            ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),
+            "lending: ScheduleTicket was not backfilled from Schedule"
+        );
+    }
     Ok(())
 }
