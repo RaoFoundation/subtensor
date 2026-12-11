@@ -225,6 +225,21 @@ def test_inner_call_missing_arguments_is_a_value_error(op: str):
         build(op, args)
 
 
+@pytest.mark.parametrize(
+    ("op", "args", "required"),
+    [
+        ("multisig_threshold_1", {}, True),
+        ("multisig_execute", {"threshold": 2}, True),
+        ("multisig_approve", {"threshold": 2}, True),
+        ("multisig_approve", {"threshold": 2, "timepoint": {"height": 1, "index": 0}}, False),
+    ],
+)
+def test_multisig_keeps_the_inner_call_shield_requirement(op: str, args: dict, required: bool):
+    call = {"op": "add_collateral", "netuid": 7, "amount_alpha": 1}
+    intent = build(op, {**args, "other_signatories": [BOB], "call": call})
+    assert intent.mev_shield_required is required
+
+
 class TestPolicyEnforcement:
     """Policy is the one enforcement point; prove it holds for every intent
     that declares a spend, not just hand-picked ones."""
