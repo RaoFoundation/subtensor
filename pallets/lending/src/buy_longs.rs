@@ -216,8 +216,14 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
-        let interest =
-            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
+        let interest = Self::settle_long_interest(
+            netuid,
+            who,
+            Side::BuyLong,
+            &mut pos,
+            &rates,
+            &LongParamsStore::<T>::get(),
+        );
         // The close is refused when all the locked alpha would sell for less than the
         // lifted TAO, by the swap's own simulation.
         let worth = Self::sale_value(netuid, pos.collateral);
@@ -246,6 +252,7 @@ impl<T: Config> Pallet<T> {
         Self::burn_long_alpha_excess(
             netuid,
             who,
+            Side::BuyLong,
             alpha_sold.saturating_add(pos.lifted_alpha),
             pos.lifted_alpha,
         );
@@ -284,8 +291,14 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let interest =
-            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
+        let interest = Self::settle_long_interest(
+            netuid,
+            who,
+            Side::BuyLong,
+            &mut pos,
+            &rates,
+            &LongParamsStore::<T>::get(),
+        );
         // As for a borrow: a buying long with no locked alpha left defaults, and one whose
         // expiry was refused is tried again.
         if (pos.collateral == 0 || Self::expiry_was_refused(Side::BuyLong, netuid, who, &pos, now))
@@ -326,6 +339,7 @@ impl<T: Config> Pallet<T> {
             let interest = Self::settle_long_interest(
                 netuid,
                 who,
+                Side::BuyLong,
                 &mut pos,
                 &rates,
                 &LongParamsStore::<T>::get(),
@@ -361,7 +375,7 @@ impl<T: Config> Pallet<T> {
         Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded)?;
         let restored = pos.lifted_alpha.saturating_add(alpha_kept);
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(netuid, AlphaBalance::from(restored));
-        Self::burn_long_alpha_excess(netuid, who, restored, pos.lifted_alpha);
+        Self::burn_long_alpha_excess(netuid, who, Side::BuyLong, restored, pos.lifted_alpha);
         Self::retire_buy_long(netuid, who, pos);
         let (lifted_tao, lifted_alpha) = (pos.lifted_tao, pos.lifted_alpha);
         let tao_burned = interest.burned;
@@ -393,7 +407,7 @@ impl<T: Config> Pallet<T> {
     /// funds and no alpha.
     pub(crate) fn retire_buy_long(netuid: NetUid, who: &T::AccountId, pos: &LongOf<T>) {
         BuyLongPositions::<T>::remove(netuid, who);
-        crate::LongInterestAlphaSold::<T>::remove(netuid, who);
+        crate::LongInterestAlphaSold::<T>::remove((netuid, Side::BuyLong, who));
         Self::drop_position_records(Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at);
         // As for a borrow: the hotkey leaves the holder's list of staking hotkeys if no
         // stake and no other open long keep it there.

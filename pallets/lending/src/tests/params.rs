@@ -314,8 +314,8 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert!(crate::LongYieldPerRootProportion::<Test>::exists());
         assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
         assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
-        // The migration records the ShortLiftTotal backfill at version 4.
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(4));
+        // The migration records the latest layout (interest-sold by side) at version 5.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
     });
 }
 

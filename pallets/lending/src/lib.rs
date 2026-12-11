@@ -133,7 +133,7 @@ pub mod pallet {
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(4);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -338,13 +338,23 @@ pub mod pallet {
     #[pallet::storage]
     pub type LongCollateralTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// Cumulative alpha a long (walk-away or buying) has already returned to the pool via
-    /// interest sales, in rao. The long anti-squeeze cap (Karl / Jacob, 2026-12-10–11)
-    /// counts it toward the originally removed lifted alpha, with the alpha restored at
-    /// close, default, expiry or deregistration. Cleared when the position ends.
+    /// Cumulative alpha a long has already returned to the pool via interest sales, in rao.
+    /// Keyed by `(netuid, side, who)` so a regular long and a buying long on the same
+    /// subnet keep independent books (Jacob review #1 on PR #3444). The long anti-squeeze
+    /// cap (Karl / Jacob, 2026-12-10–11) counts it toward the originally removed lifted
+    /// alpha, with the alpha restored at close, default, expiry or deregistration. Cleared
+    /// when that position ends. Coldkey swap moves the entry with the position.
     #[pallet::storage]
-    pub type LongInterestAlphaSold<T: Config> =
-        StorageDoubleMap<_, Identity, NetUid, Twox64Concat, T::AccountId, u64, ValueQuery>;
+    pub type LongInterestAlphaSold<T: Config> = StorageNMap<
+        _,
+        (
+            NMapKey<Identity, NetUid>,
+            NMapKey<Twox64Concat, Side>,
+            NMapKey<Twox64Concat, T::AccountId>,
+        ),
+        u64,
+        ValueQuery,
+    >;
 
     /// The debt index of every subnet with open positions: the running sums interest accrues
     /// on (`math::DebtSums` for its shorts, `math::RateSums` for its longs). `on_initialize`

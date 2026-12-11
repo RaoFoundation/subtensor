@@ -22,7 +22,7 @@ use crate::{
     BuyLongPositions, Event, LongInterestAlphaSold, LongPositions, Positions, ShortParamsStore,
     math::{pot_price, pro_rata_floor, settle_long_alpha_for_debt},
     params::ShortParams,
-    types::ShortKind,
+    types::{ShortKind, Side},
 };
 
 fn set_short_duration(blocks: u32) {
@@ -207,7 +207,7 @@ fn post_june_counts_protocol_alpha_and_pre_june_counts_none() {
         let (alpha_for_debt, equity, pool_bound) = karl_legs(&pos, price, alpha);
         assert!(alpha_for_debt > 0 && equity > 0);
         assert!(SubtensorModule::dissolution_counts_pool_alpha(netuid));
-        let already = LongInterestAlphaSold::<Test>::get(netuid, alice());
+        let already = LongInterestAlphaSold::<Test>::get((netuid, Side::Long, alice()));
         let protocol = protocol_of(pos.lifted_alpha, pool_bound, already, true);
         assert_eq!(protocol, pos.lifted_alpha);
 
@@ -229,7 +229,7 @@ fn post_june_counts_protocol_alpha_and_pre_june_counts_none() {
         let pos = long(alice(), netuid).unwrap();
         let (price, alpha) = settle_snapshot(netuid);
         let (_, _, pool_bound) = karl_legs(&pos, price, alpha);
-        let already = LongInterestAlphaSold::<Test>::get(netuid, alice());
+        let already = LongInterestAlphaSold::<Test>::get((netuid, Side::Long, alice()));
         assert_eq!(protocol_of(pos.lifted_alpha, pool_bound, already, false), 0);
 
         flag(netuid);

@@ -958,10 +958,24 @@ fn a_remint_loop_is_not_covered_by_its_proceeds_and_gains_nothing() {
         }
 
         // The minter holds no position and less TAO than it started with: the loop paid fees
-        // and interest and gained nothing. Nor did the pool pay for it.
+        // and interest and gained nothing. Karl excess-TAO burns on short settlement can
+        // shrink the pool; count them so the pool is not treated as funding the loop.
         assert_eq!(books(netuid), (0, 0, 0));
         assert!(balance(&alice()) < start);
-        assert!(pool_tao(netuid) >= pool);
+        let squeezed: u64 = lending_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::ShortSqueezeBurned { tao, .. } => Some(tao),
+                _ => None,
+            })
+            .sum();
+        assert!(
+            pool_tao(netuid).saturating_add(squeezed) >= pool,
+            "pool {} + burned {} < start {}",
+            pool_tao(netuid),
+            squeezed,
+            pool
+        );
         assert_invariants();
     });
 }

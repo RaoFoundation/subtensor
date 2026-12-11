@@ -210,17 +210,24 @@ impl<T: Config> Pallet<T> {
             let mut equity_total = 0u128;
             let mut protocol_total = 0u128;
             let mut legs: Vec<(u64, u64, u64)> = Vec::with_capacity(longs.len());
-            for (_, who, pos) in &longs {
+            for (side, who, pos) in &longs {
                 let (alpha_for_debt, equity, pool_bound) =
                     Self::long_dissolution_legs(pos, price, alpha);
                 let protocol = if counts_pool {
-                    Self::long_dissolution_protocol_alpha(netuid, who, pos.lifted_alpha, pool_bound)
+                    Self::long_dissolution_protocol_alpha(
+                        netuid,
+                        who,
+                        *side,
+                        pos.lifted_alpha,
+                        pool_bound,
+                    )
                 } else {
                     // Legacy (pre-June): exclude pool-owned alpha. Still clear the
                     // interest book and report any excess that would have been burned.
                     let _ = Self::long_dissolution_protocol_alpha(
                         netuid,
                         who,
+                        *side,
                         pos.lifted_alpha,
                         pool_bound,
                     );
@@ -403,7 +410,7 @@ impl<T: Config> Pallet<T> {
         crate::ShortSlowPrice::<T>::remove(netuid);
         LongLiftTotal::<T>::remove(netuid);
         LongCollateralTotal::<T>::remove(netuid);
-        let _ = LongInterestAlphaSold::<T>::clear_prefix(netuid, u32::MAX, None);
+        let _ = LongInterestAlphaSold::<T>::clear_prefix((netuid,), u32::MAX, None);
         BlockStartPools::<T>::remove(netuid);
     }
 }

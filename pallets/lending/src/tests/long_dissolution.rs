@@ -152,11 +152,15 @@ fn expected_split(netuid: NetUid) -> PotSplit {
     let counts_pool = SubtensorModule::dissolution_counts_pool_alpha(netuid);
     let mut equity_total = 0u128;
     let mut protocol_total = 0u128;
-    for (who, pos) in LongPositions::<Test>::iter_prefix(netuid)
-        .chain(BuyLongPositions::<Test>::iter_prefix(netuid))
+    for (side, who, pos) in LongPositions::<Test>::iter_prefix(netuid)
+        .map(|(who, pos)| (Side::Long, who, pos))
+        .chain(
+            BuyLongPositions::<Test>::iter_prefix(netuid)
+                .map(|(who, pos)| (Side::BuyLong, who, pos)),
+        )
     {
         let (_alpha_for_debt, equity, pool_bound) = karl_legs(&pos, price, alpha);
-        let already = LongInterestAlphaSold::<Test>::get(netuid, who);
+        let already = LongInterestAlphaSold::<Test>::get((netuid, side, who));
         let (protocol, _) = karl_protocol(pos.lifted_alpha, pool_bound, already, counts_pool);
         equity_total += u128::from(equity);
         protocol_total += u128::from(protocol);

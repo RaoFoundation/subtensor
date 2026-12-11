@@ -631,7 +631,7 @@ fn the_migration_marks_every_old_short_minted_and_keeps_the_switch() {
         assert_eq!(position(alice(), netuid), Some(current));
         assert!(ShortFunding::<Test>::exists());
         assert_eq!(ShortFunding::<Test>::get(), ShortKind::Lift);
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(4));
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
 
         // A second run, and a run on a chain where root chose minting, change nothing.
         set_funding(ShortKind::Mint);

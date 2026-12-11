@@ -640,6 +640,8 @@ fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
 
         let quote = Lending::quote_close_long(&alice(), netuid).expect("the close is quotable");
         assert!(pays(quote.interest_burned, due));
+        // Dust interest on this fixture sells 7,990 rao of alpha (Karl / Jacob excess burn).
+        assert_eq!(quote.alpha_sold, 7_990);
         let issued = tao_issuance();
         let alpha_issued = alpha_issuance(netuid);
         let (pool, pool_a) = (pool_tao(netuid), pool_alpha(netuid));
@@ -647,6 +649,14 @@ fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
         let author_held = balance(&author());
         System::reset_events();
         assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        let alpha_burned = lending_events()
+            .iter()
+            .find_map(|event| match event {
+                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
+                _ => None,
+            })
+            .expect("dust interest sales restore alpha above the lift; the excess burns");
+        assert_eq!(alpha_burned, quote.alpha_sold);
         assert_eq!(
             lending_events().last(),
             Some(&Event::LongClosed {
@@ -661,13 +671,13 @@ fn regression_a_close_one_block_after_the_open_pays_its_dust_interest() {
         // The interest is burned, to the rao.
         assert_eq!(tao_issuance(), issued - quote.interest_burned);
         assert_eq!(pool_tao(netuid), pool + SMALL_LIFT - quote.interest_burned);
-        // All the alpha the sale took, its fee with it, is in the pool: the pool keeps the
-        // dust and the author gets none of it.
+        // The sale's alpha enters the pool with the lift return, then Karl's excess burn
+        // removes the interest alpha (7,990 rao) so restoration does not exceed the open.
         assert_eq!(
             pool_alpha(netuid),
-            pool_a + quote.lifted_alpha + quote.alpha_sold
+            pool_a + quote.lifted_alpha + quote.alpha_sold - alpha_burned
         );
-        assert_eq!(alpha_issuance(netuid), alpha_issued);
+        assert_eq!(alpha_issuance(netuid), alpha_issued - alpha_burned);
         assert_eq!(balance(&author()), author_held);
         // The holder paid back the lift and has the rest of the collateral.
         assert_eq!(balance(&alice()), held - SMALL_LIFT);

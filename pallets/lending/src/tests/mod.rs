@@ -23,6 +23,7 @@ mod long_default;
 mod long_dissolution;
 mod long_hotkey;
 mod long_interest;
+mod long_interest_alpha_sold;
 mod long_open;
 mod long_overflow;
 mod open;
