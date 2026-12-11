@@ -402,9 +402,8 @@ fn the_rate_uses_short_slow_price_not_live_spot() {
         );
         // Pin the slow cover price so q * ShortSlowPrice = 2 * (C + P): twice the base rate.
         let mark = held.saturating_mul(2);
-        let slow = crate::math::Price::from_bits(
-            (u128::from(mark) << 64) / u128::from(pos.q.max(1)),
-        );
+        let slow =
+            crate::math::Price::from_bits((u128::from(mark) << 64) / u128::from(pos.q.max(1)));
         crate::ShortSlowPrice::<Test>::insert(netuid, slow);
         let view = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
         assert_eq!(
@@ -478,14 +477,8 @@ fn a_pump_raises_short_interest_via_slow_price() {
         crate::ShortSlowPrice::<Test>::insert(netuid, slow);
         let mut sums = DebtSums::default();
         sums.step(2_000, 20_000, at - 1, slow);
-        let pumped = crate::math::accrue(
-            before.opening_tao(),
-            before.q,
-            before.holdings(),
-            &sums,
-            0,
-        )
-        .owed;
+        let pumped =
+            crate::math::accrue(before.opening_tao(), before.q, before.holdings(), &sums, 0).owed;
         assert!(pumped > flat, "pumped {pumped} flat {flat}");
         assert!(pumped.abs_diff(flat.saturating_mul(3)) <= flat / 50 + 2);
     });

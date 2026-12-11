@@ -8,9 +8,9 @@ use crate::{
     ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
     ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots, Error,
     FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
-    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit,
-    SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
-    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
+    PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold, SubnetAlphaOut,
+    SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled,
+    TotalNetworks, WeightCommits, Weights, subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use alloc::collections::BTreeMap;
 use frame_support::{
@@ -2072,6 +2072,47 @@ fn root_only_epoch_recycles_unassigned_validator_alpha() {
         assert_eq!(
             pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid),
             issuance_before.saturating_add(root_budget),
+        );
+    });
+}
+
+// Spiigot #3: an epoch with no local alpha dividend earner (and no root earner) used to leave
+// the whole validator budget in `SubnetAlphaOut` with no owner.
+// PROTECTED_REGRESSION: unassigned validator alpha must be recycled, not left ownerless; changes require explicit human approval.
+#[test]
+fn epoch_without_alpha_recipient_recycles_unassigned_validator_alpha() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let hotkey = U256::from(2);
+        let coldkey = U256::from(3);
+        add_network(netuid, 1, 0);
+        register_ok_neuron(netuid, hotkey, coldkey, 0);
+
+        let local_budget = AlphaBalance::from(2_000_000_000u64);
+        let issuance_before = pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid);
+        let outstanding_before = SubnetAlphaOut::<Test>::get(netuid);
+        let stake_before = SubtensorModule::get_stake_for_hotkey_on_subnet(&hotkey, netuid);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(netuid, local_budget));
+        PendingValidatorEmission::<Test>::insert(netuid, local_budget);
+
+        let epoch_block = SubtensorModule::get_current_block_as_u64().saturating_add(1);
+        System::set_block_number(epoch_block);
+        let emissions = SubtensorModule::drain_pending(&[netuid], epoch_block);
+        assert!(emissions.contains_key(&netuid));
+        SubtensorModule::distribute_emissions_to_subnets(&emissions);
+
+        assert_eq!(
+            PendingValidatorEmission::<Test>::get(netuid),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_on_subnet(&hotkey, netuid),
+            stake_before
+        );
+        assert_eq!(SubnetAlphaOut::<Test>::get(netuid), outstanding_before);
+        assert_eq!(
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(netuid),
+            issuance_before,
         );
     });
 }

@@ -51,8 +51,9 @@ impl<T: Config> Pallet<T> {
                     let from = Self::custody_of(old, netuid, pos.opened_at);
                     let to = Self::custody_of(new, netuid, pos.opened_at);
                     Self::sweep(&from, &to);
-                    let written_off = Self::follow_custody(&mut pos, &to);
-                    Self::lower_proceeds_total(netuid, written_off);
+                    let (proceeds_off, lift_off) = Self::follow_custody(&mut pos, &to);
+                    Self::lower_proceeds_total(netuid, proceeds_off);
+                    Self::lower_short_lift_total(netuid, lift_off);
                     Positions::<T>::insert(netuid, new, pos);
                     (pos.charge_by, pos.opened_at)
                 }

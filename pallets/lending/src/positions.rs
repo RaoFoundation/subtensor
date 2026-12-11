@@ -290,8 +290,9 @@ impl<T: Config> Pallet<T> {
             tao,
             rate_bps,
         });
-        let written_off = Self::follow_custody(pos, custody);
-        Self::lower_proceeds_total(netuid, written_off);
+        let (proceeds_off, lift_off) = Self::follow_custody(pos, custody);
+        Self::lower_proceeds_total(netuid, proceeds_off);
+        Self::lower_short_lift_total(netuid, lift_off);
         tao
     }
 

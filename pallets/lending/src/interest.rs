@@ -132,7 +132,9 @@ impl<T: Config> Pallet<T> {
             let short_yield_bps = Self::short_staker_yield_bps(netuid);
             let base_bps = lending.base_rate_bps(short_yield_bps);
             let price = Self::short_interest_price(netuid);
-            index.sums.step(base_bps, lending.rate_cap_bps, blocks, price);
+            index
+                .sums
+                .step(base_bps, lending.rate_cap_bps, blocks, price);
             let long = LongParamsStore::<T>::get();
             index.rates.step(
                 long.base_rate_bps(Self::long_staker_yield_bps(netuid)),

@@ -277,7 +277,9 @@ impl DebtSums {
         let cap = U256::from(cap_bps).saturating_mul(blocks);
         self.base = self.base.saturating_add(base.saturating_mul(unit));
         // `base_b * price.to_bits()` is already in Q64 units, matching `base_b * Q64`.
-        self.stretched = self.stretched.saturating_add(base.saturating_mul(price_bits));
+        self.stretched = self
+            .stretched
+            .saturating_add(base.saturating_mul(price_bits));
         self.capped = self.capped.saturating_add(cap.saturating_mul(unit));
     }
 
@@ -708,7 +710,13 @@ mod tests {
             }
         );
         assert_eq!(
-            accrue(100 * RAO, 100 * RAO, 40 * u128::from(RAO), &DebtSums::default(), 5),
+            accrue(
+                100 * RAO,
+                100 * RAO,
+                40 * u128::from(RAO),
+                &DebtSums::default(),
+                5
+            ),
             Accrued {
                 owed: 0,
                 remainder: 5
@@ -823,7 +831,10 @@ mod tests {
         let owed = accrue(debt, q, holdings, &window, 0).owed;
         let at_base = accrue(debt, 0, holdings, &window, 0).owed;
         let at_cap = accrue_at_cap(debt, &window, 0).owed;
-        assert!(owed.abs_diff(at_base.saturating_mul(2)) <= 2, "{owed} {at_base}");
+        assert!(
+            owed.abs_diff(at_base.saturating_mul(2)) <= 2,
+            "{owed} {at_base}"
+        );
         assert!(owed < at_cap);
         // Push the mark past the 10× cap: the cap wins.
         let capped = accrue(debt, 2_000 * RAO, holdings, &window, 0).owed;

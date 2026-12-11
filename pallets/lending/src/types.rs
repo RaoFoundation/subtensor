@@ -223,7 +223,13 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         let accrued = if self.overdue {
             accrue_at_cap(debt, &window, self.accrual.remainder)
         } else {
-            accrue(debt, self.q, self.holdings(), &window, self.accrual.remainder)
+            accrue(
+                debt,
+                self.q,
+                self.holdings(),
+                &window,
+                self.accrual.remainder,
+            )
         };
         let due = self.accrual.due.saturating_add(accrued.owed);
         let amount = due.min(self.collateral);
