@@ -29,7 +29,6 @@ from ..signing import public_view
 from ..sp_core import ss58_decode, ss58_encode
 from ._money import Spend
 from .base import BuiltCall, Intent, IntentPreflight
-from .registration import has_burned_registration
 from .registry import build as build_intent
 from .registry import register
 
@@ -248,7 +247,7 @@ class MultisigThreshold1(_MultisigCall, Intent):
 
     def __post_init__(self):
         self._inner = _inner_intent(self.call)
-        if has_burned_registration(self.call):
+        if self._inner.mev_shield_required:
             self.mev_shield_default = self.mev_shield_required = True
 
     async def build(self, substrate, wallet: Any):
@@ -314,7 +313,7 @@ class MultisigExecute(_MultisigCall, Intent):
 
     def __post_init__(self):
         self._inner = _inner_intent(self.call)
-        if has_burned_registration(self.call):
+        if self._inner.mev_shield_required:
             self.mev_shield_default = self.mev_shield_required = True
 
     async def build(self, substrate, wallet: Any):
@@ -564,7 +563,7 @@ class MultisigApprove(_MultisigCall, Intent):
 
     def __post_init__(self):
         self._inner = _inner_intent(self.call)
-        if self.timepoint is None and has_burned_registration(self.call):
+        if self.timepoint is None and self._inner.mev_shield_required:
             self.mev_shield_default = self.mev_shield_required = True
 
     async def build(self, substrate, wallet: Any):
