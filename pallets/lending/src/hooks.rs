@@ -6,8 +6,8 @@ use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongPositions, Config, Event, HolderPositions, LongInterestAlphaSold, LongPositions, Pallet,
-    Positions, WeightInfo, types::Side,
+    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions, WeightInfo,
+    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -62,10 +62,6 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     LongPositions::<T>::insert(netuid, new, pos);
-                    let sold = LongInterestAlphaSold::<T>::take((netuid, Side::Long, old));
-                    if sold > 0 {
-                        LongInterestAlphaSold::<T>::insert((netuid, Side::Long, new), sold);
-                    }
                     moved
                 }
                 Side::BuyLong => {
@@ -74,10 +70,6 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
-                    let sold = LongInterestAlphaSold::<T>::take((netuid, Side::BuyLong, old));
-                    if sold > 0 {
-                        LongInterestAlphaSold::<T>::insert((netuid, Side::BuyLong, new), sold);
-                    }
                     moved
                 }
             };

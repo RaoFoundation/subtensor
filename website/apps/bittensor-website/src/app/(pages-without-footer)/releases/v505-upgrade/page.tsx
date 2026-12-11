@@ -190,26 +190,6 @@ export default function Page() {
           </ul>
         </section>
 
-
-        <section className={styles.section} id='karl-settlement'>
-          <h2 className={styles.subtitle}>Karl dereg settlement and excess burns (PR #3444)</h2>
-          <ul className={styles.list}>
-            <li>
-              Excess TAO restored above the open&apos;s removed amount is burned on every short
-              settlement path (expiry, voluntary close, default, and deregistration), not only
-              the chain&apos;s end window.
-            </li>
-            <li>
-              Long and buying-long deregistration simulates an AMM repayment against the frozen
-              settlement snapshot so walk-away equity matches closing just before removal.
-            </li>
-            <li>
-              Matching excess-alpha burns keep protocol-owned alpha from returning above what was
-              lifted.
-            </li>
-          </ul>
-        </section>
-
         <section className={styles.section} id='lending-fixes'>
           <h2 className={styles.subtitle}>Lending fixes from PR #3442</h2>
           <ul className={styles.list}>

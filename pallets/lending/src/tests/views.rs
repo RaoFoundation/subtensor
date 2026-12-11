@@ -155,11 +155,9 @@ fn quote_open_short_is_the_open_and_changes_nothing() {
             let before = spot(netuid);
             let quote = Lending::quote_open_short(netuid, q).unwrap();
             assert_eq!(storage_root(StateVersion::V1), root);
-            // The size reads the start-of-block spot; the cover may use the slow cover
-            // price when it is above that spot (Karl's excess burns leave the pool
-            // permanently smaller after a prior close, so the slow price can lag).
+            // The size and the cover read the price before the sale.
             assert_eq!(quote.notional, value_floor(q, before));
-            assert!(quote.cover >= 4 * quote.notional.max(quote.proceeds));
+            assert_eq!(quote.cover, 4 * quote.notional.max(quote.proceeds));
             assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
 
             let who = trader(q % 97);

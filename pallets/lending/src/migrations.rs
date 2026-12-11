@@ -16,23 +16,13 @@
 //! added after lift-funded shorts already existed on some chains; without a backfill the
 //! book starts at zero and the try-state check `2b` fails
 //! (`SPEC-v2.3.md`, update 46).
-//!
-//! Version 5 rekeys [`LongInterestAlphaSold`] from `(netuid, who)` to
-//! `(netuid, side, who)` so a regular long and a buying long on the same subnet keep
-//! independent interest books (Jacob review #1 on PR #3444). Existing entries move to
-//! the side that still holds a position; when both exist the book goes to the regular
-//! long (the shared counter was already ambiguous).
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
 use frame_support::{
-    Identity,
-    Twox64Concat,
-    pallet_prelude::{StorageDoubleMap, ValueQuery}, // storage_alias expands StorageDoubleMap
     storage::{storage_prefix, unhashed},
-    storage_alias,
     traits::{Get, PalletInfoAccess, StorageVersion},
     weights::Weight,
 };
@@ -41,28 +31,15 @@ use subtensor_runtime_common::NetUid;
 use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
-    BuyLongPositions, Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled,
-    LendingParamsStore, LongInterestAlphaSold, LongParamsStore, LongPositions,
-    LongYieldPerRootProportion, Pallet, Positions, ShortFunding, ShortLiftTotal, ShortParamsStore,
-    ShortYieldPerRootProportion,
+    Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
+    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, ShortFunding, ShortLiftTotal,
+    ShortParamsStore, ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
-    types::{Accrual, Position, ShortKind, Side},
+    types::{Accrual, Position, ShortKind},
 };
 
 /// The storage version this migration stores.
-const VERSION: u16 = 5;
-
-/// Pre-v5 layout: one interest-sold book per `(netuid, who)`, shared by both long kinds.
-#[storage_alias]
-type LongInterestAlphaSoldV4<T: Config> = StorageDoubleMap<
-    Pallet<T>,
-    Identity,
-    NetUid,
-    Twox64Concat,
-    <T as frame_system::Config>::AccountId,
-    u64,
-    ValueQuery,
->;
+const VERSION: u16 = 4;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -145,32 +122,6 @@ fn migrate_short_lift_total<T: Config>() -> (u64, u64) {
     (read, written)
 }
 
-/// Moves each pre-v5 [`LongInterestAlphaSold`] entry onto the side that still holds a
-/// position. Returns entries read and entries rewritten under the new key.
-fn migrate_long_interest_alpha_sold_by_side<T: Config>() -> (u64, u64) {
-    let mut read: u64 = 0;
-    let mut written: u64 = 0;
-    let entries: alloc::vec::Vec<_> = LongInterestAlphaSoldV4::<T>::drain().collect();
-    for (netuid, who, sold) in entries {
-        read = read.saturating_add(1);
-        if sold == 0 {
-            continue;
-        }
-        let has_long = LongPositions::<T>::contains_key(netuid, &who);
-        let has_buy = BuyLongPositions::<T>::contains_key(netuid, &who);
-        let side = match (has_long, has_buy) {
-            (true, false) => Side::Long,
-            (false, true) => Side::BuyLong,
-            // Shared book was already ambiguous; keep it on the regular long.
-            (true, true) => Side::Long,
-            (false, false) => continue,
-        };
-        LongInterestAlphaSold::<T>::insert((netuid, side, who), sold);
-        written = written.saturating_add(1);
-    }
-    (read, written)
-}
-
 /// The parameter groups and switches before the upgrade, for its post-checks.
 #[cfg(feature = "try-runtime")]
 #[derive(Decode, Encode)]
@@ -237,13 +188,6 @@ pub fn initialize<T: Config>() -> Weight {
     let (lift_read, lift_written) = migrate_short_lift_total::<T>();
     reads = reads.saturating_add(lift_read);
     writes = writes.saturating_add(lift_written);
-    // Only rewrite the interest-sold book while the on-chain layout is still v4. A
-    // second run must not drain the new NMap keys through the old DoubleMap decoder.
-    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(5) {
-        let (sold_read, sold_written) = migrate_long_interest_alpha_sold_by_side::<T>();
-        reads = reads.saturating_add(sold_read);
-        writes = writes.saturating_add(sold_written);
-    }
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
@@ -389,7 +333,7 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     }
     ensure!(
         StorageVersion::get::<Pallet<T>>() == StorageVersion::new(VERSION),
-        "lending: the migration did not store version 5"
+        "lending: the migration did not store version 4"
     );
     Ok(())
 }
