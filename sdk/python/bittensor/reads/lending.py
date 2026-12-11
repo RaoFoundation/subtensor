@@ -205,9 +205,14 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
       borrowed) and `long_room_tao` (the most TAO one more long can borrow under
       the cap).
     """
+    # Metadata selects LendingRuntimeApi v2 when the node exposes it (MarketView
+    # with long_staker_yield_bps) and v1 on older runtimes. Fall back to the
+    # short-side yield when the v1 shape omits the long field.
     market = await lending_runtime(view, api.LendingRuntimeApi.market, [netuid])
     if market is None:
         return None
+    short_yield = int(market["staker_yield_bps"])
+    long_yield = int(market.get("long_staker_yield_bps", short_yield))
     return {
         "netuid": netuid,
         "in_emission_set": bool(market["in_emission_set"]),
@@ -215,8 +220,8 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
         "pool_tao": view.balance(int(market["pool_tao"]), 0),
         "pool_alpha": view.balance(int(market["pool_alpha"]), netuid),
         "spot_price": _spot_price(market["spot_price"]),
-        "staker_yield_bps": int(market["staker_yield_bps"]),
-        "long_staker_yield_bps": int(market["long_staker_yield_bps"]),
+        "staker_yield_bps": short_yield,
+        "long_staker_yield_bps": long_yield,
         "short_base_rate_bps": int(market["base_rate_bps"]),
         "short_alpha_owed": view.balance(int(market["synthetic_outstanding"]), netuid),
         "short_proceeds_tao": view.balance(int(market["short_proceeds_total"]), 0),
