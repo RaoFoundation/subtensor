@@ -193,11 +193,9 @@ impl<T: Config> Pallet<T> {
                 );
                 Self::credit_root_reserves(tao);
                 Self::touch_root_stake_age(coldkey, hotkey);
-                if let Err(error) = Self::add_stake_adjust_root_claimed_for_hotkey_and_coldkey(
+                Self::add_stake_adjust_root_claimed_for_hotkey_and_coldkey(
                     hotkey, coldkey, tao_u64,
-                ) {
-                    return Err(error);
-                }
+                )?;
                 paid = paid.saturating_add(tao);
             }
             rows = rows.saturating_add(1);
@@ -313,7 +311,7 @@ impl<T: Config> Pallet<T> {
         // Binary search the largest alpha whose realizable TAO fits the budget.
         let mut lo = 0u64;
         let mut hi = alpha;
-        while lo + 1 < hi {
+        while lo.saturating_add(1) < hi {
             let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
             match Self::try_realizable_tao_for_alpha(netuid, mid) {
                 Ok(Some(cost)) if cost <= budget => lo = mid,
