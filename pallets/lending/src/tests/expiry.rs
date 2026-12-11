@@ -670,31 +670,25 @@ fn the_holder_can_close_an_overdue_short() {
             u64::MAX
         ));
         // The 99 blocks since its last charge are charged at the cap, and the close is the
-        // holder's own. Excess restoration over `L + P` is burned.
-        let squeezed = cost
-            .saturating_add(before.lifted_tao)
-            .saturating_sub(before.proceeds.saturating_add(before.lifted_tao));
-        let mut expected = vec![Event::InterestCharged {
-            who: alice(),
-            netuid,
-            tao: interest,
-            rate_bps: 20_000,
-        }];
-        if squeezed > 0 {
-            expected.push(Event::ShortSqueezeBurned {
-                who: alice(),
-                netuid,
-                tao: squeezed,
-            });
-        }
-        expected.push(Event::PositionClosed {
-            who: alice(),
-            netuid,
-            alpha: Q,
-            cost,
-            refund: before.proceeds + before.collateral - interest - cost,
-        });
-        assert_eq!(lending_events(), expected);
+        // holder's own.
+        assert_eq!(
+            lending_events(),
+            vec![
+                Event::InterestCharged {
+                    who: alice(),
+                    netuid,
+                    tao: interest,
+                    rate_bps: 20_000,
+                },
+                Event::PositionClosed {
+                    who: alice(),
+                    netuid,
+                    alpha: Q,
+                    cost,
+                    refund: before.proceeds + before.collateral - interest - cost,
+                },
+            ]
+        );
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(scheduled_charges(), 0);
         assert_invariants();

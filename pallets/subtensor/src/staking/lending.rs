@@ -565,24 +565,6 @@ impl<T: Config> Pallet<T> {
         Self::increase_provided_alpha_reserve(netuid, alpha);
     }
 
-    /// Takes up to `alpha` out of the pool's alpha reserve and recycles it (issuance falls):
-    /// the reverse of a deposit that put excess alpha into the pool. Used by the long
-    /// anti-squeeze cap (Karl / Jacob, 2026-12-10–11): cumulative alpha restored to the
-    /// pool, inclusive of interest sales, is capped at the lifted alpha the open removed.
-    /// Returns the alpha burned. It cannot fail.
-    pub fn lending_burn_pool_alpha(netuid: NetUid, alpha: AlphaBalance) -> AlphaBalance {
-        let taken = alpha.min(crate::SubnetAlphaIn::<T>::get(netuid));
-        if taken.is_zero() {
-            return AlphaBalance::ZERO;
-        }
-        Self::decrease_provided_alpha_reserve(netuid, taken);
-        // Move onto AlphaOut for a moment so recycle_subnet_alpha's books stay consistent:
-        // it subtracts from AlphaOut and from total issuance.
-        SubnetAlphaOut::<T>::mutate(netuid, |total| *total = total.saturating_add(taken));
-        Self::recycle_subnet_alpha(netuid, taken);
-        taken
-    }
-
     /// Charges `weight` to `meter` whether or not the meter has room for it: work that runs
     /// whole in one block is charged in full. If the weight does not fit, the meter comes
     /// out full, with all of the weight counted, so nothing else is taken from it in this
@@ -641,13 +623,11 @@ pub trait LendingInterface<AccountId> {
     /// with the lifted TAO of the longs counted in it, less the long's debt. The hook pays
     /// that to the holder and lowers `SubnetTAO` by what it paid out.
     ///
-    /// Returns the weight it used (a line in the positions of the subnet), the lifted
-    /// alpha to count back into the cleanup's split, and any unabsorbed interest excess to
-    /// debit from that count. The returned alpha is zero on a legacy subnet, whose count
-    /// excludes the pool's own alpha; the debit is likewise zero there. The caller charges
-    /// the weight in full ([`Pallet::charge_in_full`]). A subnet with no position costs a
-    /// few reads and writes.
-    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128, u128);
+    /// Returns the weight it used (a line in the positions of the subnet) and the lifted
+    /// alpha to count back into the cleanup's split. The latter is zero on a legacy subnet,
+    /// whose count excludes the pool's own alpha. The caller charges the weight in full
+    /// ([`Pallet::charge_in_full`]). A subnet with no position costs a few reads and writes.
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128);
     /// Whether an open long of `coldkey`, of either kind, took its collateral from the
     /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
     /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
@@ -675,8 +655,8 @@ impl<AccountId> LendingInterface<AccountId> for () {
         Weight::zero()
     }
 
-    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128, u128) {
-        (Weight::zero(), 0, 0)
+    fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
+        (Weight::zero(), 0)
     }
 
     fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {

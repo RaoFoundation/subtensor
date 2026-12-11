@@ -492,7 +492,6 @@ impl<T: Config> Pallet<T> {
                 let interest = Self::settle_long_interest(
                     netuid,
                     who,
-                    Side::Long,
                     &mut pos,
                     &rates,
                     &LongParamsStore::<T>::get(),

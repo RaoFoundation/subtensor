@@ -5,9 +5,8 @@
   "public_path": "/releases/v505-upgrade",
   "audiences": [
     "node operators",
-    "lending users",
     "wallets and indexers",
     "sudo signers"
   ],
-  "summary": "V505 raises the runtime spec version from 502 to 505 and keeps transaction version 3. It merges release-503 (Lending, RealPaysFee, proxied MEV Shield), lending-v2.3-shorts (#3442), follow-ups #3432 #3433 #3438 #3439 #3440, and Karl dereg settlement / excess TAO-alpha burns (#3444). Refresh runtime metadata and rebuild signing payloads after activation."
+  "summary": "V505 raises the runtime spec version from 502 to 505 and keeps transaction version 3. It merges release-503 (Lending, RealPaysFee, proxied MEV Shield), the lending-v2.3-shorts fixes from PR #3442 (L+P open-interest cap, ShortSlowPrice, parent-hash schedule tickets, ShortLiftTotal storage-version 4 backfill), and follow-ups #3432 #3433 #3438 #3439 #3440. Refresh runtime metadata and rebuild signing payloads after activation."
 }

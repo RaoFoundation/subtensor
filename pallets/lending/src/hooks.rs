@@ -6,8 +6,8 @@ use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongPositions, Config, Event, HolderPositions, LongInterestAlphaSold, LongPositions, Pallet,
-    Positions, WeightInfo, types::Side,
+    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions, WeightInfo,
+    types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -62,10 +62,6 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     LongPositions::<T>::insert(netuid, new, pos);
-                    let sold = LongInterestAlphaSold::<T>::take((netuid, Side::Long, old));
-                    if sold > 0 {
-                        LongInterestAlphaSold::<T>::insert((netuid, Side::Long, new), sold);
-                    }
                     moved
                 }
                 Side::BuyLong => {
@@ -74,10 +70,6 @@ impl<T: Config> Pallet<T> {
                     };
                     let moved = (pos.charge_by, pos.opened_at);
                     BuyLongPositions::<T>::insert(netuid, new, pos);
-                    let sold = LongInterestAlphaSold::<T>::take((netuid, Side::BuyLong, old));
-                    if sold > 0 {
-                        LongInterestAlphaSold::<T>::insert((netuid, Side::BuyLong, new), sold);
-                    }
                     moved
                 }
             };
@@ -136,13 +128,9 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
             .saturating_add(Self::rekey_weight(T::MaxPositionsPerHolder::get()))
     }
 
-    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128, u128) {
+    fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128) {
         let done = Self::dissolve_positions(netuid, counted_alpha);
-        (
-            Self::dissolution_weight(&done),
-            done.returned_alpha,
-            done.unabsorbed_alpha,
-        )
+        (Self::dissolution_weight(&done), done.returned_alpha)
     }
 
     /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`

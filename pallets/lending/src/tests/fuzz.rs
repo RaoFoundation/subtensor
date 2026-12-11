@@ -187,18 +187,10 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                         // Invariant 13 of the longs: the lifted reserves are back, on
                         // top of what the sale for the interest did. That sale put its
                         // alpha into the pool and took out the TAO that was burned, and
-                        // the TAO of the swap fee. Excess alpha above the original lift
-                        // (Karl) is then burned from the pool.
-                        let alpha_burned: u64 = lending_events()
-                            .iter()
-                            .filter_map(|event| match event {
-                                Event::LongAlphaSqueezeBurned { alpha, .. } => Some(*alpha),
-                                _ => None,
-                            })
-                            .sum();
+                        // the TAO of the swap fee.
                         assert_eq!(
                             pool_alpha(netuid),
-                            pool.1 + quote.lifted_alpha + quote.alpha_sold - alpha_burned,
+                            pool.1 + quote.lifted_alpha + quote.alpha_sold,
                             "seed {seed}"
                         );
                         let tao = pool.0 + quote.lifted_tao - quote.interest_burned;
@@ -365,11 +357,6 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                     // proceeds, out of the pool (the anti-squeeze cap).
                     Event::ShortSqueezeBurned { tao, .. } => {
                         tao_issued -= tao;
-                    }
-                    // Excess alpha restored to the pool above the long's original lift is
-                    // burned from the pool (Karl / Jacob, 2026-12-10–11).
-                    Event::LongAlphaSqueezeBurned { netuid, alpha, .. } => {
-                        expected[at(netuid)].alpha_issuance -= alpha;
                     }
                     // The interest of a short is burned as TAO, and burns no alpha.
                     Event::InterestCharged { tao, rate_bps, .. } => {
