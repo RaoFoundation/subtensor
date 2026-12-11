@@ -2185,8 +2185,9 @@ pub mod pallet {
 
     /// MAP ( netuid ) --> cumulative pool-side TAO emission | Running sum of each block's
     /// `SubnetTaoInEmission + SubnetExcessTao` (inflation TAO injected into the subnet).
-    /// Seeds at upgrade from [`SubnetTAO`] so established subnets are not frozen. Root
-    /// basket sells on a subnet are capped by each fund's share of this total.
+    /// Starts at 0 for every subnet (never seeded from [`SubnetTAO`]) and grows only from
+    /// forward inflation. Root basket sells on a subnet are capped by each fund's share of
+    /// this total.
     #[pallet::storage]
     pub type SubnetCumulativeTaoEmission<T: Config> =
         StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
@@ -2194,7 +2195,7 @@ pub mod pallet {
     /// MAP ( validator_hotkey, netuid ) --> non-decreasing alpha basis for sell allowance.
     /// Grows when the fund receives dividend alpha into the holding, buys the subnet via
     /// `swap_basket`, or buys via `stake_into_basket` deposits. Sales do not shrink it
-    /// (avoids share-of-holdings sniping).
+    /// (avoids share-of-holdings sniping). Seeded once at upgrade from escrow holdings.
     #[pallet::storage]
     pub type BasketSellBasis<T: Config> =
         StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Identity, NetUid, u64, ValueQuery>;
@@ -2215,6 +2216,34 @@ pub mod pallet {
         TaoBalance,
         ValueQuery,
         DefaultZeroTao<T>,
+    >;
+
+    /// MAP ( validator_hotkey, (staker_coldkey, netuid) ) --> alpha reserved for that
+    /// staker after an allowance-capped claim. Still held in the fund escrow, but excluded
+    /// from share-based redemption so a capped claim cannot re-drain uncapped holdings
+    /// (e.g. root cash) on a later claim. Settled when the fund's sell allowance grows.
+    #[pallet::storage]
+    pub type BasketCapDeferredAlpha<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Blake2_128Concat,
+        (T::AccountId, NetUid),
+        AlphaBalance,
+        ValueQuery,
+    >;
+
+    /// MAP ( validator_hotkey, netuid ) --> sum of [`BasketCapDeferredAlpha`] for that fund
+    /// and subnet (O(1) exclusion from share-based claimable holdings).
+    #[pallet::storage]
+    pub type BasketCapDeferredAlphaTotal<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        AlphaBalance,
+        ValueQuery,
     >;
 
     /// MAP ( netuid ) --> root_sell_tao | Returns the TAO received from root dividend sells on this subnet on the last block.

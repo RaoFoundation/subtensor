@@ -161,9 +161,10 @@ DESCRIPTIONS: dict[str, str] = {
         "inflation-matched sell allowance. Each fund may extract at most "
         "`cumulative TAO emission × fund basis / total basis − already extracted` TAO "
         "from that subnet (cumulative emission accrues from pool-side inflation each "
-        "coinbase block). Sell a smaller amount, or wait for more inflation TAO to "
-        "accrue. Claiming sells only the allowed part and leaves unsold entitlement "
-        "claimable later; subnet dissolution is exempt."
+        "coinbase block; it starts at 0 and is never seeded from pool TAO). Sell a "
+        "smaller amount, or wait for more inflation TAO to accrue. Claiming sells the "
+        "allowed part, reserves unsold alpha for that staker, and burns the full owed "
+        "shares so uncapped holdings cannot be re-drained; subnet dissolution is exempt."
     ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "

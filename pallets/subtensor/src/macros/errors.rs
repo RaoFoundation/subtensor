@@ -524,7 +524,9 @@ mod errors {
         /// fund's remaining inflation-matched sell allowance
         /// (`cumulative TAO emission × fund basis / total basis − already extracted`).
         /// Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount.
-        /// Claiming leaves unsold entitlement held for a later claim; dissolution is exempt.
+        /// Claiming sells the allowed part, reserves unsold alpha for that staker, and
+        /// burns the full owed shares so uncapped holdings cannot be re-drained;
+        /// dissolution is exempt.
         BasketSellAllowanceExceeded,
     }
 }

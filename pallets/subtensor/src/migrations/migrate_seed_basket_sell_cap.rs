@@ -1,10 +1,11 @@
-//! Seed the inflation-matched basket sell allowance at upgrade.
+//! Seed the inflation-matched basket sell-basis at upgrade.
 //!
-//! * [`crate::SubnetCumulativeTaoEmission`] ← [`crate::SubnetTAO`] for every non-root subnet
-//!   (established pools are not frozen; includes historically deposited TAO, not only
-//!   inflation — acceptable so existing funds can trade).
 //! * [`crate::BasketSellBasis`] / [`crate::BasketSellBasisTotal`] ← each fund's current
-//!   escrow holding on each subnet.
+//!   escrow holding on each subnet (so shares are ready as inflation accrues, without
+//!   any hot-path scan).
+//! * [`crate::SubnetCumulativeTaoEmission`] is **not** seeded: it starts at 0 and grows
+//!   only from pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) each
+//!   coinbase block. Existing low-emission subnets are capped immediately.
 //! * [`crate::BasketExtractedTao`] left at zero (no historical extraction recorded).
 
 use super::*;
@@ -16,7 +17,7 @@ use sp_std::vec::Vec;
 /// `HasMigrationRun` key for this migration.
 pub const MIGRATION_NAME: &[u8] = b"seed_basket_sell_cap_v1";
 
-/// One-shot seed of cumulative inflation counters and per-fund sell bases.
+/// One-shot seed of per-fund sell bases from current escrow holdings.
 pub fn migrate_seed_basket_sell_cap<T: Config>() -> Weight {
     let mig_name: Vec<u8> = MIGRATION_NAME.to_vec();
     let mig_name_str = String::from_utf8_lossy(&mig_name);
@@ -29,20 +30,7 @@ pub fn migrate_seed_basket_sell_cap<T: Config>() -> Weight {
 
     log::info!("Running migration '{mig_name_str}'");
 
-    for netuid in Pallet::<T>::get_all_subnet_netuids() {
-        total_weight = total_weight.saturating_add(T::DbWeight::get().reads(1));
-        if netuid.is_root() {
-            continue;
-        }
-        let pool_tao = SubnetTAO::<T>::get(netuid);
-        total_weight = total_weight.saturating_add(T::DbWeight::get().reads(1));
-        if !pool_tao.is_zero() {
-            SubnetCumulativeTaoEmission::<T>::insert(netuid, pool_tao);
-            total_weight = total_weight.saturating_add(T::DbWeight::get().writes(1));
-        }
-    }
-
-    // Seed each fund's basis from current escrow holdings.
+    // Seed each fund's basis from current escrow holdings. Cumulative inflation stays 0.
     for (hotkey, _) in BasketShares::<T>::iter() {
         total_weight = total_weight.saturating_add(T::DbWeight::get().reads(1));
         for (netuid, alpha) in Pallet::<T>::get_basket_holdings(&hotkey) {
@@ -99,18 +87,14 @@ pub mod seed_basket_sell_cap {
                 "the migration must be stamped"
             );
             if !already_run {
-                // Spot-check: every non-root subnet with pool TAO has a cumulative seed.
+                // Cumulative must stay at zero at upgrade: it grows only from inflation.
                 for netuid in Pallet::<T>::get_all_subnet_netuids() {
                     if netuid.is_root() {
                         continue;
                     }
-                    let pool = SubnetTAO::<T>::get(netuid);
-                    if pool.is_zero() {
-                        continue;
-                    }
                     ensure!(
-                        SubnetCumulativeTaoEmission::<T>::get(netuid) == pool,
-                        "cumulative emission must seed from SubnetTAO"
+                        SubnetCumulativeTaoEmission::<T>::get(netuid).is_zero(),
+                        "cumulative emission must not seed from SubnetTAO"
                     );
                 }
             }

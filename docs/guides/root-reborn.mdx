@@ -164,8 +164,9 @@ untouched; only the composition of the escrow holdings changes. Selling a
 subnet's alpha is limited by the fund's inflation-matched sell allowance
 (cumulative pool-side TAO emission × the fund's non-decreasing basis share,
 minus TAO already extracted); exceeding it fails with
-`BasketSellAllowanceExceeded`. Claims sell only the allowed part and leave
-unsold entitlement claimable later.
+`BasketSellAllowanceExceeded`. Claims sell only the allowed part, reserve
+unsold alpha for that staker, and burn the full owed shares so uncapped
+holdings cannot be re-drained; further inflation unlocks the residual.
 
 `btcli root swap` needs the SDK release that ships with runtime v461,
 which is live on testnet and not on mainnet yet. Install

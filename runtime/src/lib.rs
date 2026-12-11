@@ -2180,10 +2180,10 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
-    // Inflation-matched basket sell cap: seed SubnetCumulativeTaoEmission from SubnetTAO
-    // and each fund's BasketSellBasis from current escrow holdings so established subnets
-    // are not frozen and shares stay non-snipeable. One-shot, stamped in HasMigrationRun;
-    // try-runtime checks the SubnetTAO seed for every non-root pool with TAO.
+    // Inflation-matched basket sell cap: seed each fund's BasketSellBasis from current
+    // escrow holdings so shares stay non-snipeable as inflation accrues. Cumulative
+    // emission starts at 0 (never from SubnetTAO) and grows only from forward inflation.
+    // One-shot, stamped in HasMigrationRun.
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap::seed_basket_sell_cap::Migration<
         Runtime,
     >,

@@ -4,14 +4,14 @@ use crate::staking::BasketFlushWork;
 use crate::tests::mock::*;
 use crate::weights::WeightInfo;
 use crate::{
-    AlphaV2, BasketClaimed, BasketExtractedTao, BasketRate, BasketRedeemedTao, BasketShares,
-    BurnIncreaseMult, DefaultMinRootClaimAmount, Error, Keys, LastEpochBlock,
-    MAX_ROOT_CLAIM_HOTKEY_WORK, MAX_ROOT_CLAIM_THRESHOLD, MAX_ROOT_CLAIM_WORK, NetworksAdded,
-    NumStakingColdkeys, PendingBasketDeposits, RegistrationsThisInterval,
-    RootAlphaDividendsPerSubnet, RootClaimableThreshold, StakingColdkeys, StakingColdkeysByIndex,
-    StakingHotkeys, SubnetAlphaIn, SubnetAlphaOut, SubnetCumulativeTaoEmission,
-    SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice, SubnetOwnerHotkey, SubnetProtocolFlow,
-    SubnetTAO, SubnetworkN, Tempo, TotalStake, Uids,
+    AlphaV2, BasketCapDeferredAlpha, BasketClaimed, BasketExtractedTao, BasketRate,
+    BasketRedeemedTao, BasketShares, BurnIncreaseMult, DefaultMinRootClaimAmount, Error, Keys,
+    LastEpochBlock, NetworksAdded, NumStakingColdkeys, PendingBasketDeposits,
+    RegistrationsThisInterval, RootAlphaDividendsPerSubnet, RootClaimableThreshold,
+    StakingColdkeys, StakingColdkeysByIndex, StakingHotkeys, SubnetAlphaIn, SubnetAlphaOut,
+    SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice,
+    SubnetOwnerHotkey, SubnetProtocolFlow, SubnetTAO, SubnetworkN, Tempo, TotalStake, Uids,
+    MAX_ROOT_CLAIM_HOTKEY_WORK, MAX_ROOT_CLAIM_THRESHOLD, MAX_ROOT_CLAIM_WORK,
 };
 use approx::assert_abs_diff_eq;
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo, RawOrigin};
@@ -32,12 +32,14 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 /// slippage and never fail for lack of liquidity. Also funds the subnet free-balance pot so
 /// protocol redeploys can physically move sold TAO onto destination accounts.
 ///
-/// Seeds [`crate::SubnetCumulativeTaoEmission`] from the pool TAO (same choice as the
-/// upgrade migration) so claim/sell paths have an inflation-matched allowance.
+/// Deep pool for claim/sell tests. Explicitly seeds a large
+/// [`crate::SubnetCumulativeTaoEmission`] so sells can succeed (production cumulative
+/// starts at 0 and grows only from forward inflation — never from SubnetTAO).
 pub(super) fn fund_pool(netuid: NetUid) {
     let tao = TaoBalance::from(1_000_000_000_000u64);
     SubnetTAO::<Test>::insert(netuid, tao);
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+    // Test-only inflation budget so established-pool fixtures can sell.
     SubnetCumulativeTaoEmission::<Test>::insert(netuid, tao);
     // Production seeds the fast EMA from spot on its first block update. These tests install
     // reserves directly, so mirror that lifecycle step explicitly.
@@ -750,8 +752,9 @@ fn test_subnet_owner_root_validator_dividend_is_basketed_and_claimable() {
 // =============================================================================
 
 /// When cumulative inflation TAO is too small to sell the claimant's full pro-rata slice,
-/// the claim sells only the allowed alpha and leaves the rest of the entitlement claimable
-/// (shares for the unsold part are not burned).
+/// the claim sells only the allowed alpha and reserves the rest for that staker
+/// (`BasketCapDeferredAlpha`). Shares for the full entitlement are burned so the staker
+/// cannot re-drain uncapped holdings; further inflation unlocks the reserved residual.
 #[test]
 fn test_root_claim_respects_sell_allowance_without_losing_entitlement() {
     new_test_ext(1).execute_with(|| {
@@ -813,17 +816,17 @@ fn test_root_claim_respects_sell_allowance_without_losing_entitlement() {
         ));
         let root_after = root_stake_of(&hotkey, &coldkey);
         let held_after = escrow_alpha(&hotkey, netuid);
-        let owed_after = SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey);
+        let deferred = BasketCapDeferredAlpha::<Test>::get(hotkey, (coldkey, netuid)).to_u64();
 
         assert!(root_after > root_before, "partial sale must pay something");
         assert!(held_after < held_before, "some alpha must have been sold");
         assert!(
-            held_after > 0,
-            "unsold alpha must remain in the fund for a later claim"
+            deferred > 0,
+            "unsold alpha must be reserved for this staker"
         );
         assert!(
-            owed_after > 0,
-            "unsold entitlement must keep shares claimable later"
+            SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey) <= 1,
+            "full owed shares burn; residual lives in BasketCapDeferredAlpha"
         );
         let extracted = BasketExtractedTao::<Test>::get(hotkey, netuid).to_u64();
         assert!(
@@ -831,25 +834,116 @@ fn test_root_claim_respects_sell_allowance_without_losing_entitlement() {
             "extraction {extracted} must not exceed cumulative inflation {allowance_tao}"
         );
 
-        // More inflation unlocks the remainder.
+        // More inflation unlocks the reserved residual.
         SubtensorModule::accrue_subnet_cumulative_tao_emission(
             netuid,
             TaoBalance::from(dividend),
         );
-        let owed_mid = owed_after;
+        let deferred_mid = deferred;
+        let root_mid = root_stake_of(&hotkey, &coldkey);
         assert_ok!(SubtensorModule::claim_root_with_hotkey(
             RuntimeOrigin::signed(coldkey),
             hotkey
         ));
-        let owed_final = SubtensorModule::get_basket_owed_shares(&hotkey, &coldkey);
+        let deferred_final =
+            BasketCapDeferredAlpha::<Test>::get(hotkey, (coldkey, netuid)).to_u64();
+        let root_final = root_stake_of(&hotkey, &coldkey);
         assert!(
-            owed_final < owed_mid,
-            "further inflation must unlock more of the deferred entitlement ({owed_final} !< {owed_mid})"
+            deferred_final < deferred_mid || root_final > root_mid,
+            "further inflation must settle reserved entitlement (deferred {deferred_final} vs {deferred_mid}, root {root_final} vs {root_mid})"
         );
-        // Integer share math can leave a single dust share; the holding should be gone or tiny.
         assert!(
-            owed_final <= 1 || escrow_alpha(&hotkey, netuid) <= 1,
-            "remaining entitlement should clear to dust after enough inflation"
+            deferred_final <= 1 || escrow_alpha(&hotkey, netuid) <= 1,
+            "remaining reserved entitlement should clear to dust after enough inflation"
+        );
+    });
+}
+
+/// Two equal stakers; fund holds 100 TAO cash + 100 TAO of sell-capped alpha.
+/// A capped claim must not let staker 1 drain more than 50 cash across repeated claims.
+#[test]
+fn test_capped_claim_cannot_redrain_uncapped_cash() {
+    new_test_ext(1).execute_with(|| {
+        let owner = U256::from(2001);
+        let hotkey = U256::from(2002);
+        let cold_a = U256::from(2003);
+        let cold_b = U256::from(2004);
+
+        let netuid = add_dynamic_network(&hotkey, &owner);
+        remove_owner_registration_stake(netuid);
+        fund_pool(netuid);
+        let reserve = 1_000_000_000_000_000u64;
+        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(reserve));
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(reserve));
+        let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+        add_balance_to_coldkey_account(&account, TaoBalance::from(reserve));
+        SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(1));
+        SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
+        SubtensorModule::set_tao_weight(u64::MAX);
+        zero_claim_threshold();
+        register_on_root(&hotkey, 0);
+
+        let stake_each = 100_000_000u64;
+        let cash = 100_000_000u64;
+        let alpha = 100_000_000u64;
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &cold_a,
+            NetUid::ROOT,
+            stake_each.into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &cold_b,
+            NetUid::ROOT,
+            stake_each.into(),
+        );
+        let escrow = SubtensorModule::get_beta_escrow_account_id();
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            NetUid::ROOT,
+            cash.into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &escrow,
+            netuid,
+            alpha.into(),
+        );
+        BasketShares::<Test>::insert(hotkey, stake_each.saturating_mul(2));
+        BasketRate::<Test>::insert(hotkey, I96F32::from_num(1));
+        SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, alpha);
+        // Zero inflation: alpha is fully capped.
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::ZERO);
+
+        let root_a0 = root_stake_of(&hotkey, &cold_a);
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(cold_a),
+            hotkey
+        ));
+        let gain1 = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a0);
+        assert!(
+            (gain1 as i64 - (cash / 2) as i64).unsigned_abs() <= 2,
+            "first claim should pay ~half the cash, got {gain1}"
+        );
+        assert!(
+            BasketCapDeferredAlpha::<Test>::get(hotkey, (cold_a, netuid)).to_u64() > 0,
+            "capped alpha must be reserved for staker A"
+        );
+
+        // Second claim must not pay more cash (alpha still capped).
+        let root_a1 = root_stake_of(&hotkey, &cold_a);
+        assert_ok!(SubtensorModule::claim_root_with_hotkey(
+            RuntimeOrigin::signed(cold_a),
+            hotkey
+        ));
+        let gain2 = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a1);
+        assert_eq!(gain2, 0, "second claim must not re-drain cash, got {gain2}");
+        let total_gain = root_stake_of(&hotkey, &cold_a).saturating_sub(root_a0);
+        assert!(
+            total_gain <= cash / 2 + 2,
+            "staker A must not extract more than fair cash share: {total_gain}"
         );
     });
 }
