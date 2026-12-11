@@ -182,13 +182,54 @@ async def compose_shield_carrier(
 
 
 async def _storage_present(substrate, module: str, storage: str, params: list) -> bool:
-    """True when ``module.storage(params)`` exists; missing storage items are absent."""
+    """True when ``module.storage(params)`` exists; missing storage items are absent.
+
+    ``StorageFunctionNotFound`` means the runtime has no such map (treat as
+    absent). Any other failure — RPC, decode, transport — propagates so callers
+    do not silently treat a failed PQ/policy read as "no registration".
+    """
     try:
         return await substrate.storage_exists(module, storage, params)
     except StorageFunctionNotFound:
         return False
-    except Exception:
+
+
+def _commitment_alg(record: Any) -> Optional[str]:
+    if not isinstance(record, dict):
+        return None
+    alg = record.get("alg")
+    if isinstance(alg, dict):
+        return next(iter(alg), None)
+    return alg if isinstance(alg, str) else None
+
+
+def _commitment_hash_bytes(record: Any) -> bytes:
+    """Decode ``KeyCommitment.hash`` (H256) from SCALE/JSON shapes."""
+    if not isinstance(record, dict):
+        return b""
+    value = record.get("hash")
+    if value is None:
+        return b""
+    if isinstance(value, str):
+        return bytes.fromhex(value.removeprefix("0x"))
+    return bytes(value)
+
+
+def _is_nonzero_mldsa65_commitment(record: Any) -> bool:
+    """Mirror ``PqKeys::is_non_ecc_pq_bound``'s commitment arm."""
+    alg = _commitment_alg(record)
+    if alg not in ("MlDsa65", "mlDsa65"):
         return False
+    digest = _commitment_hash_bytes(record)
+    return bool(digest) and digest != bytes(32)
+
+
+async def _pq_commitment_of(substrate, account: str) -> Any:
+    """Return the decoded ``PqKeys.PqCommitmentOf`` entry, or ``None`` if absent."""
+    try:
+        return await substrate.query("PqKeys", "PqCommitmentOf", [account])
+    except StorageFunctionNotFound:
+        return None
 
 
 async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -> bool:
@@ -206,16 +247,20 @@ async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -
         substrate, "HashedAccounts", "StatelessPqAuthorities", [real]
     )
     real_pq_key = await _storage_present(substrate, "PqKeys", "PqKeyOf", [real])
-    real_pq_commitment = await _storage_present(substrate, "PqKeys", "PqCommitmentOf", [real])
+    real_commitment = await _pq_commitment_of(substrate, real)
+    # ``is_non_ecc_pq_bound``: revealed PqKeyOf or nonzero MlDsa65 commitment.
+    real_non_ecc_pq = real_pq_key or _is_nonzero_mldsa65_commitment(real_commitment)
+    # ``is_bound``: any PqKeyOf or any PqCommitmentOf entry.
+    real_pq_bound = real_pq_key or real_commitment is not None
 
     # SecurityFloor for ``real`` (see runtime hashed_auth::compatible_authority).
     if real_mldsa or real_derived:
         floor = "pq"
     elif real_hashed:
-        floor = "pq" if (real_pq_key or real_stateless) else "committed"
-    elif real_stateless or real_pq_key:
+        floor = "pq" if (real_non_ecc_pq or real_stateless) else "committed"
+    elif real_stateless or real_non_ecc_pq:
         floor = "pq"
-    elif real_pq_commitment:
+    elif real_pq_bound:
         floor = "committed"
     else:
         floor = "unrestricted"
@@ -237,21 +282,22 @@ async def _proxy_account_policy_allows(substrate, *, real: str, delegate: str) -
     delegate_derived = await _storage_present(
         substrate, "HashedAccounts", "DerivedAuthorities", [delegate]
     )
-    delegate_pq_commitment = await _storage_present(
-        substrate, "PqKeys", "PqCommitmentOf", [delegate]
-    )
+    delegate_commitment = await _pq_commitment_of(substrate, delegate)
+    delegate_non_ecc_pq = delegate_pq_key or _is_nonzero_mldsa65_commitment(delegate_commitment)
+    delegate_pq_bound = delegate_pq_key or delegate_commitment is not None
 
     if floor == "pq":
-        # PqRequired: verified derived, ML-DSA, stateless PQ, or non-ECC PqKey.
-        return bool(delegate_verified or delegate_mldsa or delegate_stateless or delegate_pq_key)
-    # Committed: any protected hashed authority, stateless PQ, or any PqKeys binding.
+        # PqRequired / ExternalPqAuthority::contains = is_non_ecc_pq_bound.
+        return bool(
+            delegate_verified or delegate_mldsa or delegate_stateless or delegate_non_ecc_pq
+        )
+    # Committed / ExternalPqAuthority::is_committed = is_bound (any PqKeys entry).
     return bool(
         delegate_hashed
         or delegate_mldsa
         or delegate_derived
         or delegate_stateless
-        or delegate_pq_key
-        or delegate_pq_commitment
+        or delegate_pq_bound
     )
 
 
@@ -261,17 +307,17 @@ async def shield_carrier_fee_payer(substrate, *, real: str, delegate: str) -> st
     Matches ``pallet_proxy::is_real_pays_fee``: ``real`` pays only when it has
     opted in with ``Proxy.set_real_pays_fee`` for ``delegate`` *and*
     ``AccountPolicy`` still allows that pair (post-quantum / hashed delegates).
-    Otherwise the signing delegate pays. A failed read reports the delegate,
-    which is the more conservative balance to check.
+    Otherwise the signing delegate pays.
+
+    Missing consent storage (older runtime) is treated as no opt-in. Unexpected
+    RPC/decode failures propagate so preview cannot invent a payer from a
+    failed policy read.
     """
     try:
         consent = await substrate.storage_exists("Proxy", "RealPaysFeeConsentV1", [real, delegate])
-    except Exception:
+    except StorageFunctionNotFound:
         return delegate
     if not consent:
         return delegate
-    try:
-        eligible = await _proxy_account_policy_allows(substrate, real=real, delegate=delegate)
-    except Exception:
-        return delegate
+    eligible = await _proxy_account_policy_allows(substrate, real=real, delegate=delegate)
     return real if eligible else delegate
