@@ -732,7 +732,7 @@ impl<T: Config> Pallet<T> {
         outcome.flush = flush_work;
         Self::settle_deferred_debts(hotkey, coldkey)?;
         ensure!(flush_completed, Error::<T>::BasketDepositPending);
-        let (deferred_tao, deferred_rows) =
+        let (deferred_tao, _, deferred_rows) =
             Self::claim_deferred_dividends(hotkey, coldkey, ignore_minimum_condition)?;
         outcome.tao = deferred_tao;
         outcome.realized = outcome.realized.saturating_add(deferred_rows);
