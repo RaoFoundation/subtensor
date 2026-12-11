@@ -141,9 +141,11 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert_eq!(all[1], view);
         assert_eq!(
             all[0].rate_bps,
-            position(alice(), first)
-                .unwrap()
-                .rate_bps(2_000, 20_000, Lending::short_interest_price(first))
+            position(alice(), first).unwrap().rate_bps(
+                2_000,
+                20_000,
+                Lending::short_interest_price(first)
+            )
         );
         assert_eq!(all[0].ends_from, 1 + 50_400);
         assert!(Lending::positions_of(&bob()).is_empty());

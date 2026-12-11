@@ -328,10 +328,7 @@ fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_ope
         // The rate of the short before its expiry follows ShortSlowPrice after the pump.
         let rate = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
         let price = Lending::short_interest_price(netuid);
-        assert_eq!(
-            rate,
-            before.rate_bps(2_000, 20_000, price)
-        );
+        assert_eq!(rate, before.rate_bps(2_000, 20_000, price));
         assert!(rate >= 2_000);
         let issued = (alpha_issuance(netuid), tao_issuance());
         let holder = balance(&alice());

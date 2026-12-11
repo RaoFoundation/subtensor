@@ -33,8 +33,7 @@ use codec::{Decode, Encode, MaxEncodedLen};
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
 use frame_support::{
-    Identity,
-    Twox64Concat,
+    Identity, Twox64Concat,
     pallet_prelude::ValueQuery,
     storage::{storage_prefix, unhashed},
     storage_alias,

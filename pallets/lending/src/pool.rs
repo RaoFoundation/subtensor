@@ -127,8 +127,8 @@ impl<T: Config> Pallet<T> {
                 // or mixed books. One dump of live spot before the first position opens must
                 // not pin settlement to that dump when ShortSlowPrice is already populated.
                 reads = reads.saturating_add(1);
-                let seed = ShortSlowPrice::<T>::get(netuid)
-                    .unwrap_or_else(|| Self::spot_price(netuid));
+                let seed =
+                    ShortSlowPrice::<T>::get(netuid).unwrap_or_else(|| Self::spot_price(netuid));
                 ShortSettlePrice::<T>::insert(netuid, seed);
                 ShortSettleAlpha::<T>::insert(netuid, alpha);
                 writes = writes.saturating_add(2);

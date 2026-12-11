@@ -260,13 +260,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Inserts a schedule entry and its O(1) ticket lookup.
-    fn insert_scheduled(
-        lane: Lane,
-        window: u64,
-        side: Side,
-        netuid: NetUid,
-        who: &T::AccountId,
-    ) {
+    fn insert_scheduled(lane: Lane, window: u64, side: Side, netuid: NetUid, who: &T::AccountId) {
         let key = Self::schedule_key(lane, window, side, netuid, who);
         let place = key.2;
         ScheduleTicket::<T>::insert(
