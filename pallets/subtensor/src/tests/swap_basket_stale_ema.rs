@@ -28,8 +28,7 @@ use crate::{
     BasketDailyTurnoverCap, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
     BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradingEnabled, Error,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, NetworksAdded, Owner, SubnetAlphaIn,
-    SubnetAlphaOut, SubnetFastMovingPrice, SubnetMovingPrice,
-    SubnetTAO, TotalStake,
+    SubnetAlphaOut, SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO, TotalStake,
 };
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use frame_support::{assert_noop, assert_ok};
@@ -109,10 +108,7 @@ fn grant_fund_alpha(netuid: NetUid, alpha: u64) {
     SubnetAlphaOut::<Test>::mutate(netuid, |t| *t = t.saturating_add(alpha.into()));
     // Register live holdings, then accrue a large unlock so sells can succeed.
     SubtensorModule::increase_basket_sell_basis(&hotkey(), netuid, alpha);
-    SubtensorModule::accrue_subnet_cumulative_tao_emission(
-        netuid,
-        SubnetTAO::<Test>::get(netuid),
-    );
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, SubnetTAO::<Test>::get(netuid));
 }
 
 /// Alpha the attacker holds outside the pool.

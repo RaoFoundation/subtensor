@@ -30,8 +30,8 @@ use crate::{
     BasketClaimForfeitCapTao, BasketClaimRowDustBps, BasketClaimRowDustCapTao,
     BasketClaimSliceDustTao, BasketRate, BasketShares, DEFAULT_BASKET_CLAIM_FORFEIT_CAP_TAO,
     DEFAULT_BASKET_CLAIM_ROW_DUST_BPS, DEFAULT_BASKET_CLAIM_ROW_DUST_CAP_TAO,
-    DEFAULT_BASKET_CLAIM_SLICE_DUST_TAO, Event, SubnetAlphaIn,
-    SubnetFastMovingPrice, SubnetMovingPrice, SubnetTAO,
+    DEFAULT_BASKET_CLAIM_SLICE_DUST_TAO, Event, SubnetAlphaIn, SubnetFastMovingPrice,
+    SubnetMovingPrice, SubnetTAO,
 };
 use frame_support::dispatch::{GetDispatchInfo, Pays};
 use frame_support::{assert_ok, assert_storage_noop};

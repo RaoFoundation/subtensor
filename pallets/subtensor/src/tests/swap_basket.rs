@@ -16,21 +16,20 @@ use crate::CheckColdkeySwap;
 use crate::extensions::SubtensorTransactionExtension;
 use crate::migrations::migrate_seed_beta_basket::kickoff_seed_beta_basket_v2;
 use crate::tests::claim_root::{
-    accrue_sell_unlock, clear_fund_sell_unlock, escrow_alpha, flush_baskets, fund_pool, fund_shares,
-    grant_sell_allowance, register_on_root, reset_subnet_sell_rate, root_stake_of,
+    accrue_sell_unlock, clear_fund_sell_unlock, escrow_alpha, flush_baskets, fund_pool,
+    fund_shares, grant_sell_allowance, register_on_root, reset_subnet_sell_rate, root_stake_of,
     zero_claim_threshold,
 };
 use crate::tests::mock::*;
 use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketClaimed, BasketConcentrationCap, BasketDailyTurnoverCap,
-    BasketLiquidityCap, BasketRate, BasketShares, BasketTradeBucket,
-    BasketTradeMaxSlippageBps, BasketTradePriceReference, BasketTradePriceReferenceMode,
-    BasketTradeRefillBlocks, BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
+    BasketLiquidityCap, BasketRate, BasketShares, BasketTradeBucket, BasketTradeMaxSlippageBps,
+    BasketTradePriceReference, BasketTradePriceReferenceMode, BasketTradeRefillBlocks,
+    BasketTradingEnabled, BasketTradingFrozen, ColdkeySwapAnnouncements,
     DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, Error, Event, MAX_BASKET_SWAP_LEGS,
     MIN_BASKET_TRADE_TAO, NetworksAdded, Owner, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetBasketLiveAlpha, SubnetBasketSellRate, SubnetFastMovingPrice,
-    SubnetMovingPrice, SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake,
-    Uids,
+    SubnetBasketLiveAlpha, SubnetBasketSellRate, SubnetFastMovingPrice, SubnetMovingPrice,
+    SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -138,7 +137,9 @@ fn setup_fund() -> Fund {
     // Happy-path trades need banked sell allowance. `flush_baskets` already accrued a large
     // unlock on A while the fund held live alpha; pre-grant B so A→B→sell-B fixtures work
     // without waiting for post-buy inflation (production still requires that for new buys).
-    let unlock = SubnetTAO::<Test>::get(netuid_a).to_u64().max(1_000_000_000_000);
+    let unlock = SubnetTAO::<Test>::get(netuid_a)
+        .to_u64()
+        .max(1_000_000_000_000);
     grant_sell_allowance(&hotkey, netuid_a, unlock);
     grant_sell_allowance(&hotkey, netuid_b, unlock);
 
@@ -814,11 +815,9 @@ fn test_basket_sell_allowance_no_leak_under_shifting_shares() {
         let inflation = 100_000_000_000u64; // 100 TAO
         accrue_sell_unlock(fund_a.netuid_a, inflation);
 
-        let allow_a = SubtensorModule::remaining_basket_sell_allowance_tao(
-            &fund_a.hotkey,
-            fund_a.netuid_a,
-        )
-        .to_u64();
+        let allow_a =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund_a.hotkey, fund_a.netuid_a)
+                .to_u64();
         let allow_b =
             SubtensorModule::remaining_basket_sell_allowance_tao(&hot_b, fund_a.netuid_a).to_u64();
         assert!(
@@ -911,22 +910,18 @@ fn test_basket_sell_allowance_sold_out_fund_stops_absorbing() {
         assert_eq!(escrow_alpha(&fund_a.hotkey, fund_a.netuid_a), 0);
 
         // Snapshot residual banks, then accrue 100 TAO more: only B (live) gains.
-        let allow_a_before = SubtensorModule::remaining_basket_sell_allowance_tao(
-            &fund_a.hotkey,
-            fund_a.netuid_a,
-        )
-        .to_u64();
+        let allow_a_before =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund_a.hotkey, fund_a.netuid_a)
+                .to_u64();
         let allow_b_before =
             SubtensorModule::remaining_basket_sell_allowance_tao(&hot_b, fund_a.netuid_a).to_u64();
         let next = 100_000_000_000u64;
         accrue_sell_unlock(fund_a.netuid_a, next);
         let allow_b =
             SubtensorModule::remaining_basket_sell_allowance_tao(&hot_b, fund_a.netuid_a).to_u64();
-        let allow_a = SubtensorModule::remaining_basket_sell_allowance_tao(
-            &fund_a.hotkey,
-            fund_a.netuid_a,
-        )
-        .to_u64();
+        let allow_a =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund_a.hotkey, fund_a.netuid_a)
+                .to_u64();
         assert!(
             (allow_b.saturating_sub(allow_b_before) as i64 - next as i64).unsigned_abs() <= 2,
             "sole live holder must absorb next inflation, delta {}",
@@ -947,11 +942,9 @@ fn test_basket_sell_allowance_wash_buy_does_not_inflate_share() {
         clear_fund_sell_unlock(&fund.hotkey, fund.netuid_a);
         let inflation = 50_000_000_000u64;
         accrue_sell_unlock(fund.netuid_a, inflation);
-        let before = SubtensorModule::remaining_basket_sell_allowance_tao(
-            &fund.hotkey,
-            fund.netuid_a,
-        )
-        .to_u64();
+        let before =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, fund.netuid_a)
+                .to_u64();
 
         // Buy then sell the same alpha size (dividend-style credit then debit): no new
         // inflation arrives, so banked unlock must not permanently rise.
@@ -971,11 +964,9 @@ fn test_basket_sell_allowance_wash_buy_does_not_inflate_share() {
             fund.netuid_a,
             wash.into(),
         );
-        let after = SubtensorModule::remaining_basket_sell_allowance_tao(
-            &fund.hotkey,
-            fund.netuid_a,
-        )
-        .to_u64();
+        let after =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, fund.netuid_a)
+                .to_u64();
         assert_eq!(
             after, before,
             "wash buy/sell must not leave permanent unlock advantage ({after} vs {before})"
@@ -996,11 +987,9 @@ fn test_basket_sell_allowance_small_inflation_precision() {
         for _ in 0..10_000 {
             accrue_sell_unlock(fund.netuid_a, tiny);
         }
-        let allow = SubtensorModule::remaining_basket_sell_allowance_tao(
-            &fund.hotkey,
-            fund.netuid_a,
-        )
-        .to_u64();
+        let allow =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, fund.netuid_a)
+                .to_u64();
         assert!(
             allow >= 1,
             "small inflation across large holdings must accrue unlock, got {allow}"

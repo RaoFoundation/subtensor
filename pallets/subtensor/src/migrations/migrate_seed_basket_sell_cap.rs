@@ -101,8 +101,7 @@ pub mod seed_basket_sell_cap {
                         "cumulative emission must not seed from SubnetTAO"
                     );
                     ensure!(
-                        SubnetBasketSellRate::<T>::get(netuid)
-                            == U64F64::saturating_from_num(0),
+                        SubnetBasketSellRate::<T>::get(netuid) == U64F64::saturating_from_num(0),
                         "sell-rate index R must start at 0"
                     );
                 }

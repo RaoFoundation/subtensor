@@ -47,8 +47,8 @@ use crate::{
     BasketRowsOpenedAt, BasketShares, BasketTradingEnabled, DeferredBasketConversions,
     DeferredBasketDebts, DeferredBasketRates, Error, MAX_ROOT_CLAIM_HOTKEY_WORK,
     MAX_ROOT_CLAIM_WORK, MIN_ROOT_CLAIM_HOTKEY_WORK, PendingBasketDeposits, RootClaimableThreshold,
-    SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice, SubnetLimit,
-    SubnetMovingPrice, SubnetTAO,
+    SubnetAlphaIn, SubnetAlphaOut, SubnetFastMovingPrice, SubnetLimit, SubnetMovingPrice,
+    SubnetTAO,
 };
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
 use frame_support::weights::Weight;

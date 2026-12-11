@@ -21,8 +21,8 @@ use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketConcentrationCap, BasketDailyTurnoverCap, BasketLiquidityCap,
     BasketLiquidityUsed, BasketTradeBucket, BasketTradingEnabled, Error, Owner,
     PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetFastMovingPrice, SubnetMechanism, SubnetMovingPrice,
-    SubnetTAO, SubtokenEnabled, TotalStake,
+    SubnetFastMovingPrice, SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled,
+    TotalStake,
 };
 use frame_support::dispatch::GetDispatchInfo;
 use frame_support::pallet_prelude::Weight;
@@ -290,10 +290,7 @@ fn hold(hotkey: &U256, netuid: NetUid, alpha: u64) {
         alpha.into(),
     );
     SubtensorModule::increase_basket_sell_basis(hotkey, netuid, alpha);
-    SubtensorModule::accrue_subnet_cumulative_tao_emission(
-        netuid,
-        SubnetTAO::<Test>::get(netuid),
-    );
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, SubnetTAO::<Test>::get(netuid));
 }
 
 /// Appreciate `netuid` by moving the pool along its constant-product curve: TAO reserve
