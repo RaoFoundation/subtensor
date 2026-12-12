@@ -14,7 +14,7 @@ deposit with another.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.deposit_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3230-L3240) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.deposit_gamma`](/code/pallets/subtensor/src/macros/dispatches.rs#L3240-L3250) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("deposit_gamma", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.deposit_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3232`](/code/pallets/subtensor/src/macros/dispatches.rs#L3230-L3240):
+`SubtensorModule.deposit_gamma` — [`pallets/subtensor/src/macros/dispatches.rs#L3242`](/code/pallets/subtensor/src/macros/dispatches.rs#L3240-L3250):
 
 ```rust
 #[pallet::call_index(175)]

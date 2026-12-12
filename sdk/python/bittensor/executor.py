@@ -62,8 +62,10 @@ from .result import (
 from .settings import DEFAULT_ERA_PERIOD, MEV_SHIELD_ERA_PERIOD
 from .shielding import (
     burned_registration_requires_shield,
+    compose_shield_carrier,
     contains_account_registration,
     registration_shield_default,
+    shield_carrier_fee_payer,
 )
 from .signing import (
     WalletLike,
@@ -139,9 +141,20 @@ class _FeePeriodView:
 
 
 async def estimate_shielded_carrier_fee(
-    substrate: Substrate, fee_payer: Any, call: Any, *, period: int = MEV_SHIELD_ERA_PERIOD
+    substrate: Substrate,
+    fee_payer: Any,
+    call: Any,
+    *,
+    period: int = MEV_SHIELD_ERA_PERIOD,
+    carrier_real: Optional[str] = None,
+    carrier_proxy_type: Optional[str] = None,
 ) -> Balance:
-    """Estimate the outer fee from the actual inner call, without private-key access."""
+    """Estimate the outer fee from the actual inner call, without private-key access.
+
+    ``carrier_real`` quotes a proxied carrier, ``Proxy.proxy(carrier_real,
+    submit_encrypted)``, signed by ``fee_payer`` as the delegate. The amount is
+    the same whichever account ``RealPaysFee`` charges it to.
+    """
     public = (
         _FeeAddressView(fee_payer)
         if isinstance(fee_payer, str)
@@ -157,7 +170,12 @@ async def estimate_shielded_carrier_fee(
             if public.ss58_address != fee_payer:
                 raise ValueError("registered hashed descriptor does not match the fee payer")
     call = await substrate.compose(call)
-    return await substrate.estimate_shielded_carrier_fee(call, public, period=period)
+    carrier = (
+        {}
+        if carrier_real is None
+        else {"carrier_real": carrier_real, "carrier_proxy_type": carrier_proxy_type}
+    )
+    return await substrate.estimate_shielded_carrier_fee(call, public, period=period, **carrier)
 
 
 def _is_transient(result: ExtrinsicResult) -> bool:
@@ -197,6 +215,36 @@ async def nest_origin_wrappers(
         inner = call if hasattr(call, "data") else await substrate.compose(call)
         call = generated_calls.Proxy.proxy(real=proxy_for, force_proxy_type=proxy_type, call=inner)
     return call
+
+
+_MULTISIG_CARRIER_OPS = frozenset(
+    {
+        "multisig_approve",
+        "multisig_cancel",
+        "multisig_execute",
+        "multisig_threshold_1",
+    }
+)
+
+
+def _carrier_options(
+    proxied_carrier: bool,
+    proxy_for: Optional[str],
+    proxy_type: Optional[str],
+    *,
+    intent: Optional[Intent] = None,
+) -> dict:
+    """Carrier routing for ``proxied_carrier``: wrap it in ``Proxy.proxy(proxy_for)``."""
+    if not proxied_carrier:
+        return {}
+    if proxy_for is None:
+        raise ValueError("proxied_carrier requires proxy_for: the real account to act for")
+    if intent is not None and getattr(intent, "op", None) in _MULTISIG_CARRIER_OPS:
+        raise ValueError(
+            "proxied_carrier cannot apply to a multisig approval: the multisig, "
+            "not the member signing the carrier, is the registered proxy"
+        )
+    return {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type}
 
 
 async def _next_block(substrate: Substrate, inner_end: int) -> None:
@@ -994,7 +1042,18 @@ class Executor:
             return True
         return shielded is None and await registration_shield_default(self.substrate, call)
 
-    async def _quote_submission(self, preview, intent, wallet, call, *, shielded, period):
+    async def _quote_submission(
+        self,
+        preview,
+        intent,
+        wallet,
+        call,
+        *,
+        shielded,
+        period,
+        carrier_real=None,
+        carrier_proxy_type=None,
+    ):
         """Price both signed transactions before approval, without opening keys."""
         inner_fee = preview.estimated_fee
         if inner_fee is None:
@@ -1012,6 +1071,8 @@ class Executor:
                     self._public_keypair(wallet, intent.signer),
                     call,
                     period=period,
+                    carrier_real=carrier_real,
+                    carrier_proxy_type=carrier_proxy_type,
                 )
             except Exception as error:
                 if f"{MAX_SHIELDED_CIPHERTEXT_BYTES}-byte carrier limit" in str(error):
@@ -1024,10 +1085,58 @@ class Executor:
                             f"refusing to risk a post-carrier reserve shortfall ({error})"
                         )
             else:
-                if preview.required_free is not None:
+                signer_address = self._public_keypair(wallet, intent.signer).ss58_address
+                # Pin consent, AccountPolicy, and free-balance reads to one head so
+                # a mid-preview revoke/migration cannot mix states across blocks.
+                fee_pin = None if carrier_real is None else await self.substrate.block_hash()
+                carrier_payer = (
+                    signer_address
+                    if carrier_real is None
+                    else await shield_carrier_fee_payer(
+                        self.substrate,
+                        real=carrier_real,
+                        delegate=signer_address,
+                        block_hash=fee_pin,
+                    )
+                )
+                if carrier_real is not None:
+                    preview.facts.append(
+                        (
+                            "Shield carrier",
+                            f"Proxy.proxy as {carrier_real}; carrier fee paid by {carrier_payer}",
+                        )
+                    )
+                if carrier_payer != signer_address:
+                    # RealPaysFee: the real, not the signer, pays the carrier.
+                    account = await self.substrate.query(
+                        "System", "Account", [carrier_payer], block_hash=fee_pin
+                    )
+                    real_free = Balance.from_rao(
+                        int(((account or {}).get("data") or {}).get("free") or 0)
+                    )
+                    if preview.required_free is not None:
+                        combined = preview.required_free + carrier_fee
+                        if preview.required_free <= real_free < combined:
+                            preview.blocks.append(
+                                f"free TAO of {carrier_payer} ({real_free}) covers the inner call "
+                                f"reserve ({preview.required_free}) but not that reserve plus the "
+                                f"MEV-shield carrier fee (~{combined}) it pays under RealPaysFee"
+                            )
+                        elif real_free < combined:
+                            preview.blocks.append(
+                                f"free TAO of {carrier_payer} ({real_free}) cannot cover the "
+                                f"inner call reserve plus MEV-shield carrier fee (~{combined}) "
+                                "it pays under RealPaysFee"
+                            )
+                        preview.required_free = combined
+                    elif real_free < carrier_fee:
+                        preview.blocks.append(
+                            f"free TAO of {carrier_payer} ({real_free}) cannot cover the "
+                            f"MEV-shield carrier fee (~{carrier_fee}) it pays under RealPaysFee"
+                        )
+                elif preview.required_free is not None:
                     if preview.available_free is None:
-                        payer = self._public_keypair(wallet, intent.signer).ss58_address
-                        account = await self.substrate.query("System", "Account", [payer])
+                        account = await self.substrate.query("System", "Account", [signer_address])
                         preview.available_free = Balance.from_rao(
                             int(((account or {}).get("data") or {}).get("free") or 0)
                         )
@@ -1103,6 +1212,7 @@ class Executor:
         proxy_type: Optional[str] = None,
         shielded: bool | None = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        proxied_carrier: bool = False,
     ) -> IntentPreflight:
         """Preview intent state against its actual dispatch origin and fee payer.
 
@@ -1111,7 +1221,9 @@ class Executor:
         own fee model (root claim, registration) supply the inner quote;
         for everything else the composed call is priced via payment info
         (best-effort — a failed estimate leaves the field None).
+        ``proxied_carrier`` follows :meth:`submit_shielded`.
         """
+        _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
         wallet = as_wallet(wallet)
         proxy_for = await account_for_read(self.substrate, proxy_for)
         intent = await _coerce_addresses(self.substrate, intent)
@@ -1146,6 +1258,7 @@ class Executor:
             call,
             shielded=route,
             period=signing_period,
+            **_carrier_options(proxied_carrier, proxy_for, proxy_type),
         )
         return preview
 
@@ -1308,7 +1421,7 @@ class Executor:
                     call, self._public_keypair(wallet, intent.signer), period=period
                 )
                 minimum = int(await self.substrate.constant("Balances", "ExistentialDeposit") or 0)
-                spend = intent.semantic_intent().spend()
+                spend = intent.semantic_intent().origin_spend()
                 preview.estimated_fee = fee
                 # Proxy and multisig origins pay their reserves, while the
                 # outer signer pays transaction fees even if it owes no reserve.
@@ -1382,6 +1495,7 @@ class Executor:
         proxy_type: Optional[str] = None,
         shielded: bool | None = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        proxied_carrier: bool = False,
     ) -> Plan:
         """Dry-run: select the route, quote its total fee, and check policy.
 
@@ -1393,7 +1507,12 @@ class Executor:
         origin. The effective dispatch account (the direct signer or saved
         multisig) must be a registered proxy of ``proxy_for``. ``proxy_type``
         optionally forces the exact proxy type to match (``force_proxy_type``).
+
+        ``proxied_carrier`` follows :meth:`submit_shielded` and only affects a
+        shielded route: the carrier fee is quoted with its proxy wrapper and
+        checked against the account that pays it.
         """
+        _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
         wallet = as_wallet(wallet)
         proxy_for = await account_for_read(self.substrate, proxy_for)
         intent = await _coerce_addresses(self.substrate, intent)
@@ -1428,6 +1547,7 @@ class Executor:
             call,
             shielded=route,
             period=signing_period,
+            **_carrier_options(proxied_carrier, proxy_for, proxy_type),
         )
         warnings: list[str] = list(preflight.warnings)
         if intent.signer == "hotkey" and proxy_for is None and charges_coldkey_fee(call):
@@ -1437,6 +1557,11 @@ class Executor:
         effects = list(preflight.effects)
         if proxy_for is not None:
             effects.append(f"dispatched via proxy as {proxy_for} (signed by {signer_address})")
+        effects.extend(
+            f"shield carrier: {value}"
+            for label, value in preflight.facts
+            if label == "Shield carrier"
+        )
         violations = self._violations(intent, fee, policy, extras)
         violations.extend(preflight.blocks)
 
@@ -1478,6 +1603,7 @@ class Executor:
         max_registration_deposit: Balance | None = None,
         on_registration_sponsorship: RegistrationSponsorshipCallback | None = None,
         shielded: bool | None = None,
+        proxied_carrier: bool = False,
     ) -> ExtrinsicResult:
         """Plan, then sign and submit. Raises ``PolicyError`` if the plan violates
         policy. (To preview without submitting, call ``plan`` instead.)
@@ -1496,6 +1622,9 @@ class Executor:
         Account registration defaults to Shield when the network provides it.
         ``shielded=False`` opts out; ``shielded=True`` requires Shield without
         public fallback. Other intents retain their existing SDK defaults.
+        ``proxied_carrier=True`` (requires ``proxy_for``) wraps the Shield
+        carrier in ``Proxy.proxy`` too when the route is shielded (see
+        :meth:`submit_shielded`); it has no effect on a clear submission.
 
         ``register_subnet`` has a second completion boundary: when subnet
         capacity is full the successful extrinsic queues behind multi-block
@@ -1512,6 +1641,7 @@ class Executor:
         When both are given, the callback cannot override the cap.
         """
         validate_registration_deposit_limit(max_registration_deposit)
+        _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
         proxy_for = await account_for_read(self.substrate, proxy_for)
         if intent.semantic_intent().mev_shield_required or shielded is True:
             return await self.submit_shielded(
@@ -1520,6 +1650,7 @@ class Executor:
                 policy=policy,
                 proxy_for=proxy_for,
                 proxy_type=proxy_type,
+                **({"proxied_carrier": True} if proxied_carrier else {}),
                 period=MEV_SHIELD_ERA_PERIOD
                 if period in (None, DEFAULT_ERA_PERIOD)
                 else int(period),
@@ -1539,6 +1670,7 @@ class Executor:
             proxy_type=proxy_type,
             shielded=shielded,
             period=period,
+            proxied_carrier=proxied_carrier,
         )
         if not plan.ok:
             raise PolicyError(plan.violations)
@@ -1562,6 +1694,7 @@ class Executor:
                 max_registration_deposit=max_registration_deposit,
                 on_registration_sponsorship=on_registration_sponsorship,
                 expected_signer_address=plan.signer_address,
+                **_carrier_options(proxied_carrier, proxy_for, proxy_type),
             )
 
         await authorize_registration_sponsorship(
@@ -1651,6 +1784,7 @@ class Executor:
         policy: Optional[Policy] = None,
         proxy_for: Optional[str] = None,
         proxy_type: Optional[str] = None,
+        proxied_carrier: bool = False,
         period: int = MEV_SHIELD_ERA_PERIOD,
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = False,
@@ -1675,12 +1809,22 @@ class Executor:
         call (semantic → sudo → proxy → adapter). Shield wraps that; it does
         not replace the proxy wrap.
 
+        ``proxied_carrier=True`` (requires ``proxy_for``) also wraps the carrier
+        in ``Proxy.proxy(proxy_for, proxy_type, submit_encrypted)``, so it
+        dispatches as the real account. If the real has enabled ``RealPaysFee``
+        for this delegate, the real pays both fees. Otherwise the delegate pays
+        them, as with the default top-level carrier. The preflight checks the
+        carrier fee against whichever account pays it. The chain must accept
+        proxied carriers. ``Validate``, ``Weights`` and deprecated proxy types
+        are not granted ``submit_encrypted``.
+
         Automatic registration uses the same ``max_registration_deposit`` /
         ``on_registration_sponsorship`` consent as :meth:`execute`, before
         signing either the inner transaction or its carrier.
         """
         with _confirm_no_broadcast_on_failure():
             validate_registration_deposit_limit(max_registration_deposit)
+            _carrier_options(proxied_carrier, proxy_for, proxy_type, intent=intent)
             wallet = as_wallet(wallet)
             proxy_for = await account_for_read(self.substrate, proxy_for)
             intent = await _coerce_addresses(self.substrate, intent)
@@ -1702,6 +1846,7 @@ class Executor:
             on_progress=on_progress,
             max_registration_deposit=max_registration_deposit,
             on_registration_sponsorship=on_registration_sponsorship,
+            **_carrier_options(proxied_carrier, proxy_for, proxy_type),
         )
 
     async def _submit_shielded_prepared(
@@ -1722,6 +1867,8 @@ class Executor:
         max_registration_deposit,
         on_registration_sponsorship,
         expected_signer_address=None,
+        carrier_real=None,
+        carrier_proxy_type=None,
     ) -> ExtrinsicResult:
         """Submit the already selected call; never rebuild after selecting its route."""
         with _confirm_no_broadcast_on_failure():
@@ -1739,7 +1886,14 @@ class Executor:
                 period=period,
             )
             await self._quote_submission(
-                preflight, intent, wallet, call, shielded=True, period=period
+                preflight,
+                intent,
+                wallet,
+                call,
+                shielded=True,
+                period=period,
+                carrier_real=carrier_real,
+                carrier_proxy_type=carrier_proxy_type,
             )
             self._enforce(intent, preflight.estimated_fee, policy, preflight.blocks, extras)
 
@@ -1759,6 +1913,8 @@ class Executor:
             period=period,
             wait_for_inclusion=wait_for_inclusion,
             wait_for_finalization=wait_for_finalization,
+            carrier_real=carrier_real,
+            carrier_proxy_type=carrier_proxy_type,
         )
         if result.success and semantic_intent.op == "create_pure_proxy":
             result = replace(result, data={**result.data, **_pure_created_data(result)})
@@ -1800,9 +1956,15 @@ class Executor:
         period: int,
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
         expected_spec_version: Optional[int] = None,
     ) -> ExtrinsicResult:
-        """Encrypt ``call`` as a shielded inner extrinsic and submit the carrier."""
+        """Encrypt ``call`` as a shielded inner extrinsic and submit the carrier.
+
+        ``carrier_real`` wraps the carrier in ``Proxy.proxy`` for that account
+        (see :func:`compose_shield_carrier`).
+        """
         try:
             return await self._submit_shielded_pair(
                 call,
@@ -1811,6 +1973,8 @@ class Executor:
                 period=period,
                 wait_for_inclusion=wait_for_inclusion,
                 wait_for_finalization=wait_for_finalization,
+                carrier_real=carrier_real,
+                carrier_proxy_type=carrier_proxy_type,
                 expected_spec_version=expected_spec_version,
             )
         finally:
@@ -1826,6 +1990,8 @@ class Executor:
         period: int,
         wait_for_inclusion: bool,
         wait_for_finalization: bool,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
         expected_spec_version: Optional[int] = None,
     ) -> ExtrinsicResult:
         address = keypair.ss58_address
@@ -1924,12 +2090,11 @@ class Executor:
             limit = MAX_SHIELDED_CIPHERTEXT_BYTES
             if len(ciphertext) > limit:
                 raise ValueError(f"encrypted transaction exceeds the {limit}-byte carrier limit")
-            outer = await self.substrate.compose(
-                generated_calls.Call(
-                    "MevShield",
-                    "submit_encrypted",
-                    {"ciphertext": ciphertext},
-                )
+            outer = await compose_shield_carrier(
+                self.substrate,
+                ciphertext,
+                real=carrier_real,
+                proxy_type=carrier_proxy_type,
             )
             if expected_spec_version is not None and outer.spec_version != expected_spec_version:
                 raise ValueError(
@@ -2047,10 +2212,11 @@ class Executor:
         try:
             # An inclusion-only failure can be retracted. Keep the signed
             # inner nonce reserved until finality makes it safe to reuse.
-            # The proposer can still dispatch a whitelisted inner call when
-            # Safe Mode filters the carrier's dispatch.
-            filtered = result.error is not None and result.error.name == "CallFiltered"
-            follow_inner = result.success or (filtered and result.block_hash is not None)
+            # A landed carrier (any error, including Safe Mode CallFiltered)
+            # can still have its decrypted inner dispatched/succeeded, so
+            # always scan for the inner before reporting failure or freeing
+            # the reserved inner nonce.
+            follow_inner = result.success or result.block_hash is not None
             release_inner = (
                 wait_for_finalization and not follow_inner and result.block_hash is not None
             )
@@ -2062,6 +2228,11 @@ class Executor:
                         **extras,
                         "shielded": True,
                         "inner_extrinsic_hash": inner_hash,
+                        **(
+                            {"shield_carrier_real": carrier_real}
+                            if carrier_real is not None
+                            else {}
+                        ),
                         "shield_carrier_fee_rao": result.fee.rao
                         if result.fee is not None
                         else None,
@@ -2319,6 +2490,8 @@ class Executor:
         wait_for_inclusion: bool = True,
         wait_for_finalization: bool = True,
         shielded: bool | None = None,
+        carrier_real: Optional[str] = None,
+        carrier_proxy_type: Optional[str] = None,
     ) -> ExtrinsicResult:
         """Escape hatch: sign and submit a generated raw call with no intent wrapper.
 
@@ -2329,8 +2502,16 @@ class Executor:
         exactly as for intents. Account registration defaults to Shield when
         available. ``shielded=False`` opts out; ``shielded=True`` requires it
         without public fallback, like :meth:`submit_shielded`.
+
+        ``carrier_real`` wraps the Shield carrier in ``Proxy.proxy(carrier_real,
+        carrier_proxy_type, submit_encrypted)``; ``call`` should already be the
+        matching ``Proxy.proxy`` for that account. It requires ``shielded=True``.
         """
         self._enforce_raw_call(policy)
+        if carrier_real is None and carrier_proxy_type is not None:
+            raise ValueError("carrier_proxy_type requires carrier_real")
+        if carrier_real is not None and shielded is not True:
+            raise ValueError("carrier_real requires shielded=True: it wraps the Shield carrier")
         composed = await self.substrate.compose(call)
         if await burned_registration_requires_shield(self.substrate, composed):
             if shielded is False:
@@ -2348,6 +2529,8 @@ class Executor:
                 period=era,
                 wait_for_inclusion=wait_for_inclusion,
                 wait_for_finalization=wait_for_finalization,
+                carrier_real=carrier_real,
+                carrier_proxy_type=carrier_proxy_type,
             )
         return await self.substrate.submit(
             composed,

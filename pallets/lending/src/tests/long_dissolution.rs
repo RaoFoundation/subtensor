@@ -506,7 +506,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::dissolution_weight(&done),
-            db.reads_writes(6, 8)
+            db.reads_writes(6, 12)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(3))
                 .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
         );
@@ -692,6 +692,9 @@ fn a_dissolution_settles_every_position_in_one_step_and_the_totals_are_the_pot()
                 (open_for(index, netuid, lift, 6_000 * RAO), lift)
             })
             .collect();
+        // Thirty lift shorts would exceed the 1% L+P open-interest cap; this case is about
+        // dissolution settlement, not the cap.
+        uncap(netuid);
         let shorters: Vec<U256> = (0..30).map(trader).collect();
         for who in &shorters {
             assert_ok!(Lending::open_short(

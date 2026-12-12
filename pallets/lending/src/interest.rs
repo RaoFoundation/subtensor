@@ -1,16 +1,18 @@
 //! The debt index, scheduled interest charges and the default of a short. The interest and
 //! the default of a long are in `longs`; its charges are scheduled and run here.
 //!
-//! Accrual. A short owes interest for every block on its debt value at that block's spot
-//! price, `q * spot_b`, at that block's rate `min(cap, base_b * max(1, u_b))` with
-//! `u_b = q * spot_b / (C + P)` and `base_b = min(max(apr, y_b), cap)`. No short is
-//! visited per block. Each subnet with open shorts has a debt index (`DebtIndexes`): three
-//! running sums of per-block terms that do not depend on any position (`math::DebtSums`).
-//! `on_initialize` reads the subnet's spot price and base rate once per block and adds one
-//! term to each sum: the only per-block work, and it is per subnet. A position keeps the
-//! sums it last accrued to. Its interest over the blocks since is a function of its `q`,
-//! its `C + P` and the difference of the sums (`math::accrue`), so a charge or a close costs
-//! the same after one block as after a thousand.
+//! Accrual. A short owes interest for every block on its opening TAO value `P` (the sale
+//! proceeds locked at open), at that block's rate `min(cap, base_b * max(1, u))` with
+//! `u = q * ShortSlowPrice / (C + P)` and `base_b = min(max(apr, y_b), cap)`. Live one-block
+//! spot does not enter the amount or the rate: the stretch uses the 25-block EMA. No short
+//! is visited per block. Each subnet with open shorts has a debt index (`DebtIndexes`):
+//! three running sums of per-block rate terms that do not depend on any position
+//! (`math::DebtSums`). `on_initialize` reads the subnet's base rate and slow price once per
+//! block and adds one term to each sum: the only per-block work, and it is per subnet. A
+//! position keeps the sums it last accrued to. Its interest over the blocks since is a
+//! function of its `P`, its `q`, its `C + P` and the difference of the sums
+//! (`math::accrue`), so a charge or a close costs the same after one block as after a
+//! thousand.
 //!
 //! The index is stepped before anything else in a block reads it, so a short opened in a
 //! block starts to accrue with the next block, and a short that ends in a block has paid
@@ -60,9 +62,9 @@ use subtensor_runtime_common::NetUid;
 
 use crate::{
     Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, LongParamsStore, Pallet,
-    Positions, SyntheticOutstanding, WeightInfo,
+    Positions, ShortSlowPrice, SyntheticOutstanding, WeightInfo,
     longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
-    math::{DebtSums, RateSums},
+    math::{DebtSums, Price, RateSums},
     params::LendingParams,
     schedule::Lane,
     types::{DebtIndex, ShortKind, Side},
@@ -107,9 +109,18 @@ impl<T: Config> Pallet<T> {
         stepped
     }
 
+    /// Slow cover price used for short interest stretch: [`ShortSlowPrice`], falling back
+    /// to the live pool spot when that average has not been seeded yet.
+    #[must_use]
+    pub(crate) fn short_interest_price(netuid: NetUid) -> Price {
+        ShortSlowPrice::<T>::get(netuid).unwrap_or_else(|| Self::spot_price(netuid))
+    }
+
     /// Brings one debt index up to `now` and returns it. Every block it had not counted is
-    /// added at the spot price and the base rate read now: on a running chain that is this
-    /// block alone, added by `on_initialize`, and a later call in the block adds nothing.
+    /// added at the base rates read now (shorts on opening TAO, longs on lifted TAO): on a
+    /// running chain that is this block alone, added by `on_initialize`, and a later call
+    /// in the block adds nothing. Short sums stretch with [`ShortSlowPrice`], not live
+    /// one-block spot.
     fn step_debt_index(
         netuid: NetUid,
         mut index: DebtIndex<BlockNumberFor<T>>,
@@ -118,18 +129,18 @@ impl<T: Config> Pallet<T> {
     ) -> DebtIndex<BlockNumberFor<T>> {
         let blocks: u64 = now.saturating_sub(index.at).saturated_into();
         if blocks > 0 {
-            let yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
-            let base_bps = lending.base_rate_bps(yield_bps);
-            index.sums.step(
-                Self::spot_price(netuid),
-                base_bps,
-                lending.rate_cap_bps,
+            let short_yield_bps = Self::short_staker_yield_bps(netuid);
+            let base_bps = lending.base_rate_bps(short_yield_bps);
+            let price = Self::short_interest_price(netuid);
+            index
+                .sums
+                .step(base_bps, lending.rate_cap_bps, blocks, price);
+            let long = LongParamsStore::<T>::get();
+            index.rates.step(
+                long.base_rate_bps(Self::long_staker_yield_bps(netuid)),
+                long.rate_cap_bps,
                 blocks,
             );
-            let long = LongParamsStore::<T>::get();
-            index
-                .rates
-                .step(long.base_rate_bps(yield_bps), long.rate_cap_bps, blocks);
             index.at = now;
             DebtIndexes::<T>::insert(netuid, index);
         }

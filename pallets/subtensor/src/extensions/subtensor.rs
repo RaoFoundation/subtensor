@@ -137,8 +137,17 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         }
 
         let commitment_call: Option<&pallet_commitments::Call<T>> = call.is_sub_type();
-        if let Some(pallet_commitments::Call::set_commitment { netuid, .. }) = commitment_call {
+        if let Some(pallet_commitments::Call::set_commitment { netuid, info }) = commitment_call {
             CommitmentPolicy::<T>::validate(*netuid, who)?;
+            pallet_commitments::Pallet::<T>::validate_set_commitment(*netuid, who, info).map_err(
+                |err| {
+                    if err == pallet_commitments::Error::<T>::SpaceLimitExceeded.into() {
+                        Error::<T>::NetworkTxRateLimitExceeded
+                    } else {
+                        Error::<T>::InvalidValue
+                    }
+                },
+            )?;
         }
 
         if let Some(call) = applicable_call(call, CheckWeights::<T>::applies_to) {
@@ -196,12 +205,12 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             CustomTransactionError::BadRequest
         );
         let mut pending = Vec::new();
-        if !Self::push_dispatched_calls(who, call, &[], &mut pending)? {
+        if !Self::push_dispatched_calls(who, call, &[], false, &mut pending)? {
             return Ok(Vec::new());
         }
 
         let mut tags: Vec<Vec<u8>> = Vec::new();
-        while let Some((signer, call, filters)) = pending.pop() {
+        while let Some((signer, call, filters, in_batch_all)) = pending.pop() {
             let proxied: &<T as pallet_proxy::Config>::RuntimeCall = IsType::from_ref(call);
             ensure!(
                 <T as frame_system::Config>::BaseCallFilter::contains(call),
@@ -211,13 +220,12 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
                 filters.iter().all(|proxy_type| proxy_type.filter(proxied)),
                 CustomTransactionError::InvalidRealAccount
             );
-            if Self::push_dispatched_calls(&signer, call, &filters, &mut pending)? {
+            CheckColdkeySwap::<T>::check(&signer, call).map_err(CustomTransactionError::from)?;
+            if Self::push_dispatched_calls(&signer, call, &filters, in_batch_all, &mut pending)? {
                 continue;
             }
 
-            CheckColdkeySwap::<T>::check(&signer, call)
-                .and_then(|()| Self::check_call_guards(&signer, call))
-                .map_err(CustomTransactionError::from)?;
+            Self::check_call_guards(&signer, call).map_err(CustomTransactionError::from)?;
             for tag in Self::provides_tags(&signer, call) {
                 ensure!(
                     !tags.contains(&tag),
@@ -236,10 +244,12 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         signer: &T::AccountId,
         call: &'a CallOf<T>,
         filters: &[<T as pallet_proxy::Config>::ProxyType],
+        in_batch_all: bool,
         pending: &mut Vec<(
             T::AccountId,
             &'a CallOf<T>,
             Vec<<T as pallet_proxy::Config>::ProxyType>,
+            bool,
         )>,
     ) -> Result<bool, CustomTransactionError>
     where
@@ -253,26 +263,47 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
                 | pallet_utility::Call::batch_all { calls }
                 | pallet_utility::Call::force_batch { calls },
             ) => {
-                pending.extend(
-                    calls
-                        .iter()
-                        .map(|inner| (signer.clone(), inner.into_ref(), filters.to_vec())),
+                let is_batch_all =
+                    matches!(utility_call, Some(pallet_utility::Call::batch_all { .. }));
+                ensure!(
+                    !(in_batch_all && is_batch_all),
+                    CustomTransactionError::BadRequest
                 );
+                let inner_in_batch_all = in_batch_all || is_batch_all;
+                pending.extend(calls.iter().map(|inner| {
+                    (
+                        signer.clone(),
+                        inner.into_ref(),
+                        filters.to_vec(),
+                        inner_in_batch_all,
+                    )
+                }));
                 return Ok(true);
             }
             Some(pallet_utility::Call::as_derivative { index, call }) => {
                 let derivative =
                     pallet_utility::Pallet::<T>::derivative_account_id(signer.clone(), *index)
                         .map_err(|_| CustomTransactionError::BadRequest)?;
-                pending.push((derivative, call.as_ref().into_ref(), filters.to_vec()));
+                pending.push((
+                    derivative,
+                    call.as_ref().into_ref(),
+                    filters.to_vec(),
+                    in_batch_all,
+                ));
                 return Ok(true);
             }
             Some(pallet_utility::Call::if_else { main, fallback }) => {
-                pending.push((signer.clone(), main.as_ref().into_ref(), filters.to_vec()));
+                pending.push((
+                    signer.clone(),
+                    main.as_ref().into_ref(),
+                    filters.to_vec(),
+                    in_batch_all,
+                ));
                 pending.push((
                     signer.clone(),
                     fallback.as_ref().into_ref(),
                     filters.to_vec(),
+                    in_batch_all,
                 ));
                 return Ok(true);
             }
@@ -297,7 +328,7 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             );
             let mut inner_filters = filters.to_vec();
             inner_filters.push(def.proxy_type);
-            pending.push((real, inner.as_ref().into_ref(), inner_filters));
+            pending.push((real, inner.as_ref().into_ref(), inner_filters, in_batch_all));
             return Ok(true);
         }
         Ok(false)
@@ -428,6 +459,7 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             Some(pallet_commitments::Call::set_commitment { .. })
         ) {
             CommitmentPolicy::<T>::validation_weight()
+                .saturating_add(pallet_commitments::Pallet::<T>::validate_set_commitment_weight())
         } else {
             Weight::zero()
         }
@@ -516,19 +548,34 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         }
     }
 
-    /// Pool tags for `call` dispatched as `who`: one PoW solution, one rate-limited weight
-    /// commit and one gamma spend from a deposit per tag, so a second spend is refused until the
-    /// first is in a block.
+    /// Pool tags for `call` dispatched as `who`, preventing duplicate fee-free operations
+    /// from competing in the pool or packing into utility batches.
     fn provides_tags(who: &T::AccountId, call: &CallOf<T>) -> Vec<Vec<u8>>
     where
-        CallOf<T>: IsSubType<Call<T>>,
+        T: pallet_commitments::Config,
+        CallOf<T>: IsSubType<Call<T>> + IsSubType<pallet_commitments::Call<T>>,
     {
         let mut tags: Vec<Vec<u8>> = Self::pow_registration_tag(call).into_iter().collect();
-        if let Some(call) = applicable_call(call, CheckRateLimits::<T>::applies_to) {
-            tags.extend(CheckRateLimits::<T>::provides_tags(who, call));
+        if let Some(subtensor_call) = call.is_sub_type() {
+            tags.extend(CheckRateLimits::<T>::provides_tags(who, subtensor_call));
+            match subtensor_call {
+                Call::<T>::spend_gamma { netuid, .. } => {
+                    tags.push((b"gamma-spend", who, netuid).encode());
+                }
+                Call::<T>::serve_axon { netuid, .. } | Call::<T>::serve_axon_tls { netuid, .. } => {
+                    tags.push((b"serve-axon", who, netuid).encode());
+                }
+                Call::<T>::serve_prometheus { netuid, .. } => {
+                    tags.push((b"serve-prometheus", who, netuid).encode());
+                }
+                Call::<T>::associate_evm_key { netuid, .. } => {
+                    tags.push((b"associate-evm-key", who, netuid).encode());
+                }
+                _ => {}
+            }
         }
-        if let Some(Call::<T>::spend_gamma { netuid, .. }) = call.is_sub_type() {
-            tags.push((b"gamma-spend", who, netuid).encode());
+        if let Some(pallet_commitments::Call::set_commitment { netuid, .. }) = call.is_sub_type() {
+            tags.push((b"commitment", who, netuid).encode());
         }
         tags
     }
@@ -584,6 +631,9 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             + IsSubType<pallet_shield::Call<T>>,
         OriginOf<T>: OriginTrait<AccountId = T::AccountId>,
     {
+        use frame_support::dispatch::DispatchExtension as DE;
+        use pallet_proxy::ProxyAccountPolicy as _;
+
         if call.get_dispatch_info().pays_fee != Pays::No {
             return Weight::zero();
         }
@@ -591,6 +641,11 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
         let mut weight = Weight::zero();
         let mut pending = Vec::from([(call, true)]);
         while let Some((call, is_outer)) = pending.pop() {
+            let inner_swap_weight = if is_outer {
+                Weight::zero()
+            } else {
+                <CheckColdkeySwap<T> as DE<CallOf<T>>>::weight(call)
+            };
             let utility_call: Option<&pallet_utility::Call<T>> = call.is_sub_type();
             match utility_call {
                 Some(
@@ -598,14 +653,17 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
                     | pallet_utility::Call::batch_all { calls }
                     | pallet_utility::Call::force_batch { calls },
                 ) => {
+                    weight = weight.saturating_add(inner_swap_weight);
                     pending.extend(calls.iter().map(|inner| (inner.into_ref(), false)));
                     continue;
                 }
-                Some(pallet_utility::Call::as_derivative { call, .. }) => {
-                    pending.push((call.as_ref().into_ref(), false));
+                Some(pallet_utility::Call::as_derivative { call: inner, .. }) => {
+                    weight = weight.saturating_add(inner_swap_weight);
+                    pending.push((inner.as_ref().into_ref(), false));
                     continue;
                 }
                 Some(pallet_utility::Call::if_else { main, fallback }) => {
+                    weight = weight.saturating_add(inner_swap_weight);
                     pending.push((main.as_ref().into_ref(), false));
                     pending.push((fallback.as_ref().into_ref(), false));
                     continue;
@@ -614,9 +672,12 @@ impl<T: Config + Send + Sync + TypeInfo> SubtensorTransactionExtension<T> {
             }
 
             let proxy_call: Option<&pallet_proxy::Call<T>> = call.is_sub_type();
-            if let Some(pallet_proxy::Call::proxy { call, .. }) = proxy_call {
-                weight = weight.saturating_add(T::DbWeight::get().reads(1));
-                pending.push((call.as_ref().into_ref(), false));
+            if let Some(pallet_proxy::Call::proxy { call: inner, .. }) = proxy_call {
+                weight = weight
+                    .saturating_add(inner_swap_weight)
+                    .saturating_add(T::DbWeight::get().reads(1))
+                    .saturating_add(<T as pallet_proxy::Config>::AccountPolicy::weight());
+                pending.push((inner.as_ref().into_ref(), false));
                 continue;
             }
 
@@ -1329,6 +1390,340 @@ mod tests {
                     expected_transaction_extension_weight(&call)
                 );
             }
+        });
+    }
+
+    fn validate_free(
+        signer: U256,
+        call: &RuntimeCall,
+    ) -> Result<Vec<Vec<u8>>, TransactionValidityError> {
+        let di = call.get_dispatch_info();
+        assert_eq!(di.pays_fee, Pays::No);
+        SubtensorTransactionExtension::<Test>::new()
+            .validate(
+                RawOrigin::Signed(signer).into(),
+                call,
+                &di,
+                0,
+                (),
+                &TxBaseImplication(()),
+                TransactionSource::External,
+            )
+            .map(|(v, _, _)| v.provides)
+    }
+
+    #[test]
+    fn pays_no_set_commitment_validation_rejects_failing_calls_and_tags_pool() {
+        use codec::Encode;
+        use pallet_commitments::{
+            CommitBurnConfig, CommitBurnParameters, CommitmentInfo, Data, MaxSpace,
+        };
+        use subtensor_runtime_common::{NetUidStorageIndex, TaoBalance};
+
+        new_test_ext(0).execute_with(|| {
+            let (netuid, other_netuid, hotkey, coldkey) = (
+                NetUid::from(1),
+                NetUid::from(2),
+                U256::from(1),
+                U256::from(2),
+            );
+            for net in [netuid, other_netuid] {
+                add_network(net, 100, 0);
+                setup_reserves(
+                    net,
+                    1_000_000_000_000_u64.into(),
+                    1_000_000_000_000_u64.into(),
+                );
+                register_ok_neuron(net, hotkey, coldkey, 0);
+            }
+            let info = |field: Data| {
+                Box::new(CommitmentInfo {
+                    fields: vec![field].try_into().unwrap(),
+                })
+            };
+            let make_call = |netuid, field| {
+                RuntimeCall::Commitments(pallet_commitments::Call::set_commitment {
+                    netuid,
+                    info: info(field),
+                })
+            };
+            let batch =
+                |calls| RuntimeCall::Utility(pallet_subtensor_utility::Call::batch { calls });
+
+            let valid_call = make_call(netuid, Data::None);
+            assert_eq!(valid_call.get_dispatch_info().pays_fee, Pays::No);
+
+            let burn_key = (NetUidStorageIndex::from(netuid), 0u8);
+            CommitBurnConfig::<Test>::insert(
+                burn_key,
+                CommitBurnParameters {
+                    enabled: true,
+                    burn: TaoBalance::from(1_000u64),
+                    min_burn: TaoBalance::from(1_000u64),
+                    max_burn: TaoBalance::from(10_000u64),
+                    half_life: 0,
+                    increase_mult: substrate_fixed::types::U64F64::from_num(1),
+                    last_update_block: 0,
+                },
+            );
+            assert_eq!(
+                validate_signed(hotkey, &valid_call).unwrap_err(),
+                CustomTransactionError::BadRequest.into()
+            );
+            CommitBurnConfig::<Test>::remove(burn_key);
+
+            let bad_reveal = make_call(
+                netuid,
+                Data::TimelockRevealFailed {
+                    encrypted: vec![1u8; 8].try_into().unwrap(),
+                    reveal_round: 1,
+                },
+            );
+            assert_eq!(
+                validate_signed(hotkey, &bad_reveal).unwrap_err(),
+                CustomTransactionError::BadRequest.into()
+            );
+
+            let first = validate_signed(hotkey, &valid_call).unwrap();
+            let other = validate_signed(hotkey, &make_call(other_netuid, Data::None)).unwrap();
+            assert_eq!(
+                first.provides,
+                vec![(b"commitment", hotkey, netuid).encode()]
+            );
+            assert_ne!(first.provides, other.provides);
+
+            assert_eq!(
+                validate_free(hotkey, &batch(vec![valid_call.clone()])),
+                Ok(first.provides)
+            );
+            assert_eq!(
+                validate_free(hotkey, &batch(vec![valid_call.clone(), valid_call.clone()])),
+                Err(CustomTransactionError::RateLimitExceeded.into())
+            );
+            assert_eq!(
+                validate_free(hotkey, &batch(vec![bad_reveal])),
+                Err(CustomTransactionError::BadRequest.into())
+            );
+
+            MaxSpace::<Test>::set(100);
+            assert_ok!(Commitments::set_commitment(
+                RuntimeOrigin::signed(hotkey),
+                netuid,
+                info(Data::None)
+            ));
+            assert_eq!(
+                validate_signed(hotkey, &valid_call).unwrap_err(),
+                CustomTransactionError::RateLimitExceeded.into()
+            );
+            assert_eq!(
+                validate_free(hotkey, &batch(vec![valid_call])),
+                Err(CustomTransactionError::RateLimitExceeded.into())
+            );
+        });
+    }
+
+    #[test]
+    fn fee_free_pool_tags_block_duplicate_force_batches() {
+        use codec::Encode;
+        use sp_core::{H160, Pair, ecdsa, keccak_256};
+
+        new_test_ext(0).execute_with(|| {
+            let (sn1, sn2, hk, ck) = (
+                NetUid::from(1),
+                NetUid::from(2),
+                U256::from(1),
+                U256::from(2),
+            );
+            for sn in [sn1, sn2] {
+                add_network_disable_commit_reveal(sn, 1, 0);
+                setup_reserves(
+                    sn,
+                    1_000_000_000_000_u64.into(),
+                    1_000_000_000_000_u64.into(),
+                );
+                register_ok_neuron(sn, hk, ck, 0);
+                SubtensorModule::set_weights_set_rate_limit(sn, 100);
+            }
+            SubtensorModule::set_stake_threshold(0);
+            let bn = EvmKeyAssociateRateLimit::get().max(200);
+            System::set_block_number(bn);
+            let tags = |c: &RuntimeCall| validate_signed(hk, c).unwrap().provides;
+            let check_dup = |a: RuntimeCall, b: RuntimeCall| {
+                let fb = RuntimeCall::Utility(pallet_subtensor_utility::Call::force_batch {
+                    calls: vec![a, b],
+                });
+                assert_eq!(
+                    validate_free(hk, &fb).unwrap_err(),
+                    CustomTransactionError::RateLimitExceeded.into()
+                );
+            };
+
+            let ip = u128::from(u32::from_be_bytes([8, 8, 8, 8]));
+            let axon = RuntimeCall::SubtensorModule(SubtensorCall::serve_axon {
+                netuid: sn1,
+                version: 1,
+                ip,
+                port: 1,
+                ip_type: 4,
+                protocol: 0,
+                placeholder1: 0,
+                placeholder2: 0,
+            });
+            let axon_tls = RuntimeCall::SubtensorModule(SubtensorCall::serve_axon_tls {
+                netuid: sn1,
+                version: 1,
+                ip,
+                port: 1,
+                ip_type: 4,
+                protocol: 0,
+                placeholder1: 0,
+                placeholder2: 0,
+                certificate: vec![1; 65],
+            });
+            assert_eq!((tags(&axon).len(), tags(&axon)), (1, tags(&axon_tls)));
+            check_dup(axon, axon_tls);
+
+            let prom = RuntimeCall::SubtensorModule(SubtensorCall::serve_prometheus {
+                netuid: sn1,
+                version: 1,
+                ip,
+                port: 1,
+                ip_type: 4,
+            });
+            let pair = ecdsa::Pair::generate().0;
+            let secp = libsecp256k1::PublicKey::parse_compressed(&pair.public().0).unwrap();
+            let evm_key = H160::from_slice(&keccak_256(&secp.serialize()[1..])[12..]);
+            let mut sig = pair.sign_prehashed(&SubtensorModule::hash_message_eip191(
+                [hk.encode().as_slice(), &keccak_256(&bn.encode())].concat(),
+            ));
+            sig.0[64] += 27;
+            let evm = RuntimeCall::SubtensorModule(SubtensorCall::associate_evm_key {
+                netuid: sn1,
+                evm_key,
+                block_number: bn,
+                signature: sig,
+            });
+            for call in [prom, evm] {
+                assert_eq!(tags(&call).len(), 1);
+                check_dup(call.clone(), call);
+            }
+
+            let uid1 = SubtensorModule::get_uid_for_net_and_hotkey(sn1, &hk).unwrap();
+            let uid2 = SubtensorModule::get_uid_for_net_and_hotkey(sn2, &hk).unwrap();
+            let set_sn2 = RuntimeCall::SubtensorModule(SubtensorCall::set_weights {
+                netuid: sn2,
+                dests: vec![uid2],
+                weights: vec![1],
+                version_key: 0,
+            });
+            let batch_set = RuntimeCall::SubtensorModule(SubtensorCall::batch_set_weights {
+                netuids: vec![codec::Compact(sn1), codec::Compact(sn2)],
+                weights: vec![
+                    vec![(codec::Compact(uid1), codec::Compact(1))],
+                    vec![(codec::Compact(uid2), codec::Compact(1))],
+                ],
+                version_keys: vec![codec::Compact(0); 2],
+            });
+            assert_eq!(tags(&batch_set).len(), 2);
+            assert!(tags(&batch_set).contains(tags(&set_sn2).first().unwrap()));
+            check_dup(batch_set, set_sn2);
+
+            for sn in [sn1, sn2] {
+                SubtensorModule::set_commit_reveal_weights_enabled(sn, true);
+            }
+            let batch_commit = RuntimeCall::SubtensorModule(SubtensorCall::batch_commit_weights {
+                netuids: vec![codec::Compact(sn1), codec::Compact(sn2)],
+                commit_hashes: vec![sp_core::H256::repeat_byte(1), sp_core::H256::repeat_byte(2)],
+            });
+            assert_eq!(tags(&batch_commit).len(), 2);
+            check_dup(batch_commit.clone(), batch_commit);
+
+            let hash = SubtensorModule::get_commit_hash(&hk, sn2.into(), &[uid2], &[1], &[1], 0);
+            assert_ok!(SubtensorModule::commit_weights(
+                RuntimeOrigin::signed(hk),
+                sn2,
+                hash
+            ));
+            step_epochs(2, sn2);
+            let reveal = RuntimeCall::SubtensorModule(SubtensorCall::reveal_weights {
+                netuid: sn2,
+                uids: vec![uid2],
+                values: vec![1],
+                salt: vec![1],
+                version_key: 0,
+            });
+            assert_eq!(tags(&reveal).len(), 1);
+            check_dup(reveal.clone(), reveal);
+
+            let delegate = U256::from(88);
+            let mid = U256::from(89);
+            add_balance_to_coldkey_account(
+                &hk,
+                subtensor_runtime_common::TaoBalance::new(10_000_000_000),
+            );
+            add_balance_to_coldkey_account(
+                &mid,
+                subtensor_runtime_common::TaoBalance::new(10_000_000_000),
+            );
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(hk),
+                delegate,
+                subtensor_runtime_common::ProxyType::Any,
+                0
+            ));
+            let leaf = RuntimeCall::SubtensorModule(SubtensorCall::serve_axon {
+                netuid: sn1,
+                version: 1,
+                ip,
+                port: 1,
+                ip_type: 4,
+                protocol: 0,
+                placeholder1: 0,
+                placeholder2: 0,
+            });
+            let nested_batch_all =
+                RuntimeCall::Utility(pallet_subtensor_utility::Call::batch_all {
+                    calls: vec![RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                        real: hk,
+                        force_proxy_type: None,
+                        call: Box::new(RuntimeCall::Utility(
+                            pallet_subtensor_utility::Call::batch_all {
+                                calls: vec![leaf.clone()],
+                            },
+                        )),
+                    })],
+                });
+            assert_eq!(
+                validate_free(delegate, &nested_batch_all).unwrap_err(),
+                CustomTransactionError::BadRequest.into()
+            );
+
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(hk),
+                mid,
+                subtensor_runtime_common::ProxyType::Any,
+                0
+            ));
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(mid),
+                delegate,
+                subtensor_runtime_common::ProxyType::Any,
+                0
+            ));
+            ColdkeySwapAnnouncements::<Test>::insert(mid, (100u64, sp_core::H256::repeat_byte(9)));
+            let swap_mid_proxy = RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                real: mid,
+                force_proxy_type: None,
+                call: Box::new(RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+                    real: hk,
+                    force_proxy_type: None,
+                    call: Box::new(leaf),
+                })),
+            });
+            assert_eq!(
+                validate_free(delegate, &swap_mid_proxy).unwrap_err(),
+                CustomTransactionError::from(crate::Error::<Test>::ColdkeySwapAnnounced).into()
+            );
         });
     }
 }

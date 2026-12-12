@@ -42,8 +42,8 @@ pub use crate::schedule::{END_SET_BLOCKS, Lane};
 pub use crate::types::Side;
 use crate::{
     BuyLongPositions, DebtIndexes, Event, LendingParamsStore, LongCollateralTotal, LongLiftTotal,
-    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortProceedsTotal,
-    SyntheticOutstanding,
+    LongParamsStore, LongPositions, Positions, ResidualAlpha, Schedule, ShortLiftTotal,
+    ShortProceedsTotal, SyntheticOutstanding,
     dissolution::Dissolved,
     math::{Accrued, DebtSums, RateSums, accrue, accrue_long},
     positions::{CloseBy, Closed},
@@ -151,8 +151,9 @@ pub fn begin_block_on(netuid: NetUid) {
     Lending::record_block_start_pool(netuid, System::block_number());
 }
 
-/// The moving price of `netuid`: the deregistration ranking reads it, and it seeds the
-/// price at which a dissolution settles the subnet's shorts.
+/// The moving price of `netuid`: the deregistration ranking reads it. Dissolution
+/// settlement seeds from `max(ShortSlowPrice, moving)` when the slow cover EMA exists,
+/// else live spot.
 pub fn moving(netuid: NetUid) -> U64F64 {
     SubtensorModule::get_moving_alpha_price(netuid)
 }
@@ -209,20 +210,27 @@ pub fn debt_sums(netuid: NetUid) -> DebtSums {
         .sums
 }
 
-/// The debt sums of `blocks` blocks at one spot price, base rate and the launch cap.
-pub fn flat_sums(spot: U64F64, base_bps: u32, blocks: u64) -> DebtSums {
+/// The debt sums of `blocks` blocks at one base rate, the launch cap, and `price`.
+pub fn flat_sums_at(base_bps: u32, blocks: u64, price: crate::math::Price) -> DebtSums {
     let mut sums = DebtSums::default();
-    sums.step(spot, base_bps, 20_000, blocks);
+    sums.step(base_bps, 20_000, blocks, price);
     sums
 }
 
-/// What `pos` accrues over `blocks` blocks at the spot price of `netuid` as it is now and
-/// the base rate `base_bps`: the model of a window in which neither moves.
+/// The debt sums of `blocks` blocks at one base rate, the launch cap, and unit price.
+pub fn flat_sums(base_bps: u32, blocks: u64) -> DebtSums {
+    flat_sums_at(base_bps, blocks, crate::math::Price::from_num(1))
+}
+
+/// What `pos` accrues over `blocks` blocks at the base rate `base_bps` on its opening TAO
+/// value `P`, stretched with the subnet's current short-interest price.
 pub fn flat_interest(pos: &Position<u64>, netuid: NetUid, base_bps: u32, blocks: u64) -> Accrued {
+    let price = Lending::short_interest_price(netuid);
     accrue(
+        pos.opening_tao(),
         pos.q,
         pos.holdings(),
-        &flat_sums(spot(netuid), base_bps, blocks),
+        &flat_sums_at(base_bps, blocks, price),
         pos.accrual.remainder,
     )
 }
@@ -1003,8 +1011,11 @@ pub fn has_lending_records(netuid: NetUid) -> bool {
         || SyntheticOutstanding::<Test>::contains_key(netuid)
         || crate::ShortSettlePrice::<Test>::contains_key(netuid)
         || crate::ShortSettleAlpha::<Test>::contains_key(netuid)
+        || crate::ShortSlowPrice::<Test>::contains_key(netuid)
         || ResidualAlpha::<Test>::contains_key(netuid)
         || ShortProceedsTotal::<Test>::contains_key(netuid)
+        || ShortLiftTotal::<Test>::contains_key(netuid)
+        || crate::ShortClosedCountedThisBlock::<Test>::contains_key(netuid)
         || LongLiftTotal::<Test>::contains_key(netuid)
         || LongCollateralTotal::<Test>::contains_key(netuid)
         || crate::BlockStartPools::<Test>::contains_key(netuid)
@@ -1067,9 +1078,11 @@ pub fn assert_invariants() {
     }
     let mut minted = std::collections::BTreeMap::<NetUid, u64>::new();
     let mut proceeds = std::collections::BTreeMap::<NetUid, u64>::new();
+    let mut short_lifted = std::collections::BTreeMap::<NetUid, u64>::new();
     for (netuid, who, pos) in Positions::<Test>::iter() {
         *minted.entry(netuid).or_default() += pos.q;
         *proceeds.entry(netuid).or_default() += pos.proceeds;
+        *short_lifted.entry(netuid).or_default() += pos.lifted_tao;
         assert_eq!(
             balance(&Lending::custody_of(&who, netuid, pos.opened_at)),
             pos.custody_books(),
@@ -1088,6 +1101,13 @@ pub fn assert_invariants() {
             total,
             proceeds.get(&netuid).copied().unwrap_or(0),
             "invariant 2 on {netuid:?}"
+        );
+    }
+    for (netuid, total) in ShortLiftTotal::<Test>::iter() {
+        assert_eq!(
+            total,
+            short_lifted.get(&netuid).copied().unwrap_or(0),
+            "invariant 2b on {netuid:?}"
         );
     }
 }

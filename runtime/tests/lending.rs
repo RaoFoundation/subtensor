@@ -24,7 +24,7 @@ use pallet_lending::{
     params::{LendingParams, LongParams, ShortParams},
     weights::{SubstrateWeight, WeightInfo},
 };
-use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
+use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV2;
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
     SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalStake,
@@ -817,9 +817,21 @@ fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out()
         pallet_subtensor::ColdkeySwapV2PolicySnapshots::<Runtime>::insert(alice(), false);
         pallet_subtensor::ColdkeySwapDestinationReservations::<Runtime>::insert(carol(), alice());
         pallet_subtensor::ColdkeySwapReservedDestination::<Runtime>::insert(alice(), carol());
+        // Bob's short was only needed for the signed-swap refusal above. Close it and wait
+        // one block so its L+P leaves the same-block hold. Alice alone uses ~199.8 TAO of
+        // L+P (L≈100.0e9 RAO, P≈99.8e9) against pool TAO 50_000e9 and a 1% limit of
+        // 500e9; Carol's Q=1000 lift then adds ~198.6e9 and stays under. Three concurrent
+        // Q=1000 lifts would need ~597e9 of L+P and would exceed the limit.
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(bob()),
+            netuid,
+            u64::MAX
+        ));
+        System::set_block_number(System::block_number().saturating_add(1));
+        begin_block();
         // The destination opens a short before the swap is carried out.
         open(&carol(), netuid);
-        System::set_block_number(when);
+        System::set_block_number(when.max(System::block_number()));
         let before = (
             Api::position(alice(), netuid),
             Api::position(carol(), netuid),

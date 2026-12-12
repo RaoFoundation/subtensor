@@ -431,10 +431,12 @@ where
         let hotkey = R::AccountId::from(hotkey.0);
         let mut coldkeys: Vec<H256> = vec![];
         let netuid = NetUid::from(try_u16_from_u256(netuid)?);
-        for (coldkey, netuid_in_alpha, _) in
-            pallet_subtensor::Pallet::<R>::alpha_iter_single_prefix(&hotkey)
-        {
+        let mut iter = pallet_subtensor::AlphaV2::<R>::iter_prefix((&hotkey,));
+        loop {
             handle.record_db_reads::<R>(1)?;
+            let Some(((coldkey, netuid_in_alpha), _)) = iter.next() else {
+                break;
+            };
             if netuid == netuid_in_alpha {
                 let key: [u8; 32] = coldkey.into();
                 coldkeys.push(key.into());
@@ -1490,6 +1492,8 @@ where
         .collect())
     }
 
+    /// Returns the global pending-childkey cooldown ceiling (blocks).
+    /// Actual activation delay is `min(this value, subnet tempo)`.
     #[precompile::public("getPendingChildKeyCooldown()")]
     #[precompile::view]
     fn get_pending_childkey_cooldown(handle: &mut impl PrecompileHandle) -> EvmResult<u64> {
@@ -1875,7 +1879,9 @@ where
     handle.try_dispatch_runtime_call::<R, _>(call, RawOrigin::Signed(caller))
 }
 
-fn record_total_hotkey_stake_reads<R>(handle: &mut impl PrecompileHandle) -> EvmResult<()>
+pub(crate) fn record_total_hotkey_stake_reads<R>(
+    handle: &mut impl PrecompileHandle,
+) -> EvmResult<()>
 where
     R: frame_system::Config + pallet_subtensor::Config + pallet_evm::Config,
 {
@@ -2212,7 +2218,7 @@ mod tests {
     use crate::mock::{
         AccountId, Proxy, Runtime, RuntimeCall, RuntimeOrigin, addr_from_index, assert_static_call,
         execute_precompile, fund_account, mapped_account, new_test_ext, precompiles, selector_u32,
-        substrate_to_evm,
+        substrate_to_evm, with_db_read_gas,
     };
     use crate::{PrecompileExt, Precompiles};
     use core::cell::Cell;
@@ -5146,6 +5152,56 @@ mod tests {
                 )
                 .with_static_call(true)
                 .execute_reverts(|output| output == b"duplicate unclaimed root hotkey");
+        });
+    }
+
+    #[test]
+    fn get_alpha_staked_validators_meters_prefix_rows_lazily() {
+        let (_guard, db_read) = with_db_read_gas();
+        new_test_ext().execute_with(|| {
+            let netuid = setup_staking_subnet();
+            let hotkey = AccountId::from([0xA1; 32]);
+            let set = precompiles::<StakingPrecompileV2<Runtime>>();
+            let (caller, addr) = (
+                addr_from_index(0x3070),
+                addr_from_index(StakingPrecompileV2::<Runtime>::INDEX),
+            );
+            let input = encode_with_selector(
+                selector_u32("getAlphaStakedValidators(bytes32,uint256)"),
+                (
+                    H256::from_slice(hotkey.as_ref()),
+                    U256::from(TEST_NETUID_U16),
+                ),
+            );
+            set.prepare_test(caller, addr, input.clone())
+                .with_static_call(true)
+                .with_target_gas(Some(0))
+                .execute_error(ExitError::OutOfGas);
+
+            let (a, b, c) = (
+                AccountId::from([0xB1; 32]),
+                AccountId::from([0xB2; 32]),
+                AccountId::from([0xB3; 32]),
+            );
+            let entry = pallet_subtensor::AlphaV2::<Runtime>::get((&hotkey, &a, netuid));
+            for (ck, n) in [
+                (&a, netuid),
+                (&b, NetUid::from(TEST_NETUID_U16 + 1)),
+                (&c, NetUid::from(TEST_NETUID_U16 + 2)),
+            ] {
+                pallet_subtensor::AlphaV2::<Runtime>::insert((&hotkey, ck, n), &entry);
+            }
+            // 3 prefix rows + 1 terminating probe = 4 DB reads.
+            let gas = db_read.saturating_mul(4);
+            set.prepare_test(caller, addr, input.clone())
+                .with_static_call(true)
+                .with_target_gas(Some(gas.saturating_sub(1)))
+                .execute_error(ExitError::OutOfGas);
+            set.prepare_test(caller, addr, input)
+                .with_static_call(true)
+                .with_target_gas(Some(gas))
+                .expect_cost(gas)
+                .execute_returns(vec![H256::from_slice(a.as_ref())]);
         });
     }
 }

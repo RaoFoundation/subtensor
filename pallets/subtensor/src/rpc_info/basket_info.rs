@@ -3,7 +3,7 @@ extern crate alloc;
 use frame_support::pallet_prelude::{Decode, Encode};
 use frame_support::storage::{TransactionOutcome, with_transaction};
 use sp_runtime::DispatchError;
-use substrate_fixed::types::U64F64;
+use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 use subtensor_swap_interface::SwapHandler;
 
@@ -311,13 +311,13 @@ pub struct BasketClaimPreview<AccountId: TypeInfo + Encode + Decode> {
     /// The staker's owed shares on this validator after the pending credits are flushed
     /// (capped at the outstanding supply).
     pub owed_shares: u64,
-    /// Full entitlement at the pre-sale realizable quote: `owed × NAV / P`.
+    /// Full entitlement at the pre-sale realizable quote: deferred dividends plus `owed × NAV / P`.
     pub accrued_tao: TaoBalance,
     /// What the claim pays: the entitlement excluding the skipped dust slices.
     pub redeemable_tao: TaoBalance,
     /// Estimated value of the skipped slices, left in the fund for the remaining holders.
     pub forfeited_tao_est: TaoBalance,
-    /// Fund rows the claim scans.
+    /// Fund rows the claim scans, plus the deferred credits it sells.
     pub rows: u32,
     /// Rows the claim sells (or reassigns, for root cash): what the post-dispatch weight
     /// prices at full claim work.
@@ -332,7 +332,7 @@ pub struct BasketClaimPreview<AccountId: TypeInfo + Encode + Decode> {
 
 impl<T: Config> Pallet<T> {
     /// Dust-aware claim preview for one staker on one validator; `None` when the staker has
-    /// no owed shares there or the fund cannot be valued.
+    /// no owed shares or deferred dividends there, or the fund cannot be valued.
     pub fn get_basket_claim_preview(
         hotkey: &T::AccountId,
         coldkey: &T::AccountId,
@@ -358,13 +358,23 @@ impl<T: Config> Pallet<T> {
         if !completed {
             return None;
         }
+        let (deferred_tao, deferred_skipped, deferred_rows) =
+            Self::claim_deferred_dividends(hotkey, coldkey, false).ok()?;
+        let deferred_accrued = deferred_tao.saturating_add(deferred_skipped);
+
         let shares_total = BasketShares::<T>::get(hotkey);
         let owed_shares = Self::get_basket_owed_shares(hotkey, coldkey).min(shares_total);
-        if owed_shares == 0 {
-            return None;
-        }
-        let swept = Self::consolidate_dust_basket_holdings(hotkey);
-        let rows = Self::plan_basket_claim(hotkey, owed_shares, shares_total).ok()?;
+        let (swept, rows) = if owed_shares == 0 {
+            if deferred_accrued == 0 {
+                return None;
+            }
+            (0, Vec::new())
+        } else {
+            (
+                Self::consolidate_dust_basket_holdings(hotkey),
+                Self::plan_basket_claim(hotkey, owed_shares, shares_total).ok()?,
+            )
+        };
         let nav: u64 = rows
             .iter()
             .fold(0u64, |acc, row| acc.saturating_add(row.value));
@@ -392,27 +402,38 @@ impl<T: Config> Pallet<T> {
             })
             .count() as u32;
         let dust_rows = rows.iter().filter(|row| row.dust).count() as u32;
+        let basket_accrued = Self::basket_payout_from(owed_shares, nav, shares_total);
+        let basket_redeemable = Self::basket_payout_from(owed_shares, redeemable_nav, shares_total);
+        let basket_redeems = deferred_tao == 0
+            || rows.iter().any(|row| row.terminal_garbage)
+            || (basket_redeemable > 0
+                && I96F32::saturating_from_num(basket_redeemable)
+                    >= RootClaimableThreshold::<T>::get(NetUid::ROOT));
+        let (basket_redeemable, forfeited, rows_to_sell, dust_rows) = if basket_redeems {
+            (basket_redeemable, forfeited, rows_to_sell, dust_rows)
+        } else {
+            (0, 0, 0, 0)
+        };
         Some(BasketClaimPreview {
             hotkey: hotkey.clone(),
             owed_shares,
-            accrued_tao: Self::basket_payout_from(owed_shares, nav, shares_total).into(),
-            redeemable_tao: Self::basket_payout_from(owed_shares, redeemable_nav, shares_total)
-                .into(),
+            accrued_tao: deferred_accrued.saturating_add(basket_accrued).into(),
+            redeemable_tao: deferred_tao.saturating_add(basket_redeemable).into(),
             forfeited_tao_est: forfeited.into(),
-            rows: rows.len() as u32,
-            rows_to_sell,
+            rows: deferred_rows.saturating_add(rows.len() as u32),
+            rows_to_sell: deferred_rows.saturating_add(rows_to_sell),
             dust_rows,
             swept,
             flushed_credits,
         })
     }
 
-    /// Dust-aware claim previews for every validator on which `coldkey` has owed shares:
-    /// what a coldkey-wide `claim_root` would do fund by fund.
+    /// Dust-aware claim previews for every validator on which `coldkey` has owed shares or
+    /// deferred dividends: what a coldkey-wide `claim_root` would do fund by fund.
     pub fn get_root_basket_claim_previews(
         coldkey: &T::AccountId,
     ) -> Vec<BasketClaimPreview<T::AccountId>> {
-        StakingHotkeys::<T>::get(coldkey)
+        Self::root_claim_hotkeys(coldkey, StakingHotkeys::<T>::get(coldkey))
             .iter()
             .filter_map(|hotkey| Self::get_basket_claim_preview(hotkey, coldkey))
             .collect()

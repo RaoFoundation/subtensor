@@ -47,6 +47,7 @@ if not hasattr(click_exceptions, "Abort"):
 
 from .. import config as cfg
 from .. import wallets
+from ..receiving import is_receiving_address
 from .context import AppContext
 from .output import (
     PROMPT_KEY_WIDTH,
@@ -170,7 +171,13 @@ def fill_missing(app_ctx: AppContext, missing: list[PromptSpec], kwargs: dict[st
             console.print()
             continue
         kwargs[spec.field], raw = ask(console, app_ctx, spec)
-        _entered_tokens.extend([raw] if spec.positional else [spec.flag, raw])
+        if isinstance(kwargs[spec.field], bool):
+            # Generated bool options are --flag/--no-flag and take no value.
+            _entered_tokens.append(
+                spec.flag if kwargs[spec.field] else f"--no-{spec.flag.removeprefix('--')}"
+            )
+        else:
+            _entered_tokens.extend([raw] if spec.positional else [spec.flag, raw])
         console.print()
 
 
@@ -422,7 +429,9 @@ def confirm_wallet(
     if accept_address:
         for key in ("wallet_hotkey", "wallet"):
             answer = answers.get(key)
-            if isinstance(answer, str) and wallets.is_bittensor_address(answer):
+            if isinstance(answer, str) and (
+                wallets.is_bittensor_address(answer) or is_receiving_address(answer)
+            ):
                 return answer
     return None
 
@@ -544,11 +553,14 @@ def _click_placeholder(param: Any) -> Optional[str]:
 
 def _click_parse(param: Any, _app_ctx: AppContext, raw: str) -> str:
     """Validate a prompted answer with the param's own click type; the raw
-    string is what gets injected into argv (click converts it again there)."""
+    string is what gets injected into argv (click converts it again there).
+    A boolean flag takes no value, so the answer selects one of its flags."""
     try:
-        param.type.convert(raw, param, None)
+        value = param.type.convert(raw, param, None)
     except click_exceptions.UsageError as error:
         raise ValueError(error.message)
+    if param.param_type_name == "option" and param.is_bool_flag:
+        return _click_flag(param) if value else param.secondary_opts[0]
     return raw
 
 
@@ -674,7 +686,8 @@ def _run_app(app: typer.Typer) -> None:
                     help=getattr(param, "help", None),
                     parse=functools.partial(_click_parse, param),
                     placeholder=_click_placeholder(param),
-                    positional=param.param_type_name != "option",
+                    # A boolean flag's answer is the flag itself, injected bare.
+                    positional=param.param_type_name != "option" or param.is_bool_flag,
                 )
                 for param in missing
             ]
@@ -694,8 +707,8 @@ def _run_app(app: typer.Typer) -> None:
                     args += entered
                     _entered_tokens.extend(entered)
                 else:
-                    _, raw = ask(console, app_ctx, spec)
-                    entered = [raw] if spec.positional else [spec.flag, raw]
+                    answer, _ = ask(console, app_ctx, spec)
+                    entered = [answer] if spec.positional else [spec.flag, answer]
                     args += entered
                     _entered_tokens.extend(entered)
                 console.print()

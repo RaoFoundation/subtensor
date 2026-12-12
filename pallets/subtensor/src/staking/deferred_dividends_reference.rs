@@ -60,6 +60,7 @@ impl<T: Config> Pallet<T> {
                 continue;
             }
             Self::ensure_staking_hotkeys_can_grow(coldkey, hotkey)?;
+            // Staker deferred-dividend claims are not clamped by sell allowance.
             let tao =
                 frame_support::storage::with_storage_layer(|| -> Result<u64, DispatchError> {
                     // Reserve the paid entitlement before the sale and before its TAO
@@ -99,12 +100,14 @@ impl<T: Config> Pallet<T> {
                     )?;
                     let tao = Self::sell_basket_alpha_for_root_tao(netuid, alpha.into())?.to_u64();
                     ensure!(tao > 0, Error::<T>::AmountTooLow);
+                    Self::note_basket_holding_decrease(hotkey, netuid, alpha);
                     PendingBasketDeposits::<T>::mutate(hotkey, netuid, |pending| {
                         *pending = pending.saturating_sub(alpha.into())
                     });
                     SubnetRootSellTao::<T>::mutate(netuid, |total| {
                         *total = total.saturating_add(tao.into())
                     });
+                    Self::record_basket_extraction(hotkey, netuid, tao.into());
                     Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                         hotkey,
                         coldkey,

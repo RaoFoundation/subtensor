@@ -40,9 +40,10 @@ app = typer.Typer(
         "Only the subnet owner coldkey can change the vector, subject to the configured "
         "per-subnet rate limit (360 blocks by default). Root is paid its baseline share of "
         "emission off the top "
-        "of the validator slot every block, whatever the subnet sets. Burn + recycle together "
-        "may be at most 33%. Add --dry-run to any write to preview the before/after vector "
-        "and what root and validators keep; --json for machine-readable output.\n\n"
+        "of the validator slot every block, whatever the subnet sets. Burn, recycle and miner "
+        "may take any share (no combined burn+recycle cap, no miner floor). Add --dry-run to "
+        "any write to preview the before/after vector and what root and validators keep; "
+        "--json for machine-readable output.\n\n"
         f"{_EXIT_CODES}\n\nGuide: {guide_docs_url('subnets')}"
     ),
 )
@@ -408,7 +409,7 @@ def show(
         ("created via lease", "yes" if info.created_via_lease else "no", None),
     ]
     ranges = _ranges(info.rules())
-    order = [*list(ew.SLOT_NAMES), "burn+recycle", "gamma", "sum"]
+    order = [*list(ew.SLOT_NAMES), "gamma", "sum"]
     rule_rows: list[tuple[str, str, Optional[str]]] = [(name, *ranges[name]) for name in order]
     targets = ", ".join(
         f"{target}" + ("" if on else " (gamma disabled)")
@@ -462,7 +463,7 @@ def set_weights(
 ):
     """Set all five slots in one go; gamma shares not named are kept.
 
-    Burn + recycle together may be at most 33%. Root stakers always keep their
+    Burn, recycle and miner may take any share. Root stakers always keep their
     baseline share: it is paid off the top of the validator slot every block, so
     the validator share must stay above it (a share at or below the baseline is
     rejected) and alpha validators share what is left.

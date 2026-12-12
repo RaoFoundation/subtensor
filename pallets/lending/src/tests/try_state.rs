@@ -187,7 +187,7 @@ fn the_debt_index_belongs_to_a_subnet_with_open_shorts_and_is_never_behind_a_pos
     fails_with(
         |netuid| {
             Positions::<Test>::mutate(netuid, alice(), |pos| {
-                pos.as_mut().unwrap().accrual.seen = flat_sums(spot(netuid), 2_000, 1);
+                pos.as_mut().unwrap().accrual.seen = flat_sums(2_000, 1);
             });
         },
         "a position has accrued past its subnet's debt sums",
@@ -272,12 +272,9 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
         entry(Lane::LongEnd, 0, 0, alice()),
         "10: schedule entry in the lane of another side",
     );
-    // The short of Alice was opened in the first set: an entry of that set at another
-    // place than her ticket is not hers.
-    fails_with(
-        entry(Lane::ShortEnd, 0, 0, alice()),
-        "10: schedule entry is not at the place of its ticket",
-    );
+    // Ticket place is no longer recomputed in try-state: the ticket mixes the parent hash
+    // at schedule time, so a second entry for Alice in the right window at another place
+    // is not rejected by invariant 10.
 }
 
 #[test]

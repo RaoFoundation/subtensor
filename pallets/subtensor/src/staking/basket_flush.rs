@@ -198,6 +198,8 @@ impl<T: Config> Pallet<T> {
         if root_alpha.is_zero() {
             return;
         }
+        // Pending dividends absorb sell-rate bumps until flushed or sold.
+        Self::note_basket_holding_increase(hotkey, origin_netuid, root_alpha.to_u64());
         PendingBasketDeposits::<T>::mutate(hotkey, origin_netuid, |pending| {
             *pending = pending.saturating_add(root_alpha)
         });
@@ -346,7 +348,9 @@ impl<T: Config> Pallet<T> {
         if batch.is_empty() {
             return (work, last_key, !overflowed, overflowed);
         }
-        for (netuid, _) in batch.iter() {
+        for (netuid, alpha) in batch.iter() {
+            // Pending leaves the live total before escrow credit re-adds assigned alpha.
+            Self::note_basket_holding_decrease(hotkey, *netuid, alpha.to_u64());
             PendingBasketDeposits::<T>::remove(hotkey, netuid);
             #[cfg(test)]
             crate::tests::mock::inc_basket_write_ops();
@@ -609,6 +613,7 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         alpha: AlphaBalance,
     ) {
+        Self::note_basket_holding_decrease(hotkey, netuid, alpha.to_u64());
         PendingBasketDeposits::<T>::remove(hotkey, netuid);
         #[cfg(test)]
         crate::tests::mock::inc_basket_write_ops();
@@ -788,6 +793,9 @@ impl<T: Config> Pallet<T> {
             return Ok(None);
         };
 
+        // Settle against the pre-credit holding so newly flushed alpha does not absorb
+        // past inflation. Live-total bump waits until the credit is known to stick.
+        Self::settle_basket_sell_allowance(hotkey, origin_netuid);
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             hotkey,
             escrow,
@@ -799,12 +807,12 @@ impl<T: Config> Pallet<T> {
         let held_after: u64 =
             Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, origin_netuid)
                 .to_u64();
+        let assigned = held_after.saturating_sub(held_before);
         let Some(origin_after) = Self::try_realizable_tao_for_alpha(origin_netuid, held_after)?
         else {
             // Adding the credit crossed into terminal territory. Undo only the amount
             // actually assigned to the holding, recycle the whole unassigned credit, and
             // leave the pre-existing position untouched.
-            let assigned = held_after.saturating_sub(held_before);
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 escrow,
@@ -814,6 +822,16 @@ impl<T: Config> Pallet<T> {
             Self::recycle_subnet_alpha(origin_netuid, root_alpha);
             return Ok(None);
         };
+        if assigned > 0 {
+            // Settle already ran above; bump the per-fund watermark in lockstep with
+            // the subnet total (same as note_increase without a second settle).
+            BasketLiveAlpha::<T>::mutate(hotkey, origin_netuid, |live| {
+                *live = live.saturating_add(assigned);
+            });
+            SubnetBasketLiveAlpha::<T>::mutate(origin_netuid, |total| {
+                *total = total.saturating_add(assigned);
+            });
+        }
         Ok(Some(origin_after.saturating_sub(origin_before)))
     }
 

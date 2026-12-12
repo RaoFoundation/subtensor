@@ -11,7 +11,20 @@
 //! switch `ShortFunding` is stored as `Lift` if it is missing. A stored position is
 //! recognized as the old layout by its raw length, so an already-migrated position is
 //! never decoded as an old one.
+//!
+//! Version 4 fills [`ShortLiftTotal`] from open shorts. The L+P open-interest book was
+//! added after lift-funded shorts already existed on some chains; without a backfill the
+//! book starts at zero and the try-state check `2b` fails
+//! (`SPEC-v2.3.md`, update 46).
+//!
+//! Version 5 backfills [`ScheduleTicket`] from every [`Schedule`] entry so unschedule and
+//! "is scheduled" stay O(1) after the ticket-lookup map was added. Without this, open
+//! positions scheduled before the upgrade would keep a `Schedule` row the new code cannot
+//! find by key. Contiguous after Karl's excess-burn v5 was reverted from release-505.
+//! The ticket backfill always runs (idempotent) so Karl-era intermediate testnets that
+//! already stamped v5 without tickets still recover on the next upgrade.
 
+use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
@@ -20,18 +33,20 @@ use frame_support::{
     traits::{Get, PalletInfoAccess, StorageVersion},
     weights::Weight,
 };
+use subtensor_runtime_common::NetUid;
 
 use frame_system::pallet_prelude::BlockNumberFor;
 
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, Pallet, Positions, ShortFunding, ShortParamsStore,
-    params::{LendingParams, LongParams, ShortParams},
+    LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
+    ShortFunding, ShortLiftTotal, ShortParamsStore, ShortYieldPerRootProportion,
+    params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
 
 /// The storage version this migration stores.
-const VERSION: u16 = 3;
+const VERSION: u16 = 5;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -85,6 +100,48 @@ fn migrate_positions<T: Config>() -> (u64, u64) {
     (read, written)
 }
 
+/// Rebuilds [`ShortLiftTotal`] as the sum of each open short's stored `lifted_tao`.
+/// Idempotent: a second run writes the same book. Returns positions read and book writes
+/// (removes of stale keys plus inserts of positive totals).
+fn migrate_short_lift_total<T: Config>() -> (u64, u64) {
+    let mut sums = BTreeMap::<NetUid, u64>::new();
+    let mut read: u64 = 0;
+    for (netuid, _, pos) in Positions::<T>::iter() {
+        read = read.saturating_add(1);
+        if pos.lifted_tao == 0 {
+            continue;
+        }
+        let total = sums.entry(netuid).or_default();
+        *total = total.saturating_add(pos.lifted_tao);
+    }
+    let mut written: u64 = 0;
+    for netuid in ShortLiftTotal::<T>::iter_keys().collect::<alloc::vec::Vec<_>>() {
+        read = read.saturating_add(1);
+        if !sums.contains_key(&netuid) {
+            ShortLiftTotal::<T>::remove(netuid);
+            written = written.saturating_add(1);
+        }
+    }
+    for (netuid, total) in sums {
+        ShortLiftTotal::<T>::insert(netuid, total);
+        written = written.saturating_add(1);
+    }
+    (read, written)
+}
+
+/// Fills [`ScheduleTicket`] from every existing [`Schedule`] key: `(window, ticket)` for
+/// each `(lane, side, netuid, who)`.
+fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
+    let mut reads = 0u64;
+    let mut writes = 0u64;
+    for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+        reads = reads.saturating_add(1);
+        ScheduleTicket::<T>::insert((lane, side, netuid, who), (window, place));
+        writes = writes.saturating_add(1);
+    }
+    (reads, writes)
+}
+
 /// The parameter groups and switches before the upgrade, for its post-checks.
 #[cfg(feature = "try-runtime")]
 #[derive(Decode, Encode)]
@@ -93,6 +150,8 @@ pub struct Before {
     lending: Option<LendingParams>,
     long: Option<LongParams>,
     funding: Option<ShortKind>,
+    short_yield: Option<u32>,
+    long_yield: Option<u32>,
     /// Every stored short as it must read after the upgrade, in the order of its raw key.
     positions: alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)>,
 }
@@ -100,8 +159,9 @@ pub struct Before {
 /// The storage item of the per-block work budgets, removed with the budgets.
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
-/// Initializes missing groups and marks every short of the old layout minted. Existing values and every book stay unchanged. Repeated
-/// upgrades change nothing.
+/// Initializes missing groups, marks every short of the old layout minted, and fills
+/// [`ShortLiftTotal`] from open shorts. Existing parameter values stay unchanged.
+/// Repeated upgrades change nothing once the books already match the positions.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     let mut reads: u64 = 0;
@@ -133,17 +193,35 @@ pub fn initialize<T: Config>() -> Weight {
         ShortFunding::<T>::put(ShortKind::Lift);
         writes = writes.saturating_add(1);
     }
+    if !ShortYieldPerRootProportion::<T>::exists() {
+        ShortYieldPerRootProportion::<T>::put(DEFAULT_YIELD_PER_ROOT_PROPORTION);
+        writes = writes.saturating_add(1);
+    }
+    if !LongYieldPerRootProportion::<T>::exists() {
+        LongYieldPerRootProportion::<T>::put(DEFAULT_YIELD_PER_ROOT_PROPORTION);
+        writes = writes.saturating_add(1);
+    }
     let (positions_read, positions_written) = migrate_positions::<T>();
     // Each position is read twice: its key with the iteration, its raw value after.
     reads = reads.saturating_add(positions_read.saturating_mul(2));
     writes = writes.saturating_add(positions_written);
+    let (lift_read, lift_written) = migrate_short_lift_total::<T>();
+    reads = reads.saturating_add(lift_read);
+    writes = writes.saturating_add(lift_written);
+    // Always backfill ticket lookups. Chains that already reached v5 under
+    // Karl's removed excess-burn migration skipped this step; re-running is
+    // idempotent (same `(window, place)` for each Schedule key) and is what
+    // the clean `main` → 505 path needs when coming from below v5.
+    let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
+    reads = reads.saturating_add(ticket_read);
+    writes = writes.saturating_add(ticket_written);
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
     ));
     StorageVersion::new(VERSION).put::<Pallet<T>>();
-    // Seven existence checks, the old-budget removal and the version write.
-    T::DbWeight::get().reads_writes(reads.saturating_add(7), writes.saturating_add(2))
+    // Nine existence checks, the old-budget removal and the version write.
+    T::DbWeight::get().reads_writes(reads.saturating_add(9), writes.saturating_add(2))
 }
 
 /// The pre-upgrade state checked after the migration.
@@ -159,6 +237,10 @@ pub fn before<T: Config>() -> Before {
         lending: LendingParamsStore::<T>::exists().then(LendingParamsStore::<T>::get),
         long: LongParamsStore::<T>::exists().then(LongParamsStore::<T>::get),
         funding: ShortFunding::<T>::exists().then(ShortFunding::<T>::get),
+        short_yield: ShortYieldPerRootProportion::<T>::exists()
+            .then(ShortYieldPerRootProportion::<T>::get),
+        long_yield: LongYieldPerRootProportion::<T>::exists()
+            .then(LongYieldPerRootProportion::<T>::get),
         positions: expected_positions::<T>(),
     }
 }
@@ -236,6 +318,22 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
         "lending: the upgrade left the short funding switch unstored, or moved it"
     );
     ensure!(
+        ShortYieldPerRootProportion::<T>::exists()
+            && ShortYieldPerRootProportion::<T>::get()
+                == before
+                    .short_yield
+                    .unwrap_or(DEFAULT_YIELD_PER_ROOT_PROPORTION),
+        "lending: the upgrade left the short yield multiplier unstored, or moved it"
+    );
+    ensure!(
+        LongYieldPerRootProportion::<T>::exists()
+            && LongYieldPerRootProportion::<T>::get()
+                == before
+                    .long_yield
+                    .unwrap_or(DEFAULT_YIELD_PER_ROOT_PROPORTION),
+        "lending: the upgrade left the long yield multiplier unstored, or moved it"
+    );
+    ensure!(
         expected_positions::<T>() == before.positions,
         "lending: the position migration did not turn every old short into a minted one"
     );
@@ -245,9 +343,30 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
             "lending: a minted short has lifted TAO after the upgrade"
         );
     }
+    let mut short_lifted = BTreeMap::<NetUid, u128>::new();
+    for (netuid, _, pos) in Positions::<T>::iter() {
+        let total = short_lifted.entry(netuid).or_default();
+        *total = total.saturating_add(u128::from(pos.lifted_tao));
+    }
+    let stored_short_lifted: BTreeMap<NetUid, u128> = ShortLiftTotal::<T>::iter()
+        .map(|(netuid, total)| (netuid, u128::from(total)))
+        .collect();
+    for netuid in short_lifted.keys().chain(stored_short_lifted.keys()) {
+        ensure!(
+            short_lifted.get(netuid).copied().unwrap_or(0)
+                == stored_short_lifted.get(netuid).copied().unwrap_or(0),
+            "lending: ShortLiftTotal is not the sum of the shorts' lifted TAO after the upgrade"
+        );
+    }
     ensure!(
         StorageVersion::get::<Pallet<T>>() == StorageVersion::new(VERSION),
-        "lending: the migration did not store version 3"
+        "lending: the migration did not store version 5"
     );
+    for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
+        ensure!(
+            ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),
+            "lending: ScheduleTicket was not backfilled from Schedule"
+        );
+    }
     Ok(())
 }

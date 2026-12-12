@@ -23,7 +23,7 @@ period ends. Use `root_register` instead for the root network
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.register_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L2788-L2797) |
+| `coldkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.register_limit`](/code/pallets/subtensor/src/macros/dispatches.rs#L2792-L2801) |
 
 ## Parameters
 
@@ -75,7 +75,7 @@ result = sub.execute_tool("burned_register", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.register_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L2790`](/code/pallets/subtensor/src/macros/dispatches.rs#L2788-L2797):
+`SubtensorModule.register_limit` — [`pallets/subtensor/src/macros/dispatches.rs#L2794`](/code/pallets/subtensor/src/macros/dispatches.rs#L2792-L2801):
 
 ```rust
 #[pallet::call_index(134)]

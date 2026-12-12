@@ -24,7 +24,10 @@ impl TransactionType {
     /// Get the rate limit for a specific transaction type
     pub fn rate_limit<T: Config>(&self) -> u64 {
         match self {
-            Self::SetChildren => 150, // 30 minutes
+            // No rate limit for set_children (limit 0 always passes). Keep the
+            // `SetChildren` variant for SCALE/storage compatibility; last-block
+            // recording still tracks schedule time for pending-child invalidation.
+            Self::SetChildren => 0,
             Self::SetChildkeyTake => TxChildkeyTakeRateLimit::<T>::get(),
             Self::RegisterNetwork => NetworkRateLimit::<T>::get(),
             Self::MechanismCountUpdate => MechanismCountSetRateLimit::<T>::get(),

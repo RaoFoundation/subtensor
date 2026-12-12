@@ -25,7 +25,7 @@ mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
 mod proxy_filters;
-pub mod small_order;
+pub use subtensor_runtime_common::small_order;
 pub mod staking_fee;
 pub mod sudo_wrapper;
 pub mod transaction_payment_wrapper;
@@ -176,10 +176,36 @@ impl pallet_shield::Config for Runtime {
     type FindAuthors = FindAuraAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ShieldCarrierLocator;
     #[cfg(not(test))]
     type WeightInfo = pallet_shield::weights::SubstrateWeight<Runtime>;
     #[cfg(test)]
     type WeightInfo = mldsa_test_weights::Shield;
+}
+
+/// Accepts `MevShield::submit_encrypted` at the top level, or wrapped in exactly one
+/// `Proxy::proxy`. The proxied form lets a delegate submit the carrier for the real
+/// account, so a `RealPaysFee` opt-in covers the carrier fee as it covers the inner
+/// transaction. `Proxy::proxy` dispatches the carrier as the real account, where it only
+/// emits an event; the decrypted inner transaction is applied separately and needs its
+/// own signature and authorization. `proxy_announced`, nested proxies and batches are
+/// not carriers: keeping the shape to one level keeps the proposer's check cheap and
+/// matches the single-hop fee resolution.
+pub struct ShieldCarrierLocator;
+
+impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
+    for ShieldCarrierLocator
+{
+    fn locate(call: &RuntimeCall) -> Option<&pallet_shield::Call<Runtime>> {
+        match call {
+            RuntimeCall::MevShield(carrier) => Some(carrier),
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) => match call.as_ref() {
+                RuntimeCall::MevShield(carrier) => Some(carrier),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 parameter_types! {
@@ -291,7 +317,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 502,
+    spec_version: 505,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -1008,18 +1034,13 @@ impl CanCommit<AccountId> for AllowCommitments {
 
 pub struct ResetBondsOnCommit;
 impl OnMetadataCommitment<AccountId> for ResetBondsOnCommit {
-    #[cfg(not(feature = "runtime-benchmarks"))]
-    fn on_metadata_commitment(netuid: NetUid, address: &AccountId) {
-        // Reset bonds for each mechanism of this subnet
-        let mechanism_count = SubtensorModule::get_current_mechanism_count(netuid);
-        for mecid in 0..<u8 as From<MechId>>::from(mechanism_count) {
-            let netuid_index = SubtensorModule::get_mechanism_storage_index(netuid, mecid.into());
-            let _ = SubtensorModule::do_reset_bonds(netuid_index, address);
-        }
+    fn on_metadata_commitment(netuid: NetUid, address: &AccountId) -> Weight {
+        SubtensorModule::reset_bonds_for_subnet(netuid, address)
     }
 
-    #[cfg(feature = "runtime-benchmarks")]
-    fn on_metadata_commitment(_: NetUid, _: &AccountId) {}
+    fn reset_bonds_weight() -> frame_support::weights::Weight {
+        SubtensorModule::reset_bonds_weight()
+    }
 }
 
 pub struct GetCommitmentsStruct;
@@ -1848,7 +1869,8 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
-        !HashedAccounts::is_protected(signer)
+        !small_order::is_small_order_ed25519_encoding(signer.as_ref())
+            && !HashedAccounts::is_protected(signer)
             && !HashedAccounts::is_stateless_pq_authority(signer)
             && PqKeys::is_ec_allowed(signer)
             && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
@@ -2180,6 +2202,18 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
+    // Inflation-matched basket sell cap: seed SubnetBasketLiveAlpha from current escrow
+    // holdings; R / banked allowance / cumulative start at 0 and grow only from forward
+    // inflation while funds hold live alpha. One-shot, stamped in HasMigrationRun.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap::seed_basket_sell_cap::Migration<
+        Runtime,
+    >,
+    // v2: rebuild SubnetBasketLiveAlpha from escrow + pending and seed per-fund
+    // BasketLiveAlpha watermarks. Separate stamp so chains that already ran v1 do not
+    // re-run the escrow-only seed; try-runtime checks totals include pending.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
+        Runtime,
+    >,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
@@ -3250,12 +3284,17 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
         fn params() -> pallet_lending::views::ParamsView {
             Lending::params_view()
         }
 
-        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
+        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketViewV1> {
+            Lending::market_view(netuid).map(Into::into)
+        }
+
+        fn market_v2(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
             Lending::market_view(netuid)
         }
 
@@ -3438,6 +3477,7 @@ impl_runtime_apis! {
 
         fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
             MevShield::try_unshield_tx::<Block>(dec_key_bytes, shielded_tx)
+                .filter(hashed_extrinsic::is_unshieldable_tx)
         }
     }
 }

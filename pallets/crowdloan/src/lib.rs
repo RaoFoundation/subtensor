@@ -12,15 +12,15 @@ use alloc::{boxed::Box, vec};
 use codec::{Decode, Encode};
 use frame_support::{
     PalletId,
-    dispatch::GetDispatchInfo,
+    dispatch::{GetDispatchInfo, PostDispatchInfo, extract_actual_weight},
     pallet_prelude::*,
     sp_runtime::{
         RuntimeDebug, Saturating,
-        traits::{AccountIdConversion, Dispatchable, Zero},
+        traits::{AccountIdConversion, Dispatchable, Hash, Zero},
     },
     traits::{
-        Bounded, Contains, Defensive, Get, IsSubType, QueryPreimage, StorePreimage, fungible,
-        fungible::*, tokens::Preservation,
+        Bounded, BoundedInline, Contains, Defensive, Get, IsSubType, QueryPreimage, StorePreimage,
+        fungible, fungible::*, tokens::Preservation,
     },
 };
 use frame_system::pallet_prelude::*;
@@ -102,7 +102,7 @@ pub mod pallet {
     pub trait Config: frame_system::Config {
         /// The overarching call type.
         type RuntimeCall: Parameter
-            + Dispatchable<RuntimeOrigin = Self::RuntimeOrigin>
+            + Dispatchable<RuntimeOrigin = Self::RuntimeOrigin, PostInfo = PostDispatchInfo>
             + GetDispatchInfo
             + From<frame_system::Call<Self>>
             + IsSubType<Call<Self>>
@@ -190,6 +190,15 @@ pub mod pallet {
     #[pallet::storage]
     pub type HasMigrationRun<T: Config> =
         StorageMap<_, Identity, BoundedVec<u8, MigrationKeyMaxLen>, bool, ValueQuery>;
+
+    /// Marks crowdloans that acquired a per-crowdloan preimage lookup reference at creation.
+    ///
+    /// New crowdloans created with a non-inline finalization call insert an entry here when
+    /// `Preimages::pick` is used. Legacy crowdloans (created via `bound` without a per-crowdloan
+    /// request) have no entry, so `finalize` / `dissolve` must not call `Preimages::drop` for
+    /// them — doing so could delete a shared preimage still needed by another live crowdloan.
+    #[pallet::storage]
+    pub type PreimageOwned<T: Config> = StorageMap<_, Twox64Concat, CrowdloanId, (), OptionQuery>;
 
     #[pallet::event]
     #[pallet::generate_deposit(pub(super) fn deposit_event)]
@@ -303,6 +312,8 @@ pub mod pallet {
         FundsNotSettled,
         /// This call is not allowed during Crowdloan finalization.
         FinalizationCallNotAllowed,
+        /// The stored finalization call exceeds the allowed weight budget.
+        CallWeightExceeded,
     }
 
     #[pallet::hooks]
@@ -341,15 +352,12 @@ pub mod pallet {
         /// - `call`: The call to dispatch when the crowdloan is finalized.
         /// - `target_address`: The address to transfer the raised funds to.
         #[pallet::call_index(0)]
-        #[pallet::weight({
-			let di = call.as_ref().map(|c| c.get_dispatch_info());
-			let inner_call_weight = match di {
-				Some(di) => di.call_weight,
-				None => Weight::zero(),
-			};
-			let base_weight = T::WeightInfo::create();
-			(base_weight.saturating_add(inner_call_weight), Pays::Yes)
-		})]
+        #[pallet::weight(T::WeightInfo::create().saturating_add(
+            call.as_deref().map_or(Weight::zero(), |call| {
+                Pallet::<T>::preimage_weight_for_len(call.encoded_size())
+                    .saturating_add(call.get_dispatch_info().call_weight)
+            })
+        ))]
         pub fn create(
             origin: OriginFor<T>,
             #[pallet::compact] deposit: BalanceOf<T>,
@@ -401,14 +409,36 @@ pub mod pallet {
             let funds_account = Self::funds_account(crowdloan_id);
             frame_system::Pallet::<T>::inc_providers(&funds_account);
 
-            // If the call is provided, ensure it is allowed for crowdloan finalization,
-            // then bound it and store it in the preimage storage.
-            let call = if let Some(call) = call {
+            // Validate policy and weight, then store inline or preimage-backed with per-crowdloan refcounting.
+            let call = if let Some(inner) = call {
                 ensure!(
-                    T::is_finalization_call_allowed(&call),
+                    T::is_finalization_call_allowed(&inner),
                     Error::<T>::InvalidFinalizationConfig
                 );
-                Some(T::Preimages::bound(*call)?)
+                let encoded = inner.encode();
+                let required = Self::call_dispatch_weight(
+                    Self::preimage_weight_for_len(encoded.len()),
+                    inner.get_dispatch_info().total_weight(),
+                );
+                ensure!(
+                    required.all_lte(Self::max_finalize_call_weight()),
+                    Error::<T>::CallWeightExceeded
+                );
+
+                let bounded = match BoundedInline::try_from(encoded) {
+                    Ok(inline) => Bounded::Inline(inline),
+                    Err(encoded) => {
+                        let len = u32::try_from(encoded.len()).map_err(|_| Error::<T>::Overflow)?;
+                        let bounded = T::Preimages::pick(T::Hashing::hash(&encoded), len);
+                        if !T::Preimages::have(&bounded) {
+                            T::Preimages::note(encoded.into())?;
+                        }
+                        // Record that this crowdloan holds a pick()-acquired lookup reference.
+                        PreimageOwned::<T>::insert(crowdloan_id, ());
+                        bounded
+                    }
+                };
+                Some(bounded)
             } else {
                 None
             };
@@ -633,17 +663,17 @@ pub mod pallet {
         /// Parameters:
         /// - `crowdloan_id`: The id of the crowdloan to finalize.
         #[pallet::call_index(3)]
-        #[pallet::weight(T::WeightInfo::finalize())]
+        #[pallet::weight(Pallet::<T>::finalize_weight(*crowdloan_id))]
         pub fn finalize(
             origin: OriginFor<T>,
             #[pallet::compact] crowdloan_id: CrowdloanId,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin.clone())?;
 
             let mut crowdloan = Self::ensure_crowdloan_exists(crowdloan_id)?;
 
-            // Ensure the origin is the creator of the crowdloan and the crowdloan has raised the cap
-            // and is not finalized.
+            // Ensure the origin is the creator of the crowdloan and the crowdloan has raised
+            // the cap and is not finalized.
             ensure!(who == crowdloan.creator, Error::<T>::InvalidOrigin);
             ensure!(crowdloan.raised == crowdloan.cap, Error::<T>::CapNotRaised);
             ensure!(!crowdloan.finalized, Error::<T>::AlreadyFinalized);
@@ -660,39 +690,55 @@ pub mod pallet {
             crowdloan.finalized = true;
             Crowdloans::<T>::insert(crowdloan_id, &crowdloan);
 
-            match (&crowdloan.call, &crowdloan.target_address) {
+            let actual_weight = match (&crowdloan.call, &crowdloan.target_address) {
                 (Some(call), None) => {
-                    // Set the current crowdloan id so the dispatched call
-                    // can access it temporarily
-                    CurrentCrowdloanId::<T>::put(crowdloan_id);
+                    let max_call_weight = Self::max_finalize_call_weight();
+                    let preimage_weight = call
+                        .lookup_len()
+                        .map_or(Weight::zero(), Self::preimage_lookup_weight);
+                    ensure!(
+                        Self::call_dispatch_weight(preimage_weight, Weight::zero())
+                            .all_lte(max_call_weight),
+                        Error::<T>::CallWeightExceeded
+                    );
 
-                    // Retrieve the call from the preimage storage
-                    let stored_call = match T::Preimages::peek(call) {
-                        Ok((call, _)) => call,
-                        Err(_) => {
-                            // If the call is not found, we drop it from the preimage storage
-                            // because it's not needed anymore
-                            T::Preimages::drop(call);
-                            return Err(Error::<T>::CallUnavailable)?;
-                        }
-                    };
+                    // Retrieve the call from inline bytes or preimage storage.
+                    let (stored_call, _) =
+                        T::Preimages::peek(call).map_err(|_| Error::<T>::CallUnavailable)?;
                     ensure!(
                         T::is_finalization_call_allowed(&stored_call),
                         Error::<T>::InvalidFinalizationConfig
                     );
 
+                    let inner_info = stored_call.get_dispatch_info();
+                    ensure!(
+                        Self::call_dispatch_weight(preimage_weight, inner_info.total_weight())
+                            .all_lte(max_call_weight),
+                        Error::<T>::CallWeightExceeded
+                    );
+
+                    // Set the current crowdloan id so the dispatched call
+                    // can access it temporarily
+                    CurrentCrowdloanId::<T>::put(crowdloan_id);
+
                     // Keep the creator's inherited filters (for example, proxy permissions).
                     // Reconstructing a signed origin would authorize the stored call more broadly
                     // than the account that is finalizing the crowdloan is allowed to act.
-                    subtensor_runtime_common::crowdloan_context::with_finalization(|| {
-                        stored_call
-                            .dispatch(origin)
-                            .map(|_| ())
-                            .map_err(|e| e.error)
-                    })?;
+                    let dispatch_result =
+                        subtensor_runtime_common::crowdloan_context::with_finalization(|| {
+                            stored_call.dispatch(origin)
+                        });
 
                     // Clear the current crowdloan id
                     CurrentCrowdloanId::<T>::kill();
+
+                    let actual_inner_weight = extract_actual_weight(&dispatch_result, &inner_info);
+                    dispatch_result.map_err(|e| e.error)?;
+
+                    T::WeightInfo::finalize().saturating_add(Self::call_dispatch_weight(
+                        preimage_weight,
+                        actual_inner_weight,
+                    ))
                 }
                 (None, Some(target_address)) => {
                     CurrencyOf::<T>::transfer(
@@ -701,11 +747,12 @@ pub mod pallet {
                         crowdloan.raised,
                         Preservation::Expendable,
                     )?;
+                    T::WeightInfo::finalize()
                 }
                 (_, _) => {
-                    return Err(Error::<T>::InvalidFinalizationConfig)?;
+                    return Err(Error::<T>::InvalidFinalizationConfig.into());
                 }
-            }
+            };
 
             // Wrappers such as utility::batch can return Ok after a child fails. Do not
             // commit finalization (or partial child effects) while raised funds remain.
@@ -714,9 +761,17 @@ pub mod pallet {
                 Error::<T>::FundsNotSettled
             );
 
+            // Release a pick()-acquired preimage reference once finalization commits.
+            // Legacy crowdloans have no PreimageOwned entry and must not drop a shared preimage.
+            if let Some(ref call) = crowdloan.call
+                && PreimageOwned::<T>::take(crowdloan_id).is_some()
+            {
+                T::Preimages::drop(call);
+            }
+
             Self::deposit_event(Event::<T>::Finalized { crowdloan_id });
 
-            Ok(())
+            Ok(Some(actual_weight).into())
         }
 
         /// Refund contributors of a non-finalized crowdloan.
@@ -836,8 +891,11 @@ pub mod pallet {
             )?;
             Contributions::<T>::remove(crowdloan_id, &crowdloan.creator);
 
-            // Clear the call from the preimage storage
-            if let Some(call) = crowdloan.call {
+            // Release a pick()-acquired preimage reference. Legacy crowdloans have no
+            // PreimageOwned entry and must not drop a shared preimage.
+            if let Some(call) = crowdloan.call
+                && PreimageOwned::<T>::take(crowdloan_id).is_some()
+            {
                 T::Preimages::drop(&call);
             }
 
@@ -1021,6 +1079,53 @@ impl<T: Config> Pallet<T> {
 
     fn ensure_crowdloan_exists(crowdloan_id: CrowdloanId) -> Result<CrowdloanInfoOf<T>, Error<T>> {
         Crowdloans::<T>::get(crowdloan_id).ok_or(Error::<T>::InvalidCrowdloanId)
+    }
+
+    /// A crowdloan's call is fixed at creation and ids are never reused, so only an existing
+    /// crowdloan without a call can skip the stored-call budget. A missing id may still be
+    /// created with a call earlier in the same batch.
+    pub fn finalize_weight(crowdloan_id: CrowdloanId) -> Weight {
+        let base = T::WeightInfo::finalize();
+        if crowdloan_id < NextCrowdloanId::<T>::get()
+            && Crowdloans::<T>::get(crowdloan_id).is_some_and(|crowdloan| crowdloan.call.is_none())
+        {
+            base
+        } else {
+            base.saturating_add(Self::max_finalize_call_weight())
+        }
+    }
+
+    /// Static budget reserved by `finalize` for stored-call preimage lookup and dispatch.
+    /// Unused weight is refunded via `PostDispatchInfo` on commit.
+    pub(crate) fn max_finalize_call_weight() -> Weight {
+        let block_weights = <T as frame_system::Config>::BlockWeights::get();
+        let max_extrinsic = block_weights
+            .get(DispatchClass::Normal)
+            .max_extrinsic
+            .unwrap_or(block_weights.max_block);
+        max_extrinsic.saturating_div(8)
+    }
+
+    pub(crate) fn preimage_lookup_weight(len: u32) -> Weight {
+        let len_u64: u64 = len.into();
+        Weight::from_parts(17_000_000, 3_556)
+            .saturating_add(Weight::from_parts(25_000, 1).saturating_mul(len_u64))
+            .saturating_add(T::DbWeight::get().reads_writes(3, 2))
+    }
+
+    fn preimage_weight_for_len(len: usize) -> Weight {
+        if len > BoundedInline::bound() {
+            Self::preimage_lookup_weight(u32::try_from(len).unwrap_or(u32::MAX))
+        } else {
+            Weight::zero()
+        }
+    }
+
+    fn call_dispatch_weight(preimage_weight: Weight, inner_weight: Weight) -> Weight {
+        T::DbWeight::get()
+            .writes(2)
+            .saturating_add(preimage_weight)
+            .saturating_add(inner_weight)
     }
 
     // Ensure the provided end block is after the current block and the duration is

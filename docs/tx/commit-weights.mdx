@@ -16,7 +16,7 @@ commit-reveal setting.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L2090-L2108), [`SubtensorModule.commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3375-L3395) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L2094-L2112), [`SubtensorModule.commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3385-L3405) |
 
 ## Parameters
 
@@ -72,7 +72,7 @@ result = sub.execute_tool("commit_weights", {...}, wallet)
 
 ## On-chain implementation
 
-`SubtensorModule.commit_timelocked_mechanism_weights` — [`pallets/subtensor/src/macros/dispatches.rs#L2092`](/code/pallets/subtensor/src/macros/dispatches.rs#L2090-L2108):
+`SubtensorModule.commit_timelocked_mechanism_weights` — [`pallets/subtensor/src/macros/dispatches.rs#L2096`](/code/pallets/subtensor/src/macros/dispatches.rs#L2094-L2112):
 
 ```rust
 #[pallet::call_index(118)]
@@ -96,9 +96,9 @@ pub fn commit_timelocked_mechanism_weights(
 }
 ```
 
-Delegates to [`do_commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L512).
+Delegates to [`do_commit_timelocked_mechanism_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L546).
 
-`SubtensorModule.commit_timelocked_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3377`](/code/pallets/subtensor/src/macros/dispatches.rs#L3375-L3395):
+`SubtensorModule.commit_timelocked_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3387`](/code/pallets/subtensor/src/macros/dispatches.rs#L3385-L3405):
 
 ```rust
 #[pallet::call_index(174)]
@@ -124,6 +124,6 @@ pub fn commit_timelocked_mechanism_weights_for(
 }
 ```
 
-Delegates to [`do_commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/subnets/weights.rs#L120).
+Delegates to [`do_commit_timelocked_mechanism_weights_for`](/code/pallets/subtensor/src/subnets/weights.rs#L133).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

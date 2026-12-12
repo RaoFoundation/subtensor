@@ -45,8 +45,8 @@ use subtensor_swap_interface::SwapHandler;
 
 use crate::{
     Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
-    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions,
+    Pallet, Positions, ResidualAlpha, ShortClosedCountedThisBlock, ShortLiftTotal,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     math::{
         ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_lifted_tao,
         value_floor, within_share,
@@ -144,21 +144,37 @@ impl<T: Config> Pallet<T> {
         <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
-    /// The base rate of `netuid` under `lending`: `min(max(apr, y), cap)` with `y` the
-    /// staker yield lending reads, twice the subnet's root proportion.
+    /// The short staker yield of `netuid`: `X_short × root_proportion` in bps, with
+    /// `X_short` from [`crate::ShortYieldPerRootProportion`].
     #[must_use]
-    pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
-        lending.base_rate_bps(pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
+    pub fn short_staker_yield_bps(netuid: NetUid) -> u32 {
+        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
             netuid,
-        ))
+            crate::ShortYieldPerRootProportion::<T>::get(),
+        )
     }
 
-    /// The long base rate: long APR/cap and the same subnet staker yield as shorts.
+    /// The long staker yield of `netuid`: `X_long × root_proportion` in bps, with
+    /// `X_long` from [`crate::LongYieldPerRootProportion`].
+    #[must_use]
+    pub fn long_staker_yield_bps(netuid: NetUid) -> u32 {
+        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
+            netuid,
+            crate::LongYieldPerRootProportion::<T>::get(),
+        )
+    }
+
+    /// The base rate of `netuid` under `lending`: `min(max(apr, y_short), cap)` with
+    /// `y_short` the short-side staker yield.
+    #[must_use]
+    pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
+        lending.base_rate_bps(Self::short_staker_yield_bps(netuid))
+    }
+
+    /// The long base rate: long APR/cap and the long-side staker yield.
     #[must_use]
     pub fn long_base_rate_bps(netuid: NetUid) -> u32 {
-        LongParamsStore::<T>::get().base_rate_bps(
-            pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid),
-        )
+        LongParamsStore::<T>::get().base_rate_bps(Self::long_staker_yield_bps(netuid))
     }
 
     /// Every open is limited to a dynamic balancer. Stable one-for-one pools cannot open
@@ -200,6 +216,46 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Takes `lifted_tao` out of the short lift total of `netuid`.
+    pub(crate) fn lower_short_lift_total(netuid: NetUid, lifted_tao: u64) {
+        if lifted_tao > 0 {
+            Self::set_book::<ShortLiftTotal<T>>(
+                netuid,
+                ShortLiftTotal::<T>::get(netuid).saturating_sub(lifted_tao),
+            );
+        }
+    }
+
+    /// Counts `proceeds + lifted_tao` against the open-interest cap for the rest of this
+    /// block after a short ends, then lowers the open books. Opens in this block still see
+    /// the amount; the next block's hook clears [`ShortClosedCountedThisBlock`].
+    pub(crate) fn release_short_share(netuid: NetUid, proceeds: u64, lifted_tao: u64) {
+        let counted = proceeds.saturating_add(lifted_tao);
+        if counted > 0 {
+            ShortClosedCountedThisBlock::<T>::mutate(netuid, |total| {
+                *total = total.saturating_add(counted);
+            });
+        }
+        Self::lower_proceeds_total(netuid, proceeds);
+        Self::lower_short_lift_total(netuid, lifted_tao);
+    }
+
+    /// Drops every subnet's same-block closed-short count. Called at the start of each
+    /// block so room freed by closes becomes usable.
+    pub(crate) fn clear_short_closed_counted_this_block() {
+        let _ = ShortClosedCountedThisBlock::<T>::clear(u32::MAX, None);
+    }
+
+    /// The open-interest amount the cap counts for `netuid` right now: open shorts'
+    /// `P + L`, plus shorts closed earlier in this block, plus this open's `P + L`.
+    pub(crate) fn short_interest_counted(netuid: NetUid, proceeds: u64, lifted_tao: u64) -> u128 {
+        u128::from(ShortProceedsTotal::<T>::get(netuid))
+            .saturating_add(u128::from(ShortLiftTotal::<T>::get(netuid)))
+            .saturating_add(u128::from(ShortClosedCountedThisBlock::<T>::get(netuid)))
+            .saturating_add(u128::from(proceeds))
+            .saturating_add(u128::from(lifted_tao))
+    }
+
     /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
     /// collateral pays ([`Self::burn_short_interest`]). Then writes the books down to what
     /// custody holds, if the payment left dust the chain removed. Returns the interest
@@ -223,9 +279,9 @@ impl<T: Config> Pallet<T> {
             return 0;
         }
         let rate_bps = before.rate_bps(
-            Self::spot_price(netuid),
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
+            Self::short_interest_price(netuid),
         );
         let tao = Self::burn_short_interest(custody, amount);
         Self::deposit_event(Event::InterestCharged {
@@ -234,8 +290,9 @@ impl<T: Config> Pallet<T> {
             tao,
             rate_bps,
         });
-        let written_off = Self::follow_custody(pos, custody);
-        Self::lower_proceeds_total(netuid, written_off);
+        let (proceeds_off, lift_off) = Self::follow_custody(pos, custody);
+        Self::lower_proceeds_total(netuid, proceeds_off);
+        Self::lower_short_lift_total(netuid, lift_off);
         tao
     }
 
@@ -279,14 +336,23 @@ impl<T: Config> Pallet<T> {
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
-        if outstanding == 0 {
-            crate::ShortSettlePrice::<T>::remove(netuid);
-            crate::ShortSettleAlpha::<T>::remove(netuid);
-        }
+        // Keep the freeze snapshot while any long (or short) remains open.
+        Self::drop_idle_settle_snapshot(netuid);
         Self::drop_idle_debt_index(netuid);
-        Self::lower_proceeds_total(netuid, pos.proceeds);
+        Self::release_short_share(netuid, pos.proceeds, pos.lifted_tao);
         if residual > 0 {
             ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
+        }
+    }
+
+    /// Drops the dissolution settle snapshot of `netuid` when the subnet has no open
+    /// short and no open long left.
+    pub(crate) fn drop_idle_settle_snapshot(netuid: NetUid) {
+        if SyntheticOutstanding::<T>::get(netuid) == 0
+            && crate::LongLiftTotal::<T>::get(netuid) == 0
+        {
+            crate::ShortSettlePrice::<T>::remove(netuid);
+            crate::ShortSettleAlpha::<T>::remove(netuid);
         }
     }
 
@@ -475,7 +541,8 @@ impl<T: Config> Pallet<T> {
 
     /// The admission checks of an open: shorting is on and the subnet is not being dissolved.
     /// Root already excludes a subnet with no pool from the start-of-block records. Before
-    /// start_call the moving-price seed is zero, so a short must not open there.
+    /// start_call there is no emission step for the settlement average, so a short must not
+    /// open there.
     pub(crate) fn ensure_open_allowed(netuid: NetUid) -> DispatchResult {
         ensure!(IsShortingEnabled::<T>::get(), Error::<T>::ShortingDisabled);
         ensure!(
@@ -504,7 +571,8 @@ impl<T: Config> Pallet<T> {
     /// The minimum size, the open-interest cap and the cover read `pool` and not the live
     /// pool: an open passes the pool of the start of the block, so neither the short's own
     /// sale nor a trade earlier in the same block moves what the short is held to. The cap
-    /// is on that pool's TAO less the proceeds of this sale.
+    /// counts each short's lifted TAO plus its proceeds (open shorts, shorts closed earlier
+    /// in this block, and this open) against that pool's TAO less the proceeds of this sale.
     pub(crate) fn fund_and_check(
         netuid: NetUid,
         kind: ShortKind,
@@ -551,17 +619,18 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BelowMinNotional
         );
         let pool_tao_after = pool.tao.saturating_sub(proceeds);
-        let proceeds_total =
-            u128::from(ShortProceedsTotal::<T>::get(netuid)).saturating_add(u128::from(proceeds));
+        let counted = Self::short_interest_counted(netuid, proceeds, lifted_tao);
         ensure!(
-            within_share(proceeds_total, pool_tao_after, short.max_short_share_bps),
+            within_share(counted, pool_tao_after, short.max_short_share_bps),
             Error::<T>::ShortInterestCapExceeded
         );
+        // Cover uses max(start-of-block spot, slow price); minimum size still uses spot.
+        let cover_spot = Self::cover_spot(netuid, pool.spot);
         Ok(Sale {
             lifted_tao,
             proceeds,
             notional,
-            cover: short_cover(q, proceeds, pool.spot, short.cover_bps),
+            cover: short_cover(q, proceeds, cover_spot, short.cover_bps),
         })
     }
 
@@ -681,6 +750,14 @@ impl<T: Config> Pallet<T> {
                 .checked_add(sale.proceeds)
                 .ok_or(Error::<T>::Overflow)?,
         );
+        if sale.lifted_tao > 0 {
+            ShortLiftTotal::<T>::insert(
+                netuid,
+                ShortLiftTotal::<T>::get(netuid)
+                    .checked_add(sale.lifted_tao)
+                    .ok_or(Error::<T>::Overflow)?,
+            );
+        }
         if kind == ShortKind::Lift {
             Self::deposit_event(Event::ShortLifted {
                 who: who.clone(),

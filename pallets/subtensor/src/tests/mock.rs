@@ -194,6 +194,7 @@ impl pallet_shield::Config for Test {
     type FindAuthors = ();
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ();
     type WeightInfo = ();
 }
 
@@ -369,9 +370,9 @@ parameter_types! {
 
 pub struct MockHotkeyOwnerPolicy;
 impl crate::HotkeyOwnerPolicy<U256> for MockHotkeyOwnerPolicy {
-    fn allows_owner(coldkey: &U256, hotkey: &U256) -> bool {
-        let protected = ProtectedOwnerAccounts::get();
-        !protected.contains(hotkey) || protected.contains(coldkey)
+    fn allows_owner(_coldkey: &U256, _hotkey: &U256) -> bool {
+        // Mirrors runtime: any coldkey may own any hotkey. Coldkey swaps stay gated.
+        true
     }
     fn allows_coldkey_swap(old: &U256, new: &U256) -> bool {
         let protected = ProtectedOwnerAccounts::get();
@@ -1292,8 +1293,10 @@ pub fn setup_neuron_with_stake(netuid: NetUid, hotkey: U256, coldkey: U256, stak
 
 #[allow(dead_code)]
 pub fn wait_set_pending_children_cooldown(netuid: NetUid) {
-    let cooldown = DefaultPendingCooldown::<Test>::get();
-    step_block(cooldown as u16); // Wait for cooldown to pass
+    // Delay is min(PendingChildKeyCooldown, tempo); advance past the cool-down block.
+    let delay =
+        PendingChildKeyCooldown::<Test>::get().min(u64::from(SubtensorModule::get_tempo(netuid)));
+    step_block((delay as u16).saturating_add(1)); // Wait for cooldown to pass
     step_epochs(1, netuid); // Run next epoch
 }
 
@@ -1335,8 +1338,8 @@ pub fn mock_set_children_no_epochs(netuid: NetUid, parent: &U256, child_vec: &[(
     let backup_block = SubtensorModule::get_current_block_as_u64();
     PendingChildKeys::<Test>::insert(netuid, parent, (child_vec, 0));
     FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
-    let cooldown = PendingChildKeyCooldown::<Test>::get();
-    System::set_block_number(cooldown + 1);
+    // cool_down_block is 0; any block > 0 lets do_set_pending_children apply.
+    System::set_block_number(1);
     SubtensorModule::do_set_pending_children(netuid);
     System::set_block_number(backup_block);
 }

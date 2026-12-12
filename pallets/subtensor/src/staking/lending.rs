@@ -48,9 +48,6 @@ use crate::{
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
 pub const BLOCKS_PER_YEAR: u128 = 2_628_000;
 
-/// The staker yield lending reads is this many times the subnet's root proportion.
-const YIELD_PER_ROOT_PROPORTION: u128 = 2;
-
 /// Basis-point denominator.
 const BPS: u128 = 10_000;
 
@@ -71,24 +68,30 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The yearly yield `y` of the subnet's stakers in bps, as lending reads it:
-    /// `y = 2 * r`, with `r` the subnet's root proportion ([`Self::root_proportion`]). It
-    /// is a simple approximation of the staker yield (owner decision of 2026-12-03), and
-    /// reads nothing else: no emission, no emission set, no validator share and no staked
-    /// alpha.
+    /// `y = multiplier × r`, with `r` the subnet's root proportion
+    /// ([`Self::root_proportion`]) and `multiplier` the side's sudo-settable factor
+    /// (default 2, the owner decision of 2026-12-03). It is a simple approximation of
+    /// the staker yield and reads nothing else: no emission, no emission set, no
+    /// validator share and no staked alpha.
     ///
     /// This function is the one place lending reads `y` from: its base rate and its
-    /// market view call it and nothing else.
-    pub fn lending_staker_yield_bps(netuid: NetUid) -> u32 {
-        Self::lending_yield_bps_of(Self::root_proportion(netuid))
+    /// market view call it and nothing else. Shorts and longs each pass their own
+    /// multiplier.
+    pub fn lending_staker_yield_bps(netuid: NetUid, multiplier: u32) -> u32 {
+        Self::lending_yield_bps_of(Self::root_proportion(netuid), multiplier)
     }
 
-    /// `2 * root_proportion` in bps, rounded to the nearest bps. A root proportion is at
-    /// most one, so the result is at most 20,000.
-    pub fn lending_yield_bps_of(root_proportion: U96F32) -> u32 {
+    /// `multiplier × root_proportion` in bps, rounded to the nearest bps.
+    ///
+    /// A root proportion is at most one. With the default multiplier of 2 the result is
+    /// at most 20,000. The product saturates in `u128` and the bps amount saturates at
+    /// `u32::MAX`, so a large multiplier cannot wrap. Lending then caps the base rate
+    /// with each side's `rate_cap_bps`.
+    pub fn lending_yield_bps_of(root_proportion: U96F32, multiplier: u32) -> u32 {
         // `root_proportion` has 32 fractional bits.
         let scaled = root_proportion
             .to_bits()
-            .saturating_mul(YIELD_PER_ROOT_PROPORTION.saturating_mul(BPS));
+            .saturating_mul(u128::from(multiplier).saturating_mul(BPS));
         let half = 1u128 << 31;
         u32::try_from(scaled.saturating_add(half) >> 32).unwrap_or(u32::MAX)
     }

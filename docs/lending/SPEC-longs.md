@@ -169,16 +169,18 @@ The rate formula is symmetric with shorts in `SPEC-v2.3.md` section 7, with the 
 
 with long `apr_bps` = **18%** and long `rate_cap_bps` = **200%** at launch, the default of the short cap (update 44). A staker yield above 18% therefore passes through to both kinds of long up to the cap, exactly as it does to shorts. The stored `yield_margin_bps` remains for storage/API compatibility but does not contribute. The cap is also the rate used for dump-cover headroom and settlement.
 
-`y` is a simple approximation of the subnet's staker yield, chosen on 2026-12-03 (decision 34), the same as for shorts (v2.3 section 7):
+`y_long` is a simple approximation of the subnet's staker yield for longs. Shorts use a separate multiplier (v2.3 section 7). Jacob ordered the split on 2026-12-10 (re-confirmed 2026-12-11 for `release-505`):
 
-`y = 2 × r`, in bps: `y_bps = 2 × r × 10,000`
+`y_long = X_long × r`, in bps: `y_long_bps = X_long × r × 10,000`
 
 * `r` is the subnet's root proportion, the chain's own `root_proportion(netuid)`: `w × T_root / (w × T_root + alpha issuance of the subnet)`, with `w` the TAO weight and `T_root` the TAO on the root subnet. It is a fraction from 0 to 1.
-* `y` reads nothing else: no emission, no emission-set check, no `SubnetAlphaOut` and no validator share.
-* `y_bps` is rounded to the nearest bps. It is at most 20,000.
-* Examples: `r = 12.83%` gives `y = 25.66%`; `r = 96%` gives `y = 192%`. Under the launch long cap of 200% the base equals the yield in both cases, as for a short.
+* `X_long` is `LongYieldPerRootProportion`, sudo-settable, default **2**. **FILL-IN:** bounds `0..=1_000`.
+* Long base rate = `min(long_cap, max(long_apr, y_long))`.
+* `y_long` reads nothing else: no emission, no emission-set check, no `SubnetAlphaOut` and no validator share.
+* `y_bps` is rounded to the nearest bps. At the default multiplier of 2 it is at most 20,000.
+* Examples at `X_long = 2`: `r = 12.83%` gives `y = 25.66%`; `r = 96%` gives `y = 192%`. Under the launch long cap of 200% the base equals the yield in both cases, as for a short.
 
-The parameters `apr_bps` and `rate_cap_bps` are in `LongParams` and set by `set_long_params`, independently of shorts. `charge_interval_blocks` and `min_notional` remain shared in `LendingParams`. **FILL-IN:** `y` reads current storage and has no trailing window.
+The parameters `apr_bps` and `rate_cap_bps` are in `LongParams` and set by `set_long_params`, independently of shorts. `charge_interval_blocks` and `min_notional` remain shared in `LendingParams`. `X_long` is set by `set_long_yield_per_root_proportion`. **FILL-IN:** `y` reads current storage and has no trailing window. Dump-cover interest headroom still uses `rate_cap_bps`, not the staker yield.
 
 **Rate.** With utilisation `u = L / sale(A)`, on the `A` the position holds now:
 
@@ -390,6 +392,7 @@ All parameters are sudo-settable, and every change applies in the block of the c
 | `yield_margin_bps` | 500 (5 pts), stored but ignored by both sides | 0 – 10,000 | `set_lending_params` |
 | `rate_cap_bps` | 20,000 (200%), the short cap's default; independent of shorts (update 44) | `apr_bps` – 10,000,000 (100,000% a year; FILL-IN 20) | `set_long_params` |
 | `charge_interval_blocks` | 1,800, shared | 1 – 7,200 | `set_lending_params` |
+| `LongYieldPerRootProportion` (`X_long`) | 2 | 0 – 1,000 (**FILL-IN**, Jacob 2026-12-10) | `set_long_yield_per_root_proportion` |
 
 There are no per-block work budgets (decision 41): `max_charges_per_block`, `max_expiries_per_block`, their hard maxima and `set_work_budgets` are removed.
 
@@ -402,15 +405,15 @@ Changing a default never rewrites a live chain's stored parameters. A fresh init
 **Calls** (pallet-lending, in addition to v2.3):
 
 * user calls: `open_long`, `close_long`;
-* root calls: `set_is_longing_enabled`, `set_long_params`.
+* root calls: `set_is_longing_enabled`, `set_long_params`, `set_long_yield_per_root_proportion` (call index 19).
 
 `set_lending_params` remains the setter for shared minimum size/charge interval and short-only APR/cap. Long APR/cap are set with `set_long_params`. Call index 13, which was `set_work_budgets`, is unused (FILL-IN 38). There is no top-up call for either side.
 
-Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`, long cap room and the long base rate, `long_position`, `longs_of`, `quote_open_long` (the lifted alpha and the alpha the cover asks for), `quote_close_long`.
+Runtime API views: `long_params`, `market(netuid)` also reports `LongLiftTotal`, long cap room, `long_staker_yield_bps` and the long base rate, `long_position`, `longs_of`, `quote_open_long` (the lifted alpha and the alpha the cover asks for), `quote_close_long`.
 
 **Events:**
 
-* switch and parameters: `IsLongingEnabledSet`, `LongParamsSet`;
+* switch and parameters: `IsLongingEnabledSet`, `LongParamsSet`, `LongYieldPerRootProportionSet`;
 * positions: `LongOpened`, `LongClosed`, `LongInterestCharged`, `LongDefaulted`, `LongExpired`, `LongSettledOnDissolution`, `PositionRekeyed` (coldkey swap, shared);
 * the return of collateral, for both kinds of long (section 8): `CollateralReturnedToOwnerHotkey`, `CollateralReturnRefused`.
 
@@ -559,6 +562,9 @@ Not included: forced close or liquidation, partial close, increase, top-up of ei
 
 47. **The long-rate migration is cut (2026-12-09).** Decided by Jacob on 2026-12-09 16:40 UTC (`SPEC-v2.3.md`, update 40): "Cut the long-cap migration... Nothing is released, so no real chain has the old setting." The start-up step no longer copies the shared APR and cap into `LongParams` and no longer reads a stored three-field layout. The long cap comes only from the `LongParams` defaults (200%) unless root sets it. The removal of the old work-budget key and the position migration stay; the storage version stays 3, which still marks the position migration.
 
+48. **Short interest uses opening TAO `P`, not live spot (2026-12-11).** Decided by Jacob on 2026-12-11 (`SPEC-v2.3.md`, update 47). Long interest and buying-long interest are unchanged: they still accrue on lifted TAO. Short auto-close is unchanged.
+
+
 ## 19. Open points for Jacob
 
 These are the places the decisions left a gap. Each line is the simplest choice, already written into the sections above. Decision 35 (2026-12-04) settles the points that it names: points 1, 4, 9, 10, 14, 27 and 28. The other points are still the simplest choice, not a decision.
@@ -701,8 +707,8 @@ Fill-ins of both sides of the pallet:
 
 Fill-ins of the random schedule (decision 40; `SPEC-v2.3.md` update 34). Words: a **window** is the run of blocks in which a position fires once. A position's **ticket** is its place on a circle of 2^64 places for one window. A block's **draw** is the place its parent hash points at. An **arc** is the part of the circle that fires at a block: one part in the blocks the window has left.
 
-26. **How the hash is mixed (FILL-IN 26).** Jacob said: the hash of the parent block, mixed with the position's id and the window.
-    * The ticket of a position is the first eight bytes of `blake2_256("lending/ticket", lane, window, side, netuid, holder)`. The lane says which window it is: a charge window, or an end window of a short or of a long.
+26. **How the hash is mixed (FILL-IN 26).** Jacob said: the hash of the parent block, mixed with the position's id and the window. On 2026-12-10 he chose the simple form: mix the previous block hash into the ticket itself (`SPEC-v2.3.md` update 43).
+    * The ticket of a position is the first eight bytes of `blake2_256("lending/ticket", lane, window, side, netuid, holder, parent_hash)`, with `parent_hash` the parent of the block in which the entry is scheduled. The lane says which window it is: a charge window, or an end window of a short or of a long.
     * The draw of a block is the first eight bytes of the hash of its parent block.
     * The position fires if `(ticket − draw) mod 2^64 < floor((2^64 − 1) / blocks left)`. At the last block of a window it fires whatever the hash.
     * Why not one hash of all three for each position in each block: that is one storage read per open position per block, and the count of positions has no hard limit. With tickets, the positions of a window are stored in the order of their tickets, the positions that fire are on one arc, and the hook reads only those. Each position still fires with probability one in the blocks left, at a block no one knows before it.

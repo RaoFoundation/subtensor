@@ -75,6 +75,15 @@ async def _short_funding(view) -> str:
     return _short_kind(value or "Lift")
 
 
+async def _yield_multiplier(view, item, default: int = 2) -> int:
+    """A side's yield-per-root-proportion multiplier; defaults to 2 when missing."""
+    try:
+        value = await view.query(item, [])
+    except StorageFunctionNotFound:
+        return default
+    return int(value if value is not None else default)
+
+
 def _short_record(view, coldkey: str, info: dict) -> dict:
     position = info["position"]
     netuid = int(info["netuid"])
@@ -142,20 +151,27 @@ async def lending_params(view) -> dict:
       `charge_interval_blocks` (the blocks between two interest charges) are
       shared. `apr_bps` and `rate_cap_bps` are the independent short settings.
       `yield_margin_bps` is retained for compatibility but ignored by both sides.
-      Each side's base is its APR or the subnet staker yield, whichever is higher,
-      capped by that side's cap. A change of a parameter is live at once.
+      Each side's base is its APR or that side's staker yield
+      (`X × root_proportion`), whichever is higher, capped by that side's cap.
+      `short_yield_per_root_proportion` and `long_yield_per_root_proportion` are
+      the sudo-settable multipliers `X_short` and `X_long` (default 2).
+      A change of a parameter is live at once.
     """
     view = await view.at()
-    params, long_params, short_funding = await asyncio.gather(
+    params, long_params, short_funding, short_yield, long_yield = await asyncio.gather(
         lending_runtime(view, api.LendingRuntimeApi.params, []),
         lending_runtime(view, api.LendingRuntimeApi.long_params, []),
         _short_funding(view),
+        _yield_multiplier(view, st.Lending.ShortYieldPerRootProportion),
+        _yield_multiplier(view, st.Lending.LongYieldPerRootProportion),
     )
     return {
         "shorting_enabled": bool(params["is_shorting_enabled"]),
         "short_funding": short_funding,
+        "short_yield_per_root_proportion": short_yield,
         "longing_enabled": bool(long_params["is_longing_enabled"]),
         "buy_longing_enabled": bool(long_params["is_buy_longing_enabled"]),
+        "long_yield_per_root_proportion": long_yield,
         "short": _ints(params["short"]),
         "long": _ints(long_params["long"]),
         "lending": _lending_group(view, params["lending"]),
@@ -176,8 +192,10 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
     whether the chain emits to the subnet; it is not an admission requirement.
 
     - `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.
-    - `staker_yield_bps`: the yearly yield of the subnet's stakers as lending
-      reads it, in bps: twice the subnet's root proportion.
+    - `staker_yield_bps`: the short-side yearly yield as lending reads it, in bps:
+      `X_short × root_proportion` (default `X_short = 2`).
+    - `long_staker_yield_bps`: the long-side yearly yield, in bps:
+      `X_long × root_proportion` (default `X_long = 2`).
     - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
       utilisation), `short_alpha_owed` (the alpha the open shorts owe),
       `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
@@ -187,9 +205,17 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
       borrowed) and `long_room_tao` (the most TAO one more long can borrow under
       the cap).
     """
-    market = await lending_runtime(view, api.LendingRuntimeApi.market, [netuid])
+    # Prefer `market_v2` (LendingRuntimeApi api_version 2): full MarketView with
+    # `long_staker_yield_bps`. Older nodes only expose `market` (v1 MarketViewV1
+    # without that field); fall back and mirror the short-side yield.
+    try:
+        market = await view.runtime(api.LendingRuntimeApi.market_v2, [netuid])
+    except RuntimeApiNotFound:
+        market = await lending_runtime(view, api.LendingRuntimeApi.market, [netuid])
     if market is None:
         return None
+    short_yield = int(market["staker_yield_bps"])
+    long_yield = int(market.get("long_staker_yield_bps", short_yield))
     return {
         "netuid": netuid,
         "in_emission_set": bool(market["in_emission_set"]),
@@ -197,7 +223,8 @@ async def lending_market(view, netuid: int) -> Optional[dict]:
         "pool_tao": view.balance(int(market["pool_tao"]), 0),
         "pool_alpha": view.balance(int(market["pool_alpha"]), netuid),
         "spot_price": _spot_price(market["spot_price"]),
-        "staker_yield_bps": int(market["staker_yield_bps"]),
+        "staker_yield_bps": short_yield,
+        "long_staker_yield_bps": long_yield,
         "short_base_rate_bps": int(market["base_rate_bps"]),
         "short_alpha_owed": view.balance(int(market["synthetic_outstanding"]), netuid),
         "short_proceeds_tao": view.balance(int(market["short_proceeds_total"]), 0),

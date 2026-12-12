@@ -59,9 +59,10 @@ pub use subnets::emission_weights::{
     emission_fraction, emission_share_to_parts, normalize_tao_weight, root_emission_share,
 };
 
-/// Prevent an owner relationship from weakening a hotkey's authorization.
-/// `allows_coldkey_swap` must preserve the invariant established by
-/// `allows_owner`: swapping a coldkey must not weaken any of its hotkeys.
+/// Ownership and coldkey-swap policy for hotkeys.
+/// `allows_owner` gates associating or assigning a hotkey to a coldkey.
+/// `allows_coldkey_swap` gates moving an existing coldkey's relationships to a
+/// new coldkey and must not weaken protected accounts.
 pub trait HotkeyOwnerPolicy<AccountId> {
     fn allows_owner(coldkey: &AccountId, hotkey: &AccountId) -> bool;
     fn allows_coldkey_swap(old: &AccountId, new: &AccountId) -> bool;
@@ -988,6 +989,11 @@ pub mod pallet {
     pub fn DefaultZeroI96F32<T: Config>() -> I96F32 {
         I96F32::saturating_from_num(0)
     }
+    /// Default zero for U64F64 accumulators (additive identity).
+    #[pallet::type_value]
+    pub fn DefaultZeroU64F64<T: Config>() -> U64F64 {
+        U64F64::saturating_from_num(0)
+    }
     /// Default one for U64F64 accumulators (multiplicative identity).
     #[pallet::type_value]
     pub fn DefaultOneU64F64<T: Config>() -> U64F64 {
@@ -1602,7 +1608,8 @@ pub mod pallet {
         T::InitialColdkeySwapReannouncementDelay::get()
     }
 
-    /// Default value for applying pending items (e.g. childkeys).
+    /// Default ceiling for pending-item cooldowns (legacy childkey cooldown storage).
+    /// Childkey scheduling uses `min(PendingChildKeyCooldown, subnet tempo)`.
     #[pallet::type_value]
     pub fn DefaultPendingCooldown<T: Config>() -> u64 {
         prod_or_fast!(7_200, 15)
@@ -2182,6 +2189,64 @@ pub mod pallet {
     #[pallet::storage]
     pub type SubnetExcessTao<T: Config> =
         StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
+
+    /// MAP ( netuid ) --> cumulative pool-side TAO emission | Running sum of each block's
+    /// `SubnetTaoInEmission + SubnetExcessTao` (inflation TAO injected into the subnet).
+    /// Starts at 0 for every subnet (never seeded from [`SubnetTAO`]) and grows only from
+    /// forward inflation. Observability companion to the live-holdings sell-rate index
+    /// [`SubnetBasketSellRate`].
+    #[pallet::storage]
+    pub type SubnetCumulativeTaoEmission<T: Config> =
+        StorageMap<_, Identity, NetUid, TaoBalance, ValueQuery, DefaultZeroTao<T>>;
+
+    /// MAP ( netuid ) --> cumulative sell-allowance TAO per unit of live basket alpha (`R`).
+    /// Bumped each coinbase block by `ΔT / SubnetBasketLiveAlpha` when live alpha > 0.
+    /// Funds settle `live_holding × (R − R_last)` into [`BasketSellAllowance`].
+    #[pallet::storage]
+    pub type SubnetBasketSellRate<T: Config> =
+        StorageMap<_, Identity, NetUid, U64F64, ValueQuery, DefaultZeroU64F64<T>>;
+
+    /// MAP ( netuid ) --> sum of all funds' live escrow alpha on that subnet. Kept in sync
+    /// on every holding change.
+    #[pallet::storage]
+    pub type SubnetBasketLiveAlpha<T: Config> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// MAP ( validator_hotkey, netuid ) --> banked TAO this fund may still extract by
+    /// `swap_basket`-selling that subnet's basket alpha. Settled from
+    /// [`SubnetBasketSellRate`] before holding changes and before sells; decreased by
+    /// realized extraction (including uncapped staker claims, saturating at 0).
+    #[pallet::storage]
+    pub type BasketSellAllowance<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        TaoBalance,
+        ValueQuery,
+        DefaultZeroTao<T>,
+    >;
+
+    /// MAP ( validator_hotkey, netuid ) --> this fund's tracked live alpha (escrow + pending).
+    /// Mutated only in lockstep with [`SubnetBasketLiveAlpha`]. Settle uses this watermark,
+    /// never a re-read of escrow+pending, so dividends cannot desync fund holdings from the
+    /// subnet total.
+    #[pallet::storage]
+    pub type BasketLiveAlpha<T: Config> =
+        StorageDoubleMap<_, Blake2_128Concat, T::AccountId, Identity, NetUid, u64, ValueQuery>;
+
+    /// MAP ( validator_hotkey, netuid ) --> last settled [`SubnetBasketSellRate`] (`R_last`).
+    #[pallet::storage]
+    pub type BasketSellRateLast<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        T::AccountId,
+        Identity,
+        NetUid,
+        U64F64,
+        ValueQuery,
+        DefaultZeroU64F64<T>,
+    >;
 
     /// MAP ( netuid ) --> root_sell_tao | Returns the TAO received from root dividend sells on this subnet on the last block.
     #[pallet::storage]
@@ -2850,10 +2915,26 @@ pub mod pallet {
     /// (incentive) emission that was withheld from miners during emission distribution
     /// because the recipient hotkey is owned by the subnet owner (immune key). Counts
     /// emission that is either recycled or burned, so the value is independent of the
-    /// subnet's RecycleOrBurn configuration.
+    /// subnet's RecycleOrBurn configuration. Observational only: coinbase already
+    /// withholds once in payout and must **not** mutate live
+    /// [`SubnetEmissionWeights`] from this value. It does **not** scale the
+    /// subnet's share of chain emission.
     #[pallet::storage]
     pub type MinerBurned<T> =
         StorageMap<_, Identity, NetUid, U96F32, ValueQuery, DefaultMinerBurned<T>>;
+
+    /// Parts of `u64::MAX` last moved from the miner slot into the burn slot by
+    /// the historical `sync_emission_weights_from_miner_withheld` helper. Coinbase
+    /// no longer calls that sync; these rows remain for dissolution cleanup of
+    /// any pre-fix state.
+    #[pallet::storage]
+    pub type MinerBurnedAutoBurn<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// Parts of `u64::MAX` last moved from the miner slot into the recycle slot
+    /// by the historical `sync_emission_weights_from_miner_withheld` helper. Same
+    /// coinbase rule as `MinerBurnedAutoBurn`.
+    #[pallet::storage]
+    pub type MinerBurnedAutoRecycle<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// MAP ( netuid ) --> blocks_since_last_step, capped at the subnet's `tempo + 1`
     #[pallet::storage]
@@ -4382,14 +4463,20 @@ pub mod pallet {
     #[pallet::storage]
     pub type HasMigrationRun<T: Config> = StorageMap<_, Identity, Vec<u8>, bool, ValueQuery>;
 
-    /// Default value for pending childkey cooldown (settable by root).
-    /// Uses the same value as DefaultPendingCooldown for consistency.
+    /// Default for `PendingChildKeyCooldown`.
+    ///
+    /// Scheduling uses `min(PendingChildKeyCooldown, get_tempo(netuid))`, so this
+    /// default (typically 7_200) yields a one-tempo delay unless root shortens it.
     #[pallet::type_value]
     pub fn DefaultPendingChildKeyCooldown<T: Config>() -> u64 {
         DefaultPendingCooldown::<T>::get()
     }
 
-    /// Storage value for pending childkey cooldown, settable by root.
+    /// Pending-childkey cooldown ceiling (blocks), settable by root.
+    ///
+    /// Still readable via RPC / EVM. Scheduling delay is
+    /// `min(this value, subnet tempo)` so production (7_200) tracks one tempo,
+    /// while root can shorten the delay (including to 0 for tests).
     #[pallet::storage]
     pub type PendingChildKeyCooldown<T: Config> =
         StorageValue<_, u64, ValueQuery, DefaultPendingChildKeyCooldown<T>>;

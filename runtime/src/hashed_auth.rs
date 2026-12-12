@@ -1006,9 +1006,7 @@ fn ensure_deposit_guarded_shield_valid(
     if core::ptr::eq(unwrapped, call) {
         return Ok(());
     }
-    if let RuntimeCall::MevShield(shield_call) = unwrapped
-        && let Some(ciphertext) = crate::MevShield::carrier_ciphertext(shield_call)
-    {
+    if let Some(ciphertext) = crate::MevShield::carrier_ciphertext_in(unwrapped) {
         let era_too_long = match era {
             sp_runtime::generic::Era::Immortal => true,
             sp_runtime::generic::Era::Mortal(period, _) => period > 8,
@@ -1970,29 +1968,16 @@ pub struct OnHashedRegistered;
 /// Read-only authority preconditions checked before installing a PQ identity.
 /// Every existing delegate must already have a permanent floor.
 ///
-/// `check_hotkey_owner` is enabled when registering a new `HashedAccounts` PQ
-/// identity, and skipped for pre-freeze `PqKeys` binding on an existing account
-/// because any third party can associate an unowned address as a hotkey without
-/// the target's consent (`Owner[account]`), while `SubtensorModule` enforces
-/// hotkey owner policy at use time.
+/// A preexisting classical hotkey owner is allowed: Jacob signed off that
+/// classical associate then ML-DSA register (and the reverse) both succeed.
+/// `SubtensorModule` still enforces hotkey owner policy at use time, and
+/// coldkey swaps keep matching-strength checks via `allows_coldkey_swap`.
 fn check_pq_authority_ready_inner(
     account: &AccountId,
     allow_self_proxy: bool,
     check_alias: bool,
-    check_hotkey_owner: bool,
 ) -> DispatchResult {
     use pallet_hashed_accounts::SecurityFloor;
-    if check_hotkey_owner {
-        ensure!(
-            pallet_subtensor::Owner::<Runtime>::try_get(account)
-                .ok()
-                .is_none_or(|owner| crate::HashedAccounts::authority_meets(
-                    &owner,
-                    SecurityFloor::PqRequired
-                )),
-            DispatchError::Other("MlDsaHotkeyRequiresPqOwner")
-        );
-    }
     let (proxies, _) = crate::pallet_proxy::Proxies::<Runtime>::get(account);
     ensure!(
         proxies.iter().all(|proxy| {
@@ -2051,11 +2036,11 @@ fn check_pq_authority_ready_inner(
 }
 
 fn check_pq_authority_preconditions(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, false, false)
+    check_pq_authority_ready_inner(account, false, false)
 }
 
 fn check_pq_authority_ready(account: &AccountId) -> DispatchResult {
-    check_pq_authority_ready_inner(account, false, true, true)
+    check_pq_authority_ready_inner(account, false, true)
 }
 
 /// Reject, rather than silently erase, alternate control routes when installing
@@ -2287,7 +2272,7 @@ impl pallet_hashed_accounts::OnRegister for OnHashedRegistered {
             subtensor_hashed::mldsa::rejects_legacy_public_keys(account.as_ref()),
             DispatchError::Other("OnCurveStatelessPqRequiresRegistration")
         );
-        check_pq_authority_ready_inner(account, true, false, true)
+        check_pq_authority_ready_inner(account, true, false)
     }
 
     fn on_sponsored_deposit(
@@ -2700,6 +2685,63 @@ fn sponsored_registration_consent_traverses_safe_wrappers_without_changing_its_c
         &descriptor,
         0
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn deposit_guarded_proxied_shield_enforces_era_cap_and_ciphertext_parse() {
+    use sp_runtime::generic::Era;
+
+    let mut valid_wire = alloc::vec![0xAB; 16];
+    valid_wire.extend_from_slice(&1088u16.to_le_bytes());
+    valid_wire.extend_from_slice(&[0xCC; 1088]);
+    valid_wire.extend_from_slice(&[0xDD; 24]);
+    valid_wire.extend_from_slice(&[0xEE; 64]);
+
+    let wrap_deposit_guard = |inner: RuntimeCall| {
+        RuntimeCall::Utility(crate::pallet_utility::Call::batch_all {
+            calls: alloc::vec![
+                RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit {
+                        max_deposit: crate::TaoBalance::new(0),
+                    }
+                ),
+                inner,
+            ],
+        })
+    };
+    let proxied_carrier =
+        |ciphertext: alloc::vec::Vec<u8>| {
+            wrap_deposit_guard(RuntimeCall::Proxy(crate::pallet_proxy::Call::proxy {
+                real: AccountId::new([9; 32]).into(),
+                force_proxy_type: Some(crate::ProxyType::SmallTransfer),
+                call: Box::new(RuntimeCall::MevShield(
+                    pallet_shield::Call::submit_encrypted {
+                        ciphertext: frame_support::BoundedVec::<
+                            u8,
+                            pallet_shield::MaxEncryptedCarrier,
+                        >::truncate_from(ciphertext),
+                    },
+                )),
+            }))
+        };
+
+    let valid_proxied = proxied_carrier(valid_wire);
+    assert!(ensure_deposit_guarded_shield_valid(Era::mortal(8, 1), &valid_proxied).is_ok());
+    assert_eq!(
+        ensure_deposit_guarded_shield_valid(Era::Immortal, &valid_proxied),
+        Err(InvalidTransaction::Stale.into())
+    );
+    assert_eq!(
+        ensure_deposit_guarded_shield_valid(Era::mortal(16, 1), &valid_proxied),
+        Err(InvalidTransaction::Stale.into())
+    );
+
+    let bad_ciphertext = proxied_carrier(alloc::vec![0u8; 5]);
+    assert_eq!(
+        ensure_deposit_guarded_shield_valid(Era::mortal(8, 1), &bad_ciphertext),
+        Err(subtensor_runtime_common::CustomTransactionError::FailedShieldedTxParsing.into())
+    );
 }
 
 /// Alternative authorities must also use committed, rotating keys.

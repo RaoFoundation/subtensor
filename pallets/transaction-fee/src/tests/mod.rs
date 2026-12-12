@@ -207,7 +207,9 @@ fn test_rejects_multi_subnet_alpha_fee_deduction() {
                 &alpha_vec,
                 1.into(),
             ),
-            Ok((0.into(), 0.into(), NetUid::ROOT))
+            Err(TransactionValidityError::Invalid(
+                InvalidTransaction::Payment
+            ))
         );
 
         let alpha_after_0 = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(

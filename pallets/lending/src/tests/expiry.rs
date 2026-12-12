@@ -107,12 +107,12 @@ fn underwater_at_expiry(netuid: NetUid) -> u64 {
     reserve
 }
 
-/// What a short of `q` owes for `blocks` blocks at the rate cap of 200% a year on the pool
-/// of `netuid` as it is now.
-fn interest_at_cap(netuid: NetUid, q: u64, blocks: u64, remainder: u128) -> u64 {
+/// What a short with opening TAO `debt` owes for `blocks` blocks at the rate cap of 200% a
+/// year. Live spot does not enter short interest.
+fn interest_at_cap(_netuid: NetUid, debt: u64, blocks: u64, remainder: u128) -> u64 {
     let mut sums = DebtSums::default();
-    sums.step(spot(netuid), 2_000, 20_000, blocks);
-    accrue_at_cap(q, &sums, remainder).owed
+    sums.step(2_000, 20_000, blocks, crate::math::Price::from_num(1));
+    accrue_at_cap(debt, &sums, remainder).owed
 }
 
 /// Opens a short of 120 alpha (about 12 TAO) for `who`.
@@ -325,9 +325,11 @@ fn an_underwater_expiry_buys_nothing_writes_nothing_off_and_leaves_the_short_ope
             chain_close_next_block(alice(), netuid),
             Err(Error::<Test>::CloseInsolvent.into())
         );
-        // The rate of the short before its expiry: above the base rate, below the cap.
+        // The rate of the short before its expiry follows ShortSlowPrice after the pump.
         let rate = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
-        assert!(rate > 2_000 && rate < 20_000);
+        let price = Lending::short_interest_price(netuid);
+        assert_eq!(rate, before.rate_bps(2_000, 20_000, price));
+        assert!(rate >= 2_000);
         let issued = (alpha_issuance(netuid), tao_issuance());
         let holder = balance(&alice());
         let pool = (pool_tao(netuid), pool_alpha(netuid));
@@ -392,12 +394,16 @@ fn an_overdue_short_is_charged_at_the_rate_cap() {
         underwater_at_expiry(netuid);
         let before = position(alice(), netuid).unwrap();
         // The blocks from its last charge, at block 7,202, to its next, at block 9,001.
-        let at_cap = interest_at_cap(netuid, Q, 1_799, before.accrual.remainder);
-        // 200% a year on `q * spot` for 1,799 blocks.
-        let by_hand =
-            (u128::from(before.notional(spot(netuid))) * 20_000 * 1_799 / RATE_DEN) as u64;
+        let at_cap = interest_at_cap(
+            netuid,
+            before.opening_tao(),
+            1_799,
+            before.accrual.remainder,
+        );
+        // 200% a year on opening TAO `P` for 1,799 blocks.
+        let by_hand = (u128::from(before.opening_tao()) * 20_000 * 1_799 / RATE_DEN) as u64;
         assert!(at_cap.abs_diff(by_hand) <= 1, "{at_cap} against {by_hand}");
-        // The rate rule of a short that is not overdue gives far less on the same state.
+        // The rate rule of a short that is not overdue gives the base rate on the same `P`.
         let own_rate = flat_interest(&before, netuid, 2_000, 1_799).owed;
         assert!(at_cap > 8 * own_rate);
         let issued = (tao_issuance(), alpha_issuance(netuid));
@@ -462,7 +468,12 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_closes_at_a_later_retry()
         );
         let holder = balance(&alice());
         let issued = (tao_issuance(), alpha_issuance(netuid));
-        let interest = interest_at_cap(netuid, Q, 1_799, before.accrual.remainder);
+        let interest = interest_at_cap(
+            netuid,
+            before.opening_tao(),
+            1_799,
+            before.accrual.remainder,
+        );
         // The close the chain makes at the next block: the interest at the cap, and the
         // buy-back with no swap fee.
         let close = chain_close_next_block(alice(), netuid).unwrap();
@@ -527,7 +538,8 @@ fn an_underwater_expiry_stays_open_at_the_rate_cap_and_defaults_by_the_normal_pa
         let netuid = lending_subnet();
         underwater_at_expiry(netuid);
         // The collateral pays one charge at the cap and half of the next.
-        let at_cap = interest_at_cap(netuid, Q, 1_799, 0);
+        let opened = position(alice(), netuid).unwrap();
+        let at_cap = interest_at_cap(netuid, opened.opening_tao(), 1_799, 0);
         leave_collateral(alice(), netuid, at_cap + at_cap / 2);
         let before = position(alice(), netuid).unwrap();
         let issued = (alpha_issuance(netuid), tao_issuance());
@@ -647,7 +659,7 @@ fn the_holder_can_close_an_overdue_short() {
         unpump(netuid, reserve);
         run_lending_to(7_301);
         let before = position(alice(), netuid).unwrap();
-        let interest = interest_at_cap(netuid, Q, 99, before.accrual.remainder);
+        let interest = interest_at_cap(netuid, before.opening_tao(), 99, before.accrual.remainder);
         let quote = Lending::quote_close_short(&alice(), netuid).unwrap();
         assert_eq!(quote.interest, interest);
         let cost = quote.cost;
@@ -787,6 +799,11 @@ fn an_expiry_on_a_pool_that_cannot_trade_leaves_the_short_to_its_scheduled_charg
         run_lending_to(7_200);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000));
         assert!(Lending::buy_cost(netuid, Q, Fee::None).is_none());
+        // Interest is on opening TAO: leave less collateral than the expiry charge so the
+        // charge takes all of it and the next block defaults.
+        let before = position(alice(), netuid).unwrap();
+        let due = flat_interest(&before, netuid, 2_000, 1_800).owed;
+        leave_collateral(alice(), netuid, due / 2);
         let before = position(alice(), netuid).unwrap();
         let holder = balance(&alice());
         let pool = pool_tao(netuid);

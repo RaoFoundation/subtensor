@@ -1,6 +1,8 @@
 use super::*;
 use subtensor_runtime_common::NetUid;
 
+pub(crate) const MAX_NEURON_CERTIFICATE_LEN: usize = 65;
+
 impl<T: Config> Pallet<T> {
     /// The implementation for the extrinsic serve_axon which sets the ip endpoint information for a uid on a network.
     ///
@@ -53,6 +55,12 @@ impl<T: Config> Pallet<T> {
     ) -> dispatch::DispatchResult {
         // We check the callers (hotkey) signature.
         let hotkey_id = ensure_signed(origin)?;
+        if let Some(cert) = certificate.as_deref() {
+            ensure!(
+                cert.len() <= MAX_NEURON_CERTIFICATE_LEN,
+                Error::<T>::InvalidValue
+            );
+        }
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
 
         // Validate user input

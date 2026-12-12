@@ -2528,9 +2528,10 @@ mod pallet_benchmarks {
         SubnetMechanism::<T>::insert(netuid, 1);
         SubnetworkN::<T>::insert(netuid, 1);
         Subtensor::<T>::set_tao_weight(u64::MAX);
+        let reserve_tao = TaoBalance::from(100_000_000_000_000_u64);
         set_reserves::<T>(
             netuid,
-            TaoBalance::from(100_000_000_000_000_u64),
+            reserve_tao,
             AlphaBalance::from(100_000_000_000_000_u64),
         );
         RootClaimableThreshold::<T>::insert(NetUid::ROOT, I96F32::from_num(0));
@@ -2551,6 +2552,7 @@ mod pallet_benchmarks {
                 netuid,
                 holding_alpha,
             );
+            Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding_alpha.to_u64());
             BasketShares::<T>::insert(&hotkey, 1_u64);
             BasketRate::<T>::insert(&hotkey, I96F32::from_num(1));
             SubnetAlphaOut::<T>::mutate(netuid, |alpha| {
@@ -2559,6 +2561,8 @@ mod pallet_benchmarks {
             Subtensor::<T>::enqueue_basket_deposit(&hotkey, netuid, 1_000u64.into());
             assert_ok!(Subtensor::<T>::snapshot_deferred_dividends(&hotkey));
         }
+        // Accrue unlock after live holdings exist so claim sells can clear.
+        Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
         SubnetFastMovingPrice::<T>::insert(netuid, U64F64::from_num(2));
 
         let subnets = sp_std::collections::btree_set::BTreeSet::from([NetUid::ROOT]);
@@ -2685,6 +2689,8 @@ mod pallet_benchmarks {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
                 );
+                Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding.to_u64());
+                Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
             }
         }
 
@@ -2755,6 +2761,8 @@ mod pallet_benchmarks {
                 Subtensor::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
                     &hotkey, &escrow, netuid, holding,
                 );
+                Subtensor::<T>::increase_basket_sell_basis(&hotkey, netuid, holding.to_u64());
+                Subtensor::<T>::accrue_subnet_cumulative_tao_emission(netuid, reserve_tao);
             }
         }
 
@@ -3229,16 +3237,22 @@ mod pallet_benchmarks {
     #[benchmark]
     fn check_evm_key_association_extension() {
         let netuid = NetUid::from(1);
+        let coldkey: T::AccountId = account("coldkey", 0, 1);
         let hotkey: T::AccountId = account("hotkey", 0, 1);
         let block_number = T::EvmKeyAssociateRateLimit::get().saturating_add(1);
+        let evm_secret_key = benchmark_evm_secret_key();
+        let evm_key = evm_key_from_secret_key(&evm_secret_key);
+        let signature =
+            signature_for_associate_evm_key::<T>(&hotkey, block_number, &evm_secret_key);
         let call = Call::<T>::associate_evm_key {
             netuid,
-            evm_key: H160::zero(),
+            evm_key,
             block_number,
-            signature: ecdsa::Signature::from_raw([0_u8; 65]),
+            signature,
         };
 
         setup_extension_neuron::<T>(netuid, &hotkey);
+        Owner::<T>::insert(&hotkey, &coldkey);
         set_benchmark_block_number::<T>(block_number);
 
         #[block]

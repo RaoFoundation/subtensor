@@ -15,7 +15,9 @@ use pallet_subtensor::{
 use sp_core::U256;
 
 use super::{mock::*, setup::*};
-use crate::{Error, Event, HolderPositions, TotalPositions, WeightInfo};
+use crate::{
+    Error, Event, HolderPositions, ShortLiftTotal, ShortProceedsTotal, TotalPositions, WeightInfo,
+};
 
 fn fresh() -> U256 {
     U256::from(77_001)
@@ -731,6 +733,42 @@ fn a_signed_swap_moves_every_position_to_a_fresh_destination() {
             HolderPositions::<Test>::get(fresh()).to_vec(),
             vec![(Side::Short, netuid)]
         );
+        assert_invariants();
+    });
+}
+
+// Spiigot #8: a re-key whose custody holds less than the books writes the short down
+// collateral first, then proceeds, then lifted TAO. The lifted TAO it writes off leaves the
+// subnet's short lift total too, so the open-interest cap does not count TAO no short holds.
+#[test]
+fn a_custody_write_down_into_the_lift_lowers_the_short_lift_total() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let before = position(alice(), netuid).unwrap();
+        assert!(before.lifted_tao > 1);
+        let shortfall = before.lifted_tao / 2;
+        let lift_total = ShortLiftTotal::<Test>::get(netuid);
+        let proceeds_total = ShortProceedsTotal::<Test>::get(netuid);
+        assert_eq!(lift_total, before.lifted_tao);
+        let burned = Lending::burn(
+            &custody(alice(), netuid),
+            before.collateral + before.proceeds + shortfall,
+        );
+        assert_eq!(burned, before.collateral + before.proceeds + shortfall);
+
+        swap(&alice(), &fresh());
+
+        let after = position(fresh(), netuid).unwrap();
+        assert_eq!(
+            (after.collateral, after.proceeds, after.lifted_tao),
+            (0, 0, before.lifted_tao - shortfall)
+        );
+        assert_eq!(
+            ShortProceedsTotal::<Test>::get(netuid),
+            proceeds_total - before.proceeds
+        );
+        assert_eq!(ShortLiftTotal::<Test>::get(netuid), lift_total - shortfall);
         assert_invariants();
     });
 }

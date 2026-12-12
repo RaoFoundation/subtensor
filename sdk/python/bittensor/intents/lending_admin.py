@@ -141,6 +141,9 @@ class SetBuyLongingEnabled(_SetSwitch):
 # The funding of new shorts, by its name in btcli, and the chain's `ShortKind` variant.
 SHORT_FUNDING_KINDS = {"lift": "Lift", "mint": "Mint"}
 
+# FILL-IN (Jacob, 2026-12-10): bounds of each side's yield-per-root-proportion multiplier.
+YIELD_PER_ROOT_PROPORTION_BOUNDS = (0, 1_000)
+
 
 @register
 @dataclass
@@ -180,6 +183,94 @@ class SetShortFunding(Intent):
     async def build(self, substrate, wallet: Any):
         return await substrate.compose(
             calls.Lending.set_short_funding(kind=SHORT_FUNDING_KINDS[self.kind])
+        )
+
+
+@register
+@dataclass
+class SetShortYieldPerRootProportion(Intent):
+    """Set the short-side multiplier on root proportion for staker yield (root only).
+
+    Short base rate is ``min(short_cap, max(short_apr, X_short × root_proportion))``.
+    Default is 2 (today's hardcoded constant). Verify afterwards with the
+    ``lending_params`` read (``short_yield_per_root_proportion``).
+    """
+
+    signer = "coldkey"
+    origin = "root"
+    verify = "lending_params"
+    op = "set_short_yield_per_root_proportion"
+    wraps = (("Lending", "set_short_yield_per_root_proportion"), ("Sudo", "sudo"))
+    cli_example = "btcli lending set-short-yield-per-root-proportion --multiplier 2"
+
+    multiplier: int = field(
+        metadata={
+            "help": (
+                "Short yield multiplier on root proportion. "
+                f"From {YIELD_PER_ROOT_PROPORTION_BOUNDS[0]} to "
+                f"{YIELD_PER_ROOT_PROPORTION_BOUNDS[1]:,}."
+            )
+        }
+    )
+
+    def __post_init__(self):
+        low, high = YIELD_PER_ROOT_PROPORTION_BOUNDS
+        self.multiplier = int(self.multiplier)
+        if not low <= self.multiplier <= high:
+            raise BittensorError(
+                f"{self.op}: multiplier must be from {low} to {high:,}, got {self.multiplier}"
+            )
+
+    def summary(self) -> str:
+        return f"set short yield-per-root-proportion multiplier to {self.multiplier}"
+
+    async def build(self, substrate, wallet: Any):
+        return await substrate.compose(
+            calls.Lending.set_short_yield_per_root_proportion(multiplier=self.multiplier)
+        )
+
+
+@register
+@dataclass
+class SetLongYieldPerRootProportion(Intent):
+    """Set the long-side multiplier on root proportion for staker yield (root only).
+
+    Long base rate is ``min(long_cap, max(long_apr, X_long × root_proportion))``.
+    Default is 2 (today's hardcoded constant). Verify afterwards with the
+    ``lending_params`` read (``long_yield_per_root_proportion``).
+    """
+
+    signer = "coldkey"
+    origin = "root"
+    verify = "lending_params"
+    op = "set_long_yield_per_root_proportion"
+    wraps = (("Lending", "set_long_yield_per_root_proportion"), ("Sudo", "sudo"))
+    cli_example = "btcli lending set-long-yield-per-root-proportion --multiplier 2"
+
+    multiplier: int = field(
+        metadata={
+            "help": (
+                "Long yield multiplier on root proportion. "
+                f"From {YIELD_PER_ROOT_PROPORTION_BOUNDS[0]} to "
+                f"{YIELD_PER_ROOT_PROPORTION_BOUNDS[1]:,}."
+            )
+        }
+    )
+
+    def __post_init__(self):
+        low, high = YIELD_PER_ROOT_PROPORTION_BOUNDS
+        self.multiplier = int(self.multiplier)
+        if not low <= self.multiplier <= high:
+            raise BittensorError(
+                f"{self.op}: multiplier must be from {low} to {high:,}, got {self.multiplier}"
+            )
+
+    def summary(self) -> str:
+        return f"set long yield-per-root-proportion multiplier to {self.multiplier}"
+
+    async def build(self, substrate, wallet: Any):
+        return await substrate.compose(
+            calls.Lending.set_long_yield_per_root_proportion(multiplier=self.multiplier)
         )
 
 

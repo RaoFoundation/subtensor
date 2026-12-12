@@ -18,7 +18,7 @@ salt-based commits — the timelocked path used by `set_weights` and
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.reveal_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L274-L285), [`SubtensorModule.reveal_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L315-L335), [`SubtensorModule.reveal_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3350-L3372) |
+| `hotkey` | signed account (pallet role may apply) | SubtensorModule | [`SubtensorModule.reveal_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L274-L285), [`SubtensorModule.reveal_mechanism_weights`](/code/pallets/subtensor/src/macros/dispatches.rs#L315-L335), [`SubtensorModule.reveal_mechanism_weights_for`](/code/pallets/subtensor/src/macros/dispatches.rs#L3360-L3382) |
 
 ## Parameters
 
@@ -96,7 +96,7 @@ pub fn reveal_weights(
 }
 ```
 
-Delegates to [`do_reveal_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L803).
+Delegates to [`do_reveal_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L827).
 
 `SubtensorModule.reveal_mechanism_weights` — [`pallets/subtensor/src/macros/dispatches.rs#L317`](/code/pallets/subtensor/src/macros/dispatches.rs#L315-L335):
 
@@ -124,9 +124,9 @@ pub fn reveal_mechanism_weights(
 }
 ```
 
-Delegates to [`do_reveal_mechanism_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L822).
+Delegates to [`do_reveal_mechanism_weights`](/code/pallets/subtensor/src/subnets/weights.rs#L846).
 
-`SubtensorModule.reveal_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3352`](/code/pallets/subtensor/src/macros/dispatches.rs#L3350-L3372):
+`SubtensorModule.reveal_mechanism_weights_for` — [`pallets/subtensor/src/macros/dispatches.rs#L3362`](/code/pallets/subtensor/src/macros/dispatches.rs#L3360-L3382):
 
 ```rust
 #[pallet::call_index(173)]
@@ -154,6 +154,6 @@ pub fn reveal_mechanism_weights_for(
 }
 ```
 
-Delegates to [`do_reveal_mechanism_weights_for`](/code/pallets/subtensor/src/subnets/weights.rs#L106).
+Delegates to [`do_reveal_mechanism_weights_for`](/code/pallets/subtensor/src/subnets/weights.rs#L119).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

@@ -49,6 +49,8 @@ pub trait WeightInfo {
 	fn set_short_funding() -> Weight;
 	fn set_short_params() -> Weight;
 	fn set_lending_params() -> Weight;
+	fn set_short_yield_per_root_proportion() -> Weight;
+	fn set_long_yield_per_root_proportion() -> Weight;
 	fn on_initialize_idle() -> Weight;
 	fn step_debt_indexes(n: u32, ) -> Weight;
 	fn charge_due(n: u32, ) -> Weight;
@@ -604,6 +606,14 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(13_621_000, 1509)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_short_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
+	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_long_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
 	}
 	/// Storage: `Lending::IsShortingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsShortingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -1901,6 +1911,14 @@ impl WeightInfo for () {
 		Weight::from_parts(13_621_000, 1509)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_short_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
+	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_long_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
 	}
 	/// Storage: `Lending::IsShortingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsShortingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)

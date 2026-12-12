@@ -2487,8 +2487,10 @@ fn test_revert_claim_root_with_swap_hotkey() {
         );
 
         // Route the validator's beta basket back into this subnet so dividends accrue.
-        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(1_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid, pool_tao);
         SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
         Uids::<Test>::insert(NetUid::ROOT, hk1, 0u16);
         Weights::<Test>::insert(
@@ -2987,8 +2989,10 @@ fn test_swap_hotkey_root_claims_unchanged_if_not_root() {
         assert_eq!(validator_stake, initial_total_hotkey_alpha.into());
 
         // Route the validator's beta basket back into this subnet so dividends accrue.
-        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(1_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid, pool_tao);
         SubnetFastMovingPrice::<Test>::insert(netuid, U64F64::from_num(1));
         Uids::<Test>::insert(NetUid::ROOT, neuron_hotkey, 0u16);
         Weights::<Test>::insert(
@@ -3073,8 +3077,10 @@ fn test_swap_hotkey_root_claims_changed_if_root() {
         );
 
         // Route the validator's beta basket back into this subnet so dividends accrue.
-        SubnetTAO::<Test>::insert(netuid_1, TaoBalance::from(1_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(1_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid_1, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid_1, AlphaBalance::from(1_000_000_000_000u64));
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid_1, pool_tao);
         SubnetFastMovingPrice::<Test>::insert(netuid_1, U64F64::from_num(1));
         Uids::<Test>::insert(NetUid::ROOT, neuron_hotkey, 0u16);
         Weights::<Test>::insert(
@@ -3161,8 +3167,10 @@ fn test_swap_hotkey_root_claims_changed_if_all_subnets() {
         );
 
         // Route the validator's beta basket back into this subnet so dividends accrue.
-        SubnetTAO::<Test>::insert(netuid_1, TaoBalance::from(1_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(1_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid_1, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid_1, AlphaBalance::from(1_000_000_000_000u64));
+        SubnetCumulativeTaoEmission::<Test>::insert(netuid_1, pool_tao);
         SubnetFastMovingPrice::<Test>::insert(netuid_1, U64F64::from_num(1));
         Uids::<Test>::insert(NetUid::ROOT, neuron_hotkey, 0u16);
         Weights::<Test>::insert(

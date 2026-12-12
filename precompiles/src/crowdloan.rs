@@ -384,6 +384,7 @@ mod tests {
                 precompile_addr,
                 encode_with_selector(selector_u32("finalize(uint32)"), (crowdloan_id,)),
             )
+            .with_target_gas(Some(2_000_000))
             .execute_returns(());
     }
 

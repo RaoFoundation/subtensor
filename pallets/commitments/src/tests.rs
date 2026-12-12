@@ -4628,3 +4628,71 @@ fn reveal_timelocked_commitments_is_bounded_and_metered_per_block() {
         assert!(TimelockRevealCursor::<Test>::get().is_none());
     });
 }
+
+#[test]
+fn reset_bonds_commitment_gates_hook_and_accounts_weight() {
+    use crate::mock::{RuntimeCall, TestOnMetadataCommitment};
+    use frame_support::dispatch::GetDispatchInfo;
+
+    new_test_ext().execute_with(|| {
+        let (netuid, who) = (NetUid::from(1), 100);
+        let reset_hook_weight = Weight::from_parts(500_000_000, 4_096);
+        TestOnMetadataCommitment::set_weight(reset_hook_weight);
+        let info = |field: Data| {
+            Box::new(CommitmentInfo {
+                fields: BoundedVec::try_from(vec![field]).expect("one field fits"),
+            })
+        };
+        let weight_of = |field: Data| {
+            RuntimeCall::Commitments(crate::Call::set_commitment {
+                netuid,
+                info: info(field),
+            })
+            .get_dispatch_info()
+            .call_weight
+        };
+        let plain_weight = weight_of(Data::None);
+        assert_eq!(plain_weight, Weight::zero());
+        assert_eq!(
+            weight_of(Data::ResetBondsFlag),
+            plain_weight
+                .saturating_add(RocksDbWeight::get().writes(1))
+                .saturating_add(reset_hook_weight)
+        );
+
+        MaxSpace::<Test>::set(100);
+        System::<Test>::set_block_number(1);
+        let set = |info| Pallet::<Test>::set_commitment(RuntimeOrigin::signed(who), netuid, info);
+        let reset = info(Data::ResetBondsFlag);
+
+        assert_ok!(set(info(Data::Raw(
+            vec![1u8; 10].try_into().expect("raw fits")
+        ))));
+        assert_eq!(TestOnMetadataCommitment::call_count(), 0);
+
+        // SpaceLimitExceeded and FundsUnavailable both fail before the reset hook runs.
+        assert_noop!(set(reset.clone()), Error::<Test>::SpaceLimitExceeded);
+        assert_eq!(TestOnMetadataCommitment::call_count(), 0);
+        assert!(LastBondsReset::<Test>::get(netuid, who).is_none());
+
+        System::<Test>::set_block_number(400);
+        TestCommitDeposit::set(500, 0);
+        assert_noop!(set(reset.clone()), sp_runtime::TokenError::FundsUnavailable);
+        assert_eq!(TestOnMetadataCommitment::call_count(), 0);
+        assert!(LastBondsReset::<Test>::get(netuid, who).is_none());
+
+        // Funded ResetBondsFlag invokes the hook once and refunds to its actual weight.
+        Balances::make_free_balance_be(&who, 1_000.into());
+        let post = set(reset).expect("funded reset succeeds");
+        assert_eq!(
+            post.actual_weight,
+            Some(
+                plain_weight
+                    .saturating_add(RocksDbWeight::get().writes(1))
+                    .saturating_add(TestOnMetadataCommitment::ACTUAL_WEIGHT),
+            )
+        );
+        assert_eq!(TestOnMetadataCommitment::call_count(), 1);
+        assert_eq!(LastBondsReset::<Test>::get(netuid, who), Some(400));
+    });
+}

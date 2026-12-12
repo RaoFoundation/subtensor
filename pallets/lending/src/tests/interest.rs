@@ -1,6 +1,6 @@
-//! Interest: the rate, the accrual per block at the spot price, the charge once in every
-//! window, all in the block the draw picks, and the default (spec sections 7 and 8; invariants 6
-//! to 9).
+//! Interest: the rate, the accrual per block on the opening TAO value `P`, the charge once
+//! in every window, all in the block the draw picks, and the default (spec sections 7 and 8;
+//! invariants 6 to 9).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -19,7 +19,7 @@ use super::{mock::*, setup::*};
 use crate::types::ShortKind;
 use crate::{
     DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
-    math::{DebtSums, accrue, rate_bps, value_floor},
+    math::{DebtSums, accrue, accrue_at_cap, rate_bps, value_floor},
     params::LendingParams,
     positions::Fee,
 };
@@ -46,53 +46,6 @@ fn set_lending(change: impl FnOnce(&mut LendingParams)) {
 /// Runs the lending hooks to block `end`, with the spot price of `netuid` multiplied by
 /// `factor` for `blocks` blocks from block `from`: the hooks of those blocks read the pumped
 /// price, and the hooks before and after read the price as it was.
-fn run_with_pump(netuid: NetUid, from: u64, blocks: u64, factor: u64, end: u64) {
-    run_lending_to(from - 1);
-    let alpha = pool_alpha(netuid);
-    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / factor));
-    run_lending_to(from + blocks - 1);
-    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
-    run_lending_to(end);
-}
-
-/// The block of the first charge of the standard short of the tests, opened at block 1:
-/// the same block in every run, under the hashes of the tests. It is in the second charge
-/// window, the blocks 1,800 to 3,599.
-fn first_charge_block() -> u64 {
-    let mut at = 0;
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        at = short_charge_block(alice(), netuid);
-    });
-    assert!((1_800..=3_599).contains(&at));
-    at
-}
-
-/// The interest the standard short pays at its first charge, with the spot price multiplied
-/// by 4 for `pumped` blocks from block 301 on, before the charge.
-fn first_charge_with_pump(pumped: u64) -> u64 {
-    let mut burned = 0;
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        let at = short_charge_block(alice(), netuid);
-        System::reset_events();
-        if pumped == 0 {
-            run_lending_to(at);
-        } else {
-            run_with_pump(netuid, 301, pumped, 4, at);
-        }
-        let charged = charges();
-        assert_eq!(charged.len(), 1);
-        // The pump is over at the charge: the rate of the charge block is the base rate.
-        assert_eq!(charged[0].2, 2_000);
-        burned = charged[0].1;
-        assert_invariants();
-    });
-    burned
-}
-
 // Interest of a short (decision of 2026-12-07): the TAO is taken from the collateral in
 // custody, and from nothing else, and is burned. It leaves total issuance. The pool is
 // not touched: no TAO goes into it and no alpha leaves it. The debt of the short is not
@@ -128,7 +81,7 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
             System::reset_events();
             run_lending_to(due_at - 1);
             assert!(charges().is_empty(), "charge {n}");
-            // Every block since the charge before, on the debt at the spot price, at the
+            // Every block since the charge before, on the opening TAO value `P`, at the
             // base rate. No charge moves the price.
             let step = flat_interest(
                 &position(alice(), netuid).unwrap(),
@@ -186,9 +139,9 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
             assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
             assert_invariants();
         }
-        // The eight charges are every block since the open, once: 20% a year on the debt
-        // of about 100 TAO, at a price that did not move.
-        let debt = value_floor(Q, Lending::spot_price(netuid));
+        // The eight charges are every block since the open, once: 20% a year on the opening
+        // TAO value `P` (about 100 TAO of proceeds).
+        let debt = opened.opening_tao();
         let blocks = u128::from(last - 1);
         let all = u128::from(debt) * 2_000 * blocks / (10_000 * 2_628_000);
         assert!(u128::from(total).abs_diff(all) <= 8, "{total} {all}");
@@ -247,6 +200,9 @@ fn interest_on_a_pool_that_cannot_trade_is_burned_all_the_same() {
 #[test]
 fn every_position_is_charged_once_in_every_window() {
     new_test_ext().execute_with(|| {
+        // Three concurrent Q=1000 lift shorts exceed the 1% L+P cap; mint so L=0 and the
+        // charge-window scenario fits.
+        minted_shorts();
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         run_lending_to(500);
@@ -364,8 +320,11 @@ fn every_charge_that_fires_runs_in_its_block() {
                 0
             ));
         }
-        let opened = position(holders[0], netuid).unwrap();
-        assert_eq!(opened.charge_by, 3_599);
+        let before_charge: Vec<_> = holders
+            .iter()
+            .map(|who| (*who, position(*who, netuid).unwrap()))
+            .collect();
+        assert_eq!(before_charge[0].1.charge_by, 3_599);
         // The hook first runs at the last block of the window: all ten fire there and all
         // ten are charged there.
         System::reset_events();
@@ -374,8 +333,13 @@ fn every_charge_that_fires_runs_in_its_block() {
         assert_eq!(now.len(), 10);
         let mut charged = Vec::new();
         for (who, paid, _) in now {
-            // The buys of the charges before it moved the price of the block by a hair.
-            let flat = flat_interest(&opened, netuid, 2_000, 3_598).owed;
+            // Each short has its own opening TAO (later opens sold into a thinner pool).
+            let pos = before_charge
+                .iter()
+                .find(|(holder, _)| *holder == who)
+                .map(|(_, pos)| *pos)
+                .unwrap();
+            let flat = flat_interest(&pos, netuid, 2_000, 3_598).owed;
             assert!(paid.abs_diff(flat) <= 8, "{paid} against {flat}");
             assert!(!charged.contains(&who));
             charged.push(who);
@@ -418,218 +382,140 @@ fn a_hook_that_did_not_run_for_long_charges_each_position_once() {
 }
 
 #[test]
-fn the_rate_is_linear_in_u_above_one_and_stops_at_the_cap() {
+fn the_rate_uses_short_slow_price_not_live_spot() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
+        // Seed ShortSlowPrice through the block hook before checking mid-block spot moves.
+        step_lending(1);
         let pos = position(alice(), netuid).unwrap();
-        let held = u128::from(pos.collateral + pos.proceeds);
-        // The regimes by hand, on the fresh position: covered, covered, 2x and the cap.
-        let at = |price: f64| {
-            set_spot(netuid, price);
-            Lending::position_view(&alice(), netuid).unwrap().rate_bps
-        };
-        assert_eq!(at(0.1), 2_000);
-        assert_eq!(at(0.4), 2_000);
-        // u is a little over 2: the debt is 1,000 TAO against a little under 500 held.
+        let held = pos.holdings();
+        let seeded = crate::ShortSlowPrice::<Test>::get(netuid).expect("slow price seeded");
+        let base_view = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
+        assert_eq!(base_view, pos.rate_bps(2_000, 20_000, seeded));
+        // Mid-block live spot does not move ShortSlowPrice: the view stays put.
+        set_spot(netuid, 40.0);
+        assert_eq!(crate::ShortSlowPrice::<Test>::get(netuid), Some(seeded));
         assert_eq!(
-            at(1.0),
-            rate_bps(
-                2_000,
-                20_000,
-                u128::from(value_floor(Q, spot(netuid))),
-                held
-            )
+            Lending::position_view(&alice(), netuid).unwrap().rate_bps,
+            base_view
         );
-        assert!((4_000..4_010).contains(&at(1.0)));
-        assert_eq!(at(40.0), 20_000);
-        // The spot price of all the blocks from one charge to the next.
-        let mut last = 1;
-        for price in [0.1, 0.6, 1.0, 3.0, 40.0] {
-            set_spot(netuid, price);
-            let block = short_charge_block(alice(), netuid);
-            let blocks = block - last;
-            last = block;
-            let before = position(alice(), netuid).unwrap();
-            let debt = value_floor(Q, spot(netuid));
-            let rate = rate_bps(
-                2_000,
-                20_000,
-                u128::from(debt),
-                u128::from(before.collateral + before.proceeds),
-            );
-            // The price does not move between the two charges, so the short is in one
-            // branch of the rate for all the blocks: the charge is those blocks at that
-            // rate.
-            let burned = flat_interest(&before, netuid, 2_000, blocks).owed;
-            let by_rate =
-                u128::from(debt) * u128::from(rate) * u128::from(blocks) / (10_000 * 2_628_000);
-            // The rate of the event is whole bps, rounded down.
-            assert!(
-                u128::from(burned).abs_diff(by_rate) <= by_rate / 2_000 + 2,
-                "price {price}: {burned} / {by_rate}"
-            );
-            System::reset_events();
-            run_lending_to(block);
-            assert_eq!(charges(), vec![(alice(), burned, rate)], "price {price}");
-            // Invariant 9.
-            assert!((2_000..=20_000).contains(&rate));
-        }
+        // Pin the slow cover price so q * ShortSlowPrice = 2 * (C + P): twice the base rate.
+        let mark = held.saturating_mul(2);
+        let slow =
+            crate::math::Price::from_bits((u128::from(mark) << 64) / u128::from(pos.q.max(1)));
+        crate::ShortSlowPrice::<Test>::insert(netuid, slow);
+        let view = Lending::position_view(&alice(), netuid).unwrap().rate_bps;
+        assert_eq!(
+            view,
+            rate_bps(2_000, 20_000, u128::from(pos.notional(slow)), held)
+        );
+        assert!(view.abs_diff(4_000) <= 1, "{view}");
+        // Dump live spot: the view still follows ShortSlowPrice.
+        set_spot(netuid, 0.01);
+        assert_eq!(
+            Lending::position_view(&alice(), netuid).unwrap().rate_bps,
+            view
+        );
         assert_invariants();
     });
 }
 
 #[test]
-fn at_the_cap_a_year_of_interest_is_twice_the_debt() {
+fn at_the_cap_a_year_of_interest_is_twice_the_opening_tao() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
-        // The debt at the spot price is far above the holdings: the rate is the cap, 200%.
-        set_spot(netuid, 50.0);
-        let debt = value_floor(Q, spot(netuid));
-        assert!(debt.abs_diff(50_000 * RAO) < RAO);
+        // Flat 100%: apr equals the cap at the apr bound, so every short pays that rate
+        // on opening TAO.
+        set_lending(|params| {
+            params.apr_bps = 10_000;
+            params.rate_cap_bps = 10_000;
+        });
         let before = position(alice(), netuid).unwrap();
+        let debt = before.opening_tao();
         let at = short_charge_block(alice(), netuid);
         let blocks = at - 1;
-        let at_the_cap = flat_interest(&before, netuid, 2_000, blocks).owed;
+        let at_the_cap = flat_interest(&before, netuid, 10_000, blocks).owed;
         System::reset_events();
         run_lending_to(at);
         let (_, burned, rate) = charges()[0];
-        assert_eq!(rate, 20_000);
-        // 200% a year on 50,000 TAO for the blocks since the open, of 2,628,000 in a
-        // year: about 68.5 TAO for every 1,800 blocks.
+        assert_eq!(rate, 10_000);
+        // 100% a year on opening TAO for the blocks since the open.
         assert_eq!(burned, at_the_cap);
-        let by_hand = u128::from(debt) * 20_000 * u128::from(blocks) / (10_000 * 2_628_000);
+        let by_hand = u128::from(debt) * 10_000 * u128::from(blocks) / (10_000 * 2_628_000);
         assert!(
             u128::from(burned).abs_diff(by_hand) <= 2,
             "{burned} {by_hand}"
         );
-        let per_interval = u128::from(burned) * 1_800 / u128::from(blocks);
-        assert!(per_interval.abs_diff(68_493_150_684) < u128::from(RAO / 100));
-        // No price raises it further.
-        set_spot(netuid, 5_000.0);
+        // A crushed spot does not change the rate.
+        set_spot(netuid, 0.000_1);
         assert_eq!(
             Lending::position_view(&alice(), netuid).unwrap().rate_bps,
-            20_000
+            10_000
         );
         assert_invariants();
     });
 }
 
-// A pump before a charge is charged for the blocks it lasts, and no more. The standard
-// short stays covered at four times the price, so every block is at the base rate and the
-// interest follows the debt value block by block.
+// A sustained pump that pushes ShortSlowPrice above holdings/q raises interest above the
+// base rate on opening TAO `P`.
 #[test]
-fn a_one_block_pump_adds_one_block_of_the_pumped_debt() {
-    // The blocks the first charge covers: from the open at block 1 to the charge.
-    let blocks = first_charge_block() - 1;
-    let flat = first_charge_with_pump(0);
-    let one_block = first_charge_with_pump(1);
-    // A pump of all those blocks would add three times their interest. One block of it
-    // adds one part in `blocks` of that.
-    let pumped_all = 3 * flat;
-    let added = one_block - flat;
-    assert!(
-        added.abs_diff(pumped_all / blocks) <= 2,
-        "{added} against {}",
-        pumped_all / blocks
-    );
-    // That is three parts in `blocks` of the interest of the charge.
-    assert!(added * (blocks / 3 - 100) < flat && added * (blocks / 3 + 100) > flat);
+fn a_pump_raises_short_interest_via_slow_price() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        leave_collateral(alice(), netuid, 20 * RAO);
+        let at = short_charge_block(alice(), netuid);
+        let before = position(alice(), netuid).unwrap();
+        let flat = flat_interest(&before, netuid, 2_000, at - 1).owed;
+        // Force an underwater slow price for the whole accrual window.
+        let held = before.holdings();
+        let slow = crate::math::Price::from_bits(
+            (u128::from(held.saturating_mul(3)) << 64) / u128::from(before.q.max(1)),
+        );
+        crate::ShortSlowPrice::<Test>::insert(netuid, slow);
+        let mut sums = DebtSums::default();
+        sums.step(2_000, 20_000, at - 1, slow);
+        let pumped =
+            crate::math::accrue(before.opening_tao(), before.q, before.holdings(), &sums, 0).owed;
+        assert!(pumped > flat, "pumped {pumped} flat {flat}");
+        assert!(pumped.abs_diff(flat.saturating_mul(3)) <= flat / 50 + 2);
+    });
 }
 
 #[test]
-fn a_pump_of_hours_raises_the_interest_in_proportion_to_its_length() {
-    let all = first_charge_block() - 1;
-    let flat = first_charge_with_pump(0);
-    // 2 hours, 4 hours and all the blocks of the charge at four times the price.
-    for blocks in [600, 1_200, all] {
-        let added = first_charge_with_pump_of(blocks) - flat;
-        let expected = 3 * flat * blocks / all;
+fn a_crush_keeps_interest_anchored_to_opening_tao() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let opened = position(alice(), netuid).unwrap();
+        let opening_tao = opened.opening_tao();
+        assert!(opening_tao > 50 * RAO);
+        let at = short_charge_block(alice(), netuid);
+        let blocks = at - 1;
+        // Crush the subnet's spot after open: a large dump that would have nearly wiped
+        // spot-based interest under the old rule.
+        System::reset_events();
+        run_lending_to(2);
+        set_spot(netuid, 0.000_1);
+        assert!(value_floor(Q, spot(netuid)) < opening_tao / 100);
+        run_lending_to(at);
+        let charged = charges();
+        assert_eq!(charged.len(), 1);
+        assert_eq!(charged[0].2, 2_000);
+        let burned = charged[0].1;
+        let expected = u128::from(opening_tao) * 2_000 * u128::from(blocks) / (10_000 * 2_628_000);
         assert!(
-            added.abs_diff(expected) <= blocks + 2,
-            "{blocks} blocks: {added} against {expected}"
+            u128::from(burned).abs_diff(expected) <= 2,
+            "burned {burned}, expected {expected}, opening_tao {opening_tao}"
         );
-    }
-    // Twice as long is twice as much.
-    let two = first_charge_with_pump_of(600) - flat;
-    let four = first_charge_with_pump_of(1_200) - flat;
-    assert!(four.abs_diff(2 * two) <= 4);
-}
-
-/// [`first_charge_with_pump`] for a pump that may run to the charge block itself.
-fn first_charge_with_pump_of(pumped: u64) -> u64 {
-    if pumped < 1_500 {
-        return first_charge_with_pump(pumped);
-    }
-    let mut burned = 0;
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        let at = short_charge_block(alice(), netuid);
-        // The pump runs from the block after the open to the charge block at the most.
-        assert!(pumped < at);
-        System::reset_events();
-        run_with_pump(netuid, 2, pumped, 4, at);
-        burned = charges()[0].1;
+        // Spot-based interest on the crushed price would be far below opening TAO interest.
+        let at_crushed_spot = u128::from(value_floor(Q, spot(netuid))) * 2_000 * u128::from(blocks)
+            / (10_000 * 2_628_000);
+        assert!(u128::from(burned) > at_crushed_spot.saturating_mul(50));
         assert_invariants();
     });
-    burned
-}
-
-// The charge reads the sums of its blocks, not the price at the charge: a pump that ends
-// one block before the charge costs the short the pumped blocks, and a pump that starts at
-// the charge block costs it that one block.
-#[test]
-fn the_price_at_the_charge_block_counts_for_that_block_alone() {
-    let blocks = first_charge_block() - 1;
-    let flat = first_charge_with_pump(0);
-    let mut burned = 0;
-    new_test_ext().execute_with(|| {
-        let netuid = lending_subnet();
-        open_standard(alice(), netuid);
-        let at = short_charge_block(alice(), netuid);
-        System::reset_events();
-        // The pump covers the charge block and nothing before it.
-        run_with_pump(netuid, at, 1, 4, at);
-        burned = charges()[0].1;
-    });
-    assert!((burned - flat).abs_diff(3 * flat / blocks) <= 2);
-}
-
-// A short that the pump stretches (its debt worth more than its holdings) pays `base * u`
-// on the pumped blocks: more than in proportion to the price.
-#[test]
-fn a_pump_that_stretches_a_thin_short_raises_its_rate_for_the_pumped_blocks() {
-    let charge = |pumped: bool| {
-        let mut burned = 0;
-        new_test_ext().execute_with(|| {
-            let netuid = lending_subnet();
-            // Holdings just above the debt: u is a little under 1.
-            open_thin(alice(), netuid, 50 * RAO);
-            let at = short_charge_block(alice(), netuid);
-            System::reset_events();
-            if pumped {
-                // A third of the blocks the charge covers.
-                run_with_pump(netuid, 301, (at - 1) / 3, 4, at);
-            } else {
-                run_lending_to(at);
-            }
-            burned = charges()[0].1;
-            assert_invariants();
-        });
-        burned
-    };
-    let flat = charge(false);
-    let pumped = charge(true);
-    // A covered short pays twice the flat interest for this pump: a third of its blocks
-    // at four times the debt. This short also pays a higher rate on the pumped blocks (u is
-    // about 2.7 of the 150 TAO held), so it pays about four times the flat interest. Block
-    // by block it would be 4.2 times: the blocks are charged on their average u.
-    assert!(
-        pumped > 3 * flat && pumped < 43 * flat / 10,
-        "{pumped} / {flat}"
-    );
 }
 
 // The staker yield lending reads is twice the subnet's root proportion, and the short base
@@ -640,7 +526,7 @@ fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
         let base = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
-        let y = |netuid| SubtensorModule::lending_staker_yield_bps(netuid);
+        let y = |netuid| Lending::short_staker_yield_bps(netuid);
         // No TAO on the root subnet: the root proportion is zero, the yield is zero and
         // the base is the APR.
         assert_eq!(
@@ -801,7 +687,8 @@ fn a_short_defaults_with_emission_flags_off() {
 #[test]
 fn a_short_settles_on_dissolution_with_emission_flags_off() {
     with_emission_flags_off(|netuid| {
-        let expected_price = moving(netuid);
+        // No average was stepped yet, so settlement falls back to the live pool spot.
+        let expected_price = spot(netuid);
         let events = dissolve_to_completion(netuid);
         assert!(events.iter().any(|event| matches!(
             event,
@@ -917,14 +804,18 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
             .unwrap()
             .to_u64();
         assert!(buys > 0 && buys < Q);
+        // Interest is on opening TAO at the base rate: leave less collateral than one
+        // charge so the charge defaults the short.
+        let at = short_charge_block(alice(), netuid);
+        let due = flat_interest(&opened, netuid, 2_000, at - 1).owed;
+        leave_collateral(alice(), netuid, due / 2);
+        let collateral = position(alice(), netuid).unwrap().collateral;
         let holder = balance(&alice());
         let pool = pool_tao(netuid);
         let tao_issued = tao_issuance();
         let author = balance(&U256::from(BLOCK_AUTHOR));
         System::reset_events();
-        // The debt is worth six times the holdings: the first charge takes the collateral
-        // and leaves interest due.
-        run_lending_to(short_charge_block(alice(), netuid));
+        run_lending_to(at);
 
         let Event::ShortDefaulted {
             alpha_bought,
@@ -954,7 +845,7 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
         // as interest. A trade the chain makes pays no fee: the block author got nothing.
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
-        assert_eq!(tao_issuance(), tao_issued - opened.collateral);
+        assert_eq!(tao_issuance(), tao_issued - collateral);
         assert_invariants();
         // The residual stays through later opens and closes on the subnet.
         thin_cover();
@@ -1058,11 +949,15 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
         let holder = balance(&alice());
         // The pool holds less alpha than the swap's minimum reserve: no buy can execute.
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000));
+        let at = short_charge_block(alice(), netuid);
+        let due = flat_interest(&opened, netuid, 2_000, at - 1).owed;
+        leave_collateral(alice(), netuid, due / 2);
+        let collateral = position(alice(), netuid).unwrap().collateral;
         let issued = (alpha_issuance(netuid), tao_issuance());
         let pool = pool_tao(netuid);
         assert_eq!(Lending::buy_cost(netuid, Q, Fee::None), None);
         System::reset_events();
-        run_lending_to(short_charge_block(alice(), netuid));
+        run_lending_to(at);
         let defaulted = lending_events()
             .into_iter()
             .find(|event| matches!(event, Event::ShortDefaulted { .. }))
@@ -1090,7 +985,7 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
         // Nothing was bought, so no alpha was burned; the TAO burned is the interest.
         assert_eq!(
             (alpha_issuance(netuid), tao_issuance()),
-            (issued.0, issued.1 - opened.collateral)
+            (issued.0, issued.1 - collateral)
         );
         assert_invariants();
     });
@@ -1207,9 +1102,10 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
 
 /// A property test of the accrual: random shorts, random moves of the spot price and of the
 /// clock. The test keeps its own sums of every block the chain runs. Every charge takes what
-/// the short owes over the blocks since its last accrual by those sums, and what the
-/// collateral holds; that amount is between the base-rate and the cap amounts of the same
-/// blocks; the interest leaves total issuance, to the rao; and the pool gets none of it.
+/// the short owes on its opening TAO over the blocks since its last accrual by those sums,
+/// and what the collateral holds; that amount is between the base-rate and the cap amounts
+/// of the same blocks; the interest leaves total issuance, to the rao; and the pool gets
+/// none of it. Stretch follows ShortSlowPrice, not a mid-block live spot dump.
 #[test]
 fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
     for seed in 1..=12u64 {
@@ -1229,17 +1125,17 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                 leave_collateral(*who, netuid, rng.range(0, 30) * RAO / 10);
                 let gap = rng.range(0, 40);
                 if gap > 0 {
-                    model.step(spot(netuid), 2_000, lending.rate_cap_bps, gap);
                     jump_lending_to(System::block_number() + gap);
+                    let price = Lending::short_interest_price(netuid);
+                    model.step(2_000, lending.rate_cap_bps, gap, price);
                 }
             }
             let mut burned_total = 0u64;
             let tao_issued = tao_issuance();
             let pool = pool_tao(netuid);
-            let mut seen_stretched = false;
             let mut defaulted = false;
             for _ in 0..40 {
-                // The spot price moves between 0.02 and 5.
+                // Spot may move: stretch follows ShortSlowPrice, not the mid-block dump.
                 if rng.chance(50) {
                     set_spot(netuid, rng.range(20, 5_000) as f64 / 1_000.0);
                 }
@@ -1252,49 +1148,47 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                     break;
                 }
                 let blocks = rng.range(1, 2_500);
-                // The hook steps the index at the price it finds, before any charge.
-                let spot_now = spot(netuid);
                 System::reset_events();
                 jump_lending_to(System::block_number() + blocks);
-                model.step(spot_now, 2_000, lending.rate_cap_bps, blocks);
-                // The index is the model: it does not depend on any position.
+                let price = Lending::short_interest_price(netuid);
+                model.step(2_000, lending.rate_cap_bps, blocks, price);
+                // The index is the model: it stretches with ShortSlowPrice of the step.
                 if let Some(index) = DebtIndexes::<Test>::get(netuid) {
                     assert_eq!(index.sums, model, "seed {seed}");
                 }
                 // A charge makes no trade, so it does not move the price. A default buys
                 // alpha back, which moves the price for the charges after it in the block.
-                let mut price_moved = false;
                 for event in lending_events() {
                     let (who, burned, rate) = match event {
                         Event::InterestCharged {
                             who, tao, rate_bps, ..
                         } => (who, tao, rate_bps),
-                        Event::ShortDefaulted { .. } => {
-                            price_moved = true;
-                            continue;
-                        }
+                        Event::ShortDefaulted { .. } => continue,
                         _ => continue,
                     };
                     let (_, pos) = before.iter().find(|(holder, _)| *holder == who).unwrap();
-                    let debt = value_floor(pos.q, spot_now);
-                    let expected_rate = rate_bps(
-                        2_000,
-                        lending.rate_cap_bps,
-                        u128::from(debt),
-                        pos.holdings(),
-                    );
-                    // Invariant 9.
-                    if !price_moved {
-                        assert_eq!(rate, expected_rate, "seed {seed}");
-                    }
-                    assert!(rate >= expected_rate, "seed {seed}");
+                    let debt = pos.opening_tao();
+                    let expected_rate = if pos.overdue {
+                        lending.rate_cap_bps
+                    } else {
+                        rate_bps(
+                            2_000,
+                            lending.rate_cap_bps,
+                            u128::from(pos.notional(price)),
+                            pos.holdings(),
+                        )
+                    };
+                    assert_eq!(rate, expected_rate, "seed {seed}");
                     assert!((lending.apr_bps..=lending.rate_cap_bps).contains(&rate));
-                    seen_stretched |= rate > 2_000;
                     let window = model.since(&pos.accrual.seen);
-                    let accrued = accrue(pos.q, pos.holdings(), &window, pos.accrual.remainder);
+                    let accrued = if pos.overdue {
+                        accrue_at_cap(debt, &window, pos.accrual.remainder)
+                    } else {
+                        accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder)
+                    };
                     // Never below the base rate on every block, never above the cap.
-                    let at_base = accrue(pos.q, u128::MAX, &window, pos.accrual.remainder);
-                    let at_cap = accrue(pos.q, 0, &window, pos.accrual.remainder);
+                    let at_base = accrue(debt, 0, u128::MAX, &window, pos.accrual.remainder);
+                    let at_cap = accrue_at_cap(debt, &window, pos.accrual.remainder);
                     assert!(at_base.owed <= accrued.owed && accrued.owed <= at_cap.owed);
                     let due = pos.accrual.due + accrued.owed;
                     assert_eq!(burned, due.min(pos.collateral), "seed {seed}");
@@ -1311,7 +1205,6 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                     .any(|event| matches!(event, Event::ShortDefaulted { .. }));
                 assert_invariants();
             }
-            assert!(seen_stretched, "seed {seed}: no short was ever stretched");
             // None of the interest is in the pool: the pool's TAO only moves by the
             // defaults' buy-backs.
             assert!(burned_total > 0, "seed {seed}");

@@ -21,8 +21,8 @@ use crate::{
     BASKET_TRADE_REFILL_BLOCKS, BasketConcentrationCap, BasketDailyTurnoverCap, BasketLiquidityCap,
     BasketLiquidityUsed, BasketTradeBucket, BasketTradingEnabled, Error, Owner,
     PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetFastMovingPrice, SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled,
-    TotalStake,
+    SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMechanism, SubnetMovingPrice,
+    SubnetTAO, SubtokenEnabled, TotalStake,
 };
 use frame_support::dispatch::GetDispatchInfo;
 use frame_support::pallet_prelude::Weight;
@@ -46,6 +46,9 @@ fn make_pool(hotkey: &U256, coldkey: &U256, tao: u64, alpha: u64) -> NetUid {
     remove_owner_registration_stake(netuid);
     SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
+    // Test-only unlock budget: first sell-cap settle materializes this into R once the
+    // fund holds live alpha (same pattern as claim_root::fund_pool).
+    SubnetCumulativeTaoEmission::<Test>::insert(netuid, TaoBalance::from(tao));
     let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
     add_balance_to_coldkey_account(&subnet_account, TaoBalance::from(tao));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::from_num(tao as f64 / alpha as f64));
@@ -289,6 +292,8 @@ fn hold(hotkey: &U256, netuid: NetUid, alpha: u64) {
         netuid,
         alpha.into(),
     );
+    SubtensorModule::increase_basket_sell_basis(hotkey, netuid, alpha);
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, SubnetTAO::<Test>::get(netuid));
 }
 
 /// Appreciate `netuid` by moving the pool along its constant-product curve: TAO reserve
@@ -300,6 +305,8 @@ fn appreciate(netuid: NetUid, num: u64) {
     let alpha = SubnetAlphaIn::<Test>::get(netuid).to_u64() / num;
     SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
+    // More pool depth ⇒ accrue more unlock so winner sells still clear.
+    SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, TaoBalance::from(tao));
     let subnet_account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
     add_balance_to_coldkey_account(&subnet_account, TaoBalance::from(tao));
     pin_ema_to_spot(netuid);

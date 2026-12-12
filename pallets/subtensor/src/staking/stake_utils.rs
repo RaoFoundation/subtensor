@@ -1766,7 +1766,8 @@ impl<T: Config> Pallet<T> {
             | Call::transfer_stake { .. }
             | Call::transfer_stake_and_hotkey { .. }
             | Call::swap_stake { .. }
-            | Call::swap_stake_limit { .. } => 1,
+            | Call::swap_stake_limit { .. }
+            | Call::add_collateral { .. } => 1,
             Call::unstake_all { .. } | Call::unstake_all_alpha { .. } => {
                 Self::unstake_all_declared_walks()
             }

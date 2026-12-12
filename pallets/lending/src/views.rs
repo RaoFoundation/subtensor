@@ -22,11 +22,12 @@ use subtensor_runtime_common::{NetUid, Token};
 use crate::{
     BuyLongPositions, Config, Error, HolderPositions, IsBuyLongingEnabled, IsLongingEnabled,
     IsShortingEnabled, LendingParamsStore, LongLiftTotal, LongParamsStore, LongPositions, Pallet,
-    Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
+    Positions, ResidualAlpha, ShortClosedCountedThisBlock, ShortFunding, ShortLiftTotal,
+    ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
     math::{BPS, Price},
     params::{LendingParams, LongParams, ShortParams},
     positions::CloseBy,
-    types::{LongPosition, Position, Side},
+    types::{LongPosition, Position, ShortKind, Side},
 };
 
 /// The switch and every parameter group.
@@ -54,7 +55,7 @@ pub struct LongParamsView {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("cdc83fbb1056905c")]
+#[freeze_struct("96e2759d4bf5f193")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -70,24 +71,85 @@ pub struct MarketView {
     /// The proceeds of the open shorts, in rao TAO.
     pub short_proceeds_total: u64,
     /// The largest proceeds one more short can add under the open-interest cap, in rao TAO:
-    /// `p` with `total + p <= share * (pool_tao - p)`. The swap fee of the sale lowers it a
-    /// little further.
+    /// `p` with `total + p <= share * (pool_tao - p)` for a minted short and
+    /// `total + 2p <= share * (pool_tao - p)` for a lift-funded one, whose lift `L` counts
+    /// with its proceeds and is at least `p`. The kind is the one `ShortFunding` gives the
+    /// next open. The swap fee of the sale lowers it a little further. `total` is open
+    /// shorts' `P + L` plus shorts closed earlier in this block.
     pub cap_room: u64,
-    /// The stakers' yearly yield `y`, in bps.
+    /// The short-side stakers' yearly yield `y_short = X_short × root_proportion`, in bps.
     pub staker_yield_bps: u32,
-    /// The short base rate `min(max(short APR, y), short cap)`, in bps.
+    /// The short base rate `min(max(short APR, y_short), short cap)`, in bps.
     pub base_rate_bps: u32,
     /// The lifted TAO of the open longs, in rao.
     pub long_lift_total: u64,
     /// The largest lift one more long can add under the lift cap, in rao TAO: `l` with
     /// `total + l <= share * (pool_tao - l)`.
     pub long_cap_room: u64,
-    /// The long base rate `min(max(long APR, y), long cap)`, in bps.
+    /// The long-side stakers' yearly yield `y_long = X_long × root_proportion`, in bps.
+    pub long_staker_yield_bps: u32,
+    /// The long base rate `min(max(long APR, y_long), long cap)`, in bps.
     pub long_base_rate_bps: u32,
     /// Whether the coinbase emits to the subnet now. This does not gate opening a position.
     pub in_emission_set: bool,
     /// Whether the subnet is being dissolved.
     pub is_dissolving: bool,
+}
+
+/// [`MarketView`] as version 1 of the runtime API returns it: without
+/// `long_staker_yield_bps`. Clients built against version 1 decode this shape.
+#[freeze_struct("2da82631b4d29f0c")]
+#[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
+pub struct MarketViewV1 {
+    /// As [`MarketView::pool_tao`].
+    pub pool_tao: u64,
+    /// As [`MarketView::pool_alpha`].
+    pub pool_alpha: u64,
+    /// As [`MarketView::spot_price`].
+    pub spot_price: Price,
+    /// As [`MarketView::synthetic_outstanding`].
+    pub synthetic_outstanding: u64,
+    /// As [`MarketView::residual_alpha`].
+    pub residual_alpha: u64,
+    /// As [`MarketView::short_proceeds_total`].
+    pub short_proceeds_total: u64,
+    /// As [`MarketView::cap_room`].
+    pub cap_room: u64,
+    /// As [`MarketView::staker_yield_bps`]: the short-side yield.
+    pub staker_yield_bps: u32,
+    /// As [`MarketView::base_rate_bps`].
+    pub base_rate_bps: u32,
+    /// As [`MarketView::long_lift_total`].
+    pub long_lift_total: u64,
+    /// As [`MarketView::long_cap_room`].
+    pub long_cap_room: u64,
+    /// As [`MarketView::long_base_rate_bps`].
+    pub long_base_rate_bps: u32,
+    /// As [`MarketView::in_emission_set`].
+    pub in_emission_set: bool,
+    /// As [`MarketView::is_dissolving`].
+    pub is_dissolving: bool,
+}
+
+impl From<MarketView> for MarketViewV1 {
+    fn from(view: MarketView) -> Self {
+        Self {
+            pool_tao: view.pool_tao,
+            pool_alpha: view.pool_alpha,
+            spot_price: view.spot_price,
+            synthetic_outstanding: view.synthetic_outstanding,
+            residual_alpha: view.residual_alpha,
+            short_proceeds_total: view.short_proceeds_total,
+            cap_room: view.cap_room,
+            staker_yield_bps: view.staker_yield_bps,
+            base_rate_bps: view.base_rate_bps,
+            long_lift_total: view.long_lift_total,
+            long_cap_room: view.long_cap_room,
+            long_base_rate_bps: view.long_base_rate_bps,
+            in_emission_set: view.in_emission_set,
+            is_dissolving: view.is_dissolving,
+        }
+    }
 }
 
 /// One open short with what its holder needs to read it.
@@ -242,16 +304,34 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// The largest amount one more position can add to `total` under a cap of `share_bps`
-    /// of the pool TAO that is left after it: `x` with `total + x <= share * (pool_tao - x)`.
-    fn cap_room(pool_tao: u64, total: u64, share_bps: u32) -> u64 {
+    /// The largest `x` one more position can take under a cap of `share_bps` of the pool
+    /// TAO that is left after it, when the position adds `legs * x` to `total`:
+    /// `total + legs * x <= share * (pool_tao - x)`.
+    fn cap_room(pool_tao: u64, total: u64, share_bps: u32, legs: u8) -> u64 {
         let share = u128::from(share_bps);
         share
             .saturating_mul(u128::from(pool_tao))
             .saturating_sub(BPS.saturating_mul(u128::from(total)))
-            .checked_div(BPS.saturating_add(share))
+            .checked_div(BPS.saturating_mul(u128::from(legs)).saturating_add(share))
             .and_then(|room| u64::try_from(room).ok())
             .unwrap_or(0)
+    }
+
+    /// The largest proceeds one more short of `kind` can add under the open-interest cap.
+    /// The cap of an open (`fund_and_check`) counts its proceeds `P` and its lift `L`: a
+    /// minted short lifts nothing, and a lift-funded short lifts `L >= P`, so its room
+    /// counts the proceeds twice.
+    pub(crate) fn short_cap_room(
+        pool_tao: u64,
+        total: u64,
+        share_bps: u32,
+        kind: ShortKind,
+    ) -> u64 {
+        let legs = match kind {
+            ShortKind::Mint => 1,
+            ShortKind::Lift => 2,
+        };
+        Self::cap_room(pool_tao, total, share_bps, legs)
     }
 
     /// The market of `netuid`; `None` for a subnet that does not exist.
@@ -266,8 +346,12 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
         let short_proceeds_total = ShortProceedsTotal::<T>::get(netuid);
+        let short_counted = short_proceeds_total
+            .saturating_add(ShortLiftTotal::<T>::get(netuid))
+            .saturating_add(ShortClosedCountedThisBlock::<T>::get(netuid));
         let long_lift_total = LongLiftTotal::<T>::get(netuid);
-        let staker_yield_bps = pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid);
+        let staker_yield_bps = Self::short_staker_yield_bps(netuid);
+        let long_staker_yield_bps = Self::long_staker_yield_bps(netuid);
         let base_rate_bps = lending.base_rate_bps(staker_yield_bps);
         Some(MarketView {
             pool_tao,
@@ -276,12 +360,18 @@ impl<T: Config> Pallet<T> {
             synthetic_outstanding: SyntheticOutstanding::<T>::get(netuid),
             residual_alpha: ResidualAlpha::<T>::get(netuid),
             short_proceeds_total,
-            cap_room: Self::cap_room(pool_tao, short_proceeds_total, short.max_short_share_bps),
+            cap_room: Self::short_cap_room(
+                pool_tao,
+                short_counted,
+                short.max_short_share_bps,
+                ShortFunding::<T>::get(),
+            ),
             staker_yield_bps,
             base_rate_bps,
             long_lift_total,
-            long_cap_room: Self::cap_room(pool_tao, long_lift_total, long.max_long_share_bps),
-            long_base_rate_bps: long.base_rate_bps(staker_yield_bps),
+            long_cap_room: Self::cap_room(pool_tao, long_lift_total, long.max_long_share_bps, 1),
+            long_staker_yield_bps,
+            long_base_rate_bps: long.base_rate_bps(long_staker_yield_bps),
             in_emission_set: pallet_subtensor::Pallet::<T>::lending_in_emission_set(netuid),
             is_dissolving,
         })
@@ -302,9 +392,9 @@ impl<T: Config> Pallet<T> {
             custody: Self::custody_of(who, netuid, position.opened_at),
             notional: position.notional(spot),
             rate_bps: position.rate_bps(
-                spot,
                 Self::base_rate_bps(netuid, &lending),
                 lending.rate_cap_bps,
+                Self::short_interest_price(netuid),
             ),
             ends_from: Self::ends_from(Side::Short, position.opened_at),
             ends_by: Self::ends_by(Side::Short, position.opened_at),
@@ -502,14 +592,18 @@ impl<T: Config> Pallet<T> {
         })
     }
 
-    /// What `open_short(netuid, q, ..)` would do on the pool as it is now, or the error it
-    /// would fail with before it reads the caller: the checks on the switch, the subnet,
-    /// the size, the supply cap, the minimum size and the open-interest cap. The sale is
-    /// run and rolled back.
+    /// What `open_short(netuid, q, ..)` would do, or the error it would fail with before it
+    /// reads the caller: the checks on the switch, the subnet, the size, the supply cap,
+    /// the minimum size and the open-interest cap. The checks read the same start-of-block
+    /// pool the open reads (spot, slow cover price, and the 1% L+P limit). The sale is run
+    /// and rolled back.
     pub fn quote_open_short(netuid: NetUid, q: u64) -> Result<OpenQuote, DispatchError> {
         with_transaction(|| {
             let quote = (|| {
                 Self::ensure_open_allowed(netuid)?;
+                // Same pool the open's checks read: a trade earlier in this block must not
+                // move the preview's size, cover, or open-interest cap.
+                let pool = Self::block_start_pool(netuid).ok_or(Error::<T>::ShortingDisabled)?;
                 let sale = Self::fund_and_check(
                     netuid,
                     crate::ShortFunding::<T>::get(),
@@ -517,7 +611,7 @@ impl<T: Config> Pallet<T> {
                     0,
                     &ShortParamsStore::<T>::get(),
                     &LendingParamsStore::<T>::get(),
-                    &Self::live_pool(netuid),
+                    &pool,
                 )?;
                 let cover = sale.cover.ok_or(Error::<T>::Overflow)?;
                 Ok(OpenQuote {

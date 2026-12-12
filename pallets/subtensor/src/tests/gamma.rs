@@ -2947,7 +2947,8 @@ fn emission_split_v2_sets_gamma_shares_and_refuses_bad_splits() {
             set_split(source, split_with_gamma(source, share)),
             Error::<Test>::InvalidValue
         );
-        // The gamma share comes out of the miner slot's 33% minimum like any other.
+        // The miner slot may fall below the former 33% floor when a gamma share
+        // (or burn) takes the room; that is allowed.
         let tenth = emission_fraction(10, 100);
         let low_miner = split_with_gamma(target, share)
             .into_iter()
@@ -2957,10 +2958,7 @@ fn emission_split_v2_sets_gamma_shares_and_refuses_bad_splits() {
                 _ => (slot, value),
             })
             .collect();
-        assert_noop!(
-            set_split(source, low_miner),
-            Error::<Test>::MinerEmissionBelowMinimum
-        );
+        assert_ok!(set_split(source, low_miner));
         // A split has at most `MAX_GAMMA_SHARES` gamma shares.
         let mut too_many = vec![
             (EmissionSlot::Owner, emission_fraction(18, 100)),

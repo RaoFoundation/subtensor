@@ -102,6 +102,11 @@ fn setup_fund(rows: &[u64], stakes: &[u64]) -> Fund {
                 netuid,
                 (*alpha).into(),
             );
+            SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, *alpha);
+            SubtensorModule::accrue_subnet_cumulative_tao_emission(
+                netuid,
+                TaoBalance::from(100_000 * TAO),
+            );
             netuid
         })
         .collect();
@@ -1138,5 +1143,125 @@ fn failed_valuation_refund_charges_the_rows_it_scanned() {
         // Nothing moved.
         assert_eq!(owed(&fund, &claimant), SHARE);
         assert_eq!(escrow_alpha(&fund.hotkey, fund.netuids[0]), 20 * TAO);
+    });
+}
+
+fn preview_noop(
+    hotkey: &U256,
+    coldkey: &U256,
+) -> Option<crate::rpc_info::basket_info::BasketClaimPreview<U256>> {
+    let preview;
+    assert_storage_noop!({
+        preview = SubtensorModule::get_basket_claim_preview(hotkey, coldkey);
+    });
+    preview
+}
+
+fn claim_paid(hotkey: U256, coldkey: U256) -> u64 {
+    let before = root_stake_of(&hotkey, &coldkey);
+    assert_ok!(SubtensorModule::claim_root_with_hotkey(
+        RuntimeOrigin::signed(coldkey),
+        hotkey
+    ));
+    root_stake_of(&hotkey, &coldkey) - before
+}
+
+/// The preview includes the deferred dividends the claim pays first: alongside owed shares,
+/// alone, below the threshold, and as dissolved cash.
+#[test]
+fn claim_preview_includes_deferred_dividends() {
+    new_test_ext(1).execute_with(|| {
+        // Mixed basket + out-of-band deferred alpha.
+        let fund = setup_fund(&[4_170_000_000, 0], &[1, 99]);
+        let claimant = fund.stakers[0];
+        let deferred = fund.netuids[1];
+        SubnetFastMovingPrice::<Test>::insert(deferred, U64F64::from_num(0.5));
+        crate::PendingBasketDeposits::<Test>::insert(
+            fund.hotkey,
+            deferred,
+            AlphaBalance::from(8_992_000_000u64),
+        );
+
+        let preview = preview_noop(&fund.hotkey, &claimant).expect("preview");
+        assert_eq!(
+            SubtensorModule::get_root_basket_claim_previews(&claimant),
+            vec![preview.clone()]
+        );
+        let paid = claim_paid(fund.hotkey, claimant);
+        assert_eq!(preview.redeemable_tao.to_u64(), paid);
+        assert_eq!(preview.accrued_tao.to_u64(), paid);
+        assert_eq!((preview.rows, preview.rows_to_sell), (2, 2));
+        assert!(preview_noop(&fund.hotkey, &claimant).is_none());
+
+        // Payable deferred alpha with zero owed basket shares.
+        SubtensorModule::enqueue_root_dividend(&fund.hotkey, deferred, AlphaBalance::from(TAO));
+        let preview = preview_noop(&fund.hotkey, &claimant).expect("deferred-only preview");
+        let paid = claim_paid(fund.hotkey, claimant);
+        assert!(paid > 0);
+        assert_eq!(preview.owed_shares, 0);
+        assert_eq!(preview.redeemable_tao.to_u64(), paid);
+        assert_eq!(preview.accrued_tao.to_u64(), paid);
+        assert_eq!((preview.rows, preview.rows_to_sell), (1, 1));
+
+        // Below-threshold deferred alpha shows accrued > 0, redeemable == 0; dissolving into
+        // cash previews and pays the same amount.
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(100_000_000));
+        SubtensorModule::enqueue_root_dividend(
+            &fund.hotkey,
+            deferred,
+            AlphaBalance::from(50_000_000u64),
+        );
+        let below = preview_noop(&fund.hotkey, &claimant).expect("below-threshold preview");
+        assert_eq!(
+            (
+                below.redeemable_tao.to_u64(),
+                below.rows,
+                below.rows_to_sell
+            ),
+            (0, 0, 0)
+        );
+        assert!(below.accrued_tao.to_u64() > 0);
+
+        assert_ok!(SubtensorModule::dissolve_deferred_dividend(
+            &fund.hotkey,
+            deferred,
+            crate::PendingBasketDeposits::<Test>::get(fund.hotkey, deferred),
+        ));
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(1_000));
+        let cash = preview_noop(&fund.hotkey, &claimant).expect("dissolved cash preview");
+        let paid = claim_paid(fund.hotkey, claimant);
+        assert!(paid > 0);
+        assert_eq!(cash.redeemable_tao.to_u64(), paid);
+        assert_eq!(cash.accrued_tao.to_u64(), paid);
+        assert!(preview_noop(&fund.hotkey, &claimant).is_none());
+    });
+}
+
+/// A basket slice below the threshold stays unclaimed even when deferred dividends pay: the
+/// preview redeems only the deferred part and still counts the basket rows as scanned.
+#[test]
+fn claim_preview_skips_below_threshold_basket_when_deferred_pays() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund(&[40_000_000, 0], &[1, 99]);
+        let claimant = fund.stakers[0];
+        let deferred = fund.netuids[1];
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(1_000_000));
+        SubnetFastMovingPrice::<Test>::insert(deferred, U64F64::from_num(0.5));
+        crate::PendingBasketDeposits::<Test>::insert(
+            fund.hotkey,
+            deferred,
+            AlphaBalance::from(5 * TAO),
+        );
+
+        let preview = preview_noop(&fund.hotkey, &claimant).expect("preview");
+        let paid = claim_paid(fund.hotkey, claimant);
+        assert_eq!(preview.redeemable_tao.to_u64(), paid);
+        assert!(preview.accrued_tao.to_u64() > paid + 390_000);
+        assert_eq!(
+            (preview.rows, preview.rows_to_sell, preview.dust_rows),
+            (2, 1, 0)
+        );
+        assert_eq!(preview.forfeited_tao_est.to_u64(), 0);
+        assert_eq!(owed(&fund, &claimant), SHARE);
     });
 }
