@@ -135,6 +135,7 @@ class SubtensorModule:
     SubnetBasketSellRate = Item('SubtensorModule', 'SubnetBasketSellRate', 'FixedU128')
     SubnetBasketLiveAlpha = Item('SubtensorModule', 'SubnetBasketLiveAlpha', 'u64')
     BasketSellAllowance = Item('SubtensorModule', 'BasketSellAllowance', 'TaoBalance')
+    BasketLiveAlpha = Item('SubtensorModule', 'BasketLiveAlpha', 'u64')
     BasketSellRateLast = Item('SubtensorModule', 'BasketSellRateLast', 'FixedU128')
     SubnetRootSellTao = Item('SubtensorModule', 'SubnetRootSellTao', 'TaoBalance')
     SubnetAlphaIn = Item('SubtensorModule', 'SubnetAlphaIn', 'AlphaBalance')
@@ -510,6 +511,7 @@ class Crowdloan:
     MaxContributions = Item('Crowdloan', 'MaxContributions', 'TaoBalance')
     CurrentCrowdloanId = Item('Crowdloan', 'CurrentCrowdloanId', 'u32')
     HasMigrationRun = Item('Crowdloan', 'HasMigrationRun', 'bool')
+    PreimageOwned = Item('Crowdloan', 'PreimageOwned', '()')
 
 class Swap:
     FeeRate = Item('Swap', 'FeeRate', 'u16')
@@ -612,3 +614,4 @@ class Lending:
     DebtIndexes = Item('Lending', 'DebtIndexes', 'DebtIndex')
     BlockStartPools = Item('Lending', 'BlockStartPools', 'BlockStartPool')
     Schedule = Item('Lending', 'Schedule', '()')
+    ScheduleTicket = Item('Lending', 'ScheduleTicket', '([u8; 8], [u8; 8])')
