@@ -325,20 +325,66 @@ async def _proxy_account_policy_allows(
     )
 
 
+# Proxy types that never receive the universal MevShield.submit_encrypted grant
+# (``supports_recipient_guards`` is false for Validate/Weights; deprecated types
+# are also excluded). Mirrors ``runtime/src/proxy_filters/mod.rs``.
+_SHIELD_CARRIER_EXCLUDED_PROXY_TYPES = frozenset(
+    {
+        "Validate",
+        "Weights",
+        "Triumvirate",
+        "Senate",
+        "Governance",
+        "RootWeights",
+        "GammaSpend",
+    }
+)
+
+
+async def _proxy_allows_shield_carrier_sponsorship(
+    substrate, *, real: str, delegate: str, block_hash: Optional[str] = None
+) -> bool:
+    """True when ``delegate`` holds a zero-delay proxy on ``real`` that can carry Shield.
+
+    Mirrors ``proxy_allows_fee_sponsorship`` for the carrier's inner call
+    ``MevShield.submit_encrypted``: a matching zero-delay grant whose type is
+    not Validate/Weights/deprecated (those never get the universal carrier
+    grant). Missing ``Proxies`` storage is treated as no sponsorship.
+    """
+    try:
+        proxies_val = await substrate.query("Proxy", "Proxies", [real], block_hash=block_hash)
+    except StorageFunctionNotFound:
+        return False
+    grants = (proxies_val or ([], 0))[0] or []
+    for grant in grants:
+        if grant.get("delegate") != delegate:
+            continue
+        if int(grant.get("delay", 0) or 0) != 0:
+            continue
+        proxy_type = str(grant.get("proxy_type") or "")
+        if proxy_type in _SHIELD_CARRIER_EXCLUDED_PROXY_TYPES:
+            continue
+        return True
+    return False
+
+
 async def shield_carrier_fee_payer(
     substrate, *, real: str, delegate: str, block_hash: Optional[str] = None
 ) -> str:
     """The account charged for ``delegate``'s proxied carrier ``Proxy.proxy(real, ...)``.
 
-    Matches ``pallet_proxy::is_real_pays_fee``: ``real`` pays only when it has
-    opted in with ``Proxy.set_real_pays_fee`` for ``delegate`` *and*
-    ``AccountPolicy`` still allows that pair (post-quantum / hashed delegates).
+    Matches the runtime fee path for a Shield carrier: ``real`` pays only when
+    (1) it has opted in with ``Proxy.set_real_pays_fee`` for ``delegate``,
+    (2) ``AccountPolicy`` still allows that pair (post-quantum / hashed
+    delegates), and (3) ``delegate`` holds a zero-delay proxy on ``real`` whose
+    type filter admits ``MevShield.submit_encrypted`` (same gate as
+    ``proxy_allows_fee_sponsorship`` in ``transaction_payment_wrapper.rs``).
     Otherwise the signing delegate pays.
 
-    All consent and AccountPolicy reads use one block hash so a mid-scan
-    consent revoke or PQ migration cannot mix states from different heads.
-    Pass ``block_hash`` when the caller will also check balances at that pin;
-    otherwise the current chain head is pinned once here.
+    All consent, AccountPolicy, and Proxies reads use one block hash so a
+    mid-scan consent revoke or PQ migration cannot mix states from different
+    heads. Pass ``block_hash`` when the caller will also check balances at that
+    pin; otherwise the current chain head is pinned once here.
 
     Missing consent storage (older runtime) is treated as no opt-in. Unexpected
     RPC/decode failures propagate so preview cannot invent a payer from a
@@ -357,4 +403,10 @@ async def shield_carrier_fee_payer(
     eligible = await _proxy_account_policy_allows(
         substrate, real=real, delegate=delegate, block_hash=block_hash
     )
-    return real if eligible else delegate
+    if not eligible:
+        return delegate
+    if not await _proxy_allows_shield_carrier_sponsorship(
+        substrate, real=real, delegate=delegate, block_hash=block_hash
+    ):
+        return delegate
+    return real

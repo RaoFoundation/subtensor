@@ -462,7 +462,7 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             expected,
-            db.reads_writes(4, 8)
+            db.reads_writes(4, 12)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(20))
         );
         // More positions weigh more, in a line, and the stakers of the subnet weigh
@@ -527,7 +527,7 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
                 netuid,
                 counted_alpha(netuid)
             )),
-            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 8)
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 12)
         );
         // The whole cleanup ends and leaves nothing of lending behind.
         dissolve_rest(netuid);
@@ -839,6 +839,24 @@ fn closing_the_last_short_removes_the_settlement_price() {
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
         assert!(!ShortSettleAlpha::<Test>::contains_key(netuid));
         step_lending(1);
+        assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
+        assert!(!ShortSettleAlpha::<Test>::contains_key(netuid));
+        assert_invariants();
+    });
+}
+
+/// Closing the last walk-away long must clear the settle EMA, matching shorts
+/// and buy-longs (`drop_idle_settle_snapshot` after `lower_lift_total`).
+#[test]
+fn closing_the_last_long_removes_the_settlement_price() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        // Seed a freeze snapshot as if a short had opened and closed earlier.
+        ShortSettlePrice::<Test>::insert(netuid, U64F64::from_num(0.25));
+        ShortSettleAlpha::<Test>::insert(netuid, pool_alpha(netuid));
+        open_standard_long(alice(), netuid);
+        assert!(ShortSettlePrice::<Test>::contains_key(netuid));
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
         assert!(!ShortSettlePrice::<Test>::contains_key(netuid));
         assert!(!ShortSettleAlpha::<Test>::contains_key(netuid));
         assert_invariants();

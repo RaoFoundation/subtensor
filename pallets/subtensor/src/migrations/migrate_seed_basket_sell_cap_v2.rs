@@ -6,7 +6,9 @@
 //!
 //! * Clears and rebuilds [`crate::SubnetBasketLiveAlpha`] from scratch
 //! * Seeds [`crate::BasketLiveAlpha`] = escrow + [`crate::PendingBasketDeposits`]
-//! * Pins [`crate::BasketSellRateLast`] at 0 for every seeded `(hotkey, netuid)`
+//! * Pins [`crate::BasketSellRateLast`] to the current [`crate::SubnetBasketSellRate`]
+//!   (not 0) so a chain that already ran v1 with `R > 0` does not double-bank
+//!   `live * (R - 0)` on the first settle after upgrade
 //! * Leaves banked [`crate::BasketSellAllowance`], [`crate::SubnetBasketSellRate`], and
 //!   [`crate::SubnetCumulativeTaoEmission`] untouched (forward inflation only)
 //!
@@ -19,7 +21,6 @@ use scale_info::prelude::string::String;
 use sp_std::collections::btree_map::BTreeMap;
 use sp_std::collections::btree_set::BTreeSet;
 use sp_std::vec::Vec;
-use substrate_fixed::types::U64F64;
 
 /// `HasMigrationRun` key for this migration.
 pub const MIGRATION_NAME: &[u8] = b"seed_basket_sell_cap_v2";
@@ -79,9 +80,11 @@ pub fn migrate_seed_basket_sell_cap_v2<T: Config>() -> Weight {
             SubnetBasketLiveAlpha::<T>::mutate(netuid, |total| {
                 *total = total.saturating_add(live);
             });
-            // Pin R_last at 0 so the first settle after upgrade does not invent
-            // entitlement from a missing watermark.
-            BasketSellRateLast::<T>::insert(&hotkey, netuid, U64F64::saturating_from_num(0));
+            // Pin R_last at the live subnet rate. Staging chains that already ran
+            // v1 with R > 0 keep their banked allowance; settling from R_last = 0
+            // would mint a second `live * R` grant on top of that bank.
+            let r = SubnetBasketSellRate::<T>::get(netuid);
+            BasketSellRateLast::<T>::insert(&hotkey, netuid, r);
             total_weight = total_weight.saturating_add(T::DbWeight::get().writes(3));
         }
     }

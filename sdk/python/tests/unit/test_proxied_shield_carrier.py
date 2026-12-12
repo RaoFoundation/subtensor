@@ -27,6 +27,23 @@ fake = test_cli.fake
 wallet_dir = test_cli.wallet_dir
 
 
+def seed_zero_delay_proxy(
+    substrate: FakeSubstrate,
+    *,
+    real: str,
+    delegate: str,
+    proxy_type: str = "Any",
+    delay: int = 0,
+) -> None:
+    """Seed ``Proxy.Proxies`` so fee-payer preview mirrors runtime sponsorship."""
+    substrate.seed(
+        "Proxy",
+        "Proxies",
+        [real],
+        ([{"delegate": delegate, "proxy_type": proxy_type, "delay": delay}], 0),
+    )
+
+
 @pytest.fixture()
 def substrate() -> FakeSubstrate:
     fake = FakeSubstrate()
@@ -256,6 +273,7 @@ async def test_plan_and_preflight_name_the_carrier_fee_payer(client, substrate, 
     delegate = dev_wallet().coldkey.ss58_address
     if consent:
         substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, delegate], ())
+        seed_zero_delay_proxy(substrate, real=BOB, delegate=delegate)
     payer = BOB if consent else delegate
     expected = f"Proxy.proxy as {BOB}; carrier fee paid by {payer}"
     options = {"proxy_for": BOB, "shielded": True, "proxied_carrier": True}
@@ -271,6 +289,7 @@ async def test_plan_and_preflight_name_the_carrier_fee_payer(client, substrate, 
 async def test_real_paying_carrier_needs_free_tao(client, substrate):
     delegate = dev_wallet().coldkey.ss58_address
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, delegate], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=delegate)
     substrate.seed("System", "Account", [BOB], {"data": {"free": 0}})
     preflight = await client.preflight(
         Transfer(dest_ss58=BOB, amount_tao=1.0),
@@ -418,6 +437,7 @@ async def test_real_paying_carrier_requires_required_free_plus_carrier_fee(
 
     delegate = dev_wallet().coldkey.ss58_address
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, delegate], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=delegate)
     reserve = Balance.from_rao(1_000_000_000)
 
     async def fake_preflight(self, intent, wallet, **kwargs):
@@ -462,6 +482,7 @@ def test_cli_shield_fee_preflight_names_real_account_on_shortfall(fake, wallet_d
     _shield_ready(fake)
     signer = wallets.open_wallet(test_cli._WALLET_NAME, path=wallet_dir).coldkeypub.ss58_address
     fake.seed("Proxy", "RealPaysFeeConsentV1", [ALICE, signer], ())
+    seed_zero_delay_proxy(fake, real=ALICE, delegate=signer)
     fake.seed("System", "Account", [ALICE], {"data": {"free": 0, "frozen": 0}})
 
     result = _btcli(*_TRANSFER, "--proxy-for", ALICE, "--mev-shield", "--proxied-carrier")
@@ -525,10 +546,13 @@ def test_cli_explicit_multisig_op_refuses_proxied_carrier(fake, wallet_dir):
 
 
 async def test_shield_carrier_fee_payer_uses_consent_for_ordinary_accounts():
-    """Consent alone sponsors the carrier fee when AccountPolicy is unrestricted."""
+    """Consent + zero-delay proxy sponsors when AccountPolicy is unrestricted."""
     substrate = FakeSubstrate()
     assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    # Consent alone is not enough: runtime also requires a zero-delay grant.
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE)
     assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB
 
 
@@ -539,6 +563,7 @@ async def test_shield_carrier_fee_payer_requires_account_policy_for_pq_real():
     """
     substrate = FakeSubstrate()
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE)
     # PQ-required real (ML-DSA); classical ALICE fails AccountPolicy.
     substrate.seed(
         "HashedAccounts", "MlDsaAccounts", [BOB], {"descriptor": b"\x02\x05" + b"\x00" * 64}
@@ -559,6 +584,7 @@ async def test_shield_carrier_fee_payer_honors_mldsa65_commitment_as_pq():
     """
     substrate = FakeSubstrate()
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE)
     mldsa = {"alg": "MlDsa65", "hash": "0x" + "ab" * 32}
     p384 = {"alg": "P384Rolling", "hash": "0x" + "cd" * 32}
     # Rolling ECC commitment only → Committed floor; classical ALICE fails.
@@ -580,6 +606,7 @@ async def test_shield_carrier_fee_payer_propagates_policy_read_failures():
     """Failed PQ/policy reads must not be treated as absent (unrestricted) storage."""
     substrate = FakeSubstrate()
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE)
     original_exists = substrate.storage_exists
 
     async def exists(module, storage, params=None, block_hash=None):
@@ -593,9 +620,10 @@ async def test_shield_carrier_fee_payer_propagates_policy_read_failures():
 
 
 async def test_shield_carrier_fee_payer_pins_all_reads_to_one_block():
-    """Consent and AccountPolicy lookups must share one block hash."""
+    """Consent, AccountPolicy, and Proxies lookups must share one block hash."""
     substrate = FakeSubstrate()
     substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE)
     pin = "0x" + "ab" * 32
     seen: list[str | None] = []
     original_exists = substrate.storage_exists
@@ -616,3 +644,21 @@ async def test_shield_carrier_fee_payer_pins_all_reads_to_one_block():
     )
     assert seen
     assert all(hash_ == pin for hash_ in seen)
+
+
+async def test_shield_carrier_fee_payer_requires_zero_delay_proxy():
+    """Delayed proxy grants never redirect the carrier fee (runtime delay gate)."""
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE, delay=1)
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+
+
+async def test_shield_carrier_fee_payer_rejects_weights_proxy_type():
+    """Weights/Validate never receive the universal submit_encrypted grant."""
+    substrate = FakeSubstrate()
+    substrate.seed("Proxy", "RealPaysFeeConsentV1", [BOB, ALICE], ())
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE, proxy_type="Weights")
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == ALICE
+    seed_zero_delay_proxy(substrate, real=BOB, delegate=ALICE, proxy_type="NonTransfer")
+    assert await shield_carrier_fee_payer(substrate, real=BOB, delegate=ALICE) == BOB

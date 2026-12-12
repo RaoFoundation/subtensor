@@ -141,30 +141,31 @@ impl<T: Config> Pallet<T> {
                 Self::end_set(opened_at) == window && Self::ends_from(side, opened_at) <= now
             };
             match side {
-                Side::Short => {
-                    if let Some(pos) = Positions::<T>::get(netuid, who)
-                        && is_due(pos.opened_at)
-                    {
+                Side::Short => match Positions::<T>::get(netuid, who) {
+                    Some(pos) if is_due(pos.opened_at) => {
                         Self::take_fired(lane, &entry);
                         Self::expire_short(netuid, who, pos, now, &lending);
                     }
-                }
-                Side::Long => {
-                    if let Some(pos) = LongPositions::<T>::get(netuid, who)
-                        && is_due(pos.opened_at)
-                    {
+                    // Position already gone: drop the orphan end row (and its ticket).
+                    None => Self::take_fired(lane, &entry),
+                    Some(_) => {}
+                },
+                Side::Long => match LongPositions::<T>::get(netuid, who) {
+                    Some(pos) if is_due(pos.opened_at) => {
                         Self::take_fired(lane, &entry);
                         Self::expire_long(netuid, who, pos, now, &lending);
                     }
-                }
-                Side::BuyLong => {
-                    if let Some(pos) = crate::BuyLongPositions::<T>::get(netuid, who)
-                        && is_due(pos.opened_at)
-                    {
+                    None => Self::take_fired(lane, &entry),
+                    Some(_) => {}
+                },
+                Side::BuyLong => match crate::BuyLongPositions::<T>::get(netuid, who) {
+                    Some(pos) if is_due(pos.opened_at) => {
                         Self::take_fired(lane, &entry);
                         Self::expire_buy_long(netuid, who, pos, now, &lending);
                     }
-                }
+                    None => Self::take_fired(lane, &entry),
+                    Some(_) => {}
+                },
             }
         }
         expired

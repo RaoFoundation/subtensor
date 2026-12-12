@@ -18,8 +18,10 @@ use sp_runtime::{BuildStorage, DispatchError};
 use super::{mock::*, setup::*};
 use crate::{
     Error, Event, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, ShortParamsStore, migrations,
+    LongParamsStore, Schedule, ScheduleTicket, ShortParamsStore, migrations,
     params::{LendingParams, LongParams, ShortParams},
+    schedule::Lane,
+    types::Side,
 };
 
 fn lending() -> LendingParams {
@@ -315,6 +317,47 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
         assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
         // The migration records the latest layout (ScheduleTicket backfill) at version 5.
+        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
+    });
+}
+
+/// Karl-era intermediate testnets that already stamped storage v5 without a
+/// ScheduleTicket backfill must still get tickets on the next upgrade.
+#[test]
+fn schedule_ticket_backfill_runs_even_when_already_at_v5() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let pos = position(alice(), netuid).unwrap();
+        // Drop the ticket while leaving the Schedule row — the Karl-era gap.
+        ScheduleTicket::<Test>::remove((Lane::Charge, Side::Short, netuid, alice()));
+        ScheduleTicket::<Test>::remove((Lane::ShortEnd, Side::Short, netuid, alice()));
+        assert!(!ScheduleTicket::<Test>::contains_key((
+            Lane::Charge,
+            Side::Short,
+            netuid,
+            alice()
+        )));
+        // Pretend Karl already advanced the pallet to v5.
+        StorageVersion::new(5).put::<Lending>();
+        Lending::on_runtime_upgrade();
+        assert!(
+            ScheduleTicket::<Test>::contains_key((Lane::Charge, Side::Short, netuid, alice())),
+            "idempotent backfill must restore the charge ticket"
+        );
+        assert!(
+            ScheduleTicket::<Test>::contains_key((Lane::ShortEnd, Side::Short, netuid, alice())),
+            "idempotent backfill must restore the end ticket"
+        );
+        let (window, place) =
+            ScheduleTicket::<Test>::get((Lane::Charge, Side::Short, netuid, alice())).unwrap();
+        assert_eq!(u64::from_be_bytes(window), pos.charge_by);
+        assert!(Schedule::<Test>::contains_key((
+            Lane::Charge,
+            window,
+            place,
+            (Side::Short, netuid, alice())
+        )));
         assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
     });
 }

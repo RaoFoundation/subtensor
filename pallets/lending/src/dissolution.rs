@@ -159,13 +159,14 @@ impl<T: Config> Pallet<T> {
                 weight(count)
             }
         };
-        // Two empty prefixes and the two settlement-average reads; eight removals,
-        // including the empty outstanding book and both averages. When a long exists,
-        // two reads select the count of the pool's own alpha.
+        // Two empty prefixes and the two settlement-average reads; twelve map
+        // removals in [`Self::drop_subnet_records`] (outstanding, residual, proceeds,
+        // lift totals, settle/slow prices, collateral total, block-start pools, …).
+        // When a long exists, two reads select the count of the pool's own alpha.
         T::DbWeight::get()
             .reads_writes(
                 4u64.saturating_add(u64::from(done.longs > 0).saturating_mul(2)),
-                8,
+                12,
             )
             .saturating_add(part(
                 done.shorts,
