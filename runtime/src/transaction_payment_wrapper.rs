@@ -29,8 +29,9 @@ type AccountIdOf<T> = <T as frame_system::Config>::AccountId;
 type LookupOf<T> = <T as frame_system::Config>::Lookup;
 
 const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
-/// Bound on `Utility::{batch,batch_all,force_batch}` nesting when fee sponsorship
-/// re-applies a proxy type filter to children (mirrors dispatch's recursive filter).
+/// Bound on nested `Utility` wrappers when fee sponsorship re-applies a proxy
+/// type filter to children (batches and `as_derivative` / `if_else` /
+/// `with_weight`; mirrors dispatch's recursive filter).
 const MAX_FEE_SPONSORSHIP_BATCH_DEPTH: u32 = 4;
 
 /// Runtime-supplied policy: which calls have their fee charged to the signing
@@ -216,10 +217,11 @@ where
 }
 
 /// Re-apply `proxy_type`'s dispatch filter to `call` and, when `call` is a
-/// utility batch, to every child (bounded). Recipient-guard allow-lists admit
+/// utility wrapper, to every child (bounded). Recipient-guard allow-lists admit
 /// `batch_all` by variant while dispatch still filters each child; fee
-/// sponsorship must do the same or a restricted delegate can bill `real` for a
-/// batch whose children fail with `CallFiltered`.
+/// sponsorship must do the same for batches and for `as_derivative` /
+/// `if_else` / `with_weight`, or a restricted delegate can bill `real` for a
+/// wrapper whose children fail with `CallFiltered`.
 fn proxy_type_allows_call_tree<T>(
     proxy_type: &T::ProxyType,
     call: &RuntimeCallOf<T>,
@@ -245,6 +247,19 @@ where
             let child: &RuntimeCallOf<T> = child.into_ref();
             proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
         }),
+        Some(
+            pallet_utility::Call::as_derivative { call: child, .. }
+            | pallet_utility::Call::with_weight { call: child, .. },
+        ) => {
+            let child: &RuntimeCallOf<T> = child.as_ref().into_ref();
+            proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
+        }
+        Some(pallet_utility::Call::if_else { main, fallback }) => {
+            let main: &RuntimeCallOf<T> = main.as_ref().into_ref();
+            let fallback: &RuntimeCallOf<T> = fallback.as_ref().into_ref();
+            proxy_type_allows_call_tree::<T>(proxy_type, main, depth.saturating_add(1))
+                && proxy_type_allows_call_tree::<T>(proxy_type, fallback, depth.saturating_add(1))
+        }
         _ => true,
     }
 }
@@ -385,9 +400,7 @@ where
                 if shared_force.as_ref() != Some(&force_proxy_type) {
                     return None;
                 }
-                let Some(shared) = shared_proxy_type.as_ref() else {
-                    return None;
-                };
+                let shared = shared_proxy_type.as_ref()?;
                 if !proxy_type_allows_call_tree::<T>(shared, proxied_call, 0) {
                     return None;
                 }
@@ -768,6 +781,35 @@ mod tests {
 
     fn force_batch_call(calls: Vec<RuntimeCall>) -> RuntimeCall {
         RuntimeCall::Utility(pallet_utility::Call::force_batch { calls })
+    }
+
+    fn as_derivative_call(index: u16, inner: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::as_derivative {
+            index,
+            call: Box::new(inner),
+        })
+    }
+
+    fn if_else_call(main: RuntimeCall, fallback: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::if_else {
+            main: Box::new(main),
+            fallback: Box::new(fallback),
+        })
+    }
+
+    fn with_weight_call(inner: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::with_weight {
+            call: Box::new(inner),
+            weight: frame_support::weights::Weight::from_parts(1, 1),
+        })
+    }
+
+    fn call_transfer() -> RuntimeCall {
+        use sp_runtime::MultiAddress;
+        RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: MultiAddress::Id(other()),
+            value: 1u64.into(),
+        })
     }
 
     /// First-spend deposit ceiling: `batch_all([check_registration_deposit, inner])`.
@@ -1627,6 +1669,43 @@ mod tests {
             enable_real_pays_fee(&real_a(), &signer());
 
             let call = proxy_call(real_a(), batch_all_call(vec![call_remark()]));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn non_transfer_as_derivative_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            // NonTransfer admits Utility::as_derivative but not Balances transfers.
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), as_derivative_call(0, call_transfer()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn non_transfer_if_else_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), if_else_call(call_remark(), call_transfer()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn non_transfer_with_weight_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), with_weight_call(call_transfer()));
             let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
             assert_eq!(fee_payer(&val), signer());
         });

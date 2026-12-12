@@ -2543,9 +2543,68 @@ fn test_seed_basket_sell_cap_v2_includes_pending() {
             expected
         );
         assert_eq!(SubnetBasketLiveAlpha::<Test>::get(fund.netuid_a), expected);
+        // No prior R: pin to the (zero) live rate, not a hard-coded 0 that would
+        // diverge if SubnetBasketSellRate were non-zero.
         assert_eq!(
             BasketSellRateLast::<Test>::get(fund.hotkey, fund.netuid_a),
-            U64F64::from_num(0)
+            SubnetBasketSellRate::<Test>::get(fund.netuid_a)
+        );
+    });
+}
+
+/// v1 → v2 with R already advanced must pin R_last to that R so settle does not
+/// double-bank live × R on top of allowance banked under v1.
+// PROTECTED_REGRESSION: sell-cap v2 must not reset R_last to 0 when R > 0; changes require explicit human approval.
+#[test]
+fn test_seed_basket_sell_cap_v2_pins_r_last_when_rate_already_advanced() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        reset_subnet_sell_rate(fund.netuid_a);
+        clear_fund_sell_unlock(&fund.hotkey, fund.netuid_a);
+
+        let inflation = 40_000_000_000u64;
+        accrue_sell_unlock(fund.netuid_a, inflation);
+        let banked_before =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, fund.netuid_a)
+                .to_u64();
+        assert!(banked_before > 0);
+        let r = SubnetBasketSellRate::<Test>::get(fund.netuid_a);
+        assert!(r > U64F64::from_num(0));
+        let live = BasketLiveAlpha::<Test>::get(fund.hotkey, fund.netuid_a);
+        assert!(live > 0);
+
+        // Simulate a post-v1 state: live watermarks wiped / escrow-only total, but
+        // banked allowance and the advanced subnet rate remain.
+        BasketLiveAlpha::<Test>::remove(fund.hotkey, fund.netuid_a);
+        BasketSellRateLast::<Test>::insert(fund.hotkey, fund.netuid_a, U64F64::from_num(0));
+        SubnetBasketLiveAlpha::<Test>::insert(
+            fund.netuid_a,
+            SubtensorModule::basket_live_escrow_alpha(&fund.hotkey, fund.netuid_a),
+        );
+
+        let mig = b"seed_basket_sell_cap_v2".to_vec();
+        HasMigrationRun::<Test>::insert(&mig, false);
+        let _ = crate::migrations::migrate_seed_basket_sell_cap_v2::migrate_seed_basket_sell_cap_v2::<
+            Test,
+        >();
+        assert!(HasMigrationRun::<Test>::get(&mig));
+        assert_eq!(
+            BasketSellRateLast::<Test>::get(fund.hotkey, fund.netuid_a),
+            r,
+            "v2 must pin R_last to the live subnet rate"
+        );
+
+        let after =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&fund.hotkey, fund.netuid_a)
+                .to_u64();
+        let doubled = banked_before.saturating_mul(2);
+        assert!(
+            (after as i64 - banked_before as i64).unsigned_abs() <= 2,
+            "settle after v2 must keep ~banked {banked_before}, got {after} (buggy ~{doubled})"
+        );
+        assert!(
+            after + 2 < doubled,
+            "must not re-accrue live×R from a zero R_last after v2"
         );
     });
 }

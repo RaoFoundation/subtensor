@@ -21,6 +21,8 @@
 //! "is scheduled" stay O(1) after the ticket-lookup map was added. Without this, open
 //! positions scheduled before the upgrade would keep a `Schedule` row the new code cannot
 //! find by key. Contiguous after Karl's excess-burn v5 was reverted from release-505.
+//! The ticket backfill always runs (idempotent) so Karl-era intermediate testnets that
+//! already stamped v5 without tickets still recover on the next upgrade.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
@@ -206,12 +208,13 @@ pub fn initialize<T: Config>() -> Weight {
     let (lift_read, lift_written) = migrate_short_lift_total::<T>();
     reads = reads.saturating_add(lift_read);
     writes = writes.saturating_add(lift_written);
-    // Backfill ticket lookups while the on-chain layout is still below v5.
-    if StorageVersion::get::<Pallet<T>>() < StorageVersion::new(5) {
-        let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
-        reads = reads.saturating_add(ticket_read);
-        writes = writes.saturating_add(ticket_written);
-    }
+    // Always backfill ticket lookups. Chains that already reached v5 under
+    // Karl's removed excess-burn migration skipped this step; re-running is
+    // idempotent (same `(window, place)` for each Schedule key) and is what
+    // the clean `main` → 505 path needs when coming from below v5.
+    let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
+    reads = reads.saturating_add(ticket_read);
+    writes = writes.saturating_add(ticket_written);
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,

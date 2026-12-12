@@ -954,6 +954,15 @@ fn test_pending_emission() {
         let root_sell_flag = SubtensorModule::get_network_root_sell_flag(&[netuid]);
         assert!(root_sell_flag, "Root sell flag should be true");
 
+        // Root's share is computed after this block's alpha is minted into
+        // `SubnetAlphaOut`. Pin issuance so post-mint A ≈ 3× root TAO:
+        // root_prop = 1/(1+3) = 0.25, root_share = V0·0.25 = 0.125 of emission.
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1));
+        SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(2_000_000_000));
+        PendingServerEmission::<Test>::insert(netuid, AlphaBalance::ZERO);
+        PendingValidatorEmission::<Test>::insert(netuid, AlphaBalance::ZERO);
+        PendingRootAlphaDivs::<Test>::insert(netuid, AlphaBalance::ZERO);
+
         SubtensorModule::run_coinbase(SubtensorModule::mint_tao(0.into()));
         // 1 TAO / ( 1 + 3 ) = 0.25 * 1 / 2 = 125000000
 
