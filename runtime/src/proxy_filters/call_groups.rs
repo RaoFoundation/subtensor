@@ -731,7 +731,8 @@ call_filter_group!(
 // Residual pallet-subtensor calls that no proxy needs to grant on their own:
 // delegate-take, alpha preferences, childkey admin, account association,
 // tempo control, voting power, root-claim admin, and lease teardown.
-// Nothing here moves, locks or destroys value.
+// `terminate_lease` stays here for proxy compatibility. It moves lease funds,
+// so the EC freeze blocks it explicitly.
 call_filter_group!(
     SubtensorCommonCalls,
     [
