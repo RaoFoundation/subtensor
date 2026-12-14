@@ -7,6 +7,7 @@
 #
 # Usage: CI_SEED=<seed-or-mnemonic> python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -121,12 +122,30 @@ async def main() -> None:
 
         print(f"Submitting multi-sig proposal on behalf of {multisig_address}...", flush=True)
 
-        def on_in_block(_in_result, in_report) -> None:
-            block_hash = in_report.block_hash
-            block_height = int(in_report.block_number)
-            extrinsic_index = int(in_report.extrinsic_idx)
-
+        async def on_in_block(block_hash: str, extrinsic_hash: str) -> None:
             print(f"Transaction included at blockHash: {block_hash}", flush=True)
+
+            session = client._substrate.raw._session
+            block = await session.request("chain_getBlock", [block_hash])
+            extrinsics = ((block or {}).get("block") or {}).get("extrinsics") or []
+            extrinsic_index = next(
+                (
+                    idx
+                    for idx, ext_hex in enumerate(extrinsics)
+                    if "0x"
+                    + hashlib.blake2b(
+                        bytes.fromhex(ext_hex.removeprefix("0x")), digest_size=32
+                    ).hexdigest()
+                    == extrinsic_hash
+                ),
+                -1,
+            )
+
+            header = ((block or {}).get("block") or {}).get("header")
+            if not isinstance(header, dict):
+                header = await session.request("chain_getHeader", [block_hash])
+            block_height = int(header["number"], 16)
+
             print(f"Extrinsic index for timepoint: {extrinsic_index}", flush=True)
             print(f"Block height: {block_height}", flush=True)
 
@@ -202,13 +221,13 @@ blob artifact provided by the CI.
                         f"extrinsic_index={extrinsic_index}\n"
                     )
 
-        final_result, _final_report = await submit_and_watch(
+        finalized_hash = await submit_and_watch(
             client,
             multisig_proposal,
             signer,
             on_in_block=on_in_block,
         )
-        print(f"Transaction finalized at blockHash {final_result.block_hash}", flush=True)
+        print(f"Transaction finalized at blockHash {finalized_hash}", flush=True)
 
 
 asyncio.run(main())

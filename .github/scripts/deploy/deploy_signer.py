@@ -5,9 +5,8 @@ import os
 import sys
 from typing import Any, Awaitable, Callable, NoReturn, Optional
 
-from bittensor import storage
+from bittensor import constants, storage
 from bittensor._transport.errors import StorageFunctionNotFound, SubstrateRequestException
-from bittensor._transport.extrinsics import watch_status_block
 from bittensor.pq_migration import (
     _PQ_VERSION,
     SUDO_PQ_SCHEMES,
@@ -17,8 +16,14 @@ from bittensor.pq_migration import (
     public_bytes,
     ss58_decode,
 )
-from bittensor.settings import DEFAULT_ERA_PERIOD
 from bittensor.sp_core import CRYPTO_SR25519, Keypair
+
+# Match @polkadot/api-derive tx/signingInfo defaults and Result.js status handling.
+_FALLBACK_MAX_HASH_COUNT = 250
+_FALLBACK_PERIOD_MS = 6_000
+_MAX_FINALITY_LAG = 5
+_MORTAL_PERIOD_MS = 5 * 60 * 1000
+_FATAL_WATCH_STATUSES = ("usurped", "finalitytimeout", "dropped", "invalid")
 
 
 class MnemonicPqSigner(PqMigrationSigner):
@@ -129,23 +134,91 @@ async def resolve_signer(
     return MnemonicPqSigner(key, account, scheme), f"{scheme} PQ ({seed_env})"
 
 
+async def _polkadotjs_mortal_era(client) -> dict[str, Any]:
+    """Compute mortal length and checkpoint header matching PolkadotJS signingInfo."""
+    expected = await client.constant(("Babe", "ExpectedBlockTime"))
+    slot = await client.constant(constants.Aura.SlotDuration)
+    minimum = await client.constant(constants.Timestamp.MinimumPeriod)
+    raw_period = (
+        expected
+        if expected is not None
+        else (slot if slot is not None else (int(minimum) * 2 if minimum is not None else None))
+    )
+    block_period_ms = (
+        int(raw_period) if raw_period is not None and int(raw_period) > 0 else _FALLBACK_PERIOD_MS
+    )
+
+    raw_hash_count = await client.constant(constants.System.BlockHashCount)
+    hash_count = (
+        int(raw_hash_count)
+        if raw_hash_count is not None and int(raw_hash_count) > 0
+        else _FALLBACK_MAX_HASH_COUNT
+    )
+    mortal_length = min(hash_count, (_MORTAL_PERIOD_MS // block_period_ms) + _MAX_FINALITY_LAG)
+
+    session = client._substrate.raw._session
+    best = await session.request("chain_getHeader", [])
+    parent_hash = best.get("parentHash") if isinstance(best, dict) else None
+    current_hdr = None
+    current_hash = None
+    if (
+        isinstance(parent_hash, str)
+        and parent_hash.startswith("0x")
+        and any(c != "0" for c in parent_hash[2:])
+    ):
+        try:
+            parent_hdr = await session.request("chain_getHeader", [parent_hash])
+        except Exception:
+            parent_hdr = None
+        if isinstance(parent_hdr, dict):
+            current_hdr = parent_hdr
+            current_hash = parent_hash
+    if current_hdr is None:
+        current_hdr = best
+    current_num = int(current_hdr["number"], 16)
+    if current_hash is None:
+        current_hash = await session.request("chain_getBlockHash", [current_num])
+
+    finalized_num = None
+    finalized_hash = None
+    try:
+        fin_hash = await session.request("chain_getFinalizedHead", [])
+        fin_hdr = await session.request("chain_getHeader", [fin_hash]) if fin_hash else None
+        if isinstance(fin_hdr, dict):
+            finalized_num = int(fin_hdr["number"], 16)
+            finalized_hash = fin_hash
+    except Exception:
+        finalized_num = None
+        finalized_hash = None
+
+    if (
+        finalized_hash is None
+        or finalized_num is None
+        or (current_num - finalized_num) > _MAX_FINALITY_LAG
+    ):
+        checkpoint_num, checkpoint_hash = current_num, current_hash
+    else:
+        checkpoint_num, checkpoint_hash = finalized_num, finalized_hash
+
+    return {
+        "period": mortal_length,
+        "current": checkpoint_num,
+        "birth_hash": checkpoint_hash,
+    }
+
+
 async def submit_and_watch(
     client,
     call: Any,
     signer: Any,
     *,
-    period: int = DEFAULT_ERA_PERIOD,
-    on_in_block: Optional[Callable[[Any, Any], Awaitable[None] | None]] = None,
-):
-    """Submit ``call``, run ``on_in_block`` on inclusion, and wait for finalization."""
+    on_in_block: Optional[Callable[[str, str], Awaitable[None] | None]] = None,
+) -> str:
+    """Submit ``call`` with PolkadotJS mortality, run ``on_in_block`` on inclusion, wait finality."""
     composed = await client.compose(call)
-    substrate = client._substrate
-    raw = substrate.raw
-    extrinsic = await raw.create_signed_extrinsic(
-        composed,
-        signer,
-        era={"period": period},
-    )
+    raw = client._substrate.raw
+    era = await _polkadotjs_mortal_era(client)
+    extrinsic = await raw.create_signed_extrinsic(composed, signer, era=era)
     try:
         subscription = await raw._session.subscribe(
             "author_submitAndWatchExtrinsic",
@@ -155,55 +228,44 @@ async def submit_and_watch(
     except SubstrateRequestException as error:
         fail(f"Transaction failed with error: {error}")
 
-    in_block_seen = False
     finalized_hash: Optional[str] = None
     try:
         async for update in subscription:
             status = update["result"]
             print(f"Current status is {status}", flush=True)
 
-            try:
-                finalized_hit = watch_status_block(
-                    status, wait_for_inclusion=False, wait_for_finalization=True
-                )
-            except SubstrateRequestException as error:
-                fail(f"Transaction failed with error: {error}")
+            normalized = (
+                {status.lower(): None}
+                if isinstance(status, str)
+                else {str(key).lower(): value for key, value in status.items()}
+            )
 
-            if finalized_hit is not None:
-                finalized_hash = finalized_hit[0]
+            if any(fatal in normalized for fatal in _FATAL_WATCH_STATUSES):
+                fail(f"Transaction failed with error: {status}")
+
+            if "retracted" in normalized:
+                print(
+                    f"Warning: extrinsic retracted from block {normalized['retracted']}; "
+                    "continuing to watch",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+
+            if "inblock" in normalized:
+                if on_in_block is not None:
+                    maybe_coro = on_in_block(normalized["inblock"], extrinsic.extrinsic_hash)
+                    if inspect.isawaitable(maybe_coro):
+                        await maybe_coro
+                continue
+
+            if "finalized" in normalized:
+                finalized_hash = normalized["finalized"]
                 break
-
-            if not in_block_seen:
-                in_block_hit = watch_status_block(
-                    status, wait_for_inclusion=True, wait_for_finalization=False
-                )
-                if in_block_hit is not None:
-                    in_block_hash = in_block_hit[0]
-                    in_report = await raw.resolve_extrinsic(
-                        extrinsic.extrinsic_hash, in_block_hash, finalized=False
-                    )
-                    in_result = substrate._result_from_report(in_report, True)
-                    if not in_result.success:
-                        fail(f"Transaction failed with error: {in_result.message}")
-                    if on_in_block is not None:
-                        maybe_coro = on_in_block(in_result, in_report)
-                        if inspect.isawaitable(maybe_coro):
-                            await maybe_coro
-                    in_block_seen = True
     finally:
         await subscription.unsubscribe()
 
     if finalized_hash is None:
         fail(f"Extrinsic watch for {extrinsic.extrinsic_hash} ended without reaching finalization")
 
-    final_report = await raw.resolve_extrinsic(
-        extrinsic.extrinsic_hash, finalized_hash, finalized=True
-    )
-    final_result = substrate._result_from_report(final_report, True)
-    if not final_result.success:
-        fail(f"Transaction failed with error: {final_result.message}")
-    if not in_block_seen and on_in_block is not None:
-        maybe_coro = on_in_block(final_result, final_report)
-        if inspect.isawaitable(maybe_coro):
-            await maybe_coro
-    return final_result, final_report
+    return finalized_hash

@@ -76,17 +76,17 @@ async def main(js_output: bool, ws_url: str, wasm_path: str) -> None:
             print(f"Transaction finalized at blockHash {result.block_hash}")
             return
 
-        def on_in_block(in_result, _report) -> None:
-            print(f"Transaction included at blockHash {in_result.block_hash}", flush=True)
+        def on_in_block(block_hash: str, _extrinsic_hash: str) -> None:
+            print(f"Transaction included at blockHash {block_hash}", flush=True)
 
-        result, final_report = await submit_and_watch(
+        finalized_hash = await submit_and_watch(
             client,
             sudo_call,
             signer,
             on_in_block=on_in_block,
         )
-        print(f"Transaction finalized at blockHash {result.block_hash}", flush=True)
-        spec_version_after = await (await client.at(final_report.block_number)).spec_version()
+        print(f"Transaction finalized at blockHash {finalized_hash}", flush=True)
+        spec_version_after = await client._substrate.spec_version(finalized_hash)
         print(f"Spec version after: {spec_version_after}")
 
 
