@@ -9,13 +9,14 @@ import sys
 
 from bittensor import Client, calls, storage
 
-from deploy_signer import fail, resolve_signer
+from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
 
 
 async def main() -> None:
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 3 or not sys.argv[1] or not sys.argv[2]:
         fail("Usage: DEPLOY_SEED=<seed> python deploy-wasm-pq.py <wsUrl> <wasmPath>")
     ws_url, wasm_path = sys.argv[1], sys.argv[2]
+    require_seed("DEPLOY_SEED")
 
     async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:
         sudo = await client.query(storage.Sudo.Key)
@@ -31,7 +32,7 @@ async def main() -> None:
         print(f"Signing as Sudo {sudo} via {mode}")
 
         account = await client.query(storage.System.Account, [sudo])
-        balance = ((account or {}).get("data") or {}).get("free", 0)
+        balance = int(((account or {}).get("data") or {}).get("free", 0))
         print(f"Balance of {sudo}: {balance}")
         if not balance:
             fail(
@@ -50,16 +51,19 @@ async def main() -> None:
                 call=set_code, weight={"ref_time": 0, "proof_size": 0}
             )
         )
-        result = await client.submit_call(
+
+        def on_in_block(in_result, _report) -> None:
+            print(f"Transaction included at blockHash {in_result.block_hash}", flush=True)
+
+        result = await submit_and_watch(
+            client,
             calls.Sudo.sudo(call=unchecked),
             signer,
-            shielded=False,
-            wait_for_inclusion=True,
-            wait_for_finalization=True,
+            on_in_block=on_in_block,
         )
-        if not result.success:
-            fail(f"Transaction failed with error: {result.message}")
-        print(f"Transaction finalized at blockHash {result.block_hash}")
+        print(f"Transaction finalized at blockHash {result.block_hash}", flush=True)
+        spec_version_after = await client._substrate.spec_version(result.block_hash)
+        print(f"Spec version after: {spec_version_after}")
 
 
 asyncio.run(main())

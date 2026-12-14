@@ -15,7 +15,7 @@ from typing import Any
 from bittensor import Client, calls, constants, storage
 from bittensor.pq_migration import ss58_decode
 
-from deploy_signer import fail, resolve_signer
+from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
 
 # Public mainnet CI member of the 2-of-2 deployment multisig (.github/scripts/deploy/README.md).
 MAINNET_CI_ADDRESS = "5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej"
@@ -28,14 +28,15 @@ def _proxy_type_name(raw_proxy_type: Any) -> str:
 
 
 async def main() -> None:
-    if len(sys.argv) not in (3, 4):
+    if len(sys.argv) not in (3, 4) or not sys.argv[1] or not sys.argv[2]:
         fail(
             "Usage: CI_SEED=<seed> "
             "python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]"
         )
     ws_url = sys.argv[1]
     wasm_path = sys.argv[2]
-    blob_file_path = sys.argv[3] if len(sys.argv) > 3 else "./proxy_proxy_blob.hex"
+    blob_file_path = (sys.argv[3] if len(sys.argv) > 3 else "") or "./proxy_proxy_blob.hex"
+    require_seed("CI_SEED")
 
     ci_address = MAINNET_CI_ADDRESS
     print(f"CI key address (fee payer + multisig depositor): {ci_address}")
@@ -119,29 +120,18 @@ async def main() -> None:
             max_weight={"ref_time": 50_000_000_000, "proof_size": 0},
         )
 
-        print(f"Submitting multi-sig proposal on behalf of {multisig_address}...")
-        result = await client.submit_call(
-            multisig_proposal,
-            signer,
-            shielded=False,
-            wait_for_inclusion=True,
-            wait_for_finalization=True,
-        )
-        if not result.success:
-            fail(f"Transaction failed with error: {result.message}")
-        if not result.block_hash or not result.extrinsic_id:
-            fail("Transaction succeeded without block hash or extrinsic ID")
+        print(f"Submitting multi-sig proposal on behalf of {multisig_address}...", flush=True)
 
-        block_hash = result.block_hash
-        height_str, index_str = result.extrinsic_id.split("-", 1)
-        block_height = int(height_str)
-        extrinsic_index = int(index_str)
+        def on_in_block(_in_result, in_report) -> None:
+            block_hash = in_report.block_hash
+            block_height = int(in_report.block_number)
+            extrinsic_index = int(in_report.extrinsic_idx)
 
-        print(f"Transaction finalized at blockHash: {block_hash}")
-        print(f"Extrinsic index for timepoint: {extrinsic_index}")
-        print(f"Block height: {block_height}")
+            print(f"Transaction included at blockHash: {block_hash}", flush=True)
+            print(f"Extrinsic index for timepoint: {extrinsic_index}", flush=True)
+            print(f"Block height: {block_height}", flush=True)
 
-        summary = f"""
+            summary = f"""
 ## Multi-sig Transaction Details
 
 | **Name** | **Value** |
@@ -186,32 +176,40 @@ blob artifact provided by the CI.
 5. If everything worked, spec version will bump.
 """
 
-        step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if step_summary:
-            with open(step_summary, "a") as handle:
-                handle.write(summary)
+            step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if step_summary:
+                with open(step_summary, "a") as handle:
+                    handle.write(summary)
 
-        pending_release = {
-            "callHash": call_hash,
-            "blockHash": block_hash,
-            "blockHeight": block_height,
-            "extrinsicIndex": extrinsic_index,
-            "multisigAddress": multisig_address,
-            "ciAddress": ci_address,
-            "sudoKey": sudo_key,
-            "specVersionBefore": spec_version_before,
-        }
-        with open("pending-release.json", "w") as handle:
-            json.dump(pending_release, handle, indent=2)
+            pending_release = {
+                "callHash": call_hash,
+                "blockHash": block_hash,
+                "blockHeight": block_height,
+                "extrinsicIndex": extrinsic_index,
+                "multisigAddress": multisig_address,
+                "ciAddress": ci_address,
+                "sudoKey": sudo_key,
+                "specVersionBefore": spec_version_before,
+            }
+            with open("pending-release.json", "w") as handle:
+                json.dump(pending_release, handle, indent=2)
 
-        github_output = os.environ.get("GITHUB_OUTPUT")
-        if github_output:
-            with open(github_output, "a") as handle:
-                handle.write(
-                    f"call_hash={call_hash}\n"
-                    f"block_height={block_height}\n"
-                    f"extrinsic_index={extrinsic_index}\n"
-                )
+            github_output = os.environ.get("GITHUB_OUTPUT")
+            if github_output:
+                with open(github_output, "a") as handle:
+                    handle.write(
+                        f"call_hash={call_hash}\n"
+                        f"block_height={block_height}\n"
+                        f"extrinsic_index={extrinsic_index}\n"
+                    )
+
+        final_result = await submit_and_watch(
+            client,
+            multisig_proposal,
+            signer,
+            on_in_block=on_in_block,
+        )
+        print(f"Transaction finalized at blockHash {final_result.block_hash}", flush=True)
 
 
 asyncio.run(main())
