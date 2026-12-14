@@ -54,8 +54,7 @@ use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
     LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
     ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore, ShortSettleAlpha,
-    ShortSettlePrice,
-    ShortYieldPerRootProportion,
+    ShortSettlePrice, ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
