@@ -72,11 +72,8 @@
                 },
                 {
                     "name": "zombienet_shield_d",
-                    "files": [
-                        "suites/zombienet_shield/02-edge-cases.test.ts",
-                        "suites/zombienet_shield/05-proxied-carrier.test.ts"
-                    ],
-                    "maxConcurrency": 2
+                    "files": ["suites/zombienet_shield/05-proxied-carrier.test.ts"],
+                    "maxConcurrency": 4
                 },
                 {
                     "name": "zombienet_shield_e",
@@ -87,6 +84,11 @@
                     "name": "zombienet_shield_f",
                     "files": ["suites/zombienet_shield/01-scaling.test.ts"],
                     "maxConcurrency": 6
+                },
+                {
+                    "name": "zombienet_shield_g",
+                    "files": ["suites/zombienet_shield/02-edge-cases.test.ts"],
+                    "maxConcurrency": 2
                 }
             ]
         }
