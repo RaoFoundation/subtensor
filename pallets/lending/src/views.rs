@@ -72,7 +72,7 @@ pub struct MarketView {
     pub short_proceeds_total: u64,
     /// The largest proceeds one more short can add under the open-interest cap, in rao TAO:
     /// `p` with `total + p <= share * (pool_tao - p)` for a minted short and
-    /// `total + 2p <= share * (pool_tao - p)` for a lift-funded one, whose lift `L` counts
+    /// `total + 2p <= share * (pool_tao - 2p)` for a lift-funded one, whose lift `L` counts
     /// with its proceeds and is at least `p`. The kind is the one `ShortFunding` gives the
     /// next open. The swap fee of the sale lowers it a little further. `total` is open
     /// shorts' `P + L` plus shorts closed earlier in this block.
@@ -306,13 +306,13 @@ impl<T: Config> Pallet<T> {
 
     /// The largest `x` one more position can take under a cap of `share_bps` of the pool
     /// TAO that is left after it, when the position adds `legs * x` to `total`:
-    /// `total + legs * x <= share * (pool_tao - x)`.
+    /// `total + legs * x <= share * (pool_tao - legs * x)`.
     fn cap_room(pool_tao: u64, total: u64, share_bps: u32, legs: u8) -> u64 {
         let share = u128::from(share_bps);
         share
             .saturating_mul(u128::from(pool_tao))
             .saturating_sub(BPS.saturating_mul(u128::from(total)))
-            .checked_div(BPS.saturating_mul(u128::from(legs)).saturating_add(share))
+            .checked_div(u128::from(legs).saturating_mul(BPS.saturating_add(share)))
             .and_then(|room| u64::try_from(room).ok())
             .unwrap_or(0)
     }

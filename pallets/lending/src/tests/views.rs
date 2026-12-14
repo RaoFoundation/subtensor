@@ -77,8 +77,8 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
         );
         assert!(empty.in_emission_set && !empty.is_dissolving);
         // The room under a 1% cap on the pool as a sale leaves it, for a lift-funded short
-        // that counts its lift with its proceeds: `T / 201`.
-        assert_eq!(empty.cap_room, POOL_TAO / 201);
+        // that counts its lift with its proceeds: `T / 202`.
+        assert_eq!(empty.cap_room, POOL_TAO / 202);
 
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
@@ -97,12 +97,12 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
         let room = view.cap_room;
         assert!(within_share(
             u128::from(counted + 2 * room),
-            view.pool_tao - room,
+            view.pool_tao - 2 * room,
             100
         ));
         assert!(!within_share(
             u128::from(counted + 2 * (room + 1)),
-            view.pool_tao - room - 1,
+            view.pool_tao - 2 * (room + 1),
             100
         ));
 
@@ -123,8 +123,8 @@ fn market_cap_room_is_the_room_of_the_funding_the_next_short_opens_with() {
         let netuid = lending_subnet();
         step_lending(1);
         let share = u128::from(ShortParamsStore::<Test>::get().max_short_share_bps);
-        // `P` with `legs * P <= share * (T - P)` on the empty book.
-        let formula = |legs: u128| (share * u128::from(POOL_TAO) / (legs * BPS + share)) as u64;
+        // `P` with `legs * P <= share * (T - legs * P)` on the empty book.
+        let formula = |legs: u128| (share * u128::from(POOL_TAO) / (legs * (BPS + share))) as u64;
         // The proceeds of the largest short the cap admits, by the quote.
         let largest_proceeds = || {
             let (mut low, mut high) = (Q, 8_000 * RAO);

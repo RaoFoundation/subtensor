@@ -572,7 +572,7 @@ impl<T: Config> Pallet<T> {
     /// pool: an open passes the pool of the start of the block, so neither the short's own
     /// sale nor a trade earlier in the same block moves what the short is held to. The cap
     /// counts each short's lifted TAO plus its proceeds (open shorts, shorts closed earlier
-    /// in this block, and this open) against that pool's TAO less the proceeds of this sale.
+    /// in this block, and this open) against `min(pool.tao, live_tao) - (P + L)`.
     pub(crate) fn fund_and_check(
         netuid: NetUid,
         kind: ShortKind,
@@ -583,6 +583,7 @@ impl<T: Config> Pallet<T> {
         pool: &Pool,
     ) -> Result<Sale, DispatchError> {
         ensure!(q > 0, Error::<T>::InvalidAmount);
+        let live_tao = SubnetTAO::<T>::get(netuid).to_u64();
         let (lifted_tao, proceeds) = match kind {
             ShortKind::Mint => {
                 let issued = pallet_subtensor::Pallet::<T>::get_alpha_issuance(netuid).to_u64();
@@ -599,10 +600,9 @@ impl<T: Config> Pallet<T> {
                 (0, proceeds.to_u64())
             }
             ShortKind::Lift => {
-                let pool_tao = SubnetTAO::<T>::get(netuid).to_u64();
                 let pool_alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
-                let lifted_tao = short_lifted_tao(q, pool_tao, pool_alpha)
-                    .filter(|lifted| *lifted > 0 && *lifted < pool_tao && q < pool_alpha)
+                let lifted_tao = short_lifted_tao(q, live_tao, pool_alpha)
+                    .filter(|lifted| *lifted > 0 && *lifted < live_tao && q < pool_alpha)
                     .ok_or(Error::<T>::InvalidAmount)?;
                 let proceeds = pallet_subtensor::Pallet::<T>::lending_lift_and_sell(
                     netuid,
@@ -618,7 +618,10 @@ impl<T: Config> Pallet<T> {
             notional >= lending.min_notional,
             Error::<T>::BelowMinNotional
         );
-        let pool_tao_after = pool.tao.saturating_sub(proceeds);
+        let pool_tao_after = pool
+            .tao
+            .min(live_tao)
+            .saturating_sub(proceeds.saturating_add(lifted_tao));
         let counted = Self::short_interest_counted(netuid, proceeds, lifted_tao);
         ensure!(
             within_share(counted, pool_tao_after, short.max_short_share_bps),

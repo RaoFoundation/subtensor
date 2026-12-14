@@ -685,3 +685,53 @@ fn the_price_impact_of_a_lift_funded_short_is_one_minus_f_squared() {
         assert!(lift < mint);
     }
 }
+
+#[test]
+fn a_lift_short_cannot_drain_the_pool_above_100_percent_cap() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        fund(&alice(), 500_000 * RAO);
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            crate::params::ShortParams {
+                max_short_share_bps: 20_000,
+                ..crate::ShortParamsStore::<Test>::get()
+            }
+        ));
+        for q in [
+            pool_alpha(netuid) * 99 / 100,
+            pool_alpha(netuid) * 995 / 1_000,
+        ] {
+            assert_noop!(
+                Lending::open_short(RuntimeOrigin::signed(alice()), netuid, q, 250_000 * RAO, 0),
+                crate::Error::<Test>::ShortInterestCapExceeded
+            );
+        }
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_same_block_dump_does_not_loosen_the_short_cap() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        step_lending(1);
+        assert_ok!(SubtensorModule::remove_stake(
+            RuntimeOrigin::signed(bob()),
+            long_hotkey(),
+            netuid,
+            subtensor_runtime_common::AlphaBalance::from(90_000 * RAO)
+        ));
+        assert_noop!(
+            Lending::open_short(
+                RuntimeOrigin::signed(alice()),
+                netuid,
+                3_000 * RAO,
+                2_000 * RAO,
+                0
+            ),
+            crate::Error::<Test>::ShortInterestCapExceeded
+        );
+        assert_invariants();
+    });
+}
