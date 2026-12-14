@@ -44,8 +44,13 @@ cat > "$tmp/bin/sccache" <<'EOF'
 case "${1:-}" in
   --stop-server) exit 0 ;;
   --start-server)
+    [[ -z "${MOCK_START_LOG:-}" ]] ||
+      printf '%s skip=%s\n' "${SCCACHE_MULTILEVEL_CHAIN:-single}" "${SCCACHE_SKIP_CACHE_CHECK:-false}" >>"$MOCK_START_LOG"
     [[ "${MOCK_START_FAIL:-false}" != true ]] || exit 1
-    if [[ "${MOCK_LOCAL_START_FAIL:-false}" == true && -n "${SCCACHE_MULTILEVEL_CHAIN:-}" ]]; then
+    if [[ "${MOCK_LOCAL_START_FAIL:-false}" == true && "${SCCACHE_MULTILEVEL_CHAIN:-}" == webdav,* ]]; then
+      exit 1
+    fi
+    if [[ "${MOCK_GHA_START_FAIL:-false}" == true && "${SCCACHE_GHA_ENABLED:-}" == true ]]; then
       exit 1
     fi
     exit 0
@@ -77,8 +82,11 @@ reset_outputs() {
   : > "$tmp/output"
   : > "$tmp/env"
   rm -f "$tmp/config.json"
-  unset MOCK_MMDS_FAIL MOCK_START_FAIL MOCK_LOCAL_START_FAIL SCCACHE_GHA_FALLBACK
-  unset SCCACHE_LOCAL_TIER_MODE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+  unset MOCK_MMDS_FAIL MOCK_START_FAIL MOCK_LOCAL_START_FAIL MOCK_GHA_START_FAIL MOCK_START_LOG
+  unset SCCACHE_GHA_FALLBACK SCCACHE_LOCAL_TIER_MODE SCCACHE_FORK_TIER_MODE
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+  # Hosted runners export these; the fork-tier cases set them explicitly.
+  unset GITHUB_ACTIONS ACTIONS_RESULTS_URL ACTIONS_RUNTIME_TOKEN
   export GITHUB_OUTPUT="$tmp/output"
   export GITHUB_ENV="$tmp/env"
   export GITHUB_EVENT_PATH="$tmp/event.json"
@@ -133,6 +141,11 @@ assert_contains "$tmp/env" 'SCCACHE_LOCAL_TIER=true'
 assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN=webdav,s3'
 assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=ignore'
 assert_contains "$tmp/env" 'SCCACHE_WEBDAV_ENDPOINT=http://192.168.128.1:8092'
+assert_contains "$tmp/env" 'SCCACHE_WEBDAV_RW_MODE=READ_ONLY'
+assert_contains "$tmp/env" 'SCCACHE_S3_RW_MODE=READ_ONLY'
+assert_contains "$tmp/env" 'SCCACHE_SKIP_CACHE_CHECK=true'
+assert_contains "$tmp/env" 'SCCACHE_FORK_TIER=false'
+assert_not_contains "$tmp/env" 'SCCACHE_GHA_'
 grep -v '^::add-mask::' "$tmp/activate.log" > "$tmp/activate-public.log"
 assert_not_contains "$tmp/activate-public.log" "$ACCESS_KEY"
 assert_not_contains "$tmp/activate-public.log" "$SECRET_KEY"
@@ -153,7 +166,80 @@ SCCACHE_INSTALL_OUTCOME=success "$CONFIGURE" activate "$tmp/config.json" "$tmp/e
 assert_contains "$tmp/output" 'enabled=true'
 assert_contains "$tmp/env" 'SCCACHE_LOCAL_TIER=false'
 assert_not_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN='
-assert_contains "$tmp/local-start-fail.log" 'retrying direct R2'
+assert_contains "$tmp/local-start-fail.log" 'startup failed with levels webdav,s3; retrying with s3'
+
+# Pull-request readers add GitHub's ref-scoped Actions cache as the only
+# writable level; R2 and the host tier stay read-only.
+enable_fork_context() {
+  export GITHUB_ACTIONS=true
+  export ACTIONS_RESULTS_URL=https://results.example.invalid/
+  export ACTIONS_RUNTIME_TOKEN=runtime-token-test
+}
+
+write_metadata
+reset_outputs
+enable_fork_context
+export MOCK_START_LOG="$tmp/starts"
+: > "$MOCK_START_LOG"
+"$CONFIGURE" prepare reader "$tmp/config.json" "$tmp/output" >/dev/null
+SCCACHE_INSTALL_OUTCOME=success "$CONFIGURE" activate "$tmp/config.json" "$tmp/env" "$tmp/output" >"$tmp/fork.log"
+assert_contains "$tmp/output" 'enabled=true'
+assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN=webdav,s3,gha'
+assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=ignore'
+assert_contains "$tmp/env" 'SCCACHE_GHA_ENABLED=true'
+assert_contains "$tmp/env" 'SCCACHE_GHA_RW_MODE=READ_WRITE'
+assert_contains "$tmp/env" 'SCCACHE_S3_RW_MODE=READ_ONLY'
+assert_contains "$tmp/env" 'SCCACHE_WEBDAV_RW_MODE=READ_ONLY'
+assert_contains "$tmp/env" 'SCCACHE_FORK_TIER=true'
+assert_contains "$tmp/env" 'SCCACHE_LOCAL_TIER=true'
+assert_contains "$tmp/fork.log" 'levels: webdav,s3,gha'
+# One validating start with backend probes, then the serving start without
+# per-write probes.
+[[ "$(cat "$MOCK_START_LOG")" == $'webdav,s3,gha skip=false\nwebdav,s3,gha skip=true' ]]
+
+write_metadata
+reset_outputs
+enable_fork_context
+export SCCACHE_LOCAL_TIER_MODE=disabled
+"$CONFIGURE" prepare reader "$tmp/config.json" "$tmp/output" >/dev/null
+SCCACHE_INSTALL_OUTCOME=success "$CONFIGURE" activate "$tmp/config.json" "$tmp/env" "$tmp/output" >/dev/null
+assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN=s3,gha'
+assert_contains "$tmp/env" 'SCCACHE_LOCAL_TIER=false'
+assert_contains "$tmp/env" 'SCCACHE_FORK_TIER=true'
+assert_not_contains "$tmp/env" 'SCCACHE_WEBDAV_'
+
+write_metadata
+reset_outputs
+enable_fork_context
+export SCCACHE_FORK_TIER_MODE=disabled
+"$CONFIGURE" prepare reader "$tmp/config.json" "$tmp/output" >/dev/null
+SCCACHE_INSTALL_OUTCOME=success "$CONFIGURE" activate "$tmp/config.json" "$tmp/env" "$tmp/output" >/dev/null
+assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN=webdav,s3'
+assert_contains "$tmp/env" 'SCCACHE_FORK_TIER=false'
+assert_not_contains "$tmp/env" 'SCCACHE_GHA_'
+
+# An unavailable GitHub cache service drops only the fork tier.
+write_metadata
+reset_outputs
+enable_fork_context
+export MOCK_GHA_START_FAIL=true
+"$CONFIGURE" prepare reader "$tmp/config.json" "$tmp/output" >/dev/null
+SCCACHE_INSTALL_OUTCOME=success "$CONFIGURE" activate "$tmp/config.json" "$tmp/env" "$tmp/output" >"$tmp/fork-fail.log"
+assert_contains "$tmp/output" 'enabled=true'
+assert_contains "$tmp/fork-fail.log" 'startup failed with levels webdav,s3,gha; retrying with s3,gha'
+assert_contains "$tmp/fork-fail.log" 'startup failed with levels s3,gha; retrying with webdav,s3'
+assert_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN=webdav,s3'
+assert_contains "$tmp/env" 'SCCACHE_FORK_TIER=false'
+assert_not_contains "$tmp/env" 'SCCACHE_GHA_'
+
+write_metadata
+reset_outputs
+enable_fork_context
+export SCCACHE_FORK_TIER_MODE=invalid
+"$CONFIGURE" prepare reader "$tmp/config.json" "$tmp/output" >/dev/null
+SCCACHE_INSTALL_OUTCOME=success "$CONFIGURE" activate "$tmp/config.json" "$tmp/env" "$tmp/output" >/dev/null
+assert_contains "$tmp/output" 'enabled=false'
+assert_not_contains "$tmp/env" 'RUSTC_WRAPPER='
 
 reset_outputs
 export MOCK_MMDS_FAIL=true
@@ -249,6 +335,8 @@ export AWS_ACCESS_KEY_ID=writer-access-key-test
 export AWS_SECRET_ACCESS_KEY=writer-secret-key-test
 export GITHUB_EVENT_NAME=push
 export GITHUB_REF=refs/heads/main
+# Trusted writers publish to durable R2 only, even inside a fork-capable job.
+enable_fork_context
 "$CONFIGURE" prepare writer "$tmp/config.json" "$tmp/output" >"$tmp/writer-main.log"
 assert_contains "$tmp/output" 'available=true'
 grep -v '^::add-mask::' "$tmp/writer-main.log" > "$tmp/writer-main-public.log"
@@ -262,8 +350,11 @@ assert_contains "$tmp/output" 'enabled=true'
 assert_contains "$tmp/env" 'SCCACHE_BACKEND=r2'
 assert_contains "$tmp/env" 'RUSTC_WRAPPER=sccache'
 assert_contains "$tmp/env" 'SCCACHE_LOCAL_TIER=false'
+assert_contains "$tmp/env" 'SCCACHE_FORK_TIER=false'
+assert_contains "$tmp/env" 'SCCACHE_S3_RW_MODE=READ_WRITE'
 assert_not_contains "$tmp/env" 'SCCACHE_MULTILEVEL_CHAIN='
 assert_not_contains "$tmp/env" 'SCCACHE_WEBDAV_'
+assert_not_contains "$tmp/env" 'SCCACHE_GHA_'
 assert_contains "$tmp/env" 'AWS_ACCESS_KEY_ID=writer-access-key-test'
 
 # A writer configuration that somehow carries a local tier fails closed.

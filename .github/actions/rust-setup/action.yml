@@ -25,6 +25,9 @@ inputs:
   sccache-local-tier:
     description: "Reader host-local tier: auto to use a validated Fireactions host cache, or disabled for direct R2 (writers always use direct R2)"
     default: "auto"
+  sccache-fork-tier:
+    description: "Reader fork tier: auto writes misses to GitHub's ref-scoped Actions cache (visible only to this ref and refs based on it), or disabled (writers never use it)"
+    default: "auto"
 
 runs:
   using: "composite"
@@ -126,5 +129,6 @@ runs:
       with:
         credential-mode: ${{ inputs.sccache-credential-mode }}
         local-tier: ${{ inputs.sccache-local-tier }}
+        fork-tier: ${{ inputs.sccache-fork-tier }}
         writer-access-key-id: ${{ inputs.sccache-writer-access-key-id }}
         writer-secret-access-key: ${{ inputs.sccache-writer-secret-access-key }}
