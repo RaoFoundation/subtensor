@@ -30,8 +30,10 @@
 //!
 //! Version 6 is reserved for the sibling release-505 migration that adds
 //! `Position.interest_base` and `ShortCapPrincipalTotal` (protected short interest base +
-//! 1% protected-principal cap). This settle-average seed is idempotent and order-independent
-//! with that work: it only touches settle maps, never interest-base / DebtSums / cap books.
+//! 1% protected-principal cap). Open PR #3453 currently also targets storage version 6
+//! (schedule tickets / settle seeding); whichever lands first owns v6, and this settle
+//! seed stays at version 7. The seed is idempotent and order-independent with both: it
+//! only touches settle maps, never interest-base / DebtSums / cap books.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
