@@ -124,6 +124,7 @@ DEFAULT_RUNTIME: dict[tuple[str, str], Any] = {
         "base_rate_bps": 1_800,
         "long_lift_total": 0,
         "long_cap_room": 9 * 10**9,
+        "long_staker_yield_bps": 0,
         "long_base_rate_bps": 1_800,
         "in_emission_set": True,
         "is_dissolving": False,

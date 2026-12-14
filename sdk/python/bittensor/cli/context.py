@@ -2522,15 +2522,31 @@ class AppContext:
             else {}
         )
         signer_ss58 = fee_payer_ss58
+        # Pin payer selection and free-balance reads to one head so a mid-check
+        # RealPaysFee revoke cannot mix states (matches executor preview).
+        fee_pin: Optional[str] = None
         if carrier:
             from ..shielding import shield_carrier_fee_payer
 
+            fee_pin = await client._substrate.block_hash()
             fee_payer_ss58 = await shield_carrier_fee_payer(
-                client._substrate, real=proxy_for, delegate=signer_ss58
+                client._substrate,
+                real=proxy_for,
+                delegate=signer_ss58,
+                block_hash=fee_pin,
             )
+
+        async def _free_tao(address: str) -> Balance:
+            if fee_pin is None:
+                return await client.balances.get(address)
+            account = await client._substrate.query(
+                "System", "Account", [address], block_hash=fee_pin
+            )
+            return Balance.from_rao(int(((account or {}).get("data") or {}).get("free") or 0))
+
         whose = "free TAO" if fee_payer_ss58 == signer_ss58 else f"free TAO of {fee_payer_ss58}"
         try:
-            free = await client.balances.get(fee_payer_ss58)
+            free = await _free_tao(fee_payer_ss58)
             if call is None:
                 plan = await client.plan(intent, wallet, proxy_for=proxy_for, proxy_type=proxy_type)
                 call = plan.call
@@ -2543,7 +2559,7 @@ class AppContext:
         except Exception:
             # Best-effort: if we only know free is zero, that is enough to warn.
             try:
-                free = await client.balances.get(fee_payer_ss58)
+                free = await _free_tao(fee_payer_ss58)
             except Exception:
                 return None
             if free.rao > 0:
