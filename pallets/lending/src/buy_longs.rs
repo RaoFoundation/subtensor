@@ -392,7 +392,7 @@ impl<T: Config> Pallet<T> {
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
         Self::lower_lift_total(netuid, pos.lifted_tao);
         Self::lower_collateral_total(netuid, pos.collateral);
-        Self::drop_idle_settle_snapshot(netuid);
+        // Settle averages stay continuous for the trading subnet; only cleanup clears them.
         Self::drop_idle_debt_index(netuid);
     }
 

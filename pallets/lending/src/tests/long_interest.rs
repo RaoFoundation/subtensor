@@ -877,7 +877,10 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
         // them, two to start each arc, and one for each entry: here one window of at most
         // five entries in each lane.
         let weight = Lending::on_initialize(3_599);
+        // Continuous settle averages always run; measure the same path after the hook.
+        let settle = Lending::update_short_settle_prices();
         let work = idle
+            .saturating_add(settle)
             .saturating_add(<() as WeightInfo>::step_debt_indexes(1))
             .saturating_add(Lending::short_charges_weight(1))
             .saturating_add(long_charges);

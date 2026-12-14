@@ -131,12 +131,15 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
         // The idle hook, and the reads that find the schedule empty.
         let idle = <() as WeightInfo>::on_initialize_idle()
             .saturating_add(Lending::schedule_reads_weight(3));
+        // Continuous settle averages still step for trading subnets with switches off.
+        let settle = Lending::update_short_settle_prices();
 
         // Every switch is off: the hook reads the three switches and records nothing.
         System::set_block_number(2);
         assert_eq!(
             Lending::on_initialize(2),
             idle.saturating_add(Lending::block_start_weight(0))
+                .saturating_add(settle)
         );
         assert_eq!(
             Lending::block_start_weight(0),
@@ -163,9 +166,11 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
 
         // The next block has a record, and the same open goes through.
         System::set_block_number(3);
+        let settle = Lending::update_short_settle_prices();
         assert_eq!(
             Lending::on_initialize(3),
             idle.saturating_add(Lending::block_start_weight(1))
+                .saturating_add(settle)
         );
         assert_ok!(open(alice(), netuid, Q, COLLATERAL));
 

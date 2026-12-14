@@ -648,6 +648,9 @@ impl<T: Config> Pallet<T> {
         FirstEmissionBlockNumber::<T>::insert(netuid, next_block_number);
         SubtokenEnabled::<T>::insert(netuid, true);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::Started);
+        // Seed lending's dissolution settle averages now that trading is active. A runtime
+        // without lending is a no-op. Existing snapshots are left alone.
+        let _ = T::Lending::on_trading_start(netuid);
         Self::deposit_event(Event::FirstEmissionBlockNumberSet(
             netuid,
             next_block_number,

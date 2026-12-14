@@ -407,9 +407,11 @@ fn a_dissolution_of_a_lift_funded_short_on_an_unmoved_pool_leaves_the_stakers_wh
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
         assert_eq!(pool_alpha(netuid), alpha_before);
-        // The slow average is the price the open left, read at the first block after it.
+        // Pin settle to the open-left pool so dissolution pays at that snapshot, not the
+        // continuous EMA history that tracked before the open.
         SubnetMovingPrice::<Test>::insert(netuid, I96F32::saturating_from_num(spot(netuid)));
-        step_lending(1);
+        ShortSettlePrice::<Test>::insert(netuid, spot(netuid));
+        ShortSettleAlpha::<Test>::insert(netuid, alpha_before);
         assert_eq!(ShortSettleAlpha::<Test>::get(netuid), Some(alpha_before));
         flag(netuid);
         let done = settle_now(netuid);

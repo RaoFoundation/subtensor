@@ -18,11 +18,13 @@ use sp_runtime::{BuildStorage, DispatchError};
 use super::{mock::*, setup::*};
 use crate::{
     Error, Event, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
-    LongParamsStore, Schedule, ScheduleTicket, ShortParamsStore, migrations,
+    LongParamsStore, Schedule, ScheduleTicket, ShortParamsStore, ShortSettleAlpha,
+    ShortSettlePrice, migrations,
     params::{LendingParams, LongParams, ShortParams},
     schedule::Lane,
     types::Side,
 };
+use substrate_fixed::types::U64F64;
 
 fn lending() -> LendingParams {
     LendingParamsStore::<Test>::get()
@@ -365,6 +367,79 @@ fn schedule_ticket_backfill_runs_even_when_already_at_v5() {
             StorageVersion::get::<Lending>(),
             StorageVersion::new(crate::migrations::VERSION)
         );
+    });
+}
+
+#[test]
+fn migration_seeds_settle_averages_for_trading_subnets_and_keeps_history() {
+    new_test_ext().execute_with(|| {
+        let active = lending_subnet();
+        let pinned = U64F64::from_num(0.42);
+        let pinned_alpha = 123_456u64;
+        ShortSettlePrice::<Test>::insert(active, pinned);
+        ShortSettleAlpha::<Test>::insert(active, pinned_alpha);
+
+        let missing = another_subnet(9);
+        ShortSettlePrice::<Test>::remove(missing);
+        ShortSettleAlpha::<Test>::remove(missing);
+        assert!(Lending::trading_is_active(missing));
+
+        let pretrading = another_subnet(10);
+        pallet_subtensor::FirstEmissionBlockNumber::<Test>::remove(pretrading);
+        pallet_subtensor::SubtokenEnabled::<Test>::insert(pretrading, false);
+        ShortSettlePrice::<Test>::remove(pretrading);
+        ShortSettleAlpha::<Test>::remove(pretrading);
+
+        #[cfg(feature = "try-runtime")]
+        let before = migrations::before::<Test>();
+        Lending::on_runtime_upgrade();
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(migrations::ensure_initialized::<Test>(before));
+
+        assert_eq!(ShortSettlePrice::<Test>::get(active), Some(pinned));
+        assert_eq!(ShortSettleAlpha::<Test>::get(active), Some(pinned_alpha));
+        assert!(ShortSettlePrice::<Test>::contains_key(missing));
+        assert!(ShortSettleAlpha::<Test>::contains_key(missing));
+        assert!(!ShortSettlePrice::<Test>::contains_key(pretrading));
+        assert!(!ShortSettleAlpha::<Test>::contains_key(pretrading));
+        assert_eq!(
+            StorageVersion::get::<Lending>(),
+            StorageVersion::new(crate::migrations::VERSION)
+        );
+    });
+}
+
+#[test]
+fn settle_averages_update_each_block_with_zero_positions() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        assert_eq!(books(netuid), (0, 0, 0));
+        assert!(ShortSettlePrice::<Test>::contains_key(netuid));
+        pallet_subtensor::SubnetMovingAlpha::<Test>::set(substrate_fixed::types::I96F32::from_num(
+            0.5,
+        ));
+        pallet_subtensor::EMAPriceHalvingBlocks::<Test>::insert(netuid, 10);
+        let old = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let old_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
+        set_spot(netuid, 0.2);
+        let current = spot(netuid);
+        let current_alpha = pool_alpha(netuid);
+        // Capture the step on the block the hook will run, then run only that hook.
+        begin_block(System::block_number() + 1);
+        let step = SubtensorModule::moving_price_step(netuid).unwrap();
+        Lending::on_initialize(System::block_number());
+        let next = ShortSettlePrice::<Test>::get(netuid).unwrap();
+        let next_alpha = ShortSettleAlpha::<Test>::get(netuid).unwrap();
+        let expected = step * current + (U64F64::from_num(1) - step) * old;
+        let expected_alpha = step * U64F64::from_num(current_alpha)
+            + (U64F64::from_num(1) - step) * U64F64::from_num(old_alpha);
+        let tolerance = U64F64::from_num(1) / U64F64::from_num(1u64 << 32);
+        assert!(
+            next.saturating_sub(expected) <= tolerance
+                || expected.saturating_sub(next) <= tolerance
+        );
+        assert_eq!(next_alpha, expected_alpha.to_num::<u64>());
+        assert_invariants();
     });
 }
 

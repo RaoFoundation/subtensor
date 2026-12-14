@@ -30,6 +30,12 @@
 //! its old base, the stored proceeds, so its interest is the same as before. The
 //! open-interest principal [`ShortCapPrincipalTotal`] is rebuilt from the open shorts' bases
 //! (idempotent), which for those shorts is their proceeds: the cap counts them as before.
+//!
+//! Version 7 seeds [`crate::ShortSettlePrice`] / [`crate::ShortSettleAlpha`] for every
+//! trading-active subnet (start_call done and subtoken enabled), preserving any existing
+//! valid snapshot. Mainnet only: no handling for intermediate/staged testnet states.
+//! The seed is idempotent and order-independent with v6: it only touches settle maps,
+//! never interest-base / DebtSums / cap books.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
@@ -47,14 +53,15 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
     LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
-    ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore,
+    ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore, ShortSettleAlpha,
+    ShortSettlePrice,
     ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
 
 /// The storage version this migration stores.
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -230,6 +237,36 @@ fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
     (reads, writes)
 }
 
+/// Seeds dissolve-settle averages for every trading-active non-root subnet that lacks a
+/// full snapshot. Existing valid history is left alone. Returns (reads, writes).
+///
+/// Per trading subnet without a full snapshot this is a handful of reads plus up to two
+/// writes; a subnet that already has both maps costs two existence reads only. Mainnet
+/// scale is ~128 trading subnets.
+fn migrate_settle_averages<T: Config>() -> (u64, u64) {
+    let mut reads = 0u64;
+    let mut writes = 0u64;
+    for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+        // FirstEmission + SubtokenEnabled for the trading gate.
+        reads = reads.saturating_add(2);
+        if netuid.is_root() || !Pallet::<T>::trading_is_active(netuid) {
+            continue;
+        }
+        reads = reads.saturating_add(2);
+        let had_both = ShortSettlePrice::<T>::contains_key(netuid)
+            && ShortSettleAlpha::<T>::contains_key(netuid);
+        if had_both {
+            continue;
+        }
+        // seed_settle_averages re-checks existence and may read slow/moving/spot + alpha.
+        reads = reads.saturating_add(5);
+        if Pallet::<T>::seed_settle_averages(netuid) {
+            writes = writes.saturating_add(2);
+        }
+    }
+    (reads, writes)
+}
+
 /// The parameter groups and switches before the upgrade, for its post-checks.
 #[cfg(feature = "try-runtime")]
 #[derive(Decode, Encode)]
@@ -242,15 +279,18 @@ pub struct Before {
     long_yield: Option<u32>,
     /// Every stored short as it must read after the upgrade, in the order of its raw key.
     positions: alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)>,
+    /// Full settle snapshots present before the upgrade: must be unchanged after.
+    settle: alloc::vec::Vec<(NetUid, crate::math::Price, u64)>,
 }
 
 /// The storage item of the per-block work budgets, removed with the budgets.
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
 /// Initializes missing groups, marks every short of the old layout minted, moves every
-/// short to the current layout, and fills [`ShortLiftTotal`] and
-/// [`ShortCapPrincipalTotal`] from open shorts. Existing parameter values stay unchanged.
-/// Repeated upgrades change nothing once the books already match the positions.
+/// short to the current layout, fills [`ShortLiftTotal`] and [`ShortCapPrincipalTotal`]
+/// from open shorts, backfills schedule tickets, and seeds settle averages for every
+/// trading subnet. Existing parameter values and valid settle snapshots stay unchanged.
+/// Repeated upgrades change nothing once storage matches.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     let mut reads: u64 = 0;
@@ -307,6 +347,9 @@ pub fn initialize<T: Config>() -> Weight {
     let (ticket_read, ticket_written) = migrate_schedule_tickets::<T>();
     reads = reads.saturating_add(ticket_read);
     writes = writes.saturating_add(ticket_written);
+    let (settle_read, settle_written) = migrate_settle_averages::<T>();
+    reads = reads.saturating_add(settle_read);
+    writes = writes.saturating_add(settle_written);
     unhashed::kill(&storage_prefix(
         Pallet::<T>::name().as_bytes(),
         REMOVED_WORK_BUDGETS,
@@ -320,6 +363,13 @@ pub fn initialize<T: Config>() -> Weight {
 #[cfg(feature = "try-runtime")]
 #[must_use]
 pub fn before<T: Config>() -> Before {
+    let mut settle = alloc::vec::Vec::new();
+    for (netuid, price) in ShortSettlePrice::<T>::iter() {
+        if let Some(alpha) = ShortSettleAlpha::<T>::get(netuid) {
+            settle.push((netuid, price, alpha));
+        }
+    }
+    settle.sort_by_key(|(netuid, _, _)| *netuid);
     Before {
         switches: (
             IsShortingEnabled::<T>::exists().then(IsShortingEnabled::<T>::get),
@@ -334,6 +384,7 @@ pub fn before<T: Config>() -> Before {
         long_yield: LongYieldPerRootProportion::<T>::exists()
             .then(LongYieldPerRootProportion::<T>::get),
         positions: expected_positions::<T>(),
+        settle,
     }
 }
 
@@ -471,6 +522,23 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
         ensure!(
             ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),
             "lending: ScheduleTicket was not backfilled from Schedule"
+        );
+    }
+    for (netuid, price, alpha) in before.settle {
+        ensure!(
+            ShortSettlePrice::<T>::get(netuid) == Some(price)
+                && ShortSettleAlpha::<T>::get(netuid) == Some(alpha),
+            "lending: the upgrade rewrote an existing settle snapshot"
+        );
+    }
+    for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
+        if netuid.is_root() || !Pallet::<T>::trading_is_active(netuid) {
+            continue;
+        }
+        ensure!(
+            ShortSettlePrice::<T>::contains_key(netuid)
+                && ShortSettleAlpha::<T>::contains_key(netuid),
+            "lending: trading subnet missing settle averages after the upgrade"
         );
     }
     Ok(())
