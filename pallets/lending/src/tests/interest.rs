@@ -1021,9 +1021,11 @@ fn a_charge_of_a_dissolving_subnet_is_dropped() {
 fn the_hook_reports_the_weight_of_the_work_it_ran() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // The idle hook, and the record of the one subnet's pool at the start of the block.
-        let idle =
-            <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
+        // The idle hook, the always-on slow cover price walk, and the record of the one
+        // subnet's pool at the start of the block.
+        let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
+            .saturating_add(Lending::block_start_weight(1));
         // The walks of the schedule read a few keys in every block: at least the
         // first window of each of the three lanes. A lane reads at most one key for
         // each window it visits and one past them, two to start each arc, and one for

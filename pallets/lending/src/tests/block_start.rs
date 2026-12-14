@@ -128,13 +128,16 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
             false
         ));
         BlockStartPools::<Test>::remove(netuid);
-        // The idle hook, and the reads that find the schedule empty.
+        // The idle hook, the always-on slow cover price walk (one trading subnet), and
+        // the reads that find the schedule empty.
         let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
             .saturating_add(Lending::schedule_reads_weight(3));
         // Continuous settle averages still step for trading subnets with switches off.
         let settle = Lending::update_short_settle_prices();
 
         // Every switch is off: the hook reads the three switches and records nothing.
+        // ShortSlowPrice still steps for the active trading subnet.
         System::set_block_number(2);
         assert_eq!(
             Lending::on_initialize(2),
@@ -146,6 +149,7 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
             <Test as frame_system::Config>::DbWeight::get().reads(3)
         );
         assert_eq!(BlockStartPools::<Test>::iter().count(), 0);
+        assert!(crate::ShortSlowPrice::<Test>::contains_key(netuid));
 
         // Root turns shorting on in block 2. The block began with no record, so no short
         // opens in it: the open is refused as if shorting were still off.
