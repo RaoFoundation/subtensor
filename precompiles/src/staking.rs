@@ -140,14 +140,13 @@ type AllowancesStorage = StorageDoubleMap<
     StoredAllowance,
 >;
 
-struct AllowanceSlot<AccountId> {
-    account: AccountId,
+struct AllowanceSlot {
     approver: H160,
     key: (H160, u16, u64),
     generation: u64,
 }
 
-impl<AccountId> AllowanceSlot<AccountId> {
+impl AllowanceSlot {
     fn amount(&self) -> U256 {
         AllowancesStorage::get(self.approver, self.key)
             .filter(|row| row.generation == self.generation)
@@ -911,13 +910,12 @@ where
         });
     }
 
-    fn allowance_slot(approver: H160, spender: H160, netuid: u16) -> AllowanceSlot<R::AccountId> {
+    fn allowance_slot(approver: H160, spender: H160, netuid: u16) -> AllowanceSlot {
         let account =
             <R::AddressMapping as AddressMapping<R::AccountId>>::into_account_id(approver);
         let generation = AllowanceGeneration::<R>::get(&account);
         let counter = pallet_subtensor::Pallet::<R>::get_registered_subnet_counter(netuid.into());
         AllowanceSlot {
-            account,
             approver,
             key: (spender, netuid, counter),
             generation,
