@@ -229,6 +229,10 @@ pub trait BindGuard {
     /// proof migration, or governance recovery so pre-existing approvals (such as
     /// live limit orders) cannot survive the authority change.
     fn on_authority_changed(_account: &sp_runtime::AccountId32) {}
+    /// Additional runtime revocation work not covered by the pallet weights.
+    fn authority_change_weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 impl BindGuard for () {
     fn ensure_can_bind(_: &sp_runtime::AccountId32) -> frame_support::dispatch::DispatchResult {
@@ -567,7 +571,8 @@ pub mod pallet {
         /// Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating
         /// Sr25519 or Ed25519 wallet. Pays no fee; `MaxMigrationsPerBlock` limits spam.
         #[pallet::call_index(0)]
-        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_proof())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_proof()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         #[frame_support::transactional]
         pub fn migrate_with_proof(
             origin: OriginFor<T>,
@@ -605,7 +610,7 @@ pub mod pallet {
             PqScheme::MlDsa65 => <T as Config>::WeightInfo::bind_with_ec_signature(),
             PqScheme::SlhDsaShake128s => <T as Config>::WeightInfo::bind_with_slh_ec_signature(),
             PqScheme::MlDsa44 => <T as Config>::WeightInfo::bind_with_ml_dsa_44_ec_signature(),
-        })]
+        }.saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn bind_with_ec_signature(
             origin: OriginFor<T>,
             scheme: PqScheme,
@@ -647,7 +652,8 @@ pub mod pallet {
         /// Migrates the existing permanent `AccountId` in place to a `HashedAccounts` V1 rotating
         /// Sr25519 or Ed25519 wallet.
         #[pallet::call_index(3)]
-        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_seed_proof())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_seed_proof()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         #[frame_support::transactional]
         pub fn migrate_with_seed_proof(
             origin: OriginFor<T>,
@@ -690,7 +696,8 @@ pub mod pallet {
         /// Migrates the existing Ethereum H160 and its mapped account in place to a
         /// `HashedAccounts` V1 rotating Sr25519 or Ed25519 wallet.
         #[pallet::call_index(4)]
-        #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_proof())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_proof()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         #[frame_support::transactional]
         pub fn migrate_h160_with_proof(
             origin: OriginFor<T>,
@@ -723,7 +730,8 @@ pub mod pallet {
 
         /// Commit to any supported target through the mini-secret proof. Legacy calls are retained.
         #[pallet::call_index(7)]
-        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_commitment())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_commitment()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn migrate_with_commitment(
             origin: OriginFor<T>,
             address: T::AccountId,
@@ -766,7 +774,8 @@ pub mod pallet {
         /// Bind to an algorithm-tagged commitment before the EC freeze. The
         /// signed origin authorizes this account; no separate key-possession proof is required.
         #[pallet::call_index(8)]
-        #[pallet::weight(<T as Config>::WeightInfo::bind_with_commitment())]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_with_commitment()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn bind_with_commitment(
             origin: OriginFor<T>,
             commitment: KeyCommitment,
@@ -782,7 +791,8 @@ pub mod pallet {
         }
 
         #[pallet::call_index(9)]
-        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_seed_commitment())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_with_seed_commitment()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn migrate_with_seed_commitment(
             origin: OriginFor<T>,
             address: T::AccountId,
@@ -825,7 +835,8 @@ pub mod pallet {
         }
 
         #[pallet::call_index(10)]
-        #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_commitment())]
+        #[pallet::weight(<T as Config>::WeightInfo::migrate_h160_with_commitment()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         #[frame_support::transactional]
         pub fn migrate_h160_with_commitment(
             origin: OriginFor<T>,
@@ -882,7 +893,8 @@ pub mod pallet {
         }
 
         #[pallet::call_index(11)]
-        #[pallet::weight(<T as Config>::WeightInfo::bind_h160_with_commitment())]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_h160_with_commitment()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn bind_h160_with_commitment(
             origin: OriginFor<T>,
             address: sp_core::H160,
@@ -914,7 +926,8 @@ pub mod pallet {
         /// Authorize an H160 using its Ethereum ECDSA key and the new ML-DSA key.
         /// Both signatures are checked in unsigned validation and again in dispatch.
         #[pallet::call_index(5)]
-        #[pallet::weight(<T as Config>::WeightInfo::bind_h160_with_ec_signature())]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_h160_with_ec_signature()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn bind_h160_with_ec_signature(
             origin: OriginFor<T>,
             address: sp_core::H160,
@@ -1184,7 +1197,8 @@ pub mod pallet {
         /// (preserving non-EIP-7702 contract bytecode while clearing any EIP-7702 delegation), and
         /// `EvmAliases` / `HashedAccounts` accounts. Available regardless of `EcFrozen`.
         #[pallet::call_index(14)]
-        #[pallet::weight(<T as Config>::WeightInfo::governance_recover())]
+        #[pallet::weight(<T as Config>::WeightInfo::governance_recover()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         #[frame_support::transactional]
         pub fn governance_recover(
             origin: OriginFor<T>,
@@ -1357,7 +1371,8 @@ pub mod pallet {
         /// Root-only binding of a PQ key (`MlDsa44`, `MlDsa65`, or `SlhDsaShake128s`) to the
         /// active `Sudo::Key` account, requiring a PQ possession signature.
         #[pallet::call_index(15)]
-        #[pallet::weight(<T as Config>::WeightInfo::bind_sudo_pq_key())]
+        #[pallet::weight(<T as Config>::WeightInfo::bind_sudo_pq_key()
+            .saturating_add(T::BindGuard::authority_change_weight()))]
         pub fn bind_sudo_pq_key(
             origin: OriginFor<T>,
             scheme: PqScheme,

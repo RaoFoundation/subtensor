@@ -1332,6 +1332,17 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
 
     fn on_authority_changed(account: &AccountId) {
         crate::LimitOrders::revoke_live_approvals(account);
+        subtensor_precompiles::StakingPrecompileV2::<Runtime>::revoke_allowances(account);
+    }
+
+    fn authority_change_weight() -> Weight {
+        // One AllowanceGeneration read/write. The existing PQ binding proof
+        // covers a larger value under the same AccountId key shape.
+        type PqWeights = <Runtime as pallet_pq_keys::Config>::WeightInfo;
+        let proof = <PqWeights as pallet_pq_keys::WeightInfo>::check_pq_binding().proof_size();
+        <Runtime as frame_system::Config>::DbWeight::get()
+            .reads_writes(1, 1)
+            .set_proof_size(proof)
     }
 
     #[cfg(feature = "runtime-benchmarks")]

@@ -312,3 +312,74 @@ fn unstake_all_reserves_every_slot_walk_for_the_callers_list() {
         });
     }
 }
+
+// PROTECTED_REGRESSION: PQ binding and recovery must revoke delegated stake transfers; changes require explicit human approval.
+#[test]
+fn pq_authority_changes_revoke_staking_allowances() {
+    use node_subtensor_runtime::{PqKeys, RuntimeOrigin};
+    use pallet_pq_keys::{
+        KeyAlg, PqScheme, RecoveryTarget, key_commitment, ml_dsa_65_public_from_seed,
+    };
+    use precompile_utils::prelude::{Address, revert};
+
+    let owner = H160::from_low_u64_be(0x5a04);
+    let spender = H160::from_low_u64_be(0x5a05);
+    let hotkey = AccountId::from([0x11; 32]);
+    new_test_ext(owner, &hotkey).execute_with(|| {
+        let netuid = U256::from(NETUID);
+        let amount = U256::from(EXIT_RAO);
+        let grant = |signature| {
+            let input =
+                encode_with_selector(selector(signature), (Address(spender), netuid, amount));
+            call(owner, input, GAS_LIMIT).0.expect("grant allowance");
+        };
+        let spend = || {
+            let input = encode_with_selector(
+                selector("transferStakeFrom(address,address,bytes32,uint256,uint256,uint256)"),
+                (
+                    Address(owner),
+                    Address(spender),
+                    h256(&hotkey),
+                    netuid,
+                    netuid,
+                    amount,
+                ),
+            );
+            call(spender, input, GAS_LIMIT).0
+        };
+        let received = || {
+            Subtensor::get_stake_for_hotkey_and_coldkey_on_subnet(
+                &hotkey,
+                &account(spender),
+                NETUID.into(),
+            )
+        };
+
+        grant("approve(address,uint256,uint256)");
+        let public = ml_dsa_65_public_from_seed(&[1; 32]);
+        PqKeys::do_bind_h160_commitment(owner, key_commitment(KeyAlg::MlDsa65, &public))
+            .expect("bind the mapped owner");
+        assert_eq!(spend(), Err(revert("trying to spend more than allowed")));
+        assert!(received().is_zero());
+
+        grant("approve(address,uint256,uint256)");
+        PqKeys::governance_recover(
+            RuntimeOrigin::root(),
+            RecoveryTarget::Native(account(owner)),
+            PqScheme::MlDsa65,
+            ml_dsa_65_public_from_seed(&[2; 32])
+                .to_vec()
+                .try_into()
+                .unwrap(),
+        )
+        .expect("recover the same account");
+        assert_eq!(spend(), Err(revert("trying to spend more than allowed")));
+        assert!(received().is_zero());
+
+        // Increasing after recovery must start from zero, even for the same spender.
+        grant("increaseAllowance(address,uint256,uint256)");
+        spend().expect("fresh allowance");
+        assert_eq!(received(), AlphaBalance::from(EXIT_RAO));
+        assert_eq!(spend(), Err(revert("trying to spend more than allowed")));
+    });
+}
