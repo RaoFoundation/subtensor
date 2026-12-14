@@ -54,6 +54,12 @@ def require_seed(seed_env: str) -> str:
     return seed
 
 
+async def state_nonce(client, address: str) -> int:
+    """Return the account's on-chain state nonce from System.Account."""
+    account = await client.query(storage.System.Account, [address])
+    return int((account or {}).get("nonce") or 0)
+
+
 async def _optional_query(client, item: Any, params: list[Any]) -> Any:
     try:
         return await client.query(item, params)
@@ -218,7 +224,8 @@ async def submit_and_watch(
     composed = await client.compose(call)
     raw = client._substrate.raw
     era = await _polkadotjs_mortal_era(client)
-    extrinsic = await raw.create_signed_extrinsic(composed, signer, era=era)
+    nonce = await state_nonce(client, signer.ss58_address)
+    extrinsic = await raw.create_signed_extrinsic(composed, signer, era=era, nonce=nonce)
     try:
         subscription = await raw._session.subscribe(
             "author_submitAndWatchExtrinsic",

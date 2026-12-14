@@ -9,7 +9,7 @@ import sys
 
 from bittensor import Client, calls, storage
 
-from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
+from deploy_signer import fail, require_seed, resolve_signer, state_nonce, submit_and_watch
 
 
 def _parse_args(argv: list[str]) -> tuple[bool, str, str]:
@@ -64,10 +64,12 @@ async def main(js_output: bool, ws_url: str, wasm_path: str) -> None:
         sudo_call = calls.Sudo.sudo(call=unchecked)
 
         if not js_output:
-            result = await client.submit_call(
-                sudo_call,
+            composed_sudo = await client.compose(sudo_call)
+            nonce = await state_nonce(client, signer.ss58_address)
+            result = await client._substrate.submit(
+                composed_sudo,
                 signer,
-                shielded=False,
+                nonce=nonce,
                 wait_for_inclusion=True,
                 wait_for_finalization=True,
             )
