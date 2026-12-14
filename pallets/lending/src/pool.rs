@@ -82,6 +82,14 @@ impl<T: Config> Pallet<T> {
             .unwrap_or(block_start_spot)
     }
 
+    /// The price a short's interest base is floored at: [`ShortSlowPrice`] by itself, the
+    /// slow cover price of the start of the block, not its max with spot. Falls back to
+    /// `block_start_spot` when the slow price has not been seeded yet.
+    #[must_use]
+    pub fn interest_floor_price(netuid: NetUid, block_start_spot: Price) -> Price {
+        ShortSlowPrice::<T>::get(netuid).unwrap_or(block_start_spot)
+    }
+
     /// Updates [`ShortSlowPrice`] from `spot` at the start of the block: seeds on first
     /// write, otherwise `next = a * spot + (1 - a) * old` with half-life 25 blocks.
     /// Called from [`Self::record_block_start_pools`] with the same spot just recorded in

@@ -316,8 +316,11 @@ fn the_start_up_step_runs_on_a_chain_that_already_stores_the_pallet_version() {
         assert!(crate::LongYieldPerRootProportion::<Test>::exists());
         assert_eq!(crate::ShortYieldPerRootProportion::<Test>::get(), 2);
         assert_eq!(crate::LongYieldPerRootProportion::<Test>::get(), 2);
-        // The migration records the latest layout (ScheduleTicket backfill) at version 5.
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
+        // The migration records the latest layout at the current storage version.
+        assert_eq!(
+            StorageVersion::get::<Lending>(),
+            StorageVersion::new(crate::migrations::VERSION)
+        );
     });
 }
 
@@ -358,7 +361,10 @@ fn schedule_ticket_backfill_runs_even_when_already_at_v5() {
             place,
             (Side::Short, netuid, alice())
         )));
-        assert_eq!(StorageVersion::get::<Lending>(), StorageVersion::new(5));
+        assert_eq!(
+            StorageVersion::get::<Lending>(),
+            StorageVersion::new(crate::migrations::VERSION)
+        );
     });
 }
 

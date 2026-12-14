@@ -490,16 +490,15 @@ fn check_8_the_cap_is_exact_at_its_boundary() {
             Error::<Test>::ShortInterestCapExceeded
         );
         assert_ok!(open(alice(), netuid, low, 10_000 * RAO, 0));
-        let total = u128::from(books(netuid).2);
-        // The cap reads the pool TAO of the start of the block, less the proceeds of the
-        // sale.
-        let pool = POOL_TAO - position(alice(), netuid).unwrap().proceeds;
+        // The count is the protected principal (update 48), not the proceeds book.
+        let total = Lending::short_cap_counted(netuid);
+        // Denominator: min(start-of-block unchanged, live after the op) (update 49).
+        let pool = POOL_TAO.min(pool_tao(netuid));
         // Invariant 5 holds, and with almost no room left: the sum is within a few rao of 1%
         // of that pool.
         assert!(within_share(total, pool, 100));
         assert!(!within_share(total + 2_000, pool, 100));
-        // The spec's arithmetic: the sum is at most `T0 / 101`.
-        assert!(total <= u128::from(POOL_TAO) / 101);
+        assert!(total <= u128::from(pool) / 100);
         assert_invariants();
     });
 }
@@ -554,7 +553,8 @@ fn check_8_a_close_cannot_reuse_its_room_in_the_same_block() {
             Error::<Test>::ShortInterestCapExceeded
         );
         // Close one: room stays reserved for the rest of this block.
-        let freed = position(dave(), netuid).unwrap().proceeds;
+        // It reserves the principal it counted: its frozen base (a minted short lifts nothing).
+        let freed = position(dave(), netuid).unwrap().opening_tao();
         assert_ok!(Lending::close_short(
             RuntimeOrigin::signed(dave()),
             netuid,
@@ -596,23 +596,23 @@ fn check_8_lift_shorts_count_lifted_tao_plus_proceeds() {
             crate::ShortLiftTotal::<Test>::get(netuid),
             alice_pos.lifted_tao
         );
-        let counted = u128::from(alice_pos.proceeds.saturating_add(alice_pos.lifted_tao));
-        assert!(within_share(counted, POOL_TAO - alice_pos.proceeds, 100));
+        let counted = u128::from(alice_pos.opening_tao().saturating_add(alice_pos.lifted_tao));
+        assert!(within_share(counted, POOL_TAO.min(pool_tao(netuid)), 100));
         assert_ok!(open(bob(), netuid, q, COLLATERAL, 0));
         let bob_pos = position(bob(), netuid).unwrap();
         let total = u128::from(
             alice_pos
-                .proceeds
+                .opening_tao()
                 .saturating_add(alice_pos.lifted_tao)
-                .saturating_add(bob_pos.proceeds)
+                .saturating_add(bob_pos.opening_tao())
                 .saturating_add(bob_pos.lifted_tao),
         );
         assert_eq!(
             crate::ShortLiftTotal::<Test>::get(netuid),
             alice_pos.lifted_tao.saturating_add(bob_pos.lifted_tao)
         );
-        assert!(within_share(total, POOL_TAO, 100));
-        // A third open of the same size would fit on P alone, and fails on L + P.
+        assert!(within_share(total, POOL_TAO.min(pool_tao(netuid)), 100));
+        // A third open of the same size would fit on P alone, and fails on B + L.
         let p_alone = u128::from(
             alice_pos
                 .proceeds

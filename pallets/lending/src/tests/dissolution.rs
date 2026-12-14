@@ -107,6 +107,7 @@ fn craft_short(
         q,
         0,
         proceeds,
+        proceeds,
         collateral,
         now,
         now + 1_800,
@@ -117,6 +118,7 @@ fn craft_short(
     TotalPositions::<Test>::mutate(|count| *count += 1);
     SyntheticOutstanding::<Test>::mutate(netuid, |total| *total += q);
     ShortProceedsTotal::<Test>::mutate(netuid, |total| *total += proceeds);
+    crate::ShortCapPrincipalTotal::<Test>::mutate(netuid, |total| *total += proceeds);
     if custody_tao > 0 {
         fund(&Lending::custody_of(&who, netuid, now), custody_tao);
     }
@@ -462,7 +464,7 @@ fn the_cleanup_charges_the_whole_settlement_to_the_block_that_runs_it() {
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             expected,
-            db.reads_writes(4, 12)
+            db.reads_writes(4, 13)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(20))
         );
         // More positions weigh more, in a line, and the stakers of the subnet weigh
@@ -527,7 +529,7 @@ fn a_subnet_with_no_position_costs_a_few_reads_and_writes() {
                 netuid,
                 counted_alpha(netuid)
             )),
-            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 12)
+            <Test as frame_system::Config>::DbWeight::get().reads_writes(4, 13)
         );
         // The whole cleanup ends and leaves nothing of lending behind.
         dissolve_rest(netuid);
@@ -872,6 +874,8 @@ fn honest_short_after_sales() -> (u64, u64, u64) {
         let netuid = lending_subnet();
         pallet_subtensor::SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000 * RAO));
         pallet_subtensor::SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000 * RAO));
+        // Not about the cap: 10 alpha at the slow price is 1% of this small pool.
+        uncap(netuid);
         begin_block_on(netuid);
         let quote = Lending::quote_open_short(netuid, 10 * RAO).unwrap();
         assert_ok!(Lending::open_short(

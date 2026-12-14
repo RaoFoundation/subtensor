@@ -60,12 +60,16 @@ impl<T: Config> Pallet<T> {
 
     /// Invariants 1 and 2: per subnet, the sum of `q` over its open shorts is
     /// `SyntheticOutstanding`, the sum of their stored `P` is `ShortProceedsTotal`, and the
-    /// sum of their stored `L` is `ShortLiftTotal`.
+    /// sum of their stored `L` is `ShortLiftTotal`, and the sum of their `opening_tao` (the
+    /// protected principal the open-interest cap counts) is `ShortCapPrincipalTotal`.
     fn check_books() -> Result<(), TryRuntimeError> {
         let mut minted = BTreeMap::<NetUid, u128>::new();
         let mut proceeds = BTreeMap::<NetUid, u128>::new();
         let mut short_lifted = BTreeMap::<NetUid, u128>::new();
+        let mut principal = BTreeMap::<NetUid, u128>::new();
         for (netuid, _, pos) in Positions::<T>::iter() {
+            let b = principal.entry(netuid).or_default();
+            *b = b.saturating_add(u128::from(pos.opening_tao()));
             let q = minted.entry(netuid).or_default();
             *q = q.saturating_add(u128::from(pos.q));
             let p = proceeds.entry(netuid).or_default();
@@ -105,6 +109,16 @@ impl<T: Config> Pallet<T> {
                 short_lifted.get(netuid).copied().unwrap_or(0)
                     == stored_short_lifted.get(netuid).copied().unwrap_or(0),
                 "2b: ShortLiftTotal is not the sum of the shorts' lifted TAO"
+            );
+        }
+        let stored_principal: BTreeMap<NetUid, u128> = crate::ShortCapPrincipalTotal::<T>::iter()
+            .map(|(netuid, total)| (netuid, u128::from(total)))
+            .collect();
+        for netuid in principal.keys().chain(stored_principal.keys()) {
+            ensure!(
+                principal.get(netuid).copied().unwrap_or(0)
+                    == stored_principal.get(netuid).copied().unwrap_or(0),
+                "2c: ShortCapPrincipalTotal is not the sum of the shorts' opening principal"
             );
         }
         // Invariant 1 of the longs: per subnet, the sum of `L` over its open longs is

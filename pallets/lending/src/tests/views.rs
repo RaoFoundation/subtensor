@@ -77,12 +77,13 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
         );
         assert!(empty.in_emission_set && !empty.is_dissolving);
         // The room under a 1% cap on the pool as a sale leaves it, for a lift-funded short
-        // that counts its lift with its proceeds: `T / 201`.
-        assert_eq!(empty.cap_room, POOL_TAO / 201);
+        // that counts its lift with its principal: `T / 202` (update 49: denom removes 2p).
+        assert_eq!(empty.cap_room, POOL_TAO / 202);
 
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
-        let counted = pos.proceeds.saturating_add(pos.lifted_tao);
+        // The cap counts the protected principal plus the lift (update 48).
+        let counted = pos.opening_tao().saturating_add(pos.lifted_tao);
         let view = Lending::market_view(netuid).unwrap();
         assert_eq!(view.synthetic_outstanding, Q);
         assert_eq!(view.short_proceeds_total, pos.proceeds);
@@ -90,19 +91,31 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             (view.pool_tao, view.pool_alpha),
             (pool_tao(netuid), pool_alpha(netuid))
         );
-        assert!(view.cap_room < empty.cap_room.saturating_sub(counted / 2));
-        // Proceeds of the room's size and a lift as large fit the cap; one rao more of each
-        // does not. The lift is a little larger than the proceeds, so the true limit is a
-        // little lower.
+        // Room falls with the open. The live-after estimate uses the live pool and the
+        // counted book; `B >= P` means it need not fall by a full `counted / 2` of the
+        // empty-book room (update 48 + 49).
+        assert_eq!(
+            view.cap_room,
+            Lending::short_cap_room(
+                view.pool_tao,
+                counted,
+                ShortParamsStore::<Test>::get().max_short_share_bps,
+                ShortFunding::<Test>::get(),
+            )
+        );
+        assert!(view.cap_room < empty.cap_room);
+        // Principal of the room's size and a lift as large fit the cap; one rao more of each
+        // does not. The lift is a little larger than the principal, so the true limit is a
+        // little lower. Denominator removes `2 * room` once (update 49).
         let room = view.cap_room;
         assert!(within_share(
             u128::from(counted + 2 * room),
-            view.pool_tao - room,
+            view.pool_tao - 2 * room,
             100
         ));
         assert!(!within_share(
             u128::from(counted + 2 * (room + 1)),
-            view.pool_tao - room - 1,
+            view.pool_tao - 2 * (room + 1),
             100
         ));
 
@@ -123,8 +136,8 @@ fn market_cap_room_is_the_room_of_the_funding_the_next_short_opens_with() {
         let netuid = lending_subnet();
         step_lending(1);
         let share = u128::from(ShortParamsStore::<Test>::get().max_short_share_bps);
-        // `P` with `legs * P <= share * (T - P)` on the empty book.
-        let formula = |legs: u128| (share * u128::from(POOL_TAO) / (legs * BPS + share)) as u64;
+        // `P` with `legs * P <= share * (T - legs * P)` on the empty book (update 49).
+        let formula = |legs: u128| (share * u128::from(POOL_TAO) / (legs * (BPS + share))) as u64;
         // The proceeds of the largest short the cap admits, by the quote.
         let largest_proceeds = || {
             let (mut low, mut high) = (Q, 8_000 * RAO);

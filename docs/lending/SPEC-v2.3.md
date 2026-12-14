@@ -84,16 +84,18 @@ Each position must satisfy, at open:
 
 ## 5. Open-interest cap
 
+> **Update 48 (2026-12-14):** for shorts the cap counts each short's protected opening principal `B = max(P, floor(q x ShortSlowPrice at open))` (book `ShortCapPrincipalTotal`) plus `L`, instead of `P` plus `L`. The share and the same-block reservation are unchanged. **Update 49** sets the pool denominator (below). The text below describes the rule before update 48; read `P` as `B` where it counts toward the cap.
+
 Each subnet keeps `ShortProceedsTotal[netuid]` (Σ `P` over open shorts) and `ShortLiftTotal[netuid]` (Σ `L` over open shorts; zero for every minted short). A new open is refused if
 
-`ShortProceedsTotal + ShortLiftTotal + ShortClosedCountedThisBlock + P_new + L_new > max_short_share_bps / 10,000 × T_after`
+`ShortCapPrincipalTotal + ShortLiftTotal + ShortClosedCountedThisBlock + B_new + L_new > max_short_share_bps / 10,000 × T_after`
 
-* `P_new` is this open's sale proceeds; `L_new` is its lifted TAO (zero for a minted short).
-* `ShortClosedCountedThisBlock` is the `L + P` of shorts that closed earlier in **this** block (update 45). It is cleared at the start of the next block.
-* `T_after` is the pool TAO at **the start of the block**, less `P_new` (update 31; `SPEC-longs.md`, FILL-IN 11). It is not the live pool TAO.
+* `B_new` is this open's protected principal; `L_new` is its lifted TAO (zero for a minted short).
+* `ShortClosedCountedThisBlock` is the `L + B` of shorts that closed earlier in **this** block (update 45 / 48). It is cleared at the start of the next block.
+* `T_after` is the **smaller** of (a) the pool TAO at the start of the block, left unchanged, and (b) the actual live pool TAO after the funding and sale (update 49). `P` and `L` leave the live pool once and are not also subtracted from the start snapshot.
 * The default for `max_short_share_bps` is **100 (1%)**. It is sudo-settable (section 12).
-* **The counted amount is lifted TAO plus sale proceeds** (update 44). The cap is not on pool alpha.
-* **The share can be above 100%** (update 36). The proceeds come out of the pool, so a share of `s` lets the shorts take at most `s / (1 + s)` of the TAO the pool would hold with no short: 1% of it at the default, half of it at 10,000 bps (100%), ten elevenths at 100,000 bps (1,000%). So 100% is still a cap. The largest value root can set, 4,294,967,295 bps, is no cap: it would bind only when the shorts hold 429,497 times the TAO the pool has left (`SPEC-longs.md`, FILL-IN 43).
+* **The counted amount is lifted TAO plus protected principal** (updates 44 and 48). The cap is not on pool alpha.
+* **The share can be above 100%** (update 36). On a calm block the live side after the op is the smaller balance, so a share of `s` still lets the shorts take at most about `s / (1 + s)` of start-of-block TAO when `B ≈ P` and there is no lift: 1% of it at the default, half of it at 10,000 bps (100%), ten elevenths at 100,000 bps (1,000%). So 100% is still a cap. The largest value root can set, 4,294,967,295 bps, is no cap: it would bind only when the shorts hold 429,497 times the TAO the pool has left (`SPEC-longs.md`, FILL-IN 43).
 
 The open books use stored `P` and `L`, not current value, so they do not creep as the price moves:
 
@@ -558,3 +560,10 @@ These updates are applied in the sections above.
       * Custody dust write-down (`follow_custody`) can lower stored `proceeds` after a burn leaves the account below the existential deposit; later interest then follows the written-down `P`. That path is rare.
       * Views still report `notional = floor(q × spot)` for display; that field is not the interest base.
       * Update 32's "short far under water at extreme spot pays the cap" case for **live** spot is superseded for ordinary accrual: live spot no longer stretches a short. Overdue shorts still pay the cap. The math still saturates a stretched sum at extreme rates.
+48. **Frozen short interest base and protected cap principal (2026-12-14).** Approved by Jacob (through Codex) after Spiigot's Dec 14 audit finding: a dump in the block of an open made `P` about 100x too small, and since update 47 that `P` was the interest base for the life of the short (and the amount the 1% cap counted). For a **new** short the chain freezes, at the open, `B = max(P, floor(q x ShortSlowPrice))`, where `ShortSlowPrice` is the slow cover price of the start of the opening block (25-block half-life, update 42) by itself, not its max with spot; if it is not yet seeded the start-of-block spot is used. `B` is stored as `Position.interest_base` and is what `opening_tao()` returns.
+    * Interest (base rate, the underwater stretch, and the overdue cap rate) accrues on `B`. Later price moves never change it. APR formulas, utilisation `u = q x ShortSlowPrice / (C + P)`, cover, minimum size, settlement, refunds, custody and `ShortProceedsTotal` still use the actual proceeds `P`; no TAO moves differently.
+    * The 1% short cap counts `B + L` per short: new book `ShortCapPrincipalTotal` (sum of `opening_tao()`), `+B` on open, `-B` on every end with `B + L` added to `ShortClosedCountedThisBlock` for the rest of that block. `market_view.cap_room` reads the same count. Longs are unchanged.
+    * There is no rejection rule for a sale far below the slow price (the proposed 20% rule was dropped).
+    * Partial repayment: no dispatchable repays part of a short. `Position::repay_alpha` lowers `B` pro rata with `q`, rounded up, and returns the base released for the cap book, for any future path.
+    * Storage version 6: a short stored in the earlier layout is rewritten with `interest_base: None` and keeps its old base, the stored `P` (including dust write-downs); `ShortCapPrincipalTotal` is rebuilt from open shorts. Try-state invariant 2c checks the book.
+49. **Short cap denominator: min(start-of-block unchanged, live after the op) (2026-12-14).** Approved by the repo owner. Supersedes the approach in PR #3457 (`min(start, live-before) - (P+L)`). The open-interest cap of a short is one check: numerator `B + L` (update 48), denominator the smaller of (a) start-of-block pool TAO, left unchanged, and (b) the actual live `SubnetTAO` after the funding and sale. `P` and `L` leave the live pool once; they are not also subtracted from the start snapshot. A same-block dump cannot loosen the cap past the live-after balance; a same-block inflow cannot raise it past the start snapshot. `market_view.cap_room` for a lift-funded next open solves `total + 2p <= share * (T - 2p)` as a live-after estimate (was `T - p`).
