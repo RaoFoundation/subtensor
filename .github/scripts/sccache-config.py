@@ -416,7 +416,7 @@ def fork_tier_available(mode: str) -> bool:
     to poison main, release, or other pull-request builds; the shared R2 tier
     stays read-only for readers.
     """
-    fork_mode = os.environ.get("SCCACHE_FORK_TIER_MODE", "auto")
+    fork_mode = os.environ.get("SCCACHE_FORK_TIER_MODE", "disabled")
     if fork_mode not in {"auto", "disabled"}:
         raise ConfigError("invalid fork tier mode")
     return (

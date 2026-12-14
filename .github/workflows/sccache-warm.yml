@@ -183,6 +183,7 @@ jobs:
         uses: ./.github/actions/rust-setup
         with:
           components: clippy
+          sccache-fork-tier: auto
 
       - name: Require the branch fork tier
         shell: bash
