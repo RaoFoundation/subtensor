@@ -1,0 +1,109 @@
+name: bittensor-core wheel
+
+# Builds the bittensor-core wheel (sdk/bittensor-core-py, default features)
+# once per Runtime Checks run and shares it as an artifact, so the SDK jobs
+# install it instead of each compiling the Rust extension (~15 min uncached
+# with the default pq-prover feature). The wheel is cached under a key over
+# its tracked inputs (.github/scripts/bittensor-core-wheel-key.py). Pull
+# requests can restore entries saved by their base branch and the default
+# branch, so pushes to main and release branches seed the cache.
+
+on:
+  workflow_call:
+  push:
+    branches: [main, 'release-*']
+
+jobs:
+  build:
+    name: build bittensor-core wheel
+    runs-on: [self-hosted, fireactions-turbo-8]
+    permissions:
+      contents: read
+    # Only main pushes may write the shared compiler cache; the writer
+    # environment does not admit release branches.
+    environment:
+      name: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'sccache-writer' || 'sccache-reader' }}
+      deployment: false
+    timeout-minutes: 60
+    env:
+      WHEEL_DIR: .bittensor-core-wheel
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Compute wheel cache key
+        id: key
+        run: |
+          set -euo pipefail
+          key=$(python3 .github/scripts/bittensor-core-wheel-key.py --list)
+          echo "key=${key}-${RUNNER_OS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+
+      # Push runs only seed the cache, so they skip downloading a hit.
+      - name: Restore cached wheel
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.WHEEL_DIR }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: ${{ github.event_name == 'push' }}
+
+      - uses: ./.github/actions/rust-setup
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          sccache-credential-mode: auto
+          sccache-writer-access-key-id: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+          sccache-writer-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
+
+      - name: Install uv
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -LsSf https://astral.sh/uv/0.11.28/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # The same PEP 517 build `uv sync` performs for the path dependency.
+      # --locked keeps the build on the Cargo.lock that the key hashes.
+      - name: Build wheel
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          MATURIN_PEP517_ARGS: --locked
+        run: |
+          set -euo pipefail
+          rm -rf "$WHEEL_DIR"
+          uv build --wheel --python 3.14 --out-dir "$WHEEL_DIR" sdk/bittensor-core-py
+
+      - name: Report wheel compiler cache
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        run: .github/scripts/sccache-report.sh "bittensor-core wheel compiler cache"
+
+      - name: Validate wheel
+        if: github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=("$WHEEL_DIR"/bittensor_core-*.whl)
+          if [[ ${#wheels[@]} -ne 1 ]]; then
+            echo "::error::expected exactly one bittensor_core wheel, found ${#wheels[@]}"
+            exit 1
+          fi
+          {
+            echo "### bittensor-core wheel"
+            echo "- Cache: ${{ steps.cache.outputs.cache-hit == 'true' && 'hit' || 'miss (built)' }}"
+            echo "- Key: \`${{ steps.key.outputs.key }}\`"
+            echo "- Wheel: \`$(basename "${wheels[0]}")\` ($(stat -c %s "${wheels[0]}") bytes)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save wheel cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.WHEEL_DIR }}
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Upload wheel
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bittensor-core-wheel
+          path: ${{ env.WHEEL_DIR }}/bittensor_core-*.whl
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
