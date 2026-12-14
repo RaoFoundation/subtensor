@@ -37,12 +37,14 @@ export GITHUB_STEP_SUMMARY="$tmp/summary"
 export SCCACHE_ENABLED=true
 export SCCACHE_BACKEND=r2
 export SCCACHE_LOCAL_TIER=true
+export SCCACHE_FORK_TIER=true
 
 "$REPORT" "Runtime cache" "$tmp/advanced"
 grep -Fq 'Cache hits (rust) 7' "$tmp/advanced.txt"
 grep -Fq '"Rust":7' "$tmp/advanced.json"
 grep -Fq 'Configured backend: r2' "$GITHUB_STEP_SUMMARY"
-grep -Fq 'combines host-local and R2 hits' "$GITHUB_STEP_SUMMARY"
+grep -Fq 'Host-local tier active: true' "$GITHUB_STEP_SUMMARY"
+grep -Fq 'fork tier (GitHub Actions cache, this ref only) active: true' "$GITHUB_STEP_SUMMARY"
 
 export MOCK_ADV_FAIL=true
 "$REPORT" "Fallback cache" "$tmp/fallback"

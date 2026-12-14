@@ -388,6 +388,99 @@ def disable_activate(config_path: Path, output_path: Path, reason: str) -> int:
     return 0
 
 
+# Variables that select optional cache levels. They are scrubbed from the
+# inherited environment so a previous activation in the same job cannot leak a
+# level into this one.
+TIER_VARIABLES = (
+    "SCCACHE_MULTILEVEL_CHAIN",
+    "SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY",
+    "SCCACHE_WEBDAV_ENDPOINT",
+    "SCCACHE_WEBDAV_KEY_PREFIX",
+    "SCCACHE_WEBDAV_USERNAME",
+    "SCCACHE_WEBDAV_PASSWORD",
+    "SCCACHE_WEBDAV_RW_MODE",
+    "SCCACHE_GHA_ENABLED",
+    "SCCACHE_GHA_RW_MODE",
+    "SCCACHE_GHA_VERSION",
+    "SCCACHE_SKIP_CACHE_CHECK",
+)
+
+
+def fork_tier_available(mode: str) -> bool:
+    """Whether a reader may add GitHub's ref-scoped cache as its writable tier.
+
+    GitHub scopes Actions cache entries to the ref that wrote them: a pull
+    request reads its own entries plus those of its base and default branch,
+    and its writes are invisible to every other ref. That isolation is what
+    lets untrusted pull-request code write compiled objects without being able
+    to poison main, release, or other pull-request builds; the shared R2 tier
+    stays read-only for readers.
+    """
+    fork_mode = os.environ.get("SCCACHE_FORK_TIER_MODE", "auto")
+    if fork_mode not in {"auto", "disabled"}:
+        raise ConfigError("invalid fork tier mode")
+    return (
+        mode == "reader"
+        and fork_mode == "auto"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and bool(os.environ.get("ACTIONS_RESULTS_URL"))
+        and bool(os.environ.get("ACTIONS_RUNTIME_TOKEN"))
+    )
+
+
+def tier_environment(local: dict[str, str] | None, fork: bool) -> dict[str, str]:
+    levels = (["webdav"] if local else []) + ["s3"] + (["gha"] if fork else [])
+    values: dict[str, str] = {}
+    if local:
+        values.update(
+            {
+                "SCCACHE_WEBDAV_ENDPOINT": local["endpoint"],
+                "SCCACHE_WEBDAV_KEY_PREFIX": local["key_prefix"],
+                "SCCACHE_WEBDAV_USERNAME": local["username"],
+                "SCCACHE_WEBDAV_PASSWORD": local["password"],
+                # The host tier is an R2 read-through mirror; it never accepts writes.
+                "SCCACHE_WEBDAV_RW_MODE": "READ_ONLY",
+            }
+        )
+    if fork:
+        values.update({"SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_WRITE"})
+    if len(levels) > 1:
+        # Fastest first. The writable fork tier comes last so an R2 hit never
+        # triggers a backfill upload into GitHub's cache.
+        values.update(
+            {
+                "SCCACHE_MULTILEVEL_CHAIN": ",".join(levels),
+                "SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY": "ignore",
+            }
+        )
+    return values
+
+
+def describe_levels(local: dict[str, str] | None, fork: bool) -> str:
+    return ",".join((["webdav"] if local else []) + ["s3"] + (["gha"] if fork else []))
+
+
+def start_validated(
+    binary: str, environment: dict[str, str], log_path: Path
+) -> dict[str, str] | None:
+    """Start once with backend checks, then restart without per-write probes.
+
+    The validating start proves every level is reachable with these
+    credentials. Without SCCACHE_SKIP_CACHE_CHECK, multilevel writes re-probe
+    every level (a read plus a write of `.sccache_check`) before each upload.
+    """
+    stop_server(binary, environment)
+    if not start_server(binary, environment, log_path):
+        stop_server(binary, environment)
+        return None
+    stop_server(binary, environment)
+    running = {**environment, "SCCACHE_SKIP_CACHE_CHECK": "true"}
+    if not start_server(binary, running, log_path):
+        stop_server(binary, running)
+        return None
+    return running
+
+
 def activate(config_path: Path, env_path: Path, output_path: Path) -> int:
     if not config_path.is_file():
         return disable_activate(
@@ -402,9 +495,14 @@ def activate(config_path: Path, env_path: Path, output_path: Path) -> int:
     try:
         values = load_object(config_path)
         mode = values.get("mode")
-        environment = os.environ.copy()
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in TIER_VARIABLES
+        }
         exported: dict[str, str]
-        local_tier = False
+        # Preference-ordered (local tier, fork tier) start attempts.
+        candidates: list[tuple[dict[str, str] | None, bool]] = [(None, False)]
 
         if mode == "gha":
             if set(values) != {"mode"}:
@@ -436,28 +534,27 @@ def activate(config_path: Path, env_path: Path, output_path: Path) -> int:
                     "SCCACHE_REGION": required_string(values, "region"),
                     "SCCACHE_S3_USE_SSL": "true",
                     "SCCACHE_S3_KEY_PREFIX": required_string(values, "key_prefix"),
+                    # Declared rather than probed: readers hold a read-only key.
+                    "SCCACHE_S3_RW_MODE": "READ_ONLY" if mode == "reader" else "READ_WRITE",
                     "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
                     "AWS_ACCESS_KEY_ID": access_key,
                     "AWS_SECRET_ACCESS_KEY": secret_key,
                 }
             )
+            local: dict[str, str] | None = None
             if values.get("local") is not None:
                 if mode == "writer":
                     raise ConfigError("writer configuration must use direct R2")
                 local = validate_local(values["local"])
                 mask(local["username"])
                 mask(local["password"])
-                environment.update(
-                    {
-                        "SCCACHE_MULTILEVEL_CHAIN": "webdav,s3",
-                        "SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY": "ignore",
-                        "SCCACHE_WEBDAV_ENDPOINT": local["endpoint"],
-                        "SCCACHE_WEBDAV_KEY_PREFIX": local["key_prefix"],
-                        "SCCACHE_WEBDAV_USERNAME": local["username"],
-                        "SCCACHE_WEBDAV_PASSWORD": local["password"],
-                    }
-                )
-                local_tier = True
+            fork = fork_tier_available(mode)
+            # A level that cannot start (host tier down, GitHub cache service
+            # unavailable) is dropped rather than disabling the cache.
+            candidates = []
+            for candidate in ((local, fork), (None, fork), (local, False), (None, False)):
+                if candidate not in candidates:
+                    candidates.append(candidate)
             exported = {
                 "SCCACHE_ENABLED": "true",
                 "SCCACHE_BACKEND": "r2",
@@ -471,12 +568,12 @@ def activate(config_path: Path, env_path: Path, output_path: Path) -> int:
                         "SCCACHE_REGION",
                         "SCCACHE_S3_USE_SSL",
                         "SCCACHE_S3_KEY_PREFIX",
+                        "SCCACHE_S3_RW_MODE",
                         "SCCACHE_IGNORE_SERVER_IO_ERROR",
                         "AWS_ACCESS_KEY_ID",
                         "AWS_SECRET_ACCESS_KEY",
                     )
                 },
-                "SCCACHE_LOCAL_TIER": "true" if local_tier else "false",
             }
         else:
             raise ConfigError("invalid mode")
@@ -499,50 +596,39 @@ def activate(config_path: Path, env_path: Path, output_path: Path) -> int:
         prefix="sccache-start-", suffix=".log", dir=runner_temp, delete=False
     ) as log:
         log_path = Path(log.name)
+    backend = "GitHub Actions" if mode == "gha" else "R2"
     try:
-        stop_server(binary, environment)
-        if not start_server(binary, environment, log_path):
-            if local_tier:
-                warning("local sccache tier startup failed; retrying direct R2")
-                stop_server(binary, environment)
-                for key in (
-                    "SCCACHE_MULTILEVEL_CHAIN",
-                    "SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY",
-                    "SCCACHE_WEBDAV_ENDPOINT",
-                    "SCCACHE_WEBDAV_KEY_PREFIX",
-                    "SCCACHE_WEBDAV_USERNAME",
-                    "SCCACHE_WEBDAV_PASSWORD",
-                ):
-                    environment.pop(key, None)
-                local_tier = False
-                exported["SCCACHE_LOCAL_TIER"] = "false"
-                if not start_server(binary, environment, log_path):
-                    stop_server(binary, environment)
-                    return disable_activate(
-                        config_path, output_path, "R2 backend startup check failed"
-                    )
-            else:
-                stop_server(binary, environment)
-                backend = "GitHub Actions" if mode == "gha" else "R2"
-                return disable_activate(
-                    config_path, output_path, f"{backend} backend startup failed"
+        for index, (local, fork) in enumerate(candidates):
+            tiers = tier_environment(local, fork) if mode != "gha" else {}
+            running = start_validated(binary, {**environment, **tiers}, log_path)
+            if running is not None:
+                break
+            if index + 1 < len(candidates):
+                next_local, next_fork = candidates[index + 1]
+                warning(
+                    f"sccache startup failed with levels {describe_levels(local, fork)}; "
+                    f"retrying with {describe_levels(next_local, next_fork)}"
                 )
+        else:
+            return disable_activate(
+                config_path, output_path, f"{backend} backend startup failed"
+            )
 
-        if local_tier:
-            for key in (
-                "SCCACHE_MULTILEVEL_CHAIN",
-                "SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY",
-                "SCCACHE_WEBDAV_ENDPOINT",
-                "SCCACHE_WEBDAV_KEY_PREFIX",
-                "SCCACHE_WEBDAV_USERNAME",
-                "SCCACHE_WEBDAV_PASSWORD",
-            ):
-                exported[key] = environment[key]
+        exported.update(tiers)
+        exported["SCCACHE_SKIP_CACHE_CHECK"] = "true"
+        if mode != "gha":
+            exported["SCCACHE_LOCAL_TIER"] = "true" if local else "false"
+            exported["SCCACHE_FORK_TIER"] = "true" if fork else "false"
         append_values(env_path, exported)
         append_values(output_path, {"enabled": "true"})
         config_path.unlink(missing_ok=True)
-        backend = "GitHub Actions" if mode == "gha" else "R2"
-        print(f"sccache {backend} backend enabled" + (f" in {mode} mode" if mode != "gha" else ""))
+        if mode == "gha":
+            print("sccache GitHub Actions backend enabled")
+        else:
+            print(
+                f"sccache R2 backend enabled in {mode} mode "
+                f"(levels: {describe_levels(local, fork)})"
+            )
         return 0
     finally:
         log_path.unlink(missing_ok=True)
