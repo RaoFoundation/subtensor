@@ -767,7 +767,7 @@ pub mod pallet {
         /// (a position of a subnet being dissolved) is charged as the work it replaces. A
         /// charge and an expiry are charged at the heaviest way each can end
         /// (`Self::short_charges_weight`, `Self::short_expiries_weight`), and those of a
-        /// long with their searches at their limits (`Self::long_charges_weight`,
+        /// long at their own measurements (`Self::long_charges_weight`,
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
         /// database weight (`Self::schedule_reads_weight`), and the records of the pools by
         /// their storage access (`Self::block_start_weight`). The hook has no upper bound
@@ -875,9 +875,7 @@ pub mod pallet {
         /// back into the pool and returns what is left of the collateral to the caller's
         /// stake.
         #[pallet::call_index(3)]
-        #[pallet::weight(<T as Config>::WeightInfo::close_long().saturating_add(
-            Pallet::<T>::search_margin(crate::longs::MAX_PROBES_PER_SEARCH)
-        ))]
+        #[pallet::weight(<T as Config>::WeightInfo::close_long())]
         pub fn close_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::do_close_long(&who, netuid).map(|_| ())
