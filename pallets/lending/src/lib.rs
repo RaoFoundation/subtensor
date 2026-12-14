@@ -296,10 +296,12 @@ pub mod pallet {
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
     /// Slow spot price used only for short cover at open: half-life 25 blocks (~5 minutes).
-    /// Seeded from the live pool spot at the start of a block the first time a subnet is
-    /// recorded, then stepped each block in the lending hook before any extrinsic. Cover
+    /// Seeded from the live pool spot the first time the always-on block hook visits a
+    /// subnet, then stepped every block for every active trading subnet before any
+    /// extrinsic — independent of the lending switches and of open position counts. Cover
     /// uses `max(start-of-block spot, this)`. Not [`ShortSettlePrice`] and not
-    /// `SubnetMovingPrice`. Decided by Jacob on 2026-12-10.
+    /// `SubnetMovingPrice`. Decided by Jacob on 2026-12-10; always-on walk approved as
+    /// auditor finding 6.
     #[pallet::storage]
     pub type ShortSlowPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
@@ -769,13 +771,17 @@ pub mod pallet {
         /// (`Self::short_charges_weight`, `Self::short_expiries_weight`), and those of a
         /// long with their searches at their limits (`Self::long_charges_weight`,
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
-        /// database weight (`Self::schedule_reads_weight`), and the records of the pools by
-        /// their storage access (`Self::block_start_weight`). The hook has no upper bound
-        /// fixed in advance: its weight follows the positions that fire.
+        /// database weight (`Self::schedule_reads_weight`), the always-on slow cover price
+        /// walk (`Self::short_slow_price_update_weight`), and the switch-gated pool records
+        /// (`Self::block_start_weight`). The hook has no upper bound fixed in advance: its
+        /// weight follows the positions that fire and the active trading subnets.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             // Room freed by closes in the previous block is available from this block.
             Self::clear_short_closed_counted_this_block();
             let short_settle_price = Self::update_short_settle_prices();
+            // ShortSlowPrice always: every active trading subnet, switches and positions
+            // do not gate it. Block-start pool records stay switch-gated below.
+            let slow_updated = Self::update_short_slow_prices();
             let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
@@ -790,6 +796,7 @@ pub mod pallet {
             };
             <T as Config>::WeightInfo::on_initialize_idle()
                 .saturating_add(short_settle_price)
+                .saturating_add(Self::short_slow_price_update_weight(slow_updated))
                 .saturating_add(Self::block_start_weight(recorded))
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
                 .saturating_add(part(expired.shorts, Self::short_expiries_weight))

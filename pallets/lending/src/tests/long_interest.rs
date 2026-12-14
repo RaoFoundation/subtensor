@@ -842,8 +842,9 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncap_longs();
-        let idle =
-            <() as WeightInfo>::on_initialize_idle().saturating_add(Lending::block_start_weight(1));
+        let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
+            .saturating_add(Lending::block_start_weight(1));
         for index in 0..4 {
             let who = trader(index);
             give_stake(who, long_hotkey(), netuid, START_STAKE);
