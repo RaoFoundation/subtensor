@@ -183,6 +183,11 @@ impl<T: Config> Pallet<T> {
     /// call (see the module doc). `counted_alpha` is the alpha the cleanup counted for the
     /// subnet and splits its pot over. Returns what it did, including the lifted alpha the
     /// cleanup must count back on a subnet whose split includes the pool's own alpha.
+    ///
+    /// Settling every position together, atomically in one block and before any staker
+    /// payout, is intentional. Occasional longer blocks from that work are acceptable.
+    /// Duration alone is not grounds to split the settlement across blocks; a demonstrated
+    /// inability to make chain progress would be a separate concern.
     pub fn dissolve_positions(netuid: NetUid, counted_alpha: u128) -> Dissolved {
         let mut done = Dissolved::default();
         let shorts: Vec<T::AccountId> = Positions::<T>::iter_key_prefix(netuid).collect();
