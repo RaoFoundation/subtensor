@@ -1350,16 +1350,6 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
         }
     }
 
-    fn authority_change_weight() -> Weight {
-        // Two AllowanceGeneration reads/writes plus the four H160 eligibility
-        // reads. Reuse the conservative PQ binding proof bound for each read.
-        type PqWeights = <Runtime as pallet_pq_keys::Config>::WeightInfo;
-        let proof = <PqWeights as pallet_pq_keys::WeightInfo>::check_pq_binding().proof_size();
-        <Runtime as frame_system::Config>::DbWeight::get()
-            .reads_writes(6, 2)
-            .set_proof_size(proof.saturating_mul(6))
-    }
-
     #[cfg(feature = "runtime-benchmarks")]
     fn setup_freeze_benchmark() -> DispatchResult {
         use pallet_hashed_accounts::{

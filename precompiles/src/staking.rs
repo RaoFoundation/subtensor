@@ -912,21 +912,20 @@ where
     }
 
     fn allowance_slot(
-        handle: &mut impl PrecompileHandle,
         approver: H160,
         spender: H160,
         netuid: u16,
-    ) -> EvmResult<AllowanceSlot<R::AccountId>> {
-        let account = handle.mapped_account_id::<R>(approver)?;
-        handle.record_db_reads::<R>(2)?; // AllowanceGeneration and RegisteredSubnetCounter
+    ) -> AllowanceSlot<R::AccountId> {
+        let account =
+            <R::AddressMapping as AddressMapping<R::AccountId>>::into_account_id(approver);
         let generation = AllowanceGeneration::<R>::get(&account);
         let counter = pallet_subtensor::Pallet::<R>::get_registered_subnet_counter(netuid.into());
-        Ok(AllowanceSlot {
+        AllowanceSlot {
             account,
             approver,
             key: (spender, netuid, counter),
             generation,
-        })
+        }
     }
 
     #[precompile::public("approve(address,uint256,uint256)")]
@@ -936,6 +935,8 @@ where
         origin_netuid: U256,
         amount_alpha: U256,
     ) -> EvmResult<()> {
+        // AllowancesStorage write + RegisteredSubnetCounter read
+        handle.record_db_reads::<R>(1)?;
         handle.record_db_writes::<R>(1)?;
         // Granting an allowance authorizes later stake movement without a runtime
         // call dispatch, so it needs its own freeze gate. Revoking stays allowed.
@@ -945,7 +946,7 @@ where
 
         let approver = handle.context().caller;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let slot = Self::allowance_slot(handle, approver, spender_address.0, netuid)?;
+        let slot = Self::allowance_slot(approver, spender_address.0, netuid);
         slot.set(amount_alpha)
     }
 
@@ -957,9 +958,11 @@ where
         spender_address: Address,
         origin_netuid: U256,
     ) -> EvmResult<U256> {
-        handle.record_db_reads::<R>(1)?;
+        // AllowancesStorage read + RegisteredSubnetCounter read
+        handle.record_db_reads::<R>(2)?;
+
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let slot = Self::allowance_slot(handle, source_address.0, spender_address.0, netuid)?;
+        let slot = Self::allowance_slot(source_address.0, spender_address.0, netuid);
         Ok(slot.amount())
     }
 
@@ -974,13 +977,14 @@ where
             return Ok(());
         }
 
-        handle.record_db_reads::<R>(1)?;
+        // AllowancesStorage read + write + RegisteredSubnetCounter read
+        handle.record_db_reads::<R>(2)?;
         handle.record_db_writes::<R>(1)?;
         Self::ensure_value_movement_not_frozen()?;
 
         let approver = handle.context().caller;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let slot = Self::allowance_slot(handle, approver, spender_address.0, netuid)?;
+        let slot = Self::allowance_slot(approver, spender_address.0, netuid);
         slot.set(slot.amount().saturating_add(amount_alpha_increase))
     }
 
@@ -995,12 +999,13 @@ where
             return Ok(());
         }
 
-        handle.record_db_reads::<R>(1)?;
+        // AllowancesStorage read + write + RegisteredSubnetCounter read
+        handle.record_db_reads::<R>(2)?;
         handle.record_db_writes::<R>(1)?;
 
         let approver = handle.context().caller;
         let netuid = try_u16_from_u256(origin_netuid)?;
-        let slot = Self::allowance_slot(handle, approver, spender_address.0, netuid)?;
+        let slot = Self::allowance_slot(approver, spender_address.0, netuid);
         slot.set(slot.amount().saturating_sub(amount_alpha_decrease))
     }
 
@@ -1015,14 +1020,16 @@ where
             return handle.mapped_account_id::<R>(approver);
         }
 
-        handle.record_db_reads::<R>(1)?;
+        // AllowancesStorage read + write + RegisteredSubnetCounter read
+        handle.record_db_reads::<R>(2)?;
         handle.record_db_writes::<R>(1)?;
-        let slot = Self::allowance_slot(handle, approver, spender, netuid)?;
+        let slot = Self::allowance_slot(approver, spender, netuid);
         let Some(new_amount) = slot.amount().checked_sub(amount) else {
             return Err(revert("trying to spend more than allowed"));
         };
         slot.set(new_amount)?;
-        Ok(slot.account)
+        let source_id = handle.mapped_account_id::<R>(approver)?;
+        Ok(source_id)
     }
 
     #[precompile::public("transferStakeFrom(address,address,bytes32,uint256,uint256,uint256)")]
