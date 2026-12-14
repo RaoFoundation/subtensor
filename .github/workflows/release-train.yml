@@ -208,7 +208,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
           install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          cd sdk/python && "$HOME/.local/bin/uv" sync --frozen --no-dev
+          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
@@ -315,7 +315,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
           install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          cd sdk/python && "$HOME/.local/bin/uv" sync --frozen --no-dev
+          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
 
       - name: Deploy
         if: steps.guard.outputs.should_deploy == 'true'
@@ -734,7 +734,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv"
           install -m 755 "$RUNNER_TEMP/uv/uv-x86_64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          cd sdk/python && "$HOME/.local/bin/uv" sync --frozen --no-dev
+          bash .github/scripts/install-sdk-pinned-build.sh "$HOME/.local/bin/uv"
 
       - name: Verify Finney EVM association cap (spec 426 migration)
         if: steps.guard.outputs.should_propose == 'true'
