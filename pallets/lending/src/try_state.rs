@@ -24,7 +24,7 @@ use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
     Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal,
-    SyntheticOutstanding, TotalPositions,
+    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -38,7 +38,39 @@ impl<T: Config> Pallet<T> {
         Self::check_books()?;
         Self::check_custody()?;
         Self::check_interest()?;
+        Self::check_settle_averages()?;
         Self::check_indexes()
+    }
+
+    /// Settle averages are a pair: a subnet has both maps or neither. Trading subnets that
+    /// are not dissolving must hold both once the block hook or trading-start seed has run
+    /// (positions imply trading, so any open book requires a snapshot).
+    fn check_settle_averages() -> Result<(), TryRuntimeError> {
+        for netuid in ShortSettlePrice::<T>::iter_keys() {
+            ensure!(
+                ShortSettleAlpha::<T>::contains_key(netuid),
+                "settle: ShortSettlePrice without ShortSettleAlpha"
+            );
+            ensure!(!netuid.is_root(), "settle: root has a settle snapshot");
+        }
+        for netuid in ShortSettleAlpha::<T>::iter_keys() {
+            ensure!(
+                ShortSettlePrice::<T>::contains_key(netuid),
+                "settle: ShortSettleAlpha without ShortSettlePrice"
+            );
+        }
+        for netuid in SyntheticOutstanding::<T>::iter_keys().chain(LongLiftTotal::<T>::iter_keys())
+        {
+            if SyntheticOutstanding::<T>::get(netuid) == 0 && LongLiftTotal::<T>::get(netuid) == 0 {
+                continue;
+            }
+            ensure!(
+                ShortSettlePrice::<T>::contains_key(netuid)
+                    && ShortSettleAlpha::<T>::contains_key(netuid),
+                "settle: open positions without settle averages"
+            );
+        }
+        Ok(())
     }
 
     /// Invariant 13: every parameter is within its bounds.

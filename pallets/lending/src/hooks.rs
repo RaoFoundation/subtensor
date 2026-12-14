@@ -1,5 +1,6 @@
 //! What `pallet_subtensor` asks of lending (`pallet_subtensor::LendingInterface`): the re-key
-//! of positions at a coldkey swap and the settlement of a dissolved subnet's positions.
+//! of positions at a coldkey swap, the settlement of a dissolved subnet's positions, and
+//! seeding dissolve-settle averages when a subnet starts trading.
 
 use frame_support::{pallet_prelude::Weight, traits::Get};
 use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
@@ -132,6 +133,15 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128) {
         let done = Self::dissolve_positions(netuid, counted_alpha);
         (Self::dissolution_weight(&done), done.returned_alpha)
+    }
+
+    /// Seeds [`crate::ShortSettlePrice`] / [`crate::ShortSettleAlpha`] for the subnet that
+    /// just finished `start_call`. Leaves an existing valid snapshot alone.
+    fn on_trading_start(netuid: NetUid) -> Weight {
+        let wrote = Self::seed_settle_averages(netuid);
+        // Existence checks of both settle maps, SubnetAlphaIn, optional ShortSlowPrice /
+        // SubnetMovingPrice / spot, and up to two writes.
+        T::DbWeight::get().reads_writes(5, if wrote { 2 } else { 0 })
     }
 
     /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`

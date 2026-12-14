@@ -289,6 +289,11 @@ pub fn setup_pool(netuid: NetUid, weight: u64) {
     SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000 * RAO));
     SubnetMovingPrice::<Test>::insert(netuid, I96F32::saturating_from_num(spot(netuid)));
     begin_block_on(netuid);
+    // Mirror production `start_call` / migration: trading-active test subnets hold settle
+    // averages from the first block, independent of open loans.
+    if Lending::trading_is_active(netuid) {
+        Lending::seed_settle_averages(netuid);
+    }
 }
 
 /// A subnet with the standard pool at quote weight `weight`%, shorting on, and Alice, Bob,

@@ -628,6 +628,10 @@ pub trait LendingInterface<AccountId> {
     /// whose count excludes the pool's own alpha. The caller charges the weight in full
     /// ([`Pallet::charge_in_full`]). A subnet with no position costs a few reads and writes.
     fn on_dissolve(netuid: NetUid, counted_alpha: u128) -> (Weight, u128);
+    /// Seeds the dissolution settle averages for a subnet that just finished `start_call`
+    /// (subtoken trading is now active). Preserves an existing valid snapshot. A runtime
+    /// without lending is a no-op.
+    fn on_trading_start(netuid: NetUid) -> Weight;
     /// Whether an open long of `coldkey`, of either kind, took its collateral from the
     /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
     /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
@@ -657,6 +661,10 @@ impl<AccountId> LendingInterface<AccountId> for () {
 
     fn on_dissolve(_netuid: NetUid, _counted_alpha: u128) -> (Weight, u128) {
         (Weight::zero(), 0)
+    }
+
+    fn on_trading_start(_netuid: NetUid) -> Weight {
+        Weight::zero()
     }
 
     fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {

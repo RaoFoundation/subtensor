@@ -45,12 +45,14 @@
 //! block that the hash of the parent block decides at that block ([`schedule`]). No one
 //! knows the block ahead of time.
 //!
-//! The pallet keeps a slow buy-back price average for dissolution settlement, a separate
-//! slow cover price for short opens (half-life 25 blocks), and no pool of its own. Inside
-//! lending the price is the pool's spot price and the swap's own simulation; a dissolution
-//! settles shorts at their subnet's slow buy-back price. The pallet reads the live pool
-//! from `pallet_subtensor`, and trades through its swap, so every quote and every
-//! execution uses the one curve the chain trades on.
+//! The pallet keeps a slow buy-back price average for dissolution settlement and a
+//! matching alpha-reserve average, continuous per trading subnet (seeded at `start_call`
+//! / migration, stepped every block, frozen while dissolving, cleared at cleanup), a
+//! separate slow cover price for short opens (half-life 25 blocks), and no pool of its
+//! own. Inside lending the price is the pool's spot price and the swap's own simulation;
+//! a dissolution settles shorts at their subnet's slow buy-back price. The pallet reads
+//! the live pool from `pallet_subtensor`, and trades through its swap, so every quote and
+//! every execution uses the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
 //!   below;
@@ -134,7 +136,7 @@ pub mod pallet {
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(7);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -283,15 +285,18 @@ pub mod pallet {
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The slow average unclamped spot price used at dissolution for shorts and longs.
-    /// Seeded from [`ShortSlowPrice`] when that average is already populated, else from the
-    /// live pool spot (`spot_price`), never from the emission-clamped `SubnetMovingPrice`,
-    /// then stepped with the same factor as that moving price while any position remains
-    /// open; frozen while the subnet is dissolving.
+    /// Seeded at trading start (`start_call`) and by the storage migration for every
+    /// trading subnet, from `max(ShortSlowPrice, SubnetMovingPrice)` when the slow cover
+    /// EMA exists, else from the live pool spot. Stepped every block for every trading
+    /// subnet with the same factor as `SubnetMovingPrice`, even with no open loans;
+    /// frozen while the subnet is dissolving; cleared at dissolution cleanup.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
     /// The slow average `SubnetAlphaIn` reserve used with `ShortSettlePrice` to price each
-    /// short's own buy-back and each long's simulated debt sale at dissolution.
+    /// short's own buy-back and each long's simulated debt sale at dissolution. Tracks with
+    /// [`ShortSettlePrice`]: seeded and stepped for every trading subnet, frozen while
+    /// dissolving, cleared at cleanup.
     #[pallet::storage]
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
