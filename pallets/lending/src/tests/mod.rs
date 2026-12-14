@@ -31,4 +31,5 @@ mod schedule;
 mod slow_price;
 mod try_state;
 mod views;
+mod voluntary_squeeze;
 mod wide_bounds;

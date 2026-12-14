@@ -156,6 +156,14 @@ pub fn pro_rata_floor(pot: u64, alpha: u64, total_alpha: u128) -> u64 {
         .min(pot)
 }
 
+/// Excess TAO a short close restored above what its open removed from the pool:
+/// `max(0, restored − removed)`. Saturating, so the burn never exceeds the true excess
+/// (rounds in the pool's favour). Swap fees must already be excluded from `restored`.
+#[must_use]
+pub fn restoration_excess(restored: u64, removed: u64) -> u64 {
+    restored.saturating_sub(removed)
+}
+
 /// The TAO one alpha gets when `pot` is split over `total_alpha`, as a price. Zero for a
 /// split over no alpha.
 #[must_use]
@@ -532,6 +540,20 @@ mod tests {
         assert_eq!(saturate_u64(None), u64::MAX);
         assert_eq!(saturate_u64(Some(u128::MAX)), u64::MAX);
         assert_eq!(saturate_u64(Some(7)), 7);
+    }
+
+    /// Open removed 100; close returned 149 after a 1 fee on a 150 cost → burn 49.
+    #[test]
+    fn restoration_excess_excludes_fees_and_never_overburns() {
+        let removed = 100u64;
+        let cost = 150u64;
+        let fee = 1u64;
+        let returned = cost - fee;
+        assert_eq!(restoration_excess(returned, removed), 49);
+        assert_eq!(restoration_excess(removed, removed), 0);
+        assert_eq!(restoration_excess(removed - 1, removed), 0);
+        // Fee left in `restored` would overburn by that fee — callers must exclude it.
+        assert_eq!(restoration_excess(cost, removed), 50);
     }
 
     #[test]

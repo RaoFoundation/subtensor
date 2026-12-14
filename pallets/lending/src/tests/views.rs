@@ -18,7 +18,7 @@ use crate::{
     Error, Event, LendingParamsStore, LongParamsStore, ShortFunding, ShortParamsStore,
     ShortSlowPrice,
     longs::LiftedPool,
-    math::{BPS, value_floor, within_share},
+    math::{BPS, short_cover, value_floor, within_share},
     params::{LendingParams, LongParams},
     types::ShortKind,
     views::MarketViewV1,
@@ -252,9 +252,19 @@ fn quote_open_short_is_the_open_and_changes_nothing() {
             let before = spot(netuid);
             let quote = Lending::quote_open_short(netuid, q).unwrap();
             assert_eq!(storage_root(StateVersion::V1), root);
-            // The size and the cover read the price before the sale.
+            // Notional uses start-of-block spot; cover uses max(spot, slow).
             assert_eq!(quote.notional, value_floor(q, before));
-            assert_eq!(quote.cover, 4 * quote.notional.max(quote.proceeds));
+            let cover_bps = ShortParamsStore::<Test>::get().cover_bps;
+            assert_eq!(
+                quote.cover,
+                short_cover(
+                    q,
+                    quote.proceeds,
+                    Lending::cover_spot(netuid, before),
+                    cover_bps
+                )
+                .unwrap()
+            );
             assert_eq!(quote.min_collateral, quote.cover - quote.proceeds);
 
             let who = trader(q % 97);

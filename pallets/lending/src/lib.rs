@@ -646,12 +646,11 @@ pub mod pallet {
             paid: u64,
             refund: u64,
         },
-        /// The chain closed a short at its end (an expiry or an overdue retry) and its
-        /// buy-back put more TAO into the pool than the short took out of the pool at its
-        /// open (`cost` above the proceeds `P`; the lifted TAO goes back as it came out).
-        /// `tao`, the difference, was taken out of the pool's TAO reserve and burned: the
-        /// pool does not profit from the end of a losing short. The holder's cost and
-        /// refund are those of `ShortExpired`, unchanged.
+        /// A short close burned pool TAO above what the short removed at open. On a
+        /// holder's voluntary close, `tao` is the measured SubnetTAO excess after fees
+        /// (buy-back swap fees are not burned). On a chain end (expiry or overdue retry),
+        /// `tao` is `cost − P` of the fee-free buy-back (update 39). The holder's cost and
+        /// refund are unchanged either way.
         ShortSqueezeBurned {
             who: T::AccountId,
             netuid: NetUid,
