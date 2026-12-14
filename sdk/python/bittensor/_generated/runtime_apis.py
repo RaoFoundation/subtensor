@@ -165,6 +165,7 @@ class ShieldApi:
     try_decode_shielded_tx = Method('ShieldApi', 'try_decode_shielded_tx')
     is_shielded_using_current_key = Method('ShieldApi', 'is_shielded_using_current_key')
     try_unshield_tx = Method('ShieldApi', 'try_unshield_tx')
+    carrier_dispatched = Method('ShieldApi', 'carrier_dispatched')
 
 class StakeInfoRuntimeApi:
     get_stake_info_for_coldkey = Method('StakeInfoRuntimeApi', 'get_stake_info_for_coldkey')
