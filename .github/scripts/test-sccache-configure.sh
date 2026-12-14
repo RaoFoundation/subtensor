@@ -171,6 +171,7 @@ assert_contains "$tmp/local-start-fail.log" 'startup failed with levels webdav,s
 # Pull-request readers add GitHub's ref-scoped Actions cache as the only
 # writable level; R2 and the host tier stay read-only.
 enable_fork_context() {
+  export SCCACHE_FORK_TIER_MODE=auto
   export GITHUB_ACTIONS=true
   export ACTIONS_RESULTS_URL=https://results.example.invalid/
   export ACTIONS_RUNTIME_TOKEN=runtime-token-test

@@ -27,7 +27,7 @@ inputs:
     default: "auto"
   sccache-fork-tier:
     description: "Reader fork tier: auto writes misses to GitHub's ref-scoped Actions cache (visible only to this ref and refs based on it), or disabled (writers never use it)"
-    default: "auto"
+    default: "disabled"
 
 runs:
   using: "composite"

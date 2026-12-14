@@ -16,7 +16,10 @@ inputs:
     default: "auto"
   fork-tier:
     description: "Reader fork tier: auto adds GitHub's ref-scoped Actions cache as the only writable level (pull requests write their own scope, branches theirs), or disabled for read-only R2. Writers never use it."
-    default: "auto"
+    # Off until main's writers have repopulated R2 under sccache 0.21 keys: a
+    # cold reader sends every compile to GitHub's cache, whose per-repository
+    # limits (200 uploads, 1500 downloads per minute) then throttle all jobs.
+    default: "disabled"
 
 outputs:
   enabled:
