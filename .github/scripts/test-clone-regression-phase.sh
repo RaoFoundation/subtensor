@@ -6,8 +6,10 @@ source_script="$repo_root/clones/scripts/run-clone-regression-phase.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir -p "$tmp/repo/clones/scripts" "$tmp/repo/clones/js-tests" "$tmp/repo/sdk/python" "$tmp/bin"
+mkdir -p "$tmp/repo/clones/scripts" "$tmp/repo/clones/js-tests" "$tmp/repo/sdk/python" "$tmp/bin" \
+  "$tmp/repo/.github/scripts" "$tmp/wheel"
 cp "$source_script" "$tmp/repo/clones/scripts/"
+cp "$repo_root/.github/scripts/sync-sdk-with-core-wheel.sh" "$tmp/repo/.github/scripts/"
 
 for helper in start-local-clone-and-wait.sh stop-local-clone.sh local-clone-checkpoint.sh; do
   cat > "$tmp/repo/clones/scripts/$helper" <<'EOF'
@@ -75,8 +77,29 @@ grep -Fq 'npm run test:clone-regressions phase=remaining' "$HARNESS_LOG"
 
 : > "$HARNESS_LOG"
 RUN_SDK_DRIFT=true "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining
-grep -Fq 'uv sync --locked --all-extras --dev' "$HARNESS_LOG"
-grep -Fq 'uv run python -m codegen.check --drift ws://127.0.0.1:9944' "$HARNESS_LOG"
+grep -Fq 'uv sync --locked --all-extras --dev cwd=' "$HARNESS_LOG"
+grep -Fq 'uv run --no-sync python -m codegen.check --drift ws://127.0.0.1:9944' "$HARNESS_LOG"
+
+# A prebuilt bittensor-core wheel replaces the extension's source build.
+wheel="$tmp/wheel/bittensor_core-0.1.0-cp310-abi3-linux_x86_64.whl"
+: > "$wheel"
+: > "$HARNESS_LOG"
+BITTENSOR_CORE_WHEEL_DIR="$tmp/wheel" RUN_SDK_DRIFT=true \
+  "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining
+grep -Fq 'uv sync --locked --all-extras --dev --no-install-package bittensor-core cwd=' "$HARNESS_LOG"
+grep -Fq "uv pip install --python .venv --no-deps --reinstall-package bittensor-core $wheel" "$HARNESS_LOG"
+grep -Fq 'uv run --no-sync python -m codegen.check --drift ws://127.0.0.1:9944' "$HARNESS_LOG"
+rm "$wheel"
+: > "$HARNESS_LOG"
+if BITTENSOR_CORE_WHEEL_DIR="$tmp/wheel" RUN_SDK_DRIFT=true \
+    "$tmp/repo/clones/scripts/run-clone-regression-phase.sh" remaining >/dev/null 2>&1; then
+  echo "a missing bittensor-core wheel did not fail the phase" >&2
+  exit 1
+fi
+if grep -Fq 'codegen.check --drift' "$HARNESS_LOG"; then
+  echo "drift check ran without the bittensor-core wheel" >&2
+  exit 1
+fi
 
 # The SDK sync runs in the background; its failure must still fail the gate
 # and must never let the drift check run against a broken environment.

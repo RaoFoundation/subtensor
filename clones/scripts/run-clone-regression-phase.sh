@@ -58,7 +58,10 @@ run_pristine() {
   run_regressions pristine
 }
 
-# `uv sync` builds the SDK's Rust extension (~1.5 min). Start it before the
+# Without a prebuilt wheel, `uv sync` compiles the SDK's Rust extension
+# (bittensor-core with the default pq-prover feature: ~15 min uncached). CI
+# sets BITTENSOR_CORE_WHEEL_DIR to the wheel shared by bittensor-core-wheel.yml
+# so the sync only installs Python packages. Either way, start it before the
 # clone boots so it overlaps the upgrade and regression tests instead of
 # extending this required gate; the drift check itself still runs afterwards
 # against the upgraded chain.
@@ -69,10 +72,15 @@ start_sdk_sync() {
     export PATH="$HOME/.local/bin:$PATH"
   fi
   sdk_sync_log=$(mktemp)
-  (
-    cd "$REPO_ROOT/sdk/python"
-    uv sync --locked --all-extras --dev
-  ) >"$sdk_sync_log" 2>&1 &
+  if [[ -n "${BITTENSOR_CORE_WHEEL_DIR:-}" ]]; then
+    "$REPO_ROOT/.github/scripts/sync-sdk-with-core-wheel.sh" "$BITTENSOR_CORE_WHEEL_DIR" \
+      >"$sdk_sync_log" 2>&1 &
+  else
+    (
+      cd "$REPO_ROOT/sdk/python"
+      uv sync --locked --all-extras --dev
+    ) >"$sdk_sync_log" 2>&1 &
+  fi
   sdk_sync_pid=$!
 }
 
@@ -89,7 +97,7 @@ run_sdk_metadata_drift() {
   fi
   (
     cd "$REPO_ROOT/sdk/python"
-    uv run python -m codegen.check --drift "${WS_ENDPOINT:-ws://127.0.0.1:9944}"
+    uv run --no-sync python -m codegen.check --drift "${WS_ENDPOINT:-ws://127.0.0.1:9944}"
   )
 }
 
