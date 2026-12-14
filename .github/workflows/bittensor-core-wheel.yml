@@ -25,7 +25,8 @@ jobs:
     # ref-scoped fork tier (main's scope is readable by every pull request).
     timeout-minutes: 60
     env:
-      WHEEL_DIR: .bittensor-core-wheel
+      # Not a dot-directory: upload-artifact skips hidden paths.
+      WHEEL_DIR: target/bittensor-core-wheel
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
