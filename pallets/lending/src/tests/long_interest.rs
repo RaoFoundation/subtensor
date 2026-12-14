@@ -14,7 +14,7 @@
     clippy::indexing_slicing
 )]
 
-use frame_support::{assert_ok, traits::Hooks};
+use frame_support::{assert_ok, dispatch::GetDispatchInfo, traits::Hooks};
 use pallet_subtensor::SubnetTAO;
 use pallet_subtensor_swap::FeeRate;
 use sp_core::U256;
@@ -22,8 +22,7 @@ use subtensor_runtime_common::{NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
 use crate::{
-    DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
-    longs::{MAX_EXPIRY_PROBES, MAX_PROBES_PER_SEARCH},
+    Call, DebtIndexes, Event, LendingParamsStore, LongParamsStore, TotalPositions, WeightInfo,
     math::{RATE_DEN, RateSums, accrue_long, rate_bps},
     params::LendingParams,
 };
@@ -853,25 +852,16 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
         open_standard(alice(), netuid);
         // The last block of the charge window of the five: every one of them fires.
         begin_block(3_599);
-        // One debt index, four long charges and one short charge. A long
-        // charge is weighed as the heavier of a charge that sells collateral and one that
-        // sells all of it and defaults. On top, the one search of each at its limit: the
-        // execution time of that many swap simulations.
-        let probes = |count: u32| {
-            <() as WeightInfo>::sale_probes(count)
-                .saturating_sub(<() as WeightInfo>::sale_probes(0))
-        };
-        assert_eq!(Lending::search_margin(MAX_PROBES_PER_SEARCH), probes(16));
-        assert_eq!(probes(16).proof_size(), 0);
-        let long_charges = <() as WeightInfo>::charge_due_longs(4)
-            .max(<() as WeightInfo>::default_due_longs(4))
-            .saturating_add(probes(16).saturating_mul(4));
+        // One debt index, four long charges and one short charge. A long charge is weighed
+        // as the heavier of a charge that sells collateral and one that sells all of it
+        // and defaults. There is no search-era probe padding: collateral is sized by the
+        // direct formula.
+        let long_charges =
+            <() as WeightInfo>::charge_due_longs(4).max(<() as WeightInfo>::default_due_longs(4));
         assert_eq!(Lending::long_charges_weight(4), long_charges);
-        // An expiry runs two searches.
-        assert_eq!(MAX_EXPIRY_PROBES, 32);
         assert_eq!(
             Lending::long_expiries_weight(3),
-            <() as WeightInfo>::expire_longs(3).saturating_add(probes(32).saturating_mul(3))
+            <() as WeightInfo>::expire_longs(3)
         );
         // On top, the reads of the walks of the schedule: at least the three that find
         // no entry. A lane reads at most one key for each window it visits and one past
@@ -890,6 +880,141 @@ fn the_hook_weighs_long_charges_by_their_own_measurement() {
             weight.all_lte(work.saturating_add(Lending::schedule_reads_weight(3 * (2 + 2 + 5))))
         );
         assert_eq!(TotalPositions::<Test>::get(), 5);
+        assert_invariants();
+    });
+}
+
+/// Regression: long interest charges, voluntary closes and expiries size collateral with
+/// the direct pool formula (`alpha_to_raise`), and declared weights no longer add the
+/// obsolete search-era probe padding (`search_margin` / `sale_probes`).
+#[test]
+fn regression_long_paths_use_formula_and_weights_drop_search_margin() {
+    new_test_ext().execute_with(|| {
+        // Weights: measured work only. No probe padding on charges, expiries or close.
+        let charges =
+            <() as WeightInfo>::charge_due_longs(2).max(<() as WeightInfo>::default_due_longs(2));
+        assert_eq!(Lending::long_charges_weight(2), charges);
+        assert_eq!(
+            Lending::long_expiries_weight(2),
+            <() as WeightInfo>::expire_longs(2)
+        );
+        let close_info = Call::<Test>::close_long {
+            netuid: NetUid::from(1),
+        }
+        .get_dispatch_info();
+        assert_eq!(close_info.call_weight, <() as WeightInfo>::close_long());
+        // close_buy_long never carried the padding; keep that true.
+        let buy_close_info = Call::<Test>::close_buy_long {
+            netuid: NetUid::from(1),
+        }
+        .get_dispatch_info();
+        assert_eq!(
+            buy_close_info.call_weight,
+            <() as WeightInfo>::close_buy_long()
+        );
+
+        let netuid = long_subnet();
+        open_standard_long(alice(), netuid);
+        let opened = long(alice(), netuid).unwrap();
+
+        // Charge: expected amounts from the pool before the charge; formula matches the
+        // test oracle and the event.
+        let due = interest_at(LIFT, 2_000, 1_800);
+        let worth = sale(netuid, LONG_COLLATERAL);
+        let sell = least_alpha_for(netuid, LONG_COLLATERAL, due);
+        assert_eq!(
+            Lending::alpha_to_raise(netuid, LONG_COLLATERAL, worth, due),
+            sell
+        );
+        System::reset_events();
+        run_lending_to(1_801);
+        let charge = long_charges();
+        assert_eq!(charge.len(), 1);
+        assert!(pays(charge[0].1, due));
+        assert_eq!(charge[0].2, sell);
+
+        // Close: quote and close agree; formula sizes the interest sale.
+        let pos = long(alice(), netuid).unwrap();
+        step_lending(1);
+        let close_due = interest_at(LIFT, 2_000, 1);
+        let close_sell = least_alpha_for(netuid, pos.collateral, close_due);
+        assert_eq!(
+            Lending::alpha_to_raise(
+                netuid,
+                pos.collateral,
+                sale(netuid, pos.collateral),
+                close_due
+            ),
+            close_sell
+        );
+        let quote = Lending::quote_close_long(&alice(), netuid).expect("close is quotable");
+        assert_eq!(quote.alpha_sold, close_sell);
+        System::reset_events();
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), netuid));
+        assert_eq!(
+            lending_events().last(),
+            Some(&Event::LongClosed {
+                who: alice(),
+                netuid,
+                lifted_tao: LIFT,
+                lifted_alpha: opened.lifted_alpha,
+                interest_burned: quote.interest_burned,
+                collateral_returned: quote.collateral_returned,
+            })
+        );
+        assert!(long(alice(), netuid).is_none());
+        assert_invariants();
+    });
+
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet();
+        LongParamsStore::<Test>::mutate(|params| params.max_long_duration_blocks = 7_200);
+        open_standard_long(bob(), netuid);
+        let opened = long(bob(), netuid).unwrap();
+        run_lending_to(7_200);
+        let pos = long(bob(), netuid).unwrap();
+        let due = flat_long_interest(&pos, netuid, 2_000, 1_800).owed;
+        let sell = least_alpha_for(netuid, pos.collateral, due);
+        assert_eq!(
+            Lending::alpha_to_raise(netuid, pos.collateral, sale(netuid, pos.collateral), due),
+            sell
+        );
+        System::reset_events();
+        run_lending_to(7_201);
+        let Event::LongInterestCharged {
+            alpha_sold, burned, ..
+        } = lending_events()
+            .into_iter()
+            .find(|e| matches!(e, Event::LongInterestCharged { .. }))
+            .expect("expiry settles interest")
+        else {
+            unreachable!()
+        };
+        assert_eq!(alpha_sold, sell);
+        let Event::LongExpired {
+            alpha_kept,
+            alpha_refunded,
+            tao_burned,
+            ..
+        } = lending_events()
+            .into_iter()
+            .find(|e| matches!(e, Event::LongExpired { .. }))
+            .expect("long expired")
+        else {
+            unreachable!()
+        };
+        assert_eq!(tao_burned, burned);
+        assert_eq!(alpha_kept + alpha_refunded, pos.collateral - sell);
+        // Reconstruct the pool as the default saw it (after the interest sale, before
+        // the kept collateral and lifted alpha went in) and check the formula size.
+        let kept_by_formula =
+            with_reserves_lowered(netuid, 0, opened.lifted_alpha + alpha_kept, || {
+                let remaining = pos.collateral - sell;
+                let worth = sale(netuid, remaining);
+                Lending::alpha_to_raise(netuid, remaining, worth, LIFT)
+            });
+        assert_eq!(alpha_kept, kept_by_formula);
+        assert!(long(bob(), netuid).is_none());
         assert_invariants();
     });
 }

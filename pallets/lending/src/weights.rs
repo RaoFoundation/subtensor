@@ -57,7 +57,6 @@ pub trait WeightInfo {
 	fn charge_due_overdue(n: u32, ) -> Weight;
 	fn charge_due_longs(n: u32, ) -> Weight;
 	fn default_due_longs(n: u32, ) -> Weight;
-	fn sale_probes(p: u32, ) -> Weight;
 	fn expire_shorts(n: u32, ) -> Weight;
 	fn expire_shorts_underwater(n: u32, ) -> Weight;
 	fn expire_longs(n: u32, ) -> Weight;
@@ -958,27 +957,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 			.saturating_add(T::DbWeight::get().writes((13_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 3234).saturating_mul(n.into()))
-	}
-	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
-	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
-	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
-	/// The range of component `p` is `[1, 32]`.
-	fn sale_probes(p: u32, ) -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `869`
-		//  Estimated: `4334`
-		// Minimum execution time: 89_582_000 picoseconds.
-		Weight::from_parts(28_913_198, 4334)
-			// Standard Error: 23_620
-			.saturating_add(Weight::from_parts(64_785_403, 0).saturating_mul(p.into()))
-			.saturating_add(T::DbWeight::get().reads(5_u64))
 	}
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(24), added: 519, mode: `MaxEncodedLen`)
@@ -2267,27 +2245,6 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 			.saturating_add(RocksDbWeight::get().writes((13_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 3234).saturating_mul(n.into()))
-	}
-	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
-	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
-	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
-	/// The range of component `p` is `[1, 32]`.
-	fn sale_probes(p: u32, ) -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `869`
-		//  Estimated: `4334`
-		// Minimum execution time: 89_582_000 picoseconds.
-		Weight::from_parts(28_913_198, 4334)
-			// Standard Error: 23_620
-			.saturating_add(Weight::from_parts(64_785_403, 0).saturating_mul(p.into()))
-			.saturating_add(RocksDbWeight::get().reads(5_u64))
 	}
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(24), added: 519, mode: `MaxEncodedLen`)
