@@ -156,6 +156,16 @@ DESCRIPTIONS: dict[str, str] = {
         "trade sells one holding to buy another; pick two different subnets (netuid 0 is "
         "the fund's TAO cash slot)."
     ),
+    "BasketSellAllowanceExceeded": (
+        "`swap_basket` tried to sell more of a subnet's alpha than this fund's remaining "
+        "inflation-matched sell allowance. Each fund banks unlock while it holds live "
+        "alpha as pool-side inflation (`SubnetTaoInEmission + SubnetExcessTao`) accrues "
+        "into the per-subnet sell-rate index; new holdings do not receive past inflation, "
+        "and sells spend the banked allowance. Sell a smaller amount, or wait for more "
+        "inflation TAO to accrue. Staker `claim_root` claims are not blocked by this "
+        "allowance (they still debit realized TAO from it, saturating at 0); subnet "
+        "dissolution is exempt."
+    ),
     "BasketTradingDisabled": (
         "`swap_basket` is switched off network-wide (`BasketTradingEnabled` is false). "
         "Governance opens it with `AdminUtils.sudo_set_basket_trading_enabled`. Deposits, "
@@ -874,18 +884,15 @@ DESCRIPTIONS: dict[str, str] = {
         "`sudo_set_subnet_emission_weights_v2` sets omitted slots to zero)."
     ),
     "BurnEmissionMustBeZero": (
-        "Deprecated. Slot 0 (burn) may now be non-zero; burn and recycle together may be at "
-        "most 33% (`BurnRecycleEmissionAboveMaximum`)."
+        "Deprecated. Slot 0 (burn) may be any share. Kept so SCALE error indices stay stable."
     ),
     "RecycleEmissionMustBeZero": (
-        "Deprecated. Slot 1 (recycle) may now be non-zero; burn and recycle together may be "
-        "at most 33% (`BurnRecycleEmissionAboveMaximum`)."
+        "Deprecated. Slot 1 (recycle) may be any share. Kept so SCALE error indices stay stable."
     ),
     "BurnRecycleEmissionAboveMaximum": (
-        "Slots 0 (burn) and 1 (recycle) of the emission weight vector together exceed the 33% "
-        "ceiling. Burn destroys alpha but still counts toward issuance; recycle removes alpha "
-        "from `SubnetAlphaOut` and `TotalAlphaIssuance`. Lower burn and/or recycle so their "
-        "sum is at most 0.33."
+        "Deprecated. Slots 0 (burn) and 1 (recycle) of the emission weight vector may take "
+        "any combined share so teams can burn or recycle miner emission. Kept so SCALE "
+        "error indices stay stable."
     ),
     "OwnerEmissionAboveMaximum": (
         "Slot 2 (owner) of the emission weight vector exceeds the 33% ceiling. The subnet "
@@ -912,9 +919,8 @@ DESCRIPTIONS: dict[str, str] = {
         "and the floor for this block. Raise the validator share above it and resubmit."
     ),
     "MinerEmissionBelowMinimum": (
-        "Slot 4 (miner) of the emission weight vector is below the 33% floor. Miner incentive "
-        "must receive at least 0.33 of block emission; raise the miner share (or lower the "
-        "owner/validator shares that crowd it out)."
+        "Deprecated. Slot 4 (miner) of the emission weight vector may be zero so teams can "
+        "burn or recycle miner emission. Kept so SCALE error indices stay stable."
     ),
     "EmissionWeightsNotSettableOnRoot": (
         "`sudo_set_subnet_emission_weights` was called for netuid 0. The root network has no "

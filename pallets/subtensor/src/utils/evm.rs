@@ -43,27 +43,33 @@ impl<T: Config> Pallet<T> {
     /// * `block_number`: The block number used in the `signature`.
     /// * `signature`: A signed message by the `evm_key` containing the `hotkey` and the hashed
     ///   `block_number`.
-    pub fn do_associate_evm_key(
-        origin: OriginFor<T>,
+    pub(crate) fn validate_associate_evm_key(
+        hotkey: &T::AccountId,
         netuid: NetUid,
         evm_key: H160,
         block_number: u64,
         mut signature: Signature,
-    ) -> dispatch::DispatchResult {
-        let hotkey = ensure_signed(origin)?;
+    ) -> Result<u16, Error<T>> {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
+        let uid = Self::get_uid_for_net_and_hotkey(netuid, hotkey)
+            .map_err(|_| Error::<T>::HotKeyNotRegisteredInSubNet)?;
+        Self::ensure_evm_key_associate_rate_limit(netuid, uid)
+            .map_err(|_| Error::<T>::EvmKeyAssociateRateLimitExceeded)?;
         ensure!(
-            Self::get_owning_coldkey_for_hotkey(&hotkey) != DefaultAccount::<T>::get(),
+            Self::get_owning_coldkey_for_hotkey(hotkey) != DefaultAccount::<T>::get(),
             Error::<T>::NonAssociatedColdKey
         );
+        ensure!(
+            T::HotkeyOwnerPolicy::allows_ethereum_authority(&evm_key),
+            Error::<T>::InvalidRecoveredPublicKey
+        );
+        Self::ensure_evm_address_index_capacity(netuid, uid, evm_key)
+            .map_err(|_| Error::<T>::EvmKeyAssociationLimitExceeded)?;
 
         // Normalize the v value to 0 or 1
         if signature.0[64] >= 27 {
             signature.0[64] = signature.0[64].saturating_sub(27);
         }
-
-        let uid = Self::get_uid_for_net_and_hotkey(netuid, &hotkey)?;
-        Self::ensure_evm_key_associate_rate_limit(netuid, uid)?;
 
         let block_hash = keccak_256(block_number.encode().as_ref());
         let message = [
@@ -83,11 +89,20 @@ impl<T: Config> Pallet<T> {
             evm_key == hashed_evm_key,
             Error::<T>::InvalidRecoveredPublicKey
         );
-        ensure!(
-            T::HotkeyOwnerPolicy::allows_ethereum_authority(&evm_key),
-            Error::<T>::InvalidRecoveredPublicKey
-        );
 
+        Ok(uid)
+    }
+
+    pub fn do_associate_evm_key(
+        origin: OriginFor<T>,
+        netuid: NetUid,
+        evm_key: H160,
+        block_number: u64,
+        signature: Signature,
+    ) -> dispatch::DispatchResult {
+        let hotkey = ensure_signed(origin)?;
+        let uid =
+            Self::validate_associate_evm_key(&hotkey, netuid, evm_key, block_number, signature)?;
         Self::record_evm_key_association(netuid, uid, hotkey, evm_key)
     }
 

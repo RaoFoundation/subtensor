@@ -4,10 +4,11 @@
 //! `docs/lending/SPEC-longs.md` (longs).
 //!
 //! A short sells alpha into the subnet's pool and locks the proceeds and the holder's
-//! collateral in a custody account. It owes the alpha back and pays interest on its value at
-//! the pool's spot price: the interest is taken from the collateral and burned as TAO, and
-//! the pool is not touched. It ends by a close, an expiry, a default or the dissolution of
-//! its subnet.
+//! collateral in a custody account. It owes the alpha back and pays interest on its opening
+//! TAO value (the sale proceeds `P`): the interest is taken from the collateral and burned
+//! as TAO, and the pool is not touched. The rate stretches with the slow cover price
+//! (`ShortSlowPrice`), not with live one-block spot. It ends by a close, an expiry, a
+//! default or the dissolution of its subnet.
 //!
 //! A short gets the alpha it sells in one of two ways, which root chooses for new opens
 //! ([`ShortFunding`]). A lift-funded short, the default, lifts the alpha and TAO in the
@@ -44,10 +45,13 @@
 //! block that the hash of the parent block decides at that block ([`schedule`]). No one
 //! knows the block ahead of time.
 //!
-//! The pallet keeps a slow buy-back price average for dissolution settlement and no pool of
-//! its own. Inside lending the price is the pool's spot price and the swap's own simulation;
-//! a dissolution settles shorts at their subnet's slow buy-back price. The pallet reads the
-//! live pool from `pallet_subtensor`, and trades through its swap, so every quote and
+//! The pallet keeps a slow buy-back price average for dissolution settlement and a
+//! matching alpha-reserve average, continuous per trading subnet (seeded at `start_call`
+//! / migration, stepped every block, frozen while dissolving, cleared at cleanup), a
+//! separate slow cover price for short opens (half-life 25 blocks), and no pool of its
+//! own. Inside lending the price is the pool's spot price and the swap's own simulation;
+//! a dissolution settles shorts at their subnet's slow buy-back price. The pallet reads
+//! the live pool from `pallet_subtensor`, and trades through its swap, so every quote and
 //! every execution uses the one curve the chain trades on.
 //!
 //! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
@@ -132,7 +136,7 @@ pub mod pallet {
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(crate::migrations::VERSION);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -180,6 +184,29 @@ pub mod pallet {
     /// and settles by the kind it opened with.
     #[pallet::storage]
     pub type ShortFunding<T> = StorageValue<_, ShortKind, ValueQuery>;
+
+    /// FILL-IN (Jacob, 2026-12-10): default and bounds of the short/long yield multipliers.
+    /// Default `2` matches today's hardcoded `YIELD_PER_ROOT_PROPORTION`. Bounds `0..=1_000`
+    /// keep `y = X × r` at most `10_000_000` bps when `r = 1`, which is the max
+    /// `rate_cap_bps`. Zero turns the yield floor off (base rate = that side's APR).
+    #[pallet::type_value]
+    pub fn DefaultYieldPerRootProportion<T: Config>() -> u32 {
+        2
+    }
+
+    /// Short-side multiplier `X_short` on root proportion for the short staker yield:
+    /// `y_short = X_short × root_proportion` (in bps). Default 2. Set by root with
+    /// `set_short_yield_per_root_proportion`.
+    #[pallet::storage]
+    pub type ShortYieldPerRootProportion<T: Config> =
+        StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;
+
+    /// Long-side multiplier `X_long` on root proportion for the long staker yield:
+    /// `y_long = X_long × root_proportion` (in bps). Default 2. Set by root with
+    /// `set_long_yield_per_root_proportion`.
+    #[pallet::storage]
+    pub type LongYieldPerRootProportion<T: Config> =
+        StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;
 
     /// Live short parameters. Written when the pallet is initialised and by
     /// `set_short_params`.
@@ -257,14 +284,31 @@ pub mod pallet {
     #[pallet::storage]
     pub type SyntheticOutstanding<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// The slow average unclamped spot price used by a subnet's shorts at dissolution.
+    /// The slow average unclamped spot price used at dissolution for shorts and longs.
+    /// Seeded at trading start (`start_call`) and by the storage migration for every
+    /// trading subnet, from `max(ShortSlowPrice, SubnetMovingPrice)` when the slow cover
+    /// EMA exists, else from the live pool spot. Stepped every block for every trading
+    /// subnet with the same factor as `SubnetMovingPrice`, even with no open loans;
+    /// frozen while the subnet is dissolving; cleared at dissolution cleanup.
     #[pallet::storage]
     pub type ShortSettlePrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
     /// The slow average `SubnetAlphaIn` reserve used with `ShortSettlePrice` to price each
-    /// short's own buy-back at dissolution, without other shorts' slippage.
+    /// short's own buy-back and each long's simulated debt sale at dissolution. Tracks with
+    /// [`ShortSettlePrice`]: seeded and stepped for every trading subnet, frozen while
+    /// dissolving, cleared at cleanup.
     #[pallet::storage]
     pub type ShortSettleAlpha<T> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
+
+    /// Slow spot price used only for short cover at open: half-life 25 blocks (~5 minutes).
+    /// Seeded from the live pool spot the first time the always-on block hook visits a
+    /// subnet, then stepped every block for every active trading subnet before any
+    /// extrinsic — independent of the lending switches and of open position counts. Cover
+    /// uses `max(start-of-block spot, this)`. Not [`ShortSettlePrice`] and not
+    /// `SubnetMovingPrice`. Decided by Jacob on 2026-12-10; always-on walk approved as
+    /// auditor finding 6.
+    #[pallet::storage]
+    pub type ShortSlowPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
     /// Minted alpha that defaulted minted shorts could not buy back, in rao. It stays in the
     /// subnet's alpha issuance and is never burned. A lift-funded short adds nothing: it
@@ -273,9 +317,33 @@ pub mod pallet {
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The proceeds of the open shorts of a subnet, in rao TAO: the sum of their stored `P`.
-    /// The open-interest cap reads it.
+    /// The TAO the shorts actually hold; the open-interest cap counts
+    /// [`ShortCapPrincipalTotal`] instead.
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The protected opening principal of the open shorts of a subnet, in rao TAO: the sum
+    /// of their `Position::opening_tao` (the frozen `max(P, floor(q * slow price))` of a
+    /// new short, the stored `P` of one opened before it existed). The open-interest cap
+    /// reads it with [`ShortLiftTotal`] and [`ShortClosedCountedThisBlock`]
+    /// (Jacob, 2026-12-14), so a dump in the block of an open cannot shrink what a short
+    /// counts against the cap. It moves no funds.
+    #[pallet::storage]
+    pub type ShortCapPrincipalTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The lifted TAO of the open shorts of a subnet, in rao: the sum of their stored `L`.
+    /// Zero for every minted short. The open-interest cap counts it with the protected
+    /// opening principal (Jacob, 2026-12-10 / update 48: `L + B` toward the 1% limit).
+    #[pallet::storage]
+    pub type ShortLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
+    /// The counted amount (`L` plus the protected opening principal) of shorts closed in the
+    /// current block, in rao TAO.
+    /// The open-interest cap still counts it until the next block, so a close cannot free
+    /// room for a reopen in the same block (Igor / Jacob, 2026-12-10). Cleared at the
+    /// start of every block in the lending hook.
+    #[pallet::storage]
+    pub type ShortClosedCountedThisBlock<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The lifted TAO of the open longs of a subnet, in rao: the sum of their stored `L`. The
     /// lift cap reads it.
@@ -326,6 +394,23 @@ pub mod pallet {
             NMapKey<Blake2_128Concat, (Side, NetUid, <T as frame_system::Config>::AccountId)>,
         ),
         (),
+        OptionQuery,
+    >;
+
+    /// Exact `Schedule` ticket of a position in a lane: `(window, ticket)`. The ticket mixes
+    /// in the parent hash at schedule time, so remove and contains cannot recompute it.
+    /// This map makes unschedule and "is scheduled" one lookup instead of a scan of the
+    /// window. Kept apart from `Position` / `LongPosition` so those layouts stay unchanged.
+    #[pallet::storage]
+    pub type ScheduleTicket<T: Config> = StorageNMap<
+        _,
+        (
+            NMapKey<Identity, Lane>,
+            NMapKey<Twox64Concat, Side>,
+            NMapKey<Identity, NetUid>,
+            NMapKey<Blake2_128Concat, <T as frame_system::Config>::AccountId>,
+        ),
+        (BlockKey, TicketKey),
         OptionQuery,
     >;
 
@@ -465,6 +550,10 @@ pub mod pallet {
         LongParamsSet { old: LongParams, new: LongParams },
         /// `ShortFunding` was set by root: new shorts are funded by `kind`.
         ShortFundingSet { kind: ShortKind },
+        /// `ShortYieldPerRootProportion` was replaced.
+        ShortYieldPerRootProportionSet { old: u32, new: u32 },
+        /// `LongYieldPerRootProportion` was replaced.
+        LongYieldPerRootProportionSet { old: u32, new: u32 },
         /// A lift-funded short was opened: `lifted_alpha` (its `q`) and `lifted_tao` left
         /// the pool in its ratio. The alpha was sold (`PositionOpened`) and the TAO is
         /// locked in custody for the pool.
@@ -574,12 +663,11 @@ pub mod pallet {
             paid: u64,
             refund: u64,
         },
-        /// The chain closed a short at its end (an expiry or an overdue retry) and its
-        /// buy-back put more TAO into the pool than the short took out of the pool at its
-        /// open (`cost` above the proceeds `P`; the lifted TAO goes back as it came out).
-        /// `tao`, the difference, was taken out of the pool's TAO reserve and burned: the
-        /// pool does not profit from the end of a losing short. The holder's cost and
-        /// refund are those of `ShortExpired`, unchanged.
+        /// A short close burned pool TAO above what the short removed at open. On a
+        /// holder's voluntary close, `tao` is the measured SubnetTAO excess after fees
+        /// (buy-back swap fees are not burned). On a chain end (expiry or overdue retry),
+        /// `tao` is `cost − P` of the fee-free buy-back (update 39). The holder's cost and
+        /// refund are unchanged either way.
         ShortSqueezeBurned {
             who: T::AccountId,
             netuid: NetUid,
@@ -614,8 +702,9 @@ pub mod pallet {
         /// The position is below `min_notional`: a short's size at the spot price of the
         /// start of the block, a long's lifted TAO.
         BelowMinNotional,
-        /// The open would take the proceeds of the subnet's shorts past
-        /// `max_short_share_bps` of its pool TAO at the start of the block, less the
+        /// The open would take the counted amount of the subnet's shorts (each short's
+        /// lifted TAO plus its proceeds, including shorts closed earlier in this block)
+        /// past `max_short_share_bps` of its pool TAO at the start of the block, less the
         /// proceeds of this short.
         ShortInterestCapExceeded,
         /// The cover is not met. A short: the collateral and proceeds are below
@@ -694,13 +783,19 @@ pub mod pallet {
         /// (a position of a subnet being dissolved) is charged as the work it replaces. A
         /// charge and an expiry are charged at the heaviest way each can end
         /// (`Self::short_charges_weight`, `Self::short_expiries_weight`), and those of a
-        /// long with their searches at their limits (`Self::long_charges_weight`,
+        /// long at their own measurements (`Self::long_charges_weight`,
         /// `Self::long_expiries_weight`). The keys the walks read are charged at the
-        /// database weight (`Self::schedule_reads_weight`), and the records of the pools by
-        /// their storage access (`Self::block_start_weight`). The hook has no upper bound
-        /// fixed in advance: its weight follows the positions that fire.
+        /// database weight (`Self::schedule_reads_weight`), the always-on slow cover price
+        /// walk (`Self::short_slow_price_update_weight`), and the switch-gated pool records
+        /// (`Self::block_start_weight`). The hook has no upper bound fixed in advance: its
+        /// weight follows the positions that fire and the active trading subnets.
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
+            // Room freed by closes in the previous block is available from this block.
+            Self::clear_short_closed_counted_this_block();
             let short_settle_price = Self::update_short_settle_prices();
+            // ShortSlowPrice always: every active trading subnet, switches and positions
+            // do not gate it. Block-start pool records stay switch-gated below.
+            let slow_updated = Self::update_short_slow_prices();
             let recorded = Self::record_block_start_pools(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
@@ -715,6 +810,7 @@ pub mod pallet {
             };
             <T as Config>::WeightInfo::on_initialize_idle()
                 .saturating_add(short_settle_price)
+                .saturating_add(Self::short_slow_price_update_weight(slow_updated))
                 .saturating_add(Self::block_start_weight(recorded))
                 .saturating_add(part(indexed, <T as Config>::WeightInfo::step_debt_indexes))
                 .saturating_add(part(expired.shorts, Self::short_expiries_weight))
@@ -800,9 +896,7 @@ pub mod pallet {
         /// back into the pool and returns what is left of the collateral to the caller's
         /// stake.
         #[pallet::call_index(3)]
-        #[pallet::weight(<T as Config>::WeightInfo::close_long().saturating_add(
-            Pallet::<T>::search_margin(crate::longs::MAX_PROBES_PER_SEARCH)
-        ))]
+        #[pallet::weight(<T as Config>::WeightInfo::close_long())]
         pub fn close_long(origin: OriginFor<T>, netuid: NetUid) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::do_close_long(&who, netuid).map(|_| ())
@@ -911,6 +1005,30 @@ pub mod pallet {
             ShortFunding::<T>::put(kind);
             Self::deposit_event(Event::ShortFundingSet { kind });
             Ok(())
+        }
+
+        /// Sets the short-side multiplier on root proportion for the short staker yield:
+        /// `y_short = multiplier × root_proportion`. Default 2.
+        #[pallet::call_index(18)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_short_yield_per_root_proportion())]
+        pub fn set_short_yield_per_root_proportion(
+            origin: OriginFor<T>,
+            multiplier: u32,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_short_yield_per_root_proportion(multiplier)
+        }
+
+        /// Sets the long-side multiplier on root proportion for the long staker yield:
+        /// `y_long = multiplier × root_proportion`. Default 2.
+        #[pallet::call_index(19)]
+        #[pallet::weight(<T as Config>::WeightInfo::set_long_yield_per_root_proportion())]
+        pub fn set_long_yield_per_root_proportion(
+            origin: OriginFor<T>,
+            multiplier: u32,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_long_yield_per_root_proportion(multiplier)
         }
     }
 }

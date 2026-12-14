@@ -20,6 +20,18 @@ from .registry import build as build_intent
 from .registry import register
 
 
+def _total(spends) -> Spend:
+    total = Balance.from_rao(0)
+    bounded = False
+    for spend in spends:
+        if spend is UNBOUNDED:
+            return UNBOUNDED
+        if spend is not None:
+            total = total + spend
+            bounded = True
+    return total if bounded else None
+
+
 @register
 @dataclass
 class Batch(Intent):
@@ -207,16 +219,10 @@ class Batch(Intent):
     def spend(self) -> Spend:
         """Aggregate TAO spend across children; any unbounded child makes the
         whole batch unbounded."""
-        total = Balance.from_rao(0)
-        bounded = False
-        for child in self._children:
-            child_spend = child.spend()
-            if child_spend is UNBOUNDED:
-                return UNBOUNDED
-            if child_spend is not None:
-                total = total + child_spend
-                bounded = True
-        return total if bounded else None
+        return _total(child.spend() for child in self._children)
+
+    def origin_spend(self) -> Spend:
+        return _total(child.origin_spend() for child in self._children)
 
     def touches_netuids(self) -> list[int]:
         return sorted({netuid for child in self._children for netuid in child.touches_netuids()})

@@ -1848,7 +1848,11 @@ mod dispatches {
             Self::do_burn_alpha(origin, hotkey, amount, netuid).map(|_| ())
         }
 
-        /// Sets the pending childkey cooldown (in blocks). Root only.
+        /// Sets the pending childkey cooldown ceiling (in blocks). Root only.
+        ///
+        /// Scheduling delay is `min(cooldown, subnet tempo)`. Values at or above
+        /// tempo (including the default 7_200) yield a one-tempo activation delay;
+        /// smaller values shorten it (0 disables the delay, used in tests).
         #[pallet::call_index(109)]
         #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::set_pending_childkey_cooldown())]
         pub fn set_pending_childkey_cooldown(
@@ -3060,15 +3064,21 @@ mod dispatches {
         /// # Events
         /// Emits `CollateralLocked` on success.
         #[pallet::call_index(144)]
-        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral())]
+        #[pallet::weight(<T as crate::pallet::Config>::WeightInfo::add_collateral()
+            .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()))]
         pub fn add_collateral(
             origin: OriginFor<T>,
             netuid: NetUid,
             hotkey: T::AccountId,
             alpha: AlphaBalance,
             limit_price: TaoBalance,
-        ) -> DispatchResult {
-            Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price)
+        ) -> DispatchResultWithPostInfo {
+            let coldkey = ensure_signed(origin.clone())?;
+            Self::with_actual_weight(
+                Self::do_add_collateral(origin, netuid, hotkey, alpha, limit_price),
+                <T as crate::pallet::Config>::WeightInfo::add_collateral()
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+            )
         }
 
         /// Sets the self-maintaining collateral floor for the signer's hotkey

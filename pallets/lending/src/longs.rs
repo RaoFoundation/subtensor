@@ -77,23 +77,6 @@ type CurrencyOf<T> = <T as pallet_subtensor::Config>::Currency;
 /// A long as stored.
 pub type LongOf<T> = LongPosition<<T as frame_system::Config>::AccountId, BlockNumberFor<T>>;
 
-/// The most swap simulations the search for the collateral that raises an amount of TAO
-/// runs around the pool invariant's own answer. An exact answer costs two.
-pub const MAX_ESTIMATE_PROBES: u32 = 6;
-
-/// The most swap simulations the same search runs when the invariant's answer did not lead
-/// to the amount: a bisection of the whole collateral, to one part in `2^10`.
-pub const MAX_BISECT_PROBES: u32 = 10;
-
-/// The most swap simulations one search runs: both of its limits.
-pub const MAX_PROBES_PER_SEARCH: u32 = MAX_ESTIMATE_PROBES + MAX_BISECT_PROBES;
-
-/// The most swap simulations the two searches of an expiry of a long can run: the collateral
-/// its interest sells and the collateral its default keeps. A scheduled charge and a close
-/// run the first search only: a charge that defaults has no collateral left to size, or
-/// keeps all of it.
-pub const MAX_EXPIRY_PROBES: u32 = 2 * MAX_PROBES_PER_SEARCH;
-
 /// What an open of a long would do on one reading of the pool: the amounts its checks
 /// read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -504,6 +487,7 @@ impl<T: Config> Pallet<T> {
         pallet_subtensor::Pallet::<T>::lending_release_staking_hotkey(who, &pos.hotkey);
         Self::lower_lift_total(netuid, pos.lifted_tao);
         Self::lower_collateral_total(netuid, pos.collateral);
+        // Settle averages stay continuous for the trading subnet; only cleanup clears them.
         Self::drop_idle_debt_index(netuid);
     }
 

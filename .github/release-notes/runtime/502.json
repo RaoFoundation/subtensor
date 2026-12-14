@@ -5,8 +5,10 @@
   "public_path": "/releases/v502-upgrade",
   "audiences": [
     "node operators",
+    "validators",
+    "order relayers",
     "wallets and indexers",
     "sudo signers"
   ],
-  "summary": "V502 raises the runtime spec version from 501 to 502 and keeps transaction version 3. It adds the Lending pallet at index 35 with shorts, longs that keep the borrowed TAO, and buying longs on subnet alpha. Each kind has its own root switch and all three start off, so no position can open until root turns one on. Interest is burned. A coldkey swap now carries lending positions with it and is refused if the destination coldkey already holds one, and removing a subnet settles its lending positions in one call. The release also adds a LendingRuntimeApi and 13 calls. Refresh runtime metadata and rebuild signing payloads after activation. Sudo signers should read the current lending settings before changing any group, because each setter replaces the whole group."
+  "summary": "V502 raises the runtime spec version from 501 to 502 (transaction_version 3). It is a hardening release covering transaction validation, staking, swaps, crowdloans, commitments, and EVM precompile and chain extension metering, and it caches EVM block context during execution. It includes no storage migrations. Refresh runtime metadata and rebuild pending signing payloads after activation."
 }

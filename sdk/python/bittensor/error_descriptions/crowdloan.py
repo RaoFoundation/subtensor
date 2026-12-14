@@ -28,6 +28,10 @@ DESCRIPTIONS: dict[str, str] = {
         "storage, so nothing was dispatched. Check that the preimage referenced by the `call` "
         "field of the `Crowdloans` entry still exists in the preimage pallet."
     ),
+    "CallWeightExceeded": (
+        "The stored finalization call (including preimage lookup overhead) exceeds the static "
+        "weight budget allowed for `finalize`. Use a lighter finalization call."
+    ),
     "CannotEndInPast": (
         "The `end` block passed to `create` or `update_end` is not after the current block. "
         "Compare the `end` argument against the current block number; it must be strictly "

@@ -25,7 +25,13 @@
 //!
 //! A close takes TAO from the short's custody only, its proceeds and its collateral, and
 //! never from the holder's free balance. If they do not pay for all of `q`, the close is
-//! refused and the short stays open.
+//! refused and the short stays open. There is no partial voluntary close.
+//!
+//! Excess TAO. A holder's voluntary close burns only the net TAO the pool kept from that
+//! short after fees: SubnetTAO gained on the buy-back (and the return of `L` for Lift)
+//! minus what the open removed (`P`, or `L + P`). Buy-back swap fees leave for the block
+//! author and never enter SubnetTAO, so they are not burned. A chain end still uses the
+//! fee-free `cost − P` anti-squeeze of update 39. Defaults burn nothing beyond interest.
 
 use frame_support::{
     dispatch::DispatchResult,
@@ -45,11 +51,11 @@ use subtensor_swap_interface::SwapHandler;
 
 use crate::{
     Config, Error, Event, HolderPositions, IsShortingEnabled, LendingParamsStore, LongParamsStore,
-    Pallet, Positions, ResidualAlpha, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding,
-    TotalPositions,
+    Pallet, Positions, ResidualAlpha, ShortCapPrincipalTotal, ShortClosedCountedThisBlock,
+    ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     math::{
-        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_lifted_tao,
-        value_floor, within_share,
+        ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_interest_base,
+        short_lifted_tao, value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
     pool::Pool,
@@ -74,6 +80,10 @@ pub struct Sale {
     pub notional: u64,
     /// The cover `M * max(P, q * spot)`, rounded up; `None` if it does not fit `u64`.
     pub cover: Option<u64>,
+    /// The interest base the short freezes: `max(P, floor(q * slow price))` with the slow
+    /// cover price of the start of the block (`math::short_interest_base`). Also the
+    /// principal the open-interest cap counts. Moves no funds.
+    pub interest_base: u64,
 }
 
 /// Who closes a short in full.
@@ -144,21 +154,37 @@ impl<T: Config> Pallet<T> {
         <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
-    /// The base rate of `netuid` under `lending`: `min(max(apr, y), cap)` with `y` the
-    /// staker yield lending reads, twice the subnet's root proportion.
+    /// The short staker yield of `netuid`: `X_short × root_proportion` in bps, with
+    /// `X_short` from [`crate::ShortYieldPerRootProportion`].
     #[must_use]
-    pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
-        lending.base_rate_bps(pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
+    pub fn short_staker_yield_bps(netuid: NetUid) -> u32 {
+        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
             netuid,
-        ))
+            crate::ShortYieldPerRootProportion::<T>::get(),
+        )
     }
 
-    /// The long base rate: long APR/cap and the same subnet staker yield as shorts.
+    /// The long staker yield of `netuid`: `X_long × root_proportion` in bps, with
+    /// `X_long` from [`crate::LongYieldPerRootProportion`].
+    #[must_use]
+    pub fn long_staker_yield_bps(netuid: NetUid) -> u32 {
+        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
+            netuid,
+            crate::LongYieldPerRootProportion::<T>::get(),
+        )
+    }
+
+    /// The base rate of `netuid` under `lending`: `min(max(apr, y_short), cap)` with
+    /// `y_short` the short-side staker yield.
+    #[must_use]
+    pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
+        lending.base_rate_bps(Self::short_staker_yield_bps(netuid))
+    }
+
+    /// The long base rate: long APR/cap and the long-side staker yield.
     #[must_use]
     pub fn long_base_rate_bps(netuid: NetUid) -> u32 {
-        LongParamsStore::<T>::get().base_rate_bps(
-            pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(netuid),
-        )
+        LongParamsStore::<T>::get().base_rate_bps(Self::long_staker_yield_bps(netuid))
     }
 
     /// Every open is limited to a dynamic balancer. Stable one-for-one pools cannot open
@@ -200,6 +226,89 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Takes `lifted_tao` out of the short lift total of `netuid`.
+    pub(crate) fn lower_short_lift_total(netuid: NetUid, lifted_tao: u64) {
+        if lifted_tao > 0 {
+            Self::set_book::<ShortLiftTotal<T>>(
+                netuid,
+                ShortLiftTotal::<T>::get(netuid).saturating_sub(lifted_tao),
+            );
+        }
+    }
+
+    /// Takes `principal` out of the open-interest principal of `netuid`.
+    pub(crate) fn lower_cap_principal_total(netuid: NetUid, principal: u64) {
+        if principal > 0 {
+            Self::set_book::<ShortCapPrincipalTotal<T>>(
+                netuid,
+                ShortCapPrincipalTotal::<T>::get(netuid).saturating_sub(principal),
+            );
+        }
+    }
+
+    /// Lowers the books of a short whose custody was written down to what it holds
+    /// ([`Self::follow_custody`]): the proceeds and lift totals by what was written off,
+    /// and the open-interest principal by what its `opening_tao` fell, which is nonzero
+    /// only for a short with no frozen base.
+    pub(crate) fn write_down_books(
+        netuid: NetUid,
+        pos: &mut Position<BlockNumberFor<T>>,
+        custody: &T::AccountId,
+    ) {
+        let principal = pos.opening_tao();
+        let (proceeds_off, lift_off) = Self::follow_custody(pos, custody);
+        Self::lower_proceeds_total(netuid, proceeds_off);
+        Self::lower_short_lift_total(netuid, lift_off);
+        Self::lower_cap_principal_total(netuid, principal.saturating_sub(pos.opening_tao()));
+    }
+
+    /// Counts `principal + lifted_tao` against the open-interest cap for the rest of this
+    /// block after a short ends, then lowers the open books: `proceeds` from the proceeds
+    /// total, `principal` (its `opening_tao`, exactly what its open added) from the
+    /// open-interest principal and `lifted_tao` from the lift total. Opens in this block
+    /// still see the amount; the next block's hook clears [`ShortClosedCountedThisBlock`].
+    pub(crate) fn release_short_share(
+        netuid: NetUid,
+        proceeds: u64,
+        principal: u64,
+        lifted_tao: u64,
+    ) {
+        let counted = principal.saturating_add(lifted_tao);
+        if counted > 0 {
+            ShortClosedCountedThisBlock::<T>::mutate(netuid, |total| {
+                *total = total.saturating_add(counted);
+            });
+        }
+        Self::lower_proceeds_total(netuid, proceeds);
+        Self::lower_cap_principal_total(netuid, principal);
+        Self::lower_short_lift_total(netuid, lifted_tao);
+    }
+
+    /// Drops every subnet's same-block closed-short count. Called at the start of each
+    /// block so room freed by closes becomes usable.
+    pub(crate) fn clear_short_closed_counted_this_block() {
+        let _ = ShortClosedCountedThisBlock::<T>::clear(u32::MAX, None);
+    }
+
+    /// The open-interest amount the cap counts for `netuid` now, before any new open: the
+    /// open shorts' protected opening principal plus their `L`, plus what shorts closed
+    /// earlier in this block counted. The open check and the public market view both read
+    /// this.
+    #[must_use]
+    pub fn short_cap_counted(netuid: NetUid) -> u128 {
+        u128::from(ShortCapPrincipalTotal::<T>::get(netuid))
+            .saturating_add(u128::from(ShortLiftTotal::<T>::get(netuid)))
+            .saturating_add(u128::from(ShortClosedCountedThisBlock::<T>::get(netuid)))
+    }
+
+    /// The open-interest amount the cap counts for `netuid` with one more open:
+    /// [`Self::short_cap_counted`] plus this open's protected principal and `L`.
+    pub(crate) fn short_interest_counted(netuid: NetUid, principal: u64, lifted_tao: u64) -> u128 {
+        Self::short_cap_counted(netuid)
+            .saturating_add(u128::from(principal))
+            .saturating_add(u128::from(lifted_tao))
+    }
+
     /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
     /// collateral pays ([`Self::burn_short_interest`]). Then writes the books down to what
     /// custody holds, if the payment left dust the chain removed. Returns the interest
@@ -223,9 +332,9 @@ impl<T: Config> Pallet<T> {
             return 0;
         }
         let rate_bps = before.rate_bps(
-            Self::spot_price(netuid),
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
+            Self::short_interest_price(netuid),
         );
         let tao = Self::burn_short_interest(custody, amount);
         Self::deposit_event(Event::InterestCharged {
@@ -234,8 +343,7 @@ impl<T: Config> Pallet<T> {
             tao,
             rate_bps,
         });
-        let written_off = Self::follow_custody(pos, custody);
-        Self::lower_proceeds_total(netuid, written_off);
+        Self::write_down_books(netuid, pos, custody);
         tao
     }
 
@@ -279,12 +387,9 @@ impl<T: Config> Pallet<T> {
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
-        if outstanding == 0 {
-            crate::ShortSettlePrice::<T>::remove(netuid);
-            crate::ShortSettleAlpha::<T>::remove(netuid);
-        }
+        // Settle averages stay continuous for the trading subnet; only cleanup clears them.
         Self::drop_idle_debt_index(netuid);
-        Self::lower_proceeds_total(netuid, pos.proceeds);
+        Self::release_short_share(netuid, pos.proceeds, pos.opening_tao(), pos.lifted_tao);
         if residual > 0 {
             ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
         }
@@ -447,23 +552,26 @@ impl<T: Config> Pallet<T> {
         done
     }
 
-    /// The anti-squeeze cap of the chain's end of a short. Over the short's life its own
-    /// flows took `L + P` out of the pool's TAO reserve at the open (the lift and the
-    /// sale's proceeds) and put `cost + L` back at the end (the buy-back and the lifted
-    /// TAO); a minted short took `P` and put `cost` back. When `cost` is above `proceeds`
-    /// the pool gained `cost - proceeds` from a losing short. That gain is burned from the
-    /// subnet account, which holds it, and taken out of the TAO reserve, so the reserve
-    /// and the account stay in step and the pool's TAO is at its level before the open,
-    /// as far as this short's flows go. The holder's cost and refund do not change: only
-    /// where the gain goes. Returns the TAO burned. It cannot fail.
+    /// Burns pool TAO that a short restored above what it removed at open.
+    ///
+    /// `restored` is the net TAO this close put into [`SubnetTAO`] (buy-back reserve in,
+    /// plus lifted TAO returned for a lift-funded short). Swap fees are never part of
+    /// `restored`: the lending adapter settles the block-author share with
+    /// `settle_tao_fee_to_author` and that path is left untouched; those fees do not enter
+    /// SubnetTAO. `removed` is what the open took out of the pool: sale proceeds `P` for a
+    /// minted short, or lift `L` plus `P` for a lift-funded short. When
+    /// `restored > removed`, only that excess is burned — never reserves that were already
+    /// in the pool before this short. The holder's cost and refund do not change. Caps at
+    /// the live reserve as a book-safety bound. Uses saturating subtraction so the burn
+    /// never exceeds the true excess (rounds in the pool's favour). Returns the TAO
+    /// burned. It cannot fail.
     pub(crate) fn burn_squeeze_gain(
         netuid: NetUid,
         subnet: &T::AccountId,
-        cost: u64,
-        proceeds: u64,
+        restored: u64,
+        removed: u64,
     ) -> u64 {
-        let gain = cost
-            .saturating_sub(proceeds)
+        let gain = crate::math::restoration_excess(restored, removed)
             .min(SubnetTAO::<T>::get(netuid).to_u64());
         if gain == 0 {
             return 0;
@@ -475,7 +583,8 @@ impl<T: Config> Pallet<T> {
 
     /// The admission checks of an open: shorting is on and the subnet is not being dissolved.
     /// Root already excludes a subnet with no pool from the start-of-block records. Before
-    /// start_call the moving-price seed is zero, so a short must not open there.
+    /// start_call there is no emission step for the settlement average, so a short must not
+    /// open there.
     pub(crate) fn ensure_open_allowed(netuid: NetUid) -> DispatchResult {
         ensure!(IsShortingEnabled::<T>::get(), Error::<T>::ShortingDisabled);
         ensure!(
@@ -501,10 +610,14 @@ impl<T: Config> Pallet<T> {
     /// caller's storage layer rolls it back if this or a later check fails. The proceeds
     /// and `L` stay on the subnet account.
     ///
-    /// The minimum size, the open-interest cap and the cover read `pool` and not the live
-    /// pool: an open passes the pool of the start of the block, so neither the short's own
-    /// sale nor a trade earlier in the same block moves what the short is held to. The cap
-    /// is on that pool's TAO less the proceeds of this sale.
+    /// The minimum size and the cover read `pool` (start of the block). The open-interest
+    /// cap is one coherent check: it counts each short's protected opening principal
+    /// `max(P, floor(q * slow price))` plus its lift `L` (open shorts, shorts closed earlier
+    /// in this block, and this open) against the **smaller** of (a) the start-of-block pool
+    /// TAO, left unchanged, and (b) the actual live pool TAO after the funding and sale.
+    /// `P` and `L` leave the live pool once and are not also subtracted from the start
+    /// snapshot. A same-block dump cannot loosen the cap; a same-block inflow cannot raise
+    /// it past the start snapshot.
     pub(crate) fn fund_and_check(
         netuid: NetUid,
         kind: ShortKind,
@@ -550,18 +663,28 @@ impl<T: Config> Pallet<T> {
             notional >= lending.min_notional,
             Error::<T>::BelowMinNotional
         );
-        let pool_tao_after = pool.tao.saturating_sub(proceeds);
-        let proceeds_total =
-            u128::from(ShortProceedsTotal::<T>::get(netuid)).saturating_add(u128::from(proceeds));
+        // The interest base, frozen at the open: the proceeds, floored at the alpha sold
+        // valued at the slow cover price of the start of the block (Jacob, 2026-12-14).
+        let interest_base =
+            short_interest_base(q, proceeds, Self::interest_floor_price(netuid, pool.spot));
+        // Denominator: min(start-of-block unchanged, live SubnetTAO after the op).
+        // P+L already left the live pool once; do not subtract them from the start snapshot.
+        // Numerator: protected principal + L.
+        let live_after = SubnetTAO::<T>::get(netuid).to_u64();
+        let pool_tao_after = pool.tao.min(live_after);
+        let counted = Self::short_interest_counted(netuid, interest_base, lifted_tao);
         ensure!(
-            within_share(proceeds_total, pool_tao_after, short.max_short_share_bps),
+            within_share(counted, pool_tao_after, short.max_short_share_bps),
             Error::<T>::ShortInterestCapExceeded
         );
+        // Cover uses max(start-of-block spot, slow price); minimum size still uses spot.
+        let cover_spot = Self::cover_spot(netuid, pool.spot);
         Ok(Sale {
             lifted_tao,
             proceeds,
             notional,
-            cover: short_cover(q, proceeds, pool.spot, short.cover_bps),
+            cover: short_cover(q, proceeds, cover_spot, short.cover_bps),
+            interest_base,
         })
     }
 
@@ -662,6 +785,7 @@ impl<T: Config> Pallet<T> {
             q,
             sale.lifted_tao,
             sale.proceeds,
+            sale.interest_base,
             collateral,
             now,
             charge_by,
@@ -681,6 +805,20 @@ impl<T: Config> Pallet<T> {
                 .checked_add(sale.proceeds)
                 .ok_or(Error::<T>::Overflow)?,
         );
+        ShortCapPrincipalTotal::<T>::insert(
+            netuid,
+            ShortCapPrincipalTotal::<T>::get(netuid)
+                .checked_add(sale.interest_base)
+                .ok_or(Error::<T>::Overflow)?,
+        );
+        if sale.lifted_tao > 0 {
+            ShortLiftTotal::<T>::insert(
+                netuid,
+                ShortLiftTotal::<T>::get(netuid)
+                    .checked_add(sale.lifted_tao)
+                    .ok_or(Error::<T>::Overflow)?,
+            );
+        }
         if kind == ShortKind::Lift {
             Self::deposit_event(Event::ShortLifted {
                 who: who.clone(),
@@ -756,6 +894,9 @@ impl<T: Config> Pallet<T> {
             .ok_or(Error::<T>::Overflow)?;
         let (paid, refund) = Self::pay_out(&custody, Some(&subnet), to_subnet, who);
         ensure!(paid == to_subnet, Error::<T>::CloseInsolvent);
+        // Measure SubnetTAO before the buy-back (and before a lift's L is deposited) so a
+        // holder's close can burn only the net TAO this short actually put back.
+        let pool_tao_before_buy = SubnetTAO::<T>::get(netuid).to_u64();
         let buy = match pos.kind {
             ShortKind::Mint => pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited,
             ShortKind::Lift => pallet_subtensor::Pallet::<T>::lending_buy_and_return_deposited,
@@ -780,16 +921,39 @@ impl<T: Config> Pallet<T> {
                 alpha_returned: pos.q,
             });
         }
-        // The chain's end of a short puts back into the pool no more TAO than the short
-        // took out at its open: its buy-back's TAO above the proceeds is burned.
-        if by == CloseBy::Chain {
-            let tao = Self::burn_squeeze_gain(netuid, &subnet, cost, pos.proceeds);
-            if tao > 0 {
-                Self::deposit_event(Event::ShortSqueezeBurned {
-                    who: who.clone(),
-                    netuid,
-                    tao,
-                });
+        match by {
+            // Voluntary close: burn only this short's excess after fees.
+            //
+            // Removed at open: `P` (Mint) or `L + P` (Lift) from SubnetTAO.
+            // Returned at close: SubnetTAO delta from the buy-back (cost less all swap
+            // fees; fee settlement stays in the lending adapter) plus `L` deposited for
+            // Lift. Burn `max(0, returned − removed)` only — prior pool reserves are not
+            // touched. There is no partial voluntary close. Defaults/expiry are unchanged.
+            CloseBy::Holder => {
+                let returned = SubnetTAO::<T>::get(netuid)
+                    .to_u64()
+                    .saturating_sub(pool_tao_before_buy);
+                let removed = pos.proceeds.saturating_add(pos.lifted_tao);
+                let tao = Self::burn_squeeze_gain(netuid, &subnet, returned, removed);
+                if tao > 0 {
+                    Self::deposit_event(Event::ShortSqueezeBurned {
+                        who: who.clone(),
+                        netuid,
+                        tao,
+                    });
+                }
+            }
+            // Chain end (expiry / overdue retry): unchanged anti-squeeze of update 39.
+            // Fee-free buy-back; burn `cost − P`. Defaults do not reach this path.
+            CloseBy::Chain => {
+                let tao = Self::burn_squeeze_gain(netuid, &subnet, cost, pos.proceeds);
+                if tao > 0 {
+                    Self::deposit_event(Event::ShortSqueezeBurned {
+                        who: who.clone(),
+                        netuid,
+                        tao,
+                    });
+                }
             }
         }
         Self::retire(netuid, who, &pos, 0);

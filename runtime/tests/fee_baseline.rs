@@ -117,6 +117,24 @@ fn new_test_ext() -> sp_io::TestExternalities {
     ext.execute_with(|| {
         System::set_block_number(1);
         pallet_subtensor::TotalNetworks::<Runtime>::put(NETWORKS);
+        // Quote `finalize` for a transfer-only crowdloan, the common case.
+        pallet_crowdloan::NextCrowdloanId::<Runtime>::put(2);
+        pallet_crowdloan::Crowdloans::<Runtime>::insert(
+            1,
+            pallet_crowdloan::CrowdloanInfo {
+                creator: [1u8; 32].into(),
+                deposit: TaoBalance::new(1),
+                min_contribution: TaoBalance::new(1),
+                end: 1,
+                cap: TaoBalance::new(1),
+                funds_account: [1u8; 32].into(),
+                raised: TaoBalance::new(1),
+                target_address: Some([1u8; 32].into()),
+                call: None,
+                finalized: false,
+                contributors_count: 1,
+            },
+        );
     });
     ext
 }

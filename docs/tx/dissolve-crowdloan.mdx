@@ -14,7 +14,7 @@ outstanding fails — refund first.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.dissolve`](/code/pallets/crowdloan/src/lib.rs#L807-L851) |
+| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.dissolve`](/code/pallets/crowdloan/src/lib.rs#L862-L909) |
 
 ## Parameters
 
@@ -63,7 +63,7 @@ result = sub.execute_tool("dissolve_crowdloan", {...}, wallet)
 
 ## On-chain implementation
 
-`Crowdloan.dissolve` — [`pallets/crowdloan/src/lib.rs#L809`](/code/pallets/crowdloan/src/lib.rs#L807-L851):
+`Crowdloan.dissolve` — [`pallets/crowdloan/src/lib.rs#L864`](/code/pallets/crowdloan/src/lib.rs#L862-L909):
 
 ```rust
 #[pallet::call_index(5)]
@@ -98,8 +98,11 @@ pub fn dissolve(
     )?;
     Contributions::<T>::remove(crowdloan_id, &crowdloan.creator);
 
-    // Clear the call from the preimage storage
-    if let Some(call) = crowdloan.call {
+    // Release a pick()-acquired preimage reference. Legacy crowdloans have no
+    // PreimageOwned entry and must not drop a shared preimage.
+    if let Some(call) = crowdloan.call
+        && PreimageOwned::<T>::take(crowdloan_id).is_some()
+    {
         T::Preimages::drop(&call);
     }
 

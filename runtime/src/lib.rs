@@ -25,7 +25,7 @@ mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
 mod proxy_filters;
-pub mod small_order;
+pub use subtensor_runtime_common::small_order;
 pub mod staking_fee;
 pub mod sudo_wrapper;
 pub mod transaction_payment_wrapper;
@@ -176,10 +176,65 @@ impl pallet_shield::Config for Runtime {
     type FindAuthors = FindAuraAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ShieldCarrierLocator;
     #[cfg(not(test))]
     type WeightInfo = pallet_shield::weights::SubstrateWeight<Runtime>;
     #[cfg(test)]
     type WeightInfo = mldsa_test_weights::Shield;
+}
+
+/// Accepts `MevShield::submit_encrypted` at the top level, or wrapped in exactly one
+/// `Proxy::proxy`. The proxied form lets a delegate submit the carrier for the real
+/// account, so a `RealPaysFee` opt-in covers the carrier fee as it covers the inner
+/// transaction. `Proxy::proxy` dispatches the carrier as the real account, where it only
+/// emits an event; the decrypted inner transaction is applied separately and needs its
+/// own signature and authorization. `proxy_announced`, nested proxies and batches are
+/// not carriers: keeping the shape to one level keeps the proposer's check cheap and
+/// matches the single-hop fee resolution.
+pub struct ShieldCarrierLocator;
+
+impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
+    for ShieldCarrierLocator
+{
+    fn locate(call: &RuntimeCall) -> Option<&pallet_shield::Call<Runtime>> {
+        match call {
+            RuntimeCall::MevShield(carrier) => Some(carrier),
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) => match call.as_ref() {
+                RuntimeCall::MevShield(carrier) => Some(carrier),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `Proxy::proxy` returns success once it has authorized the delegate (proxy grant
+    /// found, no delay), even when the proxy-type filter then rejects the carrier: the
+    /// proxied call's own result goes only to `LastCallResult` and the event. A
+    /// successful outer dispatch therefore means `do_proxy` just wrote `LastCallResult`
+    /// for `real` in this extrinsic, and the carrier ran only if that result is `Ok`.
+    ///
+    /// `LastCallResult` is keyed by account, not by extrinsic, so this holds only because
+    /// nothing writes it after the carrier's `do_proxy` and before the check:
+    /// - the proposer calls this right after applying the carrier, before applying any
+    ///   other extrinsic (including the decrypted inner one);
+    /// - no transaction extension dispatches calls in `post_dispatch`;
+    /// - the proxy call is the carrier's last call (a deposit guard puts it last in its
+    ///   `batch_all`).
+    ///
+    /// Changing any of these (checking later in the proposer, a `post_dispatch` that
+    /// dispatches proxied calls, or a carrier wrapper with calls after the proxy) would let
+    /// another call's result stand in for the carrier's. Matching this extrinsic's own
+    /// `ProxyExecuted` event would not depend on them, at the cost of reading the block's
+    /// events on each check.
+    fn carrier_dispatched(call: &RuntimeCall) -> bool {
+        use sp_runtime::traits::StaticLookup;
+
+        let RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, .. }) = call else {
+            return true;
+        };
+        <Runtime as frame_system::Config>::Lookup::lookup(real.clone())
+            .is_ok_and(|real| pallet_proxy::LastCallResult::<Runtime>::get(&real) == Some(Ok(())))
+    }
 }
 
 parameter_types! {
@@ -291,7 +346,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 502,
+    spec_version: 505,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -497,6 +552,14 @@ parameter_types! {
     pub const DisallowPermissionlessRelease: Option<BlockNumber> = None;
 }
 
+/// Calls that still dispatch while safe mode is active.
+///
+/// `MevShield` calls are deliberately absent: encrypted submission is unavailable during
+/// safe mode. Its key announcement inherent fails, so the shield keys stop rotating, and
+/// a `submit_encrypted` carrier fails with `CallFiltered`, so the proposer never decrypts
+/// it. Allowing encrypted submission here would require both `submit_encrypted` and
+/// `announce_next_key`, and is a policy decision to make explicitly (see the
+/// pallet-shield README, "Safe mode").
 pub struct SafeModeWhitelistedCalls;
 impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
     fn contains(call: &RuntimeCall) -> bool {
@@ -1008,18 +1071,13 @@ impl CanCommit<AccountId> for AllowCommitments {
 
 pub struct ResetBondsOnCommit;
 impl OnMetadataCommitment<AccountId> for ResetBondsOnCommit {
-    #[cfg(not(feature = "runtime-benchmarks"))]
-    fn on_metadata_commitment(netuid: NetUid, address: &AccountId) {
-        // Reset bonds for each mechanism of this subnet
-        let mechanism_count = SubtensorModule::get_current_mechanism_count(netuid);
-        for mecid in 0..<u8 as From<MechId>>::from(mechanism_count) {
-            let netuid_index = SubtensorModule::get_mechanism_storage_index(netuid, mecid.into());
-            let _ = SubtensorModule::do_reset_bonds(netuid_index, address);
-        }
+    fn on_metadata_commitment(netuid: NetUid, address: &AccountId) -> Weight {
+        SubtensorModule::reset_bonds_for_subnet(netuid, address)
     }
 
-    #[cfg(feature = "runtime-benchmarks")]
-    fn on_metadata_commitment(_: NetUid, _: &AccountId) {}
+    fn reset_bonds_weight() -> frame_support::weights::Weight {
+        SubtensorModule::reset_bonds_weight()
+    }
 }
 
 pub struct GetCommitmentsStruct;
@@ -1848,7 +1906,8 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
-        !HashedAccounts::is_protected(signer)
+        !small_order::is_small_order_ed25519_encoding(signer.as_ref())
+            && !HashedAccounts::is_protected(signer)
             && !HashedAccounts::is_stateless_pq_authority(signer)
             && PqKeys::is_ec_allowed(signer)
             && !pallet_subtensor::ColdkeySwapAnnouncements::<Runtime>::contains_key(signer)
@@ -2180,6 +2239,18 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
+    // Inflation-matched basket sell cap: seed SubnetBasketLiveAlpha from current escrow
+    // holdings; R / banked allowance / cumulative start at 0 and grow only from forward
+    // inflation while funds hold live alpha. One-shot, stamped in HasMigrationRun.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap::seed_basket_sell_cap::Migration<
+        Runtime,
+    >,
+    // v2: rebuild SubnetBasketLiveAlpha from escrow + pending and seed per-fund
+    // BasketLiveAlpha watermarks. Separate stamp so chains that already ran v1 do not
+    // re-run the escrow-only seed; try-runtime checks totals include pending.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
+        Runtime,
+    >,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
@@ -3250,12 +3321,17 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
         fn params() -> pallet_lending::views::ParamsView {
             Lending::params_view()
         }
 
-        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
+        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketViewV1> {
+            Lending::market_view(netuid).map(Into::into)
+        }
+
+        fn market_v2(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
             Lending::market_view(netuid)
         }
 
@@ -3427,6 +3503,7 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl stp_shield::ShieldApi<Block> for Runtime {
         fn try_decode_shielded_tx(uxt: <Block as BlockT>::Extrinsic) -> Option<ShieldedTransaction> {
             hashed_extrinsic::shielded_transaction(uxt)
@@ -3438,6 +3515,11 @@ impl_runtime_apis! {
 
         fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
             MevShield::try_unshield_tx::<Block>(dec_key_bytes, shielded_tx)
+                .filter(hashed_extrinsic::is_unshieldable_tx)
+        }
+
+        fn carrier_dispatched(uxt: <Block as BlockT>::Extrinsic) -> bool {
+            hashed_extrinsic::carrier_dispatched(uxt)
         }
     }
 }

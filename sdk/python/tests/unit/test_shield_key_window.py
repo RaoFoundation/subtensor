@@ -375,13 +375,19 @@ async def test_shield_scan_records_inner_inclusion_before_returning(finalized, m
 
 
 @pytest.mark.parametrize("finalized", [False, True])
-async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
+async def test_failed_shield_carrier_keeps_inner_nonce_until_expiry_is_proven(
     monkeypatch, finalized
 ):
+    """A landed carrier failure must not free ``nonce + 1`` just because the
+    carrier errored. The inner may still have executed; only a proven
+    ``ShieldInnerExpired`` outcome may release the reserved inner nonce.
+    """
     substrate = FakeSubstrate()
     substrate.mev_key = bytes(1184)
     key = dev_wallet().coldkey
     substrate._nonces[key.ss58_address] = 63
+    # No extrinsic_id → ``_resolve_shielded_inner`` cannot scan and returns the
+    # carrier failure unchanged; that is not expiry, so n+1 stays reserved.
     submit = AsyncMock(return_value=ExtrinsicResult(success=False, block_hash="0xcarrier"))
     release = Mock()
     monkeypatch.setattr(substrate, "submit", submit)
@@ -397,10 +403,7 @@ async def test_failed_shield_carrier_releases_the_inner_nonce_only_at_finality(
         wait_for_finalization=finalized,
     )
     assert not receipt.success
-    if finalized:
-        release.assert_called_once_with(key.ss58_address, 64, 1)
-    else:
-        release.assert_not_called()
+    release.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError, RpcConnectionError])
@@ -879,3 +882,35 @@ async def test_safe_mode_failed_carrier_can_still_return_the_inner_success(monke
     )
     assert result.success
     assert result.data["shielded"]
+
+
+async def test_landed_carrier_error_still_follows_inner_before_reporting_failure(monkeypatch):
+    """Any landed carrier (not only CallFiltered) must scan the inner outcome.
+
+    A Shield carrier can be included with a carrier-side error while the
+    decrypted inner extrinsic still executes. Reporting failure or freeing
+    ``nonce + 1`` before that scan loses the real outcome (Spiigot #2).
+    """
+    substrate = FakeSubstrate()
+    substrate.mev_key = bytes(1184)
+    released: list[tuple] = []
+    monkeypatch.setattr(substrate, "release_nonce_reservation", lambda *args: released.append(args))
+    carrier = replace(
+        success_result(100),
+        success=False,
+        error=ChainError("proxy denied", "NotProxy"),
+    )
+    substrate.pending_results.append(carrier)
+    monkeypatch.setattr("bittensor.executor._core.encrypt_mlkem768", lambda *_a, **_k: b"sealed")
+
+    result = await Executor(substrate)._submit_encrypted_call(
+        ("System", "remark", {"remark": b""}),
+        dev_wallet().coldkey,
+        {},
+        period=8,
+        wait_for_inclusion=True,
+        wait_for_finalization=False,
+    )
+    assert result.success
+    assert result.data["shielded"]
+    assert released == []

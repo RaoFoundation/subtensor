@@ -24,7 +24,7 @@ use pallet_lending::{
     params::{LendingParams, LongParams, ShortParams},
     weights::{SubstrateWeight, WeightInfo},
 };
-use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV1;
+use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV2;
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
     SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalStake,
@@ -541,11 +541,12 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         <Lending as Hooks<u32>>::on_initialize(charge_by);
         let after = Api::position(alice(), netuid).unwrap().position;
         let charged = COLLATERAL - after.collateral;
-        // The default 18% a year for the blocks since the open on the alpha owed, at a price
-        // a little under the 0.1 TAO of the pool before the open sold into it.
-        let at_open_price =
-            (u128::from(Q) / 10 * 1_800 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
-        assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
+        // Interest accrues on the frozen opening principal `B = max(P, floor(q × slow))`
+        // (update 48), not on the sale proceeds alone. Default 18% a year for the blocks
+        // since the open.
+        let on_base = (u128::from(view.position.opening_tao()) * 1_800 * u128::from(blocks)
+            / (10_000 * 2_628_000)) as u64;
+        assert!(charged > on_base * 95 / 100 && charged <= on_base);
         assert_eq!(after.q, Q);
         assert_eq!(
             pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),
@@ -817,9 +818,21 @@ fn a_coldkey_swap_is_refused_at_the_request_and_reverts_when_it_is_carried_out()
         pallet_subtensor::ColdkeySwapV2PolicySnapshots::<Runtime>::insert(alice(), false);
         pallet_subtensor::ColdkeySwapDestinationReservations::<Runtime>::insert(carol(), alice());
         pallet_subtensor::ColdkeySwapReservedDestination::<Runtime>::insert(alice(), carol());
+        // Bob's short was only needed for the signed-swap refusal above. Close it and wait
+        // one block so its L+P leaves the same-block hold. Alice alone uses ~199.8 TAO of
+        // L+P (L≈100.0e9 RAO, P≈99.8e9) against pool TAO 50_000e9 and a 1% limit of
+        // 500e9; Carol's Q=1000 lift then adds ~198.6e9 and stays under. Three concurrent
+        // Q=1000 lifts would need ~597e9 of L+P and would exceed the limit.
+        assert_ok!(Lending::close_short(
+            RuntimeOrigin::signed(bob()),
+            netuid,
+            u64::MAX
+        ));
+        System::set_block_number(System::block_number().saturating_add(1));
+        begin_block();
         // The destination opens a short before the swap is carried out.
         open(&carol(), netuid);
-        System::set_block_number(when);
+        System::set_block_number(when.max(System::block_number()));
         let before = (
             Api::position(alice(), netuid),
             Api::position(carol(), netuid),

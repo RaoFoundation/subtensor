@@ -3,7 +3,7 @@ use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_election_provider_support::private::sp_arithmetic::traits::SaturatedConversion;
 use frame_support::dispatch::{DispatchClass, DispatchInfo, Pays, PostDispatchInfo};
 use frame_support::pallet_prelude::TypeInfo;
-use frame_support::traits::{Get, IsSubType, IsType};
+use frame_support::traits::{Get, InstanceFilter, IsSubType, IsType};
 use pallet_subtensor_proxy as pallet_proxy;
 use pallet_subtensor_utility as pallet_utility;
 use pallet_transaction_payment::OnChargeTransaction;
@@ -29,6 +29,10 @@ type AccountIdOf<T> = <T as frame_system::Config>::AccountId;
 type LookupOf<T> = <T as frame_system::Config>::Lookup;
 
 const MAX_REAL_PAYS_FEE_PROXY_DEPTH: u8 = 3;
+/// Bound on nested `Utility` wrappers when fee sponsorship re-applies a proxy
+/// type filter to children (batches and `as_derivative` / `if_else` /
+/// `with_weight`; mirrors dispatch's recursive filter).
+const MAX_FEE_SPONSORSHIP_BATCH_DEPTH: u32 = 4;
 
 /// Runtime-supplied policy: which calls have their fee charged to the signing
 /// hotkey's coldkey. Keeping the concrete list in the runtime (see `fee_filters`)
@@ -123,6 +127,311 @@ where
     }
 }
 
+/// Resolve the account, other than the signer, that a signed transaction's fee is
+/// charged to, or `None` when the signer pays its own fee.
+///
+/// This is the single definition of "someone else pays": [`ChargeTransactionPaymentWrapper`]
+/// charges the returned account, and `CheckNonce` admits a signer that has no account
+/// reference of its own only when this returns an account other than the signer. A
+/// proxy `RealPaysFee` opt-in takes precedence; otherwise an owned hotkey's coldkey pays
+/// for runtime-marked calls (see [`ColdkeyFeeCallFilter`]).
+///
+/// The storage it reads (`RealPaysFee` and matching `Proxies` definitions, at most
+/// [`MAX_REAL_PAYS_FEE_PROXY_DEPTH`] hops each, or one `Owner` key; the two paths are
+/// mutually exclusive in cost) is budgeted once in [`ChargeTransactionPaymentWrapper`]'s
+/// `weight`. A repeated lookup of the same keys within one transaction is served from the
+/// storage overlay.
+pub(crate) fn resolve_sponsored_fee_payer<T>(
+    call: &RuntimeCallOf<T>,
+    signer: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_proxy::Config
+        + pallet_utility::Config
+        + pallet_subtensor::Config
+        + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+{
+    resolve_real_fee_payer::<T>(call, signer)
+        .or_else(|| extract_coldkey_fee_payer::<T>(call, signer))
+}
+
+/// Resolve the real account, optional forced proxy type, and inner call of an ordinary
+/// `proxy`. `proxy_announced` does not participate in fee propagation.
+fn resolve_proxy_call<T>(
+    call: &RuntimeCallOf<T>,
+) -> Option<(AccountIdOf<T>, Option<T::ProxyType>, &RuntimeCallOf<T>)>
+where
+    T: pallet_proxy::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>>,
+{
+    match T::unwrap_deposit_guard(call).is_sub_type()? {
+        pallet_proxy::Call::proxy {
+            real,
+            force_proxy_type,
+            call,
+        } => {
+            let real = LookupOf::<T>::lookup(real.clone()).ok()?;
+            Some((real, force_proxy_type.clone(), call.as_ref().into_ref()))
+        }
+        _ => None,
+    }
+}
+
+/// Mirror `Proxy::do_proxy`'s origin filter for one proxy type.
+///
+/// Restricted proxies get the same admin-call denials as dispatch (`add_proxy` /
+/// `remove_proxies` / `set_real_pays_fee(true)` / `announce`, …); every other call
+/// goes through `proxy_type.filter`.
+fn proxy_type_allows_call<T>(
+    proxy_type: &T::ProxyType,
+    call: &<T as pallet_proxy::Config>::RuntimeCall,
+) -> bool
+where
+    T: pallet_proxy::Config,
+{
+    match call.is_sub_type() {
+        Some(pallet_proxy::Call::add_proxy {
+            proxy_type: added, ..
+        })
+        | Some(pallet_proxy::Call::remove_proxy {
+            proxy_type: added, ..
+        }) if !proxy_type.is_superset(added) => false,
+        Some(pallet_proxy::Call::remove_proxies { .. })
+        | Some(pallet_proxy::Call::kill_pure { .. })
+        | Some(pallet_proxy::Call::kill_safe_pure { .. })
+            if *proxy_type != T::ProxyType::default() =>
+        {
+            false
+        }
+        Some(pallet_proxy::Call::set_real_pays_fee { pays_fee: true, .. })
+            if *proxy_type != T::ProxyType::default() =>
+        {
+            false
+        }
+        Some(pallet_proxy::Call::announce { .. }) if *proxy_type != T::ProxyType::default() => {
+            false
+        }
+        _ => proxy_type.filter(call),
+    }
+}
+
+/// Re-apply `proxy_type`'s dispatch filter to `call` and, when `call` is a
+/// utility wrapper, to every child (bounded). Recipient-guard allow-lists admit
+/// `batch_all` by variant while dispatch still filters each child; fee
+/// sponsorship must do the same for batches and for `as_derivative` /
+/// `if_else` / `with_weight`, or a restricted delegate can bill `real` for a
+/// wrapper whose children fail with `CallFiltered`.
+fn proxy_type_allows_call_tree<T>(
+    proxy_type: &T::ProxyType,
+    call: &RuntimeCallOf<T>,
+    depth: u32,
+) -> bool
+where
+    T: pallet_proxy::Config + pallet_utility::Config,
+    RuntimeCallOf<T>: IsSubType<pallet_utility::Call<T>>,
+{
+    if depth > MAX_FEE_SPONSORSHIP_BATCH_DEPTH {
+        return false;
+    }
+    let proxy_call = <T as pallet_proxy::Config>::RuntimeCall::from_ref(call);
+    if !proxy_type_allows_call::<T>(proxy_type, proxy_call) {
+        return false;
+    }
+    match call.is_sub_type() {
+        Some(
+            pallet_utility::Call::batch { calls }
+            | pallet_utility::Call::batch_all { calls }
+            | pallet_utility::Call::force_batch { calls },
+        ) => calls.iter().all(|child| {
+            let child: &RuntimeCallOf<T> = child.into_ref();
+            proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
+        }),
+        Some(
+            pallet_utility::Call::as_derivative { call: child, .. }
+            | pallet_utility::Call::with_weight { call: child, .. },
+        ) => {
+            let child: &RuntimeCallOf<T> = child.as_ref().into_ref();
+            proxy_type_allows_call_tree::<T>(proxy_type, child, depth.saturating_add(1))
+        }
+        Some(pallet_utility::Call::if_else { main, fallback }) => {
+            let main: &RuntimeCallOf<T> = main.as_ref().into_ref();
+            let fallback: &RuntimeCallOf<T> = fallback.as_ref().into_ref();
+            proxy_type_allows_call_tree::<T>(proxy_type, main, depth.saturating_add(1))
+                && proxy_type_allows_call_tree::<T>(proxy_type, fallback, depth.saturating_add(1))
+        }
+        _ => true,
+    }
+}
+
+/// A delegate may redirect fees to `real` only when it holds a zero-delay proxy whose
+/// filter permits `inner_call` (mirroring `Proxy::proxy` admission, including the
+/// recursive batch-child filter dispatch applies). Otherwise a leaked
+/// low-permission key could spam filtered or unannounced calls and still bill
+/// `real` after `CallFiltered` / `NotProxy` / `Unannounced`.
+fn proxy_allows_fee_sponsorship<T>(
+    real: &AccountIdOf<T>,
+    delegate: &AccountIdOf<T>,
+    force_proxy_type: Option<T::ProxyType>,
+    inner_call: &RuntimeCallOf<T>,
+) -> bool
+where
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_utility::Call<T>>,
+{
+    let Ok(def) = pallet_proxy::Pallet::<T>::find_proxy(real, delegate, force_proxy_type) else {
+        return false;
+    };
+    if !def.delay.is_zero() {
+        return false;
+    }
+    proxy_type_allows_call_tree::<T>(&def.proxy_type, inner_call, 0)
+}
+
+/// Determine who should pay the transaction fee for a proxy call.
+///
+/// Follow at most three proxy levels, retaining the nearest opted-in real.
+/// A homogeneous batch of proxies can supply the final level; lookup never
+/// descends into its items. Every hop requires RealPaysFee for its delegate
+/// and a zero-delay proxy whose type filter permits that hop's inner call.
+///
+/// Returns `None` if the signer should pay (no RealPaysFee opt-in, or the
+/// first hop is not an authorized zero-delay proxy for its inner call).
+fn resolve_real_fee_payer<T>(
+    call: &RuntimeCallOf<T>,
+    signer: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+{
+    let (mut real, force_proxy_type, mut inner_call) = resolve_proxy_call::<T>(call)?;
+
+    if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&real, signer) {
+        return None;
+    }
+    if !proxy_allows_fee_sponsorship::<T>(&real, signer, force_proxy_type, inner_call) {
+        return None;
+    }
+
+    for _ in 1..MAX_REAL_PAYS_FEE_PROXY_DEPTH {
+        let Some((inner_real, next_force, next_call)) = resolve_proxy_call::<T>(inner_call) else {
+            return resolve_batch_proxy_payer::<T>(inner_call, &real).or(Some(real));
+        };
+        if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, &real) {
+            break;
+        }
+        if !proxy_allows_fee_sponsorship::<T>(&inner_real, &real, next_force, next_call) {
+            break;
+        }
+
+        real = inner_real;
+        inner_call = next_call;
+    }
+
+    Some(real)
+}
+
+/// Check if an inner call is a batch where ALL items are proxy calls with the same real
+/// account, that real account has opted in to pay, and the outer real holds a zero-delay
+/// proxy for that real whose type filter permits each item's inner call.
+/// `outer_real` is used as the implicit delegate for `proxy` calls within the batch.
+///
+/// The `Proxies` definition is resolved once for the common `(real, outer_real,
+/// force_proxy_type)` and reused for every item's filter check so fee weight stays
+/// bounded by hop count rather than batch length.
+fn resolve_batch_proxy_payer<T>(
+    inner_call: &RuntimeCallOf<T>,
+    outer_real: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_proxy::Config + pallet_utility::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+    RuntimeCallOf<T>: IsSubType<pallet_proxy::Call<T>> + IsSubType<pallet_utility::Call<T>>,
+{
+    let calls: &Vec<<T as pallet_utility::Config>::RuntimeCall> = match inner_call.is_sub_type()? {
+        pallet_utility::Call::batch { calls }
+        | pallet_utility::Call::batch_all { calls }
+        | pallet_utility::Call::force_batch { calls } => calls,
+        _ => return None,
+    };
+
+    if calls.is_empty() {
+        return None;
+    }
+
+    let mut common_real: Option<AccountIdOf<T>> = None;
+    // One Proxies lookup for the whole homogeneous batch; later items only
+    // re-check filters against the shared definition.
+    let mut shared_proxy_type: Option<T::ProxyType> = None;
+    let mut shared_force: Option<Option<T::ProxyType>> = None;
+
+    for call in calls.iter() {
+        let call_ref: &RuntimeCallOf<T> = call.into_ref();
+        let (inner_real, force_proxy_type, proxied_call) = resolve_proxy_call::<T>(call_ref)?;
+
+        match &common_real {
+            None => {
+                // Every item must have the same real and implicit delegate, so one
+                // RealPaysFee + Proxies read covers the entire batch.
+                if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, outer_real) {
+                    return None;
+                }
+                let Ok(def) = pallet_proxy::Pallet::<T>::find_proxy(
+                    &inner_real,
+                    outer_real,
+                    force_proxy_type.clone(),
+                ) else {
+                    return None;
+                };
+                if !def.delay.is_zero() {
+                    return None;
+                }
+                if !proxy_type_allows_call_tree::<T>(&def.proxy_type, proxied_call, 0) {
+                    return None;
+                }
+                shared_proxy_type = Some(def.proxy_type);
+                shared_force = Some(force_proxy_type);
+                common_real = Some(inner_real);
+            }
+            // All items must share the same real account and forced proxy type so
+            // the shared definition remains the one dispatch would select.
+            Some(existing) if *existing != inner_real => return None,
+            Some(_) => {
+                if shared_force.as_ref() != Some(&force_proxy_type) {
+                    return None;
+                }
+                let shared = shared_proxy_type.as_ref()?;
+                if !proxy_type_allows_call_tree::<T>(shared, proxied_call, 0) {
+                    return None;
+                }
+            }
+        }
+    }
+
+    common_real
+}
+
+/// Determine the coldkey that should pay the fee when a hotkey is the origin.
+///
+/// Returns `Some(coldkey)` only when the call is runtime-marked as coldkey-paid
+/// (via [`ColdkeyFeeCallFilter`]) and the signer (hotkey) has an owner. The coldkey
+/// covers the protocol fee only; the signer-chosen tip is dropped by the wrapper
+/// (see `validate`) so a hotkey cannot spend coldkey funds through the tip. Returns
+/// `None` otherwise, so the signer pays.
+fn extract_coldkey_fee_payer<T>(
+    call: &RuntimeCallOf<T>,
+    signer: &AccountIdOf<T>,
+) -> Option<AccountIdOf<T>>
+where
+    T: pallet_subtensor::Config + ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
+{
+    if !T::charges_coldkey(call) {
+        return None;
+    }
+
+    pallet_subtensor::Pallet::<T>::maybe_coldkey_for_hotkey(signer)
+}
+
 impl<
     T: Config
         + pallet_proxy::Config
@@ -136,121 +445,6 @@ where
     T: ColdkeyFeeCallFilter<RuntimeCallOf<T>>,
     RuntimeOriginOf<T>: AsSystemOriginSigner<AccountIdOf<T>> + Clone,
 {
-    /// Resolve the real account and inner call of an ordinary `proxy`.
-    /// `proxy_announced` does not participate in fee propagation.
-    fn resolve_proxy_call(call: &RuntimeCallOf<T>) -> Option<(AccountIdOf<T>, &RuntimeCallOf<T>)> {
-        match T::unwrap_deposit_guard(call).is_sub_type()? {
-            pallet_proxy::Call::proxy { real, call, .. } => {
-                let real = LookupOf::<T>::lookup(real.clone()).ok()?;
-                Some((real, call.as_ref().into_ref()))
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn sponsored_fee_payer(
-        call: &RuntimeCallOf<T>,
-        origin: &RuntimeOriginOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        Self::resolve_real_fee_payer(call, origin)
-            .or_else(|| Self::extract_coldkey_fee_payer(call, origin))
-    }
-
-    /// Determine who should pay the transaction fee for a proxy call.
-    ///
-    /// Follow at most three proxy levels, retaining the nearest opted-in real.
-    /// A homogeneous batch of proxies can supply the final level; lookup never
-    /// descends into its items. Every hop requires RealPaysFee for its delegate.
-    ///
-    /// Returns `None` if the signer should pay (no RealPaysFee opt-in).
-    fn resolve_real_fee_payer(
-        call: &RuntimeCallOf<T>,
-        origin: &RuntimeOriginOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        let signer = origin.as_system_origin_signer()?;
-        let (mut real, mut inner_call) = Self::resolve_proxy_call(call)?;
-
-        if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&real, signer) {
-            return None;
-        }
-
-        for _ in 1..MAX_REAL_PAYS_FEE_PROXY_DEPTH {
-            let Some((inner_real, next_call)) = Self::resolve_proxy_call(inner_call) else {
-                return Self::resolve_batch_proxy_payer(inner_call, &real).or(Some(real));
-            };
-            if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, &real) {
-                break;
-            }
-
-            real = inner_real;
-            inner_call = next_call;
-        }
-
-        Some(real)
-    }
-
-    /// Check if an inner call is a batch where ALL items are proxy calls with the same real
-    /// account, and that real account has opted in to pay.
-    /// `outer_real` is used as the implicit delegate for `proxy` calls within the batch.
-    fn resolve_batch_proxy_payer(
-        inner_call: &RuntimeCallOf<T>,
-        outer_real: &AccountIdOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        let calls: &Vec<<T as pallet_utility::Config>::RuntimeCall> =
-            match inner_call.is_sub_type()? {
-                pallet_utility::Call::batch { calls }
-                | pallet_utility::Call::batch_all { calls }
-                | pallet_utility::Call::force_batch { calls } => calls,
-                _ => return None,
-            };
-
-        if calls.is_empty() {
-            return None;
-        }
-
-        let mut common_real: Option<AccountIdOf<T>> = None;
-
-        for call in calls.iter() {
-            let call_ref: &RuntimeCallOf<T> = call.into_ref();
-            let (inner_real, _) = Self::resolve_proxy_call(call_ref)?;
-
-            match &common_real {
-                None => {
-                    // Every item must have the same real and implicit delegate, so one
-                    // RealPaysFee read covers the entire batch.
-                    if !pallet_proxy::Pallet::<T>::is_real_pays_fee(&inner_real, outer_real) {
-                        return None;
-                    }
-                    common_real = Some(inner_real);
-                }
-                // All items must share the same real account.
-                Some(existing) if *existing != inner_real => return None,
-                _ => {}
-            }
-        }
-
-        common_real
-    }
-
-    /// Determine the coldkey that should pay the fee when a hotkey is the origin.
-    ///
-    /// Returns `Some(coldkey)` only when the call is runtime-marked as coldkey-paid
-    /// (via [`ColdkeyFeeCallFilter`]) and the signer (hotkey) has an owner. The coldkey
-    /// covers the protocol fee only; the signer-chosen tip is dropped by the caller
-    /// (see `validate`) so a hotkey cannot spend coldkey funds through the tip. Returns
-    /// `None` otherwise, so the signer pays.
-    fn extract_coldkey_fee_payer(
-        call: &RuntimeCallOf<T>,
-        origin: &RuntimeOriginOf<T>,
-    ) -> Option<AccountIdOf<T>> {
-        if !T::charges_coldkey(call) {
-            return None;
-        }
-
-        let signer = origin.as_system_origin_signer()?;
-        pallet_subtensor::Pallet::<T>::maybe_coldkey_for_hotkey(signer)
-    }
-
     /// Whether the transaction is signed by the sudo key.
     ///
     /// One read of a single storage value, made only for Operational calls;
@@ -289,12 +483,14 @@ where
     type Pre = (Pre<T>, Weight, Weight, Option<Weight>);
 
     fn weight(&self, call: &RuntimeCallOf<T>) -> Weight {
-        // Three proxy consent reads (including a final batch lookup), plus margin. The margin
-        // also covers the sudo key read made for Operational calls, which are never proxy or
-        // batch calls (both are declared Normal).
+        // Up to three RealPaysFee consent reads and three Proxies definition reads (filter /
+        // delay checks across at most three hops). A homogeneous proxy batch reuses one
+        // Proxies definition for every item, so batch length does not add storage reads.
+        // Margin covers a final batch shape check and the sudo key read for Operational
+        // calls (never proxy or batch; both are declared Normal).
         self.inner
             .weight(call)
-            .saturating_add(T::DbWeight::get().reads(4))
+            .saturating_add(T::DbWeight::get().reads(7))
             .saturating_add(T::fee_discount_overhead(call))
     }
 
@@ -330,7 +526,10 @@ where
         // does not buy priority in this wrapper (priority is overridden above), and billing it
         // to another account would let the signer spend that account's funds without limit,
         // regardless of what the proxy type allows. Only a self-paying signer keeps its tip.
-        let (fee_origin, tip) = if let Some(payer) = Self::sponsored_fee_payer(call, &origin) {
+        let sponsor = origin
+            .as_system_origin_signer()
+            .and_then(|signer| resolve_sponsored_fee_payer::<T>(call, signer));
+        let (fee_origin, tip) = if let Some(payer) = sponsor {
             (frame_system::RawOrigin::Signed(payer).into(), Zero::zero())
         } else {
             (origin.clone(), self.inner.tip())
@@ -584,6 +783,49 @@ mod tests {
         RuntimeCall::Utility(pallet_utility::Call::force_batch { calls })
     }
 
+    fn as_derivative_call(index: u16, inner: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::as_derivative {
+            index,
+            call: Box::new(inner),
+        })
+    }
+
+    fn if_else_call(main: RuntimeCall, fallback: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::if_else {
+            main: Box::new(main),
+            fallback: Box::new(fallback),
+        })
+    }
+
+    fn with_weight_call(inner: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::with_weight {
+            call: Box::new(inner),
+            weight: frame_support::weights::Weight::from_parts(1, 1),
+        })
+    }
+
+    fn call_transfer() -> RuntimeCall {
+        use sp_runtime::MultiAddress;
+        RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: MultiAddress::Id(other()),
+            value: 1u64.into(),
+        })
+    }
+
+    /// First-spend deposit ceiling: `batch_all([check_registration_deposit, inner])`.
+    fn deposit_guarded(inner: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Utility(pallet_utility::Call::batch_all {
+            calls: vec![
+                RuntimeCall::HashedAccounts(
+                    pallet_hashed_accounts::Call::check_registration_deposit {
+                        max_deposit: TaoBalance::new(0),
+                    },
+                ),
+                inner,
+            ],
+        })
+    }
+
     // -- Setup helpers --
 
     fn add_proxy(real: &AccountId, delegate: &AccountId) {
@@ -591,12 +833,33 @@ mod tests {
     }
 
     fn add_proxy_of(real: &AccountId, delegate: &AccountId, proxy_type: ProxyType) {
+        add_proxy_of_with_delay(real, delegate, proxy_type, 0);
+    }
+
+    fn add_proxy_of_with_delay(
+        real: &AccountId,
+        delegate: &AccountId,
+        proxy_type: ProxyType,
+        delay: u32,
+    ) {
         assert_ok!(Proxy::add_proxy(
             RuntimeOrigin::signed(real.clone()),
             delegate.clone().into(),
             proxy_type,
-            0,
+            delay.into(),
         ));
+    }
+
+    fn proxy_call_forced(
+        real: AccountId,
+        force_proxy_type: Option<ProxyType>,
+        inner: RuntimeCall,
+    ) -> RuntimeCall {
+        RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+            real: real.into(),
+            force_proxy_type,
+            call: Box::new(inner),
+        })
     }
 
     fn enable_real_pays_fee(real: &AccountId, delegate: &AccountId) {
@@ -693,6 +956,64 @@ mod tests {
             let call = proxy_announced_call(real_b(), real_a(), call_remark());
             let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
             assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    /// A delegate carries a shielded transaction for its real with
+    /// `Proxy::proxy(real, submit_encrypted)`. With `RealPaysFee` the real pays the
+    /// carrier fee, the delegate pays nothing, and even a narrow proxy type
+    /// dispatches the carrier successfully as the real.
+    #[test]
+    fn proxied_shield_carrier_charges_real_and_dispatches_for_narrow_proxy() {
+        use frame_support::pallet_prelude::BoundedVec;
+
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let carrier = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                ciphertext: BoundedVec::truncate_from(vec![0xAA; 256]),
+            });
+            let call = proxy_call(real_a(), carrier);
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), real_a());
+
+            let info = call.get_dispatch_info();
+            let real_before = pallet_balances::Pallet::<Runtime>::free_balance(real_a());
+            let signer_before = pallet_balances::Pallet::<Runtime>::free_balance(signer());
+            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            let post_info = ext
+                .test_run(
+                    RuntimeOrigin::signed(signer()),
+                    &call,
+                    &info,
+                    100,
+                    0,
+                    |origin| call.clone().dispatch(origin),
+                )
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(
+                pallet_proxy::LastCallResult::<Runtime>::get(real_a()),
+                Some(Ok(()))
+            );
+            let fee = pallet_transaction_payment::Pallet::<Runtime>::compute_actual_fee(
+                100,
+                &info,
+                &post_info,
+                TaoBalance::new(0),
+            );
+            assert!(fee > TaoBalance::new(0));
+            assert_eq!(
+                real_before
+                    .saturating_sub(pallet_balances::Pallet::<Runtime>::free_balance(real_a())),
+                fee
+            );
+            assert_eq!(
+                pallet_balances::Pallet::<Runtime>::free_balance(signer()),
+                signer_before
+            );
         });
     }
 
@@ -1251,16 +1572,17 @@ mod tests {
     }
 
     #[test]
-    fn three_level_validate_proxy_still_requires_consent_at_every_hop() {
-        // Validate is a narrow filter; fee redirection is independent of proxy
-        // type and must still demand RealPaysFee on every hop (#3270).
+    fn three_level_any_proxy_still_requires_consent_at_every_hop() {
+        // Nested proxy hops need a type that permits `Proxy::proxy` itself
+        // (`Validate` does not). Consent still gates every hop (#3270); filter
+        // gating is covered by the sponsored-proxy filter tests below.
         new_test_ext().execute_with(|| {
             for (real, delegate) in [
                 (real_b(), signer()),
                 (real_a(), real_b()),
                 (other(), real_a()),
             ] {
-                add_proxy_of(&real, &delegate, ProxyType::Validate);
+                add_proxy_of(&real, &delegate, ProxyType::Any);
             }
             // Outer opt-in only → outer pays; no deeper consent means no
             // unconsenting real is charged.
@@ -1280,18 +1602,230 @@ mod tests {
     }
 
     #[test]
-    fn proxy_fee_weight_covers_three_consent_reads_and_batch_margin() {
+    fn proxy_fee_weight_covers_consent_proxy_reads_and_batch_margin() {
         new_test_ext().execute_with(|| {
             let call = proxy_call(real_a(), call_remark());
             let declared =
                 ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0)).weight(&call);
-            let expected_reads = <Runtime as frame_system::Config>::DbWeight::get().reads(4);
-            // Hard lower bound: the wrapper adds four consent/batch reads on top
-            // of the inner ChargeTransactionPayment weight.
+            let expected_reads = <Runtime as frame_system::Config>::DbWeight::get().reads(7);
+            // Hard lower bound: the wrapper adds consent + Proxies + margin reads
+            // on top of the inner ChargeTransactionPayment weight.
             assert!(
                 declared.proof_size() >= expected_reads.proof_size(),
                 "declared={declared:?} expected at least {expected_reads:?}"
             );
+        });
+    }
+
+    // ============================================================
+    // Sponsored proxy must match zero-delay + filter before billing real
+    // ============================================================
+
+    #[test]
+    fn permitted_zero_delay_proxy_still_charges_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::Weights);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), call_set_weights());
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), real_a());
+        });
+    }
+
+    #[test]
+    fn filtered_inner_call_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            // SmallTransfer permits small transfers / shield carriers, not remark blobs.
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), call_remark());
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn deposit_guard_wrapped_filtered_call_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            // Recipient guards allow the `batch_all` wrapper for SmallTransfer, but
+            // the guarded remark is still filtered at dispatch — fee must follow.
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), deposit_guarded(call_remark()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn batch_all_with_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            // `batch_all` itself is recipient-guard allow-listed for SmallTransfer;
+            // a non-guard batch whose child fails the filter must not bill real.
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), batch_all_call(vec![call_remark()]));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn non_transfer_as_derivative_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            // NonTransfer admits Utility::as_derivative but not Balances transfers.
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), as_derivative_call(0, call_transfer()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn non_transfer_if_else_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), if_else_call(call_remark(), call_transfer()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn non_transfer_with_weight_filtered_child_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::NonTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), with_weight_call(call_transfer()));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn deposit_guard_wrapped_permitted_call_still_charges_real() {
+        use frame_support::pallet_prelude::BoundedVec;
+
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let carrier = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                ciphertext: BoundedVec::truncate_from(vec![0xAA; 256]),
+            });
+            let call = proxy_call(real_a(), deposit_guarded(carrier));
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), real_a());
+        });
+    }
+
+    #[test]
+    fn non_zero_delay_proxy_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of_with_delay(&real_a(), &signer(), ProxyType::Any, 1);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            let call = proxy_call(real_a(), call_remark());
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn force_proxy_type_mismatch_charges_signer_not_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy_of(&real_a(), &signer(), ProxyType::SmallTransfer);
+            enable_real_pays_fee(&real_a(), &signer());
+
+            // No matching proxy definition for the forced type → NotProxy at dispatch.
+            let call = proxy_call_forced(real_a(), Some(ProxyType::Any), call_remark());
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn batch_filtered_inner_calls_do_not_charge_batch_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy(&real_b(), &signer());
+            enable_real_pays_fee(&real_b(), &signer());
+            // Inner hop: real_b may proxy for real_a only as Weights — remark is filtered.
+            add_proxy_of(&real_a(), &real_b(), ProxyType::Weights);
+            enable_real_pays_fee(&real_a(), &real_b());
+
+            let batch = batch_call(vec![
+                proxy_call(real_a(), call_remark()),
+                proxy_call(real_a(), call_remark()),
+            ]);
+            let call = proxy_call(real_b(), batch);
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            // Batch sponsorship fails the filter check, so fee stays on the outer real.
+            assert_eq!(fee_payer(&val), real_b());
+        });
+    }
+
+    #[test]
+    fn batch_permitted_inner_calls_still_charge_batch_real() {
+        new_test_ext().execute_with(|| {
+            add_proxy(&real_b(), &signer());
+            enable_real_pays_fee(&real_b(), &signer());
+            add_proxy_of(&real_a(), &real_b(), ProxyType::Weights);
+            enable_real_pays_fee(&real_a(), &real_b());
+
+            let batch = batch_call(vec![
+                proxy_call(real_a(), call_set_weights()),
+                proxy_call(real_a(), call_commit_weights()),
+            ]);
+            let call = proxy_call(real_b(), batch);
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), real_a());
+        });
+    }
+
+    #[test]
+    fn narrow_outer_proxy_rejects_batch_and_charges_signer() {
+        new_test_ext().execute_with(|| {
+            // Weights cannot wrap Utility::batch, so the outer hop fails sponsorship.
+            add_proxy_of(&real_b(), &signer(), ProxyType::Weights);
+            enable_real_pays_fee(&real_b(), &signer());
+            add_proxy(&real_a(), &real_b());
+            enable_real_pays_fee(&real_a(), &real_b());
+
+            let batch = batch_call(vec![proxy_call(real_a(), call_set_weights())]);
+            let call = proxy_call(real_b(), batch);
+            let (_valid_tx, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
+        });
+    }
+
+    #[test]
+    fn validate_nested_proxy_charges_signer_because_filter_blocks_proxy_call() {
+        // Validate cannot nest `Proxy::proxy`, so billing any real for a nested
+        // Validate chain would charge for a call that fails with CallFiltered.
+        new_test_ext().execute_with(|| {
+            for (real, delegate) in [
+                (real_b(), signer()),
+                (real_a(), real_b()),
+                (other(), real_a()),
+            ] {
+                add_proxy_of(&real, &delegate, ProxyType::Validate);
+                enable_real_pays_fee(&real, &delegate);
+            }
+            let call = proxy_call(
+                real_b(),
+                proxy_call(real_a(), proxy_call(other(), call_set_weights())),
+            );
+            let (_, val) = validate_call(RuntimeOrigin::signed(signer()), &call).unwrap();
+            assert_eq!(fee_payer(&val), signer());
         });
     }
 
@@ -1511,6 +2045,37 @@ mod tests {
                 tipless_fee,
                 "coldkey pays the tipless fee, not the tip"
             );
+        });
+    }
+
+    // PROTECTED_REGRESSION: governance recovery must stop an ineligible delegate from charging the recovered account; changes require explicit human approval.
+    #[test]
+    fn recovered_account_stops_paying_an_ineligible_delegates_fees() {
+        new_test_ext().execute_with(|| {
+            add_proxy(&real_a(), &signer());
+            enable_real_pays_fee(&real_a(), &signer());
+            let key = pallet_pq_keys::ml_dsa_65_public_from_seed(&[3; 32]);
+            assert_ok!(crate::PqKeys::governance_recover(
+                RuntimeOrigin::root(),
+                pallet_pq_keys::RecoveryTarget::Native(real_a()),
+                pallet_pq_keys::PqScheme::MlDsa65,
+                frame_support::BoundedVec::truncate_from(key.to_vec())
+            ));
+            let call = proxy_call(real_a(), call_remark());
+            let info = call.get_dispatch_info();
+            let real_before = crate::Balances::free_balance(real_a());
+            let signer_before = crate::Balances::free_balance(signer());
+            let ext = ChargeTransactionPaymentWrapper::<Runtime>::new(TaoBalance::new(0));
+            assert_ok!(ext.test_run(
+                RuntimeOrigin::signed(signer()),
+                &call,
+                &info,
+                0,
+                0,
+                |_origin| Ok(Default::default())
+            ));
+            assert_eq!(crate::Balances::free_balance(real_a()), real_before);
+            assert!(crate::Balances::free_balance(signer()) < signer_before);
         });
     }
 

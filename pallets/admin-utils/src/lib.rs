@@ -4178,11 +4178,10 @@ pub mod pallet {
             channel: u8,
             update: impl FnOnce(&mut pallet_commitments::CommitBurnParameters) -> DispatchResult,
         ) -> DispatchResult {
-            let maybe_owner = pallet_subtensor::Pallet::<T>::ensure_sn_owner_or_root_with_limits(
-                origin,
-                netuid,
-                &[Hyperparameter::CommitBurn.into()],
-            )?;
+            // Commit-burn setup uses one Hyperparameter::CommitBurn key for all five
+            // channel setters. Skip owner hyperparam rate-limiting so owners can
+            // configure multiple channels in one window; keep owner/root + admin window.
+            pallet_subtensor::Pallet::<T>::ensure_subnet_owner_or_root(origin, netuid)?;
             pallet_subtensor::Pallet::<T>::ensure_admin_window_open(netuid)?;
             pallet_subtensor::Pallet::<T>::ensure_mechanism_exists(netuid, mecid)?;
             let index = pallet_subtensor::Pallet::<T>::get_mechanism_storage_index(netuid, mecid);
@@ -4212,11 +4211,6 @@ pub mod pallet {
                 mecid,
                 channel,
             });
-            pallet_subtensor::Pallet::<T>::record_owner_rl(
-                maybe_owner,
-                netuid,
-                &[Hyperparameter::CommitBurn.into()],
-            );
             Ok(())
         }
     }

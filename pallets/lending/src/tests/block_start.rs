@@ -128,21 +128,28 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
             false
         ));
         BlockStartPools::<Test>::remove(netuid);
-        // The idle hook, and the reads that find the schedule empty.
+        // The idle hook, the always-on slow cover price walk (one trading subnet), and
+        // the reads that find the schedule empty.
         let idle = <() as WeightInfo>::on_initialize_idle()
+            .saturating_add(Lending::short_slow_price_update_weight(1))
             .saturating_add(Lending::schedule_reads_weight(3));
+        // Continuous settle averages still step for trading subnets with switches off.
+        let settle = Lending::update_short_settle_prices();
 
         // Every switch is off: the hook reads the three switches and records nothing.
+        // ShortSlowPrice still steps for the active trading subnet.
         System::set_block_number(2);
         assert_eq!(
             Lending::on_initialize(2),
             idle.saturating_add(Lending::block_start_weight(0))
+                .saturating_add(settle)
         );
         assert_eq!(
             Lending::block_start_weight(0),
             <Test as frame_system::Config>::DbWeight::get().reads(3)
         );
         assert_eq!(BlockStartPools::<Test>::iter().count(), 0);
+        assert!(crate::ShortSlowPrice::<Test>::contains_key(netuid));
 
         // Root turns shorting on in block 2. The block began with no record, so no short
         // opens in it: the open is refused as if shorting were still off.
@@ -154,14 +161,20 @@ fn the_pool_is_recorded_only_while_a_switch_is_on_and_no_short_opens_before_a_re
             open(alice(), netuid, Q, COLLATERAL),
             Error::<Test>::ShortingDisabled
         );
-        // A quote is not a check: it reads the pool as it is.
-        assert_ok!(Lending::quote_open_short(netuid, Q));
+        // The quote uses the same start-of-block pool the open needs: with no record it
+        // refuses as the open does.
+        assert_eq!(
+            Lending::quote_open_short(netuid, Q),
+            Err(Error::<Test>::ShortingDisabled.into())
+        );
 
         // The next block has a record, and the same open goes through.
         System::set_block_number(3);
+        let settle = Lending::update_short_settle_prices();
         assert_eq!(
             Lending::on_initialize(3),
             idle.saturating_add(Lending::block_start_weight(1))
+                .saturating_add(settle)
         );
         assert_ok!(open(alice(), netuid, Q, COLLATERAL));
 
@@ -233,22 +246,27 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
         assert!(spot(netuid).to_num::<f64>() > calm.spot.to_num::<f64>() * 1.3);
         assert_eq!(start(netuid), calm);
 
-        // The live pool would let both through: its quote says so.
-        let pumped = Lending::quote_open_short(netuid, too_small).unwrap();
-        assert!(pumped.notional >= min_notional);
-        // The largest short the cap admits on the pumped pool: its proceeds are above the
-        // room the calm pool has.
-        let stretched = largest(netuid);
-        let stretched_quote = Lending::quote_open_short(netuid, stretched).unwrap();
-        assert!(stretched_quote.proceeds > calm_room + 50 * RAO);
-
-        // The open does not: its minimum size and its cap are those of the calm pool.
+        // The live pool would let both through: its spot and its TAO rose. The quote
+        // matches the open and still refuses both on the calm start-of-block checks.
+        // Lift-funded room divides by `2*BPS + share`, so a +10k TAO pump grows room by
+        // ~49.75 RAO at the default 100 bps share — still clearly above the calm room.
+        assert!(value_floor(too_small, spot(netuid)) >= min_notional);
+        let live_room = Lending::market_view(netuid).unwrap().cap_room;
+        assert!(live_room > calm_room + 40 * RAO);
+        assert_eq!(
+            Lending::quote_open_short(netuid, too_small),
+            Err(Error::<Test>::BelowMinNotional.into())
+        );
+        assert_eq!(
+            Lending::quote_open_short(netuid, calm_largest + 1),
+            Err(Error::<Test>::ShortInterestCapExceeded.into())
+        );
         assert_noop!(
             open(alice(), netuid, too_small, COLLATERAL),
             Error::<Test>::BelowMinNotional
         );
         assert_noop!(
-            open(alice(), netuid, stretched, 10_000 * RAO),
+            open(alice(), netuid, calm_largest + 1, 10_000 * RAO),
             Error::<Test>::ShortInterestCapExceeded
         );
 
@@ -264,10 +282,10 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
             cover,
             (u128::from(pos.proceeds) * u128::from(cover_bps)).div_ceil(10_000) as u64
         );
-        // The cap counted it on the calm pool TAO less its own proceeds.
+        // The cap counted B + L on min(start unchanged, live after the op).
         assert!(crate::math::within_share(
-            u128::from(books(netuid).2),
-            calm.tao - pos.proceeds,
+            u128::from(pos.opening_tao().saturating_add(pos.lifted_tao)),
+            calm.tao.min(pool_tao(netuid)),
             100
         ));
         assert_ok!(Lending::close_short(
@@ -287,6 +305,45 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
     });
 }
 
+// A same-block pump raises the live spot and the live pool TAO. The open-short preview
+// must still use the start-of-block pool (spot, slow cover price, and the 1% L+P limit),
+// or it would disagree with the real open.
+#[test]
+fn quote_open_short_matches_the_open_after_a_same_block_trade() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        step_lending(1);
+        let calm = start(netuid);
+        let min_notional = crate::LendingParamsStore::<Test>::get().min_notional;
+        let too_small = (0..)
+            .map(|step| 100 * RAO - step * 1_000)
+            .find(|q| value_floor(*q, calm.spot) < min_notional)
+            .unwrap();
+
+        pump(netuid, 1, 10_000 * RAO);
+        assert!(spot(netuid).to_num::<f64>() > calm.spot.to_num::<f64>() * 1.3);
+        // Live pool alone would accept this size; start-of-block checks refuse it.
+        assert!(value_floor(too_small, spot(netuid)) >= min_notional);
+        assert_eq!(
+            Lending::quote_open_short(netuid, too_small),
+            Err(Error::<Test>::BelowMinNotional.into())
+        );
+        assert_noop!(
+            open(alice(), netuid, too_small, COLLATERAL),
+            Error::<Test>::BelowMinNotional
+        );
+
+        // A size that fits the calm pool: preview and open agree on proceeds and cover.
+        let quote = Lending::quote_open_short(netuid, Q).unwrap();
+        assert_eq!(quote.notional, value_floor(Q, calm.spot));
+        assert_ok!(open(bob(), netuid, Q, quote.min_collateral));
+        let pos = position(bob(), netuid).unwrap();
+        assert_eq!(pos.proceeds, quote.proceeds);
+        assert_eq!(pos.collateral + pos.proceeds, quote.cover);
+        assert_invariants();
+    });
+}
+
 // A pump that is left in the pool is the pool of the next block: the checks follow the
 // pool from block to block, and only a trade of the same block is left out.
 #[test]
@@ -296,11 +353,11 @@ fn a_pump_counts_from_the_next_block() {
         step_lending(1);
         let calm = start(netuid);
         pump(netuid, 1, 10_000 * RAO);
-        let quote = Lending::quote_open_short(netuid, Q).unwrap();
         step_lending(1);
         assert_eq!(start(netuid).tao, pool_tao(netuid));
         assert!(start(netuid).spot > calm.spot);
-        // The quote of the block before is the open of this block.
+        // The quote of this block (after the pump is the start-of-block pool) is the open.
+        let quote = Lending::quote_open_short(netuid, Q).unwrap();
         assert_noop!(
             open(alice(), netuid, Q, quote.min_collateral - 1),
             Error::<Test>::CoverageNotMet
@@ -329,20 +386,20 @@ fn a_same_block_dump_does_not_lower_the_cover_of_a_short() {
         assert!(pool_tao(netuid) < calm.tao);
         assert_eq!(start(netuid), calm);
 
-        // The live pool asks for less collateral.
+        // The live spot fell, but cover still uses max(start-of-block spot, slow price),
+        // both still calm in this block. Proceeds from the dumped sale may change the
+        // quote's min collateral through max(P, q * p_cover); cover itself does not fall.
         let dumped = Lending::quote_open_short(netuid, Q).unwrap();
-        assert!(dumped.min_collateral < calm_quote.min_collateral);
-        assert_noop!(
-            open(alice(), netuid, Q, dumped.min_collateral),
-            Error::<Test>::CoverageNotMet
-        );
-        // The open needs the cover of the calm price, on the proceeds the dumped sale
-        // really pays.
-        let cover = short_cover(Q, dumped.proceeds, calm.spot, cover_bps).unwrap();
+        let cover_spot = Lending::cover_spot(netuid, calm.spot);
+        assert_eq!(cover_spot, calm.spot);
+        let cover = short_cover(Q, dumped.proceeds, cover_spot, cover_bps).unwrap();
+        assert_eq!(dumped.cover, cover);
         assert_eq!(
             cover,
-            (u128::from(value_floor(Q, calm.spot)) * u128::from(cover_bps)).div_ceil(10_000) as u64
+            (u128::from(value_floor(Q, calm.spot).max(dumped.proceeds)) * u128::from(cover_bps))
+                .div_ceil(10_000) as u64
         );
+        let _ = calm_quote;
         assert_noop!(
             open(alice(), netuid, Q, cover - dumped.proceeds - 1),
             Error::<Test>::CoverageNotMet

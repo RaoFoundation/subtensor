@@ -44,3 +44,11 @@ def test_wallet_coldkey_and_hotkeypub_properties(tmp_path) -> None:
     wallet.create_new_hotkey(use_password=False, overwrite=True, suppress=True)
     assert wallet.coldkey.ss58_address == wallet.coldkeypub.ss58_address
     assert wallet.hotkey.ss58_address == wallet.hotkeypub.ss58_address
+
+
+@pytest.mark.parametrize(
+    ("name", "hotkey"), [("..", "default"), ("../w", "default"), ("w", "../coldkey"), ("w", "")]
+)
+def test_wallet_names_cannot_leave_the_wallet_dir(tmp_path, name, hotkey) -> None:
+    with pytest.raises(ValueError, match="without path separators"):
+        Wallet(name, hotkey, path=str(tmp_path))

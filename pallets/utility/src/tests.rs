@@ -88,6 +88,12 @@ pub mod example {
         pub fn big_variant(_origin: OriginFor<T>, _arg: [u8; 400]) -> DispatchResult {
             Ok(())
         }
+
+        #[pallet::call_index(3)]
+        #[pallet::weight((Weight::from_parts(10, 0), DispatchClass::Normal, Pays::No))]
+        pub fn free_noop(_origin: OriginFor<T>) -> DispatchResult {
+            Ok(())
+        }
     }
 }
 
@@ -1107,5 +1113,38 @@ fn if_else_with_nested_if_else_works() {
 
         // Ensure the correct event was triggered for the main call(nested if_else).
         System::assert_last_event(utility::Event::IfElseMainSuccess.into());
+    });
+}
+
+#[test]
+fn empty_batches_pay_fee_while_all_free_non_empty_batches_stay_free() {
+    new_test_ext().execute_with(|| {
+        let free_call = RuntimeCall::Example(ExampleCall::free_noop {});
+        let batch_variants = [
+            |calls| RuntimeCall::Utility(UtilityCall::batch { calls }),
+            |calls| RuntimeCall::Utility(UtilityCall::batch_all { calls }),
+            |calls| RuntimeCall::Utility(UtilityCall::force_batch { calls }),
+        ];
+
+        for make_batch in batch_variants {
+            let empty = make_batch(vec![]);
+            let info = empty.get_dispatch_info();
+            assert_eq!(info.pays_fee, Pays::Yes);
+            let post = empty.dispatch(RuntimeOrigin::signed(1)).unwrap();
+            assert_eq!(post.pays_fee(&info), Pays::Yes);
+
+            let all_free = make_batch(vec![free_call.clone(), free_call.clone()]);
+            let free_info = all_free.get_dispatch_info();
+            assert_eq!(free_info.pays_fee, Pays::No);
+            let free_post = all_free.dispatch(RuntimeOrigin::signed(1)).unwrap();
+            assert_eq!(free_post.pays_fee(&free_info), Pays::No);
+        }
+
+        let limit = Utility::batched_calls_limit() as usize;
+        let oversized = RuntimeCall::Utility(UtilityCall::batch {
+            calls: vec![free_call; limit + 1],
+        });
+        let info = oversized.get_dispatch_info();
+        assert_eq!((info.call_weight, info.pays_fee), (Weight::MAX, Pays::Yes));
     });
 }

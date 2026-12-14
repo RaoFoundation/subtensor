@@ -139,6 +139,10 @@ class SwapColdkeyAnnounced(Intent):
     def summary(self) -> str:
         return f"SWAP coldkey to {self.new_coldkey_ss58} (moves all ownership)"
 
+    def spend(self) -> Spend:
+        # The whole transferable balance leaves, so a spend cap blocks the swap.
+        return UNBOUNDED
+
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         return [
             "irreversible: balance, stake, and subnet ownership move to the new coldkey",

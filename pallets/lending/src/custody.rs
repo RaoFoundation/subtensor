@@ -144,12 +144,12 @@ impl<T: Config> Pallet<T> {
     /// Writes the books of `pos` down to what its custody holds: collateral first, then the
     /// proceeds, then the lifted TAO. Custody can
     /// hold less than the books only when a burn left it below the existential deposit and
-    /// the chain removed that dust. Returns the proceeds written off, which the caller takes
-    /// out of the subnet's proceeds total.
+    /// the chain removed that dust. Returns `(proceeds, lifted_tao)` written off, which the
+    /// caller takes out of the subnet's proceeds total and short lift total.
     pub(crate) fn follow_custody(
         pos: &mut Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
-    ) -> u64 {
+    ) -> (u64, u64) {
         let held = Self::balance(custody);
         let mut missing = pos.custody_books().saturating_sub(held);
         let from_collateral = missing.min(pos.collateral);
@@ -158,7 +158,8 @@ impl<T: Config> Pallet<T> {
         let from_proceeds = missing.min(pos.proceeds);
         pos.proceeds = pos.proceeds.saturating_sub(from_proceeds);
         missing = missing.saturating_sub(from_proceeds);
-        pos.lifted_tao = pos.lifted_tao.saturating_sub(missing.min(pos.lifted_tao));
-        from_proceeds
+        let from_lift = missing.min(pos.lifted_tao);
+        pos.lifted_tao = pos.lifted_tao.saturating_sub(from_lift);
+        (from_proceeds, from_lift)
     }
 }

@@ -243,30 +243,24 @@ def test_validate_accepts_default_and_names_each_rule():
         return [violation.error for violation in ew.validate(weights, rules)]
 
     assert errors([1, 0, *DEFAULT[2:]]) == ["EmissionWeightsDoNotSumToOne"]
-    over_cap = [
+    # Burn/recycle above the former 33% combined cap, and miner below the former
+    # 33% floor, are allowed so teams can burn miner emission.
+    over_former_cap = [
         ew.MAX_BURN_RECYCLE + 1,
         0,
         0,
         ew.parse_share("34%"),
         ONE - (ew.MAX_BURN_RECYCLE + 1) - ew.parse_share("34%"),
     ]
-    assert "BurnRecycleEmissionAboveMaximum" in errors(over_cap)
-    split_over = [
-        ew.parse_share("20%"),
-        ew.parse_share("14%"),
+    assert ew.validate(over_former_cap, rules) == []
+    high_burn = [
+        ew.parse_share("40%"),
         0,
-        ew.parse_share("33%"),
-        ONE - ew.parse_share("20%") - ew.parse_share("14%") - ew.parse_share("33%"),
-    ]
-    assert "BurnRecycleEmissionAboveMaximum" in errors(split_over)
-    at_cap = [
-        ew.parse_share("20%"),
-        ew.parse_share("13%"),
         0,
         ew.parse_share("34%"),
-        ONE - ew.parse_share("20%") - ew.parse_share("13%") - ew.parse_share("34%"),
+        ONE - ew.parse_share("40%") - ew.parse_share("34%"),
     ]
-    assert ew.validate(at_cap, rules) == []
+    assert ew.validate(high_burn, rules) == []
     assert "OwnerEmissionAboveMaximum" in errors(
         ew.renormalize(DEFAULT, {"owner": ew.parse_share("34%")})
     )
@@ -279,9 +273,8 @@ def test_validate_accepts_default_and_names_each_rule():
     assert errors([0, 0, 0, 0, ONE]) == ["ValidatorEmissionTooLowToPreserveRoot"]
     # With no root stake there is nothing to preserve: even V = 0 passes.
     assert errors([0, 0, 0, 0, ONE], ew.Rules()) == []
-    assert "MinerEmissionBelowMinimum" in errors(
-        [0, 0, ew.MAX_OWNER, ew.MAX_VALIDATOR, ONE - ew.MAX_OWNER - ew.MAX_VALIDATOR]
-    )
+    low_miner = [0, 0, ew.MAX_OWNER, ew.MAX_VALIDATOR, ONE - ew.MAX_OWNER - ew.MAX_VALIDATOR]
+    assert ew.validate(low_miner, rules) == []
     assert errors([0, 0, 0, ONE // 2, ONE // 2]) == ["EmissionWeightsDoNotSumToOne"]
 
 
@@ -412,16 +405,17 @@ def test_rules_limits_and_table_cover_every_slot():
     assert limits["owner"]["min_parts"] == ew.DEFAULT_OWNER and "lease" in limits["owner"]["why"]
     assert limits["validator"]["min"] == pytest.approx(0.022)
     assert limits["validator"]["max_parts"] == ew.MAX_VALIDATOR
+    assert limits["miner"]["min_parts"] == 0
     assert limits["miner"]["max_parts"] == ONE
     rows = {name: rule for name, rule, _ in rules.table()}
-    assert rows["burn"] == "0.00% to 33.00%" and rows["recycle"] == "0.00% to 33.00%"
-    assert rows["burn+recycle"] == "<= 33.00%"
+    assert rows["burn"] == "0.00% to 100.00%" and rows["recycle"] == "0.00% to 100.00%"
+    assert "burn+recycle" not in rows
     assert rows["owner"] == "18.00% to 33.00%"
     assert rows["validator"] == "2.2000% to 50.0000%"
-    assert rows["miner"] == ">= 33.00%"
+    assert rows["miner"] == "0.00% to 100.00%"
     assert rows["sum"] == "= 100%"
     assert rows["gamma"] == "0.00% to 10.00%"
-    assert limits["burn"]["max_parts"] == ew.MAX_BURN_RECYCLE
+    assert limits["burn"]["max_parts"] == ONE
     # No floor: validator is only capped, owner starts at 0.
     rows = {name: rule for name, rule, _ in ew.Rules().table()}
     assert rows["validator"] == "<= 50.0000%" and rows["owner"] == "0.00% to 33.00%"
@@ -932,8 +926,9 @@ def test_cli_show_human_output(emission_cli):
         "next owner change  now",
         "Allowed",
         f"validator  {MIN_VALIDATOR_TEXT} to 50.0000%",
-        "miner  >= 33.00%",
-        "burn+recycle  <= 33.00%",
+        "miner  0.00% to 100.00%",
+        "burn  0.00% to 100.00%",
+        "recycle  0.00% to 100.00%",
         "sum  = 100%",
         "set-value --netuid 1",
     ):
@@ -1306,7 +1301,10 @@ def test_cli_explains_rule_violations_before_submitting(emission_cli):
         == "`btcli subnets emission show --netuid 1` prints the vector and every allowed range"
     )
 
-    over_burn = invoke(
+    # Burn above the former 33% combined cap is allowed.
+    high_burn = invoke(
+        "--json",
+        "--dry-run",
         "subnets",
         "emission",
         "set-value",
@@ -1317,8 +1315,10 @@ def test_cli_explains_rule_violations_before_submitting(emission_cli):
         "--value",
         "40%",
     )
-    assert over_burn.exit_code == 2, over_burn.output
-    assert "BurnRecycleEmissionAboveMaximum" in over_burn.output
+    assert high_burn.exit_code == 0, high_burn.output
+    high_burn_plan = json.loads(high_burn.output)
+    assert high_burn_plan["ok"], high_burn_plan
+    assert high_burn_plan["preview"]["after"]["weights"][ew.BURN] == ew.parse_share("40%")
 
     burn_ok = invoke(
         "--json",

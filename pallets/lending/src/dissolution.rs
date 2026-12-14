@@ -21,7 +21,7 @@
 //! The order within the call:
 //!
 //! 1. The slow averages of spot price and pool alpha are read once. Missing entries fall
-//!    back to the moving price (`SubnetMovingPrice`) and the current alpha reserve.
+//!    back to the live pool spot price and the current alpha reserve.
 //! 2. Every short is settled at those averages, as though buying back only its own `q`:
 //!    - it owes `floor(q * price) * alpha / (alpha - q)`, with the second multiplication
 //!      also rounded down. Unbounded debt means all of custody. Otherwise the computed debt
@@ -159,13 +159,15 @@ impl<T: Config> Pallet<T> {
                 weight(count)
             }
         };
-        // Two empty prefixes and the two settlement-average reads; eight removals,
-        // including the empty outstanding book and both averages. When a long exists,
-        // two reads select the count of the pool's own alpha.
+        // Two empty prefixes and the two settlement-average reads; thirteen map
+        // removals in [`Self::drop_subnet_records`] (outstanding, residual, proceeds,
+        // cap principal,
+        // lift totals, settle/slow prices, collateral total, block-start pools, …).
+        // When a long exists, two reads select the count of the pool's own alpha.
         T::DbWeight::get()
             .reads_writes(
                 4u64.saturating_add(u64::from(done.longs > 0).saturating_mul(2)),
-                8,
+                13,
             )
             .saturating_add(part(
                 done.shorts,
@@ -181,6 +183,11 @@ impl<T: Config> Pallet<T> {
     /// call (see the module doc). `counted_alpha` is the alpha the cleanup counted for the
     /// subnet and splits its pot over. Returns what it did, including the lifted alpha the
     /// cleanup must count back on a subnet whose split includes the pool's own alpha.
+    ///
+    /// Settling every position together, atomically in one block and before any staker
+    /// payout, is intentional. Occasional longer blocks from that work are acceptable.
+    /// Duration alone is not grounds to split the settlement across blocks; a demonstrated
+    /// inability to make chain progress would be a separate concern.
     pub fn dissolve_positions(netuid: NetUid, counted_alpha: u128) -> Dissolved {
         let mut done = Dissolved::default();
         let shorts: Vec<T::AccountId> = Positions::<T>::iter_key_prefix(netuid).collect();
@@ -197,8 +204,9 @@ impl<T: Config> Pallet<T> {
             Self::drop_subnet_records(netuid);
             return done;
         }
-        let price = ShortSettlePrice::<T>::get(netuid)
-            .unwrap_or_else(|| pallet_subtensor::Pallet::<T>::get_moving_alpha_price(netuid));
+        // Prefer the slow average; if it was never seeded, use the live pool spot so a
+        // settlement above parity is not capped the way SubnetMovingPrice is.
+        let price = ShortSettlePrice::<T>::get(netuid).unwrap_or_else(|| Self::spot_price(netuid));
         let alpha = ShortSettleAlpha::<T>::get(netuid)
             .unwrap_or_else(|| pallet_subtensor::SubnetAlphaIn::<T>::get(netuid).to_u64());
 
@@ -379,8 +387,12 @@ impl<T: Config> Pallet<T> {
         SyntheticOutstanding::<T>::remove(netuid);
         ResidualAlpha::<T>::remove(netuid);
         ShortProceedsTotal::<T>::remove(netuid);
+        crate::ShortCapPrincipalTotal::<T>::remove(netuid);
+        crate::ShortLiftTotal::<T>::remove(netuid);
+        crate::ShortClosedCountedThisBlock::<T>::remove(netuid);
         ShortSettlePrice::<T>::remove(netuid);
         ShortSettleAlpha::<T>::remove(netuid);
+        crate::ShortSlowPrice::<T>::remove(netuid);
         LongLiftTotal::<T>::remove(netuid);
         LongCollateralTotal::<T>::remove(netuid);
         BlockStartPools::<T>::remove(netuid);

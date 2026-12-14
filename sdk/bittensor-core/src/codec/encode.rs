@@ -625,8 +625,8 @@ fn unknown_key<'a>(
     })
 }
 
-fn calculated_period(period: u64) -> u64 {
-    period.next_power_of_two().clamp(4, 1 << 16)
+pub(crate) fn calculated_period(period: u64) -> u64 {
+    period.clamp(4, 1 << 16).next_power_of_two()
 }
 
 fn coerce_list(value: &Value) -> Result<&[Value], CoreError> {

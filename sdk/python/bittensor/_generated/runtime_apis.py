@@ -114,6 +114,7 @@ class GrandpaApi:
 class LendingRuntimeApi:
     params = Method('LendingRuntimeApi', 'params')
     market = Method('LendingRuntimeApi', 'market')
+    market_v2 = Method('LendingRuntimeApi', 'market_v2')
     position = Method('LendingRuntimeApi', 'position')
     positions_of = Method('LendingRuntimeApi', 'positions_of')
     quote_open_short = Method('LendingRuntimeApi', 'quote_open_short')
@@ -164,6 +165,7 @@ class ShieldApi:
     try_decode_shielded_tx = Method('ShieldApi', 'try_decode_shielded_tx')
     is_shielded_using_current_key = Method('ShieldApi', 'is_shielded_using_current_key')
     try_unshield_tx = Method('ShieldApi', 'try_unshield_tx')
+    carrier_dispatched = Method('ShieldApi', 'carrier_dispatched')
 
 class StakeInfoRuntimeApi:
     get_stake_info_for_coldkey = Method('StakeInfoRuntimeApi', 'get_stake_info_for_coldkey')

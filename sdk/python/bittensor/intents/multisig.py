@@ -27,8 +27,8 @@ from ..multisig import check_multisig_funds, merge_approval_metadata, multisig_o
 from ..receiving import parse_recipient
 from ..signing import public_view
 from ..sp_core import ss58_decode, ss58_encode
+from ._money import Spend
 from .base import BuiltCall, Intent, IntentPreflight
-from .registration import has_burned_registration
 from .registry import build as build_intent
 from .registry import register
 
@@ -94,24 +94,18 @@ def _account_view(
     return view
 
 
-async def _compose_inner(substrate, view: Any, spec: dict):
-    """Build the inner call from a ``{"op": ..., ...args}`` spec (like a batch child).
+async def _compose_inner(substrate, view: Any, inner: Intent):
+    """Build the inner call (like a batch child).
 
     ``view`` is the multisig account view (see ``_account_view``), so the inner
     intent's signer-derived defaults resolve to the account that dispatches it.
     """
     from ..executor import _compose_nested_intent_call
 
-    args = dict(spec)
-    op = args.pop("op", None)
-    if not op:
-        raise ValueError("multisig inner call needs an 'op' key")
     # Use the same recipient preparation and origin wrappers as a direct
     # intent. Calling build alone leaves tao_ addresses in AccountId fields
     # and skips the registration checks that must run inside the multisig.
-    return await _compose_nested_intent_call(
-        substrate, build_intent(op, args), view, wrapper="multisig"
-    )
+    return await _compose_nested_intent_call(substrate, inner, view, wrapper="multisig")
 
 
 def _timepoint(value: Optional[dict]):
@@ -196,9 +190,36 @@ TIMEPOINT_HELP = (
 )
 
 
+def _inner_intent(call: dict) -> Intent:
+    if not call.get("op"):
+        raise ValueError("multisig 'call' needs an 'op' key")
+    return build_intent(call["op"], call)
+
+
+class _MultisigCall:
+    """Policy sees the wrapped call, which spends from the multisig, not the signer."""
+
+    _inner: Intent
+
+    def requires_build_for_policy(self) -> bool:
+        return self._inner.requires_build_for_policy()
+
+    def spend(self) -> Spend:
+        return self._inner.spend()
+
+    def origin_spend(self) -> Spend:
+        return None
+
+    def touches_netuids(self) -> list[int]:
+        return self._inner.touches_netuids()
+
+    def affects_all_subnets(self) -> bool:
+        return self._inner.affects_all_subnets()
+
+
 @register
 @dataclass
-class MultisigThreshold1(Intent):
+class MultisigThreshold1(_MultisigCall, Intent):
     """Dispatch a 1-of-N multisig call immediately (single approval).
 
     For multisig accounts with threshold 1, where any single member may act
@@ -225,11 +246,9 @@ class MultisigThreshold1(Intent):
     )
 
     def __post_init__(self):
-        if has_burned_registration(self.call):
+        self._inner = _inner_intent(self.call)
+        if self._inner.mev_shield_required:
             self.mev_shield_default = self.mev_shield_required = True
-
-    def requires_build_for_policy(self) -> bool:
-        return build_intent(self.call["op"], self.call).requires_build_for_policy()
 
     async def build(self, substrate, wallet: Any):
         view = _account_view(
@@ -240,7 +259,7 @@ class MultisigThreshold1(Intent):
             wallet=wallet,
             account_mode=self.account_mode,
         )
-        inner, extras = await _compose_inner(substrate, view, self.call)
+        inner, extras = await _compose_inner(substrate, view, self._inner)
         composed = await self._build_with_inner(substrate, wallet, inner)
         return BuiltCall(composed, extras) if extras else composed
 
@@ -260,7 +279,7 @@ class MultisigThreshold1(Intent):
 
 @register
 @dataclass
-class MultisigExecute(Intent):
+class MultisigExecute(_MultisigCall, Intent):
     """Approve and, if the threshold is met, execute a multisig call (final approval).
 
     Sends the full inner call along with an approval. If this is the first
@@ -293,11 +312,9 @@ class MultisigExecute(Intent):
     timepoint: Optional[dict] = field(default=None, metadata={"help": TIMEPOINT_HELP})
 
     def __post_init__(self):
-        if has_burned_registration(self.call):
+        self._inner = _inner_intent(self.call)
+        if self._inner.mev_shield_required:
             self.mev_shield_default = self.mev_shield_required = True
-
-    def requires_build_for_policy(self) -> bool:
-        return build_intent(self.call["op"], self.call).requires_build_for_policy()
 
     async def build(self, substrate, wallet: Any):
         view = _account_view(
@@ -308,7 +325,7 @@ class MultisigExecute(Intent):
             wallet=wallet,
             account_mode=self.account_mode,
         )
-        inner, extras = await _compose_inner(substrate, view, self.call)
+        inner, extras = await _compose_inner(substrate, view, self._inner)
         built = await self._build_with_inner(substrate, wallet, inner)
         return BuiltCall(built.call, merge_approval_metadata(extras, built.extras))
 
@@ -510,7 +527,7 @@ class MultisigThreshold1IntentAdapter(MultisigIntentAdapter):
 
 @register
 @dataclass
-class MultisigApprove(Intent):
+class MultisigApprove(_MultisigCall, Intent):
     """Register approval for a multisig call (non-final approvals).
 
     Records the signer's approval for a pending multisig operation without
@@ -545,7 +562,8 @@ class MultisigApprove(Intent):
     timepoint: Optional[dict] = field(default=None, metadata={"help": TIMEPOINT_HELP})
 
     def __post_init__(self):
-        if self.timepoint is None and has_burned_registration(self.call):
+        self._inner = _inner_intent(self.call)
+        if self.timepoint is None and self._inner.mev_shield_required:
             self.mev_shield_default = self.mev_shield_required = True
 
     async def build(self, substrate, wallet: Any):
@@ -561,7 +579,7 @@ class MultisigApprove(Intent):
                 wallet=wallet,
                 account_mode=self.account_mode,
             ),
-            self.call,
+            self._inner,
         )
         view = public_view(wallet, "coldkey")
         max_weight = await substrate.estimate_weight(inner, view)
@@ -679,7 +697,7 @@ class MultisigCancel(Intent):
                 wallet=wallet,
                 account_mode=self.account_mode,
             ),
-            self.call,
+            _inner_intent(self.call),
         )
         return await substrate.compose(
             multisig_call(

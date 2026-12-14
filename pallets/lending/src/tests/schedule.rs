@@ -18,7 +18,7 @@ use subtensor_runtime_common::NetUid;
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, ShortParamsStore,
+    Event, Positions, Schedule, ScheduleTicket, ShortParamsStore,
     params::ShortParams,
     schedule::{END_WINDOW_BLOCKS, arc, draw, fires, on_arc, ticket, window_end},
 };
@@ -149,27 +149,80 @@ fn the_charge_windows_are_the_blocks_cut_into_runs_of_the_interval() {
     });
 }
 
-// The ticket of a position is its own: another window, lane, side, subnet or holder is
-// another place.
+// The ticket of a position is its own: another window, lane, side, subnet, holder or
+// previous-block hash is another place.
 #[test]
 fn a_ticket_is_of_one_position_in_one_window() {
     let who = alice().encode();
-    let base = ticket(Lane::Charge, 3_599, Side::Short, NetUid::from(1), &who);
+    let parent = H256::repeat_byte(0x11);
+    let other_parent = H256::repeat_byte(0x22);
+    let base = ticket(
+        Lane::Charge,
+        3_599,
+        Side::Short,
+        NetUid::from(1),
+        &who,
+        parent.as_ref(),
+    );
     assert_eq!(
         base,
-        ticket(Lane::Charge, 3_599, Side::Short, NetUid::from(1), &who)
+        ticket(
+            Lane::Charge,
+            3_599,
+            Side::Short,
+            NetUid::from(1),
+            &who,
+            parent.as_ref(),
+        )
     );
     let others = [
-        ticket(Lane::Charge, 5_399, Side::Short, NetUid::from(1), &who),
-        ticket(Lane::ShortEnd, 3_599, Side::Short, NetUid::from(1), &who),
-        ticket(Lane::Charge, 3_599, Side::Long, NetUid::from(1), &who),
-        ticket(Lane::Charge, 3_599, Side::Short, NetUid::from(2), &who),
+        ticket(
+            Lane::Charge,
+            5_399,
+            Side::Short,
+            NetUid::from(1),
+            &who,
+            parent.as_ref(),
+        ),
+        ticket(
+            Lane::ShortEnd,
+            3_599,
+            Side::Short,
+            NetUid::from(1),
+            &who,
+            parent.as_ref(),
+        ),
+        ticket(
+            Lane::Charge,
+            3_599,
+            Side::Long,
+            NetUid::from(1),
+            &who,
+            parent.as_ref(),
+        ),
+        ticket(
+            Lane::Charge,
+            3_599,
+            Side::Short,
+            NetUid::from(2),
+            &who,
+            parent.as_ref(),
+        ),
         ticket(
             Lane::Charge,
             3_599,
             Side::Short,
             NetUid::from(1),
             &bob().encode(),
+            parent.as_ref(),
+        ),
+        ticket(
+            Lane::Charge,
+            3_599,
+            Side::Short,
+            NetUid::from(1),
+            &who,
+            other_parent.as_ref(),
         ),
     ];
     for other in others {
@@ -425,12 +478,20 @@ fn a_position_does_not_end_before_its_own_maximum_duration() {
         System::set_block_number(600);
         open_standard(alice(), netuid);
         System::set_block_number(1_199);
+        let bob_open_parent = System::parent_hash();
         open_standard(bob(), netuid);
         assert_eq!(Lending::ends_from(Side::Short, 600), 7_800);
         assert_eq!(Lending::ends_from(Side::Short, 1_199), 8_399);
         // Block 8,000: the window of Alice has started and the window of Bob has not. The
-        // hash of the parent block points at Bob's ticket.
-        let bobs = ticket(Lane::ShortEnd, 1, Side::Short, netuid, &bob().encode());
+        // hash of the parent block points at Bob's ticket (from his open-time parent hash).
+        let bobs = ticket(
+            Lane::ShortEnd,
+            1,
+            Side::Short,
+            netuid,
+            &bob().encode(),
+            bob_open_parent.as_ref(),
+        );
         let mut hash = H256::zero();
         hash.as_mut()[..8].copy_from_slice(&bobs.to_be_bytes());
         System::set_block_number(8_000);
@@ -468,6 +529,7 @@ fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
         let netuid = lending_subnet();
         uncap(netuid);
         let holders: Vec<U256> = (0..30).map(trader).collect();
+        let open_parent = System::parent_hash();
         for who in &holders {
             open_small(*who, netuid);
         }
@@ -479,7 +541,14 @@ fn every_position_on_the_arc_fires_and_the_others_stay_under_the_coin() {
             .iter()
             .map(|who| {
                 (
-                    ticket(Lane::Charge, 3_599, Side::Short, netuid, &who.encode()),
+                    ticket(
+                        Lane::Charge,
+                        3_599,
+                        Side::Short,
+                        netuid,
+                        &who.encode(),
+                        open_parent.as_ref(),
+                    ),
                     *who,
                 )
             })
@@ -540,12 +609,20 @@ fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
                 uncap(*other);
             }
             let sam = alice();
+            let open_parent = System::parent_hash();
             open_standard(sam, netuid);
             // Sam's block without the cluster.
             let alone = end_block(Side::Short, sam, netuid);
             // Forty positions, more than the old budget of sixteen ends a block, with
             // tickets in the part of the circle just before Sam's.
-            let sams = ticket(Lane::ShortEnd, 0, Side::Short, netuid, &sam.encode());
+            let sams = ticket(
+                Lane::ShortEnd,
+                0,
+                Side::Short,
+                netuid,
+                &sam.encode(),
+                open_parent.as_ref(),
+            );
             let near = u64::MAX / 7_200;
             let mut cluster = Vec::new();
             let mut index = 1_000u64;
@@ -559,6 +636,7 @@ fn a_cluster_of_positions_next_to_sam_does_not_delay_sam() {
                         Side::Short,
                         *other,
                         &who.encode(),
+                        open_parent.as_ref(),
                     ));
                     if (1..=near).contains(&gap) {
                         open_small(trader(index - 1), *other);
@@ -634,6 +712,109 @@ fn a_block_reads_the_positions_that_fire_and_not_the_others() {
         let collected = Lending::collect_due(3_599);
         assert_eq!(collected.taken(), 150 - charged);
         assert!(collected.reads <= 5 + collected.taken());
+        assert_invariants();
+    });
+}
+
+/// An end row whose position is already gone must be removed when it fires,
+/// so orphan schedule / ticket rows do not linger forever.
+#[test]
+fn expire_due_removes_orphan_end_rows_when_position_is_gone() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let pos = position(alice(), netuid).unwrap();
+        assert!(Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            pos.opened_at
+        ));
+        // Position gone, end row left behind (book desync / partial cleanup).
+        Positions::<Test>::remove(netuid, alice());
+        assert!(position(alice(), netuid).is_none());
+        assert!(ScheduleTicket::<Test>::contains_key((
+            Lane::ShortEnd,
+            Side::Short,
+            netuid,
+            alice()
+        )));
+        // Last block of the end window: every remaining end entry fires.
+        let last = Lending::ends_by(Side::Short, pos.opened_at);
+        System::set_block_number(last);
+        let expired = Lending::expire_due(last);
+        assert!(expired.shorts >= 1);
+        assert!(
+            !ScheduleTicket::<Test>::contains_key((Lane::ShortEnd, Side::Short, netuid, alice())),
+            "orphan end ticket must be cleared"
+        );
+        assert!(!Lending::end_is_scheduled(
+            Side::Short,
+            netuid,
+            &alice(),
+            pos.opened_at
+        ));
+    });
+}
+
+// Unschedule is a single lookup of `ScheduleTicket` then one delete of `Schedule`: many
+// other positions in the same window do not make removal scan them.
+#[test]
+fn unschedule_is_o1_with_many_positions_in_the_same_window() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        let holders: Vec<U256> = (0..80).map(trader).collect();
+        for who in &holders {
+            open_small(*who, netuid);
+        }
+        let target = holders[40];
+        let pos = position(target, netuid).unwrap();
+        let window: u64 = pos.charge_by;
+        let before = scheduled_in(Lane::Charge, window);
+        assert!(before >= 80);
+        assert!(ScheduleTicket::<Test>::contains_key((
+            Lane::Charge,
+            Side::Short,
+            netuid,
+            target
+        )));
+        // Remove one charge while dozens share the window: no scan of those entries.
+        Lending::unschedule_charge(Side::Short, netuid, &target, pos.charge_by);
+        assert!(!ScheduleTicket::<Test>::contains_key((
+            Lane::Charge,
+            Side::Short,
+            netuid,
+            target
+        )));
+        assert_eq!(scheduled_in(Lane::Charge, window), before - 1);
+        // Every other holder's charge and end tickets remain.
+        for who in holders.iter().filter(|who| **who != target) {
+            let open = position(*who, netuid).unwrap();
+            assert!(Lending::charge_is_scheduled(
+                Side::Short,
+                netuid,
+                who,
+                open.charge_by
+            ));
+            assert!(Lending::end_is_scheduled(
+                Side::Short,
+                netuid,
+                who,
+                open.opened_at
+            ));
+        }
+        // Re-schedule restores the O(1) lookup to the same window.
+        Lending::schedule_charge(Side::Short, netuid, &target, pos.charge_by);
+        let (stored_window, place) =
+            ScheduleTicket::<Test>::get((Lane::Charge, Side::Short, netuid, target)).unwrap();
+        assert_eq!(u64::from_be_bytes(stored_window), window);
+        assert!(Schedule::<Test>::contains_key((
+            Lane::Charge,
+            stored_window,
+            place,
+            (Side::Short, netuid, target)
+        )));
         assert_invariants();
     });
 }

@@ -235,6 +235,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BasketTradingFrozen": _C.DISABLED,
     "BasketTurnoverBudgetExceeded": _C.RATE_LIMITED,
     "BasketSameSubnet": _C.INVALID_ARGUMENT,
+    "BasketSellAllowanceExceeded": _C.POLICY_VIOLATION,
     "BasketLiquidityCapExceeded": _C.LIMIT_EXCEEDED,
     "BasketSwapBatchEmpty": _C.INVALID_ARGUMENT,
     "BasketMinOutNotMet": _C.INSUFFICIENT_LIQUIDITY,  # user floor, same family as SlippageTooHigh
@@ -436,6 +437,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidCrowdloanId": _C.NOT_FOUND,
     "FundsNotSettled": _C.POLICY_VIOLATION,
     "FinalizationCallNotAllowed": _C.POLICY_VIOLATION,
+    "CallWeightExceeded": _C.LIMIT_EXCEEDED,
     "CapRaised": _C.LIMIT_EXCEEDED,
     "ContributionPeriodEnded": _C.EXPIRED,
     "ContributionTooLow": _C.INVALID_ARGUMENT,

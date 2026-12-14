@@ -2,8 +2,8 @@
 
 use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
 use node_subtensor_runtime::{
-    BlockWeights, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, System, TxExtension,
-    check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper,
+    BlockWeights, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, SubtensorModule,
+    System, TxExtension, check_mortality, check_nonce, check_nonzero_sender, sudo_wrapper,
     transaction_payment_wrapper::ChargeTransactionPaymentWrapper,
 };
 use pallet_subtensor::weights::WeightInfo;
@@ -204,5 +204,31 @@ fn swap_basket_many_at_leg_cap_fits_normal_extrinsic_limit() {
         });
         assert_eq!(call.get_dispatch_info().call_weight, expected);
         assert_call_fits_normal_limit(call);
+    });
+}
+
+#[test]
+fn reset_bonds_commitment_with_extensions_fits_normal_extrinsic_limit() {
+    new_test_ext().execute_with(|| {
+        let make_call = |field: pallet_commitments::Data| {
+            RuntimeCall::Commitments(pallet_commitments::Call::set_commitment {
+                netuid: NetUid::from(1),
+                info: Box::new(pallet_commitments::CommitmentInfo {
+                    fields: vec![field].try_into().expect("one field fits"),
+                }),
+            })
+        };
+        let plain = make_call(pallet_commitments::Data::None);
+        let reset = make_call(pallet_commitments::Data::ResetBondsFlag);
+        let db = <Runtime as frame_system::Config>::DbWeight::get();
+        assert_eq!(
+            reset.get_dispatch_info().call_weight,
+            plain
+                .get_dispatch_info()
+                .call_weight
+                .saturating_add(db.writes(1))
+                .saturating_add(SubtensorModule::reset_bonds_weight())
+        );
+        assert_call_fits_normal_limit(reset);
     });
 }

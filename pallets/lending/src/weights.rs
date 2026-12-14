@@ -49,13 +49,14 @@ pub trait WeightInfo {
 	fn set_short_funding() -> Weight;
 	fn set_short_params() -> Weight;
 	fn set_lending_params() -> Weight;
+	fn set_short_yield_per_root_proportion() -> Weight;
+	fn set_long_yield_per_root_proportion() -> Weight;
 	fn on_initialize_idle() -> Weight;
 	fn step_debt_indexes(n: u32, ) -> Weight;
 	fn charge_due(n: u32, ) -> Weight;
 	fn charge_due_overdue(n: u32, ) -> Weight;
 	fn charge_due_longs(n: u32, ) -> Weight;
 	fn default_due_longs(n: u32, ) -> Weight;
-	fn sale_probes(p: u32, ) -> Weight;
 	fn expire_shorts(n: u32, ) -> Weight;
 	fn expire_shorts_underwater(n: u32, ) -> Weight;
 	fn expire_longs(n: u32, ) -> Weight;
@@ -132,9 +133,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `2294`
 		//  Estimated: `11306`
 		// Minimum execution time: 398_248_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` (update 48). Measured time
+		// still from the pre-update benchmark; regenerate on reference hardware in CI.
 		Weight::from_parts(420_119_000, 11306)
-			.saturating_add(T::DbWeight::get().reads(31_u64))
-			.saturating_add(T::DbWeight::get().writes(18_u64))
+			.saturating_add(T::DbWeight::get().reads(32_u64))
+			.saturating_add(T::DbWeight::get().writes(19_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetState` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -186,6 +189,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortProceedsTotal` (r:1 w:1)
 	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ShortCapPrincipalTotal` (r:1 w:1)
+	/// Proof: `Lending::ShortCapPrincipalTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `LimitOrders::ApprovedOrders` (r:0 w:1)
 	/// Proof: `LimitOrders::ApprovedOrders` (`max_values`: None, `max_size`: Some(1034), added: 3509, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Schedule` (r:0 w:2)
@@ -195,9 +200,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `2620`
 		//  Estimated: `11306`
 		// Minimum execution time: 490_421_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` on retire (update 48).
 		Weight::from_parts(509_401_000, 11306)
-			.saturating_add(T::DbWeight::get().reads(29_u64))
-			.saturating_add(T::DbWeight::get().writes(20_u64))
+			.saturating_add(T::DbWeight::get().reads(30_u64))
+			.saturating_add(T::DbWeight::get().writes(21_u64))
 	}
 	/// Storage: `Lending::IsLongingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsLongingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -605,6 +611,14 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_short_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
+	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_long_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
+	}
 	/// Storage: `Lending::IsShortingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsShortingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::NetworksAdded` (r:3 w:0)
@@ -943,27 +957,6 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 			.saturating_add(T::DbWeight::get().writes((13_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 3234).saturating_mul(n.into()))
-	}
-	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
-	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
-	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
-	/// The range of component `p` is `[1, 32]`.
-	fn sale_probes(p: u32, ) -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `869`
-		//  Estimated: `4334`
-		// Minimum execution time: 89_582_000 picoseconds.
-		Weight::from_parts(28_913_198, 4334)
-			// Standard Error: 23_620
-			.saturating_add(Weight::from_parts(64_785_403, 0).saturating_mul(p.into()))
-			.saturating_add(T::DbWeight::get().reads(5_u64))
 	}
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(24), added: 519, mode: `MaxEncodedLen`)
@@ -1429,9 +1422,10 @@ impl WeightInfo for () {
 		//  Measured:  `2294`
 		//  Estimated: `11306`
 		// Minimum execution time: 398_248_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` (update 48).
 		Weight::from_parts(420_119_000, 11306)
-			.saturating_add(RocksDbWeight::get().reads(31_u64))
-			.saturating_add(RocksDbWeight::get().writes(18_u64))
+			.saturating_add(RocksDbWeight::get().reads(32_u64))
+			.saturating_add(RocksDbWeight::get().writes(19_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetState` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -1483,6 +1477,8 @@ impl WeightInfo for () {
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortProceedsTotal` (r:1 w:1)
 	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ShortCapPrincipalTotal` (r:1 w:1)
+	/// Proof: `Lending::ShortCapPrincipalTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `LimitOrders::ApprovedOrders` (r:0 w:1)
 	/// Proof: `LimitOrders::ApprovedOrders` (`max_values`: None, `max_size`: Some(1034), added: 3509, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Schedule` (r:0 w:2)
@@ -1492,9 +1488,10 @@ impl WeightInfo for () {
 		//  Measured:  `2620`
 		//  Estimated: `11306`
 		// Minimum execution time: 490_421_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` on retire (update 48).
 		Weight::from_parts(509_401_000, 11306)
-			.saturating_add(RocksDbWeight::get().reads(29_u64))
-			.saturating_add(RocksDbWeight::get().writes(20_u64))
+			.saturating_add(RocksDbWeight::get().reads(30_u64))
+			.saturating_add(RocksDbWeight::get().writes(21_u64))
 	}
 	/// Storage: `Lending::IsLongingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsLongingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -1902,6 +1899,14 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_short_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
+	}
+	/// Not yet measured: one read of the old u32 and one write, charged as `set_short_params`.
+	fn set_long_yield_per_root_proportion() -> Weight {
+		Self::set_short_params()
+	}
 	/// Storage: `Lending::IsShortingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsShortingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
 	/// Storage: `SubtensorModule::NetworksAdded` (r:3 w:0)
@@ -2240,27 +2245,6 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 			.saturating_add(RocksDbWeight::get().writes((13_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 3234).saturating_mul(n.into()))
-	}
-	/// Storage: `SubtensorModule::SubnetAlphaIn` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetAlphaIn` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `SubtensorModule::SubnetMechanism` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetMechanism` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::PalSwapInitialized` (r:1 w:0)
-	/// Proof: `Swap::PalSwapInitialized` (`max_values`: None, `max_size`: Some(11), added: 2486, mode: `MaxEncodedLen`)
-	/// Storage: `SubtensorModule::SubnetTAO` (r:1 w:0)
-	/// Proof: `SubtensorModule::SubnetTAO` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Swap::SwapBalancer` (r:1 w:0)
-	/// Proof: `Swap::SwapBalancer` (`max_values`: None, `max_size`: Some(18), added: 2493, mode: `MaxEncodedLen`)
-	/// The range of component `p` is `[1, 32]`.
-	fn sale_probes(p: u32, ) -> Weight {
-		// Proof Size summary in bytes:
-		//  Measured:  `869`
-		//  Estimated: `4334`
-		// Minimum execution time: 89_582_000 picoseconds.
-		Weight::from_parts(28_913_198, 4334)
-			// Standard Error: 23_620
-			.saturating_add(Weight::from_parts(64_785_403, 0).saturating_mul(p.into()))
-			.saturating_add(RocksDbWeight::get().reads(5_u64))
 	}
 	/// Storage: `Lending::LendingParamsStore` (r:1 w:0)
 	/// Proof: `Lending::LendingParamsStore` (`max_values`: Some(1), `max_size`: Some(24), added: 519, mode: `MaxEncodedLen`)

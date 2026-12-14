@@ -173,9 +173,10 @@ DESCRIPTIONS: dict[str, str] = {
         "in the pool."
     ),
     "InvalidParams": (
-        "A root parameter call (`set_short_params`, `set_long_params` or "
-        "`set_lending_params`) carries a value outside its bounds or a rate cap below "
-        "`apr_bps`. Nothing was written. Check each field against "
+        "A root parameter call (`set_short_params`, `set_long_params`, "
+        "`set_lending_params`, `set_short_yield_per_root_proportion` or "
+        "`set_long_yield_per_root_proportion`) carries a value outside its bounds or a "
+        "rate cap below `apr_bps`. Nothing was written. Check each field against "
         "the bounds in `docs/lending/SPEC-v2.3.md`, section 12, and "
         "`docs/lending/SPEC-longs.md`, section 14."
     ),

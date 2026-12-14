@@ -193,17 +193,31 @@ call_filter_group!(
     ]
 );
 
+// Inherent and root-only shield configuration. Inert for any signed delegate.
 call_filter_group!(
-    MevShieldCalls,
+    MevShieldAdminCalls,
     [
         RuntimeCall::MevShield(MevShieldCall::announce_next_key),
-        RuntimeCall::MevShield(MevShieldCall::submit_encrypted),
         RuntimeCall::MevShield(MevShieldCall::set_max_pending_extrinsics_number),
         RuntimeCall::MevShield(MevShieldCall::set_on_initialize_weight),
         RuntimeCall::MevShield(MevShieldCall::set_stored_extrinsic_lifetime),
         RuntimeCall::MevShield(MevShieldCall::set_max_extrinsic_weight),
     ]
 );
+
+// The encrypted-transaction carrier. Dispatched as the real it only emits an
+// event; the decrypted inner transaction is applied on its own, with its own
+// signature, fee and proxy check. Granted to every non-deprecated proxy type
+// that admits the recipient guards (see `mod.rs`), so that a delegate can carry
+// its shielded `Proxy::proxy` through `Proxy::proxy(real, submit_encrypted)`
+// and the real's `RealPaysFee` opt-in covers the carrier fee as well.
+call_filter_group!(
+    MevShieldSubmitCalls,
+    [RuntimeCall::MevShield(MevShieldCall::submit_encrypted)]
+);
+
+/// Every shield call except `store_encrypted`.
+pub(super) type MevShieldCalls = (MevShieldAdminCalls, MevShieldSubmitCalls);
 
 // Re-dispatches the decrypted inner call on a freshly built Signed origin
 // once a decryptor is wired. Keep it off every restricted proxy grant
@@ -251,6 +265,8 @@ call_filter_group!(
         RuntimeCall::Lending(LendingCall::set_long_params),
         RuntimeCall::Lending(LendingCall::set_is_buy_longing_enabled),
         RuntimeCall::Lending(LendingCall::set_short_funding),
+        RuntimeCall::Lending(LendingCall::set_short_yield_per_root_proportion),
+        RuntimeCall::Lending(LendingCall::set_long_yield_per_root_proportion),
     ]
 );
 
@@ -715,7 +731,8 @@ call_filter_group!(
 // Residual pallet-subtensor calls that no proxy needs to grant on their own:
 // delegate-take, alpha preferences, childkey admin, account association,
 // tempo control, voting power, root-claim admin, and lease teardown.
-// Nothing here moves, locks or destroys value.
+// `terminate_lease` stays here for proxy compatibility. It moves lease funds,
+// so the EC freeze blocks it explicitly.
 call_filter_group!(
     SubtensorCommonCalls,
     [

@@ -79,13 +79,13 @@ fn an_apr_equal_to_the_rate_cap_is_a_flat_rate() {
         set_spot(netuid, 0.1);
         set_root_proportion(netuid, 0.1283);
 
-        // The charges: 18% a year, on the debt of the short at the spot price and on the
-        // lifted TAO of the long, for the blocks since the open.
+        // The charges: 18% a year, on the short's opening TAO and on the lifted TAO of the
+        // long, for the blocks since the open.
         let short_at = short_charge_block(alice(), netuid);
         let long_at = charge_block(Side::Long, alice(), netuid);
+        let debt = position(alice(), netuid).unwrap().opening_tao();
         System::reset_events();
         run_lending_to(short_at.max(long_at));
-        let debt = position(alice(), netuid).unwrap().notional(spot(netuid));
         let short_interest = lending_events()
             .into_iter()
             .find_map(|event| match event {

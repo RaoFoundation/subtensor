@@ -37,7 +37,7 @@ use sp_core::traits::CallContext;
 use sp_runtime::{
 	legacy,
 	traits::{Block as BlockT, Hash, HashingFor, Header as HeaderT, NumberFor, One},
-	Digest, ExtrinsicInclusionMode,
+	Digest, DispatchOutcome, ExtrinsicInclusionMode,
 };
 use std::marker::PhantomData;
 
@@ -282,6 +282,17 @@ where
 	///
 	/// This will ensure the extrinsic can be validly executed (by executing it).
 	pub fn push(&mut self, xt: <Block as BlockT>::Extrinsic) -> Result<(), Error> {
+		self.push_with_outcome(xt).map(|_| ())
+	}
+
+	/// Like [`Self::push`], and also return the extrinsic's dispatch outcome.
+	///
+	/// An extrinsic whose dispatch fails is still included (and its fee charged): only a
+	/// validity error keeps it out of the block. The outcome tells the two apart.
+	pub fn push_with_outcome(
+		&mut self,
+		xt: <Block as BlockT>::Extrinsic,
+	) -> Result<DispatchOutcome, Error> {
 		let parent_hash = self.parent_hash;
 		let extrinsics = &mut self.extrinsics;
 		let version = self.version;
@@ -296,9 +307,9 @@ where
 			};
 
 			match res {
-				Ok(Ok(_)) => {
+				Ok(Ok(outcome)) => {
 					extrinsics.push(xt);
-					TransactionOutcome::Commit(Ok(()))
+					TransactionOutcome::Commit(Ok(outcome))
 				},
 				Ok(Err(tx_validity)) => TransactionOutcome::Rollback(Err(
 					ApplyExtrinsicFailed::Validity(tx_validity).into(),
@@ -306,6 +317,15 @@ where
 				Err(e) => TransactionOutcome::Rollback(Err(Error::from(e))),
 			}
 		})
+	}
+
+	/// Run runtime API calls against the state of the block being built, as it stands
+	/// after the extrinsics pushed so far. Any storage change the calls make is rolled
+	/// back, so this cannot alter the block.
+	pub fn call_on_block_state<R>(&self, f: impl FnOnce(&C::Api, Block::Hash) -> R) -> R {
+		let parent_hash = self.parent_hash;
+		self.api
+			.execute_in_transaction(|api| TransactionOutcome::Rollback(f(api, parent_hash)))
 	}
 
 	/// Consume the builder to build a valid `Block` containing all pushed extrinsics.

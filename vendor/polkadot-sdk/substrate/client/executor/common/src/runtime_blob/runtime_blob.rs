@@ -22,6 +22,76 @@ use wasm_instrument::parity_wasm::elements::{
 	deserialize_buffer, serialize, ExportEntry, External, Internal, MemorySection, MemoryType,
 	Module, Section,
 };
+use wasmparser::{
+	FuncValidatorAllocations, Operator, OperatorsReader, OperatorsReaderAllocations, Parser,
+	Payload, ValidPayload, Validator, WasmFeatures,
+};
+
+const ACCEPTED_WASM_FEATURES: WasmFeatures =
+	WasmFeatures::FLOATS.union(WasmFeatures::MUTABLE_GLOBAL);
+const MAX_EXPORTS: u32 = 100_000;
+const MAX_FUNCTION_BODY_SIZE: usize = 7_654_321;
+const MAX_BR_TABLE_TARGETS: u32 = 65_520;
+
+fn validate_wasm(raw_blob: &[u8]) -> Result<(), WasmError> {
+	let map_err = |e| WasmError::Other(format!("invalid wasm module: {e}"));
+	let mut parser = Parser::new(0);
+	parser.set_features(ACCEPTED_WASM_FEATURES);
+	let mut validator = Validator::new_with_features(ACCEPTED_WASM_FEATURES);
+	let mut functions = Vec::new();
+
+	for payload in parser.parse_all(raw_blob) {
+		let payload = payload.map_err(map_err)?;
+		match payload {
+			Payload::ExportSection(ref r) if r.count() > MAX_EXPORTS =>
+				return Err(WasmError::Other(format!(
+					"export count {} exceeds limit {MAX_EXPORTS}",
+					r.count()
+				))),
+			Payload::DataCountSection { .. } =>
+				return Err(WasmError::Other(
+					"invalid wasm module: data count section requires the bulk-memory proposal"
+						.into(),
+				)),
+			_ => {},
+		}
+		if let ValidPayload::Func(func, body) = validator.payload(&payload).map_err(map_err)? {
+			let size = body.range().len();
+			if size > MAX_FUNCTION_BODY_SIZE {
+				return Err(WasmError::Other(format!(
+					"function body size {size} exceeds limit {MAX_FUNCTION_BODY_SIZE}"
+				)));
+			}
+			functions.push((func, body));
+		}
+	}
+
+	let mut allocs = FuncValidatorAllocations::default();
+	let mut op_allocs = OperatorsReaderAllocations::default();
+	for (func, body) in functions {
+		let mut fv = func.into_validator(allocs);
+		let mut reader = body.get_binary_reader();
+		reader.set_features(ACCEPTED_WASM_FEATURES);
+		fv.read_locals(&mut reader).map_err(map_err)?;
+		let mut ops = OperatorsReader::new_with_allocs(reader, op_allocs);
+		while !ops.eof() {
+			let (op, offset) = ops.read_with_offset().map_err(map_err)?;
+			if let Operator::BrTable { ref targets } = op {
+				let count = targets.len().saturating_add(1);
+				if count > MAX_BR_TABLE_TARGETS {
+					return Err(WasmError::Other(format!(
+						"br_table target count {count} exceeds limit {MAX_BR_TABLE_TARGETS}"
+					)));
+				}
+			}
+			fv.op(offset, &op).map_err(map_err)?;
+		}
+		ops.finish().map_err(map_err)?;
+		op_allocs = ops.into_allocations();
+		allocs = fv.into_allocations();
+	}
+	Ok(())
+}
 
 /// A program blob containing a Substrate runtime.
 #[derive(Clone)]
@@ -60,6 +130,8 @@ impl RuntimeBlob {
 				return Err(WasmError::Other("expected a WASM runtime blob, found a PolkaVM runtime blob; set the 'SUBSTRATE_ENABLE_POLKAVM' environment variable to enable the experimental PolkaVM-based executor".to_string()));
 			}
 		}
+
+		validate_wasm(raw_blob)?;
 
 		let raw_module: Module = deserialize_buffer(raw_blob)
 			.map_err(|e| WasmError::Other(format!("cannot deserialize module: {:?}", e)))?;

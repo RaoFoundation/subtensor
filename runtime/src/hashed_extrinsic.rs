@@ -3,6 +3,7 @@
 use crate::{
     AccountId, Address, ChainContext, Runtime, RuntimeCall, Signature, TxExtension,
     hashed_auth::{AccountAuthorization, AccountTxExtension},
+    small_order::is_small_order_ed25519_encoding,
 };
 use codec::{
     Compact, CountedInput, Decode, DecodeLimit, DecodeWithMemTracking, Encode, Input,
@@ -571,7 +572,10 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             (Signature::Sr25519(_), subtensor_hashed::Scheme::Sr25519)
                                 | (Signature::Ed25519(_), subtensor_hashed::Scheme::Ed25519)
                         );
-                        if !matches {
+                        if !matches
+                            || (address.scheme == subtensor_hashed::Scheme::Ed25519
+                                && is_small_order_ed25519_encoding(&address.public_key))
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                         let auth_weight = crate::hashed_auth::v1_authorization_weight(
@@ -1030,8 +1034,24 @@ pub(crate) fn shielded_transaction(
     if !matches!(xt.0.preamble, Preamble::Signed(..)) {
         return None;
     }
-    let RuntimeCall::MevShield(call) = unwrap_deposit_guarded_call(&xt.0.function) else {
-        return None;
-    };
-    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(call)?)
+    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext_in(
+        unwrap_deposit_guarded_call(&xt.0.function),
+    )?)
+}
+
+/// Proposer gate, read on the in-block state right after `xt` was applied with a
+/// successful dispatch outcome: whether the carrier it recognized via
+/// [`shielded_transaction`] actually ran. A deposit guard is `batch_all`, which fails
+/// as a whole when any call in it fails, so a successful outcome reached the carrier's
+/// wrapper; the locator then checks the wrapper did not swallow the carrier's failure.
+pub(crate) fn carrier_dispatched(xt: UncheckedExtrinsic) -> bool {
+    let UncheckedExtrinsic::Legacy(xt) = xt;
+    matches!(xt.0.preamble, Preamble::Signed(..))
+        && crate::MevShield::carrier_dispatched_in(unwrap_deposit_guarded_call(&xt.0.function))
+}
+
+/// Only signed or self-contained user transactions may be unshielded into a block.
+pub(crate) fn is_unshieldable_tx(xt: &UncheckedExtrinsic) -> bool {
+    let UncheckedExtrinsic::Legacy(xt) = xt;
+    matches!(xt.0.preamble, Preamble::Signed(..)) || xt.0.function.is_self_contained()
 }

@@ -323,27 +323,37 @@ fn a_deposit_of_tao_counts_it_in_the_reserve_and_raises_the_price() {
     });
 }
 
-// Owner decision of 2026-12-03: the staker yield lending reads is `y = 2 * r`, with `r` the
-// subnet's root proportion. A simple approximation of the staker yield.
+// Owner decision of 2026-12-03: the staker yield lending reads is `y = X * r`, with `r` the
+// subnet's root proportion and `X` the side's multiplier (default 2). A simple approximation
+// of the staker yield. Jacob, 2026-12-10: shorts and longs each have their own `X`.
 #[test]
 fn the_staker_yield_is_twice_the_root_proportion() {
-    // The rule, on the numbers of the decision.
-    let y = |r: f64| SubtensorModule::lending_yield_bps_of(U96F32::from_num(r));
+    // The rule, on the numbers of the decision, at the default multiplier of 2.
+    let y = |r: f64| SubtensorModule::lending_yield_bps_of(U96F32::from_num(r), 2);
     // A root proportion of 12.83% (mainnet subnet 64 at block 9,644,053): 25.66%.
     assert_eq!(y(0.1283), 2_566);
     // A root proportion of 96%: 192%.
     assert_eq!(y(0.96), 19_200);
     assert_eq!(y(0.0), 0);
     assert_eq!(y(0.5), 10_000);
-    // A root proportion is at most one: the yield is at most 200%.
+    // A root proportion is at most one: the yield is at most 200% at multiplier 2.
     assert_eq!(y(1.0), 20_000);
     // To the nearest bps.
     assert_eq!(y(0.00002), 0);
     assert_eq!(y(0.00003), 1);
+    // A larger multiplier scales the yield; the math saturates and does not wrap.
+    assert_eq!(
+        SubtensorModule::lending_yield_bps_of(U96F32::from_num(1.0), 1_000),
+        10_000_000
+    );
+    assert_eq!(
+        SubtensorModule::lending_yield_bps_of(U96F32::from_num(1.0), 0),
+        0
+    );
 
     new_test_ext(1).execute_with(|| {
         let netuid = pool_subnet();
-        let y = || SubtensorModule::lending_staker_yield_bps(netuid);
+        let y = || SubtensorModule::lending_staker_yield_bps(netuid, 2);
         // No TAO on the root subnet: no root proportion and no yield.
         assert_eq!(
             SubtensorModule::root_proportion(netuid),
@@ -359,7 +369,7 @@ fn the_staker_yield_is_twice_the_root_proportion() {
         let r = SubtensorModule::root_proportion(netuid);
         assert!((r.to_num::<f64>() - 1.0 / 6.0).abs() < 1e-6, "{r}");
         let yield_bps = y();
-        assert_eq!(yield_bps, SubtensorModule::lending_yield_bps_of(r));
+        assert_eq!(yield_bps, SubtensorModule::lending_yield_bps_of(r, 2));
         let expected = 2.0 * r.to_num::<f64>() * 10_000.0;
         assert!(
             (f64::from(yield_bps) - expected).abs() <= 0.5,
@@ -381,7 +391,7 @@ fn the_staker_yield_is_twice_the_root_proportion() {
         assert!(y() < yield_bps);
         assert_eq!(
             y(),
-            SubtensorModule::lending_yield_bps_of(SubtensorModule::root_proportion(netuid))
+            SubtensorModule::lending_yield_bps_of(SubtensorModule::root_proportion(netuid), 2)
         );
     });
 }

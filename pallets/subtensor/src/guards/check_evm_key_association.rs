@@ -22,13 +22,19 @@ impl<T: Config> CheckEvmKeyAssociation<T> {
 
     pub fn check(who: &T::AccountId, call: &Call<T>) -> Result<(), Error<T>> {
         match call {
-            Call::associate_evm_key { netuid, .. } => {
-                let uid = Pallet::<T>::get_uid_for_net_and_hotkey(*netuid, who)
-                    .map_err(|_| Error::<T>::HotKeyNotRegisteredInSubNet)?;
-                Pallet::<T>::ensure_evm_key_associate_rate_limit(*netuid, uid)
-                    .map_err(|_| Error::<T>::EvmKeyAssociateRateLimitExceeded)?;
-                Ok(())
-            }
+            Call::associate_evm_key {
+                netuid,
+                evm_key,
+                block_number,
+                signature,
+            } => Pallet::<T>::validate_associate_evm_key(
+                who,
+                *netuid,
+                *evm_key,
+                *block_number,
+                *signature,
+            )
+            .map(|_| ()),
             _ => Ok(()),
         }
     }
@@ -44,7 +50,15 @@ where
 
     fn weight(call: &CallOf<T>) -> Weight {
         applicable_call(call, Self::applies_to)
-            .map(|_| <T as Config>::WeightInfo::check_evm_key_association_extension())
+            .map(|_| {
+                <T as Config>::WeightInfo::check_evm_key_association_extension()
+                    .max(<T as Config>::WeightInfo::associate_evm_key())
+                    .saturating_add(
+                        <<T as Config>::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<
+                            T::AccountId,
+                        >>::ethereum_authority_weight(),
+                    )
+            })
             .unwrap_or(Weight::zero())
     }
 
@@ -157,7 +171,13 @@ mod tests {
     #[test]
     fn weight_only_charges_evm_key_association_calls() {
         let netuid = NetUid::from(1);
-        let expected = <Test as crate::Config>::WeightInfo::check_evm_key_association_extension();
+        let expected = <Test as crate::Config>::WeightInfo::check_evm_key_association_extension()
+            .max(<Test as crate::Config>::WeightInfo::associate_evm_key())
+            .saturating_add(
+                <<Test as crate::Config>::HotkeyOwnerPolicy as crate::HotkeyOwnerPolicy<
+                    <Test as frame_system::Config>::AccountId,
+                >>::ethereum_authority_weight(),
+            );
 
         for call in [
             RuntimeCall::System(SystemCall::remark { remark: vec![] }),
@@ -198,6 +218,28 @@ mod tests {
             System::set_block_number(EvmKeyAssociateRateLimit::get());
 
             let (call, evm_key) = valid_associate_call(netuid, hotkey);
+            assert_eq!(
+                err(dispatch_with_ext(
+                    dummy_associate_call(netuid),
+                    RuntimeOrigin::signed(hotkey)
+                )),
+                Error::<Test>::InvalidIdentity.into()
+            );
+            let RuntimeCall::SubtensorModule(SubtensorCall::associate_evm_key {
+                block_number,
+                signature,
+                ..
+            }) = call
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                err(dispatch_with_ext(
+                    associate_call(netuid, H160::from_low_u64_be(99), block_number, signature),
+                    RuntimeOrigin::signed(hotkey)
+                )),
+                Error::<Test>::InvalidRecoveredPublicKey.into()
+            );
             assert_ok!(dispatch_with_ext(call, RuntimeOrigin::signed(hotkey)));
 
             let uid = SubtensorModule::get_uid_for_net_and_hotkey(netuid, &hotkey).unwrap();
