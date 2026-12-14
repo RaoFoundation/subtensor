@@ -25,7 +25,13 @@
 //!
 //! A close takes TAO from the short's custody only, its proceeds and its collateral, and
 //! never from the holder's free balance. If they do not pay for all of `q`, the close is
-//! refused and the short stays open.
+//! refused and the short stays open. There is no partial voluntary close.
+//!
+//! Excess TAO. A holder's voluntary close burns only the net TAO the pool kept from that
+//! short after fees: SubnetTAO gained on the buy-back (and the return of `L` for Lift)
+//! minus what the open removed (`P`, or `L + P`). Buy-back swap fees leave for the block
+//! author and never enter SubnetTAO, so they are not burned. A chain end still uses the
+//! fee-free `cost − P` anti-squeeze of update 39. Defaults burn nothing beyond interest.
 
 use frame_support::{
     dispatch::DispatchResult,
@@ -546,23 +552,26 @@ impl<T: Config> Pallet<T> {
         done
     }
 
-    /// The anti-squeeze cap of the chain's end of a short. Over the short's life its own
-    /// flows took `L + P` out of the pool's TAO reserve at the open (the lift and the
-    /// sale's proceeds) and put `cost + L` back at the end (the buy-back and the lifted
-    /// TAO); a minted short took `P` and put `cost` back. When `cost` is above `proceeds`
-    /// the pool gained `cost - proceeds` from a losing short. That gain is burned from the
-    /// subnet account, which holds it, and taken out of the TAO reserve, so the reserve
-    /// and the account stay in step and the pool's TAO is at its level before the open,
-    /// as far as this short's flows go. The holder's cost and refund do not change: only
-    /// where the gain goes. Returns the TAO burned. It cannot fail.
+    /// Burns pool TAO that a short restored above what it removed at open.
+    ///
+    /// `restored` is the net TAO this close put into [`SubnetTAO`] (buy-back reserve in,
+    /// plus lifted TAO returned for a lift-funded short). Swap fees are never part of
+    /// `restored`: the lending adapter settles the block-author share with
+    /// `settle_tao_fee_to_author` and that path is left untouched; those fees do not enter
+    /// SubnetTAO. `removed` is what the open took out of the pool: sale proceeds `P` for a
+    /// minted short, or lift `L` plus `P` for a lift-funded short. When
+    /// `restored > removed`, only that excess is burned — never reserves that were already
+    /// in the pool before this short. The holder's cost and refund do not change. Caps at
+    /// the live reserve as a book-safety bound. Uses saturating subtraction so the burn
+    /// never exceeds the true excess (rounds in the pool's favour). Returns the TAO
+    /// burned. It cannot fail.
     pub(crate) fn burn_squeeze_gain(
         netuid: NetUid,
         subnet: &T::AccountId,
-        cost: u64,
-        proceeds: u64,
+        restored: u64,
+        removed: u64,
     ) -> u64 {
-        let gain = cost
-            .saturating_sub(proceeds)
+        let gain = crate::math::restoration_excess(restored, removed)
             .min(SubnetTAO::<T>::get(netuid).to_u64());
         if gain == 0 {
             return 0;
@@ -885,6 +894,9 @@ impl<T: Config> Pallet<T> {
             .ok_or(Error::<T>::Overflow)?;
         let (paid, refund) = Self::pay_out(&custody, Some(&subnet), to_subnet, who);
         ensure!(paid == to_subnet, Error::<T>::CloseInsolvent);
+        // Measure SubnetTAO before the buy-back (and before a lift's L is deposited) so a
+        // holder's close can burn only the net TAO this short actually put back.
+        let pool_tao_before_buy = SubnetTAO::<T>::get(netuid).to_u64();
         let buy = match pos.kind {
             ShortKind::Mint => pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited,
             ShortKind::Lift => pallet_subtensor::Pallet::<T>::lending_buy_and_return_deposited,
@@ -909,16 +921,39 @@ impl<T: Config> Pallet<T> {
                 alpha_returned: pos.q,
             });
         }
-        // The chain's end of a short puts back into the pool no more TAO than the short
-        // took out at its open: its buy-back's TAO above the proceeds is burned.
-        if by == CloseBy::Chain {
-            let tao = Self::burn_squeeze_gain(netuid, &subnet, cost, pos.proceeds);
-            if tao > 0 {
-                Self::deposit_event(Event::ShortSqueezeBurned {
-                    who: who.clone(),
-                    netuid,
-                    tao,
-                });
+        match by {
+            // Voluntary close: burn only this short's excess after fees.
+            //
+            // Removed at open: `P` (Mint) or `L + P` (Lift) from SubnetTAO.
+            // Returned at close: SubnetTAO delta from the buy-back (cost less all swap
+            // fees; fee settlement stays in the lending adapter) plus `L` deposited for
+            // Lift. Burn `max(0, returned − removed)` only — prior pool reserves are not
+            // touched. There is no partial voluntary close. Defaults/expiry are unchanged.
+            CloseBy::Holder => {
+                let returned = SubnetTAO::<T>::get(netuid)
+                    .to_u64()
+                    .saturating_sub(pool_tao_before_buy);
+                let removed = pos.proceeds.saturating_add(pos.lifted_tao);
+                let tao = Self::burn_squeeze_gain(netuid, &subnet, returned, removed);
+                if tao > 0 {
+                    Self::deposit_event(Event::ShortSqueezeBurned {
+                        who: who.clone(),
+                        netuid,
+                        tao,
+                    });
+                }
+            }
+            // Chain end (expiry / overdue retry): unchanged anti-squeeze of update 39.
+            // Fee-free buy-back; burn `cost − P`. Defaults do not reach this path.
+            CloseBy::Chain => {
+                let tao = Self::burn_squeeze_gain(netuid, &subnet, cost, pos.proceeds);
+                if tao > 0 {
+                    Self::deposit_event(Event::ShortSqueezeBurned {
+                        who: who.clone(),
+                        netuid,
+                        tao,
+                    });
+                }
             }
         }
         Self::retire(netuid, who, &pos, 0);

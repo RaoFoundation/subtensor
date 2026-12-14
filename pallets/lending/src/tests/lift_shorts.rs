@@ -215,11 +215,15 @@ fn with_no_fee_a_lift_funded_close_restores_the_pool() {
         let Some(Event::PositionClosed { cost, .. }) = lending_events().last().cloned() else {
             panic!();
         };
-        // The pool gets back the buy-back's cost and `L`, and its alpha: only the buy-back's
-        // margin and rounding are left in it.
-        assert_eq!(pool_tao(netuid), tao_before - pos.proceeds + cost);
-        assert!(pool_tao(netuid) >= tao_before);
-        assert!(pool_tao(netuid) - tao_before < tao_before / 10_000);
+        // With no fee the buy-back's margin (and rounding) above `P` is excess and burned,
+        // so the pool is restored to the TAO it had after the open plus `L + min(cost, P)`.
+        let excess = cost.saturating_sub(pos.proceeds);
+        assert_eq!(pool_tao(netuid), tao_before - pos.proceeds + cost - excess);
+        assert_eq!(
+            pool_tao(netuid),
+            tao_before - pos.proceeds + pos.proceeds.min(cost)
+        );
+        assert!(pool_tao(netuid).abs_diff(tao_before) < tao_before / 10_000);
         assert!(pool_alpha(netuid) >= alpha_before - 1);
         assert!(pool_alpha(netuid).abs_diff(alpha_before) < alpha_before / 10_000);
         assert_invariants();
