@@ -42,13 +42,12 @@ async def main() -> None:
     print(f"CI key address (fee payer + multisig depositor): {ci_address}")
 
     async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:
-        signer, mode = await resolve_signer(
+        signer, _mode = await resolve_signer(
             client,
             ci_address,
             seed_env="CI_SEED",
             account_label="CI account",
         )
-        print(f"Signing CI multisig approval via {mode}")
 
         sudo_key = await client.query(storage.Sudo.Key)
         if not sudo_key:
@@ -203,7 +202,7 @@ blob artifact provided by the CI.
                         f"extrinsic_index={extrinsic_index}\n"
                     )
 
-        final_result = await submit_and_watch(
+        final_result, _final_report = await submit_and_watch(
             client,
             multisig_proposal,
             signer,

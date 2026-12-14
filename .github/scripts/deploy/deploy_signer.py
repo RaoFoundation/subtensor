@@ -206,4 +206,4 @@ async def submit_and_watch(
         maybe_coro = on_in_block(final_result, final_report)
         if inspect.isawaitable(maybe_coro):
             await maybe_coro
-    return final_result
+    return final_result, final_report

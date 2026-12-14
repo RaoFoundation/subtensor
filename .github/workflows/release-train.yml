@@ -325,7 +325,7 @@ jobs:
           # mnemonic once migrated, stored in the testnet environment.
           DEPLOY_SEED: ${{ secrets.TESTNET_DEPLOY_SEED }}
         run: |
-          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
+          "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py --js-output ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
 
       - name: Verify on-chain spec_version
         if: steps.guard.outputs.should_deploy == 'true'
