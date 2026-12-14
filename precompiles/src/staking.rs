@@ -911,11 +911,7 @@ where
         });
     }
 
-    fn allowance_slot(
-        approver: H160,
-        spender: H160,
-        netuid: u16,
-    ) -> AllowanceSlot<R::AccountId> {
+    fn allowance_slot(approver: H160, spender: H160, netuid: u16) -> AllowanceSlot<R::AccountId> {
         let account =
             <R::AddressMapping as AddressMapping<R::AccountId>>::into_account_id(approver);
         let generation = AllowanceGeneration::<R>::get(&account);
