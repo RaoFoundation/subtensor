@@ -1333,16 +1333,31 @@ impl pallet_pq_keys::BindGuard for PqBindingGuard {
     fn on_authority_changed(account: &AccountId) {
         crate::LimitOrders::revoke_live_approvals(account);
         subtensor_precompiles::StakingPrecompileV2::<Runtime>::revoke_allowances(account);
+
+        // An unaliased native account can also call EVM from its first 20 bytes.
+        // The precompile maps that address to a separate legacy backing account.
+        let address = sp_core::H160::from_slice(&AsRef::<[u8; 32]>::as_ref(account)[..20]);
+        if !address.is_zero()
+            && !pallet_pq_keys::MigratedH160::<Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqCommitmentOfH160::<Runtime>::contains_key(address)
+            && !pallet_pq_keys::PqKeyOfH160::<Runtime>::contains_key(address)
+            && crate::evm_origin::hashed_owner(&address).is_none()
+        {
+            let backing = crate::evm_origin::legacy_backing_account(address);
+            if backing != *account {
+                subtensor_precompiles::StakingPrecompileV2::<Runtime>::revoke_allowances(&backing);
+            }
+        }
     }
 
     fn authority_change_weight() -> Weight {
-        // One AllowanceGeneration read/write. The existing PQ binding proof
-        // covers a larger value under the same AccountId key shape.
+        // Two AllowanceGeneration reads/writes plus the four H160 eligibility
+        // reads. Reuse the conservative PQ binding proof bound for each read.
         type PqWeights = <Runtime as pallet_pq_keys::Config>::WeightInfo;
         let proof = <PqWeights as pallet_pq_keys::WeightInfo>::check_pq_binding().proof_size();
         <Runtime as frame_system::Config>::DbWeight::get()
-            .reads_writes(1, 1)
-            .set_proof_size(proof)
+            .reads_writes(6, 2)
+            .set_proof_size(proof.saturating_mul(6))
     }
 
     #[cfg(feature = "runtime-benchmarks")]

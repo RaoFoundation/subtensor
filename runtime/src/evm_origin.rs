@@ -121,7 +121,7 @@ impl AddressMapping<AccountId32> for HashedAddressMapping {
     }
 }
 
-fn legacy_backing_account(address: H160) -> AccountId32 {
+pub(crate) fn legacy_backing_account(address: H160) -> AccountId32 {
     pallet_evm::HashedAddressMapping::<BlakeTwo256>::into_account_id(address)
 }
 
