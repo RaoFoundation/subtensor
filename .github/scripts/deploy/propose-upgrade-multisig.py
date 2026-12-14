@@ -2,8 +2,8 @@
 # Mainnet runtime upgrade proposal. The CI key is one half of a 2-of-2
 # deployment multisig (CI key + sudo multisig) which holds a
 # SudoUncheckedSetCode proxy on the chain's sudo key. This script submits
-# CI's approve_as_multi half, signing classically (sr25519) or with a bound
-# ML-DSA-44 PQ key depending on PqKeys.PqKeyOf[ci_address].
+# CI's approve_as_multi half, signing classically (sr25519) or with a bound PQ
+# key (ml-dsa-44, ml-dsa-65, slh-dsa-shake-128s) depending on PqKeys.PqKeyOf[ci_address].
 #
 # Usage: CI_SEED=<seed-or-mnemonic> python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]
 import asyncio

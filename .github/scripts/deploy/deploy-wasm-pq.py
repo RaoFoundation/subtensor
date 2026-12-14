@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Direct sudo runtime upgrade supporting both classical sr25519 Sudo keys and
-# bound ML-DSA-44 PQ keys, detected at run time from PqKeys.PqKeyOf[sudo].
+# bound PQ keys (ml-dsa-44, ml-dsa-65, slh-dsa-shake-128s), detected at run time
+# from PqKeys.PqKeyOf[sudo].
 #
 # Usage: DEPLOY_SEED=<seed-or-mnemonic> python deploy-wasm-pq.py <wsUrl> <wasmPath>
 import asyncio
