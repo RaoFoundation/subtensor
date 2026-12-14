@@ -541,11 +541,12 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         <Lending as Hooks<u32>>::on_initialize(charge_by);
         let after = Api::position(alice(), netuid).unwrap().position;
         let charged = COLLATERAL - after.collateral;
-        // The default 18% a year for the blocks since the open on the alpha owed, at a price
-        // a little under the 0.1 TAO of the pool before the open sold into it.
-        let at_open_price =
-            (u128::from(Q) / 10 * 1_800 * u128::from(blocks) / (10_000 * 2_628_000)) as u64;
-        assert!(charged > at_open_price * 95 / 100 && charged < at_open_price);
+        // Interest accrues on the frozen opening principal `B = max(P, floor(q × slow))`
+        // (update 48), not on the sale proceeds alone. Default 18% a year for the blocks
+        // since the open.
+        let on_base = (u128::from(view.position.opening_tao()) * 1_800 * u128::from(blocks)
+            / (10_000 * 2_628_000)) as u64;
+        assert!(charged > on_base * 95 / 100 && charged <= on_base);
         assert_eq!(after.q, Q);
         assert_eq!(
             pallet_balances::Pallet::<Runtime>::total_issuance().to_u64(),

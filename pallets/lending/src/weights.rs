@@ -134,9 +134,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `2294`
 		//  Estimated: `11306`
 		// Minimum execution time: 398_248_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` (update 48). Measured time
+		// still from the pre-update benchmark; regenerate on reference hardware in CI.
 		Weight::from_parts(420_119_000, 11306)
-			.saturating_add(T::DbWeight::get().reads(31_u64))
-			.saturating_add(T::DbWeight::get().writes(18_u64))
+			.saturating_add(T::DbWeight::get().reads(32_u64))
+			.saturating_add(T::DbWeight::get().writes(19_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetState` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -188,6 +190,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortProceedsTotal` (r:1 w:1)
 	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ShortCapPrincipalTotal` (r:1 w:1)
+	/// Proof: `Lending::ShortCapPrincipalTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `LimitOrders::ApprovedOrders` (r:0 w:1)
 	/// Proof: `LimitOrders::ApprovedOrders` (`max_values`: None, `max_size`: Some(1034), added: 3509, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Schedule` (r:0 w:2)
@@ -197,9 +201,10 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `2620`
 		//  Estimated: `11306`
 		// Minimum execution time: 490_421_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` on retire (update 48).
 		Weight::from_parts(509_401_000, 11306)
-			.saturating_add(T::DbWeight::get().reads(29_u64))
-			.saturating_add(T::DbWeight::get().writes(20_u64))
+			.saturating_add(T::DbWeight::get().reads(30_u64))
+			.saturating_add(T::DbWeight::get().writes(21_u64))
 	}
 	/// Storage: `Lending::IsLongingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsLongingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)
@@ -1439,9 +1444,10 @@ impl WeightInfo for () {
 		//  Measured:  `2294`
 		//  Estimated: `11306`
 		// Minimum execution time: 398_248_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` (update 48).
 		Weight::from_parts(420_119_000, 11306)
-			.saturating_add(RocksDbWeight::get().reads(31_u64))
-			.saturating_add(RocksDbWeight::get().writes(18_u64))
+			.saturating_add(RocksDbWeight::get().reads(32_u64))
+			.saturating_add(RocksDbWeight::get().writes(19_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetState` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -1493,6 +1499,8 @@ impl WeightInfo for () {
 	/// Proof: `Lending::LongLiftTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::ShortProceedsTotal` (r:1 w:1)
 	/// Proof: `Lending::ShortProceedsTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
+	/// Storage: `Lending::ShortCapPrincipalTotal` (r:1 w:1)
+	/// Proof: `Lending::ShortCapPrincipalTotal` (`max_values`: None, `max_size`: Some(10), added: 2485, mode: `MaxEncodedLen`)
 	/// Storage: `LimitOrders::ApprovedOrders` (r:0 w:1)
 	/// Proof: `LimitOrders::ApprovedOrders` (`max_values`: None, `max_size`: Some(1034), added: 3509, mode: `MaxEncodedLen`)
 	/// Storage: `Lending::Schedule` (r:0 w:2)
@@ -1502,9 +1510,10 @@ impl WeightInfo for () {
 		//  Measured:  `2620`
 		//  Estimated: `11306`
 		// Minimum execution time: 490_421_000 picoseconds.
+		// DB: +1 read/+1 write for `ShortCapPrincipalTotal` on retire (update 48).
 		Weight::from_parts(509_401_000, 11306)
-			.saturating_add(RocksDbWeight::get().reads(29_u64))
-			.saturating_add(RocksDbWeight::get().writes(20_u64))
+			.saturating_add(RocksDbWeight::get().reads(30_u64))
+			.saturating_add(RocksDbWeight::get().writes(21_u64))
 	}
 	/// Storage: `Lending::IsLongingEnabled` (r:1 w:0)
 	/// Proof: `Lending::IsLongingEnabled` (`max_values`: Some(1), `max_size`: Some(1), added: 496, mode: `MaxEncodedLen`)

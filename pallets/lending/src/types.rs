@@ -90,7 +90,7 @@ pub struct Accrual {
 
 /// A short position. Its custody account is derived from its holder, its subnet and
 /// `opened_at` (`Pallet::custody_of`) and holds exactly `collateral + proceeds + lifted_tao`.
-#[freeze_struct("4753ffff1699c8cc")]
+#[freeze_struct("102057008d0ceb78")]
 #[derive(
     Clone,
     Copy,
@@ -128,11 +128,19 @@ pub struct Position<BlockNumber> {
     /// end. It is never the holder's: it pays no interest, does not count in the holder's
     /// holdings and is never refunded.
     pub lifted_tao: u64,
+    /// The interest base frozen at the open, in rao TAO:
+    /// `max(P, floor(q * ShortSlowPrice))` with the slow cover price of the start of the
+    /// opening block (Jacob, 2026-12-14). Interest and the open-interest cap count this
+    /// amount, never later prices. `None` for a short opened before the field existed: it
+    /// keeps its old base, the stored proceeds `P`. It moves no funds: custody, refunds and
+    /// settlement still read `P`, `C` and `L`.
+    pub interest_base: Option<u64>,
 }
 
 impl<BlockNumber: Copy> Position<BlockNumber> {
     /// A position opened at `now` with its first charge by `charge_by`, on a subnet whose
-    /// debt sums are `seen`: interest accrues from the next block.
+    /// debt sums are `seen`: interest accrues from the next block on `interest_base`
+    /// (`math::short_interest_base`), frozen for the life of the position.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn open(
@@ -140,6 +148,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         q: u64,
         lifted_tao: u64,
         proceeds: u64,
+        interest_base: u64,
         collateral: u64,
         now: BlockNumber,
         charge_by: BlockNumber,
@@ -159,6 +168,7 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
             overdue: false,
             kind,
             lifted_tao,
+            interest_base: Some(interest_base),
         }
     }
 
@@ -177,12 +187,48 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         value_floor(self.q, spot)
     }
 
-    /// The opening TAO value interest accrues on: the sale proceeds `P` locked at open.
-    /// Lifted TAO `L` is the pool's and is never this value. Dust write-downs of custody
-    /// can lower the stored `proceeds` later; interest then follows the written-down `P`.
+    /// The opening TAO value interest accrues on, and the principal the open-interest cap
+    /// counts: the frozen [`Self::interest_base`], `max(P, floor(q * slow price))` at the
+    /// open. Price moves after the open never change it. Lifted TAO `L` is the pool's and
+    /// is never this value. A short stored before the frozen base existed keeps its old
+    /// base, the stored proceeds `P`: dust write-downs of custody can lower that `P`
+    /// later, and its interest then follows the written-down `P`, as before.
     #[must_use]
     pub fn opening_tao(&self) -> u64 {
-        self.proceeds
+        self.interest_base.unwrap_or(self.proceeds)
+    }
+
+    /// Repays `repaid_q` of the alpha the short owes (at most `q`) and lowers its frozen
+    /// interest base pro rata with `q`, the way the principal falls: the base left is
+    /// `ceil(base * q_left / q)`, rounded in the pool's favour, so a repayment in pieces
+    /// never charges less than the same repayment at once and a full repayment leaves
+    /// zero. A short with no frozen base keeps following its proceeds, which the caller
+    /// lowers with the TAO it pays out. Moves no funds. Returns the base released: what
+    /// the caller takes out of the subnet's open-interest principal.
+    ///
+    /// No dispatchable repays part of a short today (every end is a full close, a default
+    /// or a settlement); this keeps the base consistent for any path that does.
+    pub fn repay_alpha(&mut self, repaid_q: u64) -> u64 {
+        let repaid = repaid_q.min(self.q);
+        let before_q = self.q;
+        let before = self.opening_tao();
+        self.q = self.q.saturating_sub(repaid);
+        if let Some(base) = self.interest_base {
+            let left = if self.q == 0 {
+                0
+            } else {
+                crate::math::mul_div_ceil(
+                    u128::from(base),
+                    u128::from(self.q),
+                    u128::from(before_q),
+                )
+                .and_then(|left| u64::try_from(left).ok())
+                .unwrap_or(base)
+                .min(base)
+            };
+            self.interest_base = Some(left);
+        }
+        before.saturating_sub(self.opening_tao())
     }
 
     /// What the position holds against its debt: `C + P`. The lifted TAO `L` of a

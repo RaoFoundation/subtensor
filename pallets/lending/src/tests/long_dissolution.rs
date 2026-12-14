@@ -506,7 +506,7 @@ fn the_one_call_settles_the_shorts_into_the_pot_and_the_longs_on_one_split_of_it
         let db = <Test as frame_system::Config>::DbWeight::get();
         assert_eq!(
             Lending::dissolution_weight(&done),
-            db.reads_writes(6, 12)
+            db.reads_writes(6, 13)
                 .saturating_add(<() as WeightInfo>::settle_on_dissolution(3))
                 .saturating_add(<() as WeightInfo>::settle_longs_on_dissolution(4))
         );

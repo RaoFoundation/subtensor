@@ -273,10 +273,10 @@ fn a_same_block_pump_does_not_move_the_checks_of_a_short() {
             cover,
             (u128::from(pos.proceeds) * u128::from(cover_bps)).div_ceil(10_000) as u64
         );
-        // The cap counted L + P on the calm pool TAO less its own proceeds.
+        // The cap counted B + L on min(start unchanged, live after the op).
         assert!(crate::math::within_share(
-            u128::from(pos.proceeds.saturating_add(pos.lifted_tao)),
-            calm.tao - pos.proceeds,
+            u128::from(pos.opening_tao().saturating_add(pos.lifted_tao)),
+            calm.tao.min(pool_tao(netuid)),
             100
         ));
         assert_ok!(Lending::close_short(

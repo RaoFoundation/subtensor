@@ -134,7 +134,7 @@ pub mod pallet {
     };
 
     /// Storage layout version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(crate::migrations::VERSION);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -310,18 +310,28 @@ pub mod pallet {
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// The proceeds of the open shorts of a subnet, in rao TAO: the sum of their stored `P`.
-    /// The open-interest cap reads it with [`ShortLiftTotal`] and
-    /// [`ShortClosedCountedThisBlock`].
+    /// The TAO the shorts actually hold; the open-interest cap counts
+    /// [`ShortCapPrincipalTotal`] instead.
     #[pallet::storage]
     pub type ShortProceedsTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
+    /// The protected opening principal of the open shorts of a subnet, in rao TAO: the sum
+    /// of their `Position::opening_tao` (the frozen `max(P, floor(q * slow price))` of a
+    /// new short, the stored `P` of one opened before it existed). The open-interest cap
+    /// reads it with [`ShortLiftTotal`] and [`ShortClosedCountedThisBlock`]
+    /// (Jacob, 2026-12-14), so a dump in the block of an open cannot shrink what a short
+    /// counts against the cap. It moves no funds.
+    #[pallet::storage]
+    pub type ShortCapPrincipalTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
+
     /// The lifted TAO of the open shorts of a subnet, in rao: the sum of their stored `L`.
-    /// Zero for every minted short. The open-interest cap counts it with the proceeds
-    /// (Jacob, 2026-12-10: L + P toward the 1% limit).
+    /// Zero for every minted short. The open-interest cap counts it with the protected
+    /// opening principal (Jacob, 2026-12-10 / update 48: `L + B` toward the 1% limit).
     #[pallet::storage]
     pub type ShortLiftTotal<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
-    /// The counted amount (`L + P`) of shorts closed in the current block, in rao TAO.
+    /// The counted amount (`L` plus the protected opening principal) of shorts closed in the
+    /// current block, in rao TAO.
     /// The open-interest cap still counts it until the next block, so a close cannot free
     /// room for a reopen in the same block (Igor / Jacob, 2026-12-10). Cleared at the
     /// start of every block in the lending hook.

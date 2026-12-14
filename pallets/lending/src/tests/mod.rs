@@ -28,6 +28,7 @@ mod open;
 mod params;
 mod ranking;
 mod schedule;
+mod short_interest_base;
 mod slow_price;
 mod try_state;
 mod views;

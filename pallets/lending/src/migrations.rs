@@ -23,6 +23,13 @@
 //! find by key. Contiguous after Karl's excess-burn v5 was reverted from release-505.
 //! The ticket backfill always runs (idempotent) so Karl-era intermediate testnets that
 //! already stamped v5 without tickets still recover on the next upgrade.
+//!
+//! Version 6 adds the frozen interest base of a short (`Position::interest_base`,
+//! Jacob, 2026-12-14). A short stored before it (the v3-v5 layout, recognized by its raw
+//! length) is rewritten with `interest_base: None` and nothing else of it changes: it keeps
+//! its old base, the stored proceeds, so its interest is the same as before. The
+//! open-interest principal [`ShortCapPrincipalTotal`] is rebuilt from the open shorts' bases
+//! (idempotent), which for those shorts is their proceeds: the cap counts them as before.
 
 use alloc::collections::BTreeMap;
 use codec::{Decode, Encode, MaxEncodedLen};
@@ -40,13 +47,14 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use crate::{
     Config, IsBuyLongingEnabled, IsLongingEnabled, IsShortingEnabled, LendingParamsStore,
     LongParamsStore, LongYieldPerRootProportion, Pallet, Positions, Schedule, ScheduleTicket,
-    ShortFunding, ShortLiftTotal, ShortParamsStore, ShortYieldPerRootProportion,
+    ShortCapPrincipalTotal, ShortFunding, ShortLiftTotal, ShortParamsStore,
+    ShortYieldPerRootProportion,
     params::{DEFAULT_YIELD_PER_ROOT_PROPORTION, LendingParams, LongParams, ShortParams},
     types::{Accrual, Position, ShortKind},
 };
 
 /// The storage version this migration stores.
-const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -73,14 +81,68 @@ impl<BlockNumber> LegacyPosition<BlockNumber> {
             overdue: self.overdue,
             kind: ShortKind::Mint,
             lifted_tao: 0,
+            interest_base: None,
         }
     }
 }
 
-/// Migrates every short stored in the old layout to a minted short with no lifted TAO.
-/// Returns the positions read and the positions rewritten.
+/// A short as stored from lift-funded shorts (version 3) to before the frozen interest
+/// base (version 6). Kept for decoding stored bytes. Every field is fixed-width, so its
+/// encoded length is its maximum, and differs from both the older and the newer layout.
+#[derive(Decode, Encode, MaxEncodedLen)]
+struct PositionV5<BlockNumber> {
+    q: u64,
+    proceeds: u64,
+    collateral: u64,
+    opened_at: BlockNumber,
+    accrual: Accrual,
+    charge_by: BlockNumber,
+    overdue: bool,
+    kind: ShortKind,
+    lifted_tao: u64,
+}
+
+impl<BlockNumber> PositionV5<BlockNumber> {
+    /// The same short with no frozen base: it keeps accruing on its stored proceeds.
+    fn without_base(self) -> Position<BlockNumber> {
+        Position {
+            q: self.q,
+            proceeds: self.proceeds,
+            collateral: self.collateral,
+            opened_at: self.opened_at,
+            accrual: self.accrual,
+            charge_by: self.charge_by,
+            overdue: self.overdue,
+            kind: self.kind,
+            lifted_tao: self.lifted_tao,
+            interest_base: None,
+        }
+    }
+}
+
+/// The current encoding of a stored short of an older layout, or `None` if it already has
+/// the current one.
+fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
+    encoded: &[u8],
+) -> Option<Position<BlockNumber>> {
+    let len = encoded.len();
+    if len == LegacyPosition::<BlockNumber>::max_encoded_len() {
+        LegacyPosition::<BlockNumber>::decode(&mut &encoded[..])
+            .ok()
+            .map(LegacyPosition::minted)
+    } else if len == PositionV5::<BlockNumber>::max_encoded_len() {
+        PositionV5::<BlockNumber>::decode(&mut &encoded[..])
+            .ok()
+            .map(PositionV5::without_base)
+    } else {
+        None
+    }
+}
+
+/// Migrates every short stored in an older layout: one from before lift-funded shorts to a
+/// minted short with no lifted TAO, and every one to the current layout with no frozen
+/// interest base. Returns the positions read and the positions rewritten.
 fn migrate_positions<T: Config>() -> (u64, u64) {
-    let legacy_len = LegacyPosition::<BlockNumberFor<T>>::max_encoded_len();
     let mut read: u64 = 0;
     let mut written: u64 = 0;
     for (netuid, who) in Positions::<T>::iter_keys() {
@@ -89,11 +151,8 @@ fn migrate_positions<T: Config>() -> (u64, u64) {
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        if encoded.len() != legacy_len {
-            continue;
-        }
-        if let Ok(old) = LegacyPosition::<BlockNumberFor<T>>::decode(&mut encoded.as_slice()) {
-            Positions::<T>::insert(netuid, &who, old.minted());
+        if let Some(pos) = upgraded::<BlockNumberFor<T>>(&encoded) {
+            Positions::<T>::insert(netuid, &who, pos);
             written = written.saturating_add(1);
         }
     }
@@ -129,6 +188,35 @@ fn migrate_short_lift_total<T: Config>() -> (u64, u64) {
     (read, written)
 }
 
+/// Rebuilds [`ShortCapPrincipalTotal`] as the sum of each open short's `opening_tao`.
+/// Idempotent. Returns positions read and book writes.
+fn migrate_cap_principal_total<T: Config>() -> (u64, u64) {
+    let mut sums = BTreeMap::<NetUid, u64>::new();
+    let mut read: u64 = 0;
+    for (netuid, _, pos) in Positions::<T>::iter() {
+        read = read.saturating_add(1);
+        let total = sums.entry(netuid).or_default();
+        *total = total.saturating_add(pos.opening_tao());
+    }
+    let mut written: u64 = 0;
+    for netuid in ShortCapPrincipalTotal::<T>::iter_keys().collect::<alloc::vec::Vec<_>>() {
+        read = read.saturating_add(1);
+        if !sums.contains_key(&netuid) {
+            ShortCapPrincipalTotal::<T>::remove(netuid);
+            written = written.saturating_add(1);
+        }
+    }
+    for (netuid, total) in sums {
+        if total == 0 {
+            ShortCapPrincipalTotal::<T>::remove(netuid);
+        } else {
+            ShortCapPrincipalTotal::<T>::insert(netuid, total);
+        }
+        written = written.saturating_add(1);
+    }
+    (read, written)
+}
+
 /// Fills [`ScheduleTicket`] from every existing [`Schedule`] key: `(window, ticket)` for
 /// each `(lane, side, netuid, who)`.
 fn migrate_schedule_tickets<T: Config>() -> (u64, u64) {
@@ -159,8 +247,9 @@ pub struct Before {
 /// The storage item of the per-block work budgets, removed with the budgets.
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
-/// Initializes missing groups, marks every short of the old layout minted, and fills
-/// [`ShortLiftTotal`] from open shorts. Existing parameter values stay unchanged.
+/// Initializes missing groups, marks every short of the old layout minted, moves every
+/// short to the current layout, and fills [`ShortLiftTotal`] and
+/// [`ShortCapPrincipalTotal`] from open shorts. Existing parameter values stay unchanged.
 /// Repeated upgrades change nothing once the books already match the positions.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
@@ -208,6 +297,9 @@ pub fn initialize<T: Config>() -> Weight {
     let (lift_read, lift_written) = migrate_short_lift_total::<T>();
     reads = reads.saturating_add(lift_read);
     writes = writes.saturating_add(lift_written);
+    let (principal_read, principal_written) = migrate_cap_principal_total::<T>();
+    reads = reads.saturating_add(principal_read);
+    writes = writes.saturating_add(principal_written);
     // Always backfill ticket lookups. Chains that already reached v5 under
     // Karl's removed excess-burn migration skipped this step; re-running is
     // idempotent (same `(window, place)` for each Schedule key) and is what
@@ -246,23 +338,19 @@ pub fn before<T: Config>() -> Before {
 }
 
 /// Every stored short, keyed by its raw storage key, with the encoding it must have after
-/// the upgrade: an old-layout short as a minted one, anything else unchanged.
+/// the upgrade: an old-layout short as a minted one, a short of an older layout with no
+/// frozen interest base, anything else unchanged.
 #[cfg(feature = "try-runtime")]
 fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
-    let legacy_len = LegacyPosition::<BlockNumberFor<T>>::max_encoded_len();
     let mut out = alloc::vec::Vec::new();
     for (netuid, who) in Positions::<T>::iter_keys() {
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        let expected = if encoded.len() == legacy_len {
-            LegacyPosition::<BlockNumberFor<T>>::decode(&mut encoded.as_slice())
-                .map(|old| old.minted().encode())
-                .unwrap_or(encoded)
-        } else {
-            encoded
-        };
+        let expected = upgraded::<BlockNumberFor<T>>(&encoded)
+            .map(|pos| pos.encode())
+            .unwrap_or(encoded);
         out.push((key, expected));
     }
     out.sort();
@@ -360,8 +448,25 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     }
     ensure!(
         StorageVersion::get::<Pallet<T>>() == StorageVersion::new(VERSION),
-        "lending: the migration did not store version 5"
+        "lending: the migration did not store its storage version"
     );
+    let mut principal = BTreeMap::<NetUid, u128>::new();
+    for (netuid, _, pos) in Positions::<T>::iter() {
+        let total = principal.entry(netuid).or_default();
+        *total = total.saturating_add(u128::from(pos.opening_tao()));
+    }
+    for (netuid, total) in &principal {
+        ensure!(
+            u128::from(ShortCapPrincipalTotal::<T>::get(netuid)) == *total,
+            "lending: ShortCapPrincipalTotal is not the sum of the shorts' bases after the upgrade"
+        );
+    }
+    for (netuid, total) in ShortCapPrincipalTotal::<T>::iter() {
+        ensure!(
+            principal.contains_key(&netuid) || total == 0,
+            "lending: ShortCapPrincipalTotal is stored for a subnet with no open short"
+        );
+    }
     for (lane, window, place, (side, netuid, who)) in Schedule::<T>::iter_keys() {
         ensure!(
             ScheduleTicket::<T>::get((lane, side, netuid, &who)) == Some((window, place)),

@@ -332,6 +332,7 @@ fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         SHORT_Q,
         0,
         10 * RAO,
+        10 * RAO,
         SHORT_COLLATERAL,
         now,
         charge_by,
@@ -346,6 +347,9 @@ fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
         .expect("the holder has room");
     SyntheticOutstanding::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.q));
     ShortProceedsTotal::<T>::mutate(netuid, |total| *total = total.saturating_add(pos.proceeds));
+    crate::ShortCapPrincipalTotal::<T>::mutate(netuid, |total| {
+        *total = total.saturating_add(pos.opening_tao())
+    });
 }
 
 fn set_block<T: Config>(block: BlockNumberFor<T>) {

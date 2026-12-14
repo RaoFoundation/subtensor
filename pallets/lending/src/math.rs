@@ -102,6 +102,18 @@ pub fn short_cover(q: u64, proceeds: u64, spot: Price, cover_bps: u32) -> Option
     u64::try_from(mul_div_ceil(value, u128::from(cover_bps), BPS)?).ok()
 }
 
+/// The interest base a short freezes at its open (Jacob, 2026-12-14):
+/// `max(P, floor(q * slow_price))`. `proceeds` is `P`, what the sale actually paid;
+/// `slow_price` is the slow cover price ([`crate::ShortSlowPrice`]) of the start of the
+/// opening block, by itself and not its max with spot. A dump in the block of the open
+/// shrinks `P` but not the slow price, so the base cannot be pushed below the slow value
+/// of the alpha sold. It is a number for interest and the open-interest cap only: the TAO
+/// that moves is still `P`.
+#[must_use]
+pub fn short_interest_base(q: u64, proceeds: u64, slow_price: Price) -> u64 {
+    value_floor(q, slow_price).max(proceeds)
+}
+
 /// The alpha count the dump cover of a long asks for:
 /// `ceil(X * (1 - (1 - l)^(1 / w_alpha)) * bps / 10,000)` with `l = L / T`.
 ///
