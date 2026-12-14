@@ -1217,6 +1217,200 @@ fn delegate_signs_proxied_carrier_and_inner_while_real_pays_both_fees() {
     });
 }
 
+/// A carrier ciphertext with valid framing. Decryption is not under test here.
+fn framed_carrier_ciphertext() -> frame_support::BoundedVec<u8, pallet_shield::MaxEncryptedCarrier>
+{
+    let mut ciphertext = vec![0xab; 16];
+    ciphertext.extend_from_slice(&1088u16.to_le_bytes());
+    ciphertext.extend_from_slice(&[0xcc; 1088]);
+    ciphertext.extend_from_slice(&[0xdd; 24]);
+    ciphertext.extend_from_slice(&[0xee; 64]);
+    ciphertext.try_into().unwrap()
+}
+
+/// Signs `call` for `wallet` (an `Sr` wallet using `pair(10)`) at its next nonce, with
+/// the shortest era a carrier may use.
+fn sign_carrier(wallet: &Wallet, call: RuntimeCall) -> UncheckedExtrinsic {
+    let mut ext = extra(System::account_nonce(&wallet.account));
+    ext.0.4 = check_mortality::CheckMortality::from(sp_runtime::generic::Era::mortal(8, 1));
+    let payload = SignedPayload::new(call.clone(), ext.clone()).unwrap();
+    let signature = Signature::Sr25519(payload.using_encoded(|m| pair(10).sign(m)));
+    UncheckedExtrinsic::new_signed(call, wallet.account.clone().into(), signature, ext)
+}
+
+/// Applies `carrier` as the proposer does and reports whether it would then decrypt
+/// the inner transaction: a validity error keeps the carrier out of the block, a
+/// failed dispatch is included but not unshielded, and a successful one is unshielded
+/// only if the runtime reports that the carrier ran.
+fn proposer_unshields(carrier: UncheckedExtrinsic) -> bool {
+    assert!(hashed_extrinsic::shielded_transaction(carrier.clone()).is_some());
+    matches!(Executive::apply_extrinsic(carrier.clone()), Ok(Ok(())))
+        && hashed_extrinsic::carrier_dispatched(carrier)
+}
+
+/// The proposer decrypts a carrier's inner transaction only if the carrier was
+/// included with a successful dispatch outcome and `ShieldApi::carrier_dispatched`
+/// then holds on the in-block state. `Proxy::proxy` reports success even when its
+/// filter rejects the carrier, and fails outright for a non-delegate or a delayed
+/// delegate while an earlier proxied call may have left `LastCallResult` at `Ok`.
+#[test]
+fn proposer_unshields_a_proxied_carrier_only_if_the_proxy_dispatched_it() {
+    super::mldsa::with_profiles(|| {
+        let delegate = Wallet::new(Mode::Sr);
+        let real = AccountId::new([9; 32]);
+        let funds = TaoBalance::new(1_000_000_000_000);
+        let _ = Balances::make_free_balance_be(&real, funds);
+        let _ = Balances::make_free_balance_be(&delegate.account, funds);
+        frame_system::BlockHash::<Runtime>::insert(1, sp_core::H256::repeat_byte(1));
+
+        let submit = RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+            ciphertext: framed_carrier_ciphertext(),
+        });
+        let sign = |call: RuntimeCall| sign_carrier(&delegate, call);
+        let proxied = |proxy_type: ProxyType| {
+            sign(RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+                real: real.clone().into(),
+                force_proxy_type: Some(proxy_type),
+                call: Box::new(submit.clone()),
+            }))
+        };
+        let grant = |proxy_type: ProxyType, delay: u32| {
+            assert_ok!(Proxy::remove_proxies(RuntimeOrigin::signed(real.clone())));
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(real.clone()),
+                delegate.account.clone().into(),
+                proxy_type,
+                delay,
+            ));
+        };
+
+        // A top-level carrier has no wrapper to swallow its failure.
+        assert!(proposer_unshields(sign(submit.clone())));
+
+        // Not a delegate of the real account.
+        assert!(!proposer_unshields(proxied(ProxyType::SmallTransfer)));
+
+        // A delegate whose proxy type filters `submit_encrypted` out: the proxy call
+        // itself succeeds, and only `LastCallResult` shows the carrier was refused.
+        grant(ProxyType::Validate, 0);
+        let filtered = proxied(ProxyType::Validate);
+        assert_eq!(Executive::apply_extrinsic(filtered.clone()), Ok(Ok(())));
+        assert!(matches!(
+            pallet_proxy::LastCallResult::<Runtime>::get(&real),
+            Some(Err(_))
+        ));
+        assert!(!hashed_extrinsic::carrier_dispatched(filtered));
+
+        // A delegate whose proxy type admits it.
+        grant(ProxyType::SmallTransfer, 0);
+        assert!(proposer_unshields(proxied(ProxyType::SmallTransfer)));
+
+        // A delayed delegate: the proxy call fails, while `LastCallResult` still holds
+        // the previous carrier's `Ok`, so the in-block check alone would pass: the
+        // failed dispatch outcome is what keeps the proposer from unshielding it.
+        grant(ProxyType::SmallTransfer, 1);
+        let delayed = proxied(ProxyType::SmallTransfer);
+        assert!(matches!(
+            Executive::apply_extrinsic(delayed.clone()),
+            Ok(Err(_))
+        ));
+        assert_eq!(
+            pallet_proxy::LastCallResult::<Runtime>::get(&real),
+            Some(Ok(()))
+        );
+        assert!(hashed_extrinsic::carrier_dispatched(delayed));
+    });
+}
+
+/// Encrypted submission is unavailable during safe mode, by explicit policy: neither
+/// `submit_encrypted` nor the `announce_next_key` inherent is whitelisted. Safe mode's
+/// call filter runs only at dispatch, so a top-level carrier sent while safe mode is
+/// active is included and charged, then fails with `CallFiltered`, and the proposer
+/// must not decrypt it.
+#[test]
+fn proposer_does_not_unshield_a_carrier_filtered_by_safe_mode() {
+    super::mldsa::with_profiles(|| {
+        let signer = Wallet::new(Mode::Sr);
+        let _ = Balances::make_free_balance_be(&signer.account, TaoBalance::new(1_000_000_000_000));
+        frame_system::BlockHash::<Runtime>::insert(1, sp_core::H256::repeat_byte(1));
+        let submit = || {
+            RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                ciphertext: framed_carrier_ciphertext(),
+            })
+        };
+
+        // Outside safe mode the carrier runs.
+        assert!(proposer_unshields(sign_carrier(&signer, submit())));
+
+        assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+        // Neither shield call passes safe mode: the key announcement fails too, so keys
+        // stop rotating. Whitelisting either one changes this policy.
+        {
+            use frame_support::traits::OriginTrait;
+            let announce =
+                RuntimeCall::MevShield(pallet_shield::Call::announce_next_key { enc_key: None });
+            assert!(!RuntimeOrigin::none().filter_call(&announce));
+            assert!(!RuntimeOrigin::signed(signer.account.clone()).filter_call(&submit()));
+        }
+        let filtered = sign_carrier(&signer, submit());
+        let nonce = System::account_nonce(&signer.account);
+        assert_eq!(
+            Executive::apply_extrinsic(filtered.clone()),
+            Ok(Err(frame_system::Error::<Runtime>::CallFiltered.into()))
+        );
+        // Included: the nonce advanced and the failure is the dispatch outcome.
+        assert_eq!(System::account_nonce(&signer.account), nonce + 1);
+        // A wrapper-less carrier passes the in-block check, so the failed outcome is
+        // what keeps the proposer from unshielding it.
+        assert!(hashed_extrinsic::carrier_dispatched(filtered));
+    });
+}
+
+/// A deposit-guarded carrier, `batch_all([check_registration_deposit, submit_encrypted])`,
+/// from an account that is already registered skips the validation-time ceiling check
+/// (it only runs when the transaction auto-registers its signer). A ceiling below the
+/// current deposit then fails at dispatch, failing the whole batch after inclusion. The
+/// proposer must not decrypt it.
+#[test]
+fn proposer_does_not_unshield_a_carrier_whose_deposit_guard_fails() {
+    super::mldsa::with_profiles(|| {
+        let signer = Wallet::new(Mode::Sr);
+        let _ = Balances::make_free_balance_be(&signer.account, TaoBalance::new(1_000_000_000_000));
+        frame_system::BlockHash::<Runtime>::insert(1, sp_core::H256::repeat_byte(1));
+        let deposit = pallet_hashed_accounts::HashedAccountRegistrationDeposit::<Runtime>::get();
+        assert!(deposit > TaoBalance::new(0));
+        let guarded = |max_deposit: TaoBalance| {
+            RuntimeCall::Utility(crate::pallet_utility::Call::batch_all {
+                calls: vec![
+                    RuntimeCall::HashedAccounts(
+                        pallet_hashed_accounts::Call::check_registration_deposit { max_deposit },
+                    ),
+                    RuntimeCall::MevShield(pallet_shield::Call::submit_encrypted {
+                        ciphertext: framed_carrier_ciphertext(),
+                    }),
+                ],
+            })
+        };
+
+        // A guard the current deposit satisfies: the carrier runs.
+        assert!(proposer_unshields(sign_carrier(&signer, guarded(deposit))));
+
+        let failing = sign_carrier(&signer, guarded(deposit.saturating_sub(TaoBalance::new(1))));
+        let nonce = System::account_nonce(&signer.account);
+        assert_eq!(
+            Executive::apply_extrinsic(failing.clone()),
+            Ok(Err(
+                pallet_hashed_accounts::Error::<Runtime>::RegistrationDepositTooHigh.into()
+            ))
+        );
+        assert_eq!(System::account_nonce(&signer.account), nonce + 1);
+        // The batch's guard failure rolls back the carrier too, but nothing in state
+        // records that, so the in-block check alone cannot tell: the failed outcome
+        // is what keeps the proposer from unshielding it.
+        assert!(hashed_extrinsic::carrier_dispatched(failing));
+    });
+}
+
 #[test]
 fn staking_fee_quotes_and_charges_preserve_account_wrapper_costs() {
     use crate::transaction_payment_wrapper::{

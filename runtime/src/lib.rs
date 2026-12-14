@@ -206,6 +206,35 @@ impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
             _ => None,
         }
     }
+
+    /// `Proxy::proxy` returns success once it has authorized the delegate (proxy grant
+    /// found, no delay), even when the proxy-type filter then rejects the carrier: the
+    /// proxied call's own result goes only to `LastCallResult` and the event. A
+    /// successful outer dispatch therefore means `do_proxy` just wrote `LastCallResult`
+    /// for `real` in this extrinsic, and the carrier ran only if that result is `Ok`.
+    ///
+    /// `LastCallResult` is keyed by account, not by extrinsic, so this holds only because
+    /// nothing writes it after the carrier's `do_proxy` and before the check:
+    /// - the proposer calls this right after applying the carrier, before applying any
+    ///   other extrinsic (including the decrypted inner one);
+    /// - no transaction extension dispatches calls in `post_dispatch`;
+    /// - the proxy call is the carrier's last call (a deposit guard puts it last in its
+    ///   `batch_all`).
+    ///
+    /// Changing any of these (checking later in the proposer, a `post_dispatch` that
+    /// dispatches proxied calls, or a carrier wrapper with calls after the proxy) would let
+    /// another call's result stand in for the carrier's. Matching this extrinsic's own
+    /// `ProxyExecuted` event would not depend on them, at the cost of reading the block's
+    /// events on each check.
+    fn carrier_dispatched(call: &RuntimeCall) -> bool {
+        use sp_runtime::traits::StaticLookup;
+
+        let RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, .. }) = call else {
+            return true;
+        };
+        <Runtime as frame_system::Config>::Lookup::lookup(real.clone())
+            .is_ok_and(|real| pallet_proxy::LastCallResult::<Runtime>::get(&real) == Some(Ok(())))
+    }
 }
 
 parameter_types! {
@@ -523,6 +552,14 @@ parameter_types! {
     pub const DisallowPermissionlessRelease: Option<BlockNumber> = None;
 }
 
+/// Calls that still dispatch while safe mode is active.
+///
+/// `MevShield` calls are deliberately absent: encrypted submission is unavailable during
+/// safe mode. Its key announcement inherent fails, so the shield keys stop rotating, and
+/// a `submit_encrypted` carrier fails with `CallFiltered`, so the proposer never decrypts
+/// it. Allowing encrypted submission here would require both `submit_encrypted` and
+/// `announce_next_key`, and is a policy decision to make explicitly (see the
+/// pallet-shield README, "Safe mode").
 pub struct SafeModeWhitelistedCalls;
 impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
     fn contains(call: &RuntimeCall) -> bool {
@@ -3449,6 +3486,7 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl stp_shield::ShieldApi<Block> for Runtime {
         fn try_decode_shielded_tx(uxt: <Block as BlockT>::Extrinsic) -> Option<ShieldedTransaction> {
             hashed_extrinsic::shielded_transaction(uxt)
@@ -3461,6 +3499,10 @@ impl_runtime_apis! {
         fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
             MevShield::try_unshield_tx::<Block>(dec_key_bytes, shielded_tx)
                 .filter(hashed_extrinsic::is_unshieldable_tx)
+        }
+
+        fn carrier_dispatched(uxt: <Block as BlockT>::Extrinsic) -> bool {
+            hashed_extrinsic::carrier_dispatched(uxt)
         }
     }
 }

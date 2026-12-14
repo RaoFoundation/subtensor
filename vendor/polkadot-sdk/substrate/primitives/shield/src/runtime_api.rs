@@ -18,5 +18,15 @@ sp_api::decl_runtime_apis! {
 
 		/// Try to unshield a transaction using a decapsulation key.
 		fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<ExtrinsicOf<Block>>;
+
+		/// Whether the shield carrier in `uxt` actually ran.
+		///
+		/// The proposer calls this on the state of the block being built, right after it
+		/// applied `uxt` and saw a successful dispatch outcome. A wrapper around the carrier
+		/// can report success while its own wrapped call fails (for example a proxy that
+		/// filters the carrier out). The proposer decrypts the inner transaction only when
+		/// this returns `true`.
+		#[api_version(2)]
+		fn carrier_dispatched(uxt: ExtrinsicOf<Block>) -> bool;
 	}
 }

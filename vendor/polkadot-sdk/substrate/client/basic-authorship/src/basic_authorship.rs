@@ -37,7 +37,7 @@ use sp_core::traits::SpawnNamed;
 use sp_inherents::InherentData;
 use sp_runtime::{
 	traits::{BlakeTwo256, Block as BlockT, Hash as HashT, Header as HeaderT},
-	Digest, ExtrinsicInclusionMode, Percent, SaturatedConversion,
+	Digest, DispatchOutcome, ExtrinsicInclusionMode, Percent, SaturatedConversion,
 };
 use std::{marker::PhantomData, pin::Pin, sync::Arc, time};
 use stp_shield::{ShieldApi, ShieldKeystorePtr, ShieldedTransaction};
@@ -525,15 +525,28 @@ where
 			}
 
 			let tx_type = if maybe_shielded_tx.is_some() { "shield wrapper" } else { "normal" };
+			let carrier = maybe_shielded_tx.is_some().then(|| pending_tx_data.clone());
 			trace!(target: LOG_TARGET, "[{:?}] Pushing {} transaction to the block.", pending_tx_hash, tx_type);
-			match sc_block_builder::BlockBuilder::push(block_builder, pending_tx_data) {
-				Ok(()) => {
+			match sc_block_builder::BlockBuilder::push_with_outcome(block_builder, pending_tx_data)
+			{
+				Ok(outcome) => {
 					transaction_pushed = true;
 					trace!(target: LOG_TARGET, "[{:?}] Pushed {} transaction to the block.", pending_tx_hash, tx_type);
 
-					let Some(shielded_tx) = maybe_shielded_tx else {
+					let (Some(shielded_tx), Some(carrier)) = (maybe_shielded_tx, carrier) else {
 						continue;
 					};
+
+					// Inclusion alone does not authorize the carrier: decrypt only if it ran.
+					if !self.carrier_dispatched(
+						&api,
+						block_builder,
+						pending_tx_hash.clone(),
+						carrier,
+						outcome,
+					) {
+						continue;
+					}
 
 					// The shield wrapper paid the unshield fee.
 					if let Err(end_reason) = self.unshield_and_push_inner_tx(
@@ -581,6 +594,52 @@ where
 
 		self.transaction_pool.report_invalid(Some(self.parent_hash), unqueue_invalid);
 		Ok(end_reason)
+	}
+
+	/// Whether a carrier that was just included in the block actually ran, so that its
+	/// inner transaction may be decrypted.
+	///
+	/// An included carrier can still have failed: its dispatch can return an error (for
+	/// example a proxy call from an account that is not a delegate of the real account),
+	/// or a wrapper can report success while the carrier inside it was refused (a proxy
+	/// type that filters the carrier out). Either way the carrier was not authorized, so
+	/// its plaintext must stay hidden and its inner transaction must not be applied.
+	fn carrier_dispatched(
+		&self,
+		api: &ApiRef<'_, C::Api>,
+		block_builder: &sc_block_builder::BlockBuilder<'_, Block, C>,
+		carrier_hash: TxHash<A>,
+		carrier: Block::Extrinsic,
+		outcome: DispatchOutcome,
+	) -> bool {
+		if let Err(e) = outcome {
+			debug!(target: LOG_TARGET, "[{:?}] Shield wrapper dispatch failed: {:?}; not unshielding", carrier_hash, e);
+			return false;
+		}
+
+		// `ShieldApi` v1 cannot report a wrapper that swallowed the carrier's failure, so
+		// the dispatch outcome alone decides there. That is enough for released v1
+		// runtimes, which accept only top-level carriers; runtimes that accept wrapped
+		// (proxied) carriers must implement v2.
+		let shield_api_version = api
+			.api_version::<dyn ShieldApi<Block>>(self.parent_hash)
+			.ok()
+			.flatten()
+			.unwrap_or(1);
+		if shield_api_version < 2 {
+			return true;
+		}
+
+		let dispatched = block_builder
+			.call_on_block_state(|api, at| api.carrier_dispatched(at, carrier))
+			.unwrap_or_else(|e| {
+				debug!(target: LOG_TARGET, "[{:?}] Failed to check shield wrapper dispatch: {}", carrier_hash, e);
+				false
+			});
+		if !dispatched {
+			debug!(target: LOG_TARGET, "[{:?}] Shield wrapper did not dispatch its carrier; not unshielding", carrier_hash);
+		}
+		dispatched
 	}
 
 	fn unshield_and_push_inner_tx(
@@ -745,8 +804,9 @@ mod tests {
 	use substrate_test_runtime_client::{
 		prelude::*,
 		runtime::{
-			Block as TestBlock, Extrinsic, ExtrinsicBuilder, Transfer, SHIELD_TEST_CURRENT_KEY,
-			SHIELD_TEST_DECODE_KEY, SHIELD_TEST_UNSHIELD_KEY,
+			Block as TestBlock, Extrinsic, ExtrinsicBuilder, Transfer,
+			SHIELD_TEST_CARRIER_DISPATCHED_KEY, SHIELD_TEST_CURRENT_KEY, SHIELD_TEST_DECODE_KEY,
+			SHIELD_TEST_UNSHIELD_KEY,
 		},
 		TestClientBuilder, TestClientBuilderExt,
 	};
@@ -1444,6 +1504,83 @@ mod tests {
 
 		// Block should contain only the wrapper (inner unshielding failed gracefully)
 		assert_eq!(block.extrinsics().len(), 1);
+	}
+
+	/// Proposes one block on genesis from `txs`, with a default shield keystore.
+	fn propose_shielded_block(
+		client: Arc<substrate_test_runtime_client::TestClient>,
+		txs: Vec<Extrinsic>,
+	) -> TestBlock {
+		let spawner = sp_core::testing::TaskExecutor::new();
+		let txpool = Arc::from(BasicPool::new_full(
+			Default::default(),
+			true.into(),
+			None,
+			spawner.clone(),
+			client.clone(),
+		));
+		let genesis_hash = client.info().genesis_hash;
+		block_on(txpool.submit_at(genesis_hash, SOURCE, txs)).unwrap();
+		block_on(txpool.maintain(chain_event(
+			client.expect_header(genesis_hash).expect("there should be header"),
+		)));
+
+		let mut proposer_factory = ProposerFactory::new(
+			spawner,
+			client.clone(),
+			txpool,
+			None,
+			None,
+			Arc::new(TestShieldKeystore::default()),
+		);
+		let proposer =
+			block_on(proposer_factory.init(&client.expect_header(genesis_hash).unwrap())).unwrap();
+		block_on(proposer.propose(
+			Default::default(),
+			Default::default(),
+			time::Duration::from_secs(9),
+			None,
+		))
+		.map(|r| r.block)
+		.unwrap()
+	}
+
+	#[test]
+	fn shielded_tx_not_unshielded_when_wrapper_dispatch_fails() {
+		let client = shielded_test_client(Some(mock_shielded_tx(100)), Some(extrinsic(1)), true);
+		// Valid, but its dispatch fails: a root-only call from a signed origin.
+		let failing_wrapper = ExtrinsicBuilder::new(
+			substrate_test_runtime_client::runtime::BalancesCall::force_set_balance {
+				who: Sr25519Keyring::Bob.into(),
+				new_free: 0,
+			},
+		)
+		.nonce(0)
+		.build();
+
+		let block = propose_shielded_block(client, vec![failing_wrapper.clone()]);
+
+		// The wrapper is included (its fee is charged), but the inner tx is not revealed.
+		assert_eq!(block.extrinsics(), &[failing_wrapper]);
+	}
+
+	#[test]
+	fn shielded_tx_not_unshielded_when_runtime_reports_carrier_not_dispatched() {
+		// The wrapper's dispatch succeeds, but the runtime reports that the wrapper
+		// swallowed the carrier (e.g. a proxy filter rejected it).
+		let client = Arc::new(
+			TestClientBuilder::new()
+				.add_extra_storage(SHIELD_TEST_DECODE_KEY.to_vec(), mock_shielded_tx(100).encode())
+				.add_extra_storage(SHIELD_TEST_UNSHIELD_KEY.to_vec(), extrinsic(1).encode())
+				.add_extra_storage(SHIELD_TEST_CURRENT_KEY.to_vec(), true.encode())
+				.add_extra_storage(SHIELD_TEST_CARRIER_DISPATCHED_KEY.to_vec(), false.encode())
+				.build(),
+		);
+
+		let wrapper = extrinsic(0);
+		let block = propose_shielded_block(client, vec![wrapper.clone()]);
+
+		assert_eq!(block.extrinsics(), &[wrapper]);
 	}
 
 	#[test]

@@ -161,6 +161,19 @@ fee, but the inner call expired without inclusion. Near the expected slot
 boundary the SDK refreshes the head and checks whether the key is still eligible
 before broadcasting. The extension bridge labels the approvals "1 of 2" and "2 of 2".
 
+Encrypted submission is unavailable while the chain is in safe mode, even
+for calls that safe mode allows, such as `set_weights`. Submit those
+unshielded until safe mode ends. Safe mode blocks both `submit_encrypted`
+and the shield's per-block key announcement, so the shield key stops
+rotating: the SDK refuses to broadcast once the key expires, and nothing
+already encrypted is decrypted. Before block authors began checking that
+a carrier was dispatched, this held only implicitly, and for about one
+block after safe mode began an encrypted safe-mode-allowed call could still
+get through. It is now explicit. Allowing
+encrypted submission during safe mode would require adding both
+`MevShield.submit_encrypted` and `MevShield.announce_next_key` to the
+safe-mode allow list, as a deliberate policy decision.
+
 ### Proxied carriers
 
 With `proxy_for` alone, only the inner extrinsic goes through the proxy:
@@ -239,13 +252,16 @@ Limits:
   carrier. `proxy_announced`, nested proxies, and batches around
   `submit_encrypted` are never decrypted.
 * **Zero-delay delegation.** Through a delegation with a delay, the
-  carrier's `Proxy.proxy` dispatch fails with `Unannounced`, the same way as
-  a proxy type that isn't granted `submit_encrypted` (below).
+  carrier's `Proxy.proxy` dispatch fails with `Unannounced`. The carrier
+  is included and its fee is charged, but the block author doesn't decrypt
+  it, so the inner call never runs and the SDK reports
+  `ShieldInnerExpired`.
 * **Proxy types.** Every current proxy type except `Validate` and `Weights`
   may dispatch `submit_encrypted` (deprecated types allow nothing). With
-  those two, the carrier's own dispatch fails, but the decrypted inner
-  call still runs. The inner call is still checked against the
-  delegation's type as usual.
+  those two, the proxy filters the carrier out. As with a delayed
+  delegation, the carrier's fee is charged and the inner call is never
+  decrypted or run. When the carrier is dispatched, the inner call is
+  still checked against the delegation's type as usual.
 * **No multisig approvals.** When `-w` is a saved multisig or you pass
   `--signatory`, the multisig is the registered proxy, not the member who
   signs the carrier. The CLI refuses `--proxied-carrier` in that case.
