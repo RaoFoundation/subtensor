@@ -5,9 +5,7 @@
 # CI's approve_as_multi half, signing classically (sr25519) or with a bound
 # ML-DSA-44 PQ key depending on PqKeys.PqKeyOf[ci_address].
 #
-# Usage:
-#   CI_SEED=<mnemonic-or-uri> [CI_PQ_SEED=<24-word mnemonic>] \
-#     python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]
+# Usage: CI_SEED=<seed-or-mnemonic> python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]
 import asyncio
 import json
 import os
@@ -17,7 +15,10 @@ from typing import Any
 from bittensor import Client, calls, constants, storage
 from bittensor.pq_migration import ss58_decode
 
-from deploy_signer import fail, load_classical_sr25519, resolve_signer
+from deploy_signer import fail, resolve_signer
+
+# Public mainnet CI member of the 2-of-2 deployment multisig (.github/scripts/deploy/README.md).
+MAINNET_CI_ADDRESS = "5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej"
 
 
 def _proxy_type_name(raw_proxy_type: Any) -> str:
@@ -29,31 +30,21 @@ def _proxy_type_name(raw_proxy_type: Any) -> str:
 async def main() -> None:
     if len(sys.argv) not in (3, 4):
         fail(
-            "Usage: CI_SEED=<seed> [CI_PQ_SEED=<mnemonic>] "
+            "Usage: CI_SEED=<seed> "
             "python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]"
         )
     ws_url = sys.argv[1]
     wasm_path = sys.argv[2]
     blob_file_path = sys.argv[3] if len(sys.argv) > 3 else "./proxy_proxy_blob.hex"
 
-    ci_address_env = os.environ.get("CI_ADDRESS", "").strip()
-    if ci_address_env:
-        ci_address = ci_address_env
-        classical_key = None
-    else:
-        classical_key = load_classical_sr25519("CI_SEED")
-        ci_address = classical_key.ss58_address
-
+    ci_address = MAINNET_CI_ADDRESS
     print(f"CI key address (fee payer + multisig depositor): {ci_address}")
 
     async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:
         signer, mode = await resolve_signer(
             client,
             ci_address,
-            classical_env="CI_SEED",
-            pq_env="CI_PQ_SEED",
-            allow_classical_env_for_pq=False,
-            classical_keypair=classical_key,
+            seed_env="CI_SEED",
             account_label="CI account",
         )
         print(f"Signing CI multisig approval via {mode}")

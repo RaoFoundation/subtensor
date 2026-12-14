@@ -31,16 +31,6 @@ def fail(message: str) -> NoReturn:
     sys.exit(1)
 
 
-def load_classical_sr25519(env_var: str) -> Keypair:
-    seed = os.environ.get(env_var, "").strip()
-    if not seed:
-        fail(f"{env_var} environment variable is not set")
-    try:
-        return Keypair.create_from_uri(seed, CRYPTO_SR25519)
-    except Exception:
-        fail(f"{env_var} is not a valid classical sr25519 seed or URI")
-
-
 def _bound_pq_scheme(bound: Any, account: str) -> str:
     if not isinstance(bound, dict):
         fail(f"Unexpected PqKeys.PqKeyOf entry for {account}")
@@ -54,10 +44,7 @@ async def resolve_signer(
     client,
     account: str,
     *,
-    classical_env: str,
-    pq_env: str,
-    allow_classical_env_for_pq: bool = False,
-    classical_keypair: Keypair | None = None,
+    seed_env: str,
     account_label: str = "account",
 ) -> tuple[Any, str]:
     """Select classical sr25519 or bound ML-DSA-44 PQ signing from chain state."""
@@ -66,14 +53,18 @@ async def resolve_signer(
     except StorageFunctionNotFound:
         bound = None
 
+    seed = os.environ.get(seed_env, "").strip()
+    if not seed:
+        fail(f"{seed_env} environment variable is not set")
+
     if bound is None:
-        signer = classical_keypair or load_classical_sr25519(classical_env)
+        try:
+            signer = Keypair.create_from_uri(seed, CRYPTO_SR25519)
+        except Exception:
+            fail(f"{seed_env} is not a valid classical sr25519 seed or URI")
         if bytes(ss58_decode(signer.ss58_address)) != bytes(ss58_decode(account)):
-            fail(
-                f"{classical_env} derives {signer.ss58_address}, which does not match "
-                f"the {account_label} {account}"
-            )
-        return signer, f"classical sr25519 ({classical_env})"
+            fail(f"{seed_env} does not derive the {account_label} {account}")
+        return signer, f"classical sr25519 ({seed_env})"
 
     scheme = _bound_pq_scheme(bound, account)
     if scheme != "ml-dsa-44":
@@ -82,24 +73,12 @@ async def resolve_signer(
             "expected ml-dsa-44"
         )
 
-    if pq_env in os.environ:
-        seed_var = pq_env
-        mnemonic = os.environ.get(pq_env, "").strip()
-    elif allow_classical_env_for_pq:
-        seed_var = classical_env
-        mnemonic = os.environ.get(classical_env, "").strip()
-    else:
-        seed_var = pq_env
-        mnemonic = ""
-
-    if not mnemonic:
-        fail(f"{seed_var} environment variable is not set")
     try:
-        key = bittensor_core.MlDsa44PqMigrationKeypair.from_mnemonic(mnemonic)
+        key = bittensor_core.MlDsa44PqMigrationKeypair.from_mnemonic(seed)
     except Exception:
-        fail(f"{seed_var} is not a valid mnemonic")
+        fail(f"{seed_env} is not a valid mnemonic")
 
     if public_bytes(bound.get("public", b"")) != bytes(key.public_key):
-        fail(f"{seed_var} is not the ML-DSA-44 key bound to the {account_label} {account}")
+        fail(f"{seed_env} is not the ML-DSA-44 key bound to the {account_label} {account}")
 
-    return MnemonicPqSigner(key, account), f"ML-DSA-44 PQ ({seed_var})"
+    return MnemonicPqSigner(key, account), f"ML-DSA-44 PQ ({seed_env})"

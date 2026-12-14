@@ -321,11 +321,9 @@ jobs:
         if: steps.guard.outputs.should_deploy == 'true'
         working-directory: .github/scripts/deploy
         env:
-          # Classical Sudo seed (sr25519) used before the Sudo account binds a PQ
-          # key, and the ML-DSA-44 PQ mnemonic used once bound, both in the
-          # testnet environment.
+          # Classical sr25519 Sudo seed before PQ migration, or ML-DSA-44 PQ
+          # mnemonic once bound, stored in the testnet environment.
           DEPLOY_SEED: ${{ secrets.TESTNET_DEPLOY_SEED }}
-          PQ_DEPLOY_SEED: ${{ secrets.TESTNET_PQ_DEPLOY_SEED }}
         run: |
           "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" deploy-wasm-pq.py ${{ env.TESTNET_WS }} "$GITHUB_WORKSPACE/wasm/subtensor.wasm"
 
@@ -717,8 +715,8 @@ jobs:
             echo "mainnet already on $chain; skipping."
             echo "should_propose=false" >> $GITHUB_OUTPUT
           fi
-      # Install without the deploy seeds in scope, so dependency build code
-      # cannot read the CI proposal signing keys.
+      # Install without the deploy seed in scope, so dependency build code
+      # cannot read the CI proposal signing key.
       # The proposal only needs signing and call encoding; skip bittensor-core's
       # default RISC Zero prover, which alone takes ~16 min to compile uncached.
       # pyo3/extension-module is listed because CLI features replace the
@@ -794,10 +792,9 @@ jobs:
         if: steps.guard.outputs.should_propose == 'true'
         working-directory: .github/scripts/deploy
         env:
-          # Classical CI key seed (sr25519) and, once the CI account binds an
-          # ML-DSA-44 PQ key, its PQ mnemonic, both in the mainnet environment.
+          # Classical sr25519 CI seed before PQ migration, or ML-DSA-44 PQ
+          # mnemonic once bound, stored in the mainnet environment.
           CI_SEED: ${{ secrets.MAINNET_CI_SEED }}
-          CI_PQ_SEED: ${{ secrets.MAINNET_CI_PQ_SEED }}
         run: |
           "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" propose-upgrade-multisig.py ${{ env.MAINNET_WS }} \
             "$GITHUB_WORKSPACE/wasm/subtensor.wasm" \

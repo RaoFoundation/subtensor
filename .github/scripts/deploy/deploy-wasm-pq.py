@@ -2,9 +2,7 @@
 # Direct sudo runtime upgrade supporting both classical sr25519 Sudo keys and
 # bound ML-DSA-44 PQ keys, detected at run time from PqKeys.PqKeyOf[sudo].
 #
-# Usage:
-#   DEPLOY_SEED=<seed-or-uri> [PQ_DEPLOY_SEED=<24-word mnemonic>] \
-#     python deploy-wasm-pq.py <wsUrl> <wasmPath>
+# Usage: DEPLOY_SEED=<seed-or-mnemonic> python deploy-wasm-pq.py <wsUrl> <wasmPath>
 import asyncio
 import sys
 
@@ -15,10 +13,7 @@ from deploy_signer import fail, resolve_signer
 
 async def main() -> None:
     if len(sys.argv) != 3:
-        fail(
-            "Usage: DEPLOY_SEED=<seed> [PQ_DEPLOY_SEED=<mnemonic>] "
-            "python deploy-wasm-pq.py <wsUrl> <wasmPath>"
-        )
+        fail("Usage: DEPLOY_SEED=<seed> python deploy-wasm-pq.py <wsUrl> <wasmPath>")
     ws_url, wasm_path = sys.argv[1], sys.argv[2]
 
     async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:
@@ -29,9 +24,7 @@ async def main() -> None:
         signer, mode = await resolve_signer(
             client,
             sudo,
-            classical_env="DEPLOY_SEED",
-            pq_env="PQ_DEPLOY_SEED",
-            allow_classical_env_for_pq=True,
+            seed_env="DEPLOY_SEED",
             account_label="Sudo account",
         )
         print(f"Signing as Sudo {sudo} via {mode}")
