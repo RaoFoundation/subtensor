@@ -1,14 +1,17 @@
 name: Warm R2 sccache
 
-# Normal same-repository PR and main CI writes through while it compiles. This
-# workflow is maintenance only: refresh deployed-state branches when they move,
-# repair expired/missing main entries once daily, or recover manually.
+# Main CI writes through to R2 while it compiles; pull requests and other
+# untrusted refs read R2 and write only their own GitHub Actions cache scope
+# (the fork tier). This workflow refreshes deployed-state branches when they
+# move, repairs expired/missing main entries once daily, warms each release-*
+# branch's fork scope for the pull requests stacked on it, or recovers manually.
 
 on:
   push:
     branches:
       - devnet
       - testnet
+      - "release-*"
   schedule:
     - cron: "0 11 * * *"
   workflow_dispatch:
@@ -159,6 +162,43 @@ jobs:
           path: ${{ runner.temp }}/sccache-warm-keys/production.keys
           if-no-files-found: error
           retention-days: 1
+
+  # Release trains stack pull requests on a release-* branch for days before it
+  # reaches main, so the branch's own crates are never in R2 (only trusted refs
+  # write there). Each push warms the branch's GitHub Actions cache scope, which
+  # every pull request targeting the branch reads as its fork tier. No writer
+  # credentials: this job runs in reader mode like any untrusted ref.
+  release-fork:
+    name: Populate release-branch fork cache
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-')
+    runs-on: [self-hosted, fireactions-turbo-8]
+    timeout-minutes: 120
+    env:
+      SKIP_WASM_BUILD: 1
+    steps:
+      - name: Check out release branch
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Rust with read-only R2 and the branch fork tier
+        uses: ./.github/actions/rust-setup
+        with:
+          components: clippy
+          sccache-fork-tier: auto
+
+      - name: Require the branch fork tier
+        shell: bash
+        run: |
+          if [[ "${SCCACHE_ENABLED:-}" != true || "${SCCACHE_FORK_TIER:-}" != true ]]; then
+            echo "::error::the release-branch fork tier did not activate"
+            exit 1
+          fi
+
+      - name: Warm native Rust compiler cache
+        uses: ./.github/actions/warm-native-cache
+
+      - name: Report release fork compiler cache
+        if: always()
+        run: .github/scripts/sccache-report.sh "Release fork compiler cache"
 
   # The Rust SDK E2E localnet image builds a patched node with its own feature
   # set, target, and linker, so no other job produces its compiler objects.

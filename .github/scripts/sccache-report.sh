@@ -14,6 +14,7 @@ text_path="${prefix}.txt"
 json_path="${prefix}.json"
 backend="${SCCACHE_BACKEND:-disabled}"
 local_tier="${SCCACHE_LOCAL_TIER:-false}"
+fork_tier="${SCCACHE_FORK_TIER:-false}"
 stats_command=unavailable
 
 mkdir -p "$(dirname "$prefix")" 2>/dev/null || true
@@ -35,7 +36,7 @@ else
   printf '{}\n' >"$json_path" 2>/dev/null || true
 fi
 
-echo "sccache report: backend=$backend host-local=$local_tier stats=$stats_command"
+echo "sccache report: backend=$backend host-local=$local_tier fork=$fork_tier stats=$stats_command"
 [[ ! -f "$text_path" ]] || cat "$text_path"
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -43,10 +44,8 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo "### $label"
     echo "- Configured backend: $backend"
     echo "- Host-local tier active: $local_tier"
+    echo "- Writable fork tier (GitHub Actions cache, this ref only) active: $fork_tier"
     echo "- Statistics detail: $stats_command"
-    if [[ "$local_tier" == true ]]; then
-      echo "- Per-tier note: sccache 0.15 combines host-local and R2 hits in these totals"
-    fi
     echo '```text'
     if [[ -f "$text_path" ]]; then
       cat "$text_path"

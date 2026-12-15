@@ -34,6 +34,10 @@ on:
         description: "Generate only try-runtime snapshots (targeted recovery)"
         type: boolean
         default: false
+      accept_key_drop:
+        description: "Publish try-runtime snapshots even if they hold far fewer keys than the previous ones (only after a deliberate large storage cleanup)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,6 +53,14 @@ env:
   TRY_RUNTIME_VERSION: "0.10.1"
   # v0.10.1 exposes parallelism only through the number of URI values.
   SNAPSHOT_RPC_CLIENTS: "4"
+  # A try-runtime scrape can end early without any error: on 2026-12-15 the
+  # mainnet scrape returned 2.02M keys instead of ~3.66M and the incomplete
+  # snapshot failed every PR's try-runtime invariant checks; a rerun hours later
+  # came out short the same way. A scrape holding fewer than this percentage of
+  # the largest key count published in the last week is retried, and never
+  # published.
+  SNAPSHOT_MIN_KEY_PERCENT: "90"
+  SNAPSHOT_SCRAPE_ATTEMPTS: "3"
 
 jobs:
   snapshot:
@@ -235,7 +247,8 @@ jobs:
           http_uri="${{ matrix.network.uri }}"
           http_uri="${http_uri/wss:/https:}"
           rpc() {
-            curl -fsS -m 30 -H 'Content-Type: application/json' -d "$1" "$http_uri"
+            curl -fsS -m 30 --retry 4 --retry-delay 5 --retry-all-errors \
+              -H 'Content-Type: application/json' -d "$1" "$http_uri"
           }
           genesis=$(rpc \
             '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' \
@@ -276,7 +289,38 @@ jobs:
           chmod +x "$TRY_RUNTIME_BIN"
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
 
+      # Baseline: the largest key count among the last week of published
+      # scrapes, so one short snapshot that slipped through cannot lower it.
+      - name: Load the published key-count baseline
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYS_ARTIFACT: try-runtime-snap-keys-v${{ env.TRY_RUNTIME_VERSION }}-${{ matrix.network.name }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$KEYS_ARTIFACT&per_page=50" \
+            --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main")]
+                  | sort_by(.created_at) | reverse | .[:7] | .[].id')
+          if [ -z "$ids" ]; then
+            echo "::warning::No published $KEYS_ARTIFACT artifact; two scrapes must agree to set the baseline."
+            exit 0
+          fi
+          baseline=0
+          for id in $ids; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/keys.zip"
+            keys=$(python3 -c 'import json, sys, zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))["key_count"])' \
+              "$RUNNER_TEMP/keys.zip" "${{ matrix.network.name }}.keys.json")
+            [[ "$keys" =~ ^[1-9][0-9]*$ ]] || { echo "invalid key count in artifact $id: $keys" >&2; exit 1; }
+            echo "artifact $id: $keys keys"
+            if (( keys > baseline )); then baseline=$keys; fi
+          done
+          echo "${{ matrix.network.name }} key-count baseline: $baseline"
+          echo "key-count=$baseline" >> "$GITHUB_OUTPUT"
+
       - name: Create state snapshot
+        env:
+          PREVIOUS_KEYS: ${{ steps.previous.outputs.key-count }}
+          ACCEPT_KEY_DROP: ${{ github.event_name == 'workflow_dispatch' && inputs.accept_key_drop }}
         run: |
           set -euo pipefail
           export RUST_LOG=remote-ext=debug
@@ -294,10 +338,46 @@ jobs:
           for ((client = 0; client < SNAPSHOT_RPC_CLIENTS; client++)); do
             rpc_uris+=("$rpc_uri")
           done
-          "$TRY_RUNTIME_BIN" create-snapshot \
-            "$snapshot" \
-            --uri "${rpc_uris[@]}" \
-            --at "${{ steps.source.outputs.block-hash }}"
+          scrape_log="$RUNNER_TEMP/scrape.log"
+          max_count=0
+          for ((attempt = 1; ; attempt++)); do
+            rm -f "$snapshot"
+            "$TRY_RUNTIME_BIN" create-snapshot \
+              "$snapshot" \
+              --uri "${rpc_uris[@]}" \
+              --at "${{ steps.source.outputs.block-hash }}" 2>&1 | tee "$scrape_log"
+            key_count=$(sed -n 's/.*Parallel key fetching complete: \([0-9][0-9]*\) unique keys.*/\1/p' "$scrape_log" | tail -n 1)
+            [[ "$key_count" =~ ^[1-9][0-9]*$ ]] || {
+              echo "::error::try-runtime-cli reported no key count; cannot verify the snapshot is complete"
+              exit 1
+            }
+            echo "Attempt $attempt scraped $key_count keys (baseline: ${PREVIOUS_KEYS:-none})."
+            if [ "$ACCEPT_KEY_DROP" = true ]; then
+              break
+            elif [ -n "$PREVIOUS_KEYS" ]; then
+              if (( key_count * 100 >= PREVIOUS_KEYS * SNAPSHOT_MIN_KEY_PERCENT )); then break; fi
+              message="attempt $attempt scraped $key_count keys, below ${SNAPSHOT_MIN_KEY_PERCENT}% of the baseline $PREVIOUS_KEYS"
+            else
+              # No baseline yet: accept only a scrape within 1% of the largest
+              # earlier attempt, so two short scrapes cannot confirm each other
+              # after a complete one.
+              if (( max_count > 0 && key_count * 100 >= max_count * 99 && max_count * 100 >= key_count * 99 )); then
+                break
+              fi
+              message="attempt $attempt scraped $key_count keys with no baseline (largest attempt so far: $max_count)"
+              if (( key_count > max_count )); then max_count=$key_count; fi
+            fi
+            if (( attempt >= SNAPSHOT_SCRAPE_ATTEMPTS )); then
+              echo "::error::${{ matrix.network.name }} $message; not publishing an incomplete snapshot. Dispatch with accept_key_drop only after a deliberate large storage cleanup."
+              exit 1
+            fi
+            echo "::warning::${{ matrix.network.name }} $message; retrying"
+            sleep 120
+          done
+          jq -n --arg network "${{ matrix.network.name }}" --argjson key_count "$key_count" \
+            --argjson block_number "${{ steps.source.outputs.block-number }}" \
+            '{network: $network, key_count: $key_count, finalized_block_number: $block_number}' \
+            > "${{ matrix.network.name }}.keys.json"
 
           snapshot_size=$(stat -c '%s' "$snapshot")
           snapshot_sha=$(sha256sum "$snapshot" | awk '{print $1}')
@@ -314,7 +394,8 @@ jobs:
             --arg producer_sha "$GITHUB_SHA" \
             --arg snapshot_file "$snapshot" \
             --argjson snapshot_size "$snapshot_size" \
-            --arg snapshot_sha "$snapshot_sha" '
+            --arg snapshot_sha "$snapshot_sha" \
+            --argjson key_count "$key_count" '
               {
                 schema_version: 1,
                 kind: "try-runtime-state",
@@ -329,7 +410,8 @@ jobs:
                 producer_sha: $producer_sha,
                 snapshot_file: $snapshot_file,
                 snapshot_size_bytes: $snapshot_size,
-                snapshot_sha256: $snapshot_sha
+                snapshot_sha256: $snapshot_sha,
+                key_count: $key_count
               }
             ' > "$manifest"
           ls -lh "$snapshot" "$manifest"
@@ -343,6 +425,16 @@ jobs:
             ${{ matrix.network.name }}.manifest.json
           if-no-files-found: error
           retention-days: 7
+
+      # Small and longer-lived than the snapshot, so the next scrape keeps a
+      # key-count baseline even after a few failed nights.
+      - name: Upload key-count baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: try-runtime-snap-keys-v${{ env.TRY_RUNTIME_VERSION }}-${{ matrix.network.name }}
+          path: ${{ matrix.network.name }}.keys.json
+          if-no-files-found: error
+          retention-days: 30
 
   mirror-try-runtime-snapshots:
     name: mirror try-runtime snapshot ${{ matrix.network }}
