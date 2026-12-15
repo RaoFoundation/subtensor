@@ -1,7 +1,0 @@
----
-source: runtime/tests/fee_baseline.rs
-assertion_line: 522
-description: lending_close_long
-expression: fee
----
-1010177
