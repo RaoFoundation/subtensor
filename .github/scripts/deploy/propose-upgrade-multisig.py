@@ -19,7 +19,7 @@ from bittensor.pq_migration import ss58_decode
 from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
 
 # Public mainnet CI member of the 2-of-2 deployment multisig (.github/scripts/deploy/README.md).
-MAINNET_CI_ADDRESS = "5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej"
+MAINNET_CI_ADDRESS = "5EqaWfYWgPWfXRFaM2hXbATkVGKdEJBznoyEUnVi8aGfN1bA"
 
 
 def _proxy_type_name(raw_proxy_type: Any) -> str:
