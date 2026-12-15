@@ -1,0 +1,8 @@
+{
+  "kind": "runtime",
+  "spec_version": 507,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v507-upgrade/page.tsx",
+  "public_path": "/releases/v507-upgrade",
+  "audiences": ["node operators", "validators", "subnet owners"],
+  "summary": "Runtime 507 requires an active or pending childkey relation when clearing childkeys below the stake threshold."
+}

@@ -586,12 +586,12 @@ impl<T: Config> Pallet<T> {
         let relations = Self::load_child_parent_relations(&hotkey, netuid)?;
         relations.ensure_pending_consistency(&children)?;
 
-        // Check that the parent key has at least the minimum own stake
-        // if children vector is not empty
-        // (checking with check_weights_min_stake wouldn't work because it considers
-        // grandparent stake in this case)
+        // Clearing requires an existing live or pending relation when below the stake threshold.
+        let has_existing_children = !ChildKeys::<T>::get(&hotkey, netuid).is_empty()
+            || PendingChildKeys::<T>::contains_key(netuid, &hotkey);
         ensure!(
-            children.is_empty() || Self::hotkey_meets_childkey_threshold(&hotkey, netuid),
+            (children.is_empty() && has_existing_children)
+                || Self::hotkey_meets_childkey_threshold(&hotkey, netuid),
             Error::<T>::NotEnoughStakeToSetChildkeys
         );
 
