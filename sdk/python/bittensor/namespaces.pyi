@@ -572,9 +572,9 @@ class Lending(_ReadNamespace):
         time. The chain does not end the short before `ends_from`. From that block
         to `ends_by`, at a random block, the chain closes the short in full with no
         price bound, if the locked TAO can pay for the whole buy-back. If it cannot,
-        the short stays open and `overdue` is true: the short then pays the highest
-        rate, and the chain tries the close again at each interest charge, until
-        the close goes through or the short defaults.
+        the short is force-settled in that same block as a default: interest is
+        charged, the locked TAO buys back what it can, the rest of the alpha is
+        written off, and the position is removed.
         """
 
     async def short_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:

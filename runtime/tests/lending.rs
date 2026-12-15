@@ -631,7 +631,6 @@ fn the_longest_duration_does_not_wrap_the_block_numbers_of_the_runtime() {
         <Lending as Hooks<u32>>::on_initialize(charge_by);
         let after = Api::position(alice(), netuid).expect("the short is open");
         assert!(after.position.collateral < COLLATERAL);
-        assert!(!after.position.overdue);
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
         for now in [u64::from(charge_by), 4_000_000_000, u64::from(u32::MAX) - 1] {
             assert_eq!(

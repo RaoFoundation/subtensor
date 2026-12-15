@@ -837,15 +837,16 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// The full close of a short, by its holder (`close_short`) or by the chain (an expiry,
-    /// and the retries of an overdue short): settles the accrued interest, buys exactly `q`
-    /// back for at most `max_tao_in`, burns it (a minted short) or puts it and the lifted
-    /// TAO back into the pool's reserves (a lift-funded short, after the buy, so the buy
-    /// meets the pool its sale left), refunds the rest of custody and removes the
-    /// position. It is all or nothing, and it is paid from custody only: the proceeds and
-    /// the collateral. Interest the collateral could not pay is forgiven. The interest is
-    /// paid before the checks on the buy-back, so the whole close is one storage layer: a
-    /// refused close leaves nothing behind.
+    /// The full close of a short, by its holder (`close_short`) or by the chain at an end
+    /// that can fill: settles the accrued interest, buys exactly `q` back for at most
+    /// `max_tao_in`, burns it (a minted short) or puts it and the lifted TAO back into the
+    /// pool's reserves (a lift-funded short, after the buy, so the buy meets the pool its
+    /// sale left), refunds the rest of custody and removes the position. It is all or
+    /// nothing, and it is paid from custody only: the proceeds and the collateral. Interest
+    /// the collateral could not pay is forgiven. The interest is paid before the checks on
+    /// the buy-back, so the whole close is one storage layer: a refused close leaves
+    /// nothing behind. An end that cannot fill force-settles via [`Self::default_short`]
+    /// instead.
     pub(crate) fn do_close_short(
         who: &T::AccountId,
         netuid: NetUid,
@@ -943,8 +944,8 @@ impl<T: Config> Pallet<T> {
                     });
                 }
             }
-            // Chain end (expiry / overdue retry): unchanged anti-squeeze of update 39.
-            // Fee-free buy-back; burn `cost − P`. Defaults do not reach this path.
+            // Chain end that fills: unchanged anti-squeeze of update 39. Fee-free
+            // buy-back; burn `cost − P`. Force settles / defaults do not reach this path.
             CloseBy::Chain => {
                 let tao = Self::burn_squeeze_gain(netuid, &subnet, cost, pos.proceeds);
                 if tao > 0 {

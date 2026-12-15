@@ -60,8 +60,8 @@
 //! - [`buy_longs`]: `open_buy_long`, `close_buy_long` and the default of a buying long;
 //! - [`interest`]: the debt index interest accrues on, the charges of a block and the
 //!   default of a short;
-//! - [`expiry`]: the ends of a block, the chain's full close of a short, the overdue short
-//!   it could not close, and the end of a long;
+//! - [`expiry`]: the ends of a block, the chain's full close of a short or its force settle
+//!   when the close cannot fill, and the end of a long;
 //! - [`schedule`]: the windows of the charges and of the ends, the coin that decides the
 //!   block a position fires at, and the walk that finds the positions that fire;
 //! - [`dissolution`]: the settlement of a dissolved subnet's positions;
@@ -378,8 +378,8 @@ pub mod pallet {
     /// interest charge and the window of its end. Every open position of a live subnet
     /// has one entry of the charge lane, in the window that ends at its `charge_by`, and
     /// one entry of the end lane of its side, in the set of its opening block, until the
-    /// chain has tried to end it: an overdue short and a long whose end was refused have
-    /// none, and their charges try again.
+    /// chain has ended it. A long whose end was refused has no end entry, and its charges
+    /// try its default again.
     ///
     /// The keys are stored as they are, so the map iterates a lane by window and a window
     /// by ticket: the place of the position on the circle for that window. The hook reads
@@ -454,13 +454,13 @@ pub mod pallet {
             tao: u64,
             rate_bps: u32,
         },
-        /// A short defaulted at a scheduled charge that left its collateral at zero with
-        /// interest still due. Its proceeds bought `alpha_bought` back for `tao_spent`, with
-        /// no swap fee; the alpha was burned, and `residual_alpha` moved to
-        /// `ResidualAlpha`. `tao_to_pool` is locked TAO the buy-back did not spend and that
-        /// went into the pool with no alpha out: what was left after all of `q` was bought
-        /// back, or all of it if the pool did not take the buy. A default refunds nothing
-        /// to the holder.
+        /// A short defaulted: at a scheduled charge that left its collateral at zero with
+        /// interest still due, or at its end block when the chain could not close it in
+        /// full. Its proceeds and remaining collateral bought `alpha_bought` back for
+        /// `tao_spent`, with no swap fee; a minted short burned the alpha and moved
+        /// `residual_alpha` to `ResidualAlpha`; a lift-funded short returned the alpha to
+        /// the pool. `tao_to_pool` is locked TAO the buy-back did not spend and that went
+        /// into the pool with no alpha out. A default refunds nothing to the holder.
         ShortDefaulted {
             who: T::AccountId,
             netuid: NetUid,
@@ -469,9 +469,11 @@ pub mod pallet {
             tao_to_pool: u64,
             residual_alpha: u64,
         },
-        /// A short reached its maximum duration and the chain closed it in full, at that
-        /// block or at a later retry: `alpha_bought`, all of its `q`, was bought back for
-        /// `tao_spent` with no swap fee and burned, and `refund` went back to the holder.
+        /// A short reached its maximum duration and the chain closed it in full:
+        /// `alpha_bought`, all of its `q`, was bought back for `tao_spent` with no swap fee
+        /// and burned (or returned for a lift-funded short), and `refund` went back to the
+        /// holder. When the full close cannot fill, the short is force-settled as a
+        /// [`ShortDefaulted`] in the same block instead.
         ShortExpired {
             who: T::AccountId,
             netuid: NetUid,
@@ -479,11 +481,6 @@ pub mod pallet {
             tao_spent: u64,
             refund: u64,
         },
-        /// A short reached its maximum duration and the chain could not close it in full.
-        /// It stays open and is overdue: it accrues at the rate cap from the next block,
-        /// and the chain tries the full close again after each of its scheduled charges,
-        /// until the close goes through or the short defaults.
-        ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the slow buy-back price used by the settlement. `paid` went into the subnet's pot
         /// and `refund` back to the holder. The settlement charged no interest.
@@ -665,9 +662,10 @@ pub mod pallet {
         },
         /// A short close burned pool TAO above what the short removed at open. On a
         /// holder's voluntary close, `tao` is the measured SubnetTAO excess after fees
-        /// (buy-back swap fees are not burned). On a chain end (expiry or overdue retry),
-        /// `tao` is `cost − P` of the fee-free buy-back (update 39). The holder's cost and
-        /// refund are unchanged either way.
+        /// (buy-back swap fees are not burned). On a chain end that closes in full, `tao` is
+        /// `cost − P` of the fee-free buy-back (update 39). The holder's cost and refund are
+        /// unchanged either way. A force settle at end (default) does not burn a squeeze
+        /// gain.
         ShortSqueezeBurned {
             who: T::AccountId,
             netuid: NetUid,
@@ -772,9 +770,10 @@ pub mod pallet {
         /// switch is on (`pool`): the checks of an open in this block read that record.
         /// Then adds this block to the debt index of every subnet with open positions, ends
         /// the positions whose end fires at this block (a short is closed in full or
-        /// becomes overdue, a long defaults) and runs the interest charges that fire at
-        /// this block (`schedule`). There is no per-block budget: every position the draw
-        /// picks, and every position left in a window that has ended, is processed here.
+        /// force-settled as a default, a long defaults) and runs the interest charges that
+        /// fire at this block (`schedule`). There is no per-block budget: every position
+        /// the draw picks, and every position left in a window that has ended, is processed
+        /// here.
         ///
         /// The weight is counted after the work, from what ran: the measured idle hook
         /// plus the measured parts that ran on top of it, each side by its own measurement

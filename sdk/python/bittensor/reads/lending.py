@@ -101,7 +101,6 @@ def _short_record(view, coldkey: str, info: dict) -> dict:
         "charge_by": int(position["charge_by"]),
         "ends_from": int(info["ends_from"]),
         "ends_by": int(info["ends_by"]),
-        "overdue": bool(position["overdue"]),
         "custody": str(info["custody"]),
     }
 
@@ -258,9 +257,9 @@ async def short_position(view, netuid: int, coldkey_ss58: str) -> Optional[dict]
     the block ahead of time. The chain does not end the short before `ends_from`.
     From that block to `ends_by`, at a random block, the chain closes the short in
     full with no price bound, if the locked TAO can pay for the whole buy-back. If
-    it cannot, the short stays open and `overdue` is true: the short then pays the
-    highest rate, and the chain tries the close again at each interest charge, until
-    the close goes through or the short defaults.
+    it cannot, the short is force-settled in that same block as a default: interest
+    is charged, the locked TAO buys back what it can, the rest of the alpha is
+    written off, and the position is removed.
     """
     info = await lending_runtime(view, api.LendingRuntimeApi.position, [coldkey_ss58, netuid])
     return _short_record(view, coldkey_ss58, info) if info else None

@@ -36,8 +36,17 @@
 //! valid snapshot. Mainnet only: no handling for intermediate/staged testnet states.
 //! The seed is idempotent and order-independent with v6: it only touches settle maps,
 //! never interest-base / DebtSums / cap books.
+//!
+//! Version 8 removes the overdue short state (Jacob, 2026-12-15). A short the chain cannot
+//! close in full at its end is force-settled in that block as a default; there is no
+//! overdue flag, rate-cap accrual, or retry-at-charge. Every short stored with the overdue
+//! field (layouts through v7) is rewritten without it. An overdue short on a live subnet
+//! is force-settled in the migration under the new rule (bounded by the count of overdue
+//! positions; settling at the next charge would need leftover overdue machinery). An
+//! overdue short on a dissolving subnet is only rewritten: the dissolution settles it.
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use codec::{Decode, Encode, MaxEncodedLen};
 #[cfg(feature = "try-runtime")]
 use frame_support::ensure;
@@ -60,7 +69,7 @@ use crate::{
 };
 
 /// The storage version this migration stores.
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 
 /// A short as stored before lift-funded shorts: every one was minted. Kept for decoding
 /// stored bytes. Every field is fixed-width, so its encoded length is its maximum.
@@ -76,19 +85,21 @@ struct LegacyPosition<BlockNumber> {
 }
 
 impl<BlockNumber> LegacyPosition<BlockNumber> {
-    fn minted(self) -> Position<BlockNumber> {
-        Position {
-            q: self.q,
-            proceeds: self.proceeds,
-            collateral: self.collateral,
-            opened_at: self.opened_at,
-            accrual: self.accrual,
-            charge_by: self.charge_by,
-            overdue: self.overdue,
-            kind: ShortKind::Mint,
-            lifted_tao: 0,
-            interest_base: None,
-        }
+    fn into_current(self) -> (Position<BlockNumber>, bool) {
+        (
+            Position {
+                q: self.q,
+                proceeds: self.proceeds,
+                collateral: self.collateral,
+                opened_at: self.opened_at,
+                accrual: self.accrual,
+                charge_by: self.charge_by,
+                kind: ShortKind::Mint,
+                lifted_tao: 0,
+                interest_base: None,
+            },
+            self.overdue,
+        )
     }
 }
 
@@ -110,54 +121,105 @@ struct PositionV5<BlockNumber> {
 
 impl<BlockNumber> PositionV5<BlockNumber> {
     /// The same short with no frozen base: it keeps accruing on its stored proceeds.
-    fn without_base(self) -> Position<BlockNumber> {
-        Position {
-            q: self.q,
-            proceeds: self.proceeds,
-            collateral: self.collateral,
-            opened_at: self.opened_at,
-            accrual: self.accrual,
-            charge_by: self.charge_by,
-            overdue: self.overdue,
-            kind: self.kind,
-            lifted_tao: self.lifted_tao,
-            interest_base: None,
-        }
+    fn into_current(self) -> (Position<BlockNumber>, bool) {
+        (
+            Position {
+                q: self.q,
+                proceeds: self.proceeds,
+                collateral: self.collateral,
+                opened_at: self.opened_at,
+                accrual: self.accrual,
+                charge_by: self.charge_by,
+                kind: self.kind,
+                lifted_tao: self.lifted_tao,
+                interest_base: None,
+            },
+            self.overdue,
+        )
     }
 }
 
-/// The current encoding of a stored short of an older layout, or `None` if it already has
-/// the current one.
+/// A short as stored from the frozen interest base (version 6) through version 7, with the
+/// overdue flag. Kept for decoding stored bytes.
+#[derive(Decode, Encode, MaxEncodedLen)]
+struct PositionV7<BlockNumber> {
+    q: u64,
+    proceeds: u64,
+    collateral: u64,
+    opened_at: BlockNumber,
+    accrual: Accrual,
+    charge_by: BlockNumber,
+    overdue: bool,
+    kind: ShortKind,
+    lifted_tao: u64,
+    interest_base: Option<u64>,
+}
+
+impl<BlockNumber> PositionV7<BlockNumber> {
+    fn into_current(self) -> (Position<BlockNumber>, bool) {
+        (
+            Position {
+                q: self.q,
+                proceeds: self.proceeds,
+                collateral: self.collateral,
+                opened_at: self.opened_at,
+                accrual: self.accrual,
+                charge_by: self.charge_by,
+                kind: self.kind,
+                lifted_tao: self.lifted_tao,
+                interest_base: self.interest_base,
+            },
+            self.overdue,
+        )
+    }
+}
+
+/// An older-layout short decoded to the current layout, with whether it was overdue, or
+/// `None` if the bytes are already the current layout.
 fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
     encoded: &[u8],
-) -> Option<Position<BlockNumber>> {
+) -> Option<(Position<BlockNumber>, bool)> {
     let len = encoded.len();
     if len == LegacyPosition::<BlockNumber>::max_encoded_len() {
         LegacyPosition::<BlockNumber>::decode(&mut &encoded[..])
             .ok()
-            .map(LegacyPosition::minted)
+            .map(LegacyPosition::into_current)
     } else if len == PositionV5::<BlockNumber>::max_encoded_len() {
         PositionV5::<BlockNumber>::decode(&mut &encoded[..])
             .ok()
-            .map(PositionV5::without_base)
+            .map(PositionV5::into_current)
+    } else if len == PositionV7::<BlockNumber>::max_encoded_len() {
+        PositionV7::<BlockNumber>::decode(&mut &encoded[..])
+            .ok()
+            .map(PositionV7::into_current)
     } else {
         None
     }
 }
 
-/// Migrates every short stored in an older layout: one from before lift-funded shorts to a
-/// minted short with no lifted TAO, and every one to the current layout with no frozen
-/// interest base. Returns the positions read and the positions rewritten.
+/// Migrates every short of an older layout to the current one (no overdue field). An
+/// overdue short on a live subnet is force-settled under the new end rule. Returns the
+/// positions read and the positions rewritten (settlements count as writes of their own).
 fn migrate_positions<T: Config>() -> (u64, u64) {
     let mut read: u64 = 0;
     let mut written: u64 = 0;
-    for (netuid, who) in Positions::<T>::iter_keys() {
+    let now = frame_system::Pallet::<T>::block_number();
+    let lending = LendingParamsStore::<T>::get();
+    // Collect first: force settle mutates Positions while we walk.
+    let keys: Vec<_> = Positions::<T>::iter_keys().collect();
+    for (netuid, who) in keys {
         read = read.saturating_add(1);
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        if let Some(pos) = upgraded::<BlockNumberFor<T>>(&encoded) {
+        let Some((pos, overdue)) = upgraded::<BlockNumberFor<T>>(&encoded) else {
+            continue;
+        };
+        if overdue && !Pallet::<T>::is_dissolving(netuid) {
+            Pallet::<T>::force_settle_short(netuid, &who, pos, now, &lending);
+            written = written.saturating_add(1);
+        } else {
             Positions::<T>::insert(netuid, &who, pos);
             written = written.saturating_add(1);
         }
@@ -285,11 +347,11 @@ pub struct Before {
 /// The storage item of the per-block work budgets, removed with the budgets.
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
-/// Initializes missing groups, marks every short of the old layout minted, moves every
-/// short to the current layout, fills [`ShortLiftTotal`] and [`ShortCapPrincipalTotal`]
-/// from open shorts, backfills schedule tickets, and seeds settle averages for every
-/// trading subnet. Existing parameter values and valid settle snapshots stay unchanged.
-/// Repeated upgrades change nothing once storage matches.
+/// Initializes missing groups, migrates every short to the current layout (no overdue
+/// field; overdue shorts on live subnets are force-settled), fills [`ShortLiftTotal`] and
+/// [`ShortCapPrincipalTotal`] from open shorts, backfills schedule tickets, and seeds
+/// settle averages for every trading subnet. Existing parameter values and valid settle
+/// snapshots stay unchanged. Repeated upgrades change nothing once storage matches.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     let mut reads: u64 = 0;
@@ -387,9 +449,10 @@ pub fn before<T: Config>() -> Before {
     }
 }
 
-/// Every stored short, keyed by its raw storage key, with the encoding it must have after
-/// the upgrade: an old-layout short as a minted one, a short of an older layout with no
-/// frozen interest base, anything else unchanged.
+/// Every stored short that must remain after the upgrade, keyed by its raw storage key,
+/// with the encoding it must have: an older layout rewritten without the overdue field, a
+/// current layout unchanged. An overdue short on a live subnet is force-settled and is
+/// not listed: its key must be gone after the upgrade.
 #[cfg(feature = "try-runtime")]
 fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
     let mut out = alloc::vec::Vec::new();
@@ -398,10 +461,13 @@ fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, allo
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        let expected = upgraded::<BlockNumberFor<T>>(&encoded)
-            .map(|pos| pos.encode())
-            .unwrap_or(encoded);
-        out.push((key, expected));
+        match upgraded::<BlockNumberFor<T>>(&encoded) {
+            Some((_, overdue)) if overdue && !Pallet::<T>::is_dissolving(netuid) => {
+                // Force-settled in the migration: the key must not remain.
+            }
+            Some((pos, _)) => out.push((key, pos.encode())),
+            None => out.push((key, encoded)),
+        }
     }
     out.sort();
     out
@@ -473,7 +539,7 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     );
     ensure!(
         expected_positions::<T>() == before.positions,
-        "lending: the position migration did not turn every old short into a minted one"
+        "lending: the position migration did not rewrite or settle every old short as expected"
     );
     for (_, _, pos) in Positions::<T>::iter() {
         ensure!(

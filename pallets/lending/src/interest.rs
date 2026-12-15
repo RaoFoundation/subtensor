@@ -37,17 +37,14 @@
 //! charge its next one is in the next window. A change of the interval applies from each
 //! position's next charge.
 //!
-//! An overdue short (`expiry`) accrues at the rate cap. Each of its scheduled charges that
-//! it can pay is followed by the chain's full close of it, tried again. If that close goes
-//! through, the short has ended; if not, the short waits for its next charge.
-//!
-//! The default. A scheduled charge is the only place a short defaults: when it leaves the
-//! collateral at zero with interest still due. No price defaults a short. The proceeds buy
-//! the minted alpha back, up to `q`, with no swap fee, and the alpha bought is burned; what
-//! the proceeds could not buy moves to `ResidualAlpha`; the unpaid interest is forgiven.
-//! TAO the buy did not spend goes into the pool: what is left when the proceeds bought all
-//! of `q`, what one buy could not take, or all of it when the pool did not take the buy.
-//! Nothing goes back to the holder at a default. A close never defaults a position.
+//! The default. A short defaults in two places: a scheduled charge that leaves the
+//! collateral at zero with interest still due, and an end-block force settle when the
+//! chain cannot close the short in full (`expiry`). No price alone defaults a short. The
+//! proceeds and remaining collateral buy the alpha back, up to `q`, with no swap fee; a
+//! minted short burns what it bought and moves the rest of `q` to `ResidualAlpha`; a
+//! lift-funded short returns the bought alpha and its lifted TAO to the pool. The unpaid
+//! interest is forgiven. TAO the buy did not spend goes into the pool. Nothing goes back
+//! to the holder at a default. A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no charge and no default: its entry is
 //! dropped when it fires and the dissolution settles the position. That settlement
@@ -203,20 +200,16 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The weight of `count` scheduled charges of shorts. A charge burns interest and is
-    /// scheduled again, or defaults the short. A charge of an overdue short that does not
-    /// default is followed by the chain's full close of it, which goes through or is rolled
-    /// back. The weight is the larger of the two measurements for that many shorts, each
-    /// the heaviest way of its kind (a default; a charge and then a close that goes
-    /// through), so it covers any mix.
+    /// scheduled again, or defaults the short. The weight is the charge measurement for
+    /// that many shorts (the heaviest way: a default).
     #[must_use]
     pub fn short_charges_weight(count: u32) -> Weight {
         <T as Config>::WeightInfo::charge_due(count)
-            .max(<T as Config>::WeightInfo::charge_due_overdue(count))
     }
 
     /// The weight of `count` expiries of shorts. An expiry closes the short in full, or
-    /// its close is rolled back and the short is charged and becomes overdue. The weight is
-    /// the larger of the two measurements for that many shorts, so it covers any mix.
+    /// force-settles it as a default when the full close cannot fill. The weight is the
+    /// larger of the two measurements for that many shorts, so it covers any mix.
     #[must_use]
     pub fn short_expiries_weight(count: u32) -> Weight {
         <T as Config>::WeightInfo::expire_shorts(count)
@@ -280,9 +273,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Charges one short whose charge was just taken, and schedules its next charge or
-    /// defaults it. An overdue short that paid its charge is then closed in full, if the
-    /// chain's close of it goes through now. Returns whether it defaulted. Nothing here can
-    /// fail.
+    /// defaults it. Returns whether it defaulted. Nothing here can fail.
     pub(crate) fn charge_due(
         netuid: NetUid,
         who: &T::AccountId,
@@ -306,28 +297,26 @@ impl<T: Config> Pallet<T> {
         pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         Positions::<T>::insert(netuid, who, pos);
         Self::schedule_charge(Side::Short, netuid, who, pos.charge_by);
-        if pos.overdue {
-            // The short is stored with its charge paid and its next one scheduled. A close
-            // that goes through removes both; one that fails leaves them.
-            Self::retry_close(netuid, who);
-        }
         false
     }
 
-    /// Defaults a short whose scheduled charge left its collateral at zero with interest
-    /// still due: buys back what its proceeds can, up to `q` ([`Self::buy_back`]), burns
-    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. A lift-funded
-    /// short puts what it bought back into the pool's reserve instead, has no residual,
-    /// and its lifted TAO goes into the pool. TAO the
-    /// buy-back did not spend goes into the pool, and the holder gets nothing. The unpaid
-    /// interest is forgiven with it.
-    fn default_short(
+    /// Defaults a short: buys back what its proceeds and remaining collateral can, up to
+    /// `q` ([`Self::buy_back`]), burns it (minted) or returns it to the pool (lift-funded),
+    /// moves the rest of `q` to `ResidualAlpha` for a minted short, and removes the
+    /// position. A lift-funded short has no residual and its lifted TAO goes into the pool.
+    /// TAO the buy-back did not spend goes into the pool, and the holder gets nothing. The
+    /// unpaid interest is forgiven with it.
+    ///
+    /// Called when a scheduled charge left collateral at zero with interest still due, and
+    /// when an end-block full close could not fill ([`Self::force_settle_short`]).
+    pub(crate) fn default_short(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
     ) {
-        let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
+        let funds = pos.proceeds.saturating_add(pos.collateral);
+        let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
         let residual_alpha = match pos.kind {

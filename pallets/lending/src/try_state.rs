@@ -286,11 +286,9 @@ impl<T: Config> Pallet<T> {
                 sums.covers(&pos.accrual.seen),
                 "a position has accrued past its subnet's debt sums"
             );
-            // An overdue short can carry interest its collateral could not pay at its
-            // expiry: its next scheduled charge defaults it.
             ensure!(
-                pos.overdue || !(pos.collateral == 0 && pos.accrual.due > 0),
-                "8: a position that is not overdue has no collateral and interest due"
+                !(pos.collateral == 0 && pos.accrual.due > 0),
+                "8: no open position has no collateral and interest due"
             );
             ensure!(
                 pos.accrual.remainder < ACCRUAL_DEN,
@@ -311,11 +309,10 @@ impl<T: Config> Pallet<T> {
     /// schedule: every open position of a live subnet has its end scheduled in the set of
     /// its opening block, so the hook ends every position that has reached its maximum
     /// duration, and has exactly one charge scheduled, in the window that ends at its
-    /// `charge_by`. An overdue short is the exception: the hook has taken its end, and its
-    /// charges retry its close. A position of a subnet being dissolved may have lost
-    /// either entry: the dissolution settles it. No entry of the schedule is stale, each
-    /// is at the place of its position's ticket, and `HolderPositions` and
-    /// `TotalPositions` list exactly the open positions.
+    /// `charge_by`. A position of a subnet being dissolved may have lost either entry: the
+    /// dissolution settles it. No entry of the schedule is stale, each is at the place of
+    /// its position's ticket, and `HolderPositions` and `TotalPositions` list exactly the
+    /// open positions.
     fn check_indexes() -> Result<(), TryRuntimeError> {
         // The last block of the charge window and the opening block of an open position.
         let blocks = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
@@ -360,34 +357,16 @@ impl<T: Config> Pallet<T> {
                 "10: ticket lookup without a schedule entry"
             );
         }
-        let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
-            (
-                Side::Short,
-                netuid,
-                who,
-                pos.charge_by,
-                pos.opened_at,
-                pos.overdue,
-            )
-        });
-        let longs = LongPositions::<T>::iter().map(|(netuid, who, pos)| {
-            (Side::Long, netuid, who, pos.charge_by, pos.opened_at, false)
-        });
+        let shorts = Positions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_by, pos.opened_at));
+        let longs = LongPositions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_by, pos.opened_at));
         let buy_longs = BuyLongPositions::<T>::iter().map(|(netuid, who, pos)| {
-            (
-                Side::BuyLong,
-                netuid,
-                who,
-                pos.charge_by,
-                pos.opened_at,
-                false,
-            )
+            (Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at)
         });
         let now = frame_system::Pallet::<T>::block_number();
         let mut open = 0u32;
-        for (side, netuid, who, charge_by, opened_at, overdue) in
-            shorts.chain(longs).chain(buy_longs)
-        {
+        for (side, netuid, who, charge_by, opened_at) in shorts.chain(longs).chain(buy_longs) {
             open = open.saturating_add(1);
             ensure!(
                 HolderPositions::<T>::get(&who).contains(&(side, netuid)),
@@ -404,14 +383,7 @@ impl<T: Config> Pallet<T> {
             // A long whose end was refused has left the schedule and is past its maximum
             // duration: its charges try its default again.
             let refused = side != Side::Short && Self::long_is_due(opened_at, now);
-            ensure!(
-                overdue || indexed || refused,
-                "10: position with no scheduled end"
-            );
-            ensure!(
-                !(overdue && indexed),
-                "10: an overdue short has a scheduled end"
-            );
+            ensure!(indexed || refused, "10: position with no scheduled end");
         }
         let mut listed = 0u32;
         for (who, held) in HolderPositions::<T>::iter() {
