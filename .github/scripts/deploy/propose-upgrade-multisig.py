@@ -17,7 +17,7 @@ from bittensor import Client, calls, constants, storage
 from bittensor.pq_migration import ss58_decode
 from bittensor.sp_core import CRYPTO_SR25519, Keypair
 
-from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
+from deploy_signer import _optional_query, fail, require_seed, resolve_signer, submit_and_watch
 
 
 def _proxy_type_name(raw_proxy_type: Any) -> str:
@@ -42,10 +42,20 @@ async def main() -> None:
     try:
         ci_address = Keypair.create_from_uri(seed, CRYPTO_SR25519).ss58_address
     except Exception:
-        fail("CI_SEED is not a valid classical sr25519 seed or URI")
-    print(f"CI key address (fee payer + multisig depositor): {ci_address}")
+        ci_address = ""
+    # An independently generated PQ mnemonic does not derive the CI account, so
+    # the public MAINNET_CI_ADDRESS names it once that account is PQ-bound.
+    configured_address = os.environ.get("MAINNET_CI_ADDRESS", "").strip()
 
     async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:
+        if configured_address and configured_address != ci_address:
+            bound = await _optional_query(client, storage.PqKeys.PqKeyOf, [configured_address])
+            if bound is not None:
+                ci_address = configured_address
+        if not ci_address:
+            fail("CI_SEED is not a valid classical sr25519 seed or URI")
+        print(f"CI key address (fee payer + multisig depositor): {ci_address}")
+
         signer, _mode = await resolve_signer(
             client,
             ci_address,
