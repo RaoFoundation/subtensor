@@ -141,6 +141,10 @@ class IntentPreflight:
     registration_sponsorship: RegistrationSponsorship | None = None
     # The composed call establishes a protected account, including derived accounts.
     account_registration: bool = False
+    # The chain error behind a hard stop in ``blocks``, when a chain quote
+    # refused the operation: the error the call itself would fail with. The
+    # CLI prints it as the chain error (code, explanation, next step).
+    chain_error: Optional[Exception] = None
 
 
 @dataclass
@@ -317,6 +321,13 @@ class Intent(ABC):
         """
         return None
 
+    def origin_spend(self) -> Spend:
+        """The part of :meth:`spend` paid by the signer's own dispatch origin.
+
+        Calls that dispatch as another account (a multisig) spend nothing here.
+        """
+        return self.spend()
+
     def touches_netuids(self) -> list[int]:
         """Every netuid this intent acts on, for policy allowlists.
 
@@ -381,6 +392,16 @@ class Intent(ABC):
         unknown = set(args) - allowed - {"op"}
         if unknown:
             raise ValueError(f"Unknown arguments for {cls.op}: {sorted(unknown)}")
+        missing = [
+            f.name
+            for f in fields(cls)
+            if f.init
+            and f.default is MISSING
+            and f.default_factory is MISSING
+            and f.name not in args
+        ]
+        if missing:
+            raise ValueError(f"Missing arguments for {cls.op}: {missing}")
         return cls(**{k: v for k, v in args.items() if k in allowed})
 
     @classmethod

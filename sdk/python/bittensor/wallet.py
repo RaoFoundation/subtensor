@@ -93,6 +93,13 @@ def _keyfile_inode(path: Path) -> tuple[int, int] | None:
     return current.st_dev, current.st_ino
 
 
+def check_path_name(name: str, what: str) -> str:
+    """Reject a name that would leave its directory once joined onto a path."""
+    if not name or name == ".." or Path(name).name != name:
+        raise ValueError(f"invalid {what} {name!r}: expected a plain name without path separators")
+    return name
+
+
 def _seed_bytes(seed: str | bytes) -> bytes:
     if isinstance(seed, bytes):
         return seed
@@ -159,9 +166,9 @@ class Wallet:
                     f"invalid wallet name {compound!r}: expected 'wallet/hotkey' "
                     "with exactly one slash and both parts non-empty"
                 )
-        self.name = name
+        self.name = check_path_name(name, "wallet name")
         self.path = path
-        self.hotkey_str = hotkey
+        self.hotkey_str = check_path_name(hotkey, "hotkey name")
         self._coldkey: Keypair | None = None
         self._coldkeypub: Keypair | None = None
         self._hotkey: Keypair | None = None

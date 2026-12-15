@@ -392,8 +392,16 @@ class RootRegister(Intent):
             "auto-childkey to every subnet owner unless opted out",
         ]
 
+    def spend(self) -> Spend:
+        # Burns the demand-priced root registration cost, known only at execution.
+        return UNBOUNDED
+
     def touches_netuids(self) -> list[int]:
         return [0]
+
+    def affects_all_subnets(self) -> bool:
+        # Registration auto-childkeys the hotkey to every subnet owner.
+        return True
 
 
 class _RootClaimIntent(Intent):

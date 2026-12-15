@@ -116,15 +116,17 @@ constraint:
 
 | Error | Rule |
 | --- | --- |
-| `BurnRecycleEmissionAboveMaximum` | burn + recycle > 33% |
 | `OwnerEmissionAboveMaximum` | owner > 33% |
 | `LeasedSubnetOwnerCutBelowMinimum` | lease-created subnet with owner < 18% |
 | `ValidatorEmissionAboveMaximum` | validator > 50% |
 | `ValidatorEmissionTooLowToPreserveRoot` | validator ≤ root's live baseline share, so alpha validators would get nothing (see below) |
-| `MinerEmissionBelowMinimum` | miner < 33% |
 | `EmissionWeightsDoNotSumToOne` | the five slots and the subnet's gamma shares do not sum to exactly `u64::MAX` |
 | `EmissionWeightsNotSettableOnRoot` | netuid 0 has no alpha emission to divide |
 | `EmissionWeightIndexOutOfRange` / `EmissionWeightIndexDuplicated` / `EmissionWeightsLengthMismatch` | malformed `uids` / `values` |
+
+`BurnRecycleEmissionAboveMaximum` and `MinerEmissionBelowMinimum` are deprecated
+and no longer raised: burn, recycle and miner may take any share so teams can
+burn miner emission (including by weighting to the owner key).
 
 Callers: the subnet owner coldkey, or root. Both obey every rule including
 the lease floor, and both respect the admin freeze window. Because the slots

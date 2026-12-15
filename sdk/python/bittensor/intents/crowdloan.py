@@ -88,17 +88,20 @@ class CreateCrowdloan(Intent):
             raise ValueError("provide exactly one of target_ss58 or call")
         if has_burned_registration(self.call or {}):
             raise ValueError("Crowdloan finalization cannot include burned registration")
+        self._inner = None
+        if self.call:
+            args = dict(self.call)
+            op = args.pop("op", None)
+            if not op:
+                raise ValueError("crowdloan 'call' needs an 'op' key")
+            self._inner = build_intent(op, args)
         self.deposit_tao = tao_amount(self.deposit_tao)
         self.min_contribution_tao = tao_amount(self.min_contribution_tao)
         self.cap_tao = tao_amount(self.cap_tao)
 
     async def build(self, substrate, wallet: Any):
         inner = None
-        if self.call:
-            args = dict(self.call)
-            op = args.pop("op", None)
-            if not op:
-                raise ValueError("crowdloan 'call' needs an 'op' key")
+        if self._inner is not None:
             from ..executor import _compose_nested_intent_call, _OriginView
             from ..receiving import account_for_read
             from ..signing import public_view
@@ -113,7 +116,7 @@ class CreateCrowdloan(Intent):
             # Creation stores this call; it does not dispatch it under the
             # current origin's batch filter. Its guards execute on finalization.
             inner, _ = await _compose_nested_intent_call(
-                substrate, build_intent(op, args), origin, wrapper="crowdloan"
+                substrate, self._inner, origin, wrapper="crowdloan"
             )
         return await substrate.compose(
             calls.Crowdloan.create(
@@ -130,7 +133,17 @@ class CreateCrowdloan(Intent):
         return f"create crowdloan (cap {self.cap_tao}, deposit {self.deposit_tao}, end {self.end})"
 
     def spend(self) -> Spend:
-        return self.deposit_tao
+        # The finalize call dispatches as the creator, so its spend counts too.
+        inner = self._inner.spend() if self._inner is not None else None
+        if inner is UNBOUNDED:
+            return UNBOUNDED
+        return self.deposit_tao if inner is None else self.deposit_tao + inner
+
+    def touches_netuids(self) -> list[int]:
+        return self._inner.touches_netuids() if self._inner is not None else []
+
+    def affects_all_subnets(self) -> bool:
+        return self._inner is not None and self._inner.affects_all_subnets()
 
 
 @register

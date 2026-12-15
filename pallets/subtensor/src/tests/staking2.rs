@@ -913,7 +913,8 @@ fn test_disassociate_hotkey_invalidates_incoming_pending_child_delegation() {
         let netuid = add_dynamic_network(&U256::from(6), &U256::from(7));
         SubtokenEnabled::<Test>::insert(netuid, true);
         StakeThreshold::<Test>::put(0);
-        PendingChildKeyCooldown::<Test>::put(10);
+        // Short tempo so the test timeline can activate pending children quickly.
+        SubtensorModule::set_tempo_unchecked(netuid, 10);
         register_ok_neuron(netuid, parent_hot, parent_cold, 0);
         assert_ok!(SubtensorModule::try_associate_hotkey(
             RuntimeOrigin::signed(old_owner),
@@ -995,7 +996,8 @@ fn test_child_swap_hotkey_does_not_bypass_disassociation_invalidation() {
         let netuid = add_dynamic_network(&U256::from(9), &U256::from(10));
         SubtokenEnabled::<Test>::insert(netuid, true);
         StakeThreshold::<Test>::put(0);
-        PendingChildKeyCooldown::<Test>::put(10);
+        // Short tempo so the test timeline can activate pending children quickly.
+        SubtensorModule::set_tempo_unchecked(netuid, 10);
         register_ok_neuron(netuid, parent_hot, parent_cold, 0);
         register_ok_neuron(netuid, fresh_parent_hot, fresh_parent_cold, 0);
         assert_ok!(SubtensorModule::try_associate_hotkey(
@@ -1095,7 +1097,8 @@ fn test_parent_swap_hotkey_preserves_valid_and_drops_stale_pending_delegations()
         let netuid = add_dynamic_network(&U256::from(10), &U256::from(11));
         SubtokenEnabled::<Test>::insert(netuid, true);
         StakeThreshold::<Test>::put(0);
-        PendingChildKeyCooldown::<Test>::put(10);
+        // Short tempo so the test timeline can activate pending children quickly.
+        SubtensorModule::set_tempo_unchecked(netuid, 10);
         register_ok_neuron(netuid, parent_old, parent_cold, 0);
         register_ok_neuron(netuid, stale_parent_old, parent_cold, 0);
         assert_ok!(SubtensorModule::try_associate_hotkey(

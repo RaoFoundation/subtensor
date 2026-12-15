@@ -10,7 +10,7 @@ use scale_info::{form::PortableForm, TypeDef, Variant};
 use sp_core::hashing::blake2_256;
 
 use crate::codec::decode::{compact_u128, Cursor};
-use crate::codec::encode::compact;
+use crate::codec::encode::{calculated_period, compact};
 use crate::codec::value::Value;
 use crate::error::CoreError;
 use crate::keys::{is_hashed_crypto, ss58_from_public};
@@ -728,7 +728,7 @@ impl Runtime {
 
 /// The block at which a mortal era starts (cyscale's `Era.birth`).
 pub fn era_birth(period: u64, current: u64) -> u64 {
-    let calculated = period.next_power_of_two().clamp(4, 1 << 16);
+    let calculated = calculated_period(period);
     let quantize_factor = (calculated >> 12).max(1);
     let phase = (current % calculated) / quantize_factor * quantize_factor;
     (current.max(phase) - phase) / calculated * calculated + phase

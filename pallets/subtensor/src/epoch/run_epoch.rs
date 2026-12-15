@@ -1847,38 +1847,54 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    pub fn do_reset_bonds(
-        netuid_index: NetUidStorageIndex,
-        account_id: &T::AccountId,
-    ) -> Result<(), DispatchError> {
-        let (netuid, _) = Self::get_netuid_and_subid(netuid_index).unwrap_or_default();
+    /// Worst-case weight of resetting one hotkey's bonds across all mechanisms of a Yuma subnet.
+    pub fn reset_bonds_weight() -> Weight {
+        let max_rows = u64::from(Self::epoch_uid_budget(EpochConsensus::Yuma));
+        // Reads: BondsResetOn, SubnetEpochConsensus, Uids, MechanismCountCurrent, SubnetworkN,
+        // plus at most one Bonds lookup per (mechanism, uid) within the Yuma UID budget.
+        // Writes: at most one per row.
+        T::DbWeight::get().reads_writes(5u64.saturating_add(max_rows), max_rows)
+    }
 
-        // check bonds reset enabled for this subnet
-        let bonds_reset_enabled: bool = Self::get_bonds_reset(netuid);
-        if !bonds_reset_enabled {
-            return Ok(());
+    /// Removes `account_id`'s bonds on a Yuma subnet with bonds reset enabled and returns
+    /// the weight consumed, at most [`Self::reset_bonds_weight`].
+    pub fn reset_bonds_for_subnet(netuid: NetUid, account_id: &T::AccountId) -> Weight {
+        let db = T::DbWeight::get();
+        if !Self::get_bonds_reset(netuid)
+            || Self::get_epoch_consensus(netuid) != EpochConsensus::Yuma
+        {
+            return db.reads(2);
         }
-
-        if let Ok(uid) = Self::get_uid_for_net_and_hotkey(netuid, account_id) {
-            for (i, bonds_vec) in Bonds::<T>::iter_prefix(netuid_index) {
-                Bonds::<T>::insert(
-                    netuid_index,
-                    i,
-                    bonds_vec
-                        .clone()
-                        .iter()
-                        .filter(|(j, _)| *j != uid)
-                        .collect::<Vec<&(u16, u16)>>(),
-                );
-            }
-            log::debug!("Reset bonds for {account_id:?}, netuid {netuid:?}");
-        } else {
+        let Ok(uid) = Self::get_uid_for_net_and_hotkey(netuid, account_id) else {
             log::warn!(
                 "Uid not found for {account_id:?}, netuid {netuid:?} - skipping bonds reset"
             );
+            return db.reads(3);
+        };
+        let n = Self::get_subnetwork_n(netuid);
+        let mechanism_count = u8::from(Self::get_current_mechanism_count(netuid));
+        let mut reads = 5u64;
+        let mut writes = 0u64;
+        for mecid in 0..mechanism_count {
+            let netuid_index = Self::get_mechanism_storage_index(netuid, mecid.into());
+            for i in 0..n {
+                reads = reads.saturating_add(1);
+                if let Ok(mut bonds_vec) = Bonds::<T>::try_get(netuid_index, i) {
+                    let before = bonds_vec.len();
+                    bonds_vec.retain(|(j, _)| *j != uid);
+                    if bonds_vec.len() != before {
+                        writes = writes.saturating_add(1);
+                        if bonds_vec.is_empty() {
+                            Bonds::<T>::remove(netuid_index, i);
+                        } else {
+                            Bonds::<T>::insert(netuid_index, i, bonds_vec);
+                        }
+                    }
+                }
+            }
         }
-
-        Ok(())
+        log::debug!("Reset bonds for {account_id:?}, netuid {netuid:?}");
+        db.reads_writes(reads, writes)
     }
 
     /// This function ensures major assumptions made by epoch function:

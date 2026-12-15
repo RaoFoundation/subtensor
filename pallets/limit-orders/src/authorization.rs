@@ -9,6 +9,7 @@ use frame_support::{
     transactional,
 };
 use sp_runtime::traits::Zero;
+use subtensor_runtime_common::small_order::is_small_order_ed25519_encoding;
 
 pub const ORDER_ID_DOMAIN: &[u8] = b"bittensor/ms/v2/order-id";
 /// Bound account-approved entries independently of legacy batching.
@@ -95,7 +96,12 @@ impl OrderSignature {
     pub fn verify(&self, message: &[u8], signer: &AccountId32) -> bool {
         use sp_runtime::{MultiSignature, traits::Verify};
         let signature = match self {
-            Self::Ed25519(signature) => MultiSignature::Ed25519(*signature),
+            Self::Ed25519(signature) => {
+                if is_small_order_ed25519_encoding(signer.as_ref()) {
+                    return false;
+                }
+                MultiSignature::Ed25519(*signature)
+            }
             Self::Sr25519(signature) => MultiSignature::Sr25519(*signature),
             Self::Ecdsa(signature) => MultiSignature::Ecdsa(*signature),
             Self::AccountApproved => return false,
@@ -397,8 +403,12 @@ impl<T: Config> Pallet<T> {
         price: substrate_fixed::types::U64F64,
         relayer: &AccountId32,
     ) -> Result<(u64, Option<H256>), sp_runtime::DispatchError> {
-        use frame_support::traits::Get;
+        use frame_support::traits::{Contains, Get};
         ensure!(!order.netuid.is_root(), Error::<T>::RootNetUidNotAllowed);
+        ensure!(
+            T::AuthenticatedOrderSignerFilter::contains(&order.signer),
+            Error::<T>::OrderSignerFrozen
+        );
         ensure!(
             order.chain_id == T::ChainId::get(),
             Error::<T>::ChainIdMismatch

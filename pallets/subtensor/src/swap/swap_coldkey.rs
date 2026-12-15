@@ -134,6 +134,8 @@ impl<T: Config> Pallet<T> {
             Self::coldkey_swap_max_work(),
             0,
         )
+        // The lending re-key, at its bound.
+        .saturating_add(T::Lending::coldkey_swap_weight())
     }
 
     /// Post-dispatch weight of `swap_coldkey`.
@@ -143,6 +145,8 @@ impl<T: Config> Pallet<T> {
             work,
             TotalNetworks::<T>::get(),
         )
+        // The lending re-key, at its bound.
+        .saturating_add(T::Lending::coldkey_swap_weight())
     }
 
     /// Stake positions the swap has to move, plus the combined hotkey set of source and
@@ -415,13 +419,20 @@ impl<T: Config> Pallet<T> {
         if Self::hotkey_account_exists(new_coldkey) {
             return Err((precheck(), Error::<T>::NewColdKeyIsHotkey));
         }
+        // A destination that holds any open lending position is refused here, read-only.
+        if !T::Lending::coldkey_swap_destination_ok(old_coldkey, new_coldkey) {
+            return Err((
+                precheck().saturating_add(T::Lending::coldkey_swap_admission_weight()),
+                Error::<T>::ColdkeySwapDestinationHasLendingPositions,
+            ));
+        }
         // Blocking locks on the destination (locked mass or residual conviction
-        // above dust) cannot be merged safely with source locks, and swap
-        // admission must stay read-only w.r.t. the destination — the source
-        // can name any coldkey here. Bound the walk to the swap's
-        // weight envelope. Fully exhausted dust rows are purged later inside
-        // `swap_coldkey_locks` only. Retain the scanned count on every path so
-        // later admission failures still charge this work.
+        // above dust) cannot be merged safely with source locks, and the check
+        // must stay read-only w.r.t. the destination — the caller can name any
+        // coldkey here. Bound the walk to the swap weight envelope. Fully
+        // exhausted dust rows are purged later inside `swap_coldkey_locks` only.
+        // Retain the scanned count on every path so later admission failures
+        // still charge this work.
         let dest_locks = match Self::ensure_no_active_locks_for_swap(new_coldkey) {
             Ok(scanned) => scanned,
             Err(error) => {
@@ -593,6 +604,14 @@ impl<T: Config> Pallet<T> {
         }
         with_transaction(|| {
             let result = (|| -> DispatchResult {
+                // Lending: every position of `old_coldkey`, with its interest schedule, its
+                // expiry entry and its custody, follows it to `new_coldkey`. If `new_coldkey`
+                // holds any open lending position, the hook moves nothing and fails, and this
+                // transaction rolls the whole swap back: nothing moves. Its weight is the
+                // bound the dispatch declares (`T::Lending::coldkey_swap_weight`).
+                T::Lending::on_coldkey_swap(old_coldkey, new_coldkey)
+                    .map_err(|_| Error::<T>::ColdkeySwapDestinationHasLendingPositions)?;
+
                 // Decide which destination policies to preserve before moving any state.
                 let saved_dest_flags = AccountFlags::<T>::get(new_coldkey);
                 let saved_source_flags = AccountFlags::<T>::get(old_coldkey);

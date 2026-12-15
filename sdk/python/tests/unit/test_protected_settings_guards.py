@@ -128,3 +128,27 @@ def test_dry_run_unknown_announcement_does_not_create_local_queue(revocation_set
     assert error.value.exit_code == 2
     assert pa.protected_path().read_bytes() == before
     assert not ann.announcements_path().exists()
+
+
+def test_allow_key_missing_wallet_reports_allow_key_flag(tmp_path):
+    from types import SimpleNamespace
+
+    from bittensor.cli.context import AppContext
+
+    errors = []
+    output = SimpleNamespace(
+        messages=[],
+        errors=errors,
+        message=lambda *_a, **_k: None,
+        error=lambda msg, **_k: errors.append(msg),
+        name_address=lambda *_a, **_k: None,
+        classify_address=lambda *_a, **_k: None,
+    )
+    ctx = AppContext("test", "owner", None, str(tmp_path), True, False, output)
+    with pytest.raises(typer.Exit) as exc:
+        protected.run_protect(
+            ctx, delay_raw=None, allow=[], disallow=[], allow_key="no-such-wallet"
+        )
+    assert exc.value.exit_code == 1
+    assert "--allow-key" in errors[-1]
+    assert "--coldkey" not in errors[-1]

@@ -186,7 +186,10 @@ pub fn add_network_disable_subtoken(netuid: NetUid, tempo: u16, _modality: u16) 
 pub fn add_dynamic_network(hotkey: &U256, coldkey: &U256) -> NetUid {
     let netuid = SubtensorModule::get_next_netuid();
     let lock_cost = SubtensorModule::get_network_lock_cost();
-    add_balance_to_coldkey_account(coldkey, ExistentialDeposit::get().saturating_add(lock_cost.into()));
+    add_balance_to_coldkey_account(
+        coldkey,
+        ExistentialDeposit::get().saturating_add(lock_cost.into()),
+    );
     TotalIssuance::<Test>::mutate(|total_issuance| {
         *total_issuance = total_issuance.saturating_add(lock_cost);
     });
@@ -205,7 +208,10 @@ pub fn add_dynamic_network(hotkey: &U256, coldkey: &U256) -> NetUid {
 pub fn add_dynamic_network_without_emission_block(hotkey: &U256, coldkey: &U256) -> NetUid {
     let netuid = SubtensorModule::get_next_netuid();
     let lock_cost = SubtensorModule::get_network_lock_cost();
-    add_balance_to_coldkey_account(coldkey, ExistentialDeposit::get().saturating_add(lock_cost.into()));
+    add_balance_to_coldkey_account(
+        coldkey,
+        ExistentialDeposit::get().saturating_add(lock_cost.into()),
+    );
     TotalIssuance::<Test>::mutate(|total_issuance| {
         *total_issuance = total_issuance.saturating_add(lock_cost);
     });
@@ -237,8 +243,10 @@ pub fn setup_neuron_with_stake(netuid: NetUid, hotkey: U256, coldkey: U256, stak
 }
 
 pub fn wait_set_pending_children_cooldown(netuid: NetUid) {
-    let cooldown = DefaultPendingCooldown::<Test>::get();
-    step_block(cooldown as u16); // Wait for cooldown to pass
+    // Delay is min(PendingChildKeyCooldown, tempo); advance past the cool-down block.
+    let delay =
+        PendingChildKeyCooldown::<Test>::get().min(u64::from(SubtensorModule::get_tempo(netuid)));
+    step_block((delay as u16).saturating_add(1)); // Wait for cooldown to pass
     step_epochs(1, netuid); // Run next epoch
 }
 
@@ -276,8 +284,8 @@ pub fn mock_set_children_no_epochs(netuid: NetUid, parent: &U256, child_vec: &[(
     let backup_block = SubtensorModule::get_current_block_as_u64();
     PendingChildKeys::<Test>::insert(netuid, parent, (child_vec, 0));
     FirstEmissionBlockNumber::<Test>::insert(netuid, 0);
-    let cooldown = PendingChildKeyCooldown::<Test>::get();
-    System::set_block_number(cooldown + 1);
+    // cool_down_block is 0; any block > 0 lets do_set_pending_children apply.
+    System::set_block_number(1);
     SubtensorModule::do_set_pending_children(netuid);
     System::set_block_number(backup_block);
 }

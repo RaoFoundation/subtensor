@@ -53,15 +53,15 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Authenticate the delegate, then use the validator's identity for every weight rule.
-    fn ensure_mech_weight_delegate(
-        origin: OriginFor<T>,
+    /// Verify `signer` is the active mechanism weight delegate for `hotkey`.
+    pub(crate) fn check_mech_weight_delegate(
+        signer: &T::AccountId,
         netuid: NetUid,
         mecid: MechId,
         hotkey: &T::AccountId,
-    ) -> Result<T::AccountId, DispatchError> {
-        let signer = ensure_signed(origin)?;
-        Self::ensure_mechanism_exists(netuid, mecid)?;
+    ) -> Result<(), Error<T>> {
+        Self::ensure_mechanism_exists(netuid, mecid)
+            .map_err(|_| Error::<T>::MechanismDoesNotExist)?;
         let index = Self::get_mechanism_storage_index(netuid, mecid);
         ensure!(
             Uids::<T>::contains_key(netuid, hotkey),
@@ -72,10 +72,23 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NotMechWeightDelegate
         );
         ensure!(
-            MechWeightDelegate::<T>::get((index, hotkey)).as_ref() == Some(&signer),
+            MechWeightDelegate::<T>::get((index, hotkey)).as_ref() == Some(signer),
             Error::<T>::NotMechWeightDelegate
         );
-        Self::ensure_hotkey_owner_policy(&signer, hotkey)?;
+        Self::ensure_hotkey_owner_policy(signer, hotkey)
+            .map_err(|_| Error::<T>::HotkeyOwnerPolicyViolation)?;
+        Ok(())
+    }
+
+    /// Authenticate the delegate, then use the validator's identity for every weight rule.
+    fn ensure_mech_weight_delegate(
+        origin: OriginFor<T>,
+        netuid: NetUid,
+        mecid: MechId,
+        hotkey: &T::AccountId,
+    ) -> Result<T::AccountId, DispatchError> {
+        let signer = ensure_signed(origin)?;
+        Self::check_mech_weight_delegate(&signer, netuid, mecid, hotkey)?;
         Ok(signer)
     }
 
@@ -170,6 +183,25 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::TooManyWeightsForNullMechanism
             );
         }
+        Ok(())
+    }
+
+    pub(crate) fn ensure_timelocked_commit_size(
+        netuid: NetUid,
+        commit_len: usize,
+    ) -> Result<(), Error<T>> {
+        let payload_limit = if Self::get_epoch_consensus(netuid) == EpochConsensus::Null {
+            let count = usize::from(u8::from(Self::get_current_mechanism_count(netuid)));
+            (MAX_CRV3_COMMIT_SIZE_BYTES as usize)
+                .checked_div(count)
+                .ok_or(Error::<T>::InvalidValue)?
+        } else {
+            YUMA_COMMIT_SIZE_BYTES as usize
+        };
+        ensure!(
+            commit_len <= payload_limit,
+            Error::<T>::CommitPayloadTooLarge
+        );
         Ok(())
     }
 
@@ -381,7 +413,9 @@ impl<T: Config> Pallet<T> {
 
     /// The implementation for the extrinsic batch_commit_weights.
     ///
-    /// This call runs a batch of commit weights calls, continuing on errors.
+    /// This call runs a batch of commit weights calls. Transaction-pool and dispatch guards
+    /// validate every item's preconditions and rate limits up front; remaining dispatch errors
+    /// emit `BatchWeightItemFailed` and continue.
     ///
     /// # Arguments
     /// * `origin`: The signature of the calling hotkey.
@@ -597,10 +631,7 @@ impl<T: Config> Pallet<T> {
             Self::set_last_update_for_uid(netuid_index, neuron_uid, commit_block);
             return Ok(());
         }
-        ensure!(
-            commit.len() <= YUMA_COMMIT_SIZE_BYTES as usize,
-            Error::<T>::CommitPayloadTooLarge
-        );
+        Self::ensure_timelocked_commit_size(netuid, commit.len())?;
 
         let max_commits = usize::from(Self::get_max_timelocked_commits_per_hotkey(netuid));
 
@@ -688,14 +719,7 @@ impl<T: Config> Pallet<T> {
         epoch: u64,
         reveal_round: u64,
     ) -> DispatchResult {
-        let count = usize::from(u8::from(Self::get_current_mechanism_count(netuid)));
-        let payload_limit = (MAX_CRV3_COMMIT_SIZE_BYTES as usize)
-            .checked_div(count)
-            .ok_or(Error::<T>::InvalidValue)?;
-        ensure!(
-            commit.len() <= payload_limit,
-            Error::<T>::CommitPayloadTooLarge
-        );
+        Self::ensure_timelocked_commit_size(netuid, commit.len())?;
         // Always probe all mechanism indices: this gives admission one fixed
         // benchmarked envelope independent of the owner's current count.
         let mut queues =
@@ -1374,7 +1398,9 @@ impl<T: Config> Pallet<T> {
 
     /// The implementation for the extrinsic batch_set_weights.
     ///
-    /// This call runs a batch of set weights calls, continuing on errors.
+    /// This call runs a batch of set weights calls. Transaction-pool and dispatch guards
+    /// validate every item's preconditions and rate limits up front; remaining dispatch errors
+    /// emit `BatchWeightItemFailed` and continue.
     ///
     /// # Arguments
     /// * `origin`: The signature of the calling hotkey.
@@ -1522,25 +1548,18 @@ impl<T: Config> Pallet<T> {
         false
     }
 
-    /// Returns True if setting self-weight or has validator permit.
-    pub fn check_validator_permit(netuid: NetUid, uid: u16, uids: &[u16], weights: &[u16]) -> bool {
+    pub(crate) fn has_set_weights_permit(netuid: NetUid, uid: u16, is_self_weight: bool) -> bool {
         if Self::get_epoch_consensus(netuid) == EpochConsensus::Null {
             return Self::get_validator_permit_for_uid(netuid, uid);
         }
-        // Check self weight. Allowed to set single value for self weight.
-        if Self::is_self_weight(uid, uids, weights) {
-            return true;
-        }
+        is_self_weight
+            || Self::get_owner_uid(netuid) == Some(uid)
+            || Self::get_validator_permit_for_uid(netuid, uid)
+    }
 
-        // Allow the subnet owner hotkey to act as a validator regardless of permit state.
-        if let Some(owner_uid) = Self::get_owner_uid(netuid)
-            && owner_uid == uid
-        {
-            return true;
-        }
-
-        // Check if uid has validator permit.
-        Self::get_validator_permit_for_uid(netuid, uid)
+    /// Returns True if setting self-weight or has validator permit.
+    pub fn check_validator_permit(netuid: NetUid, uid: u16, uids: &[u16], weights: &[u16]) -> bool {
+        Self::has_set_weights_permit(netuid, uid, Self::is_self_weight(uid, uids, weights))
     }
     /// Returns True if the uids and weights are have a valid length for uid on network.
     pub fn check_length(netuid: NetUid, uid: u16, uids: &[u16], weights: &[u16]) -> bool {

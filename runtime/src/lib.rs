@@ -25,7 +25,7 @@ mod hashed_tests;
 #[cfg(test)]
 mod mldsa_test_weights;
 mod proxy_filters;
-pub mod small_order;
+pub use subtensor_runtime_common::small_order;
 pub mod staking_fee;
 pub mod sudo_wrapper;
 pub mod transaction_payment_wrapper;
@@ -176,10 +176,65 @@ impl pallet_shield::Config for Runtime {
     type FindAuthors = FindAuraAuthors;
     type RuntimeCall = RuntimeCall;
     type ExtrinsicDecryptor = ();
+    type CarrierLocator = ShieldCarrierLocator;
     #[cfg(not(test))]
     type WeightInfo = pallet_shield::weights::SubstrateWeight<Runtime>;
     #[cfg(test)]
     type WeightInfo = mldsa_test_weights::Shield;
+}
+
+/// Accepts `MevShield::submit_encrypted` at the top level, or wrapped in exactly one
+/// `Proxy::proxy`. The proxied form lets a delegate submit the carrier for the real
+/// account, so a `RealPaysFee` opt-in covers the carrier fee as it covers the inner
+/// transaction. `Proxy::proxy` dispatches the carrier as the real account, where it only
+/// emits an event; the decrypted inner transaction is applied separately and needs its
+/// own signature and authorization. `proxy_announced`, nested proxies and batches are
+/// not carriers: keeping the shape to one level keeps the proposer's check cheap and
+/// matches the single-hop fee resolution.
+pub struct ShieldCarrierLocator;
+
+impl pallet_shield::CarrierLocator<RuntimeCall, pallet_shield::Call<Runtime>>
+    for ShieldCarrierLocator
+{
+    fn locate(call: &RuntimeCall) -> Option<&pallet_shield::Call<Runtime>> {
+        match call {
+            RuntimeCall::MevShield(carrier) => Some(carrier),
+            RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) => match call.as_ref() {
+                RuntimeCall::MevShield(carrier) => Some(carrier),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `Proxy::proxy` returns success once it has authorized the delegate (proxy grant
+    /// found, no delay), even when the proxy-type filter then rejects the carrier: the
+    /// proxied call's own result goes only to `LastCallResult` and the event. A
+    /// successful outer dispatch therefore means `do_proxy` just wrote `LastCallResult`
+    /// for `real` in this extrinsic, and the carrier ran only if that result is `Ok`.
+    ///
+    /// `LastCallResult` is keyed by account, not by extrinsic, so this holds only because
+    /// nothing writes it after the carrier's `do_proxy` and before the check:
+    /// - the proposer calls this right after applying the carrier, before applying any
+    ///   other extrinsic (including the decrypted inner one);
+    /// - no transaction extension dispatches calls in `post_dispatch`;
+    /// - the proxy call is the carrier's last call (a deposit guard puts it last in its
+    ///   `batch_all`).
+    ///
+    /// Changing any of these (checking later in the proposer, a `post_dispatch` that
+    /// dispatches proxied calls, or a carrier wrapper with calls after the proxy) would let
+    /// another call's result stand in for the carrier's. Matching this extrinsic's own
+    /// `ProxyExecuted` event would not depend on them, at the cost of reading the block's
+    /// events on each check.
+    fn carrier_dispatched(call: &RuntimeCall) -> bool {
+        use sp_runtime::traits::StaticLookup;
+
+        let RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, .. }) = call else {
+            return true;
+        };
+        <Runtime as frame_system::Config>::Lookup::lookup(real.clone())
+            .is_ok_and(|real| pallet_proxy::LastCallResult::<Runtime>::get(&real) == Some(Ok(())))
+    }
 }
 
 parameter_types! {
@@ -291,7 +346,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 500,
+    spec_version: 505,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -496,6 +551,14 @@ parameter_types! {
     pub const DisallowPermissionlessRelease: Option<BlockNumber> = None;
 }
 
+/// Calls that still dispatch while safe mode is active.
+///
+/// `MevShield` calls are deliberately absent: encrypted submission is unavailable during
+/// safe mode. Its key announcement inherent fails, so the shield keys stop rotating, and
+/// a `submit_encrypted` carrier fails with `CallFiltered`, so the proposer never decrypts
+/// it. Allowing encrypted submission here would require both `submit_encrypted` and
+/// `announce_next_key`, and is a policy decision to make explicitly (see the
+/// pallet-shield README, "Safe mode").
 pub struct SafeModeWhitelistedCalls;
 impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
     fn contains(call: &RuntimeCall) -> bool {
@@ -657,12 +720,6 @@ impl pallet_sudo::Config for Runtime {
             hashed_auth::ensure_freeze_sudo(successor)?;
         }
         Ok(())
-    }
-}
-
-impl check_nonce::SudoFeeBypass<AccountId, RuntimeCall> for Runtime {
-    fn is_sudo_fee_exempt(account: &AccountId, call: &RuntimeCall) -> bool {
-        hashed_auth::is_active_sudo_call(account, call)
     }
 }
 
@@ -1013,18 +1070,13 @@ impl CanCommit<AccountId> for AllowCommitments {
 
 pub struct ResetBondsOnCommit;
 impl OnMetadataCommitment<AccountId> for ResetBondsOnCommit {
-    #[cfg(not(feature = "runtime-benchmarks"))]
-    fn on_metadata_commitment(netuid: NetUid, address: &AccountId) {
-        // Reset bonds for each mechanism of this subnet
-        let mechanism_count = SubtensorModule::get_current_mechanism_count(netuid);
-        for mecid in 0..<u8 as From<MechId>>::from(mechanism_count) {
-            let netuid_index = SubtensorModule::get_mechanism_storage_index(netuid, mecid.into());
-            let _ = SubtensorModule::do_reset_bonds(netuid_index, address);
-        }
+    fn on_metadata_commitment(netuid: NetUid, address: &AccountId) -> Weight {
+        SubtensorModule::reset_bonds_for_subnet(netuid, address)
     }
 
-    #[cfg(feature = "runtime-benchmarks")]
-    fn on_metadata_commitment(_: NetUid, _: &AccountId) {}
+    fn reset_bonds_weight() -> frame_support::weights::Weight {
+        SubtensorModule::reset_bonds_weight()
+    }
 }
 
 pub struct GetCommitmentsStruct;
@@ -1222,6 +1274,7 @@ impl pallet_subtensor::Config for Runtime {
     type MaxImmuneUidsPercentage = MaxImmuneUidsPercentage;
     type CommitmentsInterface = CommitmentsI;
     type AlphaAssets = AlphaAssets;
+    type Lending = Lending;
     type EvmKeyAssociateRateLimit = EvmKeyAssociateRateLimit;
     type AuthorshipProvider = BlockAuthorFromAura<Aura>;
     type SubtensorPalletId = SubtensorPalletId;
@@ -1763,6 +1816,51 @@ impl pallet_crowdloan::Config for Runtime {
     type MaxContributors = MaxContributors;
 }
 
+// Lending
+parameter_types! {
+    /// Seed of every lending custody account.
+    pub const LendingPalletId: PalletId = PalletId(*b"bt/lends");
+    /// The most positions one coldkey holds, shorts and longs together, at most one of each
+    /// side per subnet. It bounds the re-key of a coldkey swap.
+    pub const LendingMaxPositionsPerHolder: u32 = 32;
+}
+
+impl pallet_lending::Config for Runtime {
+    type WeightInfo = pallet_lending::weights::SubstrateWeight<Runtime>;
+    type PalletId = LendingPalletId;
+    type MaxPositionsPerHolder = LendingMaxPositionsPerHolder;
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = LendingBenchmarkHelper;
+}
+
+/// Makes a block author known to the lending benchmarks, so they measure the fee transfer of
+/// every swap leg.
+#[cfg(feature = "runtime-benchmarks")]
+pub struct LendingBenchmarkHelper;
+
+#[cfg(feature = "runtime-benchmarks")]
+impl pallet_lending::BenchmarkHelper for LendingBenchmarkHelper {
+    /// Seeds one Aura authority and the pre-runtime digest naming it, then funds that author.
+    fn setup_block_author() {
+        let authorities_key: Vec<u8> = [
+            sp_io::hashing::twox_128(b"Aura"),
+            sp_io::hashing::twox_128(b"Authorities"),
+        ]
+        .concat();
+        frame_support::storage::unhashed::put(&authorities_key, &vec![[7u8; 32]]);
+        let digest = sp_runtime::Digest {
+            logs: vec![sp_runtime::DigestItem::PreRuntime(*b"aura", 0u64.encode())],
+        };
+        // `initialize` records the parent's hash, so the block is at least 1.
+        let block = System::block_number().max(1);
+        System::initialize(&block, &Default::default(), &digest);
+        if let Some(author) = <BlockAuthorFromAura<Aura> as AuthorshipInfo<AccountId>>::author() {
+            let credit = SubtensorModule::mint_tao(TaoBalance::new(1_000_000_000));
+            let _ = SubtensorModule::spend_tao(&author, credit, TaoBalance::new(1_000_000_000));
+        }
+    }
+}
+
 // Limit Orders
 parameter_types! {
     pub const LimitOrdersPalletId: PalletId = PalletId(*b"bt/limit");
@@ -1801,7 +1899,8 @@ impl frame_support::traits::Contains<AccountId> for LimitOrderSignerFilter {
     fn contains(signer: &AccountId) -> bool {
         // The current order envelope only supports classical signatures. Never let
         // that separate authorization path bypass a registered Hashed's policy.
-        !HashedAccounts::is_protected(signer)
+        !small_order::is_small_order_ed25519_encoding(signer.as_ref())
+            && !HashedAccounts::is_protected(signer)
             && !HashedAccounts::is_stateless_pq_authority(signer)
             && PqKeys::is_ec_allowed(signer)
     }
@@ -1986,6 +2085,7 @@ construct_runtime!(
         LimitOrders: pallet_limit_orders = 32,
         HashedAccounts: pallet_hashed_accounts = 33,
         PqKeys: pallet_pq_keys = 34,
+        Lending: pallet_lending = 35,
     }
 );
 
@@ -2103,6 +2203,18 @@ type Migrations = (
     // try-runtime compares the complete result with a pre-upgrade snapshot and checks the
     // one-shot marker.
     pallet_subtensor::migrations::migrate_subnet_state::subnet_state::Migration<Runtime>,
+    // Inflation-matched basket sell cap: seed SubnetBasketLiveAlpha from current escrow
+    // holdings; R / banked allowance / cumulative start at 0 and grow only from forward
+    // inflation while funds hold live alpha. One-shot, stamped in HasMigrationRun.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap::seed_basket_sell_cap::Migration<
+        Runtime,
+    >,
+    // v2: rebuild SubnetBasketLiveAlpha from escrow + pending and seed per-fund
+    // BasketLiveAlpha watermarks. Separate stamp so chains that already ran v1 do not
+    // re-run the escrow-only seed; try-runtime checks totals include pending.
+    pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
+        Runtime,
+    >,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
@@ -2150,6 +2262,7 @@ mod benches {
         [pallet_limit_orders, LimitOrders]
         [pallet_hashed_accounts, HashedAccounts]
         [pallet_pq_keys, PqKeys]
+        [pallet_lending, Lending]
     );
 }
 
@@ -2395,15 +2508,7 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            let info = uxt.get_dispatch_info();
-            if uxt.is_sudo_fee_exempt_quote() {
-                return pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo {
-                    weight: info.total_weight(),
-                    class: info.class,
-                    partial_fee: Balance::ZERO,
-                };
-            }
-            staking_fee::query_info(uxt.call(), &info, len, uxt.is_bare())
+            staking_fee::query_info(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_fee_details(
             uxt: <Block as BlockT>::Extrinsic,
@@ -2411,12 +2516,6 @@ impl_runtime_apis! {
         ) -> pallet_transaction_payment::FeeDetails<Balance> {
             use frame_support::dispatch::GetDispatchInfo;
             use sp_runtime::traits::ExtrinsicLike;
-            if uxt.is_sudo_fee_exempt_quote() {
-                return pallet_transaction_payment::FeeDetails {
-                    inclusion_fee: None,
-                    tip: Balance::ZERO,
-                };
-            }
             staking_fee::query_fee_details(uxt.call(), &uxt.get_dispatch_info(), len, uxt.is_bare())
         }
         fn query_weight_to_fee(weight: Weight) -> Balance {
@@ -2543,23 +2642,27 @@ impl_runtime_apis! {
                     _ => (None, None),
                 };
 
-            <Runtime as pallet_evm::Config>::Runner::call(
-                from,
-                to,
-                data,
-                value,
-                gas_limit.unique_saturated_into(),
-                max_fee_per_gas,
-                max_priority_fee_per_gas,
-                nonce,
-                access_list.unwrap_or_default(),
-                authorization_list.unwrap_or_default(),
-                false,
-                true,
-                weight_limit,
-                proof_size_base_cost,
-                config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
-            ).map_err(|err| err.error.into())
+            let (pq_auth, pq_signer) = crate::evm_origin::rpc_authorization_for(from);
+            pallet_pq_keys::with_pq_authorization_for(pq_auth, pq_signer, || {
+                <Runtime as pallet_evm::Config>::Runner::call(
+                    from,
+                    to,
+                    data,
+                    value,
+                    gas_limit.unique_saturated_into(),
+                    max_fee_per_gas,
+                    max_priority_fee_per_gas,
+                    nonce,
+                    access_list.unwrap_or_default(),
+                    authorization_list.unwrap_or_default(),
+                    false,
+                    true,
+                    weight_limit,
+                    proof_size_base_cost,
+                    config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
+                )
+            })
+            .map_err(|err| err.error.into())
         }
 
         fn create(
@@ -2626,24 +2729,28 @@ impl_runtime_apis! {
 
             let whitelist = pallet_evm::WhitelistedCreators::<Runtime>::get();
             let whitelist_disabled = pallet_evm::DisableWhitelistCheck::<Runtime>::get();
-            <Runtime as pallet_evm::Config>::Runner::create(
-                from,
-                data,
-                value,
-                gas_limit.unique_saturated_into(),
-                max_fee_per_gas,
-                max_priority_fee_per_gas,
-                nonce,
-                access_list.unwrap_or_default(),
-                whitelist,
-                whitelist_disabled,
-                authorization_list.unwrap_or_default(),
-                false,
-                true,
-                weight_limit,
-                proof_size_base_cost,
-                config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
-            ).map_err(|err| err.error.into())
+            let (pq_auth, pq_signer) = crate::evm_origin::rpc_authorization_for(from);
+            pallet_pq_keys::with_pq_authorization_for(pq_auth, pq_signer, || {
+                <Runtime as pallet_evm::Config>::Runner::create(
+                    from,
+                    data,
+                    value,
+                    gas_limit.unique_saturated_into(),
+                    max_fee_per_gas,
+                    max_priority_fee_per_gas,
+                    nonce,
+                    access_list.unwrap_or_default(),
+                    whitelist,
+                    whitelist_disabled,
+                    authorization_list.unwrap_or_default(),
+                    false,
+                    true,
+                    weight_limit,
+                    proof_size_base_cost,
+                    config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config()),
+                )
+            })
+            .map_err(|err| err.error.into())
         }
 
         fn current_transaction_statuses() -> Option<Vec<TransactionStatus>> {
@@ -3178,6 +3285,108 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
+    impl pallet_lending_runtime_api::LendingRuntimeApi<Block, AccountId, BlockNumber> for Runtime {
+        fn params() -> pallet_lending::views::ParamsView {
+            Lending::params_view()
+        }
+
+        fn market(netuid: NetUid) -> Option<pallet_lending::views::MarketViewV1> {
+            Lending::market_view(netuid).map(Into::into)
+        }
+
+        fn market_v2(netuid: NetUid) -> Option<pallet_lending::views::MarketView> {
+            Lending::market_view(netuid)
+        }
+
+        fn position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::PositionView<AccountId, BlockNumber>> {
+            Lending::position_view(&coldkey, netuid)
+        }
+
+        fn positions_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::PositionView<AccountId, BlockNumber>> {
+            Lending::positions_of(&coldkey)
+        }
+
+        fn quote_open_short(
+            netuid: NetUid,
+            q: u64,
+        ) -> Result<pallet_lending::views::OpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_short(netuid, q)
+        }
+
+        fn quote_close_short(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::CloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_short(&coldkey, netuid)
+        }
+
+        fn long_params() -> pallet_lending::views::LongParamsView {
+            Lending::long_params_view()
+        }
+
+        fn long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::long_position_view(&coldkey, netuid)
+        }
+
+        fn longs_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::longs_of(&coldkey)
+        }
+
+        fn quote_open_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<pallet_lending::views::LongOpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_long(netuid, lifted_tao, collateral_alpha)
+        }
+
+        fn quote_close_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::LongCloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_long(&coldkey, netuid)
+        }
+
+        fn buy_long_position(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Option<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::buy_long_position_view(&coldkey, netuid)
+        }
+
+        fn buy_longs_of(
+            coldkey: AccountId,
+        ) -> Vec<pallet_lending::views::LongPositionView<AccountId, BlockNumber>> {
+            Lending::buy_longs_of(&coldkey)
+        }
+
+        fn quote_open_buy_long(
+            netuid: NetUid,
+            lifted_tao: u64,
+            collateral_alpha: u64,
+        ) -> Result<pallet_lending::views::BuyLongOpenQuote, sp_runtime::DispatchError> {
+            Lending::quote_open_buy_long(netuid, lifted_tao, collateral_alpha)
+        }
+
+        fn quote_close_buy_long(
+            coldkey: AccountId,
+            netuid: NetUid,
+        ) -> Result<pallet_lending::views::BuyLongCloseQuote, sp_runtime::DispatchError> {
+            Lending::quote_close_buy_long(&coldkey, netuid)
+        }
+    }
+
     impl pallet_subtensor_swap_runtime_api::SwapRuntimeApi<Block> for Runtime {
         fn current_alpha_price(netuid: NetUid) -> u64 {
             pallet_subtensor_swap::Pallet::<Runtime>::current_price(netuid.into())
@@ -3258,6 +3467,7 @@ impl_runtime_apis! {
         }
     }
 
+    #[api_version(2)]
     impl stp_shield::ShieldApi<Block> for Runtime {
         fn try_decode_shielded_tx(uxt: <Block as BlockT>::Extrinsic) -> Option<ShieldedTransaction> {
             hashed_extrinsic::shielded_transaction(uxt)
@@ -3269,6 +3479,11 @@ impl_runtime_apis! {
 
         fn try_unshield_tx(dec_key_bytes: Vec<u8>, shielded_tx: ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
             MevShield::try_unshield_tx::<Block>(dec_key_bytes, shielded_tx)
+                .filter(hashed_extrinsic::is_unshieldable_tx)
+        }
+
+        fn carrier_dispatched(uxt: <Block as BlockT>::Extrinsic) -> bool {
+            hashed_extrinsic::carrier_dispatched(uxt)
         }
     }
 }

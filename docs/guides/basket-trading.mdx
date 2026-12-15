@@ -282,6 +282,20 @@ pass every check below. The numbers are the launch defaults;
 [governance](#governance-knobs) can move the caps and the budget. Each
 check names the exact error you see when it refuses the trade.
 
+### Inflation-matched sell allowance → `BasketSellAllowanceExceeded`
+
+A root basket may not extract more TAO from a subnet by selling that
+subnet's alpha than the unlock it has banked while holding that alpha.
+Each coinbase block, pool-side `SubnetTaoInEmission` + `SubnetExcessTao`
+bumps a per-subnet sell-rate index by `ΔT / total_live_alpha`. Funds
+settle `live_holding × ΔR` into a banked allowance before holding changes
+or sells; sales spend that bank. New holdings do not receive past
+inflation, and a sold-out fund stops absorbing future bumps. A refused
+`swap_basket` moves nothing. Staker `claim_root` claims always pay their
+full share and are not blocked by this allowance; they still debit the
+realized TAO from the fund's bank (saturating at 0) so the validator cannot
+double-dip. Subnet dissolution is exempt.
+
 ### Configurable price band per leg → `SlippageTooHigh`
 
 Each leg must fill **completely** within `BasketTradeMaxSlippageBps` of the

@@ -13,7 +13,7 @@ dissolved.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.finalize`](/code/pallets/crowdloan/src/lib.rs#L635-L720) |
+| `coldkey` | signed account (pallet role may apply) | Crowdloan | [`Crowdloan.finalize`](/code/pallets/crowdloan/src/lib.rs#L665-L775) |
 
 ## Parameters
 
@@ -62,21 +62,21 @@ result = sub.execute_tool("finalize_crowdloan", {...}, wallet)
 
 ## On-chain implementation
 
-`Crowdloan.finalize` — [`pallets/crowdloan/src/lib.rs#L637`](/code/pallets/crowdloan/src/lib.rs#L635-L720):
+`Crowdloan.finalize` — [`pallets/crowdloan/src/lib.rs#L667`](/code/pallets/crowdloan/src/lib.rs#L665-L775):
 
 ```rust
 #[pallet::call_index(3)]
-#[pallet::weight(T::WeightInfo::finalize())]
+#[pallet::weight(Pallet::<T>::finalize_weight(*crowdloan_id))]
 pub fn finalize(
     origin: OriginFor<T>,
     #[pallet::compact] crowdloan_id: CrowdloanId,
-) -> DispatchResult {
+) -> DispatchResultWithPostInfo {
     let who = ensure_signed(origin.clone())?;
 
     let mut crowdloan = Self::ensure_crowdloan_exists(crowdloan_id)?;
 
-    // Ensure the origin is the creator of the crowdloan and the crowdloan has raised the cap
-    // and is not finalized.
+    // Ensure the origin is the creator of the crowdloan and the crowdloan has raised
+    // the cap and is not finalized.
     ensure!(who == crowdloan.creator, Error::<T>::InvalidOrigin);
     ensure!(crowdloan.raised == crowdloan.cap, Error::<T>::CapNotRaised);
     ensure!(!crowdloan.finalized, Error::<T>::AlreadyFinalized);
@@ -93,39 +93,55 @@ pub fn finalize(
     crowdloan.finalized = true;
     Crowdloans::<T>::insert(crowdloan_id, &crowdloan);
 
-    match (&crowdloan.call, &crowdloan.target_address) {
+    let actual_weight = match (&crowdloan.call, &crowdloan.target_address) {
         (Some(call), None) => {
-            // Set the current crowdloan id so the dispatched call
-            // can access it temporarily
-            CurrentCrowdloanId::<T>::put(crowdloan_id);
+            let max_call_weight = Self::max_finalize_call_weight();
+            let preimage_weight = call
+                .lookup_len()
+                .map_or(Weight::zero(), Self::preimage_lookup_weight);
+            ensure!(
+                Self::call_dispatch_weight(preimage_weight, Weight::zero())
+                    .all_lte(max_call_weight),
+                Error::<T>::CallWeightExceeded
+            );
 
-            // Retrieve the call from the preimage storage
-            let stored_call = match T::Preimages::peek(call) {
-                Ok((call, _)) => call,
-                Err(_) => {
-                    // If the call is not found, we drop it from the preimage storage
-                    // because it's not needed anymore
-                    T::Preimages::drop(call);
-                    return Err(Error::<T>::CallUnavailable)?;
-                }
-            };
+            // Retrieve the call from inline bytes or preimage storage.
+            let (stored_call, _) =
+                T::Preimages::peek(call).map_err(|_| Error::<T>::CallUnavailable)?;
             ensure!(
                 T::is_finalization_call_allowed(&stored_call),
                 Error::<T>::InvalidFinalizationConfig
             );
 
+            let inner_info = stored_call.get_dispatch_info();
+            ensure!(
+                Self::call_dispatch_weight(preimage_weight, inner_info.total_weight())
+                    .all_lte(max_call_weight),
+                Error::<T>::CallWeightExceeded
+            );
+
+            // Set the current crowdloan id so the dispatched call
+            // can access it temporarily
+            CurrentCrowdloanId::<T>::put(crowdloan_id);
+
             // Keep the creator's inherited filters (for example, proxy permissions).
             // Reconstructing a signed origin would authorize the stored call more broadly
             // than the account that is finalizing the crowdloan is allowed to act.
-            subtensor_runtime_common::crowdloan_context::with_finalization(|| {
-                stored_call
-                    .dispatch(origin)
-                    .map(|_| ())
-                    .map_err(|e| e.error)
-            })?;
+            let dispatch_result =
+                subtensor_runtime_common::crowdloan_context::with_finalization(|| {
+                    stored_call.dispatch(origin)
+                });
 
             // Clear the current crowdloan id
             CurrentCrowdloanId::<T>::kill();
+
+            let actual_inner_weight = extract_actual_weight(&dispatch_result, &inner_info);
+            dispatch_result.map_err(|e| e.error)?;
+
+            T::WeightInfo::finalize().saturating_add(Self::call_dispatch_weight(
+                preimage_weight,
+                actual_inner_weight,
+            ))
         }
         (None, Some(target_address)) => {
             CurrencyOf::<T>::transfer(
@@ -134,11 +150,12 @@ pub fn finalize(
                 crowdloan.raised,
                 Preservation::Expendable,
             )?;
+            T::WeightInfo::finalize()
         }
         (_, _) => {
-            return Err(Error::<T>::InvalidFinalizationConfig)?;
+            return Err(Error::<T>::InvalidFinalizationConfig.into());
         }
-    }
+    };
 
     // Wrappers such as utility::batch can return Ok after a child fails. Do not
     // commit finalization (or partial child effects) while raised funds remain.
@@ -147,10 +164,20 @@ pub fn finalize(
         Error::<T>::FundsNotSettled
     );
 
+    // Release a pick()-acquired preimage reference once finalization commits.
+    // Legacy crowdloans have no PreimageOwned entry and must not drop a shared preimage.
+    if let Some(ref call) = crowdloan.call
+        && PreimageOwned::<T>::take(crowdloan_id).is_some()
+    {
+        T::Preimages::drop(call);
+    }
+
     Self::deposit_event(Event::<T>::Finalized { crowdloan_id });
 
-    Ok(())
+    Ok(Some(actual_weight).into())
 }
 ```
+
+Delegates to [`max_finalize_call_weight`](/code/pallets/crowdloan/src/lib.rs#L1100).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

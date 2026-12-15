@@ -54,11 +54,8 @@ patch_file \
   's|pub fn DefaultPendingCooldown<T: Config>\(\) -> u64 \{\s*prod_or_fast!\(7_200, 15\)\s*\}|pub fn DefaultPendingCooldown<T: Config>() -> u64 {\n        prod_or_fast!(15, 15)\n    }|g' \
   "Reduce DefaultPendingCooldown for local testing"
 
-# Patch 3: SetChildren rate limit
-patch_file \
-  "pallets/subtensor/src/utils/rate_limiting.rs" \
-  "Self::SetChildren => 150, // 30 minutes" \
-  's|Self::SetChildren => 150, // 30 minutes|Self::SetChildren => 15, // 3 min|' \
-  "Reduce SetChildren rate limit for local testing"
+# NOTE: the former Patch 3 (SetChildren rate limit 150 -> 15) was removed:
+# mainline now hardcodes `Self::SetChildren => 0` (no rate limit), so localnet
+# already gets immediate set_children without a patch.
 
 echo "✓ All patches applied successfully."

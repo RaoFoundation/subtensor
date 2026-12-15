@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 import typer
+from typer._click.core import ParameterSource
 
 from ..intents import REGISTRY
 from ..intents.base import Intent, is_money
@@ -236,6 +237,20 @@ def _unit_help(field_name: str) -> Optional[str]:
     return None
 
 
+def _has_required_amount_in_another_unit(specs: list, amount_field: str) -> bool:
+    """Whether an intent has a required money field whose name does not end in
+    the unit of ``amount_field`` (``amount_alpha`` beside ``collateral_tao``)."""
+    unit = amount_field.rsplit("_", 1)[1]
+    return any(
+        is_money(str(f.type))
+        and f.default is MISSING
+        and f.default_factory is MISSING
+        and f.name != amount_field
+        and not f.name.endswith(f"_{unit}")
+        for f in specs
+    )
+
+
 def _privilege_note(intent_cls: type[Intent]) -> Optional[str]:
     """The "Requires:" doc line for privileged intents (root / subnet owner)."""
     if intent_cls.origin == "root":
@@ -270,8 +285,15 @@ def _make_command(intent_cls: type[Intent]):
     intent_names = {f.name for f in specs}
     # Intents with a single amount field also take a bare --amount, so the
     # unit-suffixed canonical flag never has to be guessed on the command line.
+    # Not when another required amount is in a different unit (a short's alpha
+    # and its TAO collateral): a flag with no unit would not say which it is.
     amount_fields = intent_names & {"amount_alpha", "amount_tao", "amount_gamma"}
     amount_alias = next(iter(amount_fields)) if len(amount_fields) == 1 else None
+    if amount_alias is not None and _has_required_amount_in_another_unit(specs, amount_alias):
+        amount_alias = None
+    # Hidden twin options for the extra spellings a field declares
+    # (`cli_aliases`): twin param name -> (field, alias flag, canonical flag).
+    alias_twins: dict[str, tuple[str, str, str]] = {}
     # Origin/destination ops are usually same-subnet; --netuid fills both so
     # `--origin-netuid 51 --dest-netuid 51` collapses to `--netuid 51`.
     # Ops whose point is that the netuids differ stay excluded.
@@ -284,6 +306,14 @@ def _make_command(intent_cls: type[Intent]):
     def command(ctx: typer.Context, **kwargs: Any) -> None:
         g.apply(ctx, kwargs, skip=intent_names)
         app_ctx = ctx_of(ctx)
+        for twin, (field_name, alias, flag) in alias_twins.items():
+            value = kwargs.pop(twin, None)
+            if value is None:
+                continue
+            if kwargs.get(field_name) is not None:
+                app_ctx.output.error(f"pass `{flag}` or `{alias}`, not both")
+                raise typer.Exit(2)
+            kwargs[field_name] = value
         if kwargs.pop("all_amount", False):
             for name in intent_cls.all_amount_fields:
                 current = kwargs.get(name)
@@ -348,6 +378,16 @@ def _make_command(intent_cls: type[Intent]):
         except (BittensorError, ValueError) as error:
             app_ctx.output.error(str(error))
             raise typer.Exit(2)
+        if intent_cls.op == "close_short":
+            # The review distinguishes the default from an explicit flag, including
+            # an explicit --rate-tolerance 0.05. This is presentation-only metadata,
+            # not a dataclass field or part of the JSON schema.
+            intent._rate_tolerance_set = (
+                ctx.get_parameter_source("rate_tolerance") is ParameterSource.COMMANDLINE
+            )
+        if any(pallet == "Lending" for pallet, _call in getattr(intent_cls, "wraps", ())):
+            # A lending error names the next command with the failed call's subnet.
+            app_ctx.output.error_context = {"op": intent_cls.op, "netuid": args.get("netuid")}
         app_ctx.submit(intent)
 
     # Synthesize the signature Typer introspects: ctx first, then one keyword
@@ -431,6 +471,21 @@ def _make_command(intent_cls: type[Intent]):
                 annotation=annotations[f.name],
             )
         )
+        # Other spellings of the flag (e.g. the unit first: --tao-collateral for
+        # --collateral-tao) are accepted but not listed, like the hidden
+        # command aliases: --help shows one name for each option.
+        for index, alias in enumerate(f.metadata.get("cli_aliases", ())):
+            twin = f"{f.name}__alias_{index}"
+            alias_twins[twin] = (f.name, alias, cli_name)
+            annotations[twin] = Optional[opt_type]
+            params.append(
+                inspect.Parameter(
+                    twin,
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=typer.Option(None, alias, hidden=True),
+                    annotation=annotations[twin],
+                )
+            )
 
     if shared_netuid:
         annotations["netuid"] = Optional[int]

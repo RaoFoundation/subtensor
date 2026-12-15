@@ -211,6 +211,16 @@ def wallet_initial_commitment(wallet: Wallet, role: str = "coldkey") -> bytes | 
         return None
 
 
+def load_wallet_key(wallet: Wallet, password: str, role: str = "coldkey"):
+    """Decrypt the PQ keypair stored in a PQ wallet, checked against its linked address."""
+    scheme = wallet_scheme(wallet, role)
+    if scheme not in PQ_SCHEMES or scheme == "p384-rolling":
+        raise ValueError("wallet has no direct PQ key")
+    secret_file, _ = _role_files(wallet, role)
+    address = ss58_decode(_role_pub(wallet, role).ss58_address)
+    return keypair_class(scheme).load(secret_file.path, password, address)[0]
+
+
 def fingerprint(public_key: bytes) -> str:
     return hashlib.blake2b(public_key, digest_size=32).hexdigest()[:16]
 

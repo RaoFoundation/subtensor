@@ -6,6 +6,7 @@ mod basket_flush;
 pub use basket_flush::BasketFlushWork;
 #[cfg(test)]
 pub(crate) use basket_flush::{MAX_BASKET_FLUSH_ROWS, MAX_BASKET_ROWS};
+mod basket_sell_cap;
 mod basket_trade;
 mod deferred_dividends;
 pub use deferred_dividends::{DeferredBasketConversion, DeferredBasketDebt, DeferredBasketState};
@@ -20,6 +21,7 @@ pub mod decrease_take;
 mod deferred_dividends_reference;
 pub mod helpers;
 pub mod increase_take;
+pub mod lending;
 pub mod lock;
 pub mod move_stake;
 pub mod order_swap;

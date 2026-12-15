@@ -811,7 +811,11 @@ where
 
 		let dispatch_info = xt.get_dispatch_info();
 
-		if !is_inherent && !<frame_system::Pallet<System>>::inherents_applied() {
+		if is_inherent {
+			if <frame_system::Pallet<System>>::inherents_applied() {
+				return Err(InvalidTransaction::BadMandatory.into())
+			}
+		} else if !<frame_system::Pallet<System>>::inherents_applied() {
 			Self::inherents_applied();
 		}
 

@@ -12,7 +12,9 @@ import typer
 from bittensor import config
 from bittensor import protected_account as pa
 from bittensor import proxy_announcements as ann
+from bittensor._transport.contract import CallBytes
 from bittensor.cli import protected
+from bittensor.settings import DEFAULT_ERA_PERIOD
 from tests.harness.samples import ALICE, ALICE_HOT, BOB, BOB_HOT
 
 GENESIS = "0x" + "e1" * 32
@@ -47,6 +49,9 @@ class _Chain:
 
     async def block_info(self, _height):
         return SimpleNamespace(extrinsics=deepcopy(self.extrinsics))
+
+    async def compose(self, _call):
+        return CallBytes(data=b"\x10\x06", spec_version=500)
 
     async def read(self, operation, **kwargs):
         if operation == "proxies":
@@ -475,3 +480,57 @@ def test_execute_dry_run_handles_unsaved_not_ready_discovery(lifecycle):
 
     assert any("unsaved" in message and "not ready" in message for message in messages)
     assert ann.load_announcements() == []
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_cancel_submitting_not_on_chain_waits_for_the_era(lifecycle, expired):
+    ctx, chain, _record, messages, errors = lifecycle
+    row = ann.add_announcement(
+        controller_wallet="old",
+        genesis_hash=GENESIS,
+        delegate_ss58=ALICE,
+        real_ss58=BOB_HOT,
+        call_hash=CALL_HASH,
+        inner_op="add_proxy",
+        inner_args={"delegate_ss58": ALICE, "proxy_type": "Staking", "delay": 0},
+        category="allow:Staking",
+        delay_blocks=10,
+        announced_at_block=100,
+        status="submitting",
+    )
+    ctx.submit = lambda *_a, **_kw: pytest.fail("must not submit remove_announcement")
+
+    async def _block():
+        return 100 + DEFAULT_ERA_PERIOD + int(expired)
+
+    chain.block = _block
+
+    assert protected._cancel_one(ctx, row) is expired
+    assert _saved(row)["status"] == ("failed" if expired else "submitting")
+    assert "not on chain" in (messages if expired else errors)[0]
+
+
+def test_execute_index_before_delay_errors_and_exits_1(lifecycle):
+    ctx, chain, _record, messages, errors = lifecycle
+    row = ann.add_announcement(
+        controller_wallet="old",
+        genesis_hash=GENESIS,
+        delegate_ss58=ALICE,
+        real_ss58=BOB_HOT,
+        call_hash=CALL_HASH,
+        inner_op="transfer",
+        inner_args={"dest_ss58": BOB, "amount_tao": 1},
+        category="transfer",
+        delay_blocks=10,
+        announced_at_block=115,
+    )
+    chain.announcements = [{"real": BOB_HOT, "call_hash": CALL_HASH, "height": 115}]
+
+    protected.run_execute_protected(ctx, index=None)
+    assert any("skipping" in message and "not ready" in message for message in messages)
+    assert errors == []
+
+    with pytest.raises(typer.Exit) as exc:
+        protected.run_execute_protected(ctx, index=row["index"])
+    assert exc.value.exit_code == 1
+    assert any("not ready" in error for error in errors)

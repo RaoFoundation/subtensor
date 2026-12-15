@@ -3,9 +3,7 @@ use crate::migrations::migrate_alpha_v2::retired::{Alpha, TotalHotkeyShares};
 use frame_support::dispatch::{
     DispatchErrorWithPostInfo, DispatchResultWithPostInfo, PostDispatchInfo,
 };
-use frame_support::storage::TransactionOutcome;
-use frame_support::storage::{StorageNMap as _, with_transaction};
-use frame_support::traits::tokens::{DepositConsequence, Provenance, fungible::Inspect};
+use frame_support::storage::StorageNMap as _;
 use frame_support::weights::Weight;
 use safe_math::*;
 use share_pool::{SafeFloat, SharePool, SharePoolDataOperations};
@@ -52,13 +50,10 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    pub fn update_moving_price(netuid: NetUid) {
-        let Some(first_emission_block) = FirstEmissionBlockNumber::<T>::get(netuid) else {
-            // Basket price protection needs a live fast anchor even before start_call.
-            // The slow emission/pruning EMA must not accumulate a pre-start history.
-            Self::update_fast_moving_price(netuid);
-            return;
-        };
+    /// The weight of the new price in the next step of the subnet's slow price average.
+    /// `None` before the subnet's start call: its slow average does not advance then.
+    pub fn moving_price_step(netuid: NetUid) -> Option<U64F64> {
+        let first_emission_block = FirstEmissionBlockNumber::<T>::get(netuid)?;
         let blocks_since_start_call = U64F64::saturating_from_num({
             // start_call records the following block as the first emission block.
             let start_call_block = first_emission_block.saturating_sub(1);
@@ -72,9 +67,20 @@ impl<T: Config> Pallet<T> {
         // by half.
         let halving_time = EMAPriceHalvingBlocks::<T>::get(netuid);
         let current_ma_unsigned = U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get());
-        let alpha: U64F64 = current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
-            blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
-        ));
+        Some(
+            current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
+                blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
+            )),
+        )
+    }
+
+    pub fn update_moving_price(netuid: NetUid) {
+        let Some(alpha) = Self::moving_price_step(netuid) else {
+            // Basket price protection needs a live fast anchor even before start_call.
+            // The slow emission/pruning EMA must not accumulate a pre-start history.
+            Self::update_fast_moving_price(netuid);
+            return;
+        };
         // Because alpha = b / (b + h), where b and h > 0, alpha < 1, so 1 - alpha > 0.
         // We can use unsigned type here: U96F32
         let one_minus_alpha: U64F64 = U64F64::saturating_from_num(1.0).saturating_sub(alpha);
@@ -962,11 +968,15 @@ impl<T: Config> Pallet<T> {
             || DeferredBasketDebts::<T>::contains_key(hotkey, coldkey)
             || DeferredBasketCashClaimed::<T>::get(hotkey, coldkey) != 0
             || AutoStakeDestination::<T>::iter_prefix(coldkey).any(|(_, target)| target == *hotkey)
+            // An open long of the coldkey took its collateral from the stake on this
+            // hotkey and returns it there.
+            || T::Lending::uses_staking_hotkey(coldkey, hotkey)
     }
 
     /// Remove a staking-hotkey association once the pair has no alpha keys left anywhere.
     ///
-    /// A non-zero basket watermark also keeps the association alive. In particular, an
+    /// A non-zero basket watermark also keeps the association alive, and so does an open
+    /// long whose collateral came from the stake on the hotkey. In particular, an
     /// unstaked root claimant can have a negative watermark representing basket shares that
     /// still need to be claimed or moved during a coldkey swap.
     pub(crate) fn maybe_remove_staking_hotkey(hotkey: &T::AccountId, coldkey: &T::AccountId) {
@@ -1141,51 +1151,33 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         fee: AlphaBalance,
     ) -> Result<TaoBalance, DispatchError> {
-        if let Some(author) = T::AuthorshipProvider::author() {
-            // Conversion changes AMM reserves. Roll it back if paying the
-            // resulting TAO would create an account below its deposit minimum.
-            let payout: Option<TaoBalance> = with_transaction(|| {
-                let result = Self::swap_alpha_for_tao(
+        match T::AuthorshipProvider::author() {
+            Some(block_author) => {
+                let fee_swap = Self::swap_alpha_for_tao(
                     netuid,
                     fee,
                     T::SwapInterface::min_price::<TaoBalance>(),
                     true,
-                )
-                .and_then(|swap| {
-                    let tao = swap.amount_paid_out;
-                    if Self::author_fee_below_minimum(&author, tao) {
-                        return Ok(None);
-                    }
-                    Self::transfer_tao_from_subnet(netuid, &author, tao.into())?;
-                    Ok(Some(tao))
-                });
-                match result {
-                    Ok(Some(_)) => TransactionOutcome::Commit(result),
-                    _ => TransactionOutcome::Rollback(result),
-                }
-            })?;
-            if let Some(tao) = payout {
-                return Ok(tao);
+                )?;
+                Self::transfer_tao_from_subnet(
+                    netuid,
+                    &block_author,
+                    fee_swap.amount_paid_out.into(),
+                )?;
+                Ok(fee_swap.amount_paid_out)
+            }
+            None => {
+                Self::burn_subnet_alpha(netuid, fee);
+                Ok(TaoBalance::ZERO)
             }
         }
-        Self::burn_subnet_alpha(netuid, fee);
-        Ok(TaoBalance::ZERO)
-    }
-
-    fn author_fee_below_minimum(author: &T::AccountId, fee: TaoBalance) -> bool {
-        matches!(
-            <T as Config>::Currency::can_deposit(author, fee, Provenance::Extant),
-            DepositConsequence::BelowMinimum
-        )
     }
 
     /// Settle the AMM's block-author fee taken in TAO, which is already sitting on the
     /// subnet's pot: pay the block author, or burn it when no author is known. Single source
     /// of truth for every TAO-buying path.
     pub(crate) fn settle_tao_fee_to_author(netuid: NetUid, fee: TaoBalance) -> DispatchResult {
-        match T::AuthorshipProvider::author()
-            .filter(|author| !Self::author_fee_below_minimum(author, fee))
-        {
+        match T::AuthorshipProvider::author() {
             Some(block_author) => Self::transfer_tao_from_subnet(netuid, &block_author, fee.into()),
             None => {
                 if let Some(subnet_account) = Self::get_subnet_account_id(netuid) {
@@ -1774,7 +1766,8 @@ impl<T: Config> Pallet<T> {
             | Call::transfer_stake { .. }
             | Call::transfer_stake_and_hotkey { .. }
             | Call::swap_stake { .. }
-            | Call::swap_stake_limit { .. } => 1,
+            | Call::swap_stake_limit { .. }
+            | Call::add_collateral { .. } => 1,
             Call::unstake_all { .. } | Call::unstake_all_alpha { .. } => {
                 Self::unstake_all_declared_walks()
             }

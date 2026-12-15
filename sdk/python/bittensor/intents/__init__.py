@@ -47,6 +47,16 @@ from .governance import (
 from .hyperparameters import OWNER_HYPERPARAMETERS, SetHyperparameter
 from .identity import SetIdentity, SetSubnetIdentity
 from .leasing import RegisterLeasedNetwork, TerminateLease
+from .lending import CloseBuyLong, CloseLong, CloseShort, OpenBuyLong, OpenLong, OpenShort
+from .lending_admin import (
+    SetBuyLongingEnabled,
+    SetLendingParams,
+    SetLongingEnabled,
+    SetLongParams,
+    SetShortFunding,
+    SetShortingEnabled,
+    SetShortParams,
+)
 from .limit_orders import (
     AuthorizeOrder,
     CancelOrder,
@@ -133,7 +143,10 @@ __all__ = [
     "CancelOrder",
     "ClaimRoot",
     "ClaimRootWithHotkey",
+    "CloseBuyLong",
     "CloseGammaDeposit",
+    "CloseLong",
+    "CloseShort",
     "CommitWeightHash",
     "CommitWeights",
     "ContributeCrowdloan",
@@ -166,6 +179,9 @@ __all__ = [
     "MultisigCancel",
     "MultisigExecute",
     "MultisigThreshold1",
+    "OpenBuyLong",
+    "OpenLong",
+    "OpenShort",
     "Plan",
     "Policy",
     "PowRegister",
@@ -186,6 +202,7 @@ __all__ = [
     "ServeAxonTls",
     "ServePrometheus",
     "SetAutoStake",
+    "SetBuyLongingEnabled",
     "SetChannelCommitment",
     "SetChildkeyTake",
     "SetChildren",
@@ -194,6 +211,9 @@ __all__ = [
     "SetGammaDepositDailySpendCap",
     "SetHyperparameter",
     "SetIdentity",
+    "SetLendingParams",
+    "SetLongParams",
+    "SetLongingEnabled",
     "SetMechWeightDelegate",
     "SetMechanismCount",
     "SetMinCollateral",
@@ -202,6 +222,9 @@ __all__ = [
     "SetRejectStakingHotkeyGrowth",
     "SetRootClaimThreshold",
     "SetService",
+    "SetShortFunding",
+    "SetShortParams",
+    "SetShortingEnabled",
     "SetSubnetEmissionEnabled",
     "SetSubnetEmissionWeights",
     "SetSubnetGammaEmissionWhitelisted",

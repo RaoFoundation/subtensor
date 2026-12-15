@@ -519,6 +519,9 @@ pub const SHIELD_TEST_UNSHIELD_KEY: &[u8] = b"shield_test:unshield_result";
 /// When set to encoded `false`, `is_shielded_using_current_key` returns false.
 /// Absent or any other value → returns true (default behavior).
 pub const SHIELD_TEST_CURRENT_KEY: &[u8] = b"shield_test:is_current_key";
+/// When set to encoded `false`, `carrier_dispatched` returns false.
+/// Absent or any other value → returns true (default behavior).
+pub const SHIELD_TEST_CARRIER_DISPATCHED_KEY: &[u8] = b"shield_test:carrier_dispatched";
 
 impl_runtime_apis! {
 	impl sp_api::Core<Block> for Runtime {
@@ -870,6 +873,7 @@ impl_runtime_apis! {
 		}
 	}
 
+	#[api_version(2)]
 	impl stp_shield::ShieldApi<Block> for Runtime {
 		fn try_decode_shielded_tx(_uxt: <Block as BlockT>::Extrinsic) -> Option<stp_shield::ShieldedTransaction> {
 			sp_io::storage::get(SHIELD_TEST_DECODE_KEY)
@@ -885,6 +889,12 @@ impl_runtime_apis! {
 		fn try_unshield_tx(_dec_key_bytes: Vec<u8>, _shielded_tx: stp_shield::ShieldedTransaction) -> Option<<Block as BlockT>::Extrinsic> {
 			sp_io::storage::get(SHIELD_TEST_UNSHIELD_KEY)
 				.and_then(|bytes| Decode::decode(&mut &bytes[..]).ok())
+		}
+
+		fn carrier_dispatched(_uxt: <Block as BlockT>::Extrinsic) -> bool {
+			sp_io::storage::get(SHIELD_TEST_CARRIER_DISPATCHED_KEY)
+				.and_then(|bytes| Decode::decode(&mut &bytes[..]).ok())
+				.unwrap_or(true)
 		}
 	}
 }

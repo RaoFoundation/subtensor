@@ -28,6 +28,8 @@ impl<T: Config> CheckRateLimits<T> {
                 | Call::commit_crv3_mechanism_weights { .. }
                 | Call::set_weights { .. }
                 | Call::set_mechanism_weights { .. }
+                | Call::batch_set_weights { .. }
+                | Call::batch_commit_weights { .. }
                 | Call::set_mechanism_weights_for { .. }
                 | Call::commit_mechanism_weights_for { .. }
                 | Call::commit_timelocked_mechanism_weights_for { .. }
@@ -135,6 +137,30 @@ impl<T: Config> CheckRateLimits<T> {
                     Error::<T>::SettingWeightsTooFast,
                 )
             }
+            Call::batch_set_weights { netuids, .. } => {
+                for netuid in netuids {
+                    let netuid: NetUid = (*netuid).into();
+                    Self::check_weights_rate_limit(
+                        who,
+                        netuid,
+                        netuid.into(),
+                        Error::<T>::SettingWeightsTooFast,
+                    )?;
+                }
+                Ok(())
+            }
+            Call::batch_commit_weights { netuids, .. } => {
+                for netuid in netuids {
+                    let netuid: NetUid = (*netuid).into();
+                    Self::check_weights_rate_limit(
+                        who,
+                        netuid,
+                        netuid.into(),
+                        Error::<T>::CommittingWeightsTooFast,
+                    )?;
+                }
+                Ok(())
+            }
             Call::register_network { .. }
                 if !TransactionType::RegisterNetwork.passes_rate_limit::<T>(who) =>
             {
@@ -144,18 +170,52 @@ impl<T: Config> CheckRateLimits<T> {
         }
     }
 
-    /// One pending commit per hotkey and mechanism when commits are rate limited. Calls sharing
-    /// this tag also share the same on-chain rate limit, so the pool keeps only one candidate
-    /// instead of landing the rest as deterministic `CommittingWeightsTooFast` failures.
+    /// Pool tags preventing duplicate weight operations from the same hotkey on the same
+    /// subnet/mechanism from competing in the pool or packing into fee-free utility batches.
     pub(crate) fn provides_tags(who: &T::AccountId, call: &Call<T>) -> Vec<Vec<u8>> {
-        let (netuid, netuid_index) = match call {
+        let encode = |tag: &[u8], account: &T::AccountId, index: NetUidStorageIndex| {
+            (tag, account, index).encode()
+        };
+        let (tag, account, netuid, index): (&[u8], _, _, NetUidStorageIndex) = match call {
+            Call::batch_set_weights { netuids, .. } => {
+                return netuids
+                    .iter()
+                    .map(|n| encode(b"weight-set", who, n.0.into()))
+                    .collect();
+            }
+            Call::batch_commit_weights { netuids, .. } => {
+                return netuids
+                    .iter()
+                    .map(|n| n.0)
+                    .filter(|n| Pallet::<T>::get_weights_set_rate_limit(*n) != 0)
+                    .map(|n| encode(b"weight-commit", who, n.into()))
+                    .collect();
+            }
+            Call::set_weights { netuid, .. } => (b"weight-set", who, *netuid, (*netuid).into()),
+            Call::set_mechanism_weights { netuid, mecid, .. } => (
+                b"weight-set",
+                who,
+                *netuid,
+                Pallet::<T>::get_mechanism_storage_index(*netuid, *mecid),
+            ),
+            Call::reveal_weights { netuid, .. } | Call::batch_reveal_weights { netuid, .. } => {
+                (b"weight-reveal", who, *netuid, (*netuid).into())
+            }
+            Call::reveal_mechanism_weights { netuid, mecid, .. } => (
+                b"weight-reveal",
+                who,
+                *netuid,
+                Pallet::<T>::get_mechanism_storage_index(*netuid, *mecid),
+            ),
             Call::commit_weights { netuid, .. }
             | Call::commit_timelocked_weights { netuid, .. } => {
-                (*netuid, NetUidStorageIndex::from(*netuid))
+                (b"weight-commit", who, *netuid, (*netuid).into())
             }
             Call::commit_mechanism_weights { netuid, mecid, .. }
             | Call::commit_timelocked_mechanism_weights { netuid, mecid, .. }
             | Call::commit_crv3_mechanism_weights { netuid, mecid, .. } => (
+                b"weight-commit",
+                who,
                 *netuid,
                 Pallet::<T>::get_mechanism_storage_index(*netuid, *mecid),
             ),
@@ -170,28 +230,19 @@ impl<T: Config> CheckRateLimits<T> {
                 mecid,
                 hotkey,
                 ..
-            } => {
-                return if Pallet::<T>::get_weights_set_rate_limit(*netuid) == 0 {
-                    Vec::new()
-                } else {
-                    vec![
-                        (
-                            b"weight-commit",
-                            hotkey,
-                            Pallet::<T>::get_mechanism_storage_index(*netuid, *mecid),
-                        )
-                            .encode(),
-                    ]
-                };
-            }
+            } => (
+                b"weight-commit",
+                hotkey,
+                *netuid,
+                Pallet::<T>::get_mechanism_storage_index(*netuid, *mecid),
+            ),
             _ => return Vec::new(),
         };
 
-        if Pallet::<T>::get_weights_set_rate_limit(netuid) == 0 {
+        if tag == b"weight-commit" && Pallet::<T>::get_weights_set_rate_limit(netuid) == 0 {
             return Vec::new();
         }
-
-        vec![(b"weight-commit", who, netuid_index).encode()]
+        vec![encode(tag, account, index)]
     }
 }
 
@@ -204,9 +255,17 @@ where
     type Pre = ();
 
     fn weight(call: &CallOf<T>) -> Weight {
-        applicable_call(call, Self::applies_to)
-            .map(|_| <T as Config>::WeightInfo::check_rate_limits_extension())
-            .unwrap_or(Weight::zero())
+        let Some(call) = applicable_call(call, Self::applies_to) else {
+            return Weight::zero();
+        };
+        let unit = <T as Config>::WeightInfo::check_rate_limits_extension();
+        match call {
+            Call::batch_set_weights { netuids, .. }
+            | Call::batch_commit_weights { netuids, .. } => {
+                unit.saturating_mul(netuids.len().max(1) as u64)
+            }
+            _ => unit,
+        }
     }
 
     fn pre_dispatch(
@@ -439,6 +498,57 @@ mod tests {
                 register_network_call(U256::from(71)),
                 RuntimeOrigin::signed(coldkey)
             ));
+        });
+    }
+
+    #[test]
+    fn batch_weights_enforce_rate_limits_across_all_netuids() {
+        new_test_ext(0).execute_with(|| {
+            let (sn1, sn2) = (NetUid::from(1), NetUid::from(2));
+            let (hotkey, coldkey) = (U256::from(1), U256::from(2));
+            for sn in [sn1, sn2] {
+                register_neuron(sn, hotkey, coldkey);
+                SubtensorModule::set_weights_set_rate_limit(sn, 100);
+            }
+            SubtensorModule::set_stake_threshold(0);
+            let uid1 = SubtensorModule::get_uid_for_net_and_hotkey(sn1, &hotkey).unwrap();
+            let uid2 = SubtensorModule::get_uid_for_net_and_hotkey(sn2, &hotkey).unwrap();
+
+            let batch_set = RuntimeCall::SubtensorModule(SubtensorCall::batch_set_weights {
+                netuids: vec![codec::Compact(sn1), codec::Compact(sn2)],
+                weights: vec![
+                    vec![(codec::Compact(uid1), codec::Compact(1))],
+                    vec![(codec::Compact(uid2), codec::Compact(1))],
+                ],
+                version_keys: vec![codec::Compact(0); 2],
+            });
+            let batch_commit = RuntimeCall::SubtensorModule(SubtensorCall::batch_commit_weights {
+                netuids: vec![codec::Compact(sn1), codec::Compact(sn2)],
+                commit_hashes: vec![sp_core::H256::repeat_byte(1), sp_core::H256::repeat_byte(2)],
+            });
+
+            for (cr_mode, call, rate_err) in [
+                (false, &batch_set, Error::<Test>::SettingWeightsTooFast),
+                (true, &batch_commit, Error::<Test>::CommittingWeightsTooFast),
+            ] {
+                let now = System::block_number() + 200;
+                System::set_block_number(now);
+                SubtensorModule::set_commit_reveal_weights_enabled(sn1, cr_mode);
+                SubtensorModule::set_commit_reveal_weights_enabled(sn2, cr_mode);
+                SubtensorModule::set_last_update_for_uid(sn1.into(), uid1, now);
+                assert_eq!(
+                    err(dispatch_with_ext(
+                        call.clone(),
+                        RuntimeOrigin::signed(hotkey)
+                    )),
+                    rate_err.into()
+                );
+                System::set_block_number(now + 200);
+                assert_ok!(dispatch_with_ext(
+                    call.clone(),
+                    RuntimeOrigin::signed(hotkey)
+                ));
+            }
         });
     }
 }
