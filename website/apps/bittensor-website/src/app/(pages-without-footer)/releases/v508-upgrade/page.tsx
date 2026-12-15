@@ -6,10 +6,10 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V507 Upgrade',
+  title: 'The V508 Upgrade',
   description:
-    'Runtime version 507, signing guidance and the paired Python SDK 11.3.13 / bittensor-core 0.1.20.',
-  alternates: {canonical: '/releases/v507-upgrade'},
+    'Runtime version 508, signing guidance and the paired Python SDK 11.3.13 / bittensor-core 0.1.20.',
+  alternates: {canonical: '/releases/v508-upgrade'},
 };
 
 export default function Page() {
@@ -17,13 +17,13 @@ export default function Page() {
     <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
       <FadeInWrapper className={styles.page_container}>
         <section className={styles.title_section}>
-          <h1 className={styles.paper_title}>The V507 Upgrade</h1>
+          <h1 className={styles.paper_title}>The V508 Upgrade</h1>
         </section>
 
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>Runtime compatibility</h2>
           <p>
-            V507 raises <code>spec_version</code> from <strong>506</strong> to <strong>507</strong>.
+            V508 raises <code>spec_version</code> from <strong>506</strong> to <strong>508</strong>.
             The <code>transaction_version</code> stays at <strong>3</strong>. This upgrade adds no
             runtime calls or storage migrations.
           </p>
@@ -47,7 +47,7 @@ export default function Page() {
           <p>
             Bumps <code>bittensor</code> to <code>11.3.13</code> (requiring{' '}
             <code>bittensor-core&gt;=0.1.17</code>) and <code>bittensor-core</code> to{' '}
-            <code>0.1.20</code> for the paired V507 release train, carrying forward the V506 SDK and
+            <code>0.1.20</code> for the paired V508 release train, carrying forward the V506 SDK and
             native core surface.
           </p>
           <Code
