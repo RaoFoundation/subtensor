@@ -749,6 +749,19 @@ jobs:
             "${FINNEY_WS:-wss://entrypoint-finney.opentensor.ai:443}" \
             --max-per-address 32
 
+      # propose-upgrade-multisig.py derives the classical CI key with the
+      # pinned @polkadot/keyring (derive-ci-key.js), like the JS script did.
+      - name: Set up Node.js
+        if: steps.guard.outputs.should_propose == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Install deploy deps
+        if: steps.guard.outputs.should_propose == 'true'
+        working-directory: .github/scripts/deploy
+        run: npm ci --ignore-scripts
+
       # Reserve the release identity before any on-chain side effect. Tag
       # rules make v<spec> immutable; a retry from the same commit is safe,
       # while changed code must bump spec_version rather than retargeting a
@@ -795,6 +808,9 @@ jobs:
           # Classical sr25519 CI seed before PQ migration, or the bound PQ
           # mnemonic once migrated, stored in the mainnet environment.
           CI_SEED: ${{ secrets.MAINNET_CI_SEED }}
+          # Public CI account, used only when it is PQ-bound (its independent
+          # PQ mnemonic cannot derive it). Unset: derive from CI_SEED.
+          MAINNET_CI_ADDRESS: ${{ vars.MAINNET_CI_ADDRESS }}
         run: |
           "$GITHUB_WORKSPACE/sdk/python/.venv/bin/python" propose-upgrade-multisig.py ${{ env.MAINNET_WS }} \
             "$GITHUB_WORKSPACE/wasm/subtensor.wasm" \

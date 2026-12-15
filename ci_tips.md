@@ -192,14 +192,16 @@ uv run --no-sync ruff check . --fix
 uv run --no-sync ruff format .
 ```
 
-CI `SDK offline checks` also runs (from `sdk/python`):
+CI `SDK offline checks` also runs (from `sdk/python`). CI installs the
+run's prebuilt bittensor-core wheel instead of compiling it, so it sets
+`UV_NO_SYNC=1`; locally, `uv sync` builds the extension from source:
 
 ```bash
 uv sync --python 3.14 --locked --all-extras --dev
 uv run ruff check .
 uv run ruff format --check .
 uv run ty check --exit-zero-on-warning bittensor
-uv run pytest
+uv run pytest -n auto --dist worksteal
 uv run python -m codegen.check --coverage
 uv run python -m codegen.check --names
 uv run python scripts/export_beta_baselines_rs.py --check

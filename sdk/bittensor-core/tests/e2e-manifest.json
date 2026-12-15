@@ -219,7 +219,8 @@
     "test": "test_mev_shield_next_key_is_mlkem768"
   },
   {
-    "test": "test_submit_shielded_runs_full_pipeline"
+    "test": "test_submit_shielded_runs_full_pipeline",
+    "seconds": 150
   },
   {
     "test": "test_crowdloan_create_read_update"
@@ -264,7 +265,8 @@
     "test": "test_proxy_flow"
   },
   {
-    "test": "test_gamma_lifecycle"
+    "test": "test_gamma_lifecycle",
+    "seconds": 80
   },
   {
     "test": "test_block_number"
@@ -300,7 +302,8 @@
     "test": "test_block_subscription_streams_increasing_headers"
   },
   {
-    "test": "test_transfer_moves_exactly_the_amount"
+    "test": "test_transfer_moves_exactly_the_amount",
+    "seconds": 510
   },
   {
     "test": "test_add_stake_increases_stake"
