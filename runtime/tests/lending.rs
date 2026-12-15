@@ -977,12 +977,7 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     // A side is weighed at the heaviest way its items can end: no single measurement of a
     // short is above the weight the hook charges for that many shorts.
     for n in [1u32, 16, 64, 1_000] {
-        assert!(
-            Lending::short_charges_weight(n).ref_time()
-                >= Weights::charge_due(n)
-                    .ref_time()
-                    .max(Weights::charge_due_overdue(n).ref_time())
-        );
+        assert!(Lending::short_charges_weight(n).ref_time() >= Weights::charge_due(n).ref_time());
         assert!(
             Lending::short_expiries_weight(n).ref_time()
                 >= Weights::expire_shorts(n)

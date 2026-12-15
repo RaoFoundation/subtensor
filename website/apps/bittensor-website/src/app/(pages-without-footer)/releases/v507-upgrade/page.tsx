@@ -1,0 +1,59 @@
+import FadeInWrapper from '@/app/components/FadeInWrapper';
+import {Link} from '@raofoundation/ui';
+import type {Metadata} from 'next';
+import {Suspense} from 'react';
+import styles from '../v436-upgrade/page.module.css';
+
+export const metadata: Metadata = {
+  title: 'The V507 Upgrade',
+  description:
+    'Runtime version 507: force-settle lending shorts at end block and remove the overdue state.',
+  alternates: {canonical: '/releases/v507-upgrade'},
+};
+
+export default function Page() {
+  return (
+    <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
+      <FadeInWrapper className={styles.page_container}>
+        <section className={styles.title_section}>
+          <h1 className={styles.paper_title}>The V507 Upgrade</h1>
+        </section>
+
+        <section className={styles.section} id='compatibility'>
+          <h2 className={styles.subtitle}>Runtime compatibility</h2>
+          <p>
+            V507 raises <code>spec_version</code> from <strong>506</strong> to <strong>507</strong>.
+            The <code>transaction_version</code> stays at <strong>3</strong>.
+          </p>
+          <p>
+            After activation, refresh runtime metadata. If you prepared a transaction for an earlier
+            spec version, rebuild the signing payload and sign it again before submitting it.
+          </p>
+          <p>
+            See the{' '}
+            <Link className={styles.inline_link} href='/releases/v506-upgrade'>
+              V506 release notes
+            </Link>{' '}
+            for the prior release.
+          </p>
+        </section>
+
+        <section className={styles.section} id='lending'>
+          <h2 className={styles.subtitle}>Lending shorts: force settle at end</h2>
+          <p>
+            When a short reaches its end block and the full buy-back of its alpha cannot fill, the
+            chain force-settles that short in the same block as a default: it charges interest, buys
+            what proceeds and collateral can pay for, writes off or returns the rest, and removes
+            the position. There is no overdue state, no rate-cap accrual after a failed end, and no{' '}
+            <code>ShortOverdue</code> event. A short that can close in full at its end is unchanged.
+          </p>
+          <p>
+            Storage version 8 drops the <code>overdue</code> field on stored shorts. A short that was
+            overdue at upgrade is rewritten in place and force-settled at its next scheduled interest
+            charge.
+          </p>
+        </section>
+      </FadeInWrapper>
+    </Suspense>
+  );
+}

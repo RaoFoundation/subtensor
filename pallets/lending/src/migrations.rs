@@ -40,10 +40,10 @@
 //! Version 8 removes the overdue short state (Jacob, 2026-12-15). A short the chain cannot
 //! close in full at its end is force-settled in that block as a default; there is no
 //! overdue flag, rate-cap accrual, or retry-at-charge. Every short stored with the overdue
-//! field (layouts through v7) is rewritten without it. An overdue short on a live subnet
-//! is force-settled in the migration under the new rule (bounded by the count of overdue
-//! positions; settling at the next charge would need leftover overdue machinery). An
-//! overdue short on a dissolving subnet is only rewritten: the dissolution settles it.
+//! field (layouts through v7) is rewritten without it. An overdue short left open at
+//! upgrade keeps its charge schedule: the next charge force-settles it under the charge
+//! hook's weight budget (see [`Pallet::charge_due`]). Settling every overdue short in the
+//! upgrade itself would be unbounded AMM work with only DB-weight accounting.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -201,9 +201,9 @@ fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
     }
 }
 
-/// Migrates every short of an older layout to the current one (no overdue field). An
-/// overdue short on a live subnet is force-settled under the new end rule. Returns the
-/// positions read and the positions rewritten (settlements count as writes of their own).
+/// Migrates every short of an older layout to the current one (no overdue field). Does
+/// not settle: a formerly overdue short is rewritten in place and force-settled at its
+/// next charge under the hook weight budget. Returns the positions read and rewritten.
 ///
 /// No-op when the pallet is already at [`VERSION`]: a current short with
 /// `interest_base: None` shares its byte length with [`PositionV5`], so a second run must
@@ -214,26 +214,17 @@ fn migrate_positions<T: Config>() -> (u64, u64) {
     }
     let mut read: u64 = 0;
     let mut written: u64 = 0;
-    let now = frame_system::Pallet::<T>::block_number();
-    let lending = LendingParamsStore::<T>::get();
-    // Collect first: force settle mutates Positions while we walk.
-    let keys: Vec<_> = Positions::<T>::iter_keys().collect();
-    for (netuid, who) in keys {
+    for (netuid, who) in Positions::<T>::iter_keys().collect::<Vec<_>>() {
         read = read.saturating_add(1);
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
-        let Some((pos, overdue)) = upgraded::<BlockNumberFor<T>>(&encoded) else {
+        let Some((pos, _overdue)) = upgraded::<BlockNumberFor<T>>(&encoded) else {
             continue;
         };
-        if overdue && !Pallet::<T>::is_dissolving(netuid) {
-            Pallet::<T>::force_settle_short(netuid, &who, pos, now, &lending);
-            written = written.saturating_add(1);
-        } else {
-            Positions::<T>::insert(netuid, &who, pos);
-            written = written.saturating_add(1);
-        }
+        Positions::<T>::insert(netuid, &who, pos);
+        written = written.saturating_add(1);
     }
     (read, written)
 }
@@ -359,10 +350,11 @@ pub struct Before {
 const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 
 /// Initializes missing groups, migrates every short to the current layout (no overdue
-/// field; overdue shorts on live subnets are force-settled), fills [`ShortLiftTotal`] and
-/// [`ShortCapPrincipalTotal`] from open shorts, backfills schedule tickets, and seeds
-/// settle averages for every trading subnet. Existing parameter values and valid settle
-/// snapshots stay unchanged. Repeated upgrades change nothing once storage matches.
+/// field), fills [`ShortLiftTotal`] and [`ShortCapPrincipalTotal`] from open shorts,
+/// backfills schedule tickets, and seeds settle averages for every trading subnet.
+/// Existing parameter values and valid settle snapshots stay unchanged. Repeated upgrades
+/// change nothing once storage matches. Formerly overdue shorts stay open until their
+/// next charge force-settles them.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     let mut reads: u64 = 0;
@@ -461,16 +453,15 @@ pub fn before<T: Config>() -> Before {
 }
 
 /// Every stored short that must remain after the upgrade, keyed by its raw storage key,
-/// with the encoding it must have: an older layout rewritten without the overdue field, a
-/// current layout unchanged. An overdue short on a live subnet is force-settled and is
-/// not listed: its key must be gone after the upgrade.
+/// with the encoding it must have: an older layout rewritten without the overdue field, or
+/// a current layout unchanged. Formerly overdue shorts remain; they settle at the next
+/// charge.
 #[cfg(feature = "try-runtime")]
 fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
     let mut out = alloc::vec::Vec::new();
     // After the upgrade, storage is already current: do not re-interpret `interest_base:
     // None` bytes as v5 (same length). Before the upgrade, decode older layouts.
-    let already_current =
-        StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(VERSION);
+    let already_current = StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(VERSION);
     for (netuid, who) in Positions::<T>::iter_keys() {
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
@@ -481,9 +472,6 @@ fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, allo
             continue;
         }
         match upgraded::<BlockNumberFor<T>>(&encoded) {
-            Some((_, overdue)) if overdue && !Pallet::<T>::is_dissolving(netuid) => {
-                // Force-settled in the migration: the key must not remain.
-            }
             Some((pos, _)) => out.push((key, pos.encode())),
             None => out.push((key, encoded)),
         }
@@ -558,7 +546,7 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
     );
     ensure!(
         expected_positions::<T>() == before.positions,
-        "lending: the position migration did not rewrite or settle every old short as expected"
+        "lending: the position migration did not rewrite every old short as expected"
     );
     for (_, _, pos) in Positions::<T>::iter() {
         ensure!(

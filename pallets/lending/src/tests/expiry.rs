@@ -21,9 +21,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, ResidualAlpha, ShortParamsStore, TotalPositions,
-    params::ShortParams,
-    positions::Fee,
+    Event, ResidualAlpha, ShortParamsStore, TotalPositions, params::ShortParams, positions::Fee,
 };
 
 fn set_duration(blocks: u32) {
@@ -203,7 +201,6 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
     });
 }
 
-
 #[test]
 fn raising_the_duration_extends_open_shorts() {
     new_test_ext().execute_with(|| {
@@ -221,7 +218,6 @@ fn raising_the_duration_extends_open_shorts() {
         assert_invariants();
     });
 }
-
 
 #[test]
 fn lowering_the_duration_ends_older_shorts_at_once() {
@@ -247,7 +243,6 @@ fn lowering_the_duration_ends_older_shorts_at_once() {
         assert_invariants();
     });
 }
-
 
 #[test]
 fn expiries_whose_window_ended_run_in_one_block_oldest_first() {
@@ -278,7 +273,6 @@ fn expiries_whose_window_ended_run_in_one_block_oldest_first() {
     });
 }
 
-
 #[test]
 fn a_cut_that_makes_many_shorts_due_ends_them_all_in_the_next_block() {
     new_test_ext().execute_with(|| {
@@ -301,8 +295,6 @@ fn a_cut_that_makes_many_shorts_due_ends_them_all_in_the_next_block() {
         assert_invariants();
     });
 }
-
-
 
 // A short whose proceeds and collateral cannot buy all of `q` back is force-settled at
 // its end block: interest first, then a default buy-back of what P+C can pay. A lift-funded
@@ -338,19 +330,25 @@ fn an_underwater_lift_funded_end_force_settles_in_that_block() {
         assert_eq!(defaulted.len(), 1, "{events:?}");
         assert_eq!(defaulted[0].0, alice());
         let alpha_bought = defaulted[0].1;
-        assert!(alpha_bought > 0 && alpha_bought <= buys, "{defaulted:?} buys={buys}");
+        assert!(
+            alpha_bought > 0 && alpha_bought <= buys,
+            "{defaulted:?} buys={buys}"
+        );
         assert_eq!(defaulted[0].4, 0);
-        assert!(events.iter().any(|e| matches!(
-            e,
-            Event::ShortLiftReturned {
-                who,
-                lifted_tao,
-                alpha_returned,
-                ..
-            } if *who == alice()
-                && *lifted_tao == before.lifted_tao
-                && *alpha_returned == alpha_bought
-        )), "{events:?}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::ShortLiftReturned {
+                    who,
+                    lifted_tao,
+                    alpha_returned,
+                    ..
+                } if *who == alice()
+                    && *lifted_tao == before.lifted_tao
+                    && *alpha_returned == alpha_bought
+            )),
+            "{events:?}"
+        );
         assert!(expiries().is_empty());
         assert!(position(alice(), netuid).is_none());
         assert_eq!(TotalPositions::<Test>::get(), 0);
@@ -366,10 +364,7 @@ fn an_underwater_lift_funded_end_force_settles_in_that_block() {
         // A lift buy-back takes alpha out of the pool and deposits it again: SubnetAlphaIn
         // is unchanged. The TAO spent and `L` (in tao_to_pool) raise SubnetTAO.
         assert_eq!(pool_alpha(netuid), pool.1);
-        assert_eq!(
-            pool_tao(netuid),
-            pool.0 + defaulted[0].2 + defaulted[0].3
-        );
+        assert_eq!(pool_tao(netuid), pool.0 + defaulted[0].2 + defaulted[0].3);
         // No further interest: the position is gone.
         System::reset_events();
         run_lending_to(9_001);
@@ -408,7 +403,11 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
             )),
             "{events:?}"
         );
-        assert!(!events.iter().any(|e| matches!(e, Event::ShortLiftReturned { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ShortLiftReturned { .. }))
+        );
         let defaulted = defaults();
         assert_eq!(defaulted.len(), 1, "{events:?}");
         let (who, alpha_bought, _spent, _to_pool, residual) = defaulted[0];
@@ -456,7 +455,10 @@ fn an_expiry_on_a_pool_that_cannot_trade_force_settles_in_that_block() {
         let Event::InterestCharged { tao: interest, .. } = events[0] else {
             panic!("{events:?}");
         };
-        assert!(interest > 0 && interest <= before.collateral, "{interest} / {before:?}");
+        assert!(
+            interest > 0 && interest <= before.collateral,
+            "{interest} / {before:?}"
+        );
         // Remaining custody after interest goes into the pool; nothing is bought.
         assert_eq!(
             events[1],
@@ -525,7 +527,6 @@ fn an_expiry_has_no_slippage_bound() {
     });
 }
 
-
 #[test]
 fn a_short_of_a_dissolving_subnet_is_skipped() {
     new_test_ext().execute_with(|| {
@@ -552,7 +553,6 @@ fn a_short_of_a_dissolving_subnet_is_skipped() {
     });
 }
 
-
 #[test]
 fn a_closed_short_never_expires() {
     new_test_ext().execute_with(|| {
@@ -576,7 +576,6 @@ fn a_closed_short_never_expires() {
         assert_invariants();
     });
 }
-
 
 #[test]
 fn the_schedule_iterates_sets_in_number_order_past_byte_boundaries() {
@@ -604,7 +603,6 @@ fn the_schedule_iterates_sets_in_number_order_past_byte_boundaries() {
         assert_invariants();
     });
 }
-
 
 /// A property test of the ends: random opens over time and random changes of the duration,
 /// on a chain with ordinary block hashes. Every end is of a short whose end window has
@@ -686,4 +684,3 @@ fn property_ends_are_in_their_window_ordered_and_bounded() {
         });
     }
 }
-

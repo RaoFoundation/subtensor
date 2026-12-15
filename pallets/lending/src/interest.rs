@@ -37,14 +37,16 @@
 //! charge its next one is in the next window. A change of the interval applies from each
 //! position's next charge.
 //!
-//! The default. A short defaults in two places: a scheduled charge that leaves the
-//! collateral at zero with interest still due, and an end-block force settle when the
-//! chain cannot close the short in full (`expiry`). No price alone defaults a short. The
-//! proceeds and remaining collateral buy the alpha back, up to `q`, with no swap fee; a
-//! minted short burns what it bought and moves the rest of `q` to `ResidualAlpha`; a
-//! lift-funded short returns the bought alpha and its lifted TAO to the pool. The unpaid
-//! interest is forgiven. TAO the buy did not spend goes into the pool. Nothing goes back
-//! to the holder at a default. A close never defaults a position.
+//! The default. A short defaults in three places: a scheduled charge that leaves the
+//! collateral at zero with interest still due; an end-block force settle when the chain
+//! cannot close the short in full (`expiry`); and a scheduled charge of a short whose end
+//! window has already ended (a pre-v8 overdue short left open at upgrade, end-lane entry
+//! already gone). No price alone defaults a short. The proceeds and remaining collateral
+//! buy the alpha back, up to `q`, with no swap fee; a minted short burns what it bought
+//! and moves the rest of `q` to `ResidualAlpha`; a lift-funded short returns the bought
+//! alpha and its lifted TAO to the pool. The unpaid interest is forgiven. TAO the buy did
+//! not spend goes into the pool. Nothing goes back to the holder at a default. A close
+//! never defaults a position.
 //!
 //! A position of a subnet being dissolved has no charge and no default: its entry is
 //! dropped when it fires and the dissolution settles the position. That settlement
@@ -273,7 +275,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Charges one short whose charge was just taken, and schedules its next charge or
-    /// defaults it. Returns whether it defaulted. Nothing here can fail.
+    /// defaults it. A short whose end window has already ended (a pre-v8 overdue short
+    /// whose end-lane entry was dropped, or any short left past its end) is force-settled
+    /// here after interest, under this hook's weight budget. Returns whether it defaulted.
+    /// Nothing here can fail.
     pub(crate) fn charge_due(
         netuid: NetUid,
         who: &T::AccountId,
@@ -291,6 +296,11 @@ impl<T: Config> Pallet<T> {
         let sums = Self::debt_sums(netuid, now, lending);
         Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
+            Self::default_short(netuid, who, &pos, &custody);
+            return true;
+        }
+        // Past the end window: force-settle under the charge budget (no overdue state).
+        if Self::ends_by(Side::Short, pos.opened_at) < now {
             Self::default_short(netuid, who, &pos, &custody);
             return true;
         }

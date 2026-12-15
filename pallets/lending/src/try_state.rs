@@ -361,9 +361,8 @@ impl<T: Config> Pallet<T> {
             .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_by, pos.opened_at));
         let longs = LongPositions::<T>::iter()
             .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_by, pos.opened_at));
-        let buy_longs = BuyLongPositions::<T>::iter().map(|(netuid, who, pos)| {
-            (Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at)
-        });
+        let buy_longs = BuyLongPositions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at));
         let now = frame_system::Pallet::<T>::block_number();
         let mut open = 0u32;
         for (side, netuid, who, charge_by, opened_at) in shorts.chain(longs).chain(buy_longs) {

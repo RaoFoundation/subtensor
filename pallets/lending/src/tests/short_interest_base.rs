@@ -604,16 +604,24 @@ fn force_settle_of_a_sandwiched_short_charges_interest_on_its_floor() {
                 _ => None,
             })
             .expect("force settle charges interest first");
-        assert!(lending_events().iter().any(
-            |e| matches!(e, crate::Event::ShortDefaulted { who, .. } if *who == bob())
-        ));
+        assert!(
+            lending_events()
+                .iter()
+                .any(|e| matches!(e, crate::Event::ShortDefaulted { who, .. } if *who == bob()))
+        );
         // Rebuild the window the end accrued over from the debt index left after the end
         // (the subnet may have dropped it if this was its last short).
         let price = Lending::short_interest_price(netuid);
         let mut sums = seen;
         // At least the end block itself; a lower bound on floor interest for one block.
         sums.step(2_000, 20_000, 1, price);
-        let on_floor = accrue(base, before.q, before.holdings(), &sums.since(&seen), before.accrual.remainder);
+        let on_floor = accrue(
+            base,
+            before.q,
+            before.holdings(),
+            &sums.since(&seen),
+            before.accrual.remainder,
+        );
         let on_proceeds = accrue(
             opened.proceeds,
             before.q,
