@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 506,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v506-upgrade/page.tsx",
+  "public_path": "/releases/v506-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V506 raises the runtime spec version from 505 to 506 and keeps transaction version 3. It adds no runtime calls or storage migrations. Refresh runtime metadata and rebuild signing payloads after activation. The Python SDK bindings now include the existing Lending.ShortCapPrincipalTotal storage item."
+}
