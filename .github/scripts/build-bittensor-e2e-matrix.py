@@ -5,6 +5,12 @@ Shards are packed by expected duration (longest first onto the least-loaded
 shard). A manifest entry may carry a measured ``seconds`` hint; entries
 without one cost ``DEFAULT_SECONDS``, the typical single-test duration, so
 only outliers need a hint and new tests balance without one.
+
+Shards expected to take at least ``HEAVY_SHARD_SECONDS`` run on
+``HEAVY_RUNNER``: the slowest test generates a RISC Zero proof, which is
+CPU-bound and sets the suite's wall clock on a 4-vCPU hosted runner. Hints
+come from the PR, so at most ``MAX_HEAVY_SHARDS`` shards are routed there.
+Shards without a ``runner`` use the workflow's default.
 """
 
 from __future__ import annotations
@@ -18,6 +24,9 @@ EXPECTED_TESTS = 112
 DEFAULT_SHARDS = 32
 DEFAULT_SECONDS = 35
 MAX_SECONDS = 3600
+HEAVY_SHARD_SECONDS = 300
+MAX_HEAVY_SHARDS = 2
+HEAVY_RUNNER = ["self-hosted", "fireactions-turbo-16"]
 TEST_NAME = re.compile(r"^(?:intent|test)_[A-Za-z0-9_]+$")
 
 
@@ -68,12 +77,17 @@ def main() -> int:
         members[shard].append(index)
         loads[shard] += costs[index]
 
-    matrix = {
-        "include": [
-            {"shard": shard + 1, "tests": [names[index] for index in sorted(indices)]}
-            for shard, indices in enumerate(members)
-        ]
-    }
+    heavy = sorted(
+        (s for s in range(shard_count) if loads[s] >= HEAVY_SHARD_SECONDS),
+        key=lambda s: (-loads[s], s),
+    )[:MAX_HEAVY_SHARDS]
+    include = []
+    for shard, indices in enumerate(members):
+        entry = {"shard": shard + 1, "tests": [names[index] for index in sorted(indices)]}
+        if shard in heavy:
+            entry["runner"] = HEAVY_RUNNER
+        include.append(entry)
+    matrix = {"include": include}
     with output_path.open("a", encoding="utf-8") as output:
         output.write(f"test_count={len(names)}\n")
         output.write(f"shard_count={len(matrix['include'])}\n")
