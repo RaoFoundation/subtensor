@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from typing import Any
 
@@ -18,6 +19,57 @@ from bittensor.pq_migration import ss58_decode
 from bittensor.sp_core import CRYPTO_SR25519, Keypair
 
 from deploy_signer import _optional_query, fail, require_seed, resolve_signer, submit_and_watch
+
+_DEPLOY_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def js_keyring_keypair() -> Any:
+    """The sr25519 key propose-upgrade-multisig.js used for CI_SEED.
+
+    derive-ci-key.js runs the JS script's exact keyring.addFromUri(CI_SEED)
+    with the npm ci-pinned @polkadot packages and returns the key over a pipe,
+    so the CI account is derived by the same code as before. Returns None when
+    addFromUri rejects CI_SEED.
+    """
+    try:
+        proc = subprocess.run(
+            ["node", os.path.join(_DEPLOY_DIR, "derive-ci-key.js")],
+            cwd=_DEPLOY_DIR,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        fail("node is required to derive the CI key (derive-ci-key.js)")
+    if proc.returncode == 3:
+        return None
+    if proc.returncode != 0:
+        fail(
+            f"derive-ci-key.js failed (exit {proc.returncode}); "
+            "run npm ci in .github/scripts/deploy"
+        )
+    try:
+        derived = json.loads(proc.stdout)
+        secret = bytes.fromhex(derived["secretKey"].removeprefix("0x"))
+        public = bytes.fromhex(derived["publicKey"].removeprefix("0x"))
+        address = str(derived["address"])
+    except Exception:
+        fail("unexpected output from derive-ci-key.js")
+    # @polkadot/keyring keeps the schnorrkel secret in ed25519 form (key scalar
+    # times the cofactor 8); sp_core takes the canonical scalar.
+    scalar = int.from_bytes(secret[:32], "little")
+    if len(secret) != 64 or scalar % 8:
+        fail("unexpected secret key from derive-ci-key.js")
+    canonical = (scalar >> 3).to_bytes(32, "little") + secret[32:]
+    try:
+        keypair = Keypair.create_from_private_key(canonical.hex(), CRYPTO_SR25519)
+    except Exception:
+        fail("derive-ci-key.js returned an invalid sr25519 secret key")
+    if bytes(keypair.public_key) != public or bytes(ss58_decode(keypair.ss58_address)) != bytes(
+        ss58_decode(address)
+    ):
+        fail("derive-ci-key.js secret key does not match its address")
+    return keypair
 
 
 def _proxy_type_name(raw_proxy_type: Any) -> str:
@@ -35,14 +87,13 @@ async def main() -> None:
     ws_url = sys.argv[1]
     wasm_path = sys.argv[2]
     blob_file_path = (sys.argv[3] if len(sys.argv) > 3 else "") or "./proxy_proxy_blob.hex"
-    seed = require_seed("CI_SEED")
+    require_seed("CI_SEED")
 
     # Like propose-upgrade-multisig.js: the CI account is whatever CI_SEED
-    # derives as sr25519 (keyring.addFromUri(CI_SEED).address).
-    try:
-        ci_address = Keypair.create_from_uri(seed, CRYPTO_SR25519).ss58_address
-    except Exception:
-        ci_address = ""
+    # derives as sr25519 (keyring.addFromUri(CI_SEED).address), derived by
+    # that same JS call.
+    js_keypair = js_keyring_keypair()
+    ci_address = js_keypair.ss58_address if js_keypair is not None else ""
     # An independently generated PQ mnemonic does not derive the CI account, so
     # the public MAINNET_CI_ADDRESS names it once that account is PQ-bound.
     configured_address = os.environ.get("MAINNET_CI_ADDRESS", "").strip()
@@ -61,6 +112,7 @@ async def main() -> None:
             ci_address,
             seed_env="CI_SEED",
             account_label="CI account",
+            classical_signer=js_keypair,
         )
 
         sudo_key = await client.query(storage.Sudo.Key)

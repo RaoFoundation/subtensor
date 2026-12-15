@@ -749,6 +749,19 @@ jobs:
             "${FINNEY_WS:-wss://entrypoint-finney.opentensor.ai:443}" \
             --max-per-address 32
 
+      # propose-upgrade-multisig.py derives the classical CI key with the
+      # pinned @polkadot/keyring (derive-ci-key.js), like the JS script did.
+      - name: Set up Node.js
+        if: steps.guard.outputs.should_propose == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install deploy deps
+        if: steps.guard.outputs.should_propose == 'true'
+        working-directory: .github/scripts/deploy
+        run: npm ci --ignore-scripts
+
       # Reserve the release identity before any on-chain side effect. Tag
       # rules make v<spec> immutable; a retry from the same commit is safe,
       # while changed code must bump spec_version rather than retargeting a

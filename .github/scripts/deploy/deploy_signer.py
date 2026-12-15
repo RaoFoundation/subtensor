@@ -88,8 +88,13 @@ async def resolve_signer(
     *,
     seed_env: str,
     account_label: str = "account",
+    classical_signer: Any = None,
 ) -> tuple[Any, str]:
-    """Select classical sr25519 or bound PQ signing from chain state."""
+    """Select classical sr25519 or bound PQ signing from chain state.
+
+    ``classical_signer``, when given, is the sr25519 keypair to use instead of
+    deriving one from the seed with ``Keypair.create_from_uri``.
+    """
     bound = await _optional_query(client, storage.PqKeys.PqKeyOf, [account])
 
     if bound is None:
@@ -113,10 +118,13 @@ async def resolve_signer(
     seed = require_seed(seed_env)
 
     if bound is None:
-        try:
-            signer = Keypair.create_from_uri(seed, CRYPTO_SR25519)
-        except Exception:
-            fail(f"{seed_env} is not a valid classical sr25519 seed or URI")
+        if classical_signer is not None:
+            signer = classical_signer
+        else:
+            try:
+                signer = Keypair.create_from_uri(seed, CRYPTO_SR25519)
+            except Exception:
+                fail(f"{seed_env} is not a valid classical sr25519 seed or URI")
         if bytes(ss58_decode(signer.ss58_address)) != bytes(ss58_decode(account)):
             fail(f"{seed_env} does not derive the {account_label} {account}")
         return signer, f"classical sr25519 ({seed_env})"
