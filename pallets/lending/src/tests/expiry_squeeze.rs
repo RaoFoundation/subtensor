@@ -1,12 +1,12 @@
 //! The anti-squeeze cap of the chain's end of a short (spec section 9, update 39).
 //!
-//! When the chain closes a short at its end date (the expiry, or a later retry of an
-//! overdue short), the TAO the short puts back into the pool must not exceed the TAO it
-//! took out at its open. A lift-funded short took `L + P` out and puts `cost + L` back; a
-//! minted short took `P` and puts `cost` back. The excess, `max(0, cost - P)`, is burned
-//! out of the pool's reserve and the subnet account. The holder's cost and refund do not
-//! change. A holder's voluntary close has its own fee-aware excess burn (see
-//! `voluntary_squeeze`).
+//! When the chain closes a short in full at its end, the TAO the short puts back into the
+//! pool must not exceed the TAO it took out at its open. A lift-funded short took `L + P`
+//! out and puts `cost + L` back; a minted short took `P` and puts `cost` back. The excess,
+//! `max(0, cost - P)`, is burned out of the pool's reserve and the subnet account. The
+//! holder's cost and refund do not change. A holder's voluntary close has its own
+//! fee-aware excess burn (see `voluntary_squeeze`). A short the chain cannot close in full
+//! is force-settled as a default in that same block: that path has no squeeze burn.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -23,8 +23,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, ShortParamsStore, math::buy_back_with_margin, params::ShortParams, positions::Fee,
-    types::ShortKind,
+    Event, ShortParamsStore, TotalPositions, math::buy_back_with_margin, params::ShortParams,
+    positions::Fee, types::ShortKind,
 };
 
 /// The block of the expiry of a short opened at block 1 under [`DURATION`].
@@ -271,55 +271,30 @@ fn the_cap_leaves_the_holders_cost_and_refund_unchanged() {
     }
 }
 
-// Test 4: a short the chain could not close at its end (the price rose six times) is
-// overdue; the price falls back to twice its open and a scheduled retry closes it. The
-// retry is the chain's end too: its gain over the proceeds is burned the same way.
+// Test 4: a short the chain cannot close at its end (the price rose six times) is
+// force-settled as a default in that block. There is no squeeze burn and no later retry.
 #[test]
-fn an_overdue_retry_with_the_price_above_the_open_burns_the_gain() {
+fn an_underwater_end_force_settles_with_no_squeeze_burn() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         set_duration(DURATION);
-        let pool_before_open = pool_tao(netuid);
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
-        let pool_after_open = pool_tao(netuid);
-        let reserve = pool_alpha(netuid);
         scale_price(netuid, 6, 1);
-        run_lending_to(END);
-        assert!(position(alice(), netuid).is_some_and(|pos| pos.overdue));
-        assert!(squeezed().is_empty());
-        run_lending_to(END + 1);
-        assert!(position(alice(), netuid).is_some_and(|pos| pos.overdue));
-        // Twice the price of the open: the close can be paid now.
-        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(reserve / 2));
-        run_lending_to(9_000);
-        let close = EndClose {
-            proceeds: pos.proceeds,
-            lifted: pos.lifted_tao,
-            pool_before_open,
-            pool_after_open,
-            pool_before_end: pool_tao(netuid),
-            subnet_before_end: balance(&subnet_account(netuid)),
-            issuance_before_end: tao_issuance(),
-            custody_before_end: balance(&custody(alice(), netuid)),
-            holder_before_end: balance(&alice()),
-            expected_cost: buy_back_with_margin(Lending::buy_cost(netuid, Q, Fee::None).unwrap())
-                .unwrap(),
-        };
+        let interest = flat_interest(&pos, netuid, 2_000, 1_800).owed;
+        let funds = pos.proceeds + pos.collateral - interest;
+        assert!(Lending::buy_cost(netuid, Q, Fee::None).unwrap() > funds);
         System::reset_events();
 
-        run_lending_to(9_001);
+        run_lending_to(END);
 
-        let (cost, _, interest) = assert_holder_unchanged(netuid, &close);
-        assert!(cost > close.proceeds + close.proceeds / 2);
-        let burned = cost - close.proceeds;
-        assert_eq!(squeezed(), vec![burned]);
-        assert_pool_books(netuid, &close, cost, interest, burned);
-        assert_eq!(
-            pool_tao(netuid),
-            close.pool_after_open + close.lifted + close.proceeds
-        );
-        assert!(pool_tao(netuid) <= close.pool_before_open);
+        assert!(squeezed().is_empty());
+        assert!(lending_events().iter().any(|event| matches!(
+            event,
+            Event::ShortDefaulted { who, .. } if *who == alice()
+        )));
+        assert!(position(alice(), netuid).is_none());
+        assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
 }

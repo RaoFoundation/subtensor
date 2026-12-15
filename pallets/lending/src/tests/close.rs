@@ -282,7 +282,6 @@ fn a_price_rise_neither_takes_from_the_holder_nor_defaults_the_short() {
         assert_eq!(after.q, Q);
         assert_eq!(after.proceeds, pos.proceeds);
         assert!(after.collateral > 0 && after.collateral < pos.collateral);
-        assert!(!after.overdue);
         let events = lending_events();
         assert_eq!(events.len(), 3);
         assert!(
@@ -545,20 +544,9 @@ fn a_buy_back_cheaper_than_the_existential_deposit_closes_and_expires() {
         assert!(expired[0].2 > 0);
         assert_eq!(balance(&alice()), before + expired[0].2);
         assert!(position(alice(), netuid).is_none());
-        assert!(overdue_shorts().is_empty());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
     });
-}
-
-fn overdue_shorts() -> Vec<U256> {
-    lending_events()
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::ShortOverdue { who, .. } => Some(who),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]

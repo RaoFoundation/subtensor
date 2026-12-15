@@ -588,7 +588,7 @@ fn the_migration_marks_every_old_short_minted_and_keeps_the_switch() {
         let key = Positions::<Test>::hashed_key_for(netuid, bob());
         unhashed::put_raw(
             &key,
-            &legacy_bytes(Q, 99 * RAO, COLLATERAL, 5, accrual, 1_799, true),
+            &legacy_bytes(Q, 99 * RAO, COLLATERAL, 5, accrual, 1_799, false),
         );
         StorageVersion::new(2).put::<Lending>();
         ShortFunding::<Test>::kill();
@@ -608,7 +608,6 @@ fn the_migration_marks_every_old_short_minted_and_keeps_the_switch() {
                 opened_at: 5,
                 accrual,
                 charge_by: 1_799,
-                overdue: true,
                 kind: ShortKind::Mint,
                 lifted_tao: 0,
                 interest_base: None,

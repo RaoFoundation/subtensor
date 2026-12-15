@@ -1056,12 +1056,11 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
                 0
             ));
         }
-        // A charge of a short is weighed as the heavier of a charge that defaults and a
-        // charge of an overdue short that is then closed. An end of a short is weighed
-        // as the heavier of a full close and a close that fails.
+        // A charge of a short is weighed as a charge that may default. An end of a short
+        // is weighed as the heavier of a full close and a force-settle default.
         assert_eq!(
             Lending::short_charges_weight(5),
-            <() as WeightInfo>::charge_due(5).max(<() as WeightInfo>::charge_due_overdue(5))
+            <() as WeightInfo>::charge_due(5)
         );
         assert_eq!(
             Lending::short_expiries_weight(5),
@@ -1178,24 +1177,17 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                     };
                     let (_, pos) = before.iter().find(|(holder, _)| *holder == who).unwrap();
                     let debt = pos.opening_tao();
-                    let expected_rate = if pos.overdue {
-                        lending.rate_cap_bps
-                    } else {
-                        rate_bps(
-                            2_000,
-                            lending.rate_cap_bps,
-                            u128::from(pos.notional(price)),
-                            pos.holdings(),
-                        )
-                    };
+                    let expected_rate = rate_bps(
+                        2_000,
+                        lending.rate_cap_bps,
+                        u128::from(pos.notional(price)),
+                        pos.holdings(),
+                    );
                     assert_eq!(rate, expected_rate, "seed {seed}");
                     assert!((lending.apr_bps..=lending.rate_cap_bps).contains(&rate));
                     let window = model.since(&pos.accrual.seen);
-                    let accrued = if pos.overdue {
-                        accrue_at_cap(debt, &window, pos.accrual.remainder)
-                    } else {
-                        accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder)
-                    };
+                    let accrued =
+                        accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder);
                     // Never below the base rate on every block, never above the cap.
                     let at_base = accrue(debt, 0, u128::MAX, &window, pos.accrual.remainder);
                     let at_cap = accrue_at_cap(debt, &window, pos.accrual.remainder);

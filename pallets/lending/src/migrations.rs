@@ -176,6 +176,10 @@ impl<BlockNumber> PositionV7<BlockNumber> {
 
 /// An older-layout short decoded to the current layout, with whether it was overdue, or
 /// `None` if the bytes are already the current layout.
+///
+/// A current short with `interest_base: None` has the same byte length as [`PositionV5`].
+/// [`migrate_positions`] therefore runs only when the pallet storage version is below
+/// [`VERSION`], so a migrated short is never re-read as v5 on a later upgrade.
 fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
     encoded: &[u8],
 ) -> Option<(Position<BlockNumber>, bool)> {
@@ -200,7 +204,14 @@ fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
 /// Migrates every short of an older layout to the current one (no overdue field). An
 /// overdue short on a live subnet is force-settled under the new end rule. Returns the
 /// positions read and the positions rewritten (settlements count as writes of their own).
+///
+/// No-op when the pallet is already at [`VERSION`]: a current short with
+/// `interest_base: None` shares its byte length with [`PositionV5`], so a second run must
+/// not re-decode those bytes as v5.
 fn migrate_positions<T: Config>() -> (u64, u64) {
+    if StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(VERSION) {
+        return (0, 0);
+    }
     let mut read: u64 = 0;
     let mut written: u64 = 0;
     let now = frame_system::Pallet::<T>::block_number();
@@ -456,11 +467,19 @@ pub fn before<T: Config>() -> Before {
 #[cfg(feature = "try-runtime")]
 fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
     let mut out = alloc::vec::Vec::new();
+    // After the upgrade, storage is already current: do not re-interpret `interest_base:
+    // None` bytes as v5 (same length). Before the upgrade, decode older layouts.
+    let already_current =
+        StorageVersion::get::<Pallet<T>>() >= StorageVersion::new(VERSION);
     for (netuid, who) in Positions::<T>::iter_keys() {
         let key = Positions::<T>::hashed_key_for(netuid, &who);
         let Some(encoded) = unhashed::get_raw(&key) else {
             continue;
         };
+        if already_current {
+            out.push((key, encoded));
+            continue;
+        }
         match upgraded::<BlockNumberFor<T>>(&encoded) {
             Some((_, overdue)) if overdue && !Pallet::<T>::is_dissolving(netuid) => {
                 // Force-settled in the migration: the key must not remain.
