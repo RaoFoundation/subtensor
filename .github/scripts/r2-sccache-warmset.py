@@ -28,6 +28,11 @@ MAX_KEY_FILE_BYTES = 8 * 1024 * 1024
 MAX_INVENTORY_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MANIFEST_TTL_SECONDS = 36 * 60 * 60
+# Captured keys that have no durable object are skipped. A few are expected:
+# compilations that hit an object R2's 30-day creation-time lifecycle removes
+# before publication, and compiler invocations that hash but never store
+# (failed probes, cache read errors). A larger share means writes are failing.
+MAX_ABSENT_FRACTION = 0.01
 HASH = re.compile(r"^[0-9a-f]{64}$")
 HASH_LOG = re.compile(r"Hash key: ([0-9a-f]{64})(?:\s|$)")
 COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -266,9 +271,9 @@ def build_manifest(
             missing += 1
             continue
         captured.append((path, size))
-    if missing:
+    if missing > len(hashes) * MAX_ABSENT_FRACTION:
         raise WarmsetError(
-            f"{missing} compiler object(s) were absent from the durable R2 cache"
+            f"{missing} of {len(hashes)} compiler object(s) were absent from the durable R2 cache"
         )
 
     selected: list[dict[str, object]] = []
@@ -301,7 +306,7 @@ def build_manifest(
     }
 
 
-def publish(key_files: list[Path]) -> tuple[str, int, int]:
+def publish(key_files: list[Path]) -> tuple[str, int, int, int]:
     hashes = load_hashes(key_files)
     producer_sha = require_environment("GITHUB_SHA")
     client = R2Client()
@@ -331,6 +336,7 @@ def publish(key_files: list[Path]) -> tuple[str, int, int]:
         str(manifest["generation"]),
         int(manifest["selected_object_count"]),
         int(manifest["selected_size_bytes"]),
+        len(hashes) - int(manifest["captured_object_count"]),
     )
 
 
@@ -351,9 +357,10 @@ def main(argv: list[str]) -> int:
         count = extract_hashes(args.log, args.output)
         print(f"Captured {count} exact compiler cache keys.")
         return 0
-    generation, count, size = publish(args.key_files)
+    generation, count, size, absent = publish(args.key_files)
     print(
-        f"Published compiler warm set {generation}: " f"{count} objects, {size} bytes."
+        f"Published compiler warm set {generation}: {count} objects, {size} bytes; "
+        f"skipped {absent} captured key(s) with no durable object."
     )
     return 0
 

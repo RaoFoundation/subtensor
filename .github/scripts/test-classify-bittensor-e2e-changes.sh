@@ -10,7 +10,8 @@ workflow="$script_dir/../workflows/check-bittensor-e2e-tests.yml"
 publisher="$script_dir/publish-localnet-manifest.sh"
 output=$(mktemp)
 paths=$(mktemp)
-trap 'rm -f "$output" "$paths"' EXIT
+bad_manifest=$(mktemp)
+trap 'rm -f "$output" "$paths" "$bad_manifest"' EXIT
 
 value() {
   sed -n "s/^$1=//p" "$output"
@@ -115,10 +116,11 @@ assert_value e2e true
 assert_value build_image true
 
 # The real manifest must produce 32 non-empty shards containing every test
-# exactly once. With 112 tests, balanced round-robin shards contain 3 or 4.
+# exactly once. Duration packing must give the slowest hinted test a shard of
+# its own instead of stacking ordinary tests behind it.
 : > "$output"
 "$builder" "$repo_root/sdk/bittensor-core/tests/e2e-manifest.json" "$output"
-python3 - "$output" <<'PY'
+python3 - "$output" "$repo_root/sdk/bittensor-core/tests/e2e-manifest.json" <<'PY'
 import json, sys
 
 values = dict(line.rstrip("\n").split("=", 1) for line in open(sys.argv[1], encoding="utf-8"))
@@ -128,9 +130,24 @@ assert values["test_count"] == "112"
 assert values["shard_count"] == "32"
 assert len(matrix) == 32
 assert len(tests) == len(set(tests)) == 112
-assert {len(shard["tests"]) for shard in matrix} == {3, 4}
+assert all(shard["tests"] for shard in matrix)
 assert [shard["shard"] for shard in matrix] == list(range(1, 33))
+slowest = max(json.load(open(sys.argv[2], encoding="utf-8")), key=lambda entry: entry.get("seconds", 0))
+assert [shard["tests"] for shard in matrix if slowest["test"] in shard["tests"]] == [[slowest["test"]]]
 PY
+
+# Duration hints are trusted-builder input from the PR, so they stay bounded.
+python3 - "$repo_root/sdk/bittensor-core/tests/e2e-manifest.json" "$bad_manifest" <<'PY'
+import json, sys
+
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+manifest[0]["seconds"] = 0
+json.dump(manifest, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+if "$builder" "$bad_manifest" /dev/null 2>/dev/null; then
+  echo "the Rust SDK E2E builder accepted an out-of-range duration hint" >&2
+  exit 1
+fi
 
 # Routing decisions execute trusted base-branch code and fail closed while the
 # classifier is first being introduced. Required coverage stays at 112 tests.
