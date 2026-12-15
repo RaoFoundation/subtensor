@@ -55,9 +55,10 @@ env:
   SNAPSHOT_RPC_CLIENTS: "4"
   # A try-runtime scrape can end early without any error: on 2026-12-15 the
   # mainnet scrape returned 2.02M keys instead of ~3.66M and the incomplete
-  # snapshot failed every PR's try-runtime invariant checks. A scrape holding
-  # fewer than this percentage of the previous published snapshot's keys is
-  # retried, and never published.
+  # snapshot failed every PR's try-runtime invariant checks; a rerun hours later
+  # came out short the same way. A scrape holding fewer than this percentage of
+  # the largest key count published in the last week is retried, and never
+  # published.
   SNAPSHOT_MIN_KEY_PERCENT: "90"
   SNAPSHOT_SCRAPE_ATTEMPTS: "3"
 
@@ -246,7 +247,8 @@ jobs:
           http_uri="${{ matrix.network.uri }}"
           http_uri="${http_uri/wss:/https:}"
           rpc() {
-            curl -fsS -m 30 -H 'Content-Type: application/json' -d "$1" "$http_uri"
+            curl -fsS -m 30 --retry 4 --retry-delay 5 --retry-all-errors \
+              -H 'Content-Type: application/json' -d "$1" "$http_uri"
           }
           genesis=$(rpc \
             '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' \
@@ -287,26 +289,33 @@ jobs:
           chmod +x "$TRY_RUNTIME_BIN"
           echo "TRY_RUNTIME_BIN=$TRY_RUNTIME_BIN" >> "$GITHUB_ENV"
 
-      - name: Load the previous snapshot's key count
+      # Baseline: the largest key count among the last week of published
+      # scrapes, so one short snapshot that slipped through cannot lower it.
+      - name: Load the published key-count baseline
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
           KEYS_ARTIFACT: try-runtime-snap-keys-v${{ env.TRY_RUNTIME_VERSION }}-${{ matrix.network.name }}
         run: |
           set -euo pipefail
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$KEYS_ARTIFACT&per_page=50" \
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$KEYS_ARTIFACT&per_page=50" \
             --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main")]
-                  | sort_by(.created_at) | last | .id // empty')
-          if [ -z "$id" ]; then
-            echo "::warning::No previous $KEYS_ARTIFACT artifact; this scrape becomes the key-count baseline."
+                  | sort_by(.created_at) | reverse | .[:7] | .[].id')
+          if [ -z "$ids" ]; then
+            echo "::warning::No published $KEYS_ARTIFACT artifact; two scrapes must agree to set the baseline."
             exit 0
           fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/previous-keys.zip"
-          keys=$(python3 -c 'import json, sys, zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))["key_count"])' \
-            "$RUNNER_TEMP/previous-keys.zip" "${{ matrix.network.name }}.keys.json")
-          [[ "$keys" =~ ^[1-9][0-9]*$ ]] || { echo "invalid previous key count: $keys" >&2; exit 1; }
-          echo "Previous ${{ matrix.network.name }} snapshot: $keys keys (artifact $id)."
-          echo "key-count=$keys" >> "$GITHUB_OUTPUT"
+          baseline=0
+          for id in $ids; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/keys.zip"
+            keys=$(python3 -c 'import json, sys, zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))["key_count"])' \
+              "$RUNNER_TEMP/keys.zip" "${{ matrix.network.name }}.keys.json")
+            [[ "$keys" =~ ^[1-9][0-9]*$ ]] || { echo "invalid key count in artifact $id: $keys" >&2; exit 1; }
+            echo "artifact $id: $keys keys"
+            if (( keys > baseline )); then baseline=$keys; fi
+          done
+          echo "${{ matrix.network.name }} key-count baseline: $baseline"
+          echo "key-count=$baseline" >> "$GITHUB_OUTPUT"
 
       - name: Create state snapshot
         env:
@@ -330,6 +339,7 @@ jobs:
             rpc_uris+=("$rpc_uri")
           done
           scrape_log="$RUNNER_TEMP/scrape.log"
+          max_count=0
           for ((attempt = 1; ; attempt++)); do
             rm -f "$snapshot"
             "$TRY_RUNTIME_BIN" create-snapshot \
@@ -341,12 +351,22 @@ jobs:
               echo "::error::try-runtime-cli reported no key count; cannot verify the snapshot is complete"
               exit 1
             }
-            echo "Attempt $attempt scraped $key_count keys (previous snapshot: ${PREVIOUS_KEYS:-none})."
-            if [ -z "$PREVIOUS_KEYS" ] || [ "$ACCEPT_KEY_DROP" = true ] ||
-               (( key_count * 100 >= PREVIOUS_KEYS * SNAPSHOT_MIN_KEY_PERCENT )); then
+            echo "Attempt $attempt scraped $key_count keys (baseline: ${PREVIOUS_KEYS:-none})."
+            if [ "$ACCEPT_KEY_DROP" = true ]; then
               break
+            elif [ -n "$PREVIOUS_KEYS" ]; then
+              if (( key_count * 100 >= PREVIOUS_KEYS * SNAPSHOT_MIN_KEY_PERCENT )); then break; fi
+              message="attempt $attempt scraped $key_count keys, below ${SNAPSHOT_MIN_KEY_PERCENT}% of the baseline $PREVIOUS_KEYS"
+            else
+              # No baseline yet: accept only a scrape within 1% of the largest
+              # earlier attempt, so two short scrapes cannot confirm each other
+              # after a complete one.
+              if (( max_count > 0 && key_count * 100 >= max_count * 99 && max_count * 100 >= key_count * 99 )); then
+                break
+              fi
+              message="attempt $attempt scraped $key_count keys with no baseline (largest attempt so far: $max_count)"
+              if (( key_count > max_count )); then max_count=$key_count; fi
             fi
-            message="attempt $attempt scraped $key_count keys, below ${SNAPSHOT_MIN_KEY_PERCENT}% of the previous snapshot's $PREVIOUS_KEYS"
             if (( attempt >= SNAPSHOT_SCRAPE_ATTEMPTS )); then
               echo "::error::${{ matrix.network.name }} $message; not publishing an incomplete snapshot. Dispatch with accept_key_drop only after a deliberate large storage cleanup."
               exit 1
