@@ -11,6 +11,10 @@ that can change the wheel:
 * Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo/config*, the reusable
   wheel workflow, and this script.
 
+Each path package's ``tests/``, ``benches/`` and ``examples/`` directories are
+excluded: Cargo compiles them only as separate test, bench and example
+targets, never into the library the wheel links.
+
 Registry and git dependencies are pinned by Cargo.lock. The closure comes from
 the lockfile rather than ``cargo metadata``: a full metadata resolve downloads
 every registry crate (~1.8 GB, ~1 min on a cold runner), which would be paid
@@ -30,9 +34,10 @@ import tomllib
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-SCHEMA = "bittensor-core-wheel-key/1"
+SCHEMA = "bittensor-core-wheel-key/2"
 KEY_PREFIX = "bittensor-core-wheel-v1"
 ROOT_PACKAGE = "bittensor-core-py"
+NON_LIBRARY_DIRS = ("tests", "benches", "examples")
 REQUIRED_INPUTS = (
     "Cargo.toml",
     "Cargo.lock",
@@ -141,18 +146,21 @@ def main() -> None:
     manifests = tracked_manifests()
 
     inputs = set(REQUIRED_INPUTS)
+    excluded: set[str] = set()
     path_packages = [p for p in closure if "source" not in p]
     for package in path_packages:
-        inputs |= manifest_inputs(
-            package_manifest(package["name"], package["version"], manifests), manifests
-        )
+        manifest = package_manifest(package["name"], package["version"], manifests)
+        inputs |= manifest_inputs(manifest, manifests)
+        directory = os.path.dirname(manifest)
+        if directory:
+            excluded |= {f":(exclude){directory}/{name}" for name in NON_LIBRARY_DIRS}
     # Cargo reads config from the build directory's ancestors.
     core_dir = PurePosixPath("sdk/bittensor-core-py")
     for directory in (core_dir, *core_dir.parents):
         inputs.add(str(directory / ".cargo" / "config"))
         inputs.add(str(directory / ".cargo" / "config.toml"))
 
-    listing = git("ls-files", "-s", "-z", "--", *sorted(inputs))
+    listing = git("ls-files", "-s", "-z", "--", *sorted(inputs), *sorted(excluded))
     tracked = {entry.split("\t", 1)[1] for entry in listing.split("\0") if entry}
     missing = [path for path in REQUIRED_INPUTS if path not in tracked]
     if missing:

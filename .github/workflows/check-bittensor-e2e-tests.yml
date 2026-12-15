@@ -441,7 +441,8 @@ jobs:
       needs.plan.outputs.run_e2e == 'true' &&
       needs.build-rust-e2e-test-binary.result == 'success' &&
       (needs.build-localnet-image.result == 'success' || needs.build-localnet-image.result == 'skipped')
-    runs-on: ubuntu-latest
+    # The trusted planner routes the proof-heavy shard to a larger runner.
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       max-parallel: 32

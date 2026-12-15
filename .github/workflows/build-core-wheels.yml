@@ -46,6 +46,14 @@ on:
           GitHub-hosted label so PR code never runs on it.
         type: string
         default: '["self-hosted","fireactions-turbo-8"]'
+      built-marker-key:
+        description: >-
+          Cache key prefix of a marker recording that a leg already built
+          these exact inputs. When set, a leg whose marker exists skips its
+          build, and a successful build saves the marker. Empty (the release
+          train) always builds.
+        type: string
+        default: ""
 
 jobs:
   linux:
@@ -65,13 +73,25 @@ jobs:
             runner: ${{ fromJSON(inputs.linux-x86_64-runner) }}
           - target: aarch64
             runner: ubuntu-24.04-arm
+    env:
+      BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-linux-{1}', inputs.built-marker-key, matrix.target) || '' }}
     steps:
+      - name: Look up an earlier build of these inputs
+        id: built
+        if: env.BUILT_MARKER != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .core-wheel-built
+          key: ${{ env.BUILT_MARKER }}
+          lookup-only: true
+
       - uses: actions/checkout@v4
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
 
       - name: Stamp version
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.built.outputs.cache-hit != 'true'
         env:
           CORE_VERSION: ${{ inputs.version }}
         run: |
@@ -101,7 +121,7 @@ jobs:
       # as root, and if it creates dist/ first, this host-side step cannot
       # write into it (the wheel written into a runner-owned dist/ is fine).
       - name: Build sdist
-        if: matrix.target == 'x86_64'
+        if: matrix.target == 'x86_64' && steps.built.outputs.cache-hit != 'true'
         working-directory: sdk/bittensor-core-py
         run: |
           if ! command -v cargo >/dev/null; then
@@ -152,6 +172,7 @@ jobs:
       # modern gcc. x86_64 stays on auto (manylinux2014) for the wider glibc
       # floor.
       - name: Build wheel (manylinux)
+        if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: sdk/bittensor-core-py
@@ -165,11 +186,23 @@ jobs:
             fi
 
       - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           name: ${{ inputs.artifact-prefix }}-linux-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Record the build of these inputs
+        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
+        run: mkdir -p .core-wheel-built && printf '%s\n' "$BUILT_MARKER" > .core-wheel-built/key
+
+      - name: Save the build marker
+        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .core-wheel-built
+          key: ${{ env.BUILT_MARKER }}
 
   macos:
     name: macOS ${{ matrix.target }}
@@ -182,13 +215,25 @@ jobs:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      BUILT_MARKER: ${{ inputs.built-marker-key && format('{0}-macos-{1}', inputs.built-marker-key, matrix.target) || '' }}
     steps:
+      - name: Look up an earlier build of these inputs
+        id: built
+        if: env.BUILT_MARKER != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .core-wheel-built
+          key: ${{ env.BUILT_MARKER }}
+          lookup-only: true
+
       - uses: actions/checkout@v4
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           ref: ${{ inputs.ref }}
 
       - name: Stamp version
-        if: inputs.version != ''
+        if: inputs.version != '' && steps.built.outputs.cache-hit != 'true'
         env:
           CORE_VERSION: ${{ inputs.version }}
         run: |
@@ -209,11 +254,13 @@ jobs:
       # Hosted macOS images ship without Rust; rust-toolchain.toml pins the
       # toolchain once rustup is present.
       - name: Install rustup
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned toolchain and target
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install # reads rust-toolchain.toml
           rustup target add ${{ matrix.target }}
@@ -224,6 +271,7 @@ jobs:
       # pyo3/extension-module is listed again because CLI features replace
       # the pyproject [tool.maturin] features.
       - name: Build wheel
+        if: steps.built.outputs.cache-hit != 'true'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: sdk/bittensor-core-py
@@ -234,8 +282,20 @@ jobs:
           target: ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           name: ${{ inputs.artifact-prefix }}-macos-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Record the build of these inputs
+        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
+        run: mkdir -p .core-wheel-built && printf '%s\n' "$BUILT_MARKER" > .core-wheel-built/key
+
+      - name: Save the build marker
+        if: env.BUILT_MARKER != '' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .core-wheel-built
+          key: ${{ env.BUILT_MARKER }}
