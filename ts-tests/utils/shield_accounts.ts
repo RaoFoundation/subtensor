@@ -6,8 +6,9 @@ import { waitForTransactionCompletion } from "./transactions.ts";
 
 // Each file owns a genesis funder and a separate derivation namespace. This
 // keeps both setup nonces and test balances independent on the shared network.
+// Keep //Alice reserved for sudo setup (e.g. 05-proxied-carrier.test.ts).
 const funders = {
-    basic: "Alice",
+    basic: "Ferdie",
     scaling: "Bob",
     edge: "Charlie",
     timing: "Dave",
