@@ -1839,8 +1839,10 @@ mod tests {
             assert!(!allowed.contains("AdminUtils::sudo_set_sn_owner_hotkey"));
         }
         // `root_dissolve_network` leaked into NonCritical specifically.
-        assert!(!allowed_calls(ProxyType::NonCritical)
-            .contains("SubtensorModule::root_dissolve_network"));
+        assert!(
+            !allowed_calls(ProxyType::NonCritical)
+                .contains("SubtensorModule::root_dissolve_network")
+        );
     }
 
     // The SmallTransfer / SudoUncheckedSetCode metadata must carry their
@@ -1853,10 +1855,12 @@ mod tests {
             FilterMode::Allow(infos) => infos,
             FilterMode::AllowAll => vec![],
         };
-        assert!(small
-            .iter()
-            .filter(|info| !UniversalGrantCalls::call_infos().contains(info))
-            .all(|info| matches!(info.constraint, Some(CallConstraint::ParamLessThan { .. }))));
+        assert!(
+            small
+                .iter()
+                .filter(|info| !UniversalGrantCalls::call_infos().contains(info))
+                .all(|info| matches!(info.constraint, Some(CallConstraint::ParamLessThan { .. })))
+        );
 
         let set_code = match proxy_filter_mode(ProxyType::SudoUncheckedSetCode) {
             FilterMode::Allow(infos) => infos,
@@ -1877,8 +1881,8 @@ mod tests {
         use pallet_balances::Call as BalancesCall;
         use pallet_subtensor::Call as SubtensorCall;
         use subtensor_runtime_common::{
-            AccountId, AlphaBalance, NetUid, TaoBalance, SMALL_ALPHA_TRANSFER_LIMIT,
-            SMALL_TRANSFER_LIMIT,
+            AccountId, AlphaBalance, NetUid, SMALL_ALPHA_TRANSFER_LIMIT, SMALL_TRANSFER_LIMIT,
+            TaoBalance,
         };
 
         let dest = AccountId::new([2u8; 32]);
@@ -2338,9 +2342,9 @@ mod frozen_ec_tests {
     use pallet_subtensor::Call as SubtensorCall;
     use sp_core::H256;
     use sp_runtime::{
+        AccountId32, BuildStorage, MultiAddress,
         traits::{TransactionExtension, TxBaseImplication},
         transaction_validity::{InvalidTransaction, TransactionSource},
-        AccountId32, BuildStorage, MultiAddress,
     };
     use subtensor_runtime_common::{NetUid, TaoBalance};
 
