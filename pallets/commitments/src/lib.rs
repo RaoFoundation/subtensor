@@ -534,8 +534,7 @@ pub mod pallet {
         /// Set the commitment for a given netuid
         #[pallet::call_index(0)]
         #[pallet::weight((
-            <T as pallet::Config>::WeightInfo::set_commitment()
-                .saturating_add(T::CanCommit::validation_weight()),
+            Pallet::<T>::set_commitment_weight(info),
             DispatchClass::Normal,
             Pays::No
         ))]
@@ -543,66 +542,14 @@ pub mod pallet {
             origin: OriginFor<T>,
             netuid: NetUid,
             info: Box<CommitmentInfo<T::MaxFields>>,
-        ) -> DispatchResult {
-            let who = ensure_signed(origin.clone())?;
-            ensure!(
-                !T::CommitBurn::burn_enabled(netuid, MechId::MAIN, 0),
-                Error::<T>::FreeCommitmentDisabled
-            );
+        ) -> DispatchResultWithPostInfo {
+            let who = ensure_signed(origin)?;
             T::CanCommit::validate(netuid, &who)
                 .map_err(|_| Error::<T>::AccountNotAllowedCommit)?;
 
-            let extra_fields = info.fields.len() as u32;
-            ensure!(
-                extra_fields <= T::MaxFields::get(),
-                Error::<T>::TooManyFieldsInCommitmentInfo
-            );
-            ensure!(
-                !info
-                    .fields
-                    .iter()
-                    .any(|field| matches!(field, Data::TimelockRevealFailed { .. })),
-                Error::<T>::TimelockRevealFailedNotAllowed
-            );
-
+            let usage = Self::validate_set_commitment(netuid, &who, &info)?;
+            let mut actual_weight = Self::set_commitment_base_weight();
             let cur_block = <frame_system::Pallet<T>>::block_number();
-
-            let min_used_space: u64 = 100;
-            let required_space: u64 = info
-                .fields
-                .iter()
-                .map(|field| field.len_for_rate_limit())
-                .sum::<u64>()
-                .max(min_used_space);
-
-            let mut usage = UsedSpaceOf::<T>::get(netuid, &who).unwrap_or_default();
-            let cur_block_u64 = cur_block.saturated_into::<u64>();
-            let current_epoch = T::TempoInterface::get_epoch_index(netuid, cur_block_u64);
-
-            if usage.last_epoch != current_epoch {
-                usage.last_epoch = current_epoch;
-                usage.used_space = 0;
-            }
-
-            // check if ResetBondsFlag is set in the fields
-            for field in info.fields.iter() {
-                if let Data::ResetBondsFlag = field {
-                    // track when bonds reset was last triggered
-                    <LastBondsReset<T>>::insert(netuid, &who, cur_block);
-                    T::OnMetadataCommitment::on_metadata_commitment(netuid, &who);
-                    break;
-                }
-            }
-
-            let max_allowed = MaxSpace::<T>::get() as u64;
-            ensure!(
-                usage.used_space.saturating_add(required_space) <= max_allowed,
-                Error::<T>::SpaceLimitExceeded
-            );
-
-            usage.used_space = usage.used_space.saturating_add(required_space);
-
-            UsedSpaceOf::<T>::insert(netuid, &who, usage);
 
             let mut id = match <CommitmentOf<T>>::get(netuid, &who) {
                 Some(mut id) => {
@@ -618,8 +565,7 @@ pub mod pallet {
             };
 
             let old_deposit = id.deposit;
-            let fd = <BalanceOf<T>>::from(extra_fields).saturating_mul(T::FieldDeposit::get());
-            id.deposit = T::InitialDeposit::get().saturating_add(fd);
+            id.deposit = Self::required_deposit(&info);
             if id.deposit > old_deposit {
                 T::Currency::reserve(&who, id.deposit.saturating_sub(old_deposit))?;
             }
@@ -629,6 +575,17 @@ pub mod pallet {
                 if !err_amount.is_zero() {
                     return Err(Error::<T>::UnexpectedUnreserveLeftover.into());
                 }
+            }
+
+            UsedSpaceOf::<T>::insert(netuid, &who, usage);
+
+            if Self::has_reset_bonds_flag(&info) {
+                <LastBondsReset<T>>::insert(netuid, &who, cur_block);
+                actual_weight = actual_weight
+                    .saturating_add(T::DbWeight::get().writes(1))
+                    .saturating_add(T::OnMetadataCommitment::on_metadata_commitment(
+                        netuid, &who,
+                    ));
             }
 
             <CommitmentOf<T>>::insert(netuid, &who, id);
@@ -659,7 +616,7 @@ pub mod pallet {
                 });
             }
 
-            Ok(())
+            Ok(Some(actual_weight).into())
         }
 
         /// Sudo-set MaxSpace
@@ -866,11 +823,21 @@ impl<A> CanCommit<A> for () {
 }
 
 pub trait OnMetadataCommitment<AccountId> {
-    fn on_metadata_commitment(netuid: NetUid, account: &AccountId);
+    /// Returns the weight actually consumed, at most [`Self::reset_bonds_weight`].
+    fn on_metadata_commitment(
+        netuid: NetUid,
+        account: &AccountId,
+    ) -> frame_support::weights::Weight;
+
+    fn reset_bonds_weight() -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 
 impl<A> OnMetadataCommitment<A> for () {
-    fn on_metadata_commitment(_: NetUid, _: &A) {}
+    fn on_metadata_commitment(_: NetUid, _: &A) -> frame_support::weights::Weight {
+        frame_support::weights::Weight::zero()
+    }
 }
 
 /************************************************************
@@ -967,6 +934,102 @@ pub const MAX_TIMELOCK_REVEALS_PER_BLOCK: u32 = 32;
 pub const MAX_TIMELOCK_VISITS_PER_BLOCK: u32 = 256;
 
 impl<T: Config> Pallet<T> {
+    fn has_reset_bonds_flag(info: &CommitmentInfo<T::MaxFields>) -> bool {
+        info.fields
+            .iter()
+            .any(|f| matches!(f, Data::ResetBondsFlag))
+    }
+
+    fn required_deposit(info: &CommitmentInfo<T::MaxFields>) -> BalanceOf<T> {
+        let field_deposit =
+            <BalanceOf<T>>::from(info.fields.len() as u32).saturating_mul(T::FieldDeposit::get());
+        T::InitialDeposit::get().saturating_add(field_deposit)
+    }
+
+    fn set_commitment_base_weight() -> Weight {
+        <T as Config>::WeightInfo::set_commitment()
+            .saturating_add(T::CanCommit::validation_weight())
+    }
+
+    /// Pre-dispatch weight of `set_commitment`, including the bonds-reset hook when requested.
+    pub fn set_commitment_weight(info: &CommitmentInfo<T::MaxFields>) -> Weight {
+        let mut weight = Self::set_commitment_base_weight();
+        if Self::has_reset_bonds_flag(info) {
+            weight = weight
+                .saturating_add(T::DbWeight::get().writes(1))
+                .saturating_add(T::OnMetadataCommitment::reset_bonds_weight());
+        }
+        weight
+    }
+
+    /// Read-only precondition checks for `set_commitment` (other than `CanCommit`),
+    /// returning the updated epoch space usage on success.
+    pub fn validate_set_commitment(
+        netuid: NetUid,
+        who: &T::AccountId,
+        info: &CommitmentInfo<T::MaxFields>,
+    ) -> Result<UsageTracker, sp_runtime::DispatchError> {
+        ensure!(
+            !T::CommitBurn::burn_enabled(netuid, MechId::MAIN, 0),
+            Error::<T>::FreeCommitmentDisabled
+        );
+        ensure!(
+            !info
+                .fields
+                .iter()
+                .any(|field| matches!(field, Data::TimelockRevealFailed { .. })),
+            Error::<T>::TimelockRevealFailedNotAllowed
+        );
+
+        let required_space: u64 = info
+            .fields
+            .iter()
+            .map(Data::len_for_rate_limit)
+            .sum::<u64>()
+            .max(100);
+        let mut usage = UsedSpaceOf::<T>::get(netuid, who).unwrap_or_default();
+        let current_epoch = T::TempoInterface::get_epoch_index(
+            netuid,
+            <frame_system::Pallet<T>>::block_number().saturated_into::<u64>(),
+        );
+        if usage.last_epoch != current_epoch {
+            usage.last_epoch = current_epoch;
+            usage.used_space = 0;
+        }
+        ensure!(
+            usage.used_space.saturating_add(required_space) <= u64::from(MaxSpace::<T>::get()),
+            Error::<T>::SpaceLimitExceeded
+        );
+
+        let required_deposit = Self::required_deposit(info);
+        if !required_deposit.is_zero() {
+            let old_deposit = CommitmentOf::<T>::get(netuid, who)
+                .map_or(Zero::zero(), |registration| registration.deposit);
+            let additional = required_deposit.saturating_sub(old_deposit);
+            ensure!(
+                additional.is_zero() || T::Currency::can_reserve(who, additional),
+                sp_runtime::TokenError::FundsUnavailable
+            );
+        }
+
+        usage.used_space = usage.used_space.saturating_add(required_space);
+        Ok(usage)
+    }
+
+    /// Storage read weight of [`Self::validate_set_commitment`].
+    pub fn validate_set_commitment_weight() -> Weight {
+        // CommitBurn::burn_enabled (subnet, mechanism count, config), UsedSpaceOf,
+        // TempoInterface::get_epoch_index, MaxSpace, plus CommitmentOf and Currency::can_reserve
+        // when a deposit is configured.
+        T::DbWeight::get().reads(
+            if T::InitialDeposit::get().is_zero() && T::FieldDeposit::get().is_zero() {
+                6
+            } else {
+                8
+            },
+        )
+    }
+
     // Keep the shared storage allowance when refunding the unused payment envelope.
     fn set_commitment_to_base_weight() -> Weight {
         <T as Config>::WeightInfo::set_commitment_to_free()

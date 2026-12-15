@@ -201,3 +201,7 @@ class PqKeys:
     MaxMigrationsPerBlock = Item('PqKeys', 'MaxMigrationsPerBlock')
     MigrationLongevity = Item('PqKeys', 'MigrationLongevity')
     MigrationPriority = Item('PqKeys', 'MigrationPriority')
+
+class Lending:
+    PalletId = Item('Lending', 'PalletId')
+    MaxPositionsPerHolder = Item('Lending', 'MaxPositionsPerHolder')

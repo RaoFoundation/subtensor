@@ -1120,9 +1120,12 @@ async def test_shield_abandoned_nonces_recover_without_reusing_concurrent_reserv
     else:
         result = await executor._submit_encrypted_call(b"call", key, {}, **options)
         assert result.success == (failure == "pending")
-        # A failed inner still consumed n+1; an expired/missing inner did not.
-        conn._nonces._session.request.return_value = 65 if failure == "inner" else 64
-        expected = 66 if failure in ("inner", "pending") else 64
+        # A failed (or landed-but-failed) carrier still follows the inner: n+1
+        # stays reserved unless the follow-up proves ShieldInnerExpired.
+        # A failed inner also consumed n+1; only an expired/missing inner frees it.
+        kept = failure in ("inner", "pending", "carrier")
+        conn._nonces._session.request.return_value = 65 if kept else 64
+        expected = 66 if kept else 64
     assert await conn._nonces.next_for(key.ss58_address) == expected
     # Neither release nor RPC reconciliation can reclaim the other caller's 65.
     assert await conn._nonces.next_for(key.ss58_address) != 65

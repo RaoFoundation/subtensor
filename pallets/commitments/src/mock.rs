@@ -176,6 +176,35 @@ impl pallet_commitments::CommitBurnInterface<u64> for TestCommitBurn {
     }
 }
 
+pub struct TestOnMetadataCommitment;
+thread_local! {
+    static ON_METADATA_COMMITMENT_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static RESET_BONDS_WEIGHT: std::cell::Cell<Weight> = const { std::cell::Cell::new(Weight::zero()) };
+}
+impl TestOnMetadataCommitment {
+    pub const ACTUAL_WEIGHT: Weight = Weight::from_parts(1_000, 64);
+
+    pub fn reset() {
+        ON_METADATA_COMMITMENT_CALLS.with(|calls| calls.set(0));
+        RESET_BONDS_WEIGHT.with(|weight| weight.set(Weight::zero()));
+    }
+    pub fn call_count() -> u32 {
+        ON_METADATA_COMMITMENT_CALLS.with(|calls| calls.get())
+    }
+    pub fn set_weight(weight: Weight) {
+        RESET_BONDS_WEIGHT.with(|w| w.set(weight));
+    }
+}
+impl pallet_commitments::OnMetadataCommitment<u64> for TestOnMetadataCommitment {
+    fn on_metadata_commitment(_: NetUid, _: &u64) -> Weight {
+        ON_METADATA_COMMITMENT_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
+        Self::ACTUAL_WEIGHT
+    }
+    fn reset_bonds_weight() -> Weight {
+        RESET_BONDS_WEIGHT.with(|weight| weight.get())
+    }
+}
+
 pub struct TestWeightInfo;
 impl pallet_commitments::WeightInfo for TestWeightInfo {
     fn set_commitment() -> Weight {
@@ -199,7 +228,7 @@ impl pallet_commitments::Config for Test {
     type FieldDeposit = TestCommitFieldDeposit;
     type InitialDeposit = TestCommitDeposit;
     type TempoInterface = MockTempoInterface;
-    type OnMetadataCommitment = ();
+    type OnMetadataCommitment = TestOnMetadataCommitment;
     type CommitBurn = TestCommitBurn;
 }
 
@@ -276,6 +305,8 @@ where
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {
+    TestOnMetadataCommitment::reset();
+    TestCommitDeposit::set(0, 0);
     let t = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
         .expect("Expected to not panic");

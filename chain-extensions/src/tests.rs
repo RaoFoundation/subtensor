@@ -41,6 +41,14 @@ fn unstake_all_exit_weight(declared: Weight, coldkey: &AccountId) -> Weight {
         .saturating_add(<mock::Test as frame_system::Config>::DbWeight::get().reads(1))
 }
 
+fn dispatch(env: &mut MockEnv) -> Result<RetVal, DispatchError> {
+    SubtensorChainExtension::<mock::Test>::dispatch(env)
+}
+
+fn db_reads(reads: u64) -> Weight {
+    <mock::Test as frame_system::Config>::DbWeight::get().reads(reads)
+}
+
 fn stake_availability_weight(coldkey: &AccountId) -> Weight {
     <mock::Test as frame_system::Config>::DbWeight::get()
         .reads(1)
@@ -59,6 +67,7 @@ struct MockEnv {
     caller: AccountId,
     input: Vec<u8>,
     output: Vec<u8>,
+    read_only: bool,
     charged_weight: Option<Weight>,
     expected_weight: Option<Weight>,
 }
@@ -1333,6 +1342,7 @@ impl MockEnv {
             caller,
             input,
             output: Vec::new(),
+            read_only: false,
             charged_weight: None,
             expected_weight: None,
         }
@@ -1355,6 +1365,10 @@ impl MockEnv {
 impl SubtensorExtensionEnv<mock::Test> for MockEnv {
     fn func_id(&self) -> u16 {
         self.func_id
+    }
+
+    fn is_read_only(&mut self) -> bool {
+        self.read_only
     }
 
     fn charge_weight(&mut self, weight: Weight) -> Result<(), DispatchError> {
@@ -1589,7 +1603,7 @@ fn get_stake_info_returns_encoded_runtime_value() {
 
         assert_success(ret);
         assert_eq!(env.output(), expected.as_slice());
-        assert!(env.charged_weight().is_none());
+        assert_eq!(env.charged_weight(), Some(db_reads(11)));
     });
 }
 
@@ -1753,7 +1767,7 @@ fn get_alpha_price_returns_encoded_price() {
 
         let ret = SubtensorChainExtension::<mock::Test>::dispatch(&mut env).unwrap();
         assert_success(ret);
-        assert!(env.charged_weight().is_none());
+        assert_eq!(env.charged_weight(), Some(db_reads(4)));
 
         // Decode the output
         let output_price: u64 = Decode::decode(&mut &env.output()[..]).unwrap();
@@ -1784,7 +1798,7 @@ fn get_subnet_registration_state_returns_existing_subnet_counter() {
 
         let ret = SubtensorChainExtension::<mock::Test>::dispatch(&mut env).unwrap();
         assert_success(ret);
-        assert!(env.charged_weight().is_none());
+        assert_eq!(env.charged_weight(), Some(db_reads(2)));
 
         let state = SubnetRegistrationState::decode(&mut &env.output()[..]).unwrap();
         assert_eq!(
@@ -1884,7 +1898,7 @@ fn get_coldkey_lock_returns_none_without_lock() {
 
         let ret = SubtensorChainExtension::<mock::Test>::dispatch(&mut env).unwrap();
         assert_success(ret);
-        assert!(env.charged_weight().is_none());
+        assert_eq!(env.charged_weight(), Some(db_reads(8)));
 
         let lock = Option::<ColdkeyLock>::decode(&mut &env.output()[..]).unwrap();
         assert_eq!(lock, None);
@@ -1926,7 +1940,7 @@ fn get_coldkey_lock_returns_rolled_lock() {
 
         let ret = SubtensorChainExtension::<mock::Test>::dispatch(&mut env).unwrap();
         assert_success(ret);
-        assert!(env.charged_weight().is_none());
+        assert_eq!(env.charged_weight(), Some(db_reads(8)));
 
         let lock = Option::<ColdkeyLock>::decode(&mut &env.output()[..])
             .unwrap()
@@ -2101,6 +2115,63 @@ fn caller_endpoints_reject_before_input_decoding() {
                 "function ID {} must remain disabled",
                 env.func_id,
             );
+        }
+    });
+}
+
+#[test]
+fn getters_charge_weight_before_reading_input_and_fail_when_exhausted() {
+    use FunctionId::*;
+    mock::new_test_ext(1).execute_with(|| {
+        let oob = DispatchError::Other("unexpected weight charged by mock env");
+        let bad_in = DispatchError::Other("Failed to decode input parameters");
+        for (id, reads) in [
+            (GetStakeInfoForHotkeyColdkeyNetuidV1, 11),
+            (GetColdkeyLockV1, 8),
+            (GetAlphaPriceV1, 4),
+            (GetSubnetRegistrationStateV1, 2),
+        ] {
+            let w = db_reads(reads);
+            let under = Weight::from_parts(w.ref_time().saturating_sub(1), w.proof_size());
+            let mut env = MockEnv::new(id, U256::from(1), Vec::new()).with_expected_weight(under);
+            assert_eq!(dispatch(&mut env).map(|_| ()), Err(oob));
+            assert!(env.charged_weight().is_none());
+            env.expected_weight = Some(w);
+            assert_eq!(dispatch(&mut env).map(|_| ()), Err(bad_in));
+            assert_eq!(env.charged_weight(), Some(w));
+        }
+    });
+}
+
+#[test]
+fn read_only_frame_denies_mutations_and_allows_getters() {
+    use FunctionId::*;
+    mock::new_test_ext(1).execute_with(|| {
+        let denied: DispatchError = pallet_contracts::Error::<mock::Test>::StateChangeDenied.into();
+        let bad_in = DispatchError::Other("Failed to decode input parameters");
+        for (raw, func_id) in
+            (0u16..=u16::MAX).filter_map(|r| FunctionId::try_from(r).ok().map(|f| (r, f)))
+        {
+            if (CallerAddStakeV1 as u16..=CallerRemoveProxyV1 as u16).contains(&raw)
+                || raw == CallerMoveStakeLimitV1 as u16
+            {
+                continue;
+            }
+            let is_getter = matches!(
+                func_id,
+                GetStakeInfoForHotkeyColdkeyNetuidV1
+                    | GetSubnetRegistrationStateV1
+                    | GetColdkeyLockV1
+                    | GetStakeAvailabilityV1
+                    | GetAlphaPriceV1
+            );
+            let mut env = MockEnv::new(func_id, U256::from(1), Vec::new());
+            env.read_only = true;
+            assert_eq!(
+                dispatch(&mut env).map(|_| ()),
+                Err(if is_getter { bad_in } else { denied })
+            );
+            assert_eq!(env.charged_weight().is_some(), is_getter);
         }
     });
 }

@@ -385,7 +385,7 @@ impl<T: Config> Pallet<T> {
         // Flat write charge for the `::remove(netuid)` list below. Bump this when
         // adding or removing entries from that list so the weight stays in step.
         let removal_weight = T::DbWeight::get()
-            .writes(95)
+            .writes(98)
             .saturating_add(Self::remove_gamma_emission_target_weight());
         if !weight_meter.can_consume(removal_weight) {
             return false;
@@ -421,6 +421,9 @@ impl<T: Config> Pallet<T> {
         SubnetEmaProtocolFlow::<T>::remove(netuid);
         SubnetExcessTao::<T>::remove(netuid);
         SubnetRootSellTao::<T>::remove(netuid);
+        SubnetBasketSellRate::<T>::remove(netuid);
+        SubnetBasketLiveAlpha::<T>::remove(netuid);
+        SubnetCumulativeTaoEmission::<T>::remove(netuid);
         TokenSymbol::<T>::remove(netuid);
         SubnetMechanism::<T>::remove(netuid);
         SubnetOwnerHotkey::<T>::remove(netuid);
@@ -436,6 +439,8 @@ impl<T: Config> Pallet<T> {
         PendingRootAlphaDivs::<T>::remove(netuid);
         PendingOwnerCut::<T>::remove(netuid);
         MinerBurned::<T>::remove(netuid);
+        MinerBurnedAutoBurn::<T>::remove(netuid);
+        MinerBurnedAutoRecycle::<T>::remove(netuid);
         BlocksSinceLastStep::<T>::remove(netuid);
         LastMechansimStepBlock::<T>::remove(netuid);
         LastYumaStepBlock::<T>::remove(netuid);
@@ -843,6 +848,25 @@ impl<T: Config> Pallet<T> {
                         status.set_phase(DissolveCleanupPhase::AlphaInOutStakesSettleStakes);
                         status.last_key = None;
                         weight_meter.consume(T::DbWeight::get().writes(2));
+                        // The lending positions of the subnet are settled here: the alpha
+                        // of the subnet is counted and none of its pot is paid yet. The
+                        // hook settles every position in this one call and leaves no state
+                        // for a later block. What the positions owe is in the pot after it,
+                        // and the walk below pays it with the rest of the pot. The weight
+                        // of the call is charged in full.
+                        let (weight, returned_alpha) = T::Lending::on_dissolve(
+                            netuid,
+                            status.subnet_total_alpha_value.unwrap_or_default(),
+                        );
+                        // The alpha the longs lifted is counted back, so a lift changes no
+                        // one's share of the pot.
+                        status.subnet_total_alpha_value = Some(
+                            status
+                                .subnet_total_alpha_value
+                                .unwrap_or_default()
+                                .saturating_add(returned_alpha),
+                        );
+                        Self::charge_in_full(weight_meter, weight);
                     } else {
                         status.last_key = new_key;
                     }

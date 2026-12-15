@@ -120,10 +120,15 @@ async def test_cli_mixed_two_of_three_all_pairs_and_orders(tmp_path, modes):
 
     keys = {}
     for name, scheme, mode in zip(("rotating", "sr", "ed"), ("ed", "sr", "ed"), modes):
-        await cli(
-            name, "wallet", "create", "--crypto-type", scheme, "--type", mode, "--no-password"
-        )
-        keys[name] = bt.Wallet(name, path=path).coldkey
+        # CLI creation of a hashed key needs an interactive deposit approval.
+        code = bt.wallets.parse_crypto_type(scheme, mode)
+        keys[name] = bt.wallets.create(
+            name,
+            path=path,
+            coldkey_crypto_type=code,
+            use_password=False,
+            on_mnemonic=lambda *_: None,
+        ).coldkey
     saved = await cli(
         "rotating", "multisig", "add", "team", "--threshold", "2", "--signatories", "rotating,sr,ed"
     )

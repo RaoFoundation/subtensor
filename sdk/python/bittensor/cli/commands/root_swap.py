@@ -29,7 +29,7 @@ def _swap_review(
     *,
     holdings: list[dict],
     status: Optional[dict],
-    expected_out: Optional[Balance],
+    expected_out: Balance,
     max_slippage_pct: float,
 ) -> tuple[str, list[tuple]]:
     """Confirm line and the Swap stage of the review card: the origin holding
@@ -54,24 +54,14 @@ def _swap_review(
     rows.append(("buy", f"netuid {intent.dest_netuid}"))
     if dest is not None:
         rows.append(("dest holding", f"{dest['alpha']} worth {dest['value_tao']}"))
-    if expected_out is not None:
-        rows.append(("expected out", f"~{expected_out} (quoted now, after fees)"))
-        rows.append(
-            (
-                "minimum out",
-                f"{intent.min_amount_out} (expected less {max_slippage_pct:g}% max slippage; "
-                "the trade rolls back below this)",
-            )
+    rows.append(("expected out", f"~{expected_out} (quoted now, after fees)"))
+    rows.append(
+        (
+            "minimum out",
+            f"{intent.min_amount_out} (expected less {max_slippage_pct:g}% max slippage; "
+            "the trade rolls back below this)",
         )
-    else:
-        rows.append(
-            (
-                "warning",
-                "no quote available: minimum out is 0, so only the configured protocol band "
-                "bounds this trade",
-                "yellow",
-            )
-        )
+    )
     if status is not None:
         rows.append(
             (
@@ -141,7 +131,7 @@ def root_swap(
     btcli quotes the trade first and sets `min_amount_out` to the quoted
     output less `--max-slippage` (default 1%), so a pool that moves against
     you between the quote and execution rolls the trade back instead of
-    filling worse. If the quote is unavailable the floor is 0 (chain band only).
+    filling worse. If the quote fails, nothing is submitted.
     """
     app_ctx: AppContext = ctx_of(ctx)
     confirm_wallet(app_ctx, help_text="Wallet whose coldkey signs this transaction.")
@@ -184,30 +174,23 @@ def root_swap(
         expected: Optional[Balance] = None
         sell = _origin_amount(holdings)
         if sell is not None and sell.rao > 0:
-            try:
-                expected = await _quote_out(client, sell)
-            except Exception:
-                # The floor is a convenience on top of the chain band: no quote, no floor.
-                expected = None
+            expected = await _quote_out(client, sell)
         return holdings, status, expected
 
-    try:
-        with app_ctx.output.activity("quoting the fund…"):
-            holdings, status, expected_out = app_ctx.run(_fund_context)
-    except Exception:
-        # Display-only context; a quoting hiccup (or a pre-v4 node) must not block the swap.
-        holdings, status, expected_out = [], None, None
+    with app_ctx.output.activity("quoting the fund…"):
+        holdings, status, expected_out = app_ctx.run(_fund_context)
 
-    if expected_out is not None and expected_out.rao > 0:
-        intent = SwapBasket(
-            hotkey_ss58=hotkey,
-            origin_netuid=origin_netuid,
-            dest_netuid=dest_netuid,
-            amount=amount,
-            min_amount_out=_min_amount_out(expected_out, max_slippage),
-        )
-    else:
-        expected_out = None
+    if expected_out is None or expected_out.rao == 0:
+        # The swap runtime API reports a failed simulation as a zero quote.
+        app_ctx.output.error("no quote for this swap: nothing to sell, or the pools cannot fill it")
+        raise typer.Exit(1)
+    intent = SwapBasket(
+        hotkey_ss58=hotkey,
+        origin_netuid=origin_netuid,
+        dest_netuid=dest_netuid,
+        amount=amount,
+        min_amount_out=_min_amount_out(expected_out, max_slippage),
+    )
 
     summary, rows = _swap_review(
         app_ctx,

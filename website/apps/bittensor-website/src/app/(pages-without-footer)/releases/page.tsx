@@ -23,6 +23,44 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
+    tag: 'v505',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec to 505 with release-503 (Lending, RealPaysFee, proxied MEV ' +
+      'Shield) plus lending-v2.3-shorts fixes, and ships Python SDK 11.3.12 / bittensor-core 0.1.19.',
+    href: '/releases/v505-upgrade',
+  },
+  {
+    tag: 'v503',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec from 502 to 503 and introduces Lending for shorts, longs, and ' +
+      'buying longs on subnet alpha, all switched off at launch. Ships Python SDK 11.3.12 / ' +
+      'bittensor-core 0.1.19.',
+    href: '/releases/v503-upgrade',
+  },
+  {
+    tag: 'v502',
+    date: 'Released',
+    title: 'Runtime Hardening',
+    summary:
+      'Raises the runtime spec to 502 (transaction_version 3) with runtime hardening across ' +
+      'transaction validation, staking, swaps, crowdloans, commitments, and EVM and contract ' +
+      'metering.',
+    href: '/releases/v502-upgrade',
+  },
+  {
+    tag: 'v501',
+    date: 'Proposed',
+    title: 'Runtime and Python SDK',
+    summary:
+      'Raises the runtime spec to 501 without changing calls, migrations, or parameters ' +
+      'relative to V500, and ships Python SDK 11.3.11 / bittensor-core 0.1.18.',
+    href: '/releases/v501-upgrade',
+  },
+  {
     tag: 'v500',
     date: 'Proposed',
     title: 'Post-Quantum Key Migration, PQ Consensus Authorities, and Immediate Coldkey Swaps',

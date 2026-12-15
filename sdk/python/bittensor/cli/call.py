@@ -56,7 +56,6 @@ import typer
 from .. import calls
 from ..executor import nest_origin_wrappers
 from ..fee_filters import _arg_value
-from ..intents.coldkey import swap_destination_preflight
 from ..receiving import parse_recipient
 from ..shielding import (
     ACCOUNT_REGISTRATION_CALLS,
@@ -280,6 +279,8 @@ def call(
     force_proxy_type = app_ctx.force_proxy_type
     if force_proxy_type is not None and proxy_for is None:
         raise typer.BadParameter("requires --proxy-for", param_hint="--force-proxy-type")
+    if app_ctx.proxied_carrier and proxy_for is None:
+        raise typer.BadParameter("requires --proxy-for", param_hint="--proxied-carrier")
     threshold, sigs, preset, _signatory_refs = _resolve_multisig(
         app_ctx,
         multisig_name=multisig,
@@ -348,6 +349,17 @@ def call(
         str(getattr(force_proxy_type, "value", force_proxy_type)) if force_proxy_type else None
     )
     via_multisig = threshold is not None
+    if app_ctx.proxied_carrier and via_multisig:
+        raise typer.BadParameter(
+            "cannot apply to a multisig approval: the multisig, not the member "
+            "signing the carrier, is the registered proxy",
+            param_hint="--proxied-carrier",
+        )
+    carrier = (
+        {"carrier_real": proxy_for, "carrier_proxy_type": proxy_type_value}
+        if app_ctx.proxied_carrier
+        else {}
+    )
     timepoint = _multisig_timepoint(multisig_operation)
     if expected_call_hash is not None and not re.fullmatch(
         r"0x[0-9a-fA-F]{64}", expected_call_hash
@@ -468,22 +480,6 @@ def call(
         Proxy.proxy (outermost, so the sudo origin can itself be the proxied
         account).
         """
-        if swap_destinations:
-            source = proxy_for if direct_swap else None
-            if direct_swap and source is None and via_multisig:
-                source = await _multisig_address(client, sigs, threshold, account_mode=account_mode)
-            if direct_swap and source is None and not app_ctx.uses_external_signer():
-                source = app_ctx.resolve_account(f"{signer}_ss58", None)
-            substrate = client._substrate
-            block_hash = await substrate.block_hash()
-            for destination in swap_destinations:
-                blocks, warnings = await swap_destination_preflight(
-                    substrate, destination, source, block_hash
-                )
-                for warning in warnings:
-                    app_ctx.output.message(warning)
-                if blocks:
-                    raise typer.BadParameter(". ".join(blocks), param_hint="--args")
         return await nest_origin_wrappers(
             client._substrate,
             builder(**params),
@@ -724,13 +720,16 @@ def call(
                 )
                 if use_shield:
                     await app_ctx._prepare_two_stage_signer(signing)
+                shield_carrier = carrier if use_shield else {}
                 if expected_call_hash is not None:
                     composed = await compose_checked(client)
                     result = await client.submit_call(
-                        composed, signing, signer=signer, shielded=use_shield
+                        composed, signing, signer=signer, shielded=use_shield, **shield_carrier
                     )
                 else:
-                    result = await _submit(client, prepare, signing, signer, shielded=use_shield)
+                    result = await _submit(
+                        client, prepare, signing, signer, shielded=use_shield, **shield_carrier
+                    )
                 return result
             finally:
                 await _release_signer(signing, result)
@@ -776,12 +775,13 @@ async def _multisig_address(client, signatories, threshold, *, account_mode="leg
     return ms.address
 
 
-async def _submit(client, prepare, wallet, signer, shielded: bool = False):
+async def _submit(client, prepare, wallet, signer, shielded: bool = False, **carrier):
     return await client.submit_call(
         await prepare(client),
         wallet,
         signer=signer,
         shielded=shielded,
+        **carrier,
     )
 
 

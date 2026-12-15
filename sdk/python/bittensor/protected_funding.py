@@ -55,6 +55,21 @@ class ControllerFunding:
         }
 
 
+def announcement_reserve(
+    *,
+    announcement_count: int,
+    announcement_deposit: int,
+    deposit_base: int,
+    deposit_factor: int,
+    additional: int,
+) -> int:
+    """Additional reserve required to queue ``additional`` new proxy announcements."""
+    return max(
+        0,
+        deposit_base + deposit_factor * (announcement_count + additional) - announcement_deposit,
+    )
+
+
 def funding_budget(
     *,
     controller,
@@ -72,11 +87,12 @@ def funding_budget(
     """Allow 20 pending transfers or 10 pending staking operations, whichever costs more."""
 
     def reserve(additional):
-        return max(
-            0,
-            deposit_base
-            + deposit_factor * (announcement_count + additional)
-            - announcement_deposit,
+        return announcement_reserve(
+            announcement_count=announcement_count,
+            announcement_deposit=announcement_deposit,
+            deposit_base=deposit_base,
+            deposit_factor=deposit_factor,
+            additional=additional,
         )
 
     transfer_fee = announce_fee + transfer_execution_fee

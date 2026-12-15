@@ -3,6 +3,7 @@
 use crate::{
     AccountId, Address, ChainContext, Runtime, RuntimeCall, Signature, TxExtension,
     hashed_auth::{AccountAuthorization, AccountTxExtension},
+    small_order::is_small_order_ed25519_encoding,
 };
 use codec::{
     Compact, CountedInput, Decode, DecodeLimit, DecodeWithMemTracking, Encode, Input,
@@ -439,7 +440,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             ),
                             function: xt.0.function,
                         },
-                        pq_signed: pallet_pq_keys::PqAuthorization::PqKeys,
+                        pq_signed: pallet_pq_keys::PqAuthorization::P384Rolling,
                         pq_scheme: None,
                         pq_transition: Some(pallet_pq_keys::PreparedPqAuthorization::Roll {
                             account: account.clone(),
@@ -517,7 +518,7 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             ),
                             function: xt.0.function,
                         },
-                        pq_signed: pallet_pq_keys::PqAuthorization::PqKeys,
+                        pq_signed: pallet_pq_keys::PqAuthorization::P384Rolling,
                         pq_scheme: None,
                         pq_transition: Some(pallet_pq_keys::PreparedPqAuthorization::Roll {
                             account: account.clone(),
@@ -571,7 +572,10 @@ impl Checkable<ChainContext> for UncheckedExtrinsic {
                             (Signature::Sr25519(_), subtensor_hashed::Scheme::Sr25519)
                                 | (Signature::Ed25519(_), subtensor_hashed::Scheme::Ed25519)
                         );
-                        if !matches {
+                        if !matches
+                            || (address.scheme == subtensor_hashed::Scheme::Ed25519
+                                && is_small_order_ed25519_encoding(&address.public_key))
+                        {
                             return Err(InvalidTransaction::BadProof.into());
                         }
                         let auth_weight = crate::hashed_auth::v1_authorization_weight(
@@ -812,7 +816,11 @@ impl GetDispatchInfo for CheckedExtrinsic {
         )) = &self.inner.signed
         {
             info.extension_weight = extension.weight(&self.inner.function);
-            if self.pq_signed == pallet_pq_keys::PqAuthorization::PqKeys {
+            if matches!(
+                self.pq_signed,
+                pallet_pq_keys::PqAuthorization::PqKeys
+                    | pallet_pq_keys::PqAuthorization::P384Rolling
+            ) {
                 if matches!(
                     self.pq_transition,
                     Some(pallet_pq_keys::PreparedPqAuthorization::Roll { .. })
@@ -843,41 +851,6 @@ impl GetDispatchInfo for CheckedExtrinsic {
         info
     }
 }
-impl UncheckedExtrinsic {
-    /// True iff this signed extrinsic qualifies for zero-fee Sudo/Shield-carrier exemption
-    /// (zero tip + active Sudo/wrapper/Shield-carrier signer), matching
-    /// `ChargeTransactionPaymentWrapper::validate` so signed fee RPC quotes agree with charging.
-    pub fn is_sudo_fee_exempt_quote(&self) -> bool {
-        use sp_runtime::traits::Zero as _;
-        let Self::Legacy(xt) = self;
-        let Preamble::Signed(address, _sig, extension) = &xt.0.preamble else {
-            return false;
-        };
-        let tip = ((extension.0).1).0.tip();
-        let (account, pq_kind) = if let Some(auth) = &extension.1 {
-            (auth.account(), auth.pq_outer_signer_kind())
-        } else if let Address::Id(who) = address {
-            (who.clone(), crate::hashed_auth::PqOuterSignerKind::None)
-        } else {
-            return false;
-        };
-        crate::hashed_auth::with_pq_outer_signer(Some((account.clone(), pq_kind)), || {
-            (tip.is_zero()
-                || crate::ChargeTransactionPaymentWrapper::<crate::Runtime>::sponsored_fee_payer(
-                    &xt.0.function,
-                    &crate::RuntimeOrigin::signed(account.clone()),
-                )
-                .is_some())
-                && crate::hashed_auth::classify_sudo_call_with_signer_kind(
-                    &account,
-                    &xt.0.function,
-                    pq_kind,
-                )
-                .is_full()
-        })
-    }
-}
-
 impl CheckedExtrinsic {
     fn signer_contexts(
         &self,
@@ -976,7 +949,7 @@ impl Applyable for CheckedExtrinsic {
                         };
                         let authorized = matches!(&self.inner.signed,
                             fp_self_contained::CheckedSignature::GenericDelegated(ExtrinsicFormat::Signed(_, extension)) if extension.1.is_some());
-                        if !authorized && !pq_signed.is_pq() {
+                        if !authorized && !pq_signed.is_pq() && self.pq_transition.is_none() {
                             return self.inner.apply::<U>(info, len);
                         }
                         let pq_transition = self.pq_transition;
@@ -984,7 +957,11 @@ impl Applyable for CheckedExtrinsic {
                         frame_support::storage::transactional::with_transaction_opaque_err(|| -> frame_support::storage::TransactionOutcome<sp_runtime::ApplyExtrinsicResultWithInfo<PostDispatchInfoOf<RuntimeCall>>> {
                             // Keep permanently PQ-bound accounts sufficient so balance draining
                             // cannot reap the account and reset its nonce (#34).
-                            if pq_signed == pallet_pq_keys::PqAuthorization::PqKeys
+                            if matches!(
+                                pq_signed,
+                                pallet_pq_keys::PqAuthorization::PqKeys
+                                    | pallet_pq_keys::PqAuthorization::P384Rolling
+                            )
                                 && let Some(ref who) = signer
                                 && frame_system::Account::<Runtime>::get(who).sufficients == 0
                             {
@@ -1057,8 +1034,24 @@ pub(crate) fn shielded_transaction(
     if !matches!(xt.0.preamble, Preamble::Signed(..)) {
         return None;
     }
-    let RuntimeCall::MevShield(call) = unwrap_deposit_guarded_call(&xt.0.function) else {
-        return None;
-    };
-    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext(call)?)
+    stp_shield::ShieldedTransaction::parse(crate::MevShield::carrier_ciphertext_in(
+        unwrap_deposit_guarded_call(&xt.0.function),
+    )?)
+}
+
+/// Proposer gate, read on the in-block state right after `xt` was applied with a
+/// successful dispatch outcome: whether the carrier it recognized via
+/// [`shielded_transaction`] actually ran. A deposit guard is `batch_all`, which fails
+/// as a whole when any call in it fails, so a successful outcome reached the carrier's
+/// wrapper; the locator then checks the wrapper did not swallow the carrier's failure.
+pub(crate) fn carrier_dispatched(xt: UncheckedExtrinsic) -> bool {
+    let UncheckedExtrinsic::Legacy(xt) = xt;
+    matches!(xt.0.preamble, Preamble::Signed(..))
+        && crate::MevShield::carrier_dispatched_in(unwrap_deposit_guarded_call(&xt.0.function))
+}
+
+/// Only signed or self-contained user transactions may be unshielded into a block.
+pub(crate) fn is_unshieldable_tx(xt: &UncheckedExtrinsic) -> bool {
+    let UncheckedExtrinsic::Legacy(xt) = xt;
+    matches!(xt.0.preamble, Preamble::Signed(..)) || xt.0.function.is_self_contained()
 }

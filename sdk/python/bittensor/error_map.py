@@ -65,7 +65,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     # ── Balances ────────────────────────────────────────────────────────
     "VestingBalance": _C.INSUFFICIENT_BALANCE,
     "LiquidityRestrictions": _C.INSUFFICIENT_BALANCE,
-    "InsufficientBalance": _C.INSUFFICIENT_BALANCE,  # also Crowdloan, Swap
+    "InsufficientBalance": _C.INSUFFICIENT_BALANCE,  # also Crowdloan, Swap, Lending
     "ExistentialDeposit": _C.INSUFFICIENT_BALANCE,
     "Expendability": _C.INSUFFICIENT_BALANCE,
     "ExistingVestingSchedule": _C.ALREADY_EXISTS,
@@ -201,7 +201,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "LeaseDoesNotExist": _C.NOT_FOUND,
     "LeaseHasNoEndBlock": _C.INVALID_ARGUMENT,
     "LeaseHasNotEnded": _C.TOO_EARLY,
-    "Overflow": _C.INTERNAL,  # also Crowdloan
+    "Overflow": _C.INTERNAL,  # also Crowdloan, Lending
     "BeneficiaryDoesNotOwnHotkey": _C.NOT_AUTHORIZED,
     "ExpectedBeneficiaryOrigin": _C.NOT_AUTHORIZED,
     "AdminActionProhibitedDuringWeightsWindow": _C.TOO_EARLY,
@@ -235,6 +235,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "BasketTradingFrozen": _C.DISABLED,
     "BasketTurnoverBudgetExceeded": _C.RATE_LIMITED,
     "BasketSameSubnet": _C.INVALID_ARGUMENT,
+    "BasketSellAllowanceExceeded": _C.POLICY_VIOLATION,
     "BasketLiquidityCapExceeded": _C.LIMIT_EXCEEDED,
     "BasketSwapBatchEmpty": _C.INVALID_ARGUMENT,
     "BasketMinOutNotMet": _C.INSUFFICIENT_LIQUIDITY,  # user floor, same family as SlippageTooHigh
@@ -299,6 +300,8 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "AccountRejectsStakingHotkeyGrowth": _C.POLICY_VIOLATION,
     "ColdkeySwapDestinationReserved": _C.ALREADY_EXISTS,
     "ColdkeySwapDestinationReservationNotFound": _C.NOT_FOUND,
+    "ColdkeySwapDestinationHasLendingPositions": _C.ALREADY_EXISTS,
+    "LendingSwapNotFilled": _C.INSUFFICIENT_LIQUIDITY,
     # ── Utility ─────────────────────────────────────────────────────────
     "TooManyCalls": _C.LIMIT_EXCEEDED,
     "InvalidDerivedAccount": _C.INVALID_ARGUMENT,
@@ -428,6 +431,7 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidCrowdloanId": _C.NOT_FOUND,
     "FundsNotSettled": _C.POLICY_VIOLATION,
     "FinalizationCallNotAllowed": _C.POLICY_VIOLATION,
+    "CallWeightExceeded": _C.LIMIT_EXCEEDED,
     "CapRaised": _C.LIMIT_EXCEEDED,
     "ContributionPeriodEnded": _C.EXPIRED,
     "ContributionTooLow": _C.INVALID_ARGUMENT,
@@ -545,6 +549,27 @@ NAME_TO_CODE: dict[str, ErrorCode] = {
     "InvalidDerivedAuthority": _C.INVALID_ARGUMENT,
     "DerivedAuthorityTooComplex": _C.LIMIT_EXCEEDED,
     "RegistrationDepositTooHigh": _C.LIMIT_EXCEEDED,
+    # ── Lending ─────────────────────────────────────────────────────────
+    "ShortingDisabled": _C.DISABLED,
+    "LongingDisabled": _C.DISABLED,
+    "DissolutionInProgress": _C.DISABLED,
+    "SubnetNotInEmission": _C.DISABLED,
+    "PositionExists": _C.ALREADY_EXISTS,
+    "TooManyPositions": _C.LIMIT_EXCEEDED,
+    "NoPosition": _C.NOT_FOUND,
+    "InvalidAmount": _C.INVALID_ARGUMENT,
+    "AlphaSupplyCap": _C.LIMIT_EXCEEDED,
+    "SlippageExceeded": _C.INSUFFICIENT_LIQUIDITY,
+    "BelowMinNotional": _C.INVALID_ARGUMENT,
+    "ShortInterestCapExceeded": _C.LIMIT_EXCEEDED,
+    "LongInterestCapExceeded": _C.LIMIT_EXCEEDED,
+    "CoverageNotMet": _C.INSUFFICIENT_BALANCE,
+    "InsufficientStake": _C.INSUFFICIENT_BALANCE,
+    "CloseInsolvent": _C.INSUFFICIENT_BALANCE,
+    "InvalidParams": _C.INVALID_ARGUMENT,
+    "BuyLongingDisabled": _C.DISABLED,
+    "BuyBackUnderfilled": _C.INSUFFICIENT_LIQUIDITY,
+    "StableSubnetNotAllowed": _C.DISABLED,
     # ── PqKeys ────────────────────────────────────────────────────────────
     "AlreadyBound": _C.ALREADY_EXISTS,
     "MigrationLimitReached": _C.LIMIT_EXCEEDED,

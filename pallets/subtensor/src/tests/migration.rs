@@ -186,17 +186,12 @@ fn test_staking_hotkeys_retains_zero_quote_that_later_receives_dividends() {
 }
 
 use crate::migrations::migrate_storage;
-use frame_support::traits::Bounded;
 use frame_system::Config;
 use pallet_drand::types::RoundNumber;
 use scale_info::prelude::collections::VecDeque;
 use sp_core::{H160, H256, U256, crypto::Ss58Codec};
 use sp_io::hashing::twox_128;
-use sp_runtime::{
-    AccountId32, PerU16,
-    traits::{Hash, Zero},
-};
-use sp_std::marker::PhantomData;
+use sp_runtime::{AccountId32, PerU16, traits::Zero};
 use substrate_fixed::types::{I96F32, U64F64};
 use substrate_fixed::{traits::ToFixed, types::extra::U2};
 use subtensor_runtime_common::{AlphaBalance, NetUid, NetUidStorageIndex, TaoBalance};
@@ -4136,6 +4131,11 @@ fn test_migrate_remove_coldkey_swap_announcements() {
             assert!(get_raw(&key(storage, &U256::from(1).encode())).is_none());
         }
         assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+
+        assert_eq!(
+            crate::migrations::migrate_remove_coldkey_swap_announcements::migrate_remove_coldkey_swap_announcements::<Test>(),
+            <Test as Config>::DbWeight::get().reads(1)
+        );
     });
 }
 
@@ -7112,8 +7112,15 @@ fn test_migrate_seed_beta_basket_v2_after_v1_already_ran() {
             epsilon = 5u64
         );
         RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(0));
-        SubnetTAO::<Test>::insert(netuid, TaoBalance::from(1_000_000_000_000u64));
+        let pool_tao = TaoBalance::from(1_000_000_000_000u64);
+        SubnetTAO::<Test>::insert(netuid, pool_tao);
         SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+        // Register live holdings (if not already) and accrue unlock for the claim sale.
+        let held = SubtensorModule::basket_live_escrow_alpha(&hotkey, netuid);
+        if held > 0 && crate::SubnetBasketLiveAlpha::<Test>::get(netuid) == 0 {
+            SubtensorModule::increase_basket_sell_basis(&hotkey, netuid, held);
+        }
+        SubtensorModule::accrue_subnet_cumulative_tao_emission(netuid, pool_tao);
         let root_before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey,
             &coldkey,

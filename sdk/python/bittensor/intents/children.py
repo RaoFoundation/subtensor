@@ -78,7 +78,9 @@ class SetChildren(Intent):
                 raise ValueError(
                     f"each child entry must be a [proportion, hotkey_ss58] pair; got {entry!r}"
                 ) from None
-            normalized.append([proportion_to_raw(prop, U64_MAX, "child proportion"), child])
+            normalized.append(
+                [proportion_to_raw(prop, U64_MAX, "child proportion", round_down=True), child]
+            )
         total = sum(prop for prop, _ in normalized)
         if total > U64_MAX:
             raise ValueError(

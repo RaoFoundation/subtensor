@@ -38,12 +38,12 @@ where
     #[precompile::public("getStake(uint16,uint16)")]
     #[precompile::view]
     fn get_stake(handle: &mut impl PrecompileHandle, netuid: u16, uid: u16) -> EvmResult<u64> {
-        // Keys + TotalHotkeyAlpha reads
-        handle.record_db_reads::<R>(2)?;
+        handle.record_db_reads::<R>(1)?;
         let hotkey = pallet_subtensor::Pallet::<R>::get_hotkey_for_net_and_uid(netuid.into(), uid)
             .map_err(|_| PrecompileFailure::Error {
                 exit_status: ExitError::InvalidRange,
             })?;
+        crate::staking::record_total_hotkey_stake_reads::<R>(handle)?;
 
         Ok(pallet_subtensor::Pallet::<R>::get_total_stake_for_hotkey(&hotkey).to_u64())
     }
@@ -217,6 +217,7 @@ mod tests {
     use crate::PrecompileExt;
     use crate::mock::{
         Runtime, abi_word, addr_from_index, new_test_ext, precompiles, selector_u32,
+        with_db_read_gas,
     };
     use precompile_utils::solidity::{encode_return_value, encode_with_selector};
     use precompile_utils::testing::PrecompileTesterExt;
@@ -410,6 +411,34 @@ mod tests {
                 )
                 .with_static_call(true)
                 .execute_returns_raw(H256::from_slice(coldkey.as_ref()).as_bytes().to_vec());
+        });
+    }
+
+    #[test]
+    fn metagraph_get_stake_meters_full_hotkey_stake_reads() {
+        let (_guard, db_read) = with_db_read_gas();
+        new_test_ext().execute_with(|| {
+            let (_netuid, hotkey, ..) = seed_metagraph_test_state();
+            pallet_subtensor::SubnetLimit::<Runtime>::put(10);
+            let expected =
+                pallet_subtensor::Pallet::<Runtime>::get_total_stake_for_hotkey(&hotkey).to_u64();
+            let set = precompiles::<MetagraphPrecompile<Runtime>>();
+            let addr = addr_from_index(MetagraphPrecompile::<Runtime>::INDEX);
+            let input = encode_with_selector(
+                selector_u32("getStake(uint16,uint16)"),
+                (TEST_NETUID_U16, UID),
+            );
+            // 1 Keys + 1 SubnetLimit + 10 * 5 per-subnet reads = 52 reads.
+            let gas = db_read.saturating_mul(52);
+            set.prepare_test(addr_from_index(1), addr, input.clone())
+                .with_static_call(true)
+                .with_target_gas(Some(gas.saturating_sub(1)))
+                .execute_error(ExitError::OutOfGas);
+            set.prepare_test(addr_from_index(1), addr, input)
+                .with_static_call(true)
+                .with_target_gas(Some(gas))
+                .expect_cost(gas)
+                .execute_returns(expected);
         });
     }
 }

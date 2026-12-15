@@ -524,12 +524,17 @@ async def test_transport_builds_safe_call_and_excludes_signing_member(threshold)
 
 @pytest.mark.asyncio
 async def test_opening_extrinsic_recovery_keeps_safe_mode():
+    from bittensor._transport.contract import CallBytes
+
     inner = {
         "call_module": "System",
         "call_function": "remark",
         "call_args": [{"name": "remark", "value": "0x00"}],
     }
+    encoded = CallBytes(data=b"\x00\x00\x04\x00", spec_version=500)
+    compose = AsyncMock(return_value=encoded)
     client = SimpleNamespace(
+        _substrate=SimpleNamespace(compose=compose),
         block_info=AsyncMock(
             return_value=SimpleNamespace(
                 extrinsics=[
@@ -542,11 +547,14 @@ async def test_opening_extrinsic_recovery_keeps_safe_mode():
                     }
                 ]
             )
-        )
+        ),
     )
     spec = await helpers.fetch_call_from_timepoint(client, height=9, index=0)
     assert spec["account_mode"] == "safe"
     assert spec["target"] == "System.remark"
+    assert spec["call_data"] == "0x00000400"
+    assert spec["call_hash"] == helpers.hex_bytes(encoded.call_hash)
+    compose.assert_awaited_once_with(("System", "remark", {"remark": "0x00"}))
 
 
 def test_safe_pure_book_restore_keeps_mode(local_state):

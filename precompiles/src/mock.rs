@@ -576,6 +576,7 @@ impl pallet_subtensor::Config for Runtime {
     type Yuma3On = InitialYuma3On;
     type Preimages = Preimage;
     type AlphaAssets = AlphaAssets;
+    type Lending = ();
     type InitialDissolveNetworkScheduleDuration = InitialDissolveNetworkScheduleDuration;
     type InitialTaoWeight = InitialTaoWeight;
     type InitialEmaPriceHalvingPeriod = InitialEmaPriceHalvingPeriod;
@@ -666,6 +667,24 @@ pub(crate) fn new_test_ext() -> sp_io::TestExternalities {
         .into();
     ext.execute_with(|| System::set_block_number(1));
     ext
+}
+
+pub(crate) struct DbWeightGuard(frame_support::weights::RuntimeDbWeight);
+impl Drop for DbWeightGuard {
+    fn drop(&mut self) {
+        TestDbWeight::set(self.0);
+    }
+}
+
+pub(crate) fn with_db_read_gas() -> (DbWeightGuard, u64) {
+    let prev = TestDbWeight::get();
+    TestDbWeight::set(frame_support::weights::RuntimeDbWeight {
+        read: 625 * WeightPerGas::get().ref_time(),
+        write: 0,
+    });
+    let gas = precompile_utils::prelude::RuntimeHelper::<Runtime>::db_read_gas_cost();
+    assert!(gas > 0);
+    (DbWeightGuard(prev), gas)
 }
 
 pub(crate) fn execute_precompile<PSet: PrecompileSet>(

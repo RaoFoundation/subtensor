@@ -1313,3 +1313,19 @@ def test_multisig_add_rejects_inconsistent_owner_without_saving(wallet_path, mon
     assert result.exit_code == 1
     assert "Invalid native AccountId" in result.output
     assert config.get_multisig("team") is None
+
+
+def test_prompted_target_contact_keeps_receiving_address(wallet_path, monkeypatch):
+    from bittensor.cli import prompt
+
+    _restore_wallet(wallet_path)
+    address = receiving_address(_public())
+    config.add_address({"name": "friend", "address": address})
+    context = AppContext("finney", "recipient", "default", str(wallet_path), False, False, Output())
+
+    def answer(app_ctx, specs, answers):
+        for spec in specs:
+            answers[spec.field] = spec.parse(app_ctx, "friend")
+
+    monkeypatch.setattr(prompt, "fill_missing", answer)
+    assert context.resolve_address("coldkey_ss58", None) == address

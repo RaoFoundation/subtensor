@@ -52,6 +52,26 @@ impl<T: frame_system::Config + Send + Sync> core::fmt::Debug for CheckMortality<
     }
 }
 
+/// Reject a shield carrier (top-level or proxied, as the shield pallet's
+/// `CarrierLocator` accepts it) whose Era is immortal or longer than
+/// [`MAX_SHIELD_ERA_PERIOD`].
+fn check_shield_era<T: pallet_shield::Config>(
+    era: Era,
+    call: &<T as frame_system::Config>::RuntimeCall,
+) -> Result<(), TransactionValidityError> {
+    if pallet_shield::Pallet::<T>::carrier_ciphertext_in(call).is_none() {
+        return Ok(());
+    }
+    let era_too_long = match era {
+        Era::Immortal => true,
+        Era::Mortal(period, _) => period > MAX_SHIELD_ERA_PERIOD,
+    };
+    if era_too_long {
+        return Err(InvalidTransaction::Stale.into());
+    }
+    Ok(())
+}
+
 impl<T: frame_system::Config + Send + Sync + TypeInfo>
     TransactionExtension<<T as frame_system::Config>::RuntimeCall> for CheckMortality<T>
 where
@@ -88,18 +108,7 @@ where
         inherited_implication: &impl Implication,
         source: TransactionSource,
     ) -> ValidateResult<Self::Val, <T as frame_system::Config>::RuntimeCall> {
-        if IsSubType::<ShieldCall<T>>::is_sub_type(call)
-            .and_then(pallet_shield::Pallet::<T>::carrier_ciphertext)
-            .is_some()
-        {
-            let era_too_long = match self.0 {
-                Era::Immortal => true,
-                Era::Mortal(period, _) => period > MAX_SHIELD_ERA_PERIOD,
-            };
-            if era_too_long {
-                return Err(InvalidTransaction::Stale.into());
-            }
-        }
+        check_shield_era::<T>(self.0, call)?;
 
         CheckMortalitySubstrate::<T>::from(self.0).validate(
             origin,
@@ -163,18 +172,39 @@ mod tests {
     /// Only tests the early-return path (era check). Does NOT call into
     /// CheckMortalitySubstrate which needs real block hashes.
     fn validate_era_check(era: Era, call: &RuntimeCall) -> Result<(), TransactionValidityError> {
-        if let Some(ShieldCall::submit_encrypted { .. }) =
-            IsSubType::<ShieldCall<Runtime>>::is_sub_type(call)
-        {
-            let era_too_long = match era {
-                Era::Immortal => true,
-                Era::Mortal(period, _) => period > MAX_SHIELD_ERA_PERIOD,
-            };
-            if era_too_long {
-                return Err(InvalidTransaction::Stale.into());
-            }
-        }
-        Ok(())
+        check_shield_era::<Runtime>(era, call)
+    }
+
+    fn proxy_call(inner: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Proxy(pallet_subtensor_proxy::Call::proxy {
+            real: sp_runtime::MultiAddress::Id(sp_runtime::AccountId32::new([1; 32])),
+            force_proxy_type: None,
+            call: alloc::boxed::Box::new(inner),
+        })
+    }
+
+    #[test]
+    fn proxied_shield_tx_era_is_capped() {
+        new_test_ext().execute_with(|| {
+            let proxied = proxy_call(submit_encrypted_call());
+            assert_eq!(
+                validate_era_check(Era::Immortal, &proxied),
+                Err(InvalidTransaction::Stale.into())
+            );
+            assert_eq!(
+                validate_era_check(Era::mortal(16, 1), &proxied),
+                Err(InvalidTransaction::Stale.into())
+            );
+            assert!(validate_era_check(Era::mortal(8, 1), &proxied).is_ok());
+        });
+    }
+
+    #[test]
+    fn doubly_proxied_shield_tx_is_not_a_carrier() {
+        new_test_ext().execute_with(|| {
+            let nested = proxy_call(proxy_call(submit_encrypted_call()));
+            assert!(validate_era_check(Era::Immortal, &nested).is_ok());
+        });
     }
 
     #[test]

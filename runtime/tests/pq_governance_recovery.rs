@@ -150,6 +150,7 @@ fn bind_sudo_ml_dsa(sudo: &AccountId, seed: &[u8; 32]) {
         },
     );
     frame_system::Pallet::<Runtime>::inc_sufficients(sudo);
+    let _ = Balances::make_free_balance_be(sudo, BALANCE);
 }
 
 fn sudo_call(sudo: &AccountId, sudo_seed: &[u8; 32], inner: RuntimeCall) {
@@ -1611,7 +1612,7 @@ fn nested_hashed_mldsa_multisig_sudo_can_reverse_freeze_while_paused() {
 }
 
 #[test]
-fn former_sudo_parent_and_signatory_lose_sudo_exemptions_after_recovery() {
+fn former_sudo_parent_and_signatory_lose_sudo_control_after_recovery() {
     use frame_support::assert_ok;
     use node_subtensor_runtime::{Multisig, Utility};
 
@@ -1633,22 +1634,15 @@ fn former_sudo_parent_and_signatory_lose_sudo_exemptions_after_recovery() {
         })),
     });
 
-    // 1. Derivative Sudo: zero-balance parent loses Sudo fee/provider exemption after recovery.
+    // 1. Derivative Sudo: parent loses derivative Sudo control after recovery.
     new_ext(derived_sudo.clone()).execute_with(|| {
+        let _ = Balances::make_free_balance_be(&parent, TaoBalance::new(100_000_000_000));
         let deriv_call = RuntimeCall::Utility(pallet_subtensor_utility::Call::as_derivative {
             index: 0,
             call: Box::new(sudo_remark.clone()),
         });
-        let xt = sr25519_signed(&parent_pair, deriv_call, 0);
-        assert!(
-            Executive::validate_transaction(
-                TransactionSource::External,
-                xt.clone(),
-                System::parent_hash(),
-            )
-            .is_ok(),
-            "active derivative Sudo parent gets Sudo fee/provider waiver"
-        );
+        let xt0 = sr25519_signed(&parent_pair, deriv_call.clone(), 0);
+        assert_ok!(Executive::apply_extrinsic(xt0).expect("valid derivative sudo tx"));
         let recovered_pub = ml_dsa_65_public_from_seed(&[0xe4; 32])
             .to_vec()
             .try_into()
@@ -1659,15 +1653,18 @@ fn former_sudo_parent_and_signatory_lose_sudo_exemptions_after_recovery() {
             PqScheme::MlDsa65,
             recovered_pub,
         ));
+        let xt1 = sr25519_signed(&parent_pair, deriv_call, 1);
         assert!(
-            Executive::validate_transaction(TransactionSource::External, xt, System::parent_hash())
+            Executive::apply_extrinsic(xt1)
+                .expect("extrinsic applies")
                 .is_err(),
-            "former derivative Sudo parent must lose Sudo exemptions after recovery"
+            "former derivative Sudo parent must lose Sudo control after recovery"
         );
     });
 
-    // 2. Multisig Sudo: zero-balance completing signatory loses Sudo fee exemption after recovery.
+    // 2. Multisig Sudo: completing signatory loses multisig Sudo control after recovery.
     new_ext(ms_sudo.clone()).execute_with(|| {
+        let _ = Balances::make_free_balance_be(&sig_a, TaoBalance::new(100_000_000_000));
         let _ = Balances::make_free_balance_be(&sig_b, TaoBalance::new(100_000_000_000));
         assert_ok!(Multisig::as_multi(
             RuntimeOrigin::signed(sig_b.clone()),
@@ -1682,19 +1679,9 @@ fn former_sudo_parent_and_signatory_lose_sudo_exemptions_after_recovery() {
             threshold: 2,
             other_signatories: vec![sig_b.clone()],
             maybe_timepoint: Some(tp),
-            call: Box::new(sudo_remark),
+            call: Box::new(sudo_remark.clone()),
             max_weight: frame_support::weights::Weight::from_parts(5_000_000_000, 200_000),
         });
-        let xt = sr25519_signed(&sig_a_pair, ms_call, 0);
-        assert!(
-            Executive::validate_transaction(
-                TransactionSource::External,
-                xt.clone(),
-                System::parent_hash(),
-            )
-            .is_ok(),
-            "active completing multisig Sudo signatory gets Sudo fee waiver"
-        );
         let recovered_pub = ml_dsa_65_public_from_seed(&[0xe5; 32])
             .to_vec()
             .try_into()
@@ -1705,10 +1692,12 @@ fn former_sudo_parent_and_signatory_lose_sudo_exemptions_after_recovery() {
             PqScheme::MlDsa65,
             recovered_pub,
         ));
+        let xt = sr25519_signed(&sig_a_pair, ms_call, 0);
         assert!(
-            Executive::validate_transaction(TransactionSource::External, xt, System::parent_hash())
+            Executive::apply_extrinsic(xt)
+                .expect("extrinsic applies")
                 .is_err(),
-            "former multisig Sudo signatory must lose Sudo exemptions after recovery"
+            "former multisig Sudo signatory must lose Sudo control after recovery"
         );
     });
 }

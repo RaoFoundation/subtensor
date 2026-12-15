@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+# Mainnet runtime upgrade proposal. The CI key is one half of a 2-of-2
+# deployment multisig (CI key + sudo multisig) which holds a
+# SudoUncheckedSetCode proxy on the chain's sudo key. This script submits
+# CI's approve_as_multi half, signing classically (sr25519) or with a bound PQ
+# key (ml-dsa-44, ml-dsa-65, slh-dsa-shake-128s) depending on PqKeys.PqKeyOf[ci_address].
+#
+# Usage: CI_SEED=<seed-or-mnemonic> python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]
+import asyncio
+import hashlib
+import json
+import os
+import sys
+from typing import Any
+
+from bittensor import Client, calls, constants, storage
+from bittensor.pq_migration import ss58_decode
+
+from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
+
+# Public mainnet CI member of the 2-of-2 deployment multisig (.github/scripts/deploy/README.md).
+MAINNET_CI_ADDRESS = "5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej"
+
+
+def _proxy_type_name(raw_proxy_type: Any) -> str:
+    if isinstance(raw_proxy_type, dict):
+        return str(next(iter(raw_proxy_type), ""))
+    return str(raw_proxy_type or "")
+
+
+async def main() -> None:
+    if len(sys.argv) not in (3, 4) or not sys.argv[1] or not sys.argv[2]:
+        fail(
+            "Usage: CI_SEED=<seed> "
+            "python propose-upgrade-multisig.py <wsUrl> <wasmPath> [blobOutPath]"
+        )
+    ws_url = sys.argv[1]
+    wasm_path = sys.argv[2]
+    blob_file_path = (sys.argv[3] if len(sys.argv) > 3 else "") or "./proxy_proxy_blob.hex"
+    require_seed("CI_SEED")
+
+    ci_address = MAINNET_CI_ADDRESS
+    print(f"CI key address (fee payer + multisig depositor): {ci_address}")
+
+    async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:
+        signer, _mode = await resolve_signer(
+            client,
+            ci_address,
+            seed_env="CI_SEED",
+            account_label="CI account",
+        )
+
+        sudo_key = await client.query(storage.Sudo.Key)
+        if not sudo_key:
+            fail("On-chain Sudo.Key is not set")
+
+        multisig = await client.multisig([ci_address, sudo_key], 2)
+        multisig_address = multisig.address
+
+        proxy_entry = await client.query(storage.Proxy.Proxies, [sudo_key])
+        proxies = (proxy_entry or ([], 0))[0]
+        if not proxies:
+            fail(f"Sudo key {sudo_key} does not have any proxies")
+        multisig_bytes = bytes(ss58_decode(multisig_address))
+        correct_proxies = [
+            entry
+            for entry in proxies
+            if bytes(ss58_decode(str(entry.get("delegate")))) == multisig_bytes
+            and _proxy_type_name(entry.get("proxy_type")) == "SudoUncheckedSetCode"
+            and int(entry.get("delay") or 0) == 0
+        ]
+        if not correct_proxies:
+            fail(
+                f"Sudo key {sudo_key} does not have a proxy matching the deployment "
+                f"multi-sig address {multisig_address}: {json.dumps(proxies, default=str)}"
+            )
+
+        account = await client.query(storage.System.Account, [ci_address])
+        free = int(((account or {}).get("data") or {}).get("free", 0))
+        deposit_base = int(await client.constant(constants.Multisig.DepositBase))
+        deposit_factor = int(await client.constant(constants.Multisig.DepositFactor))
+        required = deposit_base + 2 * deposit_factor
+        print(f"CI key free balance: {free} rao; multisig deposit needed: {required} rao (+ fee)")
+        if free < required:
+            fail(
+                f"CI key {ci_address} has {free} rao free but needs at least "
+                f"{required} rao for the multisig deposit plus fees — fund it and re-run"
+            )
+
+        with open(wasm_path, "rb") as handle:
+            wasm = handle.read()
+        print(f"WASM file size (hex): {len(wasm)} bytes")
+
+        spec_version_before = int(await client.spec_version())
+        print(f"Spec version before: {spec_version_before}")
+
+        set_code = await client.compose(calls.System.set_code(code=wasm))
+        unchecked = await client.compose(
+            calls.Sudo.sudo_unchecked_weight(
+                call=set_code, weight={"ref_time": 50_000_000_000, "proof_size": 0}
+            )
+        )
+        proxy_proxy = await client.compose(
+            calls.Proxy.proxy(real=sudo_key, force_proxy_type=None, call=unchecked)
+        )
+
+        call_hash = "0x" + proxy_proxy.call_hash.hex()
+        print(f"Call hash for multi-sig: {call_hash}")
+
+        encoded_blob = "0x" + proxy_proxy.data.hex()
+        with open(blob_file_path, "w") as handle:
+            handle.write(encoded_blob)
+        print(f"Raw bytes of uncheckedWeight blob written to: {blob_file_path}")
+
+        multisig_proposal = calls.Multisig.approve_as_multi(
+            threshold=2,
+            other_signatories=[sudo_key],
+            maybe_timepoint=None,
+            call_hash=proxy_proxy.call_hash,
+            max_weight={"ref_time": 50_000_000_000, "proof_size": 0},
+        )
+
+        print(f"Submitting multi-sig proposal on behalf of {multisig_address}...", flush=True)
+
+        async def on_in_block(block_hash: str, extrinsic_hash: str) -> None:
+            print(f"Transaction included at blockHash: {block_hash}", flush=True)
+
+            session = client._substrate.raw._session
+            block = await session.request("chain_getBlock", [block_hash])
+            extrinsics = ((block or {}).get("block") or {}).get("extrinsics") or []
+            extrinsic_index = next(
+                (
+                    idx
+                    for idx, ext_hex in enumerate(extrinsics)
+                    if "0x"
+                    + hashlib.blake2b(
+                        bytes.fromhex(ext_hex.removeprefix("0x")), digest_size=32
+                    ).hexdigest()
+                    == extrinsic_hash
+                ),
+                -1,
+            )
+
+            header = ((block or {}).get("block") or {}).get("header")
+            if not isinstance(header, dict):
+                header = await session.request("chain_getHeader", [block_hash])
+            block_height = int(header["number"], 16)
+
+            print(f"Extrinsic index for timepoint: {extrinsic_index}", flush=True)
+            print(f"Block height: {block_height}", flush=True)
+
+            summary = f"""
+## Multi-sig Transaction Details
+
+| **Name** | **Value** |
+| ---------| ----------|
+| **Multi-sig Address** | `{multisig_address}` |
+| **Call Hash** | `{call_hash}` |
+| **Block Hash** | `{block_hash}` |
+| **Block Height** | `{block_height}` |
+| **Extrinsic Index** | `{extrinsic_index}` |
+
+
+## Info for Signers
+
+### Call Hash
+```
+{call_hash}
+```
+
+### Included in Block
+
+| **Name** | **Value** |
+| ---------| ----------|
+| **Block Hash** | `{block_hash}` |
+| **Block Height** | `{block_height}` |
+
+
+### Max Weight
+```json
+{{
+"refTime": 50000000000,
+"proofSize": 0
+}}
+```
+
+## Next Steps
+1. First signer uses call hash, max weight, and null timepoint to approveAsMulti, noting the resulting timepoint by
+checking Developer -> Chain info, selecting multi-sig, and entering the call hash to see the current expected timepoint.
+3. Any interior signers use the call hash and the timepoint of the first signer to approveAsMulti.
+4. Once everyone has signed, a signer uses the call hash and timepoint _of the first approval_ to `asMulti` the call.
+Note that this should be Multi-sig > AsMulti > sudo > sudoUncheckedWeight > system > setCode, and should use the subtensor
+blob artifact provided by the CI.
+5. If everything worked, spec version will bump.
+"""
+
+            step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if step_summary:
+                with open(step_summary, "a") as handle:
+                    handle.write(summary)
+
+            pending_release = {
+                "callHash": call_hash,
+                "blockHash": block_hash,
+                "blockHeight": block_height,
+                "extrinsicIndex": extrinsic_index,
+                "multisigAddress": multisig_address,
+                "ciAddress": ci_address,
+                "sudoKey": sudo_key,
+                "specVersionBefore": spec_version_before,
+            }
+            with open("pending-release.json", "w") as handle:
+                json.dump(pending_release, handle, indent=2)
+
+            github_output = os.environ.get("GITHUB_OUTPUT")
+            if github_output:
+                with open(github_output, "a") as handle:
+                    handle.write(
+                        f"call_hash={call_hash}\n"
+                        f"block_height={block_height}\n"
+                        f"extrinsic_index={extrinsic_index}\n"
+                    )
+
+        finalized_hash = await submit_and_watch(
+            client,
+            multisig_proposal,
+            signer,
+            on_in_block=on_in_block,
+        )
+        print(f"Transaction finalized at blockHash {finalized_hash}", flush=True)
+
+
+asyncio.run(main())

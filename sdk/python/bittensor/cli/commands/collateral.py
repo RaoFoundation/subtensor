@@ -104,8 +104,8 @@ def add_collateral(
     all_amount: bool = typer.Option(
         False,
         "--all",
-        help="Lock every free (not already collateralized) alpha on the hotkey "
-        "(same as `--amount all`).",
+        help="Lock every free alpha on the hotkey (excludes miner collateral "
+        "and conviction-locked stake; same as `--amount all`).",
     ),
     hotkey_ss58: Optional[str] = typer.Option(
         None, address_cli_name("hotkey_ss58"), help=ss58_param_help("hotkey_ss58")
