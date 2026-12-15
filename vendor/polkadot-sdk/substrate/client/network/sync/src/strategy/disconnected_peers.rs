@@ -20,6 +20,8 @@ use crate::types::BadPeer;
 use sc_network::ReputationChange as Rep;
 use sc_network_types::PeerId;
 use schnellru::{ByLength, LruMap};
+// The tokio clock is the system clock unless a test pauses it to step through backoffs.
+use tokio::time::Instant;
 
 const LOG_TARGET: &str = "sync::disconnected_peers";
 
@@ -38,7 +40,7 @@ const MAX_DISCONNECTED_PEERS_STATE: u32 = 512;
 ///
 /// The peer may disconnect due to the keep-alive timeout, however disconnections without
 /// an inflight request are not tracked.
-const DISCONNECTED_PEER_BACKOFF_SECONDS: u64 = 60;
+pub(crate) const DISCONNECTED_PEER_BACKOFF_SECONDS: u64 = 60;
 
 /// Maximum number of disconnects with a request in flight before a peer is banned.
 const MAX_NUM_DISCONNECTS: u64 = 3;
@@ -55,19 +57,19 @@ struct DisconnectedState {
 	/// The total number of disconnects.
 	num_disconnects: u64,
 	/// The time at the last disconnect.
-	last_disconnect: std::time::Instant,
+	last_disconnect: Instant,
 }
 
 impl DisconnectedState {
 	/// Create a new `DisconnectedState`.
 	pub fn new() -> Self {
-		Self { num_disconnects: 1, last_disconnect: std::time::Instant::now() }
+		Self { num_disconnects: 1, last_disconnect: Instant::now() }
 	}
 
 	/// Increment the number of disconnects.
 	pub fn increment(&mut self) {
 		self.num_disconnects = self.num_disconnects.saturating_add(1);
-		self.last_disconnect = std::time::Instant::now();
+		self.last_disconnect = Instant::now();
 	}
 
 	/// Get the number of disconnects.
@@ -76,7 +78,7 @@ impl DisconnectedState {
 	}
 
 	/// Get the time of the last disconnect.
-	pub fn last_disconnect(&self) -> std::time::Instant {
+	pub fn last_disconnect(&self) -> Instant {
 		self.last_disconnect
 	}
 }
