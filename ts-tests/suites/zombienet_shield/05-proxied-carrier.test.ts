@@ -1,8 +1,7 @@
+import { hexToBytes as hexToU8a } from "@bittensor/sdk";
 import { beforeAll, describeSuite, expect } from "@moonwall/cli";
 import type { KeyringPair } from "@moonwall/util";
 import { MultiAddress, subtensor } from "@polkadot-api/descriptors";
-import { Keyring } from "@polkadot/keyring";
-import { hexToU8a } from "@polkadot/util";
 import { Binary, type PolkadotClient, type TxCallData, type TypedApi } from "polkadot-api";
 import {
     addNewSubnetwork,
@@ -14,6 +13,7 @@ import {
     getNextKey,
     getSignerFromKeypair,
     getStake,
+    keyringPairFromUri,
     startCall,
     sudoSetLockReductionInterval,
     tao,
@@ -143,7 +143,7 @@ describeSuite({
             await checkRuntime(api);
 
             existentialDeposit = await api.constants.Balances.ExistentialDeposit();
-            const alice = new Keyring({ type: "sr25519" }).addFromUri("//Alice");
+            const alice = keyringPairFromUri("//Alice");
 
             // Fund every account in one sudo batch: per-account force_set_balance
             // would cost a finalized block each under the release runtime.

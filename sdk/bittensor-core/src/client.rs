@@ -1954,6 +1954,28 @@ impl Client {
         signer: &Keypair,
         nonce: Option<u64>,
         period: Option<u64>,
+        wait_for_finalization: bool,
+    ) -> Result<TxOutcome, CoreError> {
+        self.submit_with_wait(
+            call_data,
+            signer,
+            nonce,
+            period,
+            if wait_for_finalization {
+                TxWait::Finalized
+            } else {
+                TxWait::Included
+            },
+            DEFAULT_RECEIPT_TIMEOUT,
+        )
+    }
+
+    pub fn submit_with_wait(
+        &self,
+        call_data: &[u8],
+        signer: &Keypair,
+        nonce: Option<u64>,
+        period: Option<u64>,
         wait: TxWait,
         timeout: Duration,
     ) -> Result<TxOutcome, CoreError> {
@@ -5599,7 +5621,7 @@ mod registered_signing_tests {
             node.state.lock().unwrap().pending = true;
             let error = node
                 .client
-                .submit(
+                .submit_with_wait(
                     &call,
                     &signer,
                     None,

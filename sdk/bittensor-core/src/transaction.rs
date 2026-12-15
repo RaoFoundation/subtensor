@@ -1260,7 +1260,7 @@ impl<'a> Executor<'a> {
         if !plan.ok() {
             return Err(CoreError::Policy(plan.violations.join("; ")));
         }
-        self.client.submit(
+        self.client.submit_with_wait(
             &plan.call_data,
             wallet.signer(intent.signer),
             None,

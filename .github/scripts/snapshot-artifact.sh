@@ -68,7 +68,7 @@ select_artifact() {
   local max_age_hours="$5"
   local output_file="$6"
   local requirement="$7"
-  local payload workflow_runs workflow_file now candidate created_epoch age_seconds age_hours
+  local payload workflow_runs workflow_file now selection median_size skipped_id skipped_size skipped_created candidate created_epoch age_seconds age_hours
 
   [[ "$repository_id" =~ ^[0-9]+$ ]] || { echo "invalid repository id: $repository_id" >&2; exit 2; }
   [[ "$workflow_path" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || {
@@ -102,7 +102,11 @@ select_artifact() {
   now="${NOW_EPOCH:-$(date -u +%s)}"
   [[ "$now" =~ ^[0-9]+$ ]] || { echo "invalid NOW_EPOCH: $now" >&2; exit 2; }
 
-  candidate=$(jq -ncer \
+  # Reject severely truncated artifacts (<75% of the median size across the up to
+  # 5 most recent non-expired trusted artifacts, once at least 3 exist). A single
+  # or double partial RPC scrape is skipped in favor of the prior complete
+  # snapshot, while a permanent chain reset converges within 3 runs.
+  selection=$(jq -nc \
     --arg name "$artifact_name" \
     --arg branch "$branch" \
     --arg workflow_path "$workflow_path" \
@@ -134,11 +138,42 @@ select_artifact() {
         | select($trusted_runs[(.workflow_run.id | tostring)] == .workflow_run.head_sha)
         | .created_epoch = (.created_at | fromdateiso8601)
         | select(.created_epoch <= $now)
-        | select(($now - .created_epoch) <= $max_age_seconds)
       ]
-      | sort_by(.created_epoch)
-      | last // empty
+      | sort_by(.created_epoch) as $trusted
+      | (if ($trusted | length) >= 3 then
+          ($trusted
+            | (if length > 5 then .[length - 5:] else . end)
+            | map(.size_in_bytes)
+            | sort) as $sizes
+          | $sizes[(($sizes | length) / 2 | floor)]
+        else
+          0
+        end) as $median_size
+      | ($trusted | map(select(($now - .created_epoch) <= $max_age_seconds))) as $fresh
+      | ($fresh | map(select($median_size == 0 or (.size_in_bytes * 4 >= $median_size * 3)))) as $complete
+      | ($complete | last // null) as $selected
+      | ($fresh
+          | map(select(
+              $median_size > 0 and
+              (.size_in_bytes * 4 < $median_size * 3) and
+              ($selected == null or .created_epoch > $selected.created_epoch)
+            ))) as $skipped_truncated
+      | {
+          candidate: $selected,
+          median_size: $median_size,
+          skipped_truncated: ($skipped_truncated | map({id, size_in_bytes, created_at}))
+        }
     ' 2>/dev/null || true)
+
+  candidate=""
+  if [[ -n "$selection" ]]; then
+    median_size=$(jq -r '.median_size' <<<"$selection")
+    while IFS=$'\t' read -r skipped_id skipped_size skipped_created; do
+      [[ -n "$skipped_id" ]] || continue
+      echo "::warning::Skipping $artifact_name artifact $skipped_id ($skipped_size bytes, created $skipped_created): below 75% of recent median size ($median_size bytes), indicating a truncated snapshot."
+    done < <(jq -r '.skipped_truncated[] | [.id, .size_in_bytes, .created_at] | @tsv' <<<"$selection")
+    candidate=$(jq -ce '.candidate // empty' <<<"$selection" 2>/dev/null || true)
+  fi
 
   if [[ -z "$candidate" ]]; then
     set_output "$output_file" found false
@@ -193,6 +228,7 @@ validate_manifest() {
       .try_runtime_cli_version == $cli and
       (.finalized_block_hash | test("^0x[0-9a-f]{64}$")) and
       (.finalized_block_number | type == "number") and
+      ((has("state_root") | not) or ((.state_root | type) == "string" and (.state_root | test("^0x[0-9a-f]{64}$")))) and
       (.source_spec_name | type == "string" and length > 0) and
       (.source_spec_version | type == "number") and
       (.created_at | fromdateiso8601 | type == "number") and

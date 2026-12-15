@@ -461,6 +461,7 @@ const coreClientCoverage = new Map(Object.entries({
   estimate_fee: ['native:NativeClient.estimateFee'],
   estimate_weight: ['native:NativeClient.estimateWeight', 'node:BrowserChainClient.estimateWeight'],
   submit: ['native:NativeClient.submit'],
+  submit_with_wait: ['native:NativeClient.submit'],
   submit_with_metadata_hash: ['node:Client.submit', 'browser:Client.submit'],
   submit_with_cancel: ['native:NativeClient.submit'],
   submit_encoded: ['native:NativeClient.submitEncoded'],
