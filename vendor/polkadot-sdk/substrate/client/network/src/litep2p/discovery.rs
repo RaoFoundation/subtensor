@@ -356,7 +356,7 @@ impl Discovery {
 		let addresses = addresses
 			.into_iter()
 			.filter_map(|address| {
-				if !self.allow_non_global_addresses && !Discovery::can_add_to_dht(&address) {
+				if !self.is_allowed_address(&address) {
 					log::trace!(
 						target: LOG_TARGET,
 						"ignoring self-reported non-global address {address} from {peer}."
@@ -470,6 +470,11 @@ impl Discovery {
 		}
 	}
 
+	/// Can `address` of another peer be used: non-global addresses only if they are allowed.
+	pub fn is_allowed_address(&self, address: &Multiaddr) -> bool {
+		self.allow_non_global_addresses || Discovery::can_add_to_dht(address)
+	}
+
 	/// Can `address` be added to DHT.
 	fn can_add_to_dht(address: &Multiaddr) -> bool {
 		let ip = match address.iter().next() {
@@ -493,7 +498,7 @@ impl Discovery {
 	) -> (bool, Option<Multiaddr>) {
 		log::trace!(target: LOG_TARGET, "verify new external address: {address}");
 
-		if !self.allow_non_global_addresses && !Discovery::can_add_to_dht(&address) {
+		if !self.is_allowed_address(address) {
 			log::trace!(
 				target: LOG_TARGET,
 				"ignoring externally reported non-global address {address} from {peer}."
