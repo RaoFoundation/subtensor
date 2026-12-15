@@ -299,7 +299,13 @@ def _offer_operation_refill(app_ctx: AppContext, record: dict[str, Any], intent)
         _funding_warning(app_ctx, state)
         return intent
 
-    def offer(pending=0, maximum=None):
+    def offer(pending=None, maximum=None):
+        if pending is None:
+            pending_payload = {"rao": 0, "unbounded": False, "unknown": False}
+        elif isinstance(pending, dict):
+            pending_payload = pending
+        else:
+            pending_payload = {"rao": pending, "unbounded": False, "unknown": False}
         return evaluate_policy(
             "protected.refill_plan",
             {
@@ -308,7 +314,7 @@ def _offer_operation_refill(app_ctx: AppContext, record: dict[str, Any], intent)
                 "controller_address": record["controller_ss58"],
                 "op": intent.op,
                 "state": state,
-                "pending": {"rao": pending},
+                "pending": pending_payload,
                 "max_refill_rao": maximum,
             },
         )
@@ -324,10 +330,23 @@ def _offer_operation_refill(app_ctx: AppContext, record: dict[str, Any], intent)
             "--from-wallet FUNDING_WALLET`."
         )
         return intent
-    pending_refill = _pending_controller_refill_rao(app_ctx, record)
-    if offer(pending_refill)["reason"] == "already_pending":
+    pending_refill = _pending_controller_refill(app_ctx, record)
+    pending_decision = offer(pending_refill)
+    if pending_decision["reason"] == "unknown_pending_payload":
         app_ctx.output.message(
-            f"Controller refill already pending: {Balance.from_rao(pending_refill)}; "
+            "Pending controller announcement cannot be inspected (missing local plaintext); "
+            "not stacking another refill. Reconcile, execute, or cancel the existing "
+            "announcement first."
+        )
+        return intent
+    if pending_decision["reason"] == "already_pending":
+        summary = (
+            "unbounded transfer to controller"
+            if pending_refill.get("unbounded")
+            else str(Balance.from_rao(int(pending_refill["rao"])))
+        )
+        app_ctx.output.message(
+            f"Controller refill already pending: {summary}; "
             "not stacking another refill. Execute or cancel the existing announcement first."
         )
         return intent
@@ -360,8 +379,8 @@ def _offer_operation_refill(app_ctx: AppContext, record: dict[str, Any], intent)
     return Batch(intents=[*children[:position], refill.to_dict(), *children[position:]])
 
 
-def _pending_controller_refill_rao(app_ctx: AppContext, record: dict[str, Any]) -> int:
-    """Total TAO already committed from the pure account to its controller."""
+def _pending_controller_refill(app_ctx: AppContext, record: dict[str, Any]) -> dict[str, Any]:
+    """Pending controller refills (bounded rao, unbounded transfers, and uninspectable payloads)."""
 
     def adapt(value):
         if isinstance(value, dict):
@@ -381,16 +400,18 @@ def _pending_controller_refill_rao(app_ctx: AppContext, record: dict[str, Any]) 
         rows = ann.list_for_wallet(
             record["controller_wallet"], genesis_hash=record.get("genesis_hash")
         )
-    return int(
-        evaluate_policy(
-            "protected.pending_refills",
-            {
-                "controller": _account_identity(record["controller_ss58"]),
-                "rows": adapt([row for row in rows if not row.get("plaintext_missing")]),
-                "legacy_python": True,
-            },
-        )["rao"]
+    return evaluate_policy(
+        "protected.pending_refills",
+        {
+            "controller": _account_identity(record["controller_ss58"]),
+            "rows": adapt(rows),
+        },
     )
+
+
+def _pending_controller_refill_rao(app_ctx: AppContext, record: dict[str, Any]) -> int:
+    """Total bounded TAO already committed from the pure account to its controller."""
+    return int(_pending_controller_refill(app_ctx, record)["rao"])
 
 
 def run_fund(app_ctx: AppContext, *, from_wallet: str) -> None:

@@ -1065,8 +1065,6 @@ pub(crate) fn unbounded_account_spend(operation: &str) -> bool {
             | "swap_hotkey"
             | "swap_hotkey_v2"
             | "swap_coldkey"
-            | "announce_coldkey_swap"
-            | "announce_coldkey_swap_v2"
             | "swap_coldkey_announced"
     )
 }
@@ -1177,8 +1175,13 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
                 | "transfer_stake"
                 | "add_collateral"
                 | "finalize_crowdloan"
+                | "mint_gamma_with_stake"
+                | "move_gamma"
                 | "deposit_gamma"
                 | "transfer_gamma"
+                | "spend_gamma"
+                | "open_long"
+                | "open_buy_long"
                 | "close_long"
         )
         || (op == "burned_register" && args["max_burn_tao"].is_null())
@@ -1197,6 +1200,7 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
             | "add_stake_limit"
             | "stake_into_basket"
             | "stake_burn"
+            | "mint_gamma"
             | "contribute_crowdloan"
     ) {
         Some("amount_tao")
@@ -1359,11 +1363,6 @@ fn simple_call(input: &Value) -> Result<Value, PolicyError> {
             "swap_coldkey",
             &[("destination_coldkey", "new_coldkey_ss58")],
         ),
-        "announce_coldkey_swap" => (
-            "SubtensorModule",
-            "announce_coldkey_swap_v2",
-            &[("new_coldkey", "new_coldkey_ss58")],
-        ),
         "close_long" | "close_buy_long" => ("Lending", op, &[("netuid", "netuid")]),
         "set_shorting_enabled" => (
             "Lending",
@@ -1502,9 +1501,7 @@ fn simple_call(input: &Value) -> Result<Value, PolicyError> {
 fn receiving_target(op: &str) -> Option<&'static str> {
     match op {
         "transfer" | "transfer_all" => Some("dest_ss58"),
-        "swap_coldkey" | "announce_coldkey_swap" | "swap_coldkey_announced" => {
-            Some("new_coldkey_ss58")
-        }
+        "swap_coldkey" | "swap_coldkey_announced" => Some("new_coldkey_ss58"),
         "swap_hotkey" => Some("new_hotkey_ss58"),
         "burned_register" | "pow_register" | "root_register" | "register_subnet"
         | "associate_hotkey" => Some("hotkey_ss58"),

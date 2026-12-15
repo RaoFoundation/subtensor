@@ -501,21 +501,51 @@ def _field_items(entry: Any) -> list[tuple[str, Any]]:
     return []
 
 
+_NON_HASH_DATA_VARIANTS = frozenset(
+    {"None", "TimelockEncrypted", "TimelockRevealFailed", "ResetBondsFlag"}
+)
+
+
+def _commitment_field_bytes(value: Any) -> Optional[bytes]:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, (list, tuple)):
+        try:
+            return bytes(int(b) for b in value)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(value, str):
+        if value.startswith(("0x", "0X")):
+            hex_body = value[2:]
+            if len(hex_body) % 2 == 0:
+                try:
+                    return bytes.fromhex(hex_body)
+                except ValueError:
+                    pass
+        return value.encode("utf-8")
+    return None
+
+
 def _decode_fields(fields: list) -> str:
     """The readable content of commitment fields.
 
-    ``Raw*`` bytes concatenate to utf-8 (else 0x-hex); hash variants render as
-    ``sha256:0x…``; unit variants and pending or failed timelock payloads
-    contribute nothing here.
+    ``Raw*`` and ``BigRaw`` bytes concatenate to utf-8 (else 0x-hex); hash
+    variants render as ``sha256:0x…``; unit variants and pending or failed
+    timelock payloads contribute nothing here.
     """
     raw = b""
     hashes = []
     for entry in fields:
         for variant, value in _field_items(entry):
-            if variant.startswith("Raw") and isinstance(value, str):
-                raw += bytes.fromhex(value.removeprefix("0x"))
-            elif variant != "TimelockEncrypted" and isinstance(value, str):
-                hashes.append(f"{variant.lower()}:{value}")
+            if variant.startswith("Raw") or variant == "BigRaw":
+                chunk = _commitment_field_bytes(value)
+                if chunk is not None:
+                    raw += chunk
+            elif variant not in _NON_HASH_DATA_VARIANTS and value is not None:
+                if isinstance(value, str):
+                    hashes.append(f"{variant.lower()}:{value}")
+                elif isinstance(value, (bytes, bytearray, list, tuple)):
+                    hashes.append(f"{variant.lower()}:0x{bytes(value).hex()}")
     parts = []
     if raw:
         try:

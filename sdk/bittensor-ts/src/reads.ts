@@ -52,7 +52,7 @@ export async function dispatchRead(view: ReadView, name: string, params: Record<
   return READ_HANDLERS[name as ReadName](await view.at(), normalized as never)
 }
 
-async function readAddress(value: unknown, param: string, seen = new Set<object>()): Promise<string> {
+export async function readAddress(value: unknown, param: string, seen = new Set<object>()): Promise<string> {
   if (typeof value === 'string') return value
   if (value == null || typeof value !== 'object') throw new TypeError(`${param} must be an address or public key-bearing object`)
   if (seen.has(value)) throw new TypeError(`${param} contains a cyclic public wallet key`)

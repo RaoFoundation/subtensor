@@ -10,7 +10,7 @@ import { resolveTransactionFeePayer } from './fee-payer'
 import { authorizeRegistrationSponsorship, type RegistrationSponsorshipOptions } from './registration-sponsorship'
 import { prepareOrder, type PreparedOrder, type VersionedOrder } from './limit-orders'
 import { shieldedCiphertextSize, validateShieldedCiphertextSize } from './shield-size'
-import { composeShieldCarrierDescriptor, hasCallIdentity, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions, validateRawRegistrationCall } from './shield-carrier'
+import { callNeedsDecode, composeShieldCarrierDescriptor, inspectRawCallShielding, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions } from './shield-carrier'
 import type { ShieldedReceipt, ShieldedResult } from './shielded-receipt'
 
 export interface ProtectedTransactionOptions extends MultisigPins {
@@ -180,12 +180,10 @@ export class ProtectedWalletClient {
   }
   async submit(call: IntentDescriptor | Uint8Array, options: ProtectedTransactionOptions = {}): Promise<any> {
     if (!options.allowRawCall) throw new Error('raw calls require allowRawCall; use execute for semantic policy')
-    const rawDesc = call instanceof Uint8Array
-      ? await this.adapter.runtimeAt(await this.adapter.blockHash()).then(r => typeof (r as any)?.decodeCall === 'function' ? (r as any).decodeCall(call) : undefined)
-      : call
-    const rawReg = hasCallIdentity(rawDesc) ? validateRawRegistrationCall(rawDesc) : { requiresShield: false }
-    const mevShield = options.mevShield ?? rawReg.requiresShield
-    if (rawReg.requiresShield && !mevShield) throw new Error('register_limit requires MEV shielding')
+    const decodeCall = callNeedsDecode(call)
+      ? await this.adapter.runtimeAt(await this.adapter.finalizedHead()).then(r => typeof (r as any)?.decodeCall === 'function' ? (data: Uint8Array) => (r as any).decodeCall(data) : undefined)
+      : undefined
+    const { mevShield } = inspectRawCallShielding(call, options, decodeCall)
     validateCarrierOptions({ ...options, mevShield })
     call = structuredClone(call); options = structuredOptions({ ...options, mevShield })
     return this.serial(() => this.submitSelected(call, options))

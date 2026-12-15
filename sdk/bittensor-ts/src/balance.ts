@@ -1,5 +1,22 @@
 import { POLICY_CATALOG } from './policy-catalog'
 import { evaluatePolicy } from './policy'
+function canonicalAmountText(amount: number | string): string {
+  const raw = typeof amount === 'number' ? String(amount) : amount.trim()
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(raw)
+  if (!match) return raw
+  const sign = match[1] ?? ''
+  const whole = match[2]!
+  const frac = match[3] ?? ''
+  const exp = Number.parseInt(match[4]!, 10)
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > 1000) return raw
+  const digits = whole + frac
+  if (/^0+$/.test(digits)) return '0'
+  const point = whole.length + exp
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`
+  if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`
+}
+
 export const RAO_PER_TAO = BigInt(POLICY_CATALOG.validation.RAO_PER_TAO)
 const MAX_SAFE_RAO = BigInt(Number.MAX_SAFE_INTEGER)
 const AMOUNT_UNIT = '__bittensorAmountUnit'
@@ -66,7 +83,8 @@ export class Balance {
     if (typeof amount === 'number' && !Number.isFinite(amount)) {
       throw new RangeError('balance amount must be finite')
     }
-    const rao = BigInt(evaluatePolicy<string>('validation.amount.parse', { text: String(amount), precision: 'strict' }))
+    const text = canonicalAmountText(amount)
+    const rao = BigInt(evaluatePolicy<string>('validation.amount.parse', { text, precision: 'strict' }))
     return new Balance(rao, netuid, symbol)
   }
 

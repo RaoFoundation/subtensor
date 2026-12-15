@@ -1,5 +1,5 @@
-import { type ReadView, type ChainRecord, st, num, bal, textRecord, keyOf, fixedBits, utf8Text } from './base'
-import { fetchCommitments, decodeCommitmentFields } from '../metagraph'
+import { type ReadView, type ChainRecord, st, num, bal, textRecord, fixedBits } from './base'
+import { fetchCommitments, decodeCommitmentFields, decodeRevealedEntryValue } from '../metagraph'
 function ageText(value: number): string {
   let seconds = Math.trunc(value)
   if (seconds < 60) return '<1m'
@@ -19,7 +19,7 @@ export const identityReads = {
     if (!record && !reveals?.length) return null
     const fields = record?.info?.fields ?? []
     return { block: num(record?.block), deposit: bal(view, record?.deposit), data: decodeCommitmentFields(fields, false), fields,
-      revealed: (reveals ?? []).map(([data, block]: [unknown, unknown]) => ({ data: typeof data === 'string' ? data : utf8Text(data), block: num(block) })) }
+      revealed: (reveals ?? []).map(([data, block]: [unknown, unknown]) => ({ data: decodeRevealedEntryValue(data, 'raw'), block: num(block) })) }
   },
   mech_weight_delegate: async (view: ReadView, p: { netuid: number; mechid: number; hotkey_ss58: string }): Promise<string | null> => {
     if (!p.hotkey_ss58) throw new TypeError('hotkey_ss58 is required')
@@ -54,5 +54,5 @@ export const identityReads = {
     return { block: num(value.block), deposit: bal(view, value.deposit), data: decodeCommitmentFields(fields, false), fields: fields as any[] }
   },
   revealed_commitment: (view: ReadView, p: { netuid: number; hotkey_ss58: string }): Promise<unknown> => view.query(['Commitments', 'RevealedCommitments'], [p.netuid, p.hotkey_ss58]),
-  commitments: async (view: ReadView, p: { netuid: number }) => Object.values(await fetchCommitments(view, p.netuid)).map(c => ({ hotkey: c.hotkey, uid: c.uid, commitment: c.value, block: c.block, duration: ageText(c.duration), is_revealed: c.is_revealed, status: c.status, reveals_at: c.reveals_at?.toISOString().replace('.000Z', '+00:00') ?? null })),
+  commitments: async (view: ReadView, p: { netuid: number; revealed_encoding?: 'raw' | 'scale' }) => Object.values(await fetchCommitments(view, p.netuid, { revealedEncoding: p.revealed_encoding ?? 'raw' })).map(c => ({ hotkey: c.hotkey, uid: c.uid, commitment: c.value, block: c.block, duration: ageText(c.duration), is_revealed: c.is_revealed, status: c.status, reveals_at: c.reveals_at?.toISOString().replace('.000Z', '+00:00') ?? null })),
 }

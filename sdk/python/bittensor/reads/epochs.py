@@ -7,6 +7,7 @@ from typing import Optional
 
 from .._generated import runtime_apis as api
 from .._generated import storage as st
+from ..settings import GLOBAL_MAX_SUBNET_COUNT
 from .base import read, scalar_read
 
 
@@ -58,16 +59,16 @@ scalar_read(
 
 @read(
     "blocks_since_last_update",
-    {"netuid": "integer", "uid": "integer"},
+    {"netuid": "integer", "uid": "integer", "mechid": "integer"},
     category="Epochs & timing",
     param_docs={
         "netuid": "Subnet to query.",
         "uid": "UID of the neuron on that subnet.",
+        "mechid": "Mechanism ID (0 by default).",
     },
 )
-async def blocks_since_last_update(view, netuid: int, uid: int) -> Optional[int]:
-    """Blocks since a neuron last set or committed weights on a subnet
-    (mechanism 0), or None.
+async def blocks_since_last_update(view, netuid: int, uid: int, mechid: int = 0) -> Optional[int]:
+    """Blocks since a neuron last set or committed weights on a subnet mechanism, or None.
 
     On commit-reveal subnets LastUpdate is bumped at commit time, not when
     the weights are revealed and applied. None means the subnet has no
@@ -75,7 +76,9 @@ async def blocks_since_last_update(view, netuid: int, uid: int) -> Optional[int]
     validator still setting weights" health check.
     """
     view = await view.at()
-    last = await view.query(st.SubtensorModule.LastUpdate, [netuid])
+    last = await view.query(
+        st.SubtensorModule.LastUpdate, [mechid * GLOBAL_MAX_SUBNET_COUNT + netuid]
+    )
     if not last or uid >= len(last):
         return None
     return view.block - int(last[uid])

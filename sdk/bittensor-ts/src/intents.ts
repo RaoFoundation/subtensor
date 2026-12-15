@@ -432,7 +432,7 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
     }
     case 'set_identity': case 'set_subnet_identity': {
       const params: Record<string, unknown> = {}
-      for (const [name, value] of Object.entries(a)) params[name] = name === 'netuid' ? value : encoder.encode(String(value))
+      for (const [name, value] of Object.entries(a)) params[name] = name === 'netuid' ? value : value == null ? new Uint8Array() : encoder.encode(String(value))
       plan.call = sub(op, params); break
     }
     case 'swap_coldkey': {

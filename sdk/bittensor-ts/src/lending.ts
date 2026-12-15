@@ -303,6 +303,7 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
     const minAlphaOut = floorMulRatio(boughtAlpha, oneMinusRatio(tol))
     return {
       call: { pallet: 'Lending', call: 'open_buy_long', params: { ...commonParams, min_alpha_out: minAlphaOut } },
+      spendRao: 'unbounded',
       warnings,
       violations,
       effects: [`borrow ${Balance.fromRao(liftedTao)} to buy ~${Balance.fromRao(boughtAlpha, a.netuid)} against ${Balance.fromRao(collateralRao, a.netuid)}`, ...rateEffects],
@@ -317,6 +318,7 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
   }
   return {
     call: { pallet: 'Lending', call: 'open_long', params: commonParams },
+    spendRao: 'unbounded',
     warnings,
     violations,
     effects: [`borrow ${Balance.fromRao(liftedTao)} against ${Balance.fromRao(collateralRao, a.netuid)} on ${a.hotkey_ss58}`, ...rateEffects],
@@ -357,6 +359,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
       if (free < collateralRao) violations.push(`the free balance ${Balance.fromRao(free)} cannot pay the ${Balance.fromRao(collateralRao)} of collateral this short locks`)
       return {
         call: { pallet: 'Lending', call: 'open_short', params: { netuid: a.netuid, q, collateral: collateralRao, min_tao_out: minTaoOut } },
+        spendRao: collateralRao,
         warnings: [],
         violations,
         effects: [`short ${Balance.fromRao(q, a.netuid)} on netuid ${a.netuid} locking ${Balance.fromRao(collateralRao)} collateral`, ...rateEffects],

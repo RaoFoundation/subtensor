@@ -217,8 +217,7 @@ impl IntentCall {
                 "additional",
             ],
             "SubtensorModule.swap_coldkey" => &["destination_coldkey"],
-            "SubtensorModule.announce_coldkey_swap_v2"
-            | "SubtensorModule.swap_coldkey_announced" => &["new_coldkey"],
+            "SubtensorModule.swap_coldkey_announced" => &["new_coldkey"],
             "System.remark_with_event" => &["remark"],
             "SubtensorModule.clear_coldkey_swap_announcement"
             | "SubtensorModule.dispute_coldkey_swap"
@@ -410,6 +409,9 @@ impl IntentCall {
             | "SubtensorModule.move_gamma"
             | "SubtensorModule.deposit_gamma"
             | "SubtensorModule.transfer_gamma"
+            | "SubtensorModule.spend_gamma"
+            | "Lending.open_long"
+            | "Lending.open_buy_long"
             | "Lending.close_long"
             | "Crowdloan.finalize" => Spend::Unbounded,
             _ => Spend::None,

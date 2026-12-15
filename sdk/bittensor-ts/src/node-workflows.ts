@@ -20,7 +20,7 @@ import { resolveTransactionFeePayer } from './fee-payer'
 import { MultisigCallCache, prepareMultisigApproval } from './multisig-workflow'
 import { followShieldedResult } from './shielded-receipt'
 import { shieldedCiphertextSize, validateShieldedCiphertextSize } from './shield-size'
-import { callDescriptorFromInput, composeShieldCarrierDescriptor, hasCallIdentity, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions, validateRawRegistrationCall } from './shield-carrier'
+import { callDescriptorFromInput, callNeedsDecode, composeShieldCarrierDescriptor, expandCallDescriptor, hasCallIdentity, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions, validateRawRegistrationCall } from './shield-carrier'
 import { runSignerQueue, signerQueueOptions, bindSignerIdentity, signerPublicKey, type BoundSignerIdentity, type SignerQueuePermit } from './signer-queue'
 import type { ScaleValue } from './types'
 
@@ -203,10 +203,12 @@ export class WorkflowClient {
     if (options.allowRawCall !== true && !policy.allowRawCalls) throw new Error('raw shielded calls require allowRawCall: true or a policy allowing raw calls')
     if (policy.hasOpaqueByteRestrictions()) throw new Error('raw shielded calls cannot prove fee, spend or subnet policy; use a semantic intent')
     validateCarrierOptions({ ...options, mevShield: true })
-    const rawDesc = call instanceof Uint8Array
-      ? await this.client.runtimeAt().then(r => typeof r?.decodeCall === 'function' ? r.decodeCall(call) : undefined)
-      : callDescriptorFromInput(call)
-    if (hasCallIdentity(rawDesc)) validateRawRegistrationCall(rawDesc)
+    const decodeCall = callNeedsDecode(call)
+      ? await this.client.runtimeAt().then(r => typeof r?.decodeCall === 'function' ? (data: Uint8Array) => r.decodeCall(data) : undefined)
+      : undefined
+    const rawDesc = callDescriptorFromInput(call, decodeCall)
+    const expanded = hasCallIdentity(rawDesc) ? expandCallDescriptor(rawDesc, decodeCall) : rawDesc
+    if (hasCallIdentity(expanded)) validateRawRegistrationCall(expanded, decodeCall)
     const identity = await publicIdentity(this.client, 'coldkey', signer, {})
     const bound = bindSignerIdentity(signer, identity)
     return runSignerQueue(this.client, identity.address, permit => this.submitShieldedCall(call, bound, identity.address, signerQueueOptions({ ...options, allowRawCall: true }, permit)))

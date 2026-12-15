@@ -109,7 +109,7 @@ pub(crate) fn constants() -> Value {
         },
         "DEFEATING_ZERO_DELAY_TYPES":["Any","NonCritical","Transfer","SmallTransfer","NonTransfer"],
         "PROTECTED_MANAGEMENT_OPS":["add_proxy","remove_proxy","remove_proxies","kill_pure_proxy"],
-        "PROTECTED_BYPASS_OPS":["announce_proxy_call","remove_proxy_announcement","reject_proxy_announcement","execute_proxy_announced","create_pure_proxy","swap_coldkey","announce_coldkey_swap","swap_coldkey_announced","clear_coldkey_swap_announcement","dispute_coldkey_swap","release_own_coldkey_swap_destination_reservation"],
+        "PROTECTED_BYPASS_OPS":["announce_proxy_call","remove_proxy_announcement","reject_proxy_announcement","execute_proxy_announced","create_pure_proxy","swap_coldkey","swap_coldkey_announced","clear_coldkey_swap_announcement","dispute_coldkey_swap","release_own_coldkey_swap_destination_reservation"],
         "ACTIVE_ANNOUNCEMENT_STATUSES":["pending","submitting","awaiting_approval"],
         "TRUSTED_ANNOUNCEMENT_LEAVES":TRUSTED_LEAVES
     })
@@ -603,7 +603,6 @@ const TRUSTED_LEAVES: &[&str] = &[
     "SubtensorModule.add_stake",
     "SubtensorModule.add_stake_burn",
     "SubtensorModule.add_stake_limit",
-    "SubtensorModule.announce_coldkey_swap_v2",
     "SubtensorModule.associate_evm_key",
     "SubtensorModule.burned_register",
     "SubtensorModule.claim_root",

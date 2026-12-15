@@ -1,6 +1,6 @@
 import { evaluatePolicy } from './policy'
 import { Balance } from './balance'
-import { type ReadView, type ChainRecord, st, api, integer, num, fixed, utf8Text, fromHex, toHex, blockOf, keyOf } from './reads/base'
+import { type ReadView, type ChainRecord, st, api, integer, num, fixed, bigintRatio, utf8Text, fromHex, toHex, blockOf, keyOf } from './reads/base'
 /** Immutable Quicknet beacon schedule; also used by sdk/bittensor-core timelock constants. */
 export function commitmentRevealTime(round: number | bigint): Date {
   const timestamp = BigInt(evaluatePolicy<string>('validation.timelock.time', { round })) * 1000n
@@ -12,13 +12,36 @@ function roundOf(fields: any[], variant: string): bigint | null {
   const rounds = fields.flatMap(fieldsOf).filter(([name, value]) => name === variant && value && typeof value === 'object').map(([, value]) => integer(value.reveal_round))
   return rounds.length ? rounds.reduce((a, b) => a > b ? a : b) : null
 }
+const COMMITMENT_HEX_RE = /^0x(?:[0-9a-f]{2})*$/i
+const COMMITMENT_TEXT_ENCODER = new TextEncoder()
+const NON_HASH_DATA_VARIANTS = new Set(['None', 'TimelockEncrypted', 'TimelockRevealFailed', 'ResetBondsFlag'])
+
+function commitmentFieldBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value
+  if (Array.isArray(value)) return Uint8Array.from(value.map(Number))
+  if (typeof value === 'string') {
+    return COMMITMENT_HEX_RE.test(value) ? fromHex(value) : COMMITMENT_TEXT_ENCODER.encode(value)
+  }
+  return null
+}
+
 export function decodeCommitmentFields(fields: any[], includeHashes = true): string {
   const raw: number[] = [], hashes: string[] = []
   for (const [name, value] of fields.flatMap(fieldsOf)) {
-    if (name.startsWith('Raw') && typeof value === 'string') raw.push(...fromHex(value))
-    else if (includeHashes && name !== 'TimelockEncrypted' && typeof value === 'string') hashes.push(`${name.toLowerCase()}:${value}`)
+    if (name.startsWith('Raw') || name === 'BigRaw') {
+      const bytes = commitmentFieldBytes(value)
+      if (bytes) raw.push(...bytes)
+    } else if (includeHashes && !NON_HASH_DATA_VARIANTS.has(name) && value != null) {
+      if (typeof value === 'string') hashes.push(`${name.toLowerCase()}:${value}`)
+      else if (value instanceof Uint8Array || Array.isArray(value)) hashes.push(`${name.toLowerCase()}:${toHex(Uint8Array.from(value.map(Number)))}`)
+    }
   }
   return [...(raw.length ? [utf8Text(Uint8Array.from(raw))] : []), ...hashes].join('\n')
+}
+export function decodeRevealedEntryValue(value: unknown, encoding: 'raw' | 'scale' = 'raw'): string {
+  if (typeof value === 'string') return evaluatePolicy<string>('validation.commitment.decode', { text: value, encoding })
+  const bytes = value instanceof Uint8Array ? value : Array.isArray(value) ? Uint8Array.from(value) : COMMITMENT_TEXT_ENCODER.encode(String(value))
+  return decodeRevealedCommitment(bytes, encoding)
 }
 export interface CommitmentReadOptions {
   /** Decrypted storage is raw by default; select scale only for known legacy payloads. */
@@ -30,9 +53,7 @@ export function decodeRevealedCommitment(data: Uint8Array, encoding: 'raw' | 'sc
 }
 function revealedEntry(entry: any[], encoding: 'raw' | 'scale'): [number, string] {
   const [value, block] = entry
-  if (typeof value === 'string') return [num(block), evaluatePolicy<string>('validation.commitment.decode', { text: value, encoding })]
-  const bytes = value instanceof Uint8Array ? value : Array.isArray(value) ? Uint8Array.from(value) : new TextEncoder().encode(String(value))
-  return [num(block), decodeRevealedCommitment(bytes, encoding)]
+  return [num(block), decodeRevealedEntryValue(value, encoding)]
 }
 export interface NeuronCommitmentData {
   hotkey: string; netuid: number; uid: number | null; block: number; queried_block: number; deposit: Balance; data: string;
@@ -98,7 +119,7 @@ export class Metagraph implements Iterable<MetagraphNeuron> {
   constructor(netuid: number, readonly raw: ChainRecord, commitmentMap: Record<string, NeuronCommitment>) {
     this.netuid = netuid; this.mechid = Math.floor(num(raw.netuid ?? netuid) / 4096); this.name = String(utf8Text(raw.name) ?? ''); this.symbol = String(utf8Text(raw.symbol) ?? ''); this.block = num(raw.block); this.tempo = num(raw.tempo); this.last_step = num(raw.last_step); this.blocks_since_last_step = num(raw.blocks_since_last_step)
     this.owner_hotkey = String(raw.owner_hotkey); this.owner_coldkey = String(raw.owner_coldkey); this.network_registered_at = num(raw.network_registered_at); this.max_uids = num(raw.max_uids); this.identity = raw.identity && typeof raw.identity === 'object' ? raw.identity : null
-    const alphaIn = integer(raw.alpha_in); this.price = alphaIn ? Number(integer(raw.tao_in)) / Number(alphaIn) : null; this.moving_price = raw.moving_price?.bits == null ? null : fixed(raw.moving_price, 32)
+    const alphaIn = integer(raw.alpha_in); this.price = alphaIn ? bigintRatio(integer(raw.tao_in), alphaIn) : null; this.moving_price = raw.moving_price?.bits == null ? null : fixed(raw.moving_price, 32)
     this.unregistered_commitments = { ...commitmentMap }
     this.neurons = (raw.hotkeys ?? []).map((hotkey: any, uid: number): MetagraphNeuron => {
       const key = String(hotkey), commitment = this.unregistered_commitments[key] ?? null

@@ -628,11 +628,6 @@ pub fn decode_password_from_environment(name: String, value: String) -> NapiResu
     bittensor_core::keyfile_env::decode_password_from_environment(&name, &value).napi()
 }
 
-#[napi(js_name = "savePasswordToEnvironment")]
-pub fn save_password_to_environment(env_var_name: String, password: String) -> NapiResult<String> {
-    keyfiles::save_password_to_environment(&env_var_name, &password).napi()
-}
-
 #[napi(js_name = "cryptoEd25519")]
 pub fn crypto_ed25519() -> u8 {
     CRYPTO_ED25519

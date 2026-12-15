@@ -5,7 +5,7 @@ export const epochReads = {
   next_epoch_start_block: (view: ReadView, p: { netuid: number }) => next(view, p.netuid),
   blocks_until_next_epoch: async (view: ReadView, p: { netuid: number }) => { view = await view.at(); const value = await next(view, p.netuid); return value == null ? null : Math.max(0, value - blockOf(view)) },
   blocks_since_last_step: scalar('BlocksSinceLastStep'),
-  blocks_since_last_update: async (view: ReadView, p: { netuid: number; uid: number }) => { view = await view.at(); const values = await view.query(st('LastUpdate'), [p.netuid]); return !values || p.uid < 0 || p.uid >= values.length ? null : blockOf(view) - num(values[p.uid]) },
+  blocks_since_last_update: async (view: ReadView, p: { netuid: number; uid: number; mechid?: number }) => { view = await view.at(); const values = await view.query(st('LastUpdate'), [(p.mechid ?? 0) * 4096 + p.netuid]); return !values || p.uid < 0 || p.uid >= values.length ? null : blockOf(view) - num(values[p.uid]) },
   epoch_status: async (view: ReadView, p: { netuid: number }) => {
     view = await view.at()
     const [tempo, last, since, pending, index, start, seconds] = await Promise.all([view.query(st('Tempo'), [p.netuid]), view.query(st('LastEpochBlock'), [p.netuid]), view.query(st('BlocksSinceLastStep'), [p.netuid]), view.query(st('PendingEpochAt'), [p.netuid]), view.query(st('SubnetEpochIndex'), [p.netuid]), next(view, p.netuid), view.blockTime()])

@@ -19,7 +19,7 @@ import { authorizeRegistrationSponsorship, type RegistrationSponsorshipOptions }
 import { chainErrorFromDispatch, type ChainErrorInfo } from './chain-errors'
 import { followShieldedResult } from './shielded-receipt'
 import { maximumShieldedCiphertextSize, shieldedCiphertextSize, validateShieldedCiphertextSize } from './shield-size'
-import { callDescriptorFromInput, composeShieldCarrierDescriptor, hasCallIdentity, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions, validateRawRegistrationCall } from './shield-carrier'
+import { callNeedsDecode, composeShieldCarrierDescriptor, inspectRawCallShielding, resolveCarrierTarget, resolveShieldCarrierFeePayer, validateCarrierOptions } from './shield-carrier'
 import { MultisigCallCache, prepareMultisigApproval, type MultisigApprovalRequest } from './multisig-workflow'
 import { UpgradeClient, type UpgradeAdapter } from './upgrade'
 import { bindReadNamespace, type AccountsReadNamespace, type SubnetsReadNamespace, type StakingReadNamespace, type NeuronsReadNamespace, type ChainReadNamespace, type EpochsReadNamespace, type HyperparametersReadNamespace, type DelegationReadNamespace, type LeasingReadNamespace, type CollateralReadNamespace, type LocksReadNamespace, type IdentityReadNamespace, type WeightsReadNamespace, type GammaReadNamespace, type LendingReadNamespace, type PricesReadNamespace } from './read-namespaces'
@@ -386,17 +386,10 @@ export class Client {
   async submit(call: Call, signer: BrowserSigner, options: SubmitOptions = {}): Promise<ExtrinsicResult> {
     if (!options.allowRawCall) throw new ChainError('raw calls require allowRawCall: true; use execute for semantic intents')
     if (options.policy && Object.values(options.policy).some(v => v != null)) throw new ChainError('raw calls cannot establish semantic spending or subnet policy')
-    const rawDesc = call instanceof Uint8Array
-      ? await this.currentRuntime().then(r => typeof (r as any)?.decodeCall === 'function' ? (r as any).decodeCall(call) : undefined)
-      : callDescriptorFromInput(call)
-    const rawReg = hasCallIdentity(rawDesc) ? validateRawRegistrationCall(rawDesc) : { requiresShield: false }
-    const shielding = options.mevShield === true
-      ? { required: true, operations: [] }
-      : hasCallIdentity(rawDesc)
-        ? evaluatePolicy<{ required: boolean; operations: string[] }>('transaction.descriptor_shielding', { call: rawDesc })
-        : { required: false, operations: [] }
-    const mevShield = options.mevShield ?? (rawReg.requiresShield || shielding.required)
-    if ((rawReg.requiresShield || shielding.required) && !mevShield) throw new ChainError('this operation requires MEV shielding')
+    const decodeCall = callNeedsDecode(call)
+      ? await this.currentRuntime().then(r => typeof (r as any)?.decodeCall === 'function' ? (data: Uint8Array) => (r as any).decodeCall(data) : undefined)
+      : undefined
+    const { mevShield } = inspectRawCallShielding(call, options, decodeCall)
     validateCarrierOptions({ ...options, mevShield })
     signer = pinSigner(signer)
     return this.serial(signer, () => this.submitPreparedCall(call, signer, { ...options, mevShield }))

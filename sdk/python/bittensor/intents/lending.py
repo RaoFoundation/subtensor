@@ -853,6 +853,10 @@ class OpenLong(Intent):
         )
         return f"borrow {borrowed} on netuid {self.netuid} against {against}"
 
+    def spend(self) -> Spend:
+        # Locks alpha stake as collateral that can be sold for interest or forfeited on default.
+        return UNBOUNDED
+
 
 @register
 @dataclass

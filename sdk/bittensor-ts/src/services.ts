@@ -65,10 +65,13 @@ export interface ServiceReadClient {
   }>
 }
 
+export type ServiceHostLookup = (hostname: string) => Promise<readonly string[]>
+
 export interface ServiceBalanceOptions {
   signer?: PortableSigner
   timeoutMs?: number
   fetch?: ServiceFetcher
+  lookup?: ServiceHostLookup
 }
 
 export interface ServiceCallOptions {
@@ -76,16 +79,23 @@ export interface ServiceCallOptions {
   body?: unknown
   timeoutMs?: number
   fetch?: ServiceFetcher
+  lookup?: ServiceHostLookup
 }
 
 export interface LoadServiceOptions {
   fetch?: ServiceFetcher
+  /** Explicit opt-in to allow HTTP and loopback/private/link-local service URLs. Defaults to false. */
+  allowPrivateUrls?: boolean
+  lookup?: ServiceHostLookup
 }
 
 export interface LoadServiceUrlOptions {
   netuid?: number
   hotkeySs58?: string
   fetch?: ServiceFetcher
+  /** Explicit opt-in to allow HTTP and loopback/private/link-local service URLs. Defaults to false. */
+  allowPrivateUrls?: boolean
+  lookup?: ServiceHostLookup
 }
 
 export interface DiscoverServicesOptions<T = PublishedService> {
@@ -93,6 +103,9 @@ export interface DiscoverServicesOptions<T = PublishedService> {
   select?: (entry: PublishedService) => T
   concurrency?: number
   fetch?: ServiceFetcher
+  /** Explicit opt-in to allow HTTP and loopback/private/link-local service URLs. Defaults to false. */
+  allowPrivateUrls?: boolean
+  lookup?: ServiceHostLookup
 }
 
 export interface ServiceInputInit {
@@ -385,6 +398,7 @@ export interface ServiceDocumentInit {
   readonly document: Record<string, any>
   readonly local?: boolean
   readonly owner?: boolean
+  readonly lookup?: ServiceHostLookup
 }
 
 export class ServiceDocument {
@@ -398,6 +412,7 @@ export class ServiceDocument {
   readonly document: Readonly<Record<string, any>>
   readonly local: boolean
   readonly owner?: boolean
+  protected readonly defaultLookup?: ServiceHostLookup
   protected readonly auth: ReturnType<PortableCrypto extends never ? never : typeof createHttpAuth>
 
   constructor(init: ServiceDocumentInit, crypto: PortableCrypto) {
@@ -411,6 +426,7 @@ export class ServiceDocument {
     this.document = init.document
     this.local = init.local ?? false
     this.owner = init.owner
+    this.defaultLookup = init.lookup
     this.auth = createHttpAuth(crypto)
   }
 
@@ -438,7 +454,7 @@ export class ServiceDocument {
     const send = async (signer?: PortableSigner) => {
       const headers: Record<string, string> = { Accept: 'application/json' }
       if (signer) Object.assign(headers, await this.auth.sign(signer, { method: 'GET', path: target, receiverSs58: this.hotkey }))
-      return sendHttp('GET', url, headers, new Uint8Array(), this.local, MAX_SERVICE_DOCUMENT_BYTES, options.timeoutMs ?? SERVICE_FETCH_TIMEOUT_MS, Boolean(signer), options.fetch)
+      return sendHttp('GET', url, headers, new Uint8Array(), this.local, MAX_SERVICE_DOCUMENT_BYTES, options.timeoutMs ?? SERVICE_FETCH_TIMEOUT_MS, Boolean(signer), options.fetch, options.lookup ?? this.defaultLookup)
     }
     let response = await send()
     if ((response.status === 401 || response.status === 403) && options.signer) {
@@ -550,7 +566,7 @@ export class Service extends ServiceDocument {
       this.checkSignable(req.url)
       Object.assign(headers, await this.auth.sign(options.signer!, { method: req.method, path: req.target, body: req.body, receiverSs58: this.hotkey }))
     }
-    return sendHttp(req.method, req.url, headers, req.body, this.local, MAX_SERVICE_RESPONSE_BYTES, options.timeoutMs ?? SERVICE_TIMEOUT_MS, signed, options.fetch)
+    return sendHttp(req.method, req.url, headers, req.body, this.local, MAX_SERVICE_RESPONSE_BYTES, options.timeoutMs ?? SERVICE_TIMEOUT_MS, signed, options.fetch, options.lookup ?? this.defaultLookup)
   }
 }
 
@@ -568,11 +584,13 @@ export function createServices(crypto: PortableCrypto) {
     client: ServiceReadClient,
     netuid: number,
     hotkeySs58: string | undefined,
-    fetcher: (netuid: number | undefined, hotkey: string | undefined, url: string, local: boolean, owner?: boolean, customFetch?: ServiceFetcher) => Promise<T>,
-    customFetch?: ServiceFetcher,
+    fetcher: (netuid: number | undefined, hotkey: string | undefined, url: string, allowPrivate: boolean, owner?: boolean, customFetch?: ServiceFetcher, lookup?: ServiceHostLookup) => Promise<T>,
+    options: LoadServiceOptions = {},
   ): Promise<T> {
     const snapshot = await client.at()
-    const local = isClientLocal(client)
+    // Never infer permission for private/HTTP on-chain URLs from the RPC node endpoint:
+    // on-chain service listings are untrusted regardless of whether the chain node is local.
+    const allowPrivate = options.allowPrivateUrls === true
     const published = await snapshot.read('services', { netuid }) as Record<string, { url: string; owner: boolean }>
     let targetHotkey = hotkeySs58
     if (targetHotkey == null) {
@@ -585,22 +603,23 @@ export function createServices(crypto: PortableCrypto) {
     }
     const entry = published[targetHotkey]
     if (!entry) throw new ServiceError(`${targetHotkey} has published no service on netuid ${netuid}`, 'not_found')
-    return fetcher(netuid, targetHotkey, entry.url, local, entry.owner, customFetch)
+    return fetcher(netuid, targetHotkey, entry.url, allowPrivate, entry.owner, options.fetch, options.lookup)
   }
 
   async function fetchDocument(
     netuid: number | undefined,
     hotkey: string | undefined,
     url: string,
-    local: boolean,
+    allowPrivate: boolean,
     owner?: boolean,
     customFetch?: ServiceFetcher,
+    lookup?: ServiceHostLookup,
   ): Promise<ServiceDocument> {
-    const response = await fetchValidated(url, 'the services document', local, SERVICE_FETCH_TIMEOUT_MS, MAX_SERVICE_DOCUMENT_BYTES, customFetch)
+    const response = await fetchValidated(url, 'the services document', allowPrivate, SERVICE_FETCH_TIMEOUT_MS, MAX_SERVICE_DOCUMENT_BYTES, customFetch, lookup)
     const document = parseJsonObject(response, url, 'the services document')
     const documentUrl = response.url || url
     const publisher = selectPublisher(document, url, netuid, hotkey, crypto)
-    const balanceUrl = checkedUrl(gammaBalanceUrl(document, documentUrl), 'the balance', local)
+    const balanceUrl = checkedUrl(gammaBalanceUrl(document, documentUrl), 'the balance', allowPrivate)
     return new ServiceDocument({
       netuid: publisher.netuid,
       hotkey: publisher.hotkey,
@@ -610,8 +629,9 @@ export function createServices(crypto: PortableCrypto) {
       balanceUrl,
       documentUrl,
       document,
-      local,
+      local: allowPrivate,
       owner,
+      lookup,
     }, crypto)
   }
 
@@ -619,11 +639,12 @@ export function createServices(crypto: PortableCrypto) {
     netuid: number | undefined,
     hotkey: string | undefined,
     url: string,
-    local: boolean,
+    allowPrivate: boolean,
     owner?: boolean,
     customFetch?: ServiceFetcher,
+    lookup?: ServiceHostLookup,
   ): Promise<Service> {
-    const doc = await fetchDocument(netuid, hotkey, url, local, owner, customFetch)
+    const doc = await fetchDocument(netuid, hotkey, url, allowPrivate, owner, customFetch, lookup)
     const specUrls = extractSpecUrls(doc.document, doc.documentUrl)
     const operations: Record<string, ServiceOperation> = {}
     const skipped: ServiceSkipped[] = []
@@ -637,11 +658,11 @@ export function createServices(crypto: PortableCrypto) {
         if (remainingBytes <= 0) throw new ServiceError('the combined OpenAPI specs are too large', 'limit_exceeded')
         const timeoutMs = deadline - Date.now()
         if (timeoutMs <= 0) throw new ServiceError("timed out reading the service's OpenAPI specs", 'timeout')
-        const response = await fetchValidated(rawSpecUrl, 'the OpenAPI spec', local, timeoutMs, remainingBytes, customFetch)
+        const response = await fetchValidated(rawSpecUrl, 'the OpenAPI spec', allowPrivate, timeoutMs, remainingBytes, customFetch, lookup)
         remainingBytes -= response.content.length
         const effectiveUrl = response.url || rawSpecUrl
         const spec = parseJsonObject(response, effectiveUrl, 'the OpenAPI spec')
-        skipped.push(...await parseOperations(spec, effectiveUrl, local, operations))
+        skipped.push(...await parseOperations(spec, effectiveUrl, allowPrivate, operations))
         loaded.push(effectiveUrl)
         if (Array.isArray(spec.tags)) {
           for (const tag of spec.tags) {
@@ -672,6 +693,7 @@ export function createServices(crypto: PortableCrypto) {
       document: doc.document as Record<string, any>,
       local: doc.local,
       owner: doc.owner,
+      lookup,
       operations,
       tags,
       skipped,
@@ -681,19 +703,19 @@ export function createServices(crypto: PortableCrypto) {
 
   return Object.freeze({
     async load(client: ServiceReadClient, netuid: number, hotkeySs58?: string, options: LoadServiceOptions = {}): Promise<Service> {
-      return loadPublished(client, netuid, hotkeySs58, fetchService, options.fetch)
+      return loadPublished(client, netuid, hotkeySs58, fetchService, options)
     },
     async loadDocument(client: ServiceReadClient, netuid: number, hotkeySs58?: string, options: LoadServiceOptions = {}): Promise<ServiceDocument> {
-      return loadPublished(client, netuid, hotkeySs58, fetchDocument, options.fetch)
+      return loadPublished(client, netuid, hotkeySs58, fetchDocument, options)
     },
     async loadUrl(url: string, options: LoadServiceUrlOptions = {}): Promise<Service> {
-      const local = isLocalUrl(url)
-      checkedUrl(url, 'the services document', local)
-      return fetchService(options.netuid, options.hotkeySs58, url, local, undefined, options.fetch)
+      const allowPrivate = options.allowPrivateUrls === true
+      checkedUrl(url, 'the services document', allowPrivate)
+      return fetchService(options.netuid, options.hotkeySs58, url, allowPrivate, undefined, options.fetch, options.lookup)
     },
     async discover<T = PublishedService>(client: ServiceReadClient, options: DiscoverServicesOptions<T> = {}): Promise<T[]> {
       const snapshot = await client.at()
-      const local = isClientLocal(client)
+      const allowPrivate = options.allowPrivateUrls === true
       let netuids: number[]
       if (options.netuid == null) {
         const rows = await snapshot.queryMap(['SubtensorModule', 'Services'], [])
@@ -713,7 +735,7 @@ export function createServices(crypto: PortableCrypto) {
           const entry = entries[index]!
           let published: PublishedService
           try {
-            const service = await fetchService(entry.netuid, entry.hotkey, entry.url, local, entry.owner, options.fetch)
+            const service = await fetchService(entry.netuid, entry.hotkey, entry.url, allowPrivate, entry.owner, options.fetch, options.lookup)
             const problem = Object.keys(service.operations).length ? '' : `offers no operation (${service.skipped.length} not offered)`
             published = { ...entry, service, problem }
           } catch (error) {
@@ -728,36 +750,147 @@ export function createServices(crypto: PortableCrypto) {
   })
 }
 
-function isClientLocal(client: ServiceReadClient): boolean {
-  if (client.network === 'local') return true
-  if (!client.endpoint) return false
-  return isLocalUrl(client.endpoint)
-}
-
 function isLocalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl)
-    return isLocalHostname(parsed.hostname)
+    return isPrivateOrReservedHostname(parsed.hostname)
   } catch {
     return false
   }
 }
 
-function isLocalHostname(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (host === 'localhost' || host.endsWith('.localhost')) return true
-  if (host === '::1') return true
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-    const parts = host.split('.').map(Number)
-    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true
-    if (parts[0] === 169 && parts[1] === 254) return true
-    if (parts[0] === 192 && parts[1] === 168) return true
-    if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return true
-  }
-  return host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')
+function parseIpv4Part(part: string): number | null {
+  if (!part) return null
+  let value: number
+  if (/^0[xX][0-9a-fA-F]+$/.test(part)) value = Number.parseInt(part.slice(2), 16)
+  else if (/^0[0-7]+$/.test(part)) value = Number.parseInt(part, 8)
+  else if (/^(?:0|[1-9]\d*)$/.test(part)) value = Number.parseInt(part, 10)
+  else return null
+  return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : null
 }
 
-function checkedUrl(rawUrl: string, what: string, local: boolean): string {
+function parseIpv4(rawHost: string): [number, number, number, number] | null {
+  const host = rawHost.replace(/\.+$/, '')
+  if (!host) return null
+  const parts = host.split('.')
+  if (parts.length < 1 || parts.length > 4) return null
+  const nums = parts.map(parseIpv4Part)
+  if (nums.some(n => n == null)) return null
+  const values = nums as number[]
+  for (let i = 0; i < values.length - 1; i += 1) {
+    if (values[i]! > 255) return null
+  }
+  const last = values[values.length - 1]!
+  const limit = 256 ** (5 - values.length)
+  if (last >= limit) return null
+  let ip = last
+  for (let i = 0; i < values.length - 1; i += 1) {
+    ip += values[i]! * (256 ** (3 - i))
+  }
+  return [(ip >>> 24) & 255, (ip >>> 16) & 255, (ip >>> 8) & 255, ip & 255]
+}
+
+function isPrivateOrReservedIpv4([a, b, c]: [number, number, number, number]): boolean {
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
+  if (a === 192 && b === 88 && c === 99) return true
+  if (a === 192 && b === 168) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a === 198 && b === 51 && c === 100) return true
+  if (a === 203 && b === 0 && c === 113) return true
+  if (a >= 224) return true
+  return false
+}
+
+function parseIpv6(rawHost: string): number[] | null {
+  const host = rawHost.replace(/^\[|\]$/g, '').split('%')[0]!.toLowerCase()
+  if (!host.includes(':')) return null
+  const halves = host.split('::')
+  if (halves.length > 2) return null
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return []
+    const tokens = side.split(':')
+    const out: number[] = []
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null
+        const v4 = parseIpv4(tok)
+        if (!v4) return null
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3])
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null
+        out.push(Number.parseInt(tok, 16))
+      }
+    }
+    return out
+  }
+  const left = parseSide(halves[0]!)
+  const right = halves.length === 2 ? parseSide(halves[1]!) : []
+  if (!left || !right) return null
+  if (halves.length === 1) return left.length === 8 ? left : null
+  const missing = 8 - left.length - right.length
+  if (missing < 1) return null
+  return [...left, ...new Array<number>(missing).fill(0), ...right]
+}
+
+function isPrivateOrReservedIpv6(words: number[]): boolean {
+  const [w0, w1, w2, w3, w4, w5, w6, w7] = words as [number, number, number, number, number, number, number, number]
+  const allZeroPrefix6 = w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0
+  if (allZeroPrefix6) {
+    // :: (unspecified), ::1 (loopback), or IPv4-compatible ::a.b.c.d
+    return true
+  }
+  // IPv4-mapped ::ffff:0:0/96 (both dotted and hex forms)
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) {
+    return isPrivateOrReservedIpv4([(w6 >>> 8) & 255, w6 & 255, (w7 >>> 8) & 255, w7 & 255])
+  }
+  // IPv4-translated ::ffff:0:0:0/96
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) return true
+  // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+  if (w0 === 0x0064 && w1 === 0xff9b && ((w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) || w2 === 1)) return true
+  // Discard 100::/64
+  if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true
+  // Teredo 2001:0::/32 and Documentation 2001:db8::/32
+  if (w0 === 0x2001 && (w1 === 0 || w1 === 0x0db8)) return true
+  // 6to4 2002::/16 — check embedded IPv4
+  if (w0 === 0x2002) {
+    return isPrivateOrReservedIpv4([(w1 >>> 8) & 255, w1 & 255, (w2 >>> 8) & 255, w2 & 255])
+  }
+  // Unique local fc00::/7
+  if ((w0 & 0xfe00) === 0xfc00) return true
+  // Link-local fe80::/10 and deprecated site-local fec0::/10
+  if ((w0 & 0xffc0) === 0xfe80 || (w0 & 0xffc0) === 0xfec0) return true
+  // Multicast ff00::/8
+  if ((w0 & 0xff00) === 0xff00) return true
+  return false
+}
+
+function isIpLiteral(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').split('%')[0]!.replace(/\.+$/, '').toLowerCase()
+  return host.includes(':') || parseIpv4(host) != null
+}
+
+function isPrivateOrReservedHostname(hostname: string): boolean {
+  const stripped = hostname.replace(/^\[|\]$/g, '').trim().toLowerCase()
+  const host = stripped.replace(/\.+$/, '')
+  if (!host) return true
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true
+  if (host.includes(':')) {
+    const v6 = parseIpv6(host)
+    return v6 == null || isPrivateOrReservedIpv6(v6)
+  }
+  const v4 = parseIpv4(host)
+  if (v4 != null) return isPrivateOrReservedIpv4(v4)
+  if (!host.includes('.')) return true
+  return false
+}
+
+function checkedUrl(rawUrl: string, what: string, allowPrivate: boolean): string {
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
@@ -765,21 +898,105 @@ function checkedUrl(rawUrl: string, what: string, local: boolean): string {
     throw new ServiceError(`${what} URL ${JSON.stringify(rawUrl)} is invalid`, 'invalid_argument')
   }
   if (parsed.username || parsed.password) throw new ServiceError(`${what} URL must not include credentials`)
-  const allowedSchemes = local ? ['http:', 'https:'] : ['https:']
+  const allowedSchemes = allowPrivate ? ['http:', 'https:'] : ['https:']
   if (!allowedSchemes.includes(parsed.protocol)) {
     throw new ServiceError(`${what} URL ${JSON.stringify(rawUrl)} must use https`)
   }
   if (!parsed.hostname) throw new ServiceError(`${what} URL ${JSON.stringify(rawUrl)} has no host`)
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (!local && (isLocalHostname(host) || host.endsWith('.local') || host.endsWith('.internal') || !host.includes('.'))) {
+  if (!allowPrivate && isPrivateOrReservedHostname(parsed.hostname)) {
     throw new ServiceError(`${what} URL ${JSON.stringify(rawUrl)} must use a public host`)
   }
   return parsed.toString()
 }
 
-async function fetchValidated(rawUrl: string, what: string, local: boolean, timeoutMs: number, maxBytes: number, customFetch?: ServiceFetcher): Promise<ServiceResponse> {
-  checkedUrl(rawUrl, what, local)
-  return sendHttp('GET', rawUrl, { Accept: 'application/json' }, new Uint8Array(), local, maxBytes, timeoutMs, false, customFetch)
+async function resolveDnsHost(hostname: string): Promise<readonly string[] | null> {
+  const proc = (globalThis as { process?: { versions?: { node?: string }; getBuiltinModule?: (id: string) => any } }).process
+  if (!proc?.versions?.node) return null
+  try {
+    const dnsId = 'node:' + 'dns'
+    const dns = typeof proc.getBuiltinModule === 'function' ? proc.getBuiltinModule(dnsId) : await import(dnsId)
+    const records = await dns.promises.lookup(hostname, { all: true, verbatim: true }) as Array<{ address: string }>
+    return records.map(r => r.address)
+  } catch {
+    return null
+  }
+}
+
+async function assertPublicResolvedHost(
+  rawUrl: string,
+  what: string,
+  allowPrivate: boolean,
+  customFetch: ServiceFetcher,
+  lookup?: ServiceHostLookup,
+): Promise<void> {
+  if (allowPrivate) return
+  const host = new URL(rawUrl).hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (isIpLiteral(host)) return
+  let addresses: readonly string[] | null = null
+  if (lookup) addresses = await lookup(host)
+  else if (customFetch === defaultFetch) addresses = await resolveDnsHost(host)
+  if (!addresses) return
+  for (const address of addresses) {
+    if (isPrivateOrReservedHostname(address)) {
+      throw new ServiceError(`${what} URL ${JSON.stringify(rawUrl)} resolves to a non-public host`)
+    }
+  }
+}
+
+async function fetchValidated(
+  rawUrl: string,
+  what: string,
+  allowPrivate: boolean,
+  timeoutMs: number,
+  maxBytes: number,
+  customFetch?: ServiceFetcher,
+  lookup?: ServiceHostLookup,
+): Promise<ServiceResponse> {
+  checkedUrl(rawUrl, what, allowPrivate)
+  return sendHttp('GET', rawUrl, { Accept: 'application/json' }, new Uint8Array(), allowPrivate, maxBytes, timeoutMs, false, customFetch, lookup)
+}
+
+async function readResponseBytesWithLimit(
+  response: Awaited<ReturnType<ServiceFetcher>>,
+  url: string,
+  maxBytes: number,
+  headers: Record<string, string>,
+): Promise<Uint8Array> {
+  const declared = headers['content-length']
+  if (declared != null && /^\d+$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new ServiceError(`response from ${url} exceeds ${maxBytes} bytes`, 'limit_exceeded')
+  }
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || !value.byteLength) continue
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new ServiceError(`response from ${url} exceeds ${maxBytes} bytes`, 'limit_exceeded')
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const out = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      out.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return out
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (bytes.length > maxBytes) throw new ServiceError(`response from ${url} exceeds ${maxBytes} bytes`, 'limit_exceeded')
+  return bytes
 }
 
 async function sendHttp(
@@ -787,14 +1004,16 @@ async function sendHttp(
   rawUrl: string,
   headers: Record<string, string>,
   body: Uint8Array,
-  local: boolean,
+  allowPrivate: boolean,
   maxBytes: number,
   timeoutMs: number,
   signed: boolean,
   customFetch: ServiceFetcher = defaultFetch,
+  lookup?: ServiceHostLookup,
 ): Promise<ServiceResponse> {
-  let currentUrl = checkedUrl(rawUrl, 'the request', local)
+  let currentUrl = checkedUrl(rawUrl, 'the request', allowPrivate)
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    await assertPublicResolvedHost(currentUrl, 'the request', allowPrivate, customFetch, lookup)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new ServiceError(`request to ${currentUrl} timed out`, 'timeout')), timeoutMs)
     try {
@@ -805,17 +1024,17 @@ async function sendHttp(
         signal: controller.signal,
         redirect: signed ? 'error' : 'manual',
       })
+      const hdrs = normalizeHeaders(response.headers)
       if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel?.().catch(() => {})
         if (signed) throw new ServiceError(`signed request to ${currentUrl} cannot follow redirects`, 'unreachable')
-        const hdrs = normalizeHeaders(response.headers)
         const location = hdrs.location
         if (!location || hop >= MAX_REDIRECTS) throw new ServiceError(`too many redirects reading ${currentUrl}`, 'unreachable')
-        currentUrl = checkedUrl(new URL(location, currentUrl).toString(), 'the redirect target', local)
+        currentUrl = checkedUrl(new URL(location, currentUrl).toString(), 'the redirect target', allowPrivate)
         continue
       }
-      const bytes = new Uint8Array(await response.arrayBuffer())
-      if (bytes.length > maxBytes) throw new ServiceError(`response from ${currentUrl} exceeds ${maxBytes} bytes`, 'limit_exceeded')
-      return new ServiceResponse(response.status, normalizeHeaders(response.headers), bytes, response.url || currentUrl)
+      const bytes = await readResponseBytesWithLimit(response, currentUrl, maxBytes, hdrs)
+      return new ServiceResponse(response.status, hdrs, bytes, response.url || currentUrl)
     } catch (error) {
       if (error instanceof ServiceError) throw error
       if (controller.signal.aborted && controller.signal.reason instanceof ServiceError) throw controller.signal.reason
@@ -1251,6 +1470,80 @@ function encodeQueryPairs(name: string, explode: boolean, value: unknown): strin
   return [`${encodeURIComponent(name)}=${encodeURIComponent(textValue(value))}`]
 }
 
+function escapeMultipartParam(text: string): string {
+  return text.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22')
+}
+
+function concatUint8Arrays(parts: readonly Uint8Array[]): Uint8Array {
+  let total = 0
+  for (const part of parts) total += part.byteLength
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.byteLength
+  }
+  return out
+}
+
+function randomMultipartBoundary(): string {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  return `----bittensor-${bytesHex(bytes).replace(/^0x/, '')}`
+}
+
+function encodeMultipartBody(op: ServiceOperation, value: unknown): { bytes: Uint8Array; contentType: string } {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ServiceError(`${op.id} multipart body must be an object`, 'invalid_argument')
+  }
+  const binaryFields = new Set(op.inputs.filter(i => i.binary).map(i => i.name))
+  const boundary = randomMultipartBoundary()
+  const chunks: Uint8Array[] = []
+  const appendPart = (name: string, item: unknown): void => {
+    const safeName = escapeMultipartParam(name)
+    if (item instanceof Uint8Array) {
+      chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n`))
+      chunks.push(item)
+      chunks.push(encoder.encode('\r\n'))
+      return
+    }
+    if (item && typeof item === 'object' && ('data' in item) && ((item as any).data instanceof Uint8Array || typeof (item as any).data === 'string')) {
+      const partObj = item as { data: Uint8Array | string; filename?: string; contentType?: string }
+      const rawBytes = partObj.data instanceof Uint8Array ? partObj.data : encoder.encode(partObj.data)
+      const filename = partObj.filename != null ? `; filename="${escapeMultipartParam(String(partObj.filename))}"` : binaryFields.has(name) ? `; filename="${safeName}"` : ''
+      const contentType = partObj.contentType && headerSafe(partObj.contentType)
+        ? partObj.contentType
+        : partObj.data instanceof Uint8Array || binaryFields.has(name)
+          ? 'application/octet-stream'
+          : 'text/plain; charset=utf-8'
+      chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"${filename}\r\nContent-Type: ${contentType}\r\n\r\n`))
+      chunks.push(rawBytes)
+      chunks.push(encoder.encode('\r\n'))
+      return
+    }
+    if (item && typeof item === 'object') {
+      chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(item)}\r\n`))
+      return
+    }
+    const text = textValue(item)
+    if (binaryFields.has(name)) {
+      chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n${text}\r\n`))
+      return
+    }
+    chunks.push(encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\n\r\n${text}\r\n`))
+  }
+  for (const [k, v] of Object.entries(value)) {
+    if (v === undefined) continue
+    if (Array.isArray(v)) {
+      for (const element of v) if (element !== undefined) appendPart(k, element)
+    } else {
+      appendPart(k, v)
+    }
+  }
+  chunks.push(encoder.encode(`--${boundary}--\r\n`))
+  return { bytes: concatUint8Arrays(chunks), contentType: `multipart/form-data; boundary=${boundary}` }
+}
+
 function encodeRequestBody(op: ServiceOperation, value: unknown): { bytes: Uint8Array; contentType: string } {
   if (op.bodyKind === 'raw') {
     if (value instanceof Uint8Array) return { bytes: value, contentType: op.bodyType || 'application/octet-stream' }
@@ -1262,6 +1555,9 @@ function encodeRequestBody(op: ServiceOperation, value: unknown): { bytes: Uint8
       for (const [k, v] of Object.entries(value)) if (v !== undefined) params.append(k, textValue(v))
     }
     return { bytes: encoder.encode(params.toString()), contentType: 'application/x-www-form-urlencoded' }
+  }
+  if (op.bodyKind === 'multipart') {
+    return encodeMultipartBody(op, value)
   }
   return { bytes: encoder.encode(JSON.stringify(value)), contentType: op.bodyType || 'application/json' }
 }

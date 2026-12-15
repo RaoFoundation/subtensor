@@ -618,6 +618,10 @@ class SpendGamma(Intent):
             f"spend {self.amount_gamma} gamma at {self.service_hotkey_ss58} on netuid {self.netuid}"
         )
 
+    def spend(self) -> Spend:
+        # Spends non-TAO gamma credit irreversibly; a spend cap must block it until raised.
+        return UNBOUNDED
+
 
 @register
 @dataclass

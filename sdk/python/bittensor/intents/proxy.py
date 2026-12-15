@@ -15,7 +15,7 @@ from typing import Any, Optional
 from .._generated import calls
 from .._policy import evaluate_policy
 from .._policy_catalog import POLICY_CATALOG
-from ._money import UNBOUNDED, Spend
+from ._money import Spend
 from .base import BuiltCall, Intent
 from .registry import build as build_intent
 from .registry import register
@@ -651,15 +651,15 @@ class ExecuteProxyAnnounced(Intent):
         # rebuilds reuse approved dynamic inputs through pinned_inputs.
         return True
 
-    # Saved call bytes are not checked against inner_args, so policy cannot bound them.
+    # Saved call bytes are bound to inner_op/inner_args in build() via bind_saved_intent.
     def spend(self) -> Spend:
-        return UNBOUNDED if self.announced_call_data else self._inner.spend()
+        return self._inner.spend()
 
     def touches_netuids(self) -> list[int]:
         return self._inner.touches_netuids()
 
     def affects_all_subnets(self) -> bool:
-        return bool(self.announced_call_data) or self._inner.affects_all_subnets()
+        return self._inner.affects_all_subnets()
 
     async def build(self, substrate, wallet: Any):
         from .._transport.contract import CallBytes

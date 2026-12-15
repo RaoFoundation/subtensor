@@ -14,22 +14,6 @@ fn render(value: u64) -> String {
         tail
     )
 }
-fn reference(value: &Value) -> Result<String> {
-    if value.is_null() {
-        return Ok(format!("0x{}", "00".repeat(32)));
-    }
-    let text = value
-        .as_str()
-        .ok_or_else(|| range("a gamma spend reference must be 32 bytes as hex"))?;
-    let raw = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(range("a gamma spend reference must be 32 bytes as hex"));
-    }
-    Ok(format!("0x{}", raw.to_lowercase()))
-}
 fn present(value: &Value) -> bool {
     !value.is_null()
 }
@@ -86,7 +70,6 @@ pub(super) fn evaluate(op: &str, input: &Value) -> Result<Value> {
                 * (BigRational::from_integer(BigInt::from(1)) - tolerance);
             json!(value.to_integer().to_string())
         }
-        "reference" => json!(reference(&input["value"])?),
         "quote" => {
             let values = array(&input["value"])?;
             if values.len() != 3 {
@@ -103,16 +86,8 @@ pub(super) fn evaluate(op: &str, input: &Value) -> Result<Value> {
             let op = input["op"]
                 .as_str()
                 .ok_or_else(|| ty("missing Gamma operation"))?;
-            let mut args = object(&input["args"])?.clone();
+            let args = object(&input["args"])?.clone();
             let value = Value::Object(args.clone());
-            if ["mint_gamma", "mint_gamma_with_stake"].contains(&op)
-                && present(&value["spender_ss58"])
-                && present(&value["service_hotkey_ss58"])
-            {
-                return Err(range(format!(
-                    "{op}: name a spender or a service, not both"
-                )));
-            }
             if op == "move_gamma" {
                 if value["origin_hotkey_ss58"] == value["destination_hotkey_ss58"] {
                     return Err(range(
@@ -134,14 +109,6 @@ pub(super) fn evaluate(op: &str, input: &Value) -> Result<Value> {
                     "transfer_gamma: the amount must be at least 0.1 gamma",
                 ));
             }
-            if op == "set_gamma_deposit_spender"
-                && usize::from(present(&value["spender_ss58"]))
-                    + usize::from(present(&value["service_hotkey_ss58"]))
-                    + usize::from(truth(&value["default_spender"]))
-                    != 1
-            {
-                return Err(range("set_gamma_deposit_spender: set exactly one of spender_ss58, service_hotkey_ss58 or default_spender"));
-            }
             if op == "set_gamma_deposit_daily_spend_cap"
                 && usize::from(present(&value["daily_spend_cap_gamma"]))
                     + usize::from(truth(&value["remove_cap"]))
@@ -155,33 +122,16 @@ pub(super) fn evaluate(op: &str, input: &Value) -> Result<Value> {
                     return Err(range("a daily spend cap is zero or at least 0.1 gamma"));
                 }
             }
-            if op == "spend_gamma" && present(&value["service_hotkey_ss58"]) {
+            if op == "spend_gamma" {
+                if value["service_hotkey_ss58"]
+                    .as_str()
+                    .is_none_or(|v| v.trim().is_empty())
+                {
+                    return Err(ty("spend_gamma: service_hotkey_ss58 must be an address"));
+                }
                 if units(&value["amount_gamma"])? == 0 {
                     return Err(range("spend_gamma: amount must be above zero"));
                 }
-            } else if op == "spend_gamma" {
-                let spends = array(&value["spends"])?;
-                if spends.is_empty() || spends.len() > 512 {
-                    return Err(range("spend_gamma takes 1 to 512 spends"));
-                }
-                let mut normalized = Vec::new();
-                for spend in spends {
-                    let row = object(spend)?;
-                    if !row.contains_key("hotkey_ss58")
-                        || !row.contains_key("amount_gamma")
-                        || row.keys().any(|k| {
-                            !["hotkey_ss58", "amount_gamma", "reference"].contains(&k.as_str())
-                        })
-                    {
-                        return Err(ty("spend_gamma entries require hotkey_ss58, amount_gamma and optional reference"));
-                    }
-                    let hotkey = spend["hotkey_ss58"]
-                        .as_str()
-                        .filter(|v| !v.trim().is_empty())
-                        .ok_or_else(|| ty("hotkey_ss58 must be an address"))?;
-                    normalized.push(json!({"hotkey_ss58":hotkey,"amount_gamma":render(units(&spend["amount_gamma"])?),"reference":reference(&spend["reference"])?}));
-                }
-                args.insert("spends".into(), json!(normalized));
             }
             if op == "set_service" {
                 let value = value["url"]
@@ -220,47 +170,13 @@ pub(super) fn evaluate(op: &str, input: &Value) -> Result<Value> {
             let exists = truth(&input["exists"]);
             let cap_changed =
                 present(&input["requested_cap"]) && input["requested_cap"] != input["existing_cap"];
-            json!({"wrong_owner":exists&&!truth(&input["owned"]),"wrong_spender":exists&&truth(&input["spender_named"])&&!truth(&input["same_spender"]),"wrong_cap":exists&&cap_changed,"overflow":exists&&i128::from(u64_value(&input["balance"])?) + i128::from(u64_value(&input["minted"])?) > ONE})
+            json!({"wrong_owner":exists&&!truth(&input["owned"]),"wrong_cap":exists&&cap_changed,"overflow":exists&&i128::from(u64_value(&input["balance"])?) + i128::from(u64_value(&input["minted"])?) > ONE})
         }
         "move_flags" => {
             let balance = i128::from(u64_value(&input["balance"])?);
             let requested = i128::from(u64_value(&input["amount"])?);
             let moved = requested.min(balance);
-            json!({"moved":moved.to_string(),"empty":truth(&input["origin_exists"])&&balance==0,"closes":truth(&input["origin_exists"])&&moved==balance,"frees_slot":truth(&input["origin_exists"])&&moved==balance&&balance>0,"overflow":truth(&input["destination_exists"])&&i128::from(u64_value(&input["destination_balance"])?) + moved>ONE,"spender_changes":truth(&input["origin_exists"])&&truth(&input["destination_exists"])&&!truth(&input["same_spender"]),"cap_changes":truth(&input["origin_exists"])&&truth(&input["destination_exists"])&&input["origin_cap"]!=input["destination_cap"]})
-        }
-        "spends" => {
-            let mut deposits = object(&input["deposits"])?.clone();
-            let mut skipped = vec![];
-            let mut total = 0i128;
-            for spend in array(&input["spends"])? {
-                let key = spend["identity"]
-                    .as_str()
-                    .ok_or_else(|| ty("spend identity missing"))?;
-                let amount = i128::from(u64_value(&spend["amount"])?);
-                let current = deposits.get_mut(key);
-                let reason = match current.as_deref() {
-                    None | Some(Value::Null) => Some("GammaDepositDoesNotExist"),
-                    Some(value) if !truth(&value["owned"]) => Some("NotGammaDepositSpender"),
-                    Some(_) if amount == 0 => Some("AmountTooLow"),
-                    Some(value) if amount > i128::from(u64_value(&value["balance"])?) => {
-                        Some("InsufficientGammaBalance")
-                    }
-                    Some(value) if amount > i128::from(u64_value(&value["spendable"])?) => {
-                        Some("GammaDepositDailySpendCapExceeded")
-                    }
-                    _ => None,
-                };
-                if let Some(reason) = reason {
-                    skipped.push(json!({"hotkey_ss58":spend["hotkey"],"amount_gamma":render(amount as u64),"reference":spend["reference"],"reason":reason}));
-                } else if let Some(current) = current {
-                    current["balance"] =
-                        encoded(i128::from(u64_value(&current["balance"])?) - amount);
-                    current["spendable"] =
-                        encoded(i128::from(u64_value(&current["spendable"])?) - amount);
-                    add(&mut total, amount)?;
-                }
-            }
-            json!({"total":total.to_string(),"skipped":skipped})
+            json!({"moved":moved.to_string(),"empty":truth(&input["origin_exists"])&&balance==0,"closes":truth(&input["origin_exists"])&&moved==balance,"frees_slot":truth(&input["origin_exists"])&&moved==balance&&balance>0,"overflow":truth(&input["destination_exists"])&&i128::from(u64_value(&input["destination_balance"])?) + moved>ONE,"cap_changes":truth(&input["origin_exists"])&&truth(&input["destination_exists"])&&input["origin_cap"]!=input["destination_cap"]})
         }
         "service" => {
             let mut out = vec![];

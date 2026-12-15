@@ -463,7 +463,9 @@ test('services client loads, validates, resolves $refs, signs btauth/1 requests,
 
   for (const svcApi of [sdk.services, browser.services]) {
     seen.length = 0
-    const service = await svcApi.load(readClient, 1, bob.ss58Address, { fetch: fakeFetch })
+    // On-chain private/HTTP URLs must be rejected by default even on a local node.
+    await assert.rejects(svcApi.load(readClient, 1, bob.ss58Address, { fetch: fakeFetch }), /must use https/)
+    const service = await svcApi.load(readClient, 1, bob.ss58Address, { fetch: fakeFetch, allowPrivateUrls: true })
     const tool = service.tool('ask_model')
     assert.ok(tool.input_schema.$defs.components_schemas_AskRequest)
     const bal = await service.balance(alice.ss58Address, { signer: alice, fetch: fakeFetch })

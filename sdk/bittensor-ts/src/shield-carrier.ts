@@ -132,9 +132,83 @@ function asDescriptor(node: unknown): IntentDescriptor | null {
   return null
 }
 
-function walkCallDescriptors(node: unknown, depth = 0, out: IntentDescriptor[] = []): IntentDescriptor[] {
+const HEX_BYTES_RE = /^0x(?:[0-9a-f]{2})+$/i
+
+/** Whether inspecting a call or any of its nested call-bearing fields requires runtime decoding. */
+export function callNeedsDecode(node: unknown, depth = 0): boolean {
+  if (depth > 64 || node == null) return false
+  if (node instanceof Uint8Array || (typeof node === 'string' && HEX_BYTES_RE.test(node))) return true
+  const desc = asDescriptor(callDescriptorFromInput(node))
+  if (!desc) return false
+  const fields = evaluatePolicy<{ fields: string[] }>('protected.registration_node', {
+    pallet: desc.pallet,
+    call: desc.call,
+    expanded: true,
+  }).fields
+  for (const field of fields) {
+    const value = desc.params[field]
+    if (value == null) continue
+    const children = field === 'calls' && Array.isArray(value) ? value : [value]
+    if (children.some(child => callNeedsDecode(child, depth + 1))) return true
+  }
+  return false
+}
+
+function tryDecodeNestedCall(
+  value: unknown,
+  decodeCall?: (data: Uint8Array) => unknown,
+): { decoded: unknown; opaque: boolean } {
+  let rawBytes: Uint8Array | null = null
+  if (value instanceof Uint8Array) rawBytes = value
+  else if (typeof value === 'string' && HEX_BYTES_RE.test(value)) rawBytes = fromHex(value)
+  if (!rawBytes) return { decoded: value, opaque: false }
+  if (!decodeCall) return { decoded: value, opaque: true }
+  try {
+    const decoded = decodeCall(rawBytes)
+    if (asDescriptor(decoded) != null) return { decoded, opaque: false }
+  } catch { /* fail closed below */ }
+  return { decoded: value, opaque: true }
+}
+
+/** Recursively expand hex/Uint8Array nested call payloads inside call-bearing fields. */
+export function expandCallDescriptor(
+  node: unknown,
+  decodeCall?: (data: Uint8Array) => unknown,
+  depth = 0,
+): unknown {
   if (depth > 64) throw new RangeError('call nesting exceeds 64')
-  const desc = asDescriptor(node)
+  const { decoded } = tryDecodeNestedCall(node, decodeCall)
+  const desc = asDescriptor(decoded)
+  if (!desc) return decoded
+  const fields = evaluatePolicy<{ fields: string[] }>('protected.registration_node', {
+    pallet: desc.pallet,
+    call: desc.call,
+    expanded: true,
+  }).fields
+  if (!fields.length) return desc
+  const nextParams: Record<string, unknown> = { ...desc.params }
+  for (const field of fields) {
+    const value = desc.params[field]
+    if (value == null) continue
+    if (field === 'calls' && Array.isArray(value)) {
+      nextParams[field] = value.map(child => expandCallDescriptor(child, decodeCall, depth + 1))
+    } else {
+      nextParams[field] = expandCallDescriptor(value, decodeCall, depth + 1)
+    }
+  }
+  return { ...desc, params: nextParams }
+}
+
+function walkCallDescriptors(
+  node: unknown,
+  depth = 0,
+  out: IntentDescriptor[] = [],
+  decodeCall?: (data: Uint8Array) => unknown,
+): IntentDescriptor[] {
+  if (depth > 64) throw new RangeError('call nesting exceeds 64')
+  const { decoded, opaque } = tryDecodeNestedCall(node, decodeCall)
+  if (opaque) throw new RangeError('opaque nested call cannot be inspected for registration or MEV shielding')
+  const desc = asDescriptor(decoded)
   if (!desc) return out
   out.push(desc)
   const fields = evaluatePolicy<{ fields: string[] }>('protected.registration_node', { pallet: desc.pallet, call: desc.call, expanded: true }).fields
@@ -142,7 +216,7 @@ function walkCallDescriptors(node: unknown, depth = 0, out: IntentDescriptor[] =
     const value = desc.params[field]
     const children = field === 'calls' && Array.isArray(value) ? value : [value]
     for (const child of children) {
-      if (child != null && !(child instanceof Uint8Array)) walkCallDescriptors(child, depth + 1, out)
+      if (child != null) walkCallDescriptors(child, depth + 1, out, decodeCall)
     }
   }
   return out
@@ -151,10 +225,19 @@ function walkCallDescriptors(node: unknown, depth = 0, out: IntentDescriptor[] =
 /** Extract a descriptor-like object from IntentDescriptor, IntentCall, tuple, or encoded bytes. */
 export function callDescriptorFromInput(call: unknown, decodeCall?: (data: Uint8Array) => unknown): unknown {
   if (call instanceof Uint8Array) return decodeCall?.(call)
-  if (call && typeof call === 'object' && 'native' in call) {
-    const n = (call as { native?: { pallet?: unknown; callFunction?: unknown; params?: unknown } }).native
-    if (n && typeof n.pallet === 'string' && typeof n.callFunction === 'string') {
-      return { pallet: n.pallet, call: n.callFunction, params: n.params ?? {} }
+  if (typeof call === 'string' && HEX_BYTES_RE.test(call)) return decodeCall?.(fromHex(call))
+  if (call && typeof call === 'object') {
+    if ('native' in call) {
+      const n = (call as { native?: { pallet?: unknown; callFunction?: unknown; params?: unknown } }).native
+      if (n && typeof n.pallet === 'string' && typeof n.callFunction === 'string') {
+        return { pallet: n.pallet, call: n.callFunction, params: n.params ?? {} }
+      }
+    }
+    if (typeof (call as { asCallTuple?: unknown }).asCallTuple === 'function') {
+      const tuple = (call as { asCallTuple(): unknown }).asCallTuple()
+      if (Array.isArray(tuple) && typeof tuple[0] === 'string' && typeof tuple[1] === 'string') {
+        return { pallet: tuple[0], call: tuple[1], params: tuple[2] ?? {} }
+      }
     }
   }
   if (Array.isArray(call) && typeof call[0] === 'string' && typeof call[1] === 'string') {
@@ -169,12 +252,15 @@ export function hasCallIdentity(node: unknown): boolean {
 }
 
 /** Reject raw uncapped burned registrations and stored burned registrations in Crowdloan.create. */
-export function validateRawRegistrationCall(call: unknown): { requiresShield: boolean } {
-  const descriptors = walkCallDescriptors(call)
+export function validateRawRegistrationCall(
+  call: unknown,
+  decodeCall?: (data: Uint8Array) => unknown,
+): { requiresShield: boolean } {
+  const descriptors = walkCallDescriptors(call, 0, [], decodeCall)
   let requiresShield = false
   for (const desc of descriptors) {
     if (desc.pallet === 'Crowdloan' && desc.call === 'create' && desc.params.call != null) {
-      for (const nested of walkCallDescriptors(desc.params.call, 1)) {
+      for (const nested of walkCallDescriptors(desc.params.call, 1, [], decodeCall)) {
         if (nested.pallet === 'SubtensorModule' && ALL_BURNED_REGISTRATION.has(nested.call)) {
           throw new RangeError('Crowdloan finalization cannot include burned registration')
         }
@@ -186,6 +272,27 @@ export function validateRawRegistrationCall(call: unknown): { requiresShield: bo
     if (desc.pallet === 'SubtensorModule' && desc.call === 'register_limit') requiresShield = true
   }
   return { requiresShield }
+}
+
+/** Inspect a raw call (including nested hex/bytes calls) against registration guards and the shared shielding policy. */
+export function inspectRawCallShielding(
+  call: unknown,
+  options: { mevShield?: boolean } = {},
+  decodeCall?: (data: Uint8Array) => unknown,
+): { requiresShield: boolean; operations: string[]; mevShield: boolean } {
+  const rawDesc = callDescriptorFromInput(call, decodeCall)
+  const expanded = hasCallIdentity(rawDesc) ? expandCallDescriptor(rawDesc, decodeCall) : rawDesc
+  const rawReg = hasCallIdentity(expanded) ? validateRawRegistrationCall(expanded, decodeCall) : { requiresShield: false }
+  const shielding = hasCallIdentity(expanded)
+    ? evaluatePolicy<{ required: boolean; operations: string[] }>('transaction.descriptor_shielding', { call: expanded })
+    : { required: false, operations: [] }
+  const requiresShield = rawReg.requiresShield || shielding.required
+  const mevShield = options.mevShield ?? requiresShield
+  if (requiresShield && !mevShield) {
+    const label = shielding.operations.length ? shielding.operations.map(op => `SubtensorModule.${op}`).join(', ') : 'this operation'
+    throw new ChainError(`${label} requires MEV shielding`)
+  }
+  return { requiresShield, operations: shielding.operations, mevShield }
 }
 
 function sameAddress(reader: Pick<IntentReader, 'decodeAddress'>, left: string, right: string): boolean {

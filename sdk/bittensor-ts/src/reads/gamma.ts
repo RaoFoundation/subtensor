@@ -10,7 +10,6 @@ export interface GammaDepositRecord {
   netuid: number
   hotkey: string
   coldkey: string
-  spender?: string
   balance_gamma: string
   daily_spend_cap_gamma: string | null
   spendable_gamma: string
@@ -36,7 +35,7 @@ export interface TaoUsdPrice {
 function depositRecord(info: any): GammaDepositRecord {
   if (!info?.deposit) throw new TypeError('invalid Gamma deposit record')
   const deposit = info.deposit
-  return { netuid: num(info.netuid), hotkey: String(info.hotkey), coldkey: String(deposit.coldkey), ...(deposit.spender == null ? {} : { spender: String(deposit.spender) }), balance_gamma: gammaFromUnits(deposit.balance), daily_spend_cap_gamma: deposit.daily_spend_cap == null ? null : gammaFromUnits(deposit.daily_spend_cap.cap), spendable_gamma: gammaFromUnits(info.spendable) }
+  return { netuid: num(info.netuid), hotkey: String(info.hotkey), coldkey: String(deposit.coldkey), balance_gamma: gammaFromUnits(deposit.balance), daily_spend_cap_gamma: deposit.daily_spend_cap == null ? null : gammaFromUnits(deposit.daily_spend_cap.cap), spendable_gamma: gammaFromUnits(info.spendable) }
 }
 async function mintQuote(view: ReadView, method: string, netuid: number, amount: number | string): Promise<GammaMintQuote> {
   const result = await view.runtime(api('GammaRuntimeApi', method), [netuid, gammaUnits(amount)])

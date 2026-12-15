@@ -6,17 +6,10 @@ import type { IntentContext, IntentDescriptor, IntentReader, IntentSpend } from 
 import { eventName } from './receipt'
 
 export const GAMMA_UNITS = BigInt(POLICY_CATALOG.financial.GAMMA_UNITS)
-export const MAX_GAMMA_SPENDS = POLICY_CATALOG.financial.MAX_GAMMA_SPENDS
 export const MAX_GAMMA_DEPOSITS = POLICY_CATALOG.financial.MAX_GAMMA_DEPOSITS
 export const MAX_SERVICE_URL_BYTES = POLICY_CATALOG.financial.MAX_SERVICE_URL_BYTES
 const U64_MAX = (1n << 64n) - 1n
 const encoder = new TextEncoder()
-
-export interface GammaSpendInput {
-  readonly hotkey_ss58: string
-  readonly amount_gamma: number | string
-  readonly reference?: string | null
-}
 
 /** Gamma is an exact decimal credit amount, never a TAO/alpha Balance or raw bigint. */
 export function gammaAmount(value: unknown, allowAll = false): string {
@@ -67,20 +60,21 @@ export async function resolveGammaQuote(value: unknown, moduleError?: (pallet: n
  * No outcomes are invented for submissions or approvals that have not dispatched.
  * The resolver must use the metadata that executed the inclusion block.
  */
-export async function gammaReceiptData(events: readonly unknown[], moduleError?: (pallet: number, error: number) => Promise<{ name: string; docs: readonly string[] }>): Promise<Record<string, unknown>> {
-  const data: Record<string, unknown> = {}, mints: Record<string, unknown>[] = [], spent: Record<string, unknown>[] = [], skipped: Record<string, unknown>[] = []
+export async function gammaReceiptData(events: readonly unknown[], _moduleError?: (pallet: number, error: number) => Promise<{ name: string; docs: readonly string[] }>): Promise<Record<string, unknown>> {
+  const data: Record<string, unknown> = {}, mints: Record<string, unknown>[] = [], spent: Record<string, unknown>[] = []
   for (const event of events) {
     const name = eventName(event)
-    if (!['SubtensorModule.GammaMinted', 'SubtensorModule.GammaSpent', 'SubtensorModule.GammaSpendSkipped'].includes(name)) continue
+    if (!['SubtensorModule.GammaMinted', 'SubtensorModule.GammaSpent'].includes(name)) continue
     const row = event as any, attributes = row.attributes ?? row.event?.attributes
     if (attributes == null || typeof attributes !== 'object' || Array.isArray(attributes)) throw new TypeError('invalid Gamma event attributes')
     const netuid = Number(u64(attributes.netuid, 'Gamma event netuid'))
     if (netuid > 65535) throw new RangeError('Gamma event netuid exceeds u16')
     if (name === 'SubtensorModule.GammaMinted') {
       const minted = {
-        hotkey_ss58: String(attributes.hotkey), ...(attributes.spender == null ? {} : { spender_ss58: String(attributes.spender) }),
+        hotkey_ss58: String(attributes.hotkey),
         daily_spend_cap_gamma: attributes.daily_spend_cap == null ? null : gammaFromUnits(attributes.daily_spend_cap),
         alpha_burned: Balance.fromRao(u64(attributes.alpha, 'alpha burned'), netuid).amountString,
+        ...(attributes.tao == null ? {} : { tao_spent: Balance.fromRao(u64(attributes.tao, 'TAO spent')).amountString }),
         tao_value: Balance.fromRao(u64(attributes.value, 'TAO value')).amountString,
         gamma: gammaFromUnits(attributes.gamma),
       }
@@ -88,26 +82,17 @@ export async function gammaReceiptData(events: readonly unknown[], moduleError?:
       mints.push({ netuid, ...minted })
       continue
     }
-    const rawReference = attributes.reference
-    const item: Record<string, unknown> = {
-      netuid, hotkey_ss58: String(attributes.hotkey), amount_gamma: gammaFromUnits(attributes.amount),
-      ...(attributes.service != null ? { service_hotkey_ss58: String(attributes.service) } : { reference: reference(rawReference instanceof Uint8Array || Array.isArray(rawReference) ? Array.from(rawReference as ArrayLike<number>, byte => byte.toString(16).padStart(2, '0')).join('') : rawReference) }),
-    }
-    if (name === 'SubtensorModule.GammaSpent') spent.push(item)
-    else {
-      // Receipt availability must not depend on a second metadata RPC succeeding.
-      let error = chainErrorFromDispatch(attributes.reason)
-      try { await resolveGammaQuote({ Err: attributes.reason }, moduleError) }
-      catch (cause) { if (cause instanceof GammaQuoteError) error = cause.chainError }
-      skipped.push({ ...item, reason: error.name ?? error.message })
-    }
+    spent.push({
+      netuid,
+      hotkey_ss58: String(attributes.hotkey),
+      service_hotkey_ss58: String(attributes.service),
+      amount_gamma: gammaFromUnits(attributes.amount),
+    })
   }
   if (mints.length) data.mints = mints
-  if (spent.length || skipped.length) Object.assign(data, { spent, skipped })
+  if (spent.length) data.spent = spent
   return data
 }
-
-function reference(value: unknown): string { return evaluatePolicy('financial.gamma.reference', { value }) }
 
 function address(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${field} must be an address`)
@@ -187,7 +172,7 @@ export async function prepareGammaIntent(op: string, args: Record<string, any>, 
     const [alpha, value, gamma] = quoted
     const minimum = minimumGammaOut(gamma, args.rate_tolerance)
     let dailyCap = args.daily_spend_cap_gamma == null ? null : gammaUnits(args.daily_spend_cap_gamma)
-    const mintFlags = evaluatePolicy<{ wrong_spender: boolean; wrong_cap: boolean; overflow: boolean }>('financial.gamma.mint_flags', { exists: existing != null, owned: existing != null && own(existing.coldkey, context.coldkey), spender_named: false, same_spender: true, requested_cap: dailyCap, existing_cap: existing ? cap(existing) : null, balance: existing?.balance ?? 0, minted: gamma })
+    const mintFlags = evaluatePolicy<{ wrong_cap: boolean; overflow: boolean }>('financial.gamma.mint_flags', { exists: existing != null, owned: existing != null && own(existing.coldkey, context.coldkey), requested_cap: dailyCap, existing_cap: existing ? cap(existing) : null, balance: existing?.balance ?? 0, minted: gamma })
     if (existing) {
       ownDeposit(existing, args.hotkey_ss58)
       if (mintFlags.wrong_cap) plan.violations.push('the gamma deposit has another daily spend cap; set its cap first')
@@ -203,7 +188,7 @@ export async function prepareGammaIntent(op: string, args: Record<string, any>, 
     const amount = args.amount_gamma === 'all' ? U64_MAX : gammaUnits(args.amount_gamma)
     ownDeposit(origin, args.origin_hotkey_ss58)
     const balance = origin ? u64(origin.balance, 'deposit balance') : 0n
-    const flags = evaluatePolicy<{ moved: string; empty: boolean; closes: boolean; frees_slot: boolean; overflow: boolean; spender_changes: boolean; cap_changes: boolean }>('financial.gamma.move_flags', { amount, balance, origin_exists: origin != null, destination_exists: destination != null, destination_balance: destination?.balance ?? 0, same_spender: true, origin_cap: origin ? cap(origin) : null, destination_cap: destination ? cap(destination) : null })
+    const flags = evaluatePolicy<{ moved: string; empty: boolean; closes: boolean; frees_slot: boolean; overflow: boolean; cap_changes: boolean }>('financial.gamma.move_flags', { amount, balance, origin_exists: origin != null, destination_exists: destination != null, destination_balance: destination?.balance ?? 0, origin_cap: origin ? cap(origin) : null, destination_cap: destination ? cap(destination) : null })
     const moved = BigInt(flags.moved)
     if (amount !== U64_MAX && (amount > balance || (amount < balance && (amount < 100_000_000n || balance - amount < 100_000_000n)))) plan.violations.push('move the entire deposit or at least 0.1 gamma leaving at least 0.1 gamma')
     if (flags.empty) plan.violations.push('the origin gamma deposit holds no gamma')
@@ -237,6 +222,7 @@ export async function prepareGammaIntent(op: string, args: Record<string, any>, 
       if (amount > u64(info.spendable, 'spendable gamma')) plan.violations.push('spend exceeds the available gamma')
     }
     call({ service, netuid: args.netuid, amount })
+    plan.spendRao = 'unbounded'
     plan.preview = { spent_gamma_units: amount, service_hotkey_ss58: service }
   } else if (op === 'deposit_gamma') {
     const [rawBalance, existing] = await Promise.all([query('GammaBalances', [args.netuid, context.coldkey]), deposit(args.hotkey_ss58)])

@@ -232,9 +232,6 @@ fn gamma(intent: &Value, actual: &Value, origin: &Value) -> Result<Value, Policy
     let op = intent["op"].as_str().ok_or_else(mismatch)?;
     let args = &intent["args"];
     let units = |value: &Value| policy("financial.gamma.units", json!({"value":value}));
-    // A named service resolves an authority, not a price. Its spender must be
-    // independently read by the adapter and compared, never trusted from bytes.
-    let spender = args["spender_ss58"].clone();
     let cap = if args["daily_spend_cap_gamma"].is_null() || args["remove_cap"] == true {
         Value::Null
     } else {
@@ -244,9 +241,6 @@ fn gamma(intent: &Value, actual: &Value, origin: &Value) -> Result<Value, Policy
     match op {
         "mint_gamma" | "mint_gamma_with_stake" => {
             params["min_amount_out"] = actual["params"]["min_amount_out"].clone();
-            if args.get("spender_ss58").is_some() {
-                params["spender"] = spender;
-            }
             params["daily_spend_cap"] = cap;
             if op == "mint_gamma" {
                 params["amount"] = args["amount_tao"].clone();
@@ -276,28 +270,12 @@ fn gamma(intent: &Value, actual: &Value, origin: &Value) -> Result<Value, Policy
         "transfer_gamma" => {
             params = json!({"destination_coldkey":args["dest_coldkey_ss58"],"netuid":args["netuid"],"amount":units(&args["amount_gamma"])?,"origin_hotkey":args["origin_hotkey_ss58"],"destination_hotkey":args["destination_hotkey_ss58"]});
         }
-        "set_gamma_deposit_spender" => params["spender"] = spender,
         "set_gamma_deposit_daily_spend_cap" => params["daily_spend_cap"] = cap,
-        "spend_gamma" if !args["service_hotkey_ss58"].is_null() => {
-            params = json!({"netuid":args["netuid"],"service":args["service_hotkey_ss58"],"amount":units(&args["amount_gamma"])?});
-        }
         "spend_gamma" => {
-            let spends = args["spends"]
-                .as_array()
-                .ok_or_else(mismatch)?
-                .iter()
-                .map(|spend| {
-                    Ok(json!([
-                        spend["hotkey_ss58"],
-                        units(&spend["amount_gamma"])?,
-                        policy(
-                            "financial.gamma.reference",
-                            json!({"value":spend["reference"]})
-                        )?
-                    ]))
-                })
-                .collect::<Result<Vec<_>, PolicyError>>()?;
-            params = json!({"netuid":args["netuid"],"spends":spends});
+            if args["service_hotkey_ss58"].is_null() {
+                return Err(mismatch());
+            }
+            params = json!({"netuid":args["netuid"],"service":args["service_hotkey_ss58"],"amount":units(&args["amount_gamma"])?});
         }
         "set_service" => {
             params["hotkey"] = args
@@ -309,13 +287,6 @@ fn gamma(intent: &Value, actual: &Value, origin: &Value) -> Result<Value, Policy
                 "0x{}",
                 hex::encode(args["url"].as_str().ok_or_else(mismatch)?.as_bytes())
             ));
-            if args.get("spender_ss58").is_some() {
-                params["spender"] = args
-                    .get("spender_ss58")
-                    .filter(|value| !value.is_null())
-                    .unwrap_or(origin)
-                    .clone();
-            }
         }
         "close_gamma_deposit" => (),
         _ => return Err(mismatch()),
@@ -472,7 +443,6 @@ fn expected(
             | "withdraw_gamma"
             | "transfer_gamma"
             | "close_gamma_deposit"
-            | "set_gamma_deposit_spender"
             | "set_gamma_deposit_daily_spend_cap"
             | "spend_gamma"
             | "set_service" => gamma(intent, actual, origin)?,
@@ -785,15 +755,21 @@ mod tests {
         assert_ne!(canonical(&candidate), canonical(&actual));
     }
 
-    // PROTECTED_REGRESSION: a named Gamma service must not authorize an arbitrary imported spender; changes require explicit human approval.
+    // PROTECTED_REGRESSION: saved Gamma spend bytes must bind service and amount strictly; changes require explicit human approval.
     #[test]
-    fn saved_service_authority_requires_independent_resolution() {
-        let mut input = json!({"intent":{"op":"set_gamma_deposit_spender","args":{"netuid":1,"hotkey_ss58":"deposit","service_hotkey_ss58":"service"}},"call":{"pallet":"SubtensorModule","call":"set_gamma_deposit_spender","params":{"netuid":1,"hotkey":"deposit","spender":"attacker"}}});
+    fn saved_gamma_spend_binds_service_and_amount() {
+        let mut input = json!({
+            "intent":{"op":"spend_gamma","args":{"netuid":1,"service_hotkey_ss58":"service","amount_gamma":"1.5"}},
+            "call":{"pallet":"SubtensorModule","call":"spend_gamma","params":{"netuid":1,"service":"service","amount":"1500000000"}}
+        });
         assert_eq!(
             evaluate(&input).map(|value| value["verified"].clone()).ok(),
-            Some(json!(false))
+            Some(json!(true))
         );
-        input["prepared"] = json!({"pallet":"SubtensorModule","call":"set_gamma_deposit_spender","params":{"netuid":1,"hotkey":"deposit","spender":"service-spender"}});
+        input["call"]["params"]["service"] = json!("attacker");
+        assert!(evaluate(&input).is_err());
+        input["call"]["params"]["service"] = json!("service");
+        input["call"]["params"]["amount"] = json!("2000000000");
         assert!(evaluate(&input).is_err());
     }
 

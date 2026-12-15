@@ -118,7 +118,7 @@ fn number(value: &Value, label: &str) -> Result<f64, PolicyError> {
 fn integer(value: &Value, label: &str) -> Result<BigInt, PolicyError> {
     let text = value
         .as_str()
-        .map(str::to_owned)
+        .map(|s| s.trim().to_owned())
         .unwrap_or_else(|| value.to_string());
     text.parse()
         .map_err(|_| PolicyError::type_error(format!("{label} must be an integer")))
@@ -319,12 +319,12 @@ fn hyperparameter(input: &Value) -> Result<Value, PolicyError> {
     if kind == "bool" {
         let text = value
             .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| value.to_string());
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| value.to_string().to_ascii_lowercase());
         let aliases = input["aliases"] == true;
         return match text.as_str() {
-            "true" | "1" => Ok(json!(true)),
-            "false" | "0" => Ok(json!(false)),
+            "true" | "1" | "+1" => Ok(json!(true)),
+            "false" | "0" | "+0" => Ok(json!(false)),
             "yes" | "on" if aliases => Ok(json!(true)),
             "no" | "off" if aliases => Ok(json!(false)),
             _ => Err(PolicyError::type_error(format!(
@@ -821,4 +821,33 @@ fn upgrade_version(input: &Value) -> Result<Value, PolicyError> {
         cursor = end;
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyperparameter_normalizes_whitespace_case_and_plus_prefix() {
+        for (value, expected) in [
+            (json!("True"), json!(true)),
+            (json!(" true "), json!(true)),
+            (json!("FALSE"), json!(false)),
+            (json!("+1"), json!(true)),
+            (json!(" +0 "), json!(false)),
+        ] {
+            let result = evaluate(
+                "validation.hyperparameter",
+                json!({"name":"flag","kind":"bool","value":value,"minimum":"0","maximum":"1","human":false,"aliases":false}),
+            );
+            assert_eq!(result.ok(), Some(expected));
+        }
+        for (value, expected) in [(json!("+1"), json!("1")), (json!(" 42 "), json!("42"))] {
+            let result = evaluate(
+                "validation.hyperparameter",
+                json!({"name":"tempo","kind":"int","value":value,"minimum":"0","maximum":"100","human":false,"aliases":false}),
+            );
+            assert_eq!(result.ok(), Some(expected));
+        }
+    }
 }

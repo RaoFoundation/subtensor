@@ -387,9 +387,10 @@ def check_coverage() -> int:
     return 0
 
 
-# u8 codes from common/src/transaction_error.rs (CustomTransactionError).
+# u8 codes from common/src/transaction_error.rs (CustomTransactionError: 0..=27, 255)
+# and runtime/src/evm_origin.rs (InvalidTransaction::Custom(220 | 221)).
 # Keep in lockstep when Rust adds/removes variants.
-_RUST_CUSTOM_TRANSACTION_CODES = frozenset(range(28)) | {255}
+_RUST_CUSTOM_TRANSACTION_CODES = frozenset(range(28)) | {220, 221, 255}
 
 
 def check_names() -> int:

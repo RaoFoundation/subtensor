@@ -18,7 +18,7 @@ import { createNodeIntentReader } from './node-workflows'
 import { classifyChainError, chainErrorFromDispatch, type ChainErrorInfo } from './chain-errors'
 import { nestedDispatchError } from './receipt'
 import { maximumShieldedCiphertextSize, validateShieldedCiphertextSize } from './shield-size'
-import { callDescriptorFromInput, composeShieldCarrierDescriptor, hasCallIdentity, validateCarrierOptions, validateRawRegistrationCall } from './shield-carrier'
+import { callNeedsDecode, composeShieldCarrierDescriptor, inspectRawCallShielding, validateCarrierOptions } from './shield-carrier'
 import { gammaReceiptData } from './gamma'
 import { extrinsicSignerAccountId } from './extrinsic-signer'
 import { WorkflowClient, type WorkflowOptions, type WorkflowPlan, type WorkflowSigner, type WorkflowResult } from './node-workflows'
@@ -26,9 +26,10 @@ import { runSignerQueue, signerQueueOptions, bindSignerIdentity, signerPublicKey
 import { encodeIntentCall, listIntentTools, intentSignerRole, type Intent } from './intents'
 import { createNodeUpgradeClient } from './node-upgrade'
 import type { UpgradeClient } from './upgrade'
-import { dispatchRead, listReads, type ReadName, type ReadParams, type ReadResult, type ReadArgs, type ReadView } from './reads'
+import { dispatchRead, listReads, readAddress, type ReadName, type ReadParams, type ReadResult, type ReadArgs, type ReadView } from './reads'
 import { fetchMetagraph, fetchCommitments, type CommitmentReadOptions } from './metagraph'
 import { bindReadNamespace, type AccountsReadNamespace, type ChainReadNamespace, type SubnetsReadNamespace, type StakingReadNamespace, type EpochsReadNamespace, type HyperparametersReadNamespace, type DelegationReadNamespace, type NeuronsReadNamespace, type LeasingReadNamespace, type CollateralReadNamespace, type LocksReadNamespace, type IdentityReadNamespace, type WeightsReadNamespace, type GammaReadNamespace, type LendingReadNamespace, type PricesReadNamespace, type ReadBlock } from './read-namespaces'
+import type { ReadAddress } from './read-catalog'
 import { storage as generatedStorage, constants as generatedConstants, runtimeApi as generatedRuntimeApi, calls as generatedCalls, callDescriptors } from './descriptors'
 import { DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_MAX_REQUEST_RETRIES, DEFAULT_RETRY_BACKOFF_MS, DEFAULT_MAX_RETRY_BACKOFF_MS, DEFAULT_ENDPOINT_VALIDATION_TTL_MS, DEFAULT_MAX_SUBSCRIPTION_QUEUE, DEFAULT_MAX_WS_MESSAGE_BYTES, IDEMPOTENT_RPC_METHODS, RpcRequestOptions, JsonRpcTransportOptions, RpcRequest, SubscriptionWaiter, SubscriptionState, EndpointAttempt, ActiveConnection, ConnectingAttempt, SubscriptionOptions, WebSocketLike, WebSocketConstructor, WebSocketFactory, EndpointRequest, EndpointValidator, JsonRpcError, ChainError, RequestTimeoutError, RequestAbortedError, EndpointValidationError, JsonRpcTransport, nonNegativeNumber, nonNegativeInteger, hasOwn, parseJsonRpcResponse, readResponseText, jsonRpcResponseResult, jsonRpcSubscriptionNotification, RequestSignal, delay, withRequestSignal, normalizeAbortError, throwIfAborted } from './transport'
 export { JsonRpcTransport, EndpointValidationError, RequestAbortedError, RequestTimeoutError, ChainError, JsonRpcError, EndpointValidator, EndpointRequest, WebSocketFactory, WebSocketConstructor, WebSocketLike, JsonRpcTransportOptions, RpcRequestOptions, DEFAULT_MAX_WS_MESSAGE_BYTES, DEFAULT_MAX_SUBSCRIPTION_QUEUE, DEFAULT_ENDPOINT_VALIDATION_TTL_MS, DEFAULT_MAX_RETRY_BACKOFF_MS, DEFAULT_RETRY_BACKOFF_MS, DEFAULT_MAX_REQUEST_RETRIES, DEFAULT_REQUEST_TIMEOUT_MS } from './transport'
@@ -998,7 +999,9 @@ export class BrowserChainClient {
   ): Promise<SignedExtrinsicResult> {
     const { runtime } = snapshot
     checkSigningSpec(options.expectedSpecVersion, runtime.specVersion)
-    const prepared = this.prepareCallForSigning(call, runtime, options)
+    const policy = policyForSubmitOptions(options)
+    const needsFeeCheck = policy.maxFeeRao != null
+    const prepared = this.prepareCallForSigning(call, runtime, options, !needsFeeCheck)
     const callData = prepared.callData
     const resolved = await this.resolveSigner(signer, runtime)
     const nonce = this.explicitNonce(options, 'signExtrinsic')
@@ -1024,6 +1027,23 @@ export class BrowserChainClient {
         : defaultMetadataHash
           ? metadataDigest(runtime.metadataBytes, chainInfo!)
           : null
+    if (needsFeeCheck && prepared.intent != null) {
+      const dummySignature = Buffer.alloc(resolved.cryptoType === CRYPTO_ECDSA ? 65 : 64)
+      const quoted = runtime.encodeSignedExtrinsic(callData, resolved.publicKey, dummySignature, resolved.cryptoType, {
+        era,
+        nonce,
+        tip,
+        tipAssetId,
+        metadataHashEnabled: metadataHash != null,
+      })
+      const info = await this.rpc('payment_queryInfo', [hex(quoted.bytes), snapshot.blockHash])
+      const fields = recordValue(info)
+      const partialFee = decimalAmount(fields?.partialFee ?? fields?.partial_fee)
+      if (partialFee == null) {
+        throw new ChainError('payment_queryInfo response is missing partialFee', info)
+      }
+      this.enforceIntentPolicy(prepared.intent, options, BigInt(partialFee) + tip)
+    }
     const txParams = {
       era,
       nonce,
@@ -1079,9 +1099,45 @@ export class BrowserChainClient {
   }
 
   async submit(call: CallLike, signer: SignerLike, options: SubmitOptions = {}): Promise<ExtrinsicResult> {
+    const decodeCall = callNeedsDecode(call)
+      ? await this.runtimeAt().then(r => typeof r?.decodeCall === 'function' ? (data: Uint8Array) => r.decodeCall(data) : undefined)
+      : undefined
+    const shield = inspectRawCallShielding(call, options, decodeCall)
+    validateCarrierOptions({ ...options, mevShield: shield.mevShield })
+    if (shield.mevShield) return this.submitBrowserRawShielded(call, signer, options)
     this.assertExplicitNonce(options, 'submit')
     const signed = await this.signExtrinsic(call, signer, options)
     return this.submitSigned(signed, signed.signerAddress, options)
+  }
+
+  protected async submitBrowserRawShielded(
+    call: CallLike,
+    signer: SignerLike,
+    options: SubmitOptions = {},
+  ): Promise<ExtrinsicResult> {
+    const nonce = this.explicitNonce(options, 'submit')
+    const period = options.period === undefined ? 8 : options.period
+    if (period === null || !Number.isSafeInteger(period) || period < 4 || period > 8) {
+      throw new RangeError('shielded extrinsics require a mortal era of 4 to 8 blocks')
+    }
+    const nextKey = await this.query('MevShield', 'NextKey', [], await this.blockHash())
+    if (nextKey == null) throw new ChainError('MevShield.NextKey is unavailable')
+    const publicKey = typeof nextKey === 'string'
+      ? hexToBytes(nextKey)
+      : nextKey instanceof Uint8Array
+        ? nextKey
+        : Uint8Array.from(nextKey as Iterable<number>)
+    if (publicKey.length !== 1184) throw new ChainError('MevShield.NextKey is unavailable or not an ML-KEM-768 key')
+    const inner = await this.signExtrinsic(call, signer, { ...options, nonce: nonce + 1, period })
+    const ciphertext = sealMevShieldTransaction(publicKey, inner.bytes)
+    validateShieldedCiphertextSize(ciphertext.length)
+    const carrierDesc = composeShieldCarrierDescriptor(ciphertext, options.carrierReal, options.carrierProxyType)
+    const carrier = Buffer.from(await encodeIntentCall(carrierDesc, async (pallet, fn, params) => this.composeCall(pallet, fn, params as ScaleValue)))
+    const { policy: _policy, ...carrierOptions } = options
+    const outer = await this.signExtrinsic(carrier, signer, { ...carrierOptions, nonce, period, allowRawCall: true })
+    const wait = { ...carrierOptions, waitForInclusion: options.waitForInclusion ?? true }
+    const carrierResult = await this.submitSigned(outer, outer.signerAddress, wait)
+    return followShieldedResult(carrierResult, hex(inner.hash), period, this, wait)
   }
 
   async submitSigned(
@@ -1217,7 +1273,7 @@ export class BrowserChainClient {
   ): Promise<Balance> {
     const snapshot = await this.signingSnapshot()
     const { runtime } = snapshot
-    const { callData } = this.prepareCallForSigning(call, runtime, options)
+    const { callData, intent } = this.prepareCallForSigning(call, runtime, options, false)
     const account = await this.resolveSigner(signer, runtime)
     // A zero-filled signature with the selected scheme's exact length
     // preserves the encoded length without granting the RPC signing authority.
@@ -1232,6 +1288,9 @@ export class BrowserChainClient {
     const partialFee = decimalAmount(fields?.partialFee ?? fields?.partial_fee)
     if (partialFee == null) {
       throw new ChainError('payment_queryInfo response is missing partialFee', info)
+    }
+    if (intent != null && options.policy != null) {
+      this.enforceIntentPolicy(intent, options, BigInt(partialFee))
     }
     return Balance.fromRao(partialFee)
   }
@@ -1415,9 +1474,10 @@ export class BrowserChainClient {
     call: CallLike,
     runtime: Runtime,
     options: SubmitOptions,
+    enforcePolicy = true,
   ): { callData: Buffer; intent?: IntentCall } {
     if (isIntentCall(call)) {
-      this.enforceIntentPolicy(call, options)
+      if (enforcePolicy) this.enforceIntentPolicy(call, options)
       return { callData: this.callDataWithRuntime(call, runtime), intent: call }
     }
     if (Buffer.isBuffer(call) || call instanceof Uint8Array) {
@@ -1434,16 +1494,28 @@ export class BrowserChainClient {
       op: `${pallet}.${fn}`,
       signerRole: options.rawSignerRole ?? 'coldkey',
     })
-    this.enforceIntentPolicy(intent, options)
+    if (enforcePolicy) this.enforceIntentPolicy(intent, options)
     return { callData: this.callDataWithRuntime(intent, runtime), intent }
   }
 
-  private enforceIntentPolicy(intent: IntentCall, options: SubmitOptions): void {
+  private enforceIntentPolicy(intent: IntentCall, options: SubmitOptions, feeRao?: bigint): void {
     const policy = policyForSubmitOptions(options)
-    const violations = policy.check(intent)
+    const violations = policy.check(intent, feeRao)
     if (violations.length > 0) {
       throw new ChainError(`transaction rejected by policy: ${violations.join('; ')}`)
     }
+  }
+
+  hasArchiveFallback(): boolean {
+    return false
+  }
+
+  archiveRuntimeCall<T extends ScaleValue = ScaleValue>(
+    api: Descriptor,
+    params: ScaleValue[],
+    blockHash: string,
+  ): Promise<T> {
+    return this.runtimeCall<T>(api, params, blockHash)
   }
 
   private async signingSnapshot(): Promise<SigningSnapshot> {
@@ -1907,6 +1979,18 @@ export class Client extends BrowserChainClient {
     finally { request.cleanup() }
   }
 
+  override hasArchiveFallback(): boolean {
+    return this.nodeArchiveEndpoints.length > 0
+  }
+
+  override archiveRuntimeCall<T extends ScaleValue = ScaleValue>(
+    api: Descriptor,
+    params: ScaleValue[],
+    blockHash: string,
+  ): Promise<T> {
+    return super.runtimeCall<T>(api, params, blockHash)
+  }
+
   override async runtimeCall<T extends ScaleValue = ScaleValue>(
     api: string | Descriptor,
     method?: string | ScaleValue[],
@@ -2089,16 +2173,12 @@ export class Client extends BrowserChainClient {
   }
 
   override async submit(call: CallLike, signer: SignerLike, options: SubmitOptions = {}): Promise<ExtrinsicResult> {
-    if (options.mevShield) return this.submitRawShielded(call, signer, options)
-    const rawDesc = call instanceof Uint8Array
-      ? await this.runtimeAt().then(r => typeof r?.decodeCall === 'function' ? r.decodeCall(call) : undefined)
-      : callDescriptorFromInput(call)
-    const rawCheck = hasCallIdentity(rawDesc) ? validateRawRegistrationCall(rawDesc) : { requiresShield: false }
-    if (rawCheck.requiresShield) {
-      if (options.mevShield === false) throw new ChainError('SubtensorModule.register_limit requires MEV shielding')
-      return this.submitRawShielded(call, signer, options)
-    }
-    validateCarrierOptions({ ...options, mevShield: false })
+    const decodeCall = callNeedsDecode(call)
+      ? await this.runtimeAt().then(r => typeof r?.decodeCall === 'function' ? (data: Uint8Array) => r.decodeCall(data) : undefined)
+      : undefined
+    const shield = inspectRawCallShielding(call, options, decodeCall)
+    validateCarrierOptions({ ...options, mevShield: shield.mevShield })
+    if (shield.mevShield) return this.submitRawShielded(call, signer, options)
     const submissionOptions = nativeSubmitOptions(options)
     const resolved = await this.resolveSigner(signer, await this.runtimeAt())
     const bound = bindSignerIdentity(resolved.signer, { ...resolved, address: resolved.ss58Address })
@@ -2444,27 +2524,29 @@ export class Snapshot {
 export class BalancesNamespace {
   constructor(private readonly client: ChainClient) {}
 
-  async free(address: string, block?: number | string | null): Promise<Balance> {
-    const account = await this.client.query<Record<string, ScaleValue>>(storage.System.Account, [address], block)
+  async free(address: ReadAddress, block?: number | string | null): Promise<Balance> {
+    const ss58 = await readAddress(address, 'address')
+    const account = await this.client.query<Record<string, ScaleValue>>(storage.System.Account, [ss58], block)
     const data = account?.data as Record<string, ScaleValue> | undefined
     return Balance.fromRao(String(data?.free ?? 0))
   }
 
-  get(address: string, block?: number | string | null): Promise<Balance> {
+  get(address: ReadAddress, block?: number | string | null): Promise<Balance> {
     return this.free(address, block)
   }
 
-  async getMany(addresses: string[], block?: number | string | null): Promise<Record<string, Balance>> {
-    const accounts = await this.client.queryBatch<Record<string, ScaleValue>>(storage.System.Account, addresses.map((address) => [address]), block)
+  async getMany(addresses: ReadAddress[], block?: number | string | null): Promise<Record<string, Balance>> {
+    const ss58s = await Promise.all(addresses.map(address => readAddress(address, 'address')))
+    const accounts = await this.client.queryBatch<Record<string, ScaleValue>>(storage.System.Account, ss58s.map((address) => [address]), block)
     const out: Record<string, Balance> = {}
-    addresses.forEach((address, index) => {
+    ss58s.forEach((address, index) => {
       const data = accounts[index]?.data as Record<string, ScaleValue> | undefined
       out[address] = Balance.fromRao(String(data?.free ?? 0))
     })
     return out
   }
 
-  get_many(addresses: string[], block?: number | string | null): Promise<Record<string, Balance>> {
+  get_many(addresses: ReadAddress[], block?: number | string | null): Promise<Record<string, Balance>> {
     return this.getMany(addresses, block)
   }
 
@@ -2536,7 +2618,12 @@ export class SubnetsNamespace {
     const native = await nativeRustClient(this.client)
     if (native != null) {
       const blockHash = await this.client.resolveReadBlockHash(block)
-      return await native.metagraph(netuid, blockHash) as T
+      try {
+        return await native.metagraph(netuid, blockHash) as T
+      } catch (error) {
+        if (!this.client.hasArchiveFallback() || blockHash == null || !isPrunedState(error)) throw error
+        return this.client.archiveRuntimeCall<T>(runtimeApi.SubnetInfoRuntimeApi.get_metagraph, [netuid], blockHash)
+      }
     }
     return this.client.runtime<T>(runtimeApi.SubnetInfoRuntimeApi.get_metagraph, [netuid], block)
   }
@@ -2545,7 +2632,17 @@ export class SubnetsNamespace {
     const native = await nativeRustClient(this.client)
     if (native != null) {
       const blockHash = await this.client.resolveReadBlockHash(block)
-      return await native.subnetHyperparameters(netuid, blockHash) as T
+      try {
+        return await native.subnetHyperparameters(netuid, blockHash) as T
+      } catch (error) {
+        if (!this.client.hasArchiveFallback() || blockHash == null || !isPrunedState(error)) throw error
+        const value = await this.client.archiveRuntimeCall<ScaleValue>(
+          runtimeApi.SubnetInfoRuntimeApi.get_subnet_hyperparams_v3,
+          [netuid],
+          blockHash,
+        )
+        return subnetHyperparametersFromRuntime(value) as T
+      }
     }
     const value = await this.client.runtime<ScaleValue>(
       runtimeApi.SubnetInfoRuntimeApi.get_subnet_hyperparams_v3,
@@ -2555,12 +2652,12 @@ export class SubnetsNamespace {
     return subnetHyperparametersFromRuntime(value) as T
   }
 
-  subnetHyperparameters<T = SubnetHyperparameters | null>(netuid: number, block?: number | string | null): Promise<T> {
-    return this.hyperparameters<T>(netuid, block)
+  async subnetHyperparameters(netuid: number, block?: number | string | null): Promise<Record<string, ScaleValue> | null> {
+    return dispatchRead(await scopedReadView(this.client, block), 'subnet_hyperparameters', { netuid })
   }
 
-  subnet_hyperparameters<T = SubnetHyperparameters | null>(netuid: number, block?: number | string | null): Promise<T> {
-    return this.hyperparameters<T>(netuid, block)
+  subnet_hyperparameters(netuid: number, block?: number | string | null): Promise<Record<string, ScaleValue> | null> {
+    return this.subnetHyperparameters(netuid, block)
   }
 
   async commitRevealEnabled(netuid: number, block?: number | string | null): Promise<boolean> {
@@ -2583,7 +2680,12 @@ export class NeuronsNamespace {
     const native = await nativeRustClient(this.client)
     if (native != null && lite) {
       const blockHash = await this.client.resolveReadBlockHash(block)
-      return await native.neurons(netuid, blockHash) as T
+      try {
+        return await native.neurons(netuid, blockHash) as T
+      } catch (error) {
+        if (!this.client.hasArchiveFallback() || blockHash == null || !isPrunedState(error)) throw error
+        return this.client.archiveRuntimeCall<T>(runtimeApi.NeuronInfoRuntimeApi.get_neurons_lite, [netuid], blockHash)
+      }
     }
     return this.client.runtime<T>(
       lite ? runtimeApi.NeuronInfoRuntimeApi.get_neurons_lite : runtimeApi.NeuronInfoRuntimeApi.get_neurons,
@@ -2615,34 +2717,49 @@ export interface StakePosition {
 export class StakingNamespace {
   constructor(private readonly client: ChainClient) {}
 
-  async get(coldkey: string, hotkey: string, netuid: number, block?: number | string | null): Promise<Balance> {
+  async get(coldkey: ReadAddress, hotkey: ReadAddress, netuid: number, block?: number | string | null): Promise<Balance> {
+    const [coldkeySs58, hotkeySs58] = await Promise.all([
+      readAddress(coldkey, 'coldkey_ss58'),
+      readAddress(hotkey, 'hotkey_ss58'),
+    ])
     const native = await nativeRustClient(this.client)
     if (native != null) {
       const blockHash = await this.client.resolveReadBlockHash(block)
-      return Balance.fromRao(await native.stakeRao(coldkey, hotkey, netuid, blockHash), netuid)
+      try {
+        return Balance.fromRao(await native.stakeRao(coldkeySs58, hotkeySs58, netuid, blockHash), netuid)
+      } catch (error) {
+        if (!this.client.hasArchiveFallback() || blockHash == null || !isPrunedState(error)) throw error
+        const info = await this.client.archiveRuntimeCall<Record<string, ScaleValue> | null>(
+          runtimeApi.StakeInfoRuntimeApi.get_stake_info_for_hotkey_coldkey_netuid,
+          [hotkeySs58, coldkeySs58, netuid],
+          blockHash,
+        )
+        return Balance.fromRao(String(info?.stake ?? 0), netuid)
+      }
     }
     const info = await this.client.runtime<Record<string, ScaleValue> | null>(
       runtimeApi.StakeInfoRuntimeApi.get_stake_info_for_hotkey_coldkey_netuid,
-      [hotkey, coldkey, netuid],
+      [hotkeySs58, coldkeySs58, netuid],
       block,
     )
     return Balance.fromRao(String(info?.stake ?? 0), netuid)
   }
 
-  async positions(coldkey: string, block?: number | string | null): Promise<StakePosition[]> {
-    const positions = await dispatchRead(await scopedReadView(this.client, block), 'stake_for_coldkey', { coldkey_ss58: coldkey })
+  async positions(coldkey: ReadAddress, block?: number | string | null): Promise<StakePosition[]> {
+    const coldkeySs58 = await readAddress(coldkey, 'coldkey_ss58')
+    const positions = await dispatchRead(await scopedReadView(this.client, block), 'stake_for_coldkey', { coldkey_ss58: coldkeySs58 })
     return positions.map(position => ({ ...position, isRegistered: position.is_registered }))
   }
 
-  stake(coldkey: string, hotkey: string, netuid: number, block?: number | string | null): Promise<Balance> {
+  stake(coldkey: ReadAddress, hotkey: ReadAddress, netuid: number, block?: number | string | null): Promise<Balance> {
     return this.get(coldkey, hotkey, netuid, block)
   }
 
-  stakeForColdkey(coldkey: string, block?: number | string | null): Promise<StakePosition[]> {
+  stakeForColdkey(coldkey: ReadAddress, block?: number | string | null): Promise<StakePosition[]> {
     return this.positions(coldkey, block)
   }
 
-  stake_for_coldkey(coldkey: string, block?: number | string | null): Promise<StakePosition[]> {
+  stake_for_coldkey(coldkey: ReadAddress, block?: number | string | null): Promise<StakePosition[]> {
     return this.positions(coldkey, block)
   }
 
@@ -2673,8 +2790,8 @@ export class StakingNamespace {
 
 export class SnapshotBalancesNamespace {
   constructor(private readonly snapshot: Snapshot) {}
-  get(address: string): Promise<Balance> { return this.snapshot.client.balances.get(address, this.snapshot.blockHash) }
-  getMany(addresses: string[]): Promise<Record<string, Balance>> { return this.snapshot.client.balances.getMany(addresses, this.snapshot.blockHash) }
+  get(address: ReadAddress, block?: number | string | null): Promise<Balance> { return this.snapshot.client.balances.get(address, block ?? this.snapshot.blockHash) }
+  getMany(addresses: ReadAddress[], block?: number | string | null): Promise<Record<string, Balance>> { return this.snapshot.client.balances.getMany(addresses, block ?? this.snapshot.blockHash) }
 }
 
 export class SnapshotSubnetsNamespace {
@@ -2684,20 +2801,20 @@ export class SnapshotSubnetsNamespace {
   state(netuid: number) { return dispatchRead(this.snapshot, 'subnet_state', { netuid }) }
   states() { return dispatchRead(this.snapshot, 'subnet_states') }
 
-  info(netuid: number): Promise<SubnetInfo> { return this.snapshot.client.subnets.info(netuid, this.snapshot.blockHash) }
-  all(): Promise<SubnetInfo[]> { return this.snapshot.client.subnets.all(this.snapshot.blockHash) }
-  metagraph<T extends ScaleValue = ScaleValue>(netuid: number): Promise<T> { return this.snapshot.client.subnets.metagraph<T>(netuid, this.snapshot.blockHash) }
+  info(netuid: number, block?: number | string | null): Promise<SubnetInfo> { return this.snapshot.client.subnets.info(netuid, block ?? this.snapshot.blockHash) }
+  all(block?: number | string | null): Promise<SubnetInfo[]> { return this.snapshot.client.subnets.all(block ?? this.snapshot.blockHash) }
+  metagraph<T extends ScaleValue = ScaleValue>(netuid: number, block?: number | string | null): Promise<T> { return this.snapshot.client.subnets.metagraph<T>(netuid, block ?? this.snapshot.blockHash) }
 }
 
 export class SnapshotStakingNamespace {
   constructor(private readonly snapshot: Snapshot) {}
-  get(coldkey: string, hotkey: string, netuid: number): Promise<Balance> { return this.snapshot.client.staking.get(coldkey, hotkey, netuid, this.snapshot.blockHash) }
-  positions(coldkey: string): Promise<StakePosition[]> { return this.snapshot.client.staking.positions(coldkey, this.snapshot.blockHash) }
+  get(coldkey: ReadAddress, hotkey: ReadAddress, netuid: number, block?: number | string | null): Promise<Balance> { return this.snapshot.client.staking.get(coldkey, hotkey, netuid, block ?? this.snapshot.blockHash) }
+  positions(coldkey: ReadAddress, block?: number | string | null): Promise<StakePosition[]> { return this.snapshot.client.staking.positions(coldkey, block ?? this.snapshot.blockHash) }
 }
 
 export class SnapshotNeuronsNamespace {
   constructor(private readonly snapshot: Snapshot) {}
-  all<T extends ScaleValue = ScaleValue>(netuid: number, lite = true): Promise<T> { return this.snapshot.client.neurons.all<T>(netuid, lite, this.snapshot.blockHash) }
+  all<T extends ScaleValue = ScaleValue>(netuid: number, lite = true, block?: number | string | null): Promise<T> { return this.snapshot.client.neurons.all<T>(netuid, lite, block ?? this.snapshot.blockHash) }
 }
 
 export class SubtensorClient extends Client {}
@@ -3084,9 +3201,12 @@ function decodeStorageValue<T extends ScaleValue>(
   entry: StorageEntry,
   value: unknown,
 ): T | undefined {
-  const bytes = value == null ? entry.defaultBytes : hexToBuffer(String(value))
-  if (bytes == null || bytes.length === 0) return undefined
-  return runtime.decode<T>(entry.valueType, bytes, false)
+  if (value == null) {
+    if (entry.modifier === 'Optional') return undefined
+    if (entry.defaultBytes == null) return undefined
+    return runtime.decode<T>(entry.valueType, entry.defaultBytes, false)
+  }
+  return runtime.decode<T>(entry.valueType, hexToBuffer(String(value)), false)
 }
 
 function firstProperty(value: unknown): unknown {

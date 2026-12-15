@@ -471,7 +471,7 @@ pub fn read_keypair_from_keyfile(
     deserialize_keypair_from_keyfile(&keyfile_data, password)
 }
 
-fn read_keyfile_bytes(path: &Path) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+pub fn read_keyfile_bytes(path: &Path) -> Result<Zeroizing<Vec<u8>>, CoreError> {
     let mut file = open_keyfile_for_read(path)?;
     let mut keyfile_data = Zeroizing::new(Vec::new());
     file.read_to_end(&mut keyfile_data).map_err(|error| {

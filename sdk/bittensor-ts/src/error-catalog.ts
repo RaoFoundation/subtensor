@@ -563,6 +563,8 @@ export const CUSTOM_TRANSACTION_ERRORS = {
   "25": "NonAssociatedColdKey",
   "26": "DelegateTakeTooLow",
   "27": "DelegateTakeTooHigh",
+  "220": "PqAuthorizationRequired",
+  "221": "EcFreezeRejected",
   "255": "BadRequest"
 } as const
 
@@ -652,6 +654,8 @@ export const DISPATCH_ERROR_CODES = {
   "InvalidRealAccount": "invalid_argument",
   "FailedShieldedTxParsing": "invalid_argument",
   "InvalidShieldedTxPubKeyHash": "invalid_argument",
+  "PqAuthorizationRequired": "not_authorized",
+  "EcFreezeRejected": "disabled",
   "BadRequest": "invalid_argument",
   "Payment": "insufficient_balance",
   "Future": "too_early",

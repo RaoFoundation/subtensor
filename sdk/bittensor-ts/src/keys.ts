@@ -914,7 +914,9 @@ export function legacyGetPasswordFromEnvironment(name: string): string | null {
 export const legacy_get_password_from_environment = legacyGetPasswordFromEnvironment
 
 export function legacySavePasswordToEnvironment(name: string, password: string): string {
-  return nativeCall(() => native.savePasswordToEnvironment(name, password))
+  const encoded = encodePasswordForEnvironment(name, password)
+  process.env[name] = encoded
+  return encoded
 }
 
 export const legacy_save_password_to_environment = legacySavePasswordToEnvironment

@@ -981,7 +981,6 @@ export interface NativeBinding {
   keyfileDataIsEncryptedLegacy(keyfileData: Buffer): boolean
   keyfileDataEncryptionMethod(keyfileData: Buffer): string
   getPasswordFromEnvironment(name: string): string | null | undefined
-  savePasswordToEnvironment(name: string, password: string): string
   cryptoEd25519(): number
   cryptoSr25519(): number
   defaultSs58Format(): number

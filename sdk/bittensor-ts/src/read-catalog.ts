@@ -121,10 +121,13 @@ export const READ_CATALOG = [
     "category": "Epochs & timing",
     "params": {
       "netuid": "integer",
-      "uid": "integer"
+      "uid": "integer",
+      "mechid": "integer"
     },
-    "defaults": {},
-    "summary": "Blocks since a neuron last set or committed weights on a subnet"
+    "defaults": {
+      "mechid": 0
+    },
+    "summary": "Blocks since a neuron last set or committed weights on a subnet mechanism, or None."
   },
   {
     "name": "blocks_until_next_epoch",
@@ -275,9 +278,12 @@ export const READ_CATALOG = [
     "name": "commitments",
     "category": "Identity & commitments",
     "params": {
-      "netuid": "integer"
+      "netuid": "integer",
+      "revealed_encoding": "string"
     },
-    "defaults": {},
+    "defaults": {
+      "revealed_encoding": "raw"
+    },
     "summary": "Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state."
   },
   {
@@ -1237,7 +1243,7 @@ export interface ReadParams {
   block_info: { block: number }
   block_time: {  }
   blocks_since_last_step: { netuid: number }
-  blocks_since_last_update: { netuid: number; uid: number }
+  blocks_since_last_update: { netuid: number; uid: number; mechid?: number }
   blocks_until_next_epoch: { netuid: number }
   bonds: { netuid: number; mechid?: number }
   burn: { netuid: number }
@@ -1252,7 +1258,7 @@ export interface ReadParams {
   commit_burn: { netuid: number; mechid?: number; channel?: number }
   commit_reveal_enabled: { netuid: number }
   commitment: { netuid: number; hotkey_ss58: ReadAddress }
-  commitments: { netuid: number }
+  commitments: { netuid: number; revealed_encoding?: string }
   crowdloan: { crowdloan_id: number }
   crowdloan_contributors: { crowdloan_id: number }
   crowdloans: {  }

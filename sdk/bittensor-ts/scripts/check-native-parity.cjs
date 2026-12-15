@@ -643,6 +643,8 @@ const coreCoverageAliases = new Map([
 ])
 
 const coreCoverageIntentionalCoreOnly = new Map([
+  ['keyfiles/mod.rs#read_keyfile_bytes', 'no-follow keyfile reader used internally by native keyfile loaders; raw keyfile bytes are not exposed directly to JS'],
+  ['keyfiles/mod.rs#save_password_to_environment', 'Rust std::env::set_var is unsafe to expose across multi-threaded Node workers; legacySavePasswordToEnvironment encodes via encodePasswordForEnvironment and sets process.env on the JS main thread'],
   ['keys/mldsa.rs#sign_mldsa_with_randomness', 'JS signAuthorization uses Rust system randomness; caller-supplied deterministic randomness is reserved for core offline-device and golden-vector tests'],
   ['keys/mod.rs#has_private_key', 'private-key presence is represented by Keypair.kind, not exported as a raw core method'],
   ['keys/mod.rs#private_key_bytes', 'secret key bytes must not be exportable to JavaScript'],

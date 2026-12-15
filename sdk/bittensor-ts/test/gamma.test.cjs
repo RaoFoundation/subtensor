@@ -155,7 +155,8 @@ test('deposit hotkey spends at a listed service within its current cap', async (
   const plan = await prepare('spend_gamma', args)
   assert.equal(plan.signerRole, 'hotkey')
   assert.deepEqual(plan.call.params, { netuid: 2, service: 'service', amount: 4_000_000_000n })
-  assert.deepEqual(checkIntentPolicy(plan, { maxSpendRao: 0n, allowedNetuids: [2] }), [])
+  assert.deepEqual(checkIntentPolicy(plan, { allowedNetuids: [2] }), [])
+  assert.deepEqual(checkIntentPolicy(plan, { maxSpendRao: 0n, allowedNetuids: [2] }), ['unbounded spend cannot satisfy maxSpendRao'])
   const missing = await prepare('spend_gamma', args, reader({ queries: { Services: null } }))
   assert.match(missing.violations.join(';'), /no service/)
   const capped = reader({ runtime: { get_gamma_deposit: { deposit: deposit(), spendable: 1n } } })
@@ -216,7 +217,7 @@ test('Gamma reads preserve exact balances, caps, and currency-tagged runtime quo
   let pins = 0
   const head = { at: async () => { pins++; return pinned } }
   const one = await dispatchRead(head, 'gamma_deposit', { netuid: 2, hotkey_ss58: 'hot-a' })
-  assert.deepEqual(one, { netuid: 2, hotkey: 'hot-a', coldkey: 'cold', spender: 'spender', balance_gamma: gammaFromUnits(MAX), daily_spend_cap_gamma: '0', spendable_gamma: '0' })
+  assert.deepEqual(one, { netuid: 2, hotkey: 'hot-a', coldkey: 'cold', balance_gamma: gammaFromUnits(MAX), daily_spend_cap_gamma: '0', spendable_gamma: '0' })
   assert.deepEqual(await dispatchRead(head, 'gamma_deposits', { coldkey_ss58: 'cold' }), [one])
   const quote = await dispatchRead(head, 'quote_mint_gamma', { netuid: 2, amount_tao: '9007199.254740993' })
   assert.equal(quote.alpha_burned.netuid, 2)
@@ -244,10 +245,11 @@ test('TAO price projection uses ceiling per-block rise, immediate falls, saturat
 })
 
 test('service reads identify the current owner service and render terminal-active or invalid bytes as hex', async () => {
-  const maps = { Services: [['hot-a', { url: 'https://example.test', spender: 'spender' }], ['hot-b', { url: '0x41', spender: 'spender' }], ['escape', { url: 'x\u001b[31m', spender: 'spender' }], ['format', { url: 'x\u200dy', spender: 'spender' }], ['bytes', { url: [0xff], spender: 'spender' }], ['utf8', { url: new TextEncoder().encode('https://example.test/é'), spender: 'spender' }]] }
+  const maps = { Services: [['hot-a', { url: 'https://example.test' }], ['hot-b', { url: '0x41' }], ['escape', { url: 'x\u001b[31m' }], ['format', { url: 'x\u200dy' }], ['bytes', { url: [0xff] }], ['utf8', { url: new TextEncoder().encode('https://example.test/é') }]] }
   const queries = { SubnetOwnerHotkey: 'hot-a', SubnetOwner: 'cold', Owner: 'cold' }
   const result = await dispatchRead(readView({ queries, maps }), 'services', { netuid: 2 })
   assert.equal(result['hot-a'].owner, true)
+  assert.equal('spender' in result['hot-a'], false)
   assert.equal(result['hot-b'].owner, false)
   assert.equal(result['hot-b'].url, '0x41')
   assert.equal(result.escape.url, '0x781b5b33316d')
@@ -258,28 +260,21 @@ test('service reads identify the current owner service and render terminal-activ
   assert.equal(changed['hot-a'].owner, false)
 })
 
-test('receipt data comes from actual Gamma events with execution metadata for skipped entries', async () => {
+test('receipt data comes from live GammaMinted and GammaSpent events', async () => {
   const row = (event_id, attributes) => ({ module_id: 'SubtensorModule', event_id, attributes })
-  const minted = row('GammaMinted', { netuid: 2, hotkey: 'hot-a', daily_spend_cap: 0n, alpha: 9007199254740993n, value: 10n, gamma: MAX })
-  const spent = row('GammaSpent', { netuid: 2, hotkey: 'hot-a', amount: 1n, reference: new Uint8Array(32).fill(0xab) })
-  const skipped = { event: { section: 'SubtensorModule', method: 'GammaSpendSkipped', attributes: { netuid: 3, hotkey: 'hot-b', amount: 2n, reference: ZERO_REFERENCE, reason: { Module: { index: 7, error: [195, 0, 0, 0] } } } } }
-  const result = await gammaReceiptData([minted, spent, skipped, spent], async (pallet, index) => {
-    assert.deepEqual([pallet, index], [7, 195])
-    return { name: 'SubtensorModule.GammaDepositDoesNotExist', docs: ['The deposit does not exist.'] }
-  })
-  assert.deepEqual(result.minted, { hotkey_ss58: 'hot-a', daily_spend_cap_gamma: '0', alpha_burned: '9007199.254740993', tao_value: '0.00000001', gamma: gammaFromUnits(MAX) })
+  const minted = row('GammaMinted', { netuid: 2, hotkey: 'hot-a', daily_spend_cap: 0n, alpha: 9007199254740993n, tao: 5_000_000_000n, value: 10n, gamma: MAX })
+  const spent = row('GammaSpent', { netuid: 2, hotkey: 'hot-a', service: 'svc-a', amount: 1n })
+  const result = await gammaReceiptData([minted, spent, spent])
+  assert.deepEqual(result.minted, { hotkey_ss58: 'hot-a', daily_spend_cap_gamma: '0', alpha_burned: '9007199.254740993', tao_spent: '5', tao_value: '0.00000001', gamma: gammaFromUnits(MAX) })
   assert.deepEqual(result.mints, [{ netuid: 2, ...result.minted }])
-  assert.deepEqual(result.spent, Array(2).fill({ netuid: 2, hotkey_ss58: 'hot-a', amount_gamma: '0.000000001', reference: '0x' + 'ab'.repeat(32) }))
-  assert.equal(result.skipped[0].netuid, 3)
-  assert.equal(result.skipped[0].reason, 'GammaDepositDoesNotExist')
+  assert.deepEqual(result.spent, Array(2).fill({ netuid: 2, hotkey_ss58: 'hot-a', service_hotkey_ss58: 'svc-a', amount_gamma: '0.000000001' }))
+  assert.equal('skipped' in result, false)
   assert.deepEqual(await gammaReceiptData([]), {})
   assert.deepEqual(await gammaReceiptData([{ module_id: 'Multisig', event_id: 'MultisigApproval', attributes: {} }]), {})
-  const unknown = await gammaReceiptData([skipped], async () => { throw new Error('metadata unavailable') })
-  assert.match(unknown.skipped[0].reason, /Unknown module error 7\/195/)
 })
 
 test('Gamma receipt batches preserve every mint and its subnet in execution order', async () => {
-  const mint = (netuid, gamma) => ({ module_id: 'SubtensorModule', event_id: 'GammaMinted', attributes: { netuid, hotkey: 'same-hotkey', spender: 'spender', daily_spend_cap: null, alpha: 1n, value: 2n, gamma } })
+  const mint = (netuid, gamma) => ({ module_id: 'SubtensorModule', event_id: 'GammaMinted', attributes: { netuid, hotkey: 'same-hotkey', daily_spend_cap: null, alpha: 1n, value: 2n, gamma } })
   const result = await gammaReceiptData([mint(2, 3n), mint(3, 4n), mint(2, 5n)])
   assert.equal(result.minted.gamma, '0.000000003')
   assert.deepEqual(result.mints.map(({ netuid, gamma }) => [netuid, gamma]), [[2, '0.000000003'], [3, '0.000000004'], [2, '0.000000005']])

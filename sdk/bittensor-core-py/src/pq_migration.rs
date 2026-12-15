@@ -1,10 +1,10 @@
 //! Thin bindings for bound-address PQ migration wallets.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use bittensor_core::keys::mini_secret_from_mnemonic as core_mini_secret_from_mnemonic;
 use bittensor_core::{
-    keyfiles::{decrypt_keyfile_data, encrypt_keyfile_data},
+    keyfiles::{decrypt_keyfile_data, encrypt_keyfile_data, read_keyfile_bytes},
     keys::{self, MlDsa44PqMigrationKeypair, PqMigrationKeypair, SlhPqMigrationKeypair},
     signers::{MlDsa44PqMigrationSigner, PqMigrationSigner, SlhPqMigrationSigner},
 };
@@ -255,7 +255,7 @@ impl PqMigrationKeypairPy {
         password: &str,
         bound_address: Option<&[u8]>,
     ) -> PyResult<(Self, Bound<'py, PyBytes>)> {
-        let encrypted = fs::read(path)
+        let encrypted = read_keyfile_bytes(Path::new(path))
             .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
         let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
         let expected = bound_address.map(address).transpose()?;
@@ -290,7 +290,7 @@ pub struct PqMigrationSignerPy {
 impl PqMigrationSignerPy {
     #[staticmethod]
     fn from_keyfile(path: &str, password: &str, bound_address: &[u8]) -> PyResult<Self> {
-        let encrypted = fs::read(path)
+        let encrypted = read_keyfile_bytes(Path::new(path))
             .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
         let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
         let bound_address = address(bound_address)?;
@@ -706,7 +706,7 @@ impl SlhPqMigrationKeypairPy {
         password: &str,
         bound_address: Option<&[u8]>,
     ) -> PyResult<(Self, Bound<'py, PyBytes>)> {
-        let encrypted = fs::read(path)
+        let encrypted = read_keyfile_bytes(Path::new(path))
             .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
         let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
         let (inner, address) =
@@ -725,7 +725,7 @@ pub struct SlhPqMigrationSignerPy {
 impl SlhPqMigrationSignerPy {
     #[staticmethod]
     fn from_keyfile(path: &str, password: &str, bound_address: &[u8]) -> PyResult<Self> {
-        let encrypted = fs::read(path)
+        let encrypted = read_keyfile_bytes(Path::new(path))
             .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
         let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
         let bound_address = address(bound_address)?;
@@ -854,7 +854,7 @@ impl MlDsa44PqMigrationKeypairPy {
         password: &str,
         bound_address: Option<&[u8]>,
     ) -> PyResult<(Self, Bound<'py, PyBytes>)> {
-        let encrypted = fs::read(path)
+        let encrypted = read_keyfile_bytes(Path::new(path))
             .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
         let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
         let (inner, address) = keys::ml_dsa_44_pq_keypair_from_keyfile_data(
@@ -875,7 +875,7 @@ pub struct MlDsa44PqMigrationSignerPy {
 impl MlDsa44PqMigrationSignerPy {
     #[staticmethod]
     fn from_keyfile(path: &str, password: &str, bound_address: &[u8]) -> PyResult<Self> {
-        let encrypted = fs::read(path)
+        let encrypted = read_keyfile_bytes(Path::new(path))
             .map_err(|error| pyo3::exceptions::PyIOError::new_err(error.to_string()))?;
         let plain = decrypt_keyfile_data(&encrypted, Some(password)).map_err(to_py_err)?;
         let bound_address = address(bound_address)?;

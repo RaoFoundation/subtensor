@@ -942,7 +942,7 @@ pub(crate) fn evaluate(operation: &str, input: Value) -> Result<Value> {
             .ok_or_else(|| ty("invalid financial constants"))?;
         values.extend(
             object(&json!({
-                "GAMMA_UNITS": "1000000000", "MAX_GAMMA_SPENDS": 512,
+                "GAMMA_UNITS": "1000000000",
                 "MAX_GAMMA_DEPOSITS": 64, "MAX_SERVICE_URL_BYTES": 256,
                 "ROOT_CLAIM_MAX_WORK": 256, "ROOT_CLAIM_HOTKEY_WORK": 258,
                 "ROOT_CLAIM_FEE_ALLOWANCE": 4, "MAX_AUTHORIZED_ORDERS": 8,
@@ -1146,17 +1146,24 @@ mod tests {
     }
 
     #[test]
-    fn gamma_repeated_entries_consume_one_canonical_balance_and_cap() {
-        let result = policy(
-            "gamma.spends",
-            json!({"deposits":{"id":{"balance":"100","spendable":"80","owned":true}},"spends":[{"identity":"id","hotkey":"address-a","amount":"60","reference":"0x00"},{"identity":"id","hotkey":"address-b","amount":"30","reference":"0x01"},{"identity":"id","hotkey":"address-a","amount":"20","reference":"0x02"}]}),
-        );
-        assert_eq!(result["total"], "80");
-        assert_eq!(result["skipped"].as_array().map(Vec::len), Some(1));
-        assert_eq!(
-            result["skipped"][0]["reason"],
-            "GammaDepositDailySpendCapExceeded"
-        );
+    fn gamma_arguments_require_single_service_spend_and_reject_retired_ops() {
+        assert!(evaluate(
+            "gamma.arguments",
+            json!({"op":"spend_gamma","args":{"netuid":1,"service_hotkey_ss58":"service","amount_gamma":"1"}})
+        )
+        .is_ok());
+        assert!(evaluate(
+            "gamma.arguments",
+            json!({"op":"spend_gamma","args":{"netuid":1,"amount_gamma":"1"}})
+        )
+        .is_err());
+        assert!(evaluate(
+            "gamma.arguments",
+            json!({"op":"spend_gamma","args":{"netuid":1,"service_hotkey_ss58":"service","amount_gamma":"0"}})
+        )
+        .is_err());
+        assert!(evaluate("gamma.spends", json!({})).is_err());
+        assert!(evaluate("gamma.reference", json!({"value":null})).is_err());
     }
 
     #[test]

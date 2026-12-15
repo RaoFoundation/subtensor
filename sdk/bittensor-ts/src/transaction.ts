@@ -84,6 +84,10 @@ export class Policy {
     return this.native.allowGlobal
   }
 
+  get maxFeeRao(): bigint | null {
+    return this.options.maxFeeRao == null ? null : bigintValue(this.options.maxFeeRao, 'maxFeeRao')
+  }
+
   withRawCalls(): Policy {
     return this.allowRawCalls ? this : new Policy({ ...this.options, allowRawCalls: true })
   }

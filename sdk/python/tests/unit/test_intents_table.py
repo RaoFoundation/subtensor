@@ -185,13 +185,14 @@ _STAKE_ON_7 = {"op": "add_stake", "hotkey_ss58": BOB_HOT, "netuid": 7, "amount_t
             },
         ),
         (
-            # Saved bytes may differ from the in-policy inner_args they were announced with.
+            # Saved bytes are semantically bound to inner_op/inner_args in build() via
+            # bind_saved_intent, so policy checks reflect the inner intent's spend/netuid.
             "execute_proxy_announced",
             {
                 "delegate_ss58": BOB,
                 "real_ss58": ALICE,
                 "inner_op": "add_stake",
-                "inner_args": {"hotkey_ss58": BOB_HOT, "netuid": 1, "amount_tao": 0.5},
+                "inner_args": {k: v for k, v in _STAKE_ON_7.items() if k != "op"},
                 "announced_call_data": "0x00",
             },
         ),

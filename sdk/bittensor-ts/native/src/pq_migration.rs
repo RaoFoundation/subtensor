@@ -1,9 +1,9 @@
 //! Node-API bindings for PQ migration wallets, P-384 rolling keys, SLH-DSA, ML-DSA-44,
 //! BIP39/BIP32 seed derivation, and local RISC Zero ZK migration proving.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
-use bittensor_core::keyfiles::{decrypt_keyfile_data, encrypt_keyfile_data};
+use bittensor_core::keyfiles::{decrypt_keyfile_data, encrypt_keyfile_data, read_keyfile_bytes};
 use bittensor_core::keys::{
     self, mini_secret_from_mnemonic as core_mini_secret_from_mnemonic, MlDsa44PqMigrationKeypair,
     PqMigrationKeypair, SlhPqMigrationKeypair,
@@ -218,8 +218,14 @@ impl NativePqMigrationKeypair {
 
     #[napi(factory, js_name = "fromMnemonic")]
     pub fn from_mnemonic(mnemonic: String, password: Option<String>) -> napi::Result<Self> {
+        let mnemonic = Zeroizing::new(mnemonic);
+        let password = password.map(Zeroizing::new);
         Ok(Self {
-            inner: PqMigrationKeypair::from_mnemonic(&mnemonic, password.as_deref()).napi()?,
+            inner: PqMigrationKeypair::from_mnemonic(
+                &mnemonic,
+                password.as_deref().map(String::as_str),
+            )
+            .napi()?,
         })
     }
 
@@ -236,7 +242,8 @@ impl NativePqMigrationKeypair {
         password: String,
         bound_address: Option<Buffer>,
     ) -> NapiResult<NativeLoadedPqKeypair> {
-        let encrypted = fs::read(&path).map_err(|err| napi::Error::from_reason(err.to_string()))?;
+        let password = Zeroizing::new(password);
+        let encrypted = read_keyfile_bytes(Path::new(&path)).napi()?;
         let plain = decrypt_keyfile_data(&encrypted, Some(&password)).napi()?;
         let expected = bound_address.as_deref().map(address).transpose()?;
         let (inner, addr) = keys::pq_keypair_from_keyfile_data(&plain, expected).napi()?;
@@ -308,6 +315,7 @@ impl NativePqMigrationKeypair {
         bound_address: Buffer,
         overwrite: Option<bool>,
     ) -> NapiResult<()> {
+        let password = Zeroizing::new(password);
         let plain = keys::pq_keyfile_data(&self.inner, address(&bound_address)?, 42).napi()?;
         let encrypted = encrypt_keyfile_data(&plain, &password).napi()?;
         bittensor_core::keyfiles::write_keyfile_atomic(
@@ -332,7 +340,8 @@ impl NativePqMigrationSigner {
         password: String,
         bound_address: Buffer,
     ) -> napi::Result<Self> {
-        let encrypted = fs::read(&path).map_err(|err| napi::Error::from_reason(err.to_string()))?;
+        let password = Zeroizing::new(password);
+        let encrypted = read_keyfile_bytes(Path::new(&path)).napi()?;
         let plain = decrypt_keyfile_data(&encrypted, Some(&password)).napi()?;
         let addr = address(&bound_address)?;
         let (key, _) = keys::pq_keypair_from_keyfile_data(&plain, Some(addr)).napi()?;
@@ -468,8 +477,14 @@ impl NativeSlhPqMigrationKeypair {
 
     #[napi(factory, js_name = "fromMnemonic")]
     pub fn from_mnemonic(mnemonic: String, password: Option<String>) -> napi::Result<Self> {
+        let mnemonic = Zeroizing::new(mnemonic);
+        let password = password.map(Zeroizing::new);
         Ok(Self {
-            inner: SlhPqMigrationKeypair::from_mnemonic(&mnemonic, password.as_deref()).napi()?,
+            inner: SlhPqMigrationKeypair::from_mnemonic(
+                &mnemonic,
+                password.as_deref().map(String::as_str),
+            )
+            .napi()?,
         })
     }
 
@@ -486,7 +501,8 @@ impl NativeSlhPqMigrationKeypair {
         password: String,
         bound_address: Option<Buffer>,
     ) -> NapiResult<NativeLoadedSlhPqKeypair> {
-        let encrypted = fs::read(&path).map_err(|err| napi::Error::from_reason(err.to_string()))?;
+        let password = Zeroizing::new(password);
+        let encrypted = read_keyfile_bytes(Path::new(&path)).napi()?;
         let plain = decrypt_keyfile_data(&encrypted, Some(&password)).napi()?;
         let expected = bound_address.as_deref().map(address).transpose()?;
         let (inner, addr) = keys::slh_pq_keypair_from_keyfile_data(&plain, expected).napi()?;
@@ -534,6 +550,7 @@ impl NativeSlhPqMigrationKeypair {
         bound_address: Buffer,
         overwrite: Option<bool>,
     ) -> NapiResult<()> {
+        let password = Zeroizing::new(password);
         let plain = keys::slh_pq_keyfile_data(&self.inner, address(&bound_address)?, 42).napi()?;
         let encrypted = encrypt_keyfile_data(&plain, &password).napi()?;
         bittensor_core::keyfiles::write_keyfile_atomic(
@@ -558,7 +575,8 @@ impl NativeSlhPqMigrationSigner {
         password: String,
         bound_address: Buffer,
     ) -> napi::Result<Self> {
-        let encrypted = fs::read(&path).map_err(|err| napi::Error::from_reason(err.to_string()))?;
+        let password = Zeroizing::new(password);
+        let encrypted = read_keyfile_bytes(Path::new(&path)).napi()?;
         let plain = decrypt_keyfile_data(&encrypted, Some(&password)).napi()?;
         let addr = address(&bound_address)?;
         let (key, _) = keys::slh_pq_keypair_from_keyfile_data(&plain, Some(addr)).napi()?;
@@ -620,9 +638,14 @@ impl NativeMlDsa44PqMigrationKeypair {
 
     #[napi(factory, js_name = "fromMnemonic")]
     pub fn from_mnemonic(mnemonic: String, password: Option<String>) -> napi::Result<Self> {
+        let mnemonic = Zeroizing::new(mnemonic);
+        let password = password.map(Zeroizing::new);
         Ok(Self {
-            inner: MlDsa44PqMigrationKeypair::from_mnemonic(&mnemonic, password.as_deref())
-                .napi()?,
+            inner: MlDsa44PqMigrationKeypair::from_mnemonic(
+                &mnemonic,
+                password.as_deref().map(String::as_str),
+            )
+            .napi()?,
         })
     }
 
@@ -639,7 +662,8 @@ impl NativeMlDsa44PqMigrationKeypair {
         password: String,
         bound_address: Option<Buffer>,
     ) -> NapiResult<NativeLoadedMlDsa44PqKeypair> {
-        let encrypted = fs::read(&path).map_err(|err| napi::Error::from_reason(err.to_string()))?;
+        let password = Zeroizing::new(password);
+        let encrypted = read_keyfile_bytes(Path::new(&path)).napi()?;
         let plain = decrypt_keyfile_data(&encrypted, Some(&password)).napi()?;
         let expected = bound_address.as_deref().map(address).transpose()?;
         let (inner, addr) =
@@ -688,6 +712,7 @@ impl NativeMlDsa44PqMigrationKeypair {
         bound_address: Buffer,
         overwrite: Option<bool>,
     ) -> NapiResult<()> {
+        let password = Zeroizing::new(password);
         let plain =
             keys::ml_dsa_44_pq_keyfile_data(&self.inner, address(&bound_address)?, 42).napi()?;
         let encrypted = encrypt_keyfile_data(&plain, &password).napi()?;
@@ -713,7 +738,8 @@ impl NativeMlDsa44PqMigrationSigner {
         password: String,
         bound_address: Buffer,
     ) -> napi::Result<Self> {
-        let encrypted = fs::read(&path).map_err(|err| napi::Error::from_reason(err.to_string()))?;
+        let password = Zeroizing::new(password);
+        let encrypted = read_keyfile_bytes(Path::new(&path)).napi()?;
         let plain = decrypt_keyfile_data(&encrypted, Some(&password)).napi()?;
         let addr = address(&bound_address)?;
         let (key, _) = keys::ml_dsa_44_pq_keypair_from_keyfile_data(&plain, Some(addr)).napi()?;
@@ -885,9 +911,11 @@ pub fn derive_substrate_suri_address(
     suri_path: Option<String>,
     classical_scheme: Option<u8>,
 ) -> NapiResult<Buffer> {
+    let mnemonic = Zeroizing::new(mnemonic);
+    let password = password.map(Zeroizing::new);
     keys::derive_substrate_suri_address(
         &mnemonic,
-        password.as_deref(),
+        password.as_deref().map(String::as_str),
         suri_path.as_deref().unwrap_or(""),
         classical_scheme.unwrap_or(0),
     )
@@ -902,9 +930,11 @@ pub fn derive_substrate_suri_pq_seed(
     suri_path: Option<String>,
     classical_scheme: Option<u8>,
 ) -> NapiResult<Buffer> {
+    let mnemonic = Zeroizing::new(mnemonic);
+    let password = password.map(Zeroizing::new);
     let seed = keys::derive_substrate_suri_pq_seed(
         &mnemonic,
-        password.as_deref(),
+        password.as_deref().map(String::as_str),
         suri_path.as_deref().unwrap_or(""),
         classical_scheme.unwrap_or(0),
     )
@@ -914,8 +944,13 @@ pub fn derive_substrate_suri_pq_seed(
 
 #[napi(js_name = "bip39SeedFromMnemonic")]
 pub fn bip39_seed_from_mnemonic(phrase: String, passphrase: Option<String>) -> NapiResult<Buffer> {
-    let seed =
-        keys::bip39_seed_from_mnemonic(&phrase, passphrase.as_deref().unwrap_or("")).napi()?;
+    let phrase = Zeroizing::new(phrase);
+    let passphrase = passphrase.map(Zeroizing::new);
+    let seed = keys::bip39_seed_from_mnemonic(
+        &phrase,
+        passphrase.as_deref().map(String::as_str).unwrap_or(""),
+    )
+    .napi()?;
     Ok(seed.as_slice().to_vec().into())
 }
 

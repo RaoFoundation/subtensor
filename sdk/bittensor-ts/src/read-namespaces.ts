@@ -108,8 +108,8 @@ export interface StakingReadNamespace {
 export interface EpochsReadNamespace {
   blocks_since_last_step(netuid: number, block?: ReadBlock): Promise<ReadResult<'blocks_since_last_step'>>
   blocksSinceLastStep(netuid: number, block?: ReadBlock): Promise<ReadResult<'blocks_since_last_step'>>
-  blocks_since_last_update(netuid: number, uid: number, block?: ReadBlock): Promise<ReadResult<'blocks_since_last_update'>>
-  blocksSinceLastUpdate(netuid: number, uid: number, block?: ReadBlock): Promise<ReadResult<'blocks_since_last_update'>>
+  blocks_since_last_update(netuid: number, uid: number, mechid?: number, block?: ReadBlock): Promise<ReadResult<'blocks_since_last_update'>>
+  blocksSinceLastUpdate(netuid: number, uid: number, mechid?: number, block?: ReadBlock): Promise<ReadResult<'blocks_since_last_update'>>
   blocks_until_next_epoch(netuid: number, block?: ReadBlock): Promise<ReadResult<'blocks_until_next_epoch'>>
   blocksUntilNextEpoch(netuid: number, block?: ReadBlock): Promise<ReadResult<'blocks_until_next_epoch'>>
   epoch_status(netuid: number, block?: ReadBlock): Promise<ReadResult<'epoch_status'>>
@@ -199,7 +199,7 @@ export interface IdentityReadNamespace {
   commit_burn(netuid: number, mechid?: number, channel?: number, block?: ReadBlock): Promise<ReadResult<'commit_burn'>>
   commitBurn(netuid: number, mechid?: number, channel?: number, block?: ReadBlock): Promise<ReadResult<'commit_burn'>>
   commitment(netuid: number, hotkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'commitment'>>
-  commitments(netuid: number, block?: ReadBlock): Promise<ReadResult<'commitments'>>
+  commitments(netuid: number, revealed_encoding?: string, block?: ReadBlock): Promise<ReadResult<'commitments'>>
   hotkey_identities(hotkey_ss58s: ReadAddress[], block?: ReadBlock): Promise<ReadResult<'hotkey_identities'>>
   hotkeyIdentities(hotkey_ss58s: ReadAddress[], block?: ReadBlock): Promise<ReadResult<'hotkey_identities'>>
   identity(coldkey_ss58: ReadAddress, block?: ReadBlock): Promise<ReadResult<'identity'>>

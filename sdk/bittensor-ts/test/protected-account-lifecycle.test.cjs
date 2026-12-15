@@ -53,10 +53,6 @@ async function fixture({ ready = true, setup = false } = {}) {
         state.grants = [grant(controller, 'Any', Number(intent.args.delay))]
         return success({ events: state.events })
       }
-      if (intent.op === 'announce_coldkey_swap') {
-        state.swap = [120, '0x' + backend.hash(backend.accountId(pure)).toString('hex')]
-        return success()
-      }
       if (intent.op === 'swap_coldkey_announced') { state.swap = undefined; return success() }
       return success()
     },

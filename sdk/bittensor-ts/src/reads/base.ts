@@ -37,7 +37,27 @@ export const num = (value: any): number => {
   return out
 }
 export const fixedBits = (value: any): bigint => integer(typeof value === 'object' && value !== null ? value.bits : value)
-export const fixed = (value: any, bits = 64): number => Number(fixedBits(value)) / 2 ** bits
+/** Divide two bigints without converting large inputs to IEEE-754 floats first. */
+export function bigintRatio(numerator: bigint, denominator: bigint): number {
+  if (denominator === 0n) return 0
+  const neg = (numerator < 0n) !== (denominator < 0n)
+  const n = numerator < 0n ? -numerator : numerator
+  const d = denominator < 0n ? -denominator : denominator
+  if (n === 0n) return 0
+  const scale = 18
+  const scaled = (n * (10n ** BigInt(scale))) / d
+  if (scaled === 0n) {
+    const shift = Math.max(0, d.toString(2).length - n.toString(2).length + 60)
+    const q = (n << BigInt(shift)) / d
+    const val = Number(q) * (2 ** -shift)
+    return neg ? -val : val
+  }
+  const text = scaled.toString().padStart(scale + 1, '0')
+  const val = Number(`${text.slice(0, -scale)}.${text.slice(-scale)}`)
+  return neg ? -val : val
+}
+export const raoToNumber = (rao: bigint): number => bigintRatio(rao, 1_000_000_000n)
+export const fixed = (value: any, bits = 64): number => bigintRatio(fixedBits(value), 1n << BigInt(bits))
 export const min = (a: bigint, b: bigint): bigint => a < b ? a : b
 export const max = (a: bigint, b: bigint): bigint => a > b ? a : b
 export const blockOf = (view: ReadView): number => {

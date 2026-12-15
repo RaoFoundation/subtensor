@@ -87,7 +87,6 @@ export async function subnetEmissionWeights(view: ReadView, netuid: number) {
 }
 export interface SubnetService {
   url: string
-  spender?: string
   owner: boolean
 }
 function serviceUrl(value: unknown): string {
@@ -105,7 +104,7 @@ export async function services(view: ReadView, netuid: number): Promise<Record<s
   const ownerStillOwnsHotkey = ownerHotkey != null && String(await view.query(st('Owner'), [ownerHotkey])) === String(subnetOwner)
   return Object.fromEntries(rows.map(([key, info]) => {
     const hotkey = String(keyOf(key))
-    return [hotkey, { url: serviceUrl(info.url), ...(info.spender == null ? {} : { spender: String(info.spender) }), owner: ownerStillOwnsHotkey && hotkey === String(ownerHotkey) }]
+    return [hotkey, { url: serviceUrl(info.url), owner: ownerStillOwnsHotkey && hotkey === String(ownerHotkey) }]
   }))
 }
 export const subnetReads = {

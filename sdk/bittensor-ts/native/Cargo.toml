@@ -18,14 +18,14 @@ pq-prover = ["bittensor-core/pq-prover"]
 bittensor-core = { path = "../../bittensor-core" }
 codec = { workspace = true }
 hex = "0.4.3"
-napi = { version = "3.10.3", default-features = false, features = ["napi8", "serde-json", "dyn-symbols"] }
-napi-derive = "3.5.9"
+napi = { version = "3.17.0", default-features = false, features = ["napi8", "serde-json", "dyn-symbols"] }
+napi-derive = "3.8.0"
 scale-info = { workspace = true, features = ["std", "serde"] }
 serde_json = { version = "1.0.132", features = ["arbitrary_precision"] }
 zeroize = "1"
 
 [build-dependencies]
-napi-build = "2.3.2"
+napi-build = "2.7.0"
 
 [lints]
 workspace = true

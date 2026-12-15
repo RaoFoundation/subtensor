@@ -96,7 +96,10 @@
   "module": "dist/index.mjs",
   "dependencies": {
     "ethers": "6.16.0",
-    "ws": "8.22.0"
+    "ws": "8.23.2"
+  },
+  "overrides": {
+    "ws": "8.23.2"
   },
   "browser": "dist/browser.mjs"
 }
