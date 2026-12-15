@@ -502,6 +502,15 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         );
         begin_block();
         let issued = alpha_issuance(netuid);
+        // Lift the open-interest share so util-scaled short interest stays at the floor
+        // APR: this test is about open / charge / close, not cap utilisation.
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            ShortParams {
+                max_short_share_bps: pallet_lending::params::MAX_SHORT_SHARE_BPS,
+                ..ShortParamsStore::<Runtime>::get()
+            }
+        ));
 
         open(&alice(), netuid);
 
@@ -543,7 +552,7 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         let charged = COLLATERAL - after.collateral;
         // Interest accrues on the frozen opening principal `B = max(P, floor(q × slow))`
         // (update 48), not on the sale proceeds alone. Default 18% a year for the blocks
-        // since the open.
+        // since the open (util-scaling is a no-op under the full share above).
         let on_base = (u128::from(view.position.opening_tao()) * 1_800 * u128::from(blocks)
             / (10_000 * 2_628_000)) as u64;
         assert!(charged > on_base * 95 / 100 && charged <= on_base);
