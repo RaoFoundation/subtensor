@@ -72,12 +72,31 @@ assert manifest == {
     ],
 }
 
+# Half the captured keys missing means durable writes are failing.
 try:
     MODULE.build_manifest([first, third], inventory, "d" * 40, 100)
 except MODULE.WarmsetError as error:
     assert "absent" in str(error)
 else:
     raise AssertionError("incomplete durable cache set was accepted")
+
+# A small absent share (lifecycle-expired hits, unstored compilations) is
+# skipped instead of failing the nightly publication.
+bulk = [f"{index:064x}" for index in range(1, 201)]
+bulk_inventory = {
+    f"{MODULE.COMPILER_PREFIX}/{MODULE.normalized_path(cache_hash)}": 5
+    for cache_hash in bulk[1:]
+}
+tolerant = MODULE.build_manifest(bulk, bulk_inventory, "d" * 40, 100)
+assert tolerant["captured_object_count"] == 199
+assert tolerant["selected_object_count"] == 199
+assert MODULE.normalized_path(bulk[0]) not in {item["path"] for item in tolerant["objects"]}
+try:
+    MODULE.build_manifest(bulk, dict(list(bulk_inventory.items())[2:]), "d" * 40, 100)
+except MODULE.WarmsetError as error:
+    assert "3 of 200" in str(error)
+else:
+    raise AssertionError("an absent share above the bound was accepted")
 
 with mock.patch.object(MODULE, "MAX_WARM_BYTES", 15):
     capped = MODULE.build_manifest([first, second], inventory, "d" * 40, 100)
