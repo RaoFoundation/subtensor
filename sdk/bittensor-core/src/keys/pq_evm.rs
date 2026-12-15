@@ -194,6 +194,42 @@ fn sign_h160_bind(
     })
 }
 
+/// Derive a 20-byte Ethereum H160 address from a compressed 33-byte secp256k1 public key.
+pub fn h160_from_compressed_public(public_key: &[u8]) -> Result<[u8; 20], CoreError> {
+    let public: [u8; 33] = public_key
+        .try_into()
+        .map_err(|_| err("compressed public key required"))?;
+    h160_from_ecdsa_public(&ecdsa::Public::from(public))
+}
+
+/// Sign an EIP-191 H160 commitment-binding message using a 32-byte secp256k1 private key.
+pub fn evm_commitment_signature_from_private_key(
+    private_key: &[u8],
+    genesis: &[u8; 32],
+    address: &[u8; 20],
+    public: &[u8],
+    key_alg: u8,
+) -> Result<[u8; 65], CoreError> {
+    if key_alg > super::KEY_ALG_ML_DSA_65
+        || (key_alg == super::KEY_ALG_ML_DSA_65 && public.len() != 1952)
+        || (key_alg == super::KEY_ALG_P384_ROLLING && public.len() != 49)
+    {
+        return Err(err(
+            "unsupported key algorithm or invalid public key length",
+        ));
+    }
+    let private: [u8; 32] = private_key
+        .try_into()
+        .map_err(|_| err("private key must be exactly 32 bytes"))?;
+    let pair =
+        ecdsa::Pair::from_seed_slice(&private).map_err(|_| err("invalid secp256k1 private key"))?;
+    if h160_from_ecdsa_public(&pair.public())? != *address {
+        return Err(err("private key does not match H160 address"));
+    }
+    let message = commitment_bind_message(genesis, address, key_alg, public)?;
+    Ok(sign_ethereum_message(&pair, &message))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
