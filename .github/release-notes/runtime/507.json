@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 507,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v507-upgrade/page.tsx",
+  "public_path": "/releases/v507-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V507 raises the runtime spec version from 506 to 507 and keeps transaction version 3. It adds no runtime calls or storage migrations. Refresh runtime metadata and rebuild signing payloads after activation."
+}
