@@ -25,11 +25,11 @@ const releases: Release[] = [
   {
     tag: 'v507',
     date: 'Proposed',
-    title: 'Runtime',
+    title: 'Runtime and Python SDK',
     summary:
       'Raises the runtime spec from 506 to 507. Lending shorts that cannot fully close at ' +
       'their end block are force-settled as a default; the overdue state and ShortOverdue ' +
-      'event are removed.',
+      'event are removed. Ships Python SDK 11.3.13 / bittensor-core 0.1.20.',
     href: '/releases/v507-upgrade',
   },
   {

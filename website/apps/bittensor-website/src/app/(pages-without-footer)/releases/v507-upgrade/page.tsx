@@ -7,7 +7,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V507 Upgrade',
   description:
-    'Runtime version 507: force-settle lending shorts at end block and remove the overdue state.',
+    'Runtime version 507 and Python SDK 11.3.13 / bittensor-core 0.1.20: force-settle lending shorts at end.',
   alternates: {canonical: '/releases/v507-upgrade'},
 };
 
@@ -51,6 +51,17 @@ export default function Page() {
             Storage version 8 drops the <code>overdue</code> field on stored shorts. A short that was
             overdue at upgrade is rewritten in place and force-settled at its next scheduled interest
             charge.
+          </p>
+        </section>
+
+        <section className={styles.section} id='python-sdk'>
+          <h2 className={styles.subtitle}>
+            Python SDK 11.3.13 and <code>bittensor-core</code> 0.1.20
+          </h2>
+          <p>
+            Bumps <code>bittensor</code> to <code>11.3.13</code> and{' '}
+            <code>bittensor-core</code> to <code>0.1.20</code> for the paired V507 release.
+            Short-position reads and the lending CLI no longer describe an overdue state.
           </p>
         </section>
       </FadeInWrapper>

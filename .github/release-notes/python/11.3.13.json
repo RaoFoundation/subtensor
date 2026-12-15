@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.13"},
+    {"name": "bittensor-core", "version": "0.1.20"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v507-upgrade/page.tsx",
+  "public_path": "/releases/v507-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.13 and bittensor-core 0.1.20 ship the paired Python SDK release for runtime spec 507. Lending short-position docs and CLI no longer describe overdue state; a short the chain cannot close in full at its end is force-settled as a default in that block."
+}
