@@ -590,6 +590,7 @@ export const storage = Object.freeze({
     ShortSlowPrice: ["Lending", "ShortSlowPrice"] as const,
     ResidualAlpha: ["Lending", "ResidualAlpha"] as const,
     ShortProceedsTotal: ["Lending", "ShortProceedsTotal"] as const,
+    ShortCapPrincipalTotal: ["Lending", "ShortCapPrincipalTotal"] as const,
     ShortLiftTotal: ["Lending", "ShortLiftTotal"] as const,
     ShortClosedCountedThisBlock: ["Lending", "ShortClosedCountedThisBlock"] as const,
     LongLiftTotal: ["Lending", "LongLiftTotal"] as const,

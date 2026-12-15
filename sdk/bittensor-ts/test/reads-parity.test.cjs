@@ -271,7 +271,8 @@ test('Node and snapshot namespaces expose snake and camel methods at the origina
 test('generated catalogs expose every metadata category and exact call parameter names', () => {
   const descriptors = require('../dist/descriptors')
   const count = catalog => Object.values(catalog).reduce((sum, value) => sum + Object.keys(value).length, 0)
-  assert.equal(count(descriptors.storage), 536)
+  assert.equal(count(descriptors.storage), 537)
+  assert.deepEqual(descriptors.storage.Lending.ShortCapPrincipalTotal, ['Lending', 'ShortCapPrincipalTotal'])
   assert.deepEqual(descriptors.storage.LimitOrders.ApprovedOrders, ['LimitOrders', 'ApprovedOrders'])
   assert.equal(descriptors.storage.LimitOrders.OrderNonces, undefined)
   for (const name of ['SubnetGammaEmission', 'PendingGammaEmission', 'UnconvertedGammaEmission', 'SubnetGammaEmissionWhitelisted']) {
