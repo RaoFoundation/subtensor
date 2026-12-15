@@ -5,10 +5,10 @@ import {Suspense} from 'react';
 import styles from '../v436-upgrade/page.module.css';
 
 export const metadata: Metadata = {
-  title: 'The V507 Upgrade',
+  title: 'The V508 Upgrade',
   description:
-    'Runtime version 507 and Python SDK 11.3.13 / bittensor-core 0.1.20: force-settle lending shorts at end.',
-  alternates: {canonical: '/releases/v507-upgrade'},
+    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end and add ProxyType::Lending.',
+  alternates: {canonical: '/releases/v508-upgrade'},
 };
 
 export default function Page() {
@@ -16,13 +16,13 @@ export default function Page() {
     <Suspense fallback={<div style={{minHeight: '100vh', backgroundColor: 'white'}} />}>
       <FadeInWrapper className={styles.page_container}>
         <section className={styles.title_section}>
-          <h1 className={styles.paper_title}>The V507 Upgrade</h1>
+          <h1 className={styles.paper_title}>The V508 Upgrade</h1>
         </section>
 
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>Runtime compatibility</h2>
           <p>
-            V507 raises <code>spec_version</code> from <strong>506</strong> to <strong>507</strong>.
+            V508 raises <code>spec_version</code> from <strong>507</strong> to <strong>508</strong>.
             The <code>transaction_version</code> stays at <strong>3</strong>.
           </p>
           <p>
@@ -31,8 +31,8 @@ export default function Page() {
           </p>
           <p>
             See the{' '}
-            <Link className={styles.inline_link} href='/releases/v506-upgrade'>
-              V506 release notes
+            <Link className={styles.inline_link} href='/releases/v507-upgrade'>
+              V507 release notes
             </Link>{' '}
             for the prior release.
           </p>
@@ -54,14 +54,31 @@ export default function Page() {
           </p>
         </section>
 
-        <section className={styles.section} id='python-sdk'>
+        <section className={styles.section} id='lending-proxy'>
           <h2 className={styles.subtitle}>
-            Python SDK 11.3.13 and <code>bittensor-core</code> 0.1.20
+            <code>ProxyType::Lending</code>
           </h2>
           <p>
-            Bumps <code>bittensor</code> to <code>11.3.13</code> and{' '}
-            <code>bittensor-core</code> to <code>0.1.20</code> for the paired V507 release.
-            Short-position reads and the lending CLI no longer describe an overdue state.
+            V508 adds <code>ProxyType::Lending</code> (index 23). That narrow proxy admits only the
+            six position open/close calls (<code>open_short</code>, <code>close_short</code>,{' '}
+            <code>open_long</code>, <code>close_long</code>, <code>open_buy_long</code>,{' '}
+            <code>close_buy_long</code>). It never reaches lending root admin. Broad proxies such as{' '}
+            <code>NonTransfer</code>, <code>NonCritical</code>, and <code>NonFungible</code> still
+            deny lending calls; only <code>Any</code> and <code>Lending</code> cover the grant. The
+            EVM proxy precompile accepts the same index through the existing <code>uint8</code>{' '}
+            mapping.
+          </p>
+        </section>
+
+        <section className={styles.section} id='python-sdk'>
+          <h2 className={styles.subtitle}>
+            Python SDK 11.3.14 and <code>bittensor-core</code> 0.1.21
+          </h2>
+          <p>
+            Bumps <code>bittensor</code> to <code>11.3.14</code> and{' '}
+            <code>bittensor-core</code> to <code>0.1.21</code> for the paired V508 release (after
+            Release 507&apos;s 11.3.13 / 0.1.20). Short-position reads and the lending CLI no longer
+            describe an overdue state. <code>Lending</code> is added to the proxy-type lists.
           </p>
         </section>
       </FadeInWrapper>

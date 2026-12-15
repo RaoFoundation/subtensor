@@ -1,6 +1,6 @@
 {
   "generator": "sdk/python/scripts/record_hashed_vectors.py",
-  "spec_version": 507,
+  "spec_version": 508,
   "transaction_version": 3,
   "metadata_sha256": "9dad743ff8e5c274eea9139314f5cf8350dcc563cbe3ecf92106887ea544310c",
   "wallets": [

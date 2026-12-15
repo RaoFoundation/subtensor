@@ -1,0 +1,12 @@
+{
+  "kind": "runtime",
+  "spec_version": 508,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v508-upgrade/page.tsx",
+  "public_path": "/releases/v508-upgrade",
+  "audiences": [
+    "node operators",
+    "wallets and indexers",
+    "SDK developers"
+  ],
+  "summary": "V508 raises the runtime spec version from 507 to 508 and keeps transaction version 3. Lending shorts that cannot fully close at their end block are force-settled in that block as a default; the overdue state, ShortOverdue event, and retry-at-charge path are removed. Storage version 8 migrates the position layout. Adds ProxyType::Lending (index 23) for the six open/close position calls only. Refresh runtime metadata and rebuild signing payloads after activation."
+}

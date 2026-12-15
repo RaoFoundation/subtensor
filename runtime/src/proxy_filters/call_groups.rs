@@ -240,7 +240,8 @@ call_filter_group!(
 
 // Operating lending positions. These move the principal's TAO into position custody, open
 // short exposure, or take the principal's stake as collateral and pay lifted TAO to its free
-// balance, so no restricted proxy grants them: only `Any` reaches them.
+// balance. Only `Any` and the explicit `Lending` grant reach them; broad proxies keep them
+// denied.
 call_filter_group!(
     LendingCalls,
     [
