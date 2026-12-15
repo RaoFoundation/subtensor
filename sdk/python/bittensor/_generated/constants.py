@@ -100,8 +100,6 @@ class SubtensorModule:
     AlphaLow = Item('SubtensorModule', 'AlphaLow')
     LiquidAlphaOn = Item('SubtensorModule', 'LiquidAlphaOn')
     Yuma3On = Item('SubtensorModule', 'Yuma3On')
-    InitialColdkeySwapAnnouncementDelay = Item('SubtensorModule', 'InitialColdkeySwapAnnouncementDelay')
-    InitialColdkeySwapReannouncementDelay = Item('SubtensorModule', 'InitialColdkeySwapReannouncementDelay')
     InitialDissolveNetworkScheduleDuration = Item('SubtensorModule', 'InitialDissolveNetworkScheduleDuration')
     InitialTaoWeight = Item('SubtensorModule', 'InitialTaoWeight')
     InitialEmaPriceHalvingPeriod = Item('SubtensorModule', 'InitialEmaPriceHalvingPeriod')

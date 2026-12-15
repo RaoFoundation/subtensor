@@ -870,10 +870,6 @@ pub(super) fn setup_null_epoch_benchmark<T: Config>(
     )
 }
 
-pub(super) fn runtime_call<T: Config>(call: Call<T>) -> <T as frame_system::Config>::RuntimeCall {
-    <T as Config>::RuntimeCall::from(call).into()
-}
-
 pub(super) fn setup_extension_neuron<T: Config>(netuid: NetUid, hotkey: &T::AccountId) {
     Subtensor::<T>::init_new_network(netuid, 0);
     Subtensor::<T>::set_max_allowed_uids(netuid, GLOBAL_MAX_SUBNET_COUNT);

@@ -463,12 +463,6 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             record([("hotkey", s(alice_hot.clone()))]),
         )
         .touches([0]),
-        "clear_coldkey_swap_announcement" => make(
-            SignerRole::Coldkey,
-            "SubtensorModule",
-            "clear_coldkey_swap_announcement",
-            record([]),
-        ),
         "commit_weights" => make(
             SignerRole::Hotkey,
             "SubtensorModule",
@@ -534,12 +528,6 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             let target: u16 = if current == 500 { 501 } else { 500 };
             IntentCall::set_take(&ctx.client, alice_hot.clone(), target)?
         }
-        "dispute_coldkey_swap" => make(
-            SignerRole::Coldkey,
-            "SubtensorModule",
-            "dispute_coldkey_swap",
-            record([]),
-        ),
         "dissolve_crowdloan" => crowdloan_id_call(op, "dissolve", 0),
         "evm_withdraw" => make(
             SignerRole::Coldkey,
@@ -894,13 +882,6 @@ pub fn sample_intent(ctx: &TestContext, op: &str, netuid: u16) -> Result<IntentC
             record([("destination_coldkey", s(bob_cold.clone()))]),
         )
         .spend(Spend::Unbounded)
-        .affects_all_subnets(),
-        "swap_coldkey_announced" => make(
-            SignerRole::Coldkey,
-            "SubtensorModule",
-            "swap_coldkey_announced",
-            record([("new_coldkey", s(bob_cold.clone()))]),
-        )
         .affects_all_subnets(),
         "swap_hotkey" => make(
             SignerRole::Coldkey,

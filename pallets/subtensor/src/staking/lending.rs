@@ -458,9 +458,8 @@ impl<T: Config> Pallet<T> {
     /// again, when the chain's hotkey rules allow.
     ///
     /// If they do not allow it, the stake must not land on `hotkey`: stake on an address
-    /// that is no hotkey account cannot be unstaked or moved. The address can be reserved
-    /// as the destination of a coldkey swap, the holder can be at its limit of staking
-    /// hotkeys, or the hotkey owner policy can refuse it. The stake then goes to the
+    /// that is no hotkey account cannot be unstaked or moved. The holder can be at its limit
+    /// of staking hotkeys, or the hotkey owner policy can refuse it. The stake then goes to the
     /// subnet's owner hotkey, for the same coldkey ([`Self::lending_owner_hotkey`]). The
     /// stake does not follow the hotkey swap of the validator.
     ///

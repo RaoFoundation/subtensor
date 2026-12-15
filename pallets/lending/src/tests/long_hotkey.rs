@@ -18,9 +18,8 @@ use frame_support::{
     assert_err_ignore_postinfo, assert_noop, assert_ok, traits::Hooks, weights::Weight,
 };
 use pallet_subtensor::{
-    ColdkeySwapReannouncementDelay, CurrentDissolveCleanupStatus, Error as SubtensorError,
-    MAX_STAKING_HOTKEYS, Owner, StakingHotkeys, SubnetOwnerHotkey,
-    subnets::dissolution::DissolveCleanupPhase,
+    CurrentDissolveCleanupStatus, Error as SubtensorError, MAX_STAKING_HOTKEYS, Owner,
+    StakingHotkeys, SubnetOwnerHotkey, subnets::dissolution::DissolveCleanupPhase,
 };
 use sp_core::U256;
 use subtensor_runtime_common::{AlphaBalance, NetUid};
@@ -96,11 +95,6 @@ fn hank() -> U256 {
     U256::from(7_010)
 }
 
-/// An account that announces a coldkey swap.
-fn announcer() -> U256 {
-    U256::from(7_020)
-}
-
 /// An account that has opted out of new staking hotkeys.
 fn victim() -> U256 {
     U256::from(7_030)
@@ -141,20 +135,13 @@ fn retire_validator_hotkey() {
     assert!(!SubtensorModule::hotkey_account_exists(&validator()));
 }
 
-/// A coldkey swap is announced to `address`: for as long as the announcement lives, the
-/// address cannot become a hotkey account, of Hank or of anyone.
-///
-/// The announcement was made before PR #3397 closed `announce_coldkey_swap_v2`: it is
-/// written to storage as that call stored it. Changed with approval by Jacob 2026-12-09
-/// 19:25 UTC.
-fn reserve_as_coldkey_swap_destination(address: U256) {
-    // The reservation lives as long as its announcement may be carried out. The tests run
-    // past the short delay of the test chain, so the delay is made long.
-    ColdkeySwapReannouncementDelay::<Test>::put(1_000_000);
-    restore_v2_coldkey_swap_announcement(announcer(), address);
+/// The hotkey owner policy refuses `address`: it cannot become a hotkey account again, of
+/// Hank or of anyone.
+fn refuse_as_hotkey(address: U256) {
+    RefusedHotkeys::mutate(|refused| refused.push(address));
     assert_noop!(
         SubtensorModule::create_account_if_non_existent(&hank(), &address),
-        SubtensorError::<Test>::ColdkeySwapDestinationReserved
+        SubtensorError::<Test>::HotkeyOwnerPolicyViolation
     );
 }
 
@@ -204,13 +191,11 @@ fn set_long_params(change: impl FnOnce(&mut LongParams)) {
     assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
 }
 
-// Audit finding L1 (retired hotkey plus reservation). A hotkey swap retires the hotkey of
-// an open long, and a coldkey-swap announcement then reserves its address, so it cannot
-// become the holder's hotkey again. The collateral of the closed long must not land on
+// Audit finding L1 (retired hotkey that cannot come back). A hotkey swap retires the
+// hotkey of an open long, and the hotkey owner policy then refuses its address, so it
+// cannot become the holder's hotkey again. The collateral of the closed long must not land on
 // that address: stake there cannot be unstaked or moved (`HotKeyAccountNotExists`). It
 // goes to the owner hotkey of the subnet, and the holder can unstake it.
-// Shared helper `reserve_as_coldkey_swap_destination` changed after PR #3397:
-// approved by Jacob 2026-12-09 19:25 UTC.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked() {
@@ -224,7 +209,7 @@ fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked(
             assert_eq!(stake_on(hank(), owner, netuid), 0);
 
             retire_validator_hotkey();
-            reserve_as_coldkey_swap_destination(validator());
+            refuse_as_hotkey(validator());
             System::reset_events();
 
             assert_ok!(kind.close(hank(), netuid));
@@ -255,10 +240,8 @@ fn collateral_of_a_closed_long_on_a_retired_and_reserved_hotkey_can_be_unstaked(
 }
 
 // Audit finding L1, at the end the chain makes: the expiry of the long refunds the
-// collateral its default does not keep. With the hotkey retired and reserved, the refund
+// collateral its default does not keep. With the hotkey retired and refused, the refund
 // goes to the owner hotkey of the subnet, and the holder can unstake it.
-// Shared helper `reserve_as_coldkey_swap_destination` changed after PR #3397:
-// approved by Jacob 2026-12-09 19:25 UTC.
 // PROTECTED_REGRESSION: changes require explicit human approval.
 #[test]
 fn collateral_of_an_expired_long_on_a_retired_and_reserved_hotkey_can_be_unstaked() {
@@ -272,7 +255,7 @@ fn collateral_of_an_expired_long_on_a_retired_and_reserved_hotkey_can_be_unstake
             let expiry = Lending::long_expires_at(opened.opened_at);
 
             retire_validator_hotkey();
-            reserve_as_coldkey_swap_destination(validator());
+            refuse_as_hotkey(validator());
             run_lending_to(expiry - 1);
             assert!(kind.position(hank(), netuid).is_some());
             System::reset_events();
@@ -295,7 +278,7 @@ fn collateral_of_an_expired_long_on_a_retired_and_reserved_hotkey_can_be_unstake
     }
 }
 
-/// A retired hotkey that nothing reserves becomes the holder's hotkey again, and takes the
+/// A retired hotkey that nothing refuses becomes the holder's hotkey again, and takes the
 /// collateral: the owner hotkey is for a hotkey that cannot.
 #[test]
 fn a_retired_hotkey_that_can_be_the_holders_again_takes_the_collateral() {
@@ -345,7 +328,7 @@ fn a_long_is_not_ended_while_no_hotkey_can_take_its_collateral() {
                 let opened = kind.position(hank(), netuid).unwrap();
                 let expiry = Lending::long_expires_at(opened.opened_at);
                 retire_validator_hotkey();
-                reserve_as_coldkey_swap_destination(validator());
+                refuse_as_hotkey(validator());
                 if owner_row_missing {
                     Owner::<Test>::remove(owner);
                 } else {
@@ -417,7 +400,7 @@ fn the_owner_hotkey_is_not_put_on_the_list_of_a_holder_that_opted_out() {
             let owner = owner_hotkey(netuid);
             kind.open(hank(), netuid, validator());
             retire_validator_hotkey();
-            reserve_as_coldkey_swap_destination(validator());
+            refuse_as_hotkey(validator());
             assert_ok!(SubtensorModule::set_reject_staking_hotkey_growth(
                 RuntimeOrigin::signed(hank()),
                 true,

@@ -88,7 +88,7 @@ fn plain_transfer_fee_matches_hand_arithmetic() {
 
         let quoted = TransactionPayment::compute_fee(len, &info, TaoBalance::new(0));
         assert_eq!(quoted, TaoBalance::new(expected));
-        // Roughly 0.00008 TAO: half the 0.000166 TAO a plain transfer cost on 466.
-        assert!((70_000..=100_000).contains(&expected), "{expected} rao");
+        // Roughly 0.00007 TAO: under half the 0.000166 TAO a plain transfer cost on 466.
+        assert!((60_000..=100_000).contains(&expected), "{expected} rao");
     });
 }

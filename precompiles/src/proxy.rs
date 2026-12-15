@@ -5,7 +5,7 @@ use crate::{PrecompileExt, PrecompileHandleExt};
 use alloc::format;
 use fp_evm::{ExitError, PrecompileFailure};
 use frame_support::dispatch::{DispatchClass, DispatchInfo, GetDispatchInfo, PostDispatchInfo};
-use frame_support::traits::{Get, IsSubType};
+use frame_support::traits::Get;
 use frame_system::RawOrigin;
 use pallet_evm::{AddressMapping, PrecompileHandle};
 use pallet_subtensor_proxy as pallet_proxy;
@@ -14,9 +14,7 @@ use sp_core::{H256, U256};
 use sp_runtime::{
     DispatchError,
     codec::DecodeLimit,
-    traits::{
-        AsSystemOriginSigner, Dispatchable, SaturatedConversion, StaticLookup, UniqueSaturatedInto,
-    },
+    traits::{Dispatchable, SaturatedConversion, StaticLookup, UniqueSaturatedInto},
 };
 use sp_std::boxed::Box;
 use sp_std::convert::{TryFrom, TryInto};
@@ -31,24 +29,15 @@ where
     R: frame_system::Config
         + pallet_balances::Config
         + pallet_evm::Config
-        + pallet_subtensor::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
-    <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
-        + From<pallet_proxy::Call<R>>
+    <R as frame_system::Config>::RuntimeCall: From<pallet_proxy::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
 {
@@ -61,24 +50,15 @@ where
     R: frame_system::Config
         + pallet_balances::Config
         + pallet_evm::Config
-        + pallet_subtensor::Config
         + pallet_proxy::Config<ProxyType = ProxyType>
-        + pallet_shield::Config
-        + pallet_subtensor_proxy::Config
         + Send
         + Sync
         + scale_info::TypeInfo,
     R::AccountId: From<[u8; 32]> + Into<[u8; 32]>,
-    <R as frame_system::Config>::RuntimeOrigin: AsSystemOriginSigner<R::AccountId> + Clone,
     <R as pallet_evm::Config>::AddressMapping: AddressMapping<R::AccountId>,
-    <R as frame_system::Config>::RuntimeCall: From<pallet_subtensor::Call<R>>
-        + From<pallet_proxy::Call<R>>
+    <R as frame_system::Config>::RuntimeCall: From<pallet_proxy::Call<R>>
         + GetDispatchInfo
-        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>
-        + IsSubType<pallet_balances::Call<R>>
-        + IsSubType<pallet_subtensor::Call<R>>
-        + IsSubType<pallet_shield::Call<R>>
-        + IsSubType<pallet_subtensor_proxy::Call<R>>,
+        + Dispatchable<Info = DispatchInfo, PostInfo = PostDispatchInfo>,
     <<R as frame_system::Config>::Lookup as StaticLookup>::Source: From<R::AccountId>,
 {
     // The macro ABI-decodes both uint8[] arguments before proxy_call is entered.

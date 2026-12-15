@@ -43,7 +43,6 @@ subtensor-swap-interface.workspace = true
 pallet-crowdloan.workspace = true
 pallet-drand.workspace = true
 pallet-evm-chain-id.workspace = true
-pallet-shield.workspace = true
 pallet-scheduler.workspace = true
 pallet-timestamp.workspace = true
 
@@ -80,7 +79,6 @@ std = [
 	"pallet-subtensor-proxy/std",
 	"pallet-subtensor-swap/std",
 	"pallet-subtensor/std",
-	"pallet-shield/std",
 	"pallet-timestamp/std",
 	"precompile-utils/std",
 	"scale-info/std",
@@ -104,7 +102,6 @@ runtime-benchmarks = [
 	"pallet-evm/runtime-benchmarks",
 	"pallet-preimage/runtime-benchmarks",
 	"pallet-scheduler/runtime-benchmarks",
-	"pallet-shield/runtime-benchmarks",
 	"pallet-subtensor-swap/runtime-benchmarks",
 	"pallet-subtensor-proxy/runtime-benchmarks",
 	"pallet-subtensor/runtime-benchmarks",

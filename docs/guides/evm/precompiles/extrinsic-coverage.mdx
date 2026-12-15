@@ -16,8 +16,8 @@ interface or an explicit proposed typed replacement.
 
 | Pallet | Runtime extrinsics | Typed today | Proposed signed additions | Not exposed |
 |---|---:|---:|---:|---:|
-| `SubtensorModule` | 93 | 79 | 0 | 14 |
-| `AdminUtils` | 91 | 42 | 0 | 49 |
+| `SubtensorModule` | 85 | 74 | 0 | 11 |
+| `AdminUtils` | 89 | 42 | 0 | 47 |
 | `Balances` | 9 | 4 | 0 | 5 |
 | `Proxy` | 12 | 11 | 1 | 0 |
 | `Scheduler` | 10 | 0 | 0 | 10 |
@@ -25,7 +25,7 @@ interface or an explicit proposed typed replacement.
 | `Crowdloan` | 10 | 10 | 0 | 0 |
 | `Timestamp` | 1 | 0 | 0 | 1 |
 | `Swap` | 6 | 0 | 0 | 6 |
-| **Total** | **235** | **146** | **1** | **88** |
+| **Total** | **225** | **141** | **1** | **83** |
 
 `Typed today` counts semantic coverage, not only direct dispatch to the same
 Rust call. For example, `registerNetwork(bytes32)` covers basic subnet
@@ -45,7 +45,7 @@ Each implemented operation is listed on the page of its target precompile:
 |---|---:|
 | [Subnet](/docs/guides/evm/precompiles/subnet) | 15 |
 | [Staking V2](/docs/guides/evm/precompiles/staking-v2) | 20 |
-| [Neuron](/docs/guides/evm/precompiles/neuron) | 22 |
+| [Neuron](/docs/guides/evm/precompiles/neuron) | 17 |
 | [Alpha](/docs/guides/evm/precompiles/alpha) | 3 |
 | [Account balance](/docs/guides/evm/precompiles/account-balance) | 1 |
 | [Proxy](/docs/guides/evm/precompiles/proxy) | 4 |
@@ -63,8 +63,7 @@ must not add another SCALE-encoded `RuntimeCall` interface.
 
 | Pallet extrinsic | Reason |
 |---|---|
-| Root-only `SubtensorModule` extrinsics | `dissolve_network`, `root_dissolve_network`, `sudo_set_tx_childkey_take_rate_limit`, `sudo_set_min_childkey_take`, `sudo_set_max_childkey_take`, `set_pending_childkey_cooldown`, `reset_coldkey_swap`, `reset_coldkey_swap_keep_locked`, `sudo_set_num_root_claims`, and `sudo_set_voting_power_ema_alpha` require Root. |
-| `SubtensorModule.schedule_swap_coldkey` | Deprecated compatibility call that always returns `Deprecated`. |
+| Root-only `SubtensorModule` extrinsics | `dissolve_network`, `root_dissolve_network`, `sudo_set_tx_childkey_take_rate_limit`, `sudo_set_min_childkey_take`, `sudo_set_max_childkey_take`, `set_pending_childkey_cooldown`, `sudo_set_num_root_claims`, and `sudo_set_voting_power_ema_alpha` require Root. |
 | `SubtensorModule.feed_tao_usd_price` | Signed only by the TAO/USD price oracle account that Root sets. |
 | `SubtensorModule.faucet` | Build-feature-only development call; it is not part of the production runtime interface. |
 | `SubtensorModule.set_tempo` | Retained call-index compatibility entry point that succeeds without changing state. The real setting is exposed as `SubnetPrecompile.setTempo` through `AdminUtils.sudo_set_tempo`. |

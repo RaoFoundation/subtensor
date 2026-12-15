@@ -760,9 +760,9 @@ class TransferGamma(Intent):
     ``origin_hotkey_ss58``, to the gamma balance of ``dest_coldkey_ss58``, or
     its deposit at ``destination_hotkey_ss58``, opening one with no daily spend
     cap if there is none: only at a hotkey no other coldkey owns, and while the
-    receiver holds fewer than 32 deposits across subnets and has no coldkey swap
-    underway. The amount is at least 0.1 gamma, leaving none or at least as
-    much. A transfer that empties your deposit closes it.
+    receiver holds fewer than 32 deposits across subnets. The amount is at
+    least 0.1 gamma, leaving none or at least as much. A transfer that empties
+    your deposit closes it.
     """
 
     op = "transfer_gamma"

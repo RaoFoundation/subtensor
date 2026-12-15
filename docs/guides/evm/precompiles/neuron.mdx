@@ -58,11 +58,6 @@ calls.
 | `tryAssociateHotkey` | `SubtensorModule.try_associate_hotkey` |
 | `associateEvmKey` | `SubtensorModule.associate_evm_key` |
 | `swapColdkey` | `SubtensorModule.swap_coldkey` |
-| `announceColdkeySwap` | `SubtensorModule.announce_coldkey_swap` (closed: always fails with `Deprecated`) |
-| `announceColdkeySwapV2` | `SubtensorModule.announce_coldkey_swap_v2` (closed: always fails with `Deprecated`) |
-| `executeAnnouncedColdkeySwap` | `SubtensorModule.swap_coldkey_announced` (announcements made before the close) |
-| `disputeColdkeySwap` | `SubtensorModule.dispute_coldkey_swap` |
-| `clearColdkeySwapAnnouncement` | `SubtensorModule.clear_coldkey_swap_announcement` |
 
 Every added operation accepts a non-Root signed origin. The precompile
 dispatches the highest-level extrinsic as the mapped caller so runtime

@@ -1498,63 +1498,6 @@
     "type": "function"
   },
   {
-    "inputs": [],
-    "name": "getColdkeySwapDelays",
-    "outputs": [
-      {
-        "internalType": "uint64",
-        "name": "announcementDelay",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint64",
-        "name": "reannouncementDelay",
-        "type": "uint64"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "bytes32",
-        "name": "coldkey",
-        "type": "bytes32"
-      }
-    ],
-    "name": "getColdkeySwapStatus",
-    "outputs": [
-      {
-        "internalType": "bool",
-        "name": "hasAnnouncement",
-        "type": "bool"
-      },
-      {
-        "internalType": "uint64",
-        "name": "announcementBlock",
-        "type": "uint64"
-      },
-      {
-        "internalType": "bytes32",
-        "name": "callHash",
-        "type": "bytes32"
-      },
-      {
-        "internalType": "bool",
-        "name": "hasDispute",
-        "type": "bool"
-      },
-      {
-        "internalType": "uint64",
-        "name": "disputeBlock",
-        "type": "uint64"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
     "inputs": [
       {
         "internalType": "uint16",

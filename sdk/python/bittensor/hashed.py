@@ -32,7 +32,6 @@ _REGISTRATION_TARGETS = {
     "transfer": "dest_ss58",
     "transfer_all": "dest_ss58",
     "swap_coldkey": "new_coldkey_ss58",
-    "swap_coldkey_announced": "new_coldkey_ss58",
     "swap_hotkey": "new_hotkey_ss58",
     "burned_register": "hotkey_ss58",
     "pow_register": "hotkey_ss58",
@@ -467,10 +466,9 @@ async def with_recipient_registration(
     same sponsor authorization. No mutation or private-key access occurs here,
     so plan/dry-run has the same call and fee as submission.
 
-    Coldkey swaps already announced and fee-free PoW registration use direct
-    calls. Require the recipient's permanent registration in finalized state
-    instead of adding a batch that the lock rejects or that loses the PoW fee
-    exemption.
+    Fee-free PoW registration uses a direct call. Require the recipient's
+    permanent registration in finalized state instead of adding a batch that
+    loses the PoW fee exemption.
     Announced-proxy identities also use finalized checks: an outer batch would
     filter the guarded payment's inner batch and consume its announcement.
     """
@@ -543,11 +541,11 @@ async def with_recipient_registration(
         if kind is None or (requires_pq and kind not in ("mldsa", "derived")):
             raise ValueError("a hashed hotkey requires a registered hashed coldkey owner")
     finalized_hash = None
-    if intent.op in ("swap_coldkey_announced", "pow_register", "execute_proxy_announced"):
+    if intent.op in ("pow_register", "execute_proxy_announced"):
         operation = {
             "pow_register": "PoW registration",
             "execute_proxy_announced": "announced proxy execution",
-        }.get(intent.op, "coldkey swap")
+        }[intent.op]
         if as_calls:
             raise ValueError(f"submit the {operation} directly, not inside a batch")
         finalized_hash = await substrate.block_hash(await substrate.finalized_block_number())

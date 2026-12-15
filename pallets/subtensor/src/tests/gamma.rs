@@ -1,6 +1,5 @@
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
-use frame_support::traits::ExtendedDispatchable;
 use frame_support::weights::Weight;
 use frame_support::{BoundedVec, assert_noop, assert_ok};
 use sp_core::U256;
@@ -1778,89 +1777,6 @@ fn gamma_events_reconstruct_deposits() {
 // =============================================================================
 
 #[test]
-fn announced_coldkey_swap_blocks_its_gamma_calls_but_not_its_hotkeys_spends() {
-    new_test_ext(1).execute_with(|| {
-        let netuid = gamma_subnet();
-        let coldkey = U256::from(COLDKEY);
-        mint(netuid, COLDKEY, HOTKEY, TAO);
-        add_balance_to_coldkey_account(&coldkey, (2 * TAO).into());
-        let dispatch = |who: U256, call: SubtensorCall| {
-            <CheckColdkeySwap<Test> as ExtendedDispatchable<RuntimeCall>>::dispatch_with_extension(
-                RuntimeOrigin::signed(who),
-                RuntimeCall::SubtensorModule(call),
-            )
-            .map_err(|error| error.error)
-        };
-        let announce = |who: U256| {
-            ColdkeySwapAnnouncements::<Test>::insert(
-                who,
-                (System::block_number(), sp_core::H256::zero()),
-            );
-        };
-        let spend = || SubtensorCall::spend_gamma {
-            service: U256::from(SERVICE),
-            netuid,
-            amount: GAMMA.into(),
-        };
-        let announced = Err(Error::<Test>::ColdkeySwapAnnounced.into());
-
-        announce(coldkey);
-        for call in [
-            SubtensorCall::mint_gamma {
-                hotkey: U256::from(HOTKEY),
-                netuid,
-                amount: TAO.into(),
-                min_amount_out: GammaBalance::ZERO,
-                daily_spend_cap: None,
-            },
-            SubtensorCall::move_gamma {
-                origin_hotkey: U256::from(HOTKEY),
-                destination_hotkey: U256::from(HOTKEY + 2),
-                netuid,
-                amount: GAMMA.into(),
-            },
-            SubtensorCall::set_gamma_deposit_daily_spend_cap {
-                hotkey: U256::from(HOTKEY),
-                netuid,
-                daily_spend_cap: None,
-            },
-            SubtensorCall::deposit_gamma {
-                hotkey: U256::from(HOTKEY),
-                netuid,
-                amount: GAMMA.into(),
-                daily_spend_cap: None,
-            },
-            SubtensorCall::withdraw_gamma {
-                hotkey: U256::from(HOTKEY),
-                netuid,
-                amount: GAMMA.into(),
-            },
-            SubtensorCall::transfer_gamma {
-                destination_coldkey: U256::from(COLDKEY + 100),
-                origin_hotkey: None,
-                destination_hotkey: None,
-                netuid,
-                amount: GAMMA.into(),
-            },
-        ] {
-            assert_eq!(dispatch(coldkey, call), announced);
-        }
-
-        // Its hotkey still spends its deposit.
-        let before = deposit(netuid, HOTKEY).balance;
-        assert_ok!(dispatch(U256::from(HOTKEY), spend()));
-        assert_eq!(
-            deposit(netuid, HOTKEY).balance,
-            before.saturating_sub(GAMMA.into())
-        );
-
-        // A hotkey whose own swap is announced cannot spend.
-        announce(U256::from(HOTKEY));
-        assert_eq!(dispatch(U256::from(HOTKEY), spend()), announced);
-    });
-}
-
-#[test]
 fn hotkey_swap_moves_gamma_deposits() {
     new_test_ext(1).execute_with(|| {
         let netuid = gamma_subnet();
@@ -2520,51 +2436,8 @@ fn transfer_gamma_opens_at_most_half_of_a_coldkeys_deposits_for_it() {
     });
 }
 
-#[test]
-fn transfer_gamma_opens_no_deposit_for_a_coldkey_in_a_swap() {
-    new_test_ext(1).execute_with(|| {
-        let netuid = gamma_subnet();
-        let (alice, bob, carol) = (COLDKEY, COLDKEY + 100, COLDKEY + 200);
-        mint(netuid, alice, HOTKEY, TAO);
-        mint(netuid, bob, HOTKEY + 100, TAO);
-        assert_ok!(withdraw(netuid, alice, HOTKEY, 2 * GAMMA));
-        add_balance_to_coldkey_account(&U256::from(bob), ExistentialDeposit::get());
-        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
-            &U256::from(bob),
-            &U256::from(carol),
-        ));
-
-        // Neither the announcer nor its revealed destination gets a new deposit.
-        assert_noop!(
-            transfer(netuid, alice, bob, GAMMA, None, Some(HOTKEY + 101)),
-            Error::<Test>::ColdkeySwapAnnounced
-        );
-        assert_noop!(
-            transfer(netuid, alice, carol, GAMMA, None, Some(HOTKEY + 201)),
-            Error::<Test>::ColdkeySwapDestinationReserved
-        );
-        // What is already open, and a balance, still receive.
-        assert_ok!(transfer(
-            netuid,
-            alice,
-            bob,
-            GAMMA,
-            None,
-            Some(HOTKEY + 100)
-        ));
-        assert_ok!(transfer(netuid, alice, bob, GAMMA, None, None));
-
-        ColdkeySwapDisputes::<Test>::insert(U256::from(bob), System::block_number());
-        assert_noop!(
-            transfer(netuid, alice, bob, GAMMA, None, Some(HOTKEY + 101)),
-            Error::<Test>::ColdkeySwapDisputed
-        );
-    });
-}
-
 // Other coldkeys open at most `MAX_THIRD_PARTY_GAMMA_DEPOSITS` deposits for a coldkey, counted
-// across subnets, and a coldkey holding that many swaps, even when its swap is announced by a
-// hash that reserves no destination.
+// across subnets, and a coldkey holding that many swaps.
 #[test]
 fn a_coldkey_holding_the_most_deposits_others_can_open_still_swaps() {
     new_test_ext(1).execute_with(|| {
@@ -2602,19 +2475,11 @@ fn a_coldkey_holding_the_most_deposits_others_can_open_still_swaps() {
         );
 
         let (bob, carol) = (U256::from(bob), U256::from(carol));
-        add_balance_to_coldkey_account(&bob, ExistentialDeposit::get());
-        use sp_runtime::traits::Hash as _;
-        let hash = <Test as frame_system::Config>::Hashing::hash_of(&carol);
-        ColdkeySwapAnnouncements::<Test>::insert(
-            bob,
-            (
-                System::block_number() + crate::ColdkeySwapAnnouncementDelay::<Test>::get(),
-                hash,
-            ),
+        add_balance_to_coldkey_account(
+            &bob,
+            SubtensorModule::get_key_swap_cost() + ExistentialDeposit::get(),
         );
-        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(bob).unwrap();
-        System::set_block_number(when);
-        assert_ok!(SubtensorModule::swap_coldkey_announced(
+        assert_ok!(SubtensorModule::swap_coldkey(
             RuntimeOrigin::signed(bob),
             carol
         ));
@@ -2623,71 +2488,6 @@ fn a_coldkey_holding_the_most_deposits_others_can_open_still_swaps() {
             MAX_THIRD_PARTY_GAMMA_DEPOSITS
         );
     });
-}
-
-/// What `bob`'s swap to its reserved destination `carol` takes along: its auto-stake route,
-/// flags and lineage, and whether its lock stays perpetual. With `gamma_sent`, another coldkey
-/// sends `carol` gamma during the delay.
-fn reserved_swap_outcome(gamma_sent: bool) -> (bool, bool, bool, Option<bool>) {
-    let mut outcome = (false, false, false, None);
-    new_test_ext(1).execute_with(|| {
-        let netuid = gamma_subnet();
-        let (alice, bob, carol) = (COLDKEY, COLDKEY + 100, COLDKEY + 200);
-        mint(netuid, alice, HOTKEY, TAO);
-        assert_ok!(withdraw(netuid, alice, HOTKEY, 2 * GAMMA));
-        let (bob, carol) = (U256::from(bob), U256::from(carol));
-        let auto_stake_hotkey = U256::from(9_999);
-        AutoStakeDestination::<Test>::insert(bob, netuid, auto_stake_hotkey);
-        AutoStakeDestinationColdkeys::<Test>::insert(auto_stake_hotkey, netuid, vec![bob]);
-        AccountFlags::<Test>::insert(bob, ACCOUNT_FLAGS_REJECT_STAKING_HOTKEY_GROWTH);
-        let lock_hotkey = U256::from(OWNER_HOTKEY);
-        let lock = crate::staking::lock::LockState {
-            locked_mass: 1_000_000_000u64.into(),
-            conviction: U64F64::from_num(1_000_000_000u64),
-            last_update: SubtensorModule::get_current_block_as_u64(),
-        };
-        Lock::<Test>::insert((bob, netuid, lock_hotkey), lock.clone());
-        HotkeyLock::<Test>::insert(netuid, lock_hotkey, lock);
-        DecayingLock::<Test>::insert(bob, netuid, false);
-        add_balance_to_coldkey_account(&bob, ExistentialDeposit::get());
-        assert_ok!(SubtensorModule::seed_coldkey_swap_v2_announcement(
-            &bob, &carol
-        ));
-        if gamma_sent {
-            assert_ok!(transfer(
-                netuid,
-                alice,
-                COLDKEY + 200,
-                GAMMA / 10,
-                None,
-                None
-            ));
-        }
-        let (when, _) = ColdkeySwapAnnouncements::<Test>::get(bob).unwrap();
-        System::set_block_number(when);
-        assert_ok!(SubtensorModule::swap_coldkey_announced(
-            RuntimeOrigin::signed(bob),
-            carol
-        ));
-        outcome = (
-            AutoStakeDestination::<Test>::get(carol, netuid).is_some(),
-            AccountFlags::<Test>::contains_key(carol),
-            SubtensorModule::same_coldkey_lineage(&bob, &carol),
-            DecayingLock::<Test>::get(carol, netuid),
-        );
-    });
-    outcome
-}
-
-// A gamma balance is funds, like TAO: sending one to a reserved destination changes nothing
-// about the swap.
-#[test]
-fn gamma_sent_to_a_reserved_destination_leaves_the_swap_unchanged() {
-    assert_eq!(
-        reserved_swap_outcome(false),
-        (true, true, true, Some(false))
-    );
-    assert_eq!(reserved_swap_outcome(true), reserved_swap_outcome(false));
 }
 
 // =============================================================================

@@ -729,22 +729,6 @@ interface IStaking {
     function getColdkeyRoot(
         bytes32 coldkey
     ) external view returns (bool exists, bytes32 root);
-    function getColdkeySwapStatus(
-        bytes32 coldkey
-    )
-        external
-        view
-        returns (
-            bool hasAnnouncement,
-            uint64 announcementBlock,
-            bytes32 callHash,
-            bool hasDispute,
-            uint64 disputeBlock
-        );
-    function getColdkeySwapDelays()
-        external
-        view
-        returns (uint64 announcementDelay, uint64 reannouncementDelay);
     function getLastHotkeySwapOnSubnet(
         bytes32 coldkey,
         uint16 netuid

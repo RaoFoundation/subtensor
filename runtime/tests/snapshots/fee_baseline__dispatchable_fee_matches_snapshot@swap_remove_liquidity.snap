@@ -3,4 +3,4 @@ source: runtime/tests/fee_baseline.rs
 description: swap_remove_liquidity
 expression: fee
 ---
-42575
+27575

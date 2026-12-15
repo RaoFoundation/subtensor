@@ -205,7 +205,6 @@ _STAKE_ON_7 = {"op": "add_stake", "hotkey_ss58": BOB_HOT, "netuid": 7, "amount_t
                 "call": _STAKE_ON_7,
             },
         ),
-        ("swap_coldkey_announced", INTENT_SAMPLES["swap_coldkey_announced"]),
         ("root_register", INTENT_SAMPLES["root_register"]),
     ],
 )

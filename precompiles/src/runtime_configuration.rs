@@ -262,12 +262,9 @@ where
             <R as pallet_subtensor::Config>::InitialTxDelegateTakeRateLimit::get(),
             <R as pallet_subtensor::Config>::InitialTxChildKeyTakeRateLimit::get(),
             <R as pallet_subtensor::Config>::EvmKeyAssociateRateLimit::get(),
-            block_to_u64(
-                <R as pallet_subtensor::Config>::InitialColdkeySwapAnnouncementDelay::get(),
-            )?,
-            block_to_u64(
-                <R as pallet_subtensor::Config>::InitialColdkeySwapReannouncementDelay::get(),
-            )?,
+            // Coldkey swaps execute immediately: no announcement or reannouncement delay.
+            0_u64,
+            0_u64,
             block_to_u64(
                 <R as pallet_subtensor::Config>::InitialDissolveNetworkScheduleDuration::get(),
             )?,
@@ -615,8 +612,8 @@ mod tests {
                     <Runtime as pallet_subtensor::Config>::InitialTxDelegateTakeRateLimit::get(),
                     <Runtime as pallet_subtensor::Config>::InitialTxChildKeyTakeRateLimit::get(),
                     <Runtime as pallet_subtensor::Config>::EvmKeyAssociateRateLimit::get(),
-                    block_to_u64(<Runtime as pallet_subtensor::Config>::InitialColdkeySwapAnnouncementDelay::get()).unwrap(),
-                    block_to_u64(<Runtime as pallet_subtensor::Config>::InitialColdkeySwapReannouncementDelay::get()).unwrap(),
+                    0_u64,
+                    0_u64,
                     block_to_u64(<Runtime as pallet_subtensor::Config>::InitialDissolveNetworkScheduleDuration::get()).unwrap(),
                     <Runtime as pallet_subtensor::Config>::InitialStartCallDelay::get(),
                     <Runtime as pallet_subtensor::Config>::HotkeySwapOnSubnetInterval::get(),

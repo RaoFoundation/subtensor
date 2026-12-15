@@ -92,6 +92,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     AuthorKnown::set(true);
     OrdinaryHashes::set(false);
     HashSalt::set(0);
+    RefusedHotkeys::set(Vec::new());
     let storage = RuntimeGenesisConfig::default().build_storage().unwrap();
     let mut ext = sp_io::TestExternalities::new(storage);
     ext.execute_with(|| {
@@ -1185,28 +1186,4 @@ pub fn open_thin(who: U256, netuid: NetUid, collateral: u64) {
 /// shorts are the default.
 pub fn minted_shorts() {
     crate::ShortFunding::<Test>::put(crate::types::ShortKind::Mint);
-}
-
-/// An open V2 coldkey-swap announcement from `source` to `destination`, as the closed
-/// `announce_coldkey_swap_v2` call stored it before PR #3397: the commitment, its policy
-/// snapshot (a blank destination imports the source policies) and the destination
-/// reservation. No new announcement can be made after #3397, but one made before it can
-/// still be carried out by `swap_coldkey_announced`. Returns the first block it may be.
-pub fn restore_v2_coldkey_swap_announcement(source: U256, destination: U256) -> u64 {
-    use pallet_subtensor::{
-        ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
-        ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots,
-    };
-    use sp_runtime::traits::Hash;
-    let when = System::block_number() + ColdkeySwapAnnouncementDelay::<Test>::get();
-    let hash = <Test as frame_system::Config>::Hashing::hash_of(&(
-        b"coldkey-swap-v2-policy",
-        &destination,
-        true,
-    ));
-    ColdkeySwapAnnouncements::<Test>::insert(source, (when, hash));
-    ColdkeySwapV2PolicySnapshots::<Test>::insert(source, true);
-    ColdkeySwapDestinationReservations::<Test>::insert(destination, source);
-    ColdkeySwapReservedDestination::<Test>::insert(source, destination);
-    when
 }
