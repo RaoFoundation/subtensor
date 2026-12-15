@@ -15,11 +15,9 @@ from typing import Any
 
 from bittensor import Client, calls, constants, storage
 from bittensor.pq_migration import ss58_decode
+from bittensor.sp_core import CRYPTO_SR25519, Keypair
 
 from deploy_signer import fail, require_seed, resolve_signer, submit_and_watch
-
-# Public mainnet CI member of the 2-of-2 deployment multisig (.github/scripts/deploy/README.md).
-MAINNET_CI_ADDRESS = "5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej"
 
 
 def _proxy_type_name(raw_proxy_type: Any) -> str:
@@ -37,9 +35,14 @@ async def main() -> None:
     ws_url = sys.argv[1]
     wasm_path = sys.argv[2]
     blob_file_path = (sys.argv[3] if len(sys.argv) > 3 else "") or "./proxy_proxy_blob.hex"
-    require_seed("CI_SEED")
+    seed = require_seed("CI_SEED")
 
-    ci_address = MAINNET_CI_ADDRESS
+    # Like propose-upgrade-multisig.js: the CI account is whatever CI_SEED
+    # derives as sr25519 (keyring.addFromUri(CI_SEED).address).
+    try:
+        ci_address = Keypair.create_from_uri(seed, CRYPTO_SR25519).ss58_address
+    except Exception:
+        fail("CI_SEED is not a valid classical sr25519 seed or URI")
     print(f"CI key address (fee payer + multisig depositor): {ci_address}")
 
     async with Client(ws_url, fallback_endpoints=[], archive_endpoints=[]) as client:

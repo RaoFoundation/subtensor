@@ -19,9 +19,15 @@ member of the sudo multisig (the "triumvirate").
 
 A production runtime upgrade is gated by two nested multisigs:
 
-1. **Deployment multisig (2-of-2):** the CI key
-   (`5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej`) **+** the sudo multisig.
-   It holds a `SudoUncheckedSetCode` proxy on the chain's sudo key. CI submits
+1. **Deployment multisig (2-of-2):** the CI key (the sr25519 account the
+   `MAINNET_CI_SEED` secret derives, `5EqaWfYWgPWfXRFaM2hXbATkVGKdEJBznoyEUnVi8aGfN1bA`)
+   **+** the sudo multisig, i.e. `5CzMP6tiNjKx3YiTbuPebLHZCtuomzTPzEGvG711iemY6u2f`.
+   It holds a `SudoUncheckedSetCode` proxy on the chain's sudo key. (Mainnet's
+   sudo key also has a second `SudoUncheckedSetCode` proxy, to
+   `5HU9HB7AxqYuafiM3ec9cuLYYgMdvgKHyZX19P4wMtHgcXs9`, the multisig of
+   `5FW3gUUAnWZFTG3QWijcGV9ji3iySsuCj12TQi2eDtgGvxej` + the sudo multisig; CI
+   does not use it.) `propose-upgrade-multisig.py` does not pin a CI address:
+   like the JS it derives it from `CI_SEED` and checks the proxy on chain. CI submits
    the first of the two approvals automatically when the **Release Train**
    GitHub Action's `propose-mainnet` job runs (after devnet and testnet
    checks pass and the `mainnet` environment is approved).
