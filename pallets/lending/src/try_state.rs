@@ -294,12 +294,13 @@ impl<T: Config> Pallet<T> {
                 pos.accrual.remainder < ACCRUAL_DEN,
                 "9: accrual remainder is a rao or more"
             );
-            let base = Self::base_rate_bps(netuid, &lending);
+            let short = ShortParamsStore::<T>::get();
+            let base = Self::short_rate_bps(netuid, &lending, &short);
             let price = Self::short_interest_price(netuid);
             let rate = pos.rate_bps(base, lending.rate_cap_bps, price);
             ensure!(
                 lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
-                "9: apr <= base <= rate <= cap does not hold"
+                "9: apr <= util-scaled short rate <= rate <= cap does not hold"
             );
         }
         Ok(())

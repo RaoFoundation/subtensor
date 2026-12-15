@@ -126,6 +126,7 @@ fn a_short_expires_at_its_maximum_duration_and_closes_in_full() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         let issued = alpha_issuance(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
@@ -304,6 +305,7 @@ fn a_cut_that_makes_many_shorts_due_ends_them_all_in_the_next_block() {
 fn an_underwater_lift_funded_end_force_settles_in_that_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         let before = underwater_before_end(netuid);
         assert_eq!(before.kind, crate::types::ShortKind::Lift);
         assert!(before.lifted_tao > 0);
@@ -382,6 +384,7 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         let before = underwater_before_end(netuid);
         assert_eq!(before.kind, crate::types::ShortKind::Mint);
         assert_eq!(before.lifted_tao, 0);
@@ -581,6 +584,7 @@ fn a_closed_short_never_expires() {
 fn the_schedule_iterates_sets_in_number_order_past_byte_boundaries() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         // Opening blocks whose sets have numbers whose little-endian bytes would sort the
         // other way round: the sets 255, 256, 511, 65,535, 65,536 and 70,000.
         let sets = [255u64, 256, 511, 65_535, 65_536, 70_000];

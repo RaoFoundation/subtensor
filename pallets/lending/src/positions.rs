@@ -55,7 +55,7 @@ use crate::{
     ShortLiftTotal, ShortParamsStore, ShortProceedsTotal, SyntheticOutstanding, TotalPositions,
     math::{
         ALPHA_SUPPLY_CAP, DebtSums, Price, buy_back_with_margin, short_cover, short_interest_base,
-        short_lifted_tao, value_floor, within_share,
+        short_lifted_tao, utilisation_scaled_rate_bps, value_floor, within_share,
     },
     params::{LendingParams, ShortParams},
     pool::Pool,
@@ -175,10 +175,34 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The base rate of `netuid` under `lending`: `min(max(apr, y_short), cap)` with
-    /// `y_short` the short-side staker yield.
+    /// `y_short` the short-side staker yield. This is the floor before utilisation scaling.
     #[must_use]
     pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
         lending.base_rate_bps(Self::short_staker_yield_bps(netuid))
+    }
+
+    /// Pool TAO the short open-interest utilisation reads: `min(start-of-block, live)`,
+    /// matching the open-interest cap check's denominator when no sale is in flight.
+    #[must_use]
+    pub(crate) fn short_cap_pool_tao(netuid: NetUid) -> u64 {
+        let live = SubnetTAO::<T>::get(netuid).to_u64();
+        Self::block_start_pool(netuid)
+            .map(|pool| pool.tao.min(live))
+            .unwrap_or(live)
+    }
+
+    /// Short interest rate on `netuid` under `lending` and `short`: the utilisation-scaled
+    /// rate every open short of the subnet accrues at (before per-position stretch).
+    /// `u` uses [`Self::short_cap_counted`] and the same share/pool as the open cap check.
+    #[must_use]
+    pub fn short_rate_bps(netuid: NetUid, lending: &LendingParams, short: &ShortParams) -> u32 {
+        utilisation_scaled_rate_bps(
+            Self::base_rate_bps(netuid, lending),
+            lending.rate_cap_bps,
+            Self::short_cap_counted(netuid),
+            Self::short_cap_pool_tao(netuid),
+            short.max_short_share_bps,
+        )
     }
 
     /// The long base rate: long APR/cap and the long-side staker yield.
@@ -332,7 +356,7 @@ impl<T: Config> Pallet<T> {
             return 0;
         }
         let rate_bps = before.rate_bps(
-            Self::base_rate_bps(netuid, lending),
+            Self::short_rate_bps(netuid, lending, &ShortParamsStore::<T>::get()),
             lending.rate_cap_bps,
             Self::short_interest_price(netuid),
         );

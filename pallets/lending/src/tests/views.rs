@@ -232,17 +232,21 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
         // Interest rate stretches with ShortSlowPrice, not the live mid-block spot.
         assert_eq!(ShortSlowPrice::<Test>::get(second), Some(slow));
-        assert_eq!(view.rate_bps, pos.rate_bps(2_000, 20_000, slow));
+        let short = ShortParamsStore::<Test>::get();
+        let lending = LendingParamsStore::<Test>::get();
+        let util_second = Lending::short_rate_bps(second, &lending, &short);
+        assert_eq!(view.rate_bps, pos.rate_bps(util_second, 20_000, slow));
         assert_eq!(view.ends_from, 12 + 50_400);
 
         let all = Lending::positions_of(&alice());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], Lending::position_view(&alice(), first).unwrap());
         assert_eq!(all[1], view);
+        let util_first = Lending::short_rate_bps(first, &lending, &short);
         assert_eq!(
             all[0].rate_bps,
             position(alice(), first).unwrap().rate_bps(
-                2_000,
+                util_first,
                 20_000,
                 Lending::short_interest_price(first)
             )

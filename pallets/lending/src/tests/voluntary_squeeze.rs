@@ -309,6 +309,7 @@ fn default_emits_no_squeeze_burn() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         let first_at = short_charge_block(alice(), netuid);

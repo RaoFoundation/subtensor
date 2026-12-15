@@ -35,6 +35,7 @@ fn a_close_settles_interest_buys_back_burns_and_refunds() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         let issued = alpha_issuance(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();

@@ -247,6 +247,9 @@ fn during_a_full_pause_short_slow_price_tracks_market_changes() {
 fn existing_short_interest_reflects_slow_price_during_and_after_pause() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        // Full-pool share so util-scaling is a no-op; this test guards slow-price stretch
+        // while paused (Jacob util-scaled short rate, 2026-12-15, leaves that path alone).
+        uncap(netuid);
         open_standard(alice(), netuid);
         leave_collateral(alice(), netuid, 20 * RAO);
         step_lending(1);

@@ -55,6 +55,7 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         // The short starts from the subnet's sums at its open: it pays from the next block.
@@ -154,6 +155,7 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
 fn interest_on_a_pool_that_cannot_trade_is_burned_all_the_same() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let at = short_charge_block(alice(), netuid);
         run_lending_to(at - 1);
@@ -242,6 +244,7 @@ fn every_position_is_charged_once_in_every_window() {
 fn a_late_charge_is_one_charge_and_the_next_is_in_the_next_window() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         assert_eq!(opened.charge_by, 3_599);
@@ -310,6 +313,7 @@ fn an_interval_change_applies_from_each_position_s_next_charge() {
 fn every_charge_that_fires_runs_in_its_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         let holders: Vec<U256> = (0..10).map(trader).collect();
         for who in &holders {
             assert_ok!(Lending::open_short(
@@ -385,6 +389,8 @@ fn a_hook_that_did_not_run_for_long_charges_each_position_once() {
 fn the_rate_uses_short_slow_price_not_live_spot() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        // Full-pool share so util-scaling is a no-op; this test is about the stretch.
+        uncap(netuid);
         open_standard(alice(), netuid);
         // Seed ShortSlowPrice through the block hook before checking mid-block spot moves.
         step_lending(1);
@@ -464,6 +470,7 @@ fn at_the_cap_a_year_of_interest_is_twice_the_opening_tao() {
 fn a_pump_raises_short_interest_via_slow_price() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         leave_collateral(alice(), netuid, 20 * RAO);
         let at = short_charge_block(alice(), netuid);
@@ -488,6 +495,7 @@ fn a_pump_raises_short_interest_via_slow_price() {
 fn a_crush_keeps_interest_anchored_to_opening_tao() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         let opening_tao = opened.opening_tao();
@@ -524,26 +532,32 @@ fn a_crush_keeps_interest_anchored_to_opening_tao() {
 fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        // Lift the open-interest share so util-scaling adds nothing: this test is about
+        // the floor `min(max(apr, y), cap)` the util-scaled rate starts from.
+        uncap(netuid);
         open_standard(alice(), netuid);
-        let base = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
+        let floor = |netuid| Lending::base_rate_bps(netuid, &LendingParamsStore::<Test>::get());
+        let market = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
         let y = |netuid| Lending::short_staker_yield_bps(netuid);
         // No TAO on the root subnet: the root proportion is zero, the yield is zero and
-        // the base is the APR.
+        // the floor (and the market rate under a full-pool share) is the APR.
         assert_eq!(
             SubtensorModule::root_proportion(netuid),
             U96F32::from_num(0)
         );
         assert_eq!(y(netuid), 0);
-        assert_eq!(base(netuid), 2_000);
+        assert_eq!(floor(netuid), 2_000);
+        assert_eq!(market(netuid), 2_000);
 
-        // A root proportion of about 12.83%: the yield and base are 25.66%.
+        // A root proportion of about 12.83%: the yield and floor are 25.66%.
         set_root_proportion(netuid, 0.1283);
         let r = SubtensorModule::root_proportion(netuid).to_num::<f64>();
         assert!((r - 0.1283).abs() < 1e-6, "{r}");
         let yield_bps = y(netuid);
         assert_eq!(yield_bps, 2_566);
         assert_eq!(yield_bps, (2.0 * r * 10_000.0).round() as u32);
-        assert_eq!(base(netuid), 2_566);
+        assert_eq!(floor(netuid), 2_566);
+        assert_eq!(market(netuid), 2_566);
         assert_eq!(
             Lending::market_view(netuid).unwrap().staker_yield_bps,
             2_566
@@ -554,17 +568,19 @@ fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
         run_lending_to(short_charge_block(alice(), netuid));
         assert_eq!(charges()[0].2, 2_566);
         set_lending(|params| params.yield_margin_bps = 0);
-        assert_eq!(base(netuid), 2_566);
+        assert_eq!(market(netuid), 2_566);
         set_lending(|params| params.yield_margin_bps = 500);
 
-        // A root proportion of 96%: the yield and base are 192%.
+        // A root proportion of 96%: the yield and floor are 192%.
         set_root_proportion(netuid, 0.96);
         assert_eq!(y(netuid), 19_200);
-        assert_eq!(base(netuid), 19_200);
-        // Close to one the base stops at the cap.
+        assert_eq!(floor(netuid), 19_200);
+        assert_eq!(market(netuid), 19_200);
+        // Close to one the floor stops at the cap.
         set_root_proportion(netuid, 0.999);
         assert_eq!(y(netuid), 19_980);
-        assert_eq!(base(netuid), 19_980);
+        assert_eq!(floor(netuid), 19_980);
+        assert_eq!(market(netuid), 19_980);
 
         // The yield reads the root proportion and nothing else: not the emission set, not
         // the alpha outside the pool and not the last block's emission.
@@ -572,7 +588,8 @@ fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
         SubtokenEnabled::<Test>::insert(netuid, false);
         SubnetAlphaOutEmission::<Test>::insert(netuid, AlphaBalance::from(1_000 * RAO));
         assert_eq!(y(netuid), 2_566);
-        assert_eq!(base(netuid), 2_566);
+        assert_eq!(floor(netuid), 2_566);
+        assert_eq!(market(netuid), 2_566);
         assert_invariants();
     });
 }
@@ -588,6 +605,7 @@ fn with_emission_flags_off_as(kind: ShortKind, run: impl FnOnce(NetUid)) {
     new_test_ext().execute_with(|| {
         crate::ShortFunding::<Test>::put(kind);
         let netuid = lending_subnet();
+        uncap(netuid);
         SubtokenEnabled::<Test>::insert(netuid, false);
         pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
         open_standard(alice(), netuid);
@@ -710,6 +728,7 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         open_thin(alice(), netuid, RAO / 50);
         let custody_account = custody(alice(), netuid);
         // The price falls by half: the short is in the green.
@@ -867,6 +886,7 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
 fn collateral_that_exactly_pays_a_charge_does_not_default_until_the_next() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_thin(alice(), netuid, RAO);
         let first_at = short_charge_block(alice(), netuid);
         let one_charge = flat_interest(
@@ -904,6 +924,7 @@ fn collateral_that_exactly_pays_a_charge_does_not_default_until_the_next() {
 fn a_close_with_interest_above_the_collateral_pays_what_the_collateral_holds() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         // Less collateral than 1,700 blocks of interest, also at half the price.
         open_thin(alice(), netuid, RAO / 500);
         let opened = position(alice(), netuid).unwrap();

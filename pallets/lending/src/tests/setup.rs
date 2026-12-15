@@ -732,13 +732,17 @@ pub fn open_min(who: U256, netuid: NetUid, q: u64) {
     ));
 }
 
-/// Lifts the open-interest cap to the whole pool, for tests that are not about it.
+/// Lifts the open-interest cap off the books, for tests that are not about it.
+///
+/// `max_short_share_bps = u32::MAX` so the open check never binds and utilisation-scaled
+/// short interest stays at the floor base (the util addon floors to zero for ordinary
+/// test sizes).
 pub fn uncap(netuid: NetUid) {
     let _ = netuid;
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
         crate::params::ShortParams {
-            max_short_share_bps: 10_000,
+            max_short_share_bps: u32::MAX,
             ..crate::ShortParamsStore::<Test>::get()
         }
     ));

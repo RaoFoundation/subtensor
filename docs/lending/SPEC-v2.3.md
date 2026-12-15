@@ -153,15 +153,19 @@ with short `apr_bps` = **18%** and short `rate_cap_bps` = **200%** at launch. Wa
 
 Why: the base can follow the same staking-yield approximation on both sides. The APR is a floor and the cap an upper bound; with no margin and a cap that can hold the rate below the yield, this rule does not guarantee that borrowing costs more than staking earns.
 
-**Rate.** With utilisation `u = P / (C + P)` (update 47):
+**Short rate (utilisation of the open-interest cap).** Decided by Jacob on 2026-12-15 for release 508. Let `base` be the floor above. Let `u_cap` be how much of the subnet's short open-interest cap is used by open shorts, from 0 to 1: the same counted amount and the same share / pool the open's cap check uses (`ShortCapPrincipalTotal + ShortLiftTotal + ShortClosedCountedThisBlock` over `max_short_share_bps` of the pool TAO), so `u_cap = 1` exactly when no more shorts can open. The short interest rate every open short of that subnet accrues at (before per-position stretch) is:
 
-`rate = min(cap, base × max(1, u))`
+`r = base + (cap − base) × u_cap`, clamped to `cap`
 
-`P` is the short's opening TAO value: the sale proceeds locked at open. Live spot does not enter `u`. For a covered short `P ≤ C + P`, so `u ≤ 1` and the rate is the base rate. The rate is linear above `u = 1` and has no exponent parameter. The rate rule is final and has no other terms.
+Linear from the floor at empty books to `rate_cap_bps` (200% at launch) at a full cap. No kink. No new parameters or storage. Longs are unchanged: they keep `min(max(apr, y_long), long_cap)`.
+
+**Per-position stretch.** On top of `r`, a short whose mark exceeds its holdings still stretches as today (update 47 / update 48):
+
+`rate = min(cap, r × max(1, u_stretch))` with `u_stretch = q × ShortSlowPrice / (C + P)`
 
 **Accrual and charge.**
 
-* Interest accrues per block on the opening TAO value `P`, at the rate read from that block's `C`, `P` and `y` (update 47). Live spot does not enter the amount.
+* Interest accrues per block on the opening TAO value `P`, at that block's util-scaled short rate `r` (and the per-position stretch). The debt index is per subnet and re-reads `u_cap` every block, so every open short of the subnet pays the higher rate when utilisation rises, not only new positions. Live spot does not enter the amount.
 * A move of the live spot does not change the interest of a short. A pump or a crush after open leaves the charge the same.
 * It is **charged** from `C` once in every window of `charge_interval_blocks`, default **1,800 (4 times a day)**, at a random block of the window (update 34).
 * **The windows.** The chain's blocks are cut into windows of `charge_interval_blocks`, the same for every position: window `n` is the blocks `n × interval` to `(n + 1) × interval − 1`. A short is charged once in each window after the one it was opened in. After a charge, its next charge is in the next window. There is no grid of each position any more.
@@ -189,7 +193,7 @@ Why: the base can follow the same staking-yield approximation on both sides. The
 
 **How accrual is computed.** No short is visited per block.
 
-* Each subnet with open shorts has a **debt index** (`DebtIndexes[netuid]`): three running sums. Every block, `on_initialize` reads the subnet's base rate once (not the live spot), and adds one term to each sum at a unit price of one:
+* Each subnet with open shorts has a **debt index** (`DebtIndexes[netuid]`): three running sums. Every block, `on_initialize` reads the subnet's util-scaled short rate `r` once (not the live spot), and adds one term to each sum at a unit price of one:
   * `base`;
   * `base` (stretched branch);
   * `cap`.
@@ -350,7 +354,7 @@ Changing a default never rewrites a live chain's stored parameters. A fresh init
 * user calls: `open_short`, `close_short`;
 * root calls: `set_is_shorting_enabled`, `set_short_params`, `set_lending_params`, `set_short_yield_per_root_proportion` (call index 18). Call index 13, which was `set_work_budgets`, is unused (update 35).
 
-Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProceedsTotal`, cap room, short `y` as `staker_yield_bps`, short base rate, long `y` as `long_staker_yield_bps`, long base rate), `position`, `positions_of`, `quote_open_short`, `quote_close_short`.
+Runtime API views: `params`, `market(netuid)` (pool, spot, the book, `ShortProceedsTotal`, cap room, short `y` as `staker_yield_bps`, util-scaled short rate as `base_rate_bps`, long `y` as `long_staker_yield_bps`, long base rate), `position`, `positions_of`, `quote_open_short`, `quote_close_short`.
 
 **Events:**
 
@@ -559,3 +563,4 @@ These updates are applied in the sections above.
 49. **Short cap denominator: min(start-of-block unchanged, live after the op) (2026-12-14).** Approved by the repo owner. Supersedes the approach in PR #3457 (`min(start, live-before) - (P+L)`). The open-interest cap of a short is one check: numerator `B + L` (update 48), denominator the smaller of (a) start-of-block pool TAO, left unchanged, and (b) the actual live `SubnetTAO` after the funding and sale. `P` and `L` leave the live pool once; they are not also subtracted from the start snapshot. A same-block dump cannot loosen the cap past the live-after balance; a same-block inflow cannot raise it past the start snapshot. `market_view.cap_room` for a lift-funded next open solves `total + 2p <= share * (T - 2p)` as a live-after estimate (was `T - p`).
 50. **`ShortSlowPrice` updates every block even while lending is paused (2026-12-14).** Auditor Maciej finding 6, approved by the repo owner: step `ShortSlowPrice` once per block for every active trading subnet (non-root, not dissolving), independent of the three lending switches and of open position counts. New opens stay switch-gated; deregistration handling is unchanged. Separate from the continuous dereg settlement averages. No storage-version bump and no data migration: the first always-on hook visit seeds a missing entry from live spot; an existing entry keeps EMA-stepping. `spec_version` stays 505.
 51. **Force settle at end; overdue removed (2026-12-15).** Decided by Jacob on 2026-12-15: "Just force settle them at the end block." A short the chain cannot close in full at its end is force-settled in that same block as a default (section 8): interest is charged, `P + C` buys back what it can, a minted short burns the bought alpha and writes the rest to `ResidualAlpha`, a lift-funded short returns the bought alpha and `L` to the pool, and the position is removed. There is no overdue state, no rate-cap accrual after a failed end, no retry at later charges, and no `ShortOverdue` event. A short that can close in full at its end is unchanged (`ShortExpired`, refund, squeeze burn). Storage version 8 drops the `overdue` field. An overdue short still open at upgrade is rewritten in place and force-settled at its next scheduled charge under the charge hook's weight budget (not in the upgrade itself, which would be unbounded AMM work). Longs and dissolution are unchanged. Ships with runtime `spec_version` 508.
+52. **Utilisation-scaled short interest (2026-12-15).** Decided by Jacob for release 508. Short interest uses the open-interest utilisation of the short cap: `r = base + (cap − base) × u_cap`, linear from the floor `base = min(max(apr, y_short), cap)` at empty books to `rate_cap_bps` when the cap is full (`u_cap = 1` exactly when no more shorts can open; same count and share as the open check). No kink, no new parameters or storage. The per-subnet debt index re-reads `u_cap` every block, so every open short of the subnet re-prices together; the existing per-position stretch stays on top. Longs are unchanged. `market_view.base_rate_bps` reports this util-scaled short rate. `quote_open_short` has no rate field and is unchanged.

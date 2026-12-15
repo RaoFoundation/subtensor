@@ -964,6 +964,7 @@ fn every_change_of_the_lending_parameters_applies_at_once() {
 fn a_raise_of_the_rate_is_charged_from_the_next_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         run_lending_to(901);
         assert_ok!(Lending::set_lending_params(

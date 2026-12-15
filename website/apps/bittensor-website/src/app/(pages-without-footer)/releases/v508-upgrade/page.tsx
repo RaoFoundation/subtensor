@@ -7,7 +7,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V508 Upgrade',
   description:
-    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end and add ProxyType::Lending.',
+    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, utilisation-scaled short interest, and ProxyType::Lending.',
   alternates: {canonical: '/releases/v508-upgrade'},
 };
 
@@ -51,6 +51,21 @@ export default function Page() {
             Storage version 8 drops the <code>overdue</code> field on stored shorts. A short that was
             overdue at upgrade is rewritten in place and force-settled at its next scheduled interest
             charge.
+          </p>
+        </section>
+
+        <section className={styles.section} id='short-interest-utilisation'>
+          <h2 className={styles.subtitle}>Utilisation-scaled short interest</h2>
+          <p>
+            Short interest on each subnet scales linearly with how much of that subnet&apos;s short
+            open-interest cap is in use. At empty books the rate is the existing floor (
+            <code>min(max(apr, y_short), rate_cap)</code>). At a full cap it is{' '}
+            <code>rate_cap_bps</code> (200% at launch). In between it is the linear blend. The same
+            counted amount and share the open-interest cap check uses define utilisation, so the
+            rate reaches the cap exactly when no more shorts can open. There is no kink and no new
+            parameter. The per-subnet debt index re-reads utilisation every block, so every open
+            short of that subnet pays the higher rate when utilisation rises. The existing
+            per-position stretch (debt above holdings) stays on top. Longs are unchanged.
           </p>
         </section>
 
