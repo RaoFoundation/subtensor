@@ -155,8 +155,11 @@ fn test_transfer_tao_can_reap_origin_when_amount_brings_it_below_ed() {
         assert!(total_balance(&origin).is_zero());
         assert_eq!(total_balance(&dest), amount + balance_dest);
 
-        // Issuance should not change on plain transfer.
-        assert_eq!(balances_total_issuance(), subtensor_total_issuance());
+        // Default TaoRemovalMode::Burn: the reaped dust (ed - 1) is burned, which lowers
+        // Balances issuance but leaves Subtensor TotalIssuance unchanged.
+        let dust = ed - 1.into();
+        assert_eq!(balances_total_issuance() + dust, subtensor_total_issuance());
+        assert_eq!(TotalTaoBurned::<Test>::get(), dust);
     });
 }
 
@@ -395,6 +398,12 @@ fn test_total_issuance_subtensor_matches_balances_across_tao_operations() {
         add_balance_to_coldkey_account(&a, balance);
         add_balance_to_coldkey_account(&b, balance);
 
+        // This test covers the recycle path: under TaoRemovalMode::Recycle a removal
+        // also lowers Subtensor TotalIssuance (the default Burn mode leaves it unchanged).
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
+
         assert_eq!(balances_total_issuance(), subtensor_total_issuance());
 
         assert_ok!(SubtensorModule::transfer_tao(&a, &b, 1000.into()));
@@ -497,7 +506,10 @@ fn test_transfer_tao_reaps_origin() {
         assert_eq!(Balances::total_balance(&origin), 0.into());
         assert_eq!(Balances::total_balance(&dest), amount);
         assert_eq!(balances_ti_before - balances_ti_after, 1.into());
-        assert_eq!(subtensor_ti_before - subtensor_ti_after, 1.into());
+        // Default TaoRemovalMode::Burn: the reaped dust is burned, so Subtensor
+        // TotalIssuance is unchanged and the burned counter records the dust.
+        assert_eq!(subtensor_ti_after, subtensor_ti_before);
+        assert_eq!(TotalTaoBurned::<Test>::get(), 1.into());
     });
 }
 
@@ -511,6 +523,12 @@ fn test_withdraw_tao_as_credit_reaps_origin_and_updates_subtensor_total_issuance
         let amount = TaoBalance::from(1_000);
         let balance = amount + dust;
         add_balance_to_coldkey_account(&origin, balance);
+
+        // This test covers the recycle path: under TaoRemovalMode::Recycle a removal
+        // also lowers Subtensor TotalIssuance (the default Burn mode leaves it unchanged).
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
 
         let subtensor_ti_before = subtensor_total_issuance();
         let balances_ti_before = balances_total_issuance();
@@ -538,6 +556,12 @@ fn test_order_swap_transfer_tao_reaps_origin_and_updates_subtensor_total_issuanc
         let dust = ed - 1u64.into();
         let amount = TaoBalance::from(1_000);
         add_balance_to_coldkey_account(&origin, amount + dust);
+
+        // This test covers the recycle path: under TaoRemovalMode::Recycle a removal
+        // also lowers Subtensor TotalIssuance (the default Burn mode leaves it unchanged).
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
 
         let subtensor_ti_before = subtensor_total_issuance();
         let balances_ti_before = balances_total_issuance();
