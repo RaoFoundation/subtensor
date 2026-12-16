@@ -8,6 +8,7 @@ const os = require('node:os')
 const path = require('node:path')
 
 const esbuild = require('esbuild')
+const { pythonCatalogSnapshot } = require('../test/python-catalog-snapshot.cjs')
 
 const root = path.join(__dirname, '..')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-sdk-browser-'))
@@ -51,7 +52,7 @@ function modulePath(filePath) {
   return relative.startsWith('.') ? relative : `./${relative}`
 }
 
-function browserEntry(metadataHex, mode) {
+function browserEntry(metadataHex, mode, expectedCatalogs) {
   const useCustomLoader = mode === 'custom'
   return `
 import * as sdk from ${JSON.stringify(mode === 'package' ? '@bittensor/sdk' : modulePath(path.join(root, 'dist', 'browser.mjs')))}
@@ -63,6 +64,7 @@ const mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abando
 const mode = ${JSON.stringify(mode)}
 const useCustomLoader = ${JSON.stringify(useCustomLoader)}
 const liveEndpoint = ${JSON.stringify(liveEndpoint ?? null)}
+const expectedCatalogs = ${JSON.stringify(expectedCatalogs)}
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -187,8 +189,9 @@ try {
     },
   }, { crypto: { accountId: sdk.publicKeyFromSs58, ss58Encode: sdk.ss58FromPublic, hash: sdk.blake2_256, fromDescriptor: sdk.Keypair.fromDescriptor }, reader: async () => ({}), submit: async () => { throw new Error('fee quotation must not submit') } })
   assert(await (await quoteBackend.snapshot()).fee({ pallet: 'Balances', call: 'transfer_keep_alive', params: { dest: keypair.ss58Address, value: 100n } }, keypair.ss58Address) === 1200n, 'browser funding quote remains exact')
-  assert(sdk.listReads().length === 132, 'complete read catalog available')
-  assert(sdk.listIntentTools().length === 125, 'complete intent catalog available')
+  // Expected names come from the Python read registry and intent registry (see scripts/python-catalog-snapshot.py).
+  assert(JSON.stringify(sdk.listReads().map(read => read.name).sort()) === JSON.stringify(expectedCatalogs.reads), 'complete read catalog available')
+  assert(JSON.stringify(sdk.listIntentTools().map(tool => tool.name).sort()) === JSON.stringify(expectedCatalogs.intents), 'complete intent catalog available')
   assert(typeof sdk.resolveTransactionFeePayer === 'function' && typeof sdk.serializeUnsignedTransaction === 'function', 'portable fee-payer and unsigned helpers are public browser exports')
   assert(sdk.blake2_256(new Uint8Array()).length === 32, 'WASM hash available')
   const client = new sdk.Client('local')
@@ -567,15 +570,17 @@ try {
 
 async function bundleBrowserEntry() {
   const metadataHex = goldenMetadataHex()
+  const snapshot = pythonCatalogSnapshot()
+  const expectedCatalogs = { reads: snapshot.reads, intents: snapshot.intents }
   const customEntry = path.join(tmp, 'custom-entry.js')
   const defaultEntry = path.join(tmp, 'default-entry.js')
   const packageEntry = path.join(tmp, 'package-entry.js')
   const scope = path.join(tmp, 'node_modules', '@bittensor')
   fs.mkdirSync(scope, { recursive: true })
   fs.symlinkSync(root, path.join(scope, 'sdk'), 'dir')
-  fs.writeFileSync(customEntry, browserEntry(metadataHex, 'custom'))
-  fs.writeFileSync(defaultEntry, browserEntry(metadataHex, 'default'))
-  fs.writeFileSync(packageEntry, browserEntry(metadataHex, 'package'))
+  fs.writeFileSync(customEntry, browserEntry(metadataHex, 'custom', expectedCatalogs))
+  fs.writeFileSync(defaultEntry, browserEntry(metadataHex, 'default', expectedCatalogs))
+  fs.writeFileSync(packageEntry, browserEntry(metadataHex, 'package', expectedCatalogs))
   const outdir = path.join(tmp, 'site')
   fs.mkdirSync(outdir, { recursive: true })
   await esbuild.build({
