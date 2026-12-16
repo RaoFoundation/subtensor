@@ -54,40 +54,69 @@ impl<T: Config> Pallet<T> {
     /// `None` before the subnet's start call: its slow average does not advance then.
     pub fn moving_price_step(netuid: NetUid) -> Option<U64F64> {
         let first_emission_block = FirstEmissionBlockNumber::<T>::get(netuid)?;
-        let blocks_since_start_call = U64F64::saturating_from_num({
-            // start_call records the following block as the first emission block.
-            let start_call_block = first_emission_block.saturating_sub(1);
+        let current_block = Self::get_current_block_as_u64();
+        let moving_alpha = U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get());
+        Some(Self::moving_price_step_with(
+            netuid,
+            first_emission_block,
+            current_block,
+            moving_alpha,
+        ))
+    }
 
-            Self::get_current_block_as_u64().saturating_sub(start_call_block)
-        });
+    pub fn moving_price_step_with(
+        netuid: NetUid,
+        first_emission_block: u64,
+        current_block: u64,
+        moving_alpha: U64F64,
+    ) -> U64F64 {
+        // start_call records the following block as the first emission block.
+        let start_call_block = first_emission_block.saturating_sub(1);
+        let blocks_since_start_call =
+            U64F64::saturating_from_num(current_block.saturating_sub(start_call_block));
 
         // Use halving time hyperparameter. The meaning of this parameter can be best explained under
         // the assumption of a constant price and SubnetMovingAlpha == 0.5: It is how many blocks it
         // will take in order for the distance between current EMA of price and current price to shorten
         // by half.
         let halving_time = EMAPriceHalvingBlocks::<T>::get(netuid);
-        let current_ma_unsigned = U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get());
-        Some(
-            current_ma_unsigned.saturating_mul(blocks_since_start_call.safe_div(
-                blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
-            )),
-        )
+        moving_alpha.saturating_mul(blocks_since_start_call.safe_div(
+            blocks_since_start_call.saturating_add(U64F64::saturating_from_num(halving_time)),
+        ))
     }
 
+    #[cfg(test)]
     pub fn update_moving_price(netuid: NetUid) {
-        let Some(alpha) = Self::moving_price_step(netuid) else {
+        let spot = T::SwapInterface::current_alpha_price(netuid.into());
+        Self::update_moving_price_with_spot(
+            netuid,
+            spot,
+            Self::fast_moving_price_weight(),
+            Self::get_current_block_as_u64(),
+            U64F64::saturating_from_num(SubnetMovingAlpha::<T>::get()),
+        );
+    }
+
+    pub(crate) fn update_moving_price_with_spot(
+        netuid: NetUid,
+        spot: U64F64,
+        fast_alpha: U64F64,
+        current_block: u64,
+        moving_alpha: U64F64,
+    ) {
+        let Some(first_emission_block) = FirstEmissionBlockNumber::<T>::get(netuid) else {
             // Basket price protection needs a live fast anchor even before start_call.
             // The slow emission/pruning EMA must not accumulate a pre-start history.
-            Self::update_fast_moving_price(netuid);
+            Self::update_fast_moving_price_with_spot(netuid, spot, fast_alpha);
             return;
         };
+        let alpha =
+            Self::moving_price_step_with(netuid, first_emission_block, current_block, moving_alpha);
         // Because alpha = b / (b + h), where b and h > 0, alpha < 1, so 1 - alpha > 0.
         // We can use unsigned type here: U96F32
         let one_minus_alpha: U64F64 = U64F64::saturating_from_num(1.0).saturating_sub(alpha);
-        let current_price: U64F64 = alpha.saturating_mul(U64F64::saturating_from_num(
-            T::SwapInterface::current_alpha_price(netuid.into())
-                .min(U64F64::saturating_from_num(1.0)),
-        ));
+        let current_price: U64F64 =
+            alpha.saturating_mul(spot.min(U64F64::saturating_from_num(1.0)));
         let current_moving: U64F64 = one_minus_alpha.saturating_mul(U64F64::saturating_from_num(
             Self::get_moving_alpha_price(netuid),
         ));
@@ -96,7 +125,7 @@ impl<T: Config> Pallet<T> {
             I96F32::saturating_from_num(current_price.saturating_add(current_moving));
         SubnetMovingPrice::<T>::insert(netuid, new_moving);
 
-        Self::update_fast_moving_price(netuid);
+        Self::update_fast_moving_price_with_spot(netuid, spot, fast_alpha);
     }
 
     /// Advance the fast spot-price EMA ([`SubnetFastMovingPrice`]) one block:
@@ -105,12 +134,17 @@ impl<T: Config> Pallet<T> {
     /// The first update seeds it at spot. The spot fed here is unclamped: this series
     /// anchors `swap_basket` price bounds and must track the price a pool actually trades
     /// at, above parity included (the slow EMA's 1.0 clamp is an emission concern).
+    #[cfg(test)]
     pub fn update_fast_moving_price(netuid: NetUid) {
         let spot: U64F64 = T::SwapInterface::current_alpha_price(netuid.into());
-        let next = match SubnetFastMovingPrice::<T>::get(netuid) {
+        Self::update_fast_moving_price_with_spot(netuid, spot, Self::fast_moving_price_weight());
+    }
+
+    fn update_fast_moving_price_with_spot(netuid: NetUid, spot: U64F64, alpha: U64F64) {
+        let current = SubnetFastMovingPrice::<T>::get(netuid);
+        let next = match current {
             None => spot,
             Some(fast) => {
-                let alpha = Self::fast_moving_price_weight();
                 if spot >= fast {
                     fast.saturating_add(spot.saturating_sub(fast).saturating_mul(alpha))
                 } else {
@@ -118,11 +152,13 @@ impl<T: Config> Pallet<T> {
                 }
             }
         };
-        SubnetFastMovingPrice::<T>::insert(netuid, next);
+        if current != Some(next) {
+            SubnetFastMovingPrice::<T>::insert(netuid, next);
+        }
     }
 
     /// ln 2 / H: the per-block weight that halves the distance to spot every H blocks.
-    fn fast_moving_price_weight() -> U64F64 {
+    pub(crate) fn fast_moving_price_weight() -> U64F64 {
         U64F64::saturating_from_num(core::f64::consts::LN_2).safe_div(U64F64::saturating_from_num(
             crate::BASKET_FAST_EMA_HALF_LIFE_BLOCKS.max(1),
         ))
@@ -131,17 +167,17 @@ impl<T: Config> Pallet<T> {
     /// Steps [`SubnetGammaPrice`]: down to spot at once, up toward it by
     /// [`SubnetFastMovingPrice`]'s weight of the gap, at most of itself. An unset price starts
     /// at spot.
-    pub fn update_gamma_price(netuid: NetUid) {
-        let spot: U64F64 = T::SwapInterface::current_alpha_price(netuid.into());
-        let alpha = Self::fast_moving_price_weight();
-        SubnetGammaPrice::<T>::mutate(netuid, |price| {
-            let rise = spot.saturating_sub(*price).min(*price);
-            *price = if *price == U64F64::from_num(0) {
-                spot
-            } else {
-                price.saturating_add(rise.saturating_mul(alpha)).min(spot)
-            };
-        });
+    pub(crate) fn update_gamma_price_with_spot(netuid: NetUid, spot: U64F64, alpha: U64F64) {
+        let current = SubnetGammaPrice::<T>::get(netuid);
+        let next = if current == U64F64::from_num(0) {
+            spot
+        } else {
+            let rise = spot.saturating_sub(current).min(current);
+            current.saturating_add(rise.saturating_mul(alpha)).min(spot)
+        };
+        if next != current {
+            SubnetGammaPrice::<T>::insert(netuid, next);
+        }
     }
 
     /// Gets the Median Subnet Alpha Price
@@ -294,61 +330,6 @@ impl<T: Config> Pallet<T> {
         (total_stake, alpha_stake, tao_stake)
     }
 
-    /// Calculates the weighted combination of alpha and TAO stake for hotkeys on a subnet.
-    ///
-    pub fn get_stake_weights_for_network(
-        netuid: NetUid,
-    ) -> (Vec<I64F64>, Vec<I64F64>, Vec<I64F64>) {
-        // Retrieve the global tao weight.
-        let tao_weight: I64F64 = I64F64::saturating_from_num(Self::get_tao_weight());
-        log::debug!("tao_weight: {tao_weight:?}");
-
-        // Step 1: Get subnetwork size
-        let n: u16 = Self::get_subnetwork_n(netuid);
-
-        // Step 2: Get stake of all hotkeys (neurons) ordered by uid
-        let alpha_stake: Vec<I64F64> = (0..n)
-            .map(|uid| {
-                if Keys::<T>::contains_key(netuid, uid) {
-                    let hotkey: T::AccountId = Keys::<T>::get(netuid, uid);
-                    I64F64::saturating_from_num(Self::get_inherited_for_hotkey_on_subnet(
-                        &hotkey, netuid,
-                    ))
-                } else {
-                    I64F64::saturating_from_num(0)
-                }
-            })
-            .collect();
-        log::debug!("alpha_stake: {alpha_stake:?}");
-
-        // Step 3: Calculate the TAO stake vector.
-        // Initialize a vector to store TAO stakes for each neuron.
-        let tao_stake: Vec<I64F64> = (0..n)
-            .map(|uid| {
-                if Keys::<T>::contains_key(netuid, uid) {
-                    let hotkey: T::AccountId = Keys::<T>::get(netuid, uid);
-                    I64F64::saturating_from_num(Self::get_tao_inherited_for_hotkey_on_subnet(
-                        &hotkey, netuid,
-                    ))
-                } else {
-                    I64F64::saturating_from_num(0)
-                }
-            })
-            .collect();
-        log::trace!("tao_stake: {tao_stake:?}");
-
-        // Step 4: Combine alpha and TAO stakes.
-        // Calculate the weighted average of alpha and TAO stakes for each neuron.
-        let total_stake: Vec<I64F64> = alpha_stake
-            .iter()
-            .zip(tao_stake.iter())
-            .map(|(alpha_i, tao_i)| alpha_i.saturating_add(tao_i.saturating_mul(tao_weight)))
-            .collect();
-        log::trace!("total_stake: {total_stake:?}");
-
-        (total_stake, alpha_stake, tao_stake)
-    }
-
     /// Reporting-only stake weights that hide hotkeys after dissolution settlement pays them.
     pub fn get_reported_stake_weights_for_network(
         netuid: NetUid,
@@ -422,15 +403,14 @@ impl<T: Config> Pallet<T> {
             })
     }
 
-    /// Null stake election uses the same inherited-stake arithmetic as Yuma,
-    /// but loads registered balances once and shares delegation inputs between
-    /// alpha and root stake. The cache is bounded by the registered population;
-    /// external parents are read directly rather than retained in the cache.
-    pub(crate) fn get_null_stake_weights_for_network(
+    /// Calculates the weighted combination of alpha and TAO stake for hotkeys on a subnet,
+    /// loading registered balances once and sharing delegation inputs between alpha and root stake.
+    pub fn get_stake_weights_for_network(
         netuid: NetUid,
     ) -> (Vec<I64F64>, Vec<I64F64>, Vec<I64F64>) {
         let n = Self::get_subnetwork_n(netuid);
         let tao_weight = I64F64::saturating_from_num(Self::get_tao_weight());
+        log::debug!("tao_weight: {tao_weight:?}");
         let hotkeys: Vec<Option<T::AccountId>> = (0..n)
             .map(|uid| Keys::<T>::try_get(netuid, uid).ok())
             .collect();
@@ -514,6 +494,9 @@ impl<T: Config> Pallet<T> {
             .zip(&tao_stake)
             .map(|(alpha, tao)| alpha.saturating_add(tao.saturating_mul(tao_weight)))
             .collect();
+        log::debug!("alpha_stake: {alpha_stake:?}");
+        log::trace!("tao_stake: {tao_stake:?}");
+        log::trace!("total_stake: {total_stake:?}");
         (total_stake, alpha_stake, tao_stake)
     }
 

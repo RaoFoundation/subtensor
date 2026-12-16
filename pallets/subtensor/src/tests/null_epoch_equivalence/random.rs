@@ -215,7 +215,7 @@ fn random_case(rng: &mut Rng, shape: Shape) -> Case {
     });
 
     // The validator that the epoch will elect, unless the owner below changes a suspension.
-    let (stakes, _, _) = SubtensorModule::get_null_stake_weights_for_network(netuid);
+    let (stakes, _, _) = SubtensorModule::get_stake_weights_for_network(netuid);
     let validator = SubtensorModule::null_validator_winner(&stakes).unwrap_or(0) as u16;
     SubnetOwnerHotkey::<Test>::insert(
         netuid,

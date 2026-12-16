@@ -12,7 +12,6 @@ frame-benchmarking = { workspace = true, optional = true }
 frame-support.workspace = true
 frame-system.workspace = true
 log.workspace = true
-safe-bigmath.workspace = true
 safe-math.workspace = true
 scale-info = { workspace = true, features = ["derive"] }
 serde = { workspace = true, optional = true }
@@ -47,7 +46,6 @@ std = [
 	"log/std",
 	"pallet-subtensor-swap-runtime-api/std",
 	"rand/std",
-	"safe-bigmath/std",
 	"safe-math/std",
 	"scale-info/std",
 	"serde/std",
