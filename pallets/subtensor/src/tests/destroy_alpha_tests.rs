@@ -532,7 +532,7 @@ fn test_destroy_alpha_in_out_stakes_settle_stakes_multi_block_total_issuance() {
             // Default TaoRemovalMode::Burn: each block mints its emission and the
             // undistributed part is burned, so Subtensor TotalIssuance grows by exactly
             // one block emission per block while settle_stakes itself moves none.
-            let emission = TaoBalance::from(BlockEmission::<Test>::get());
+            let emission = TaoBalance::from(DefaultBlockEmission::<Test>::get());
             assert_eq!(
                 TotalIssuance::<Test>::get(),
                 total_issuance_before + emission * TaoBalance::from(u64::from(block)),
