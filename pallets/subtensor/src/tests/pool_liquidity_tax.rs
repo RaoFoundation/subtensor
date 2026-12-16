@@ -8,8 +8,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::mock::*;
 use crate::{
-    Error, Event, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetMechanism, SubnetTAO,
-    SubtokenEnabled, TotalIssuance, TotalStake,
+    Error, Event, NetworksAdded, PoolLiquidityTaxBps, SubnetAlphaIn, SubnetAlphaOut,
+    SubnetMechanism, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
     coinbase::pool_liquidity_tax::{
         DEFAULT_POOL_LIQUIDITY_TAX_BPS, POOL_LIQUIDITY_TAX_FLOOR, matched_burns,
     },
@@ -39,7 +39,12 @@ fn spot(netuid: NetUid) -> U64F64 {
 
 #[test]
 fn default_rate_is_eighteen_percent() {
+    assert_eq!(DEFAULT_POOL_LIQUIDITY_TAX_BPS, 1_800);
     new_test_ext(1).execute_with(|| {
+        // The mock zeros the tax so unrelated step_block tests keep their pool.
+        assert_eq!(SubtensorModule::get_pool_liquidity_tax_bps(), 0);
+        // Clearing storage restores the chain ValueQuery default.
+        PoolLiquidityTaxBps::<Test>::kill();
         assert_eq!(
             SubtensorModule::get_pool_liquidity_tax_bps(),
             DEFAULT_POOL_LIQUIDITY_TAX_BPS
@@ -62,6 +67,9 @@ fn root_can_set_the_rate() {
 #[test]
 fn one_block_keeps_the_price_and_burns_issuance() {
     new_test_ext(1).execute_with(|| {
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(
+            DEFAULT_POOL_LIQUIDITY_TAX_BPS
+        ));
         let netuid = NetUid::from(1);
         let tao0 = 50_000 * 1_000_000_000u64;
         let alpha0 = 500_000 * 1_000_000_000u64;
@@ -133,6 +141,9 @@ fn zero_rate_burns_nothing() {
 #[test]
 fn floor_stops_the_tax() {
     new_test_ext(1).execute_with(|| {
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(
+            DEFAULT_POOL_LIQUIDITY_TAX_BPS
+        ));
         let netuid = NetUid::from(1);
         fund_pool(netuid, POOL_LIQUIDITY_TAX_FLOOR, POOL_LIQUIDITY_TAX_FLOOR);
         SubtensorModule::apply_pool_liquidity_tax();

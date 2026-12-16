@@ -962,6 +962,9 @@ pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
         BasketClaimRowDustCapTao::<Test>::put(0);
         BasketClaimRowDustBps::<Test>::put(0);
         BasketClaimSliceDustTao::<Test>::put(0);
+        // Production default is 18%/yr; leave it off in the mock so step_block /
+        // next_block do not drain SubnetTAO under tests that are not about the tax.
+        PoolLiquidityTaxBps::<Test>::put(0);
     });
     ext
 }
