@@ -67,13 +67,15 @@ fn market_shows_the_pool_the_spot_price_the_books_and_the_cap_room() {
             ),
             (0, 0, 0)
         );
+        // Shorts: measured yield (seeded 2,000) drives staker_yield and the short base
+        // with no APR floor. Longs: root-proportion yield is 0 on an empty long book.
         assert_eq!(
             (
                 empty.staker_yield_bps,
                 empty.long_staker_yield_bps,
                 empty.base_rate_bps
             ),
-            (0, 0, 2_000)
+            (2_000, 0, 2_000)
         );
         assert!(empty.in_emission_set && !empty.is_dissolving);
         // The room under a 1% cap on the pool as a sale leaves it, for a lift-funded short
@@ -232,17 +234,21 @@ fn position_and_positions_of_show_each_short_as_its_next_charge_will_read_it() {
         assert!(view.notional.abs_diff(1_000 * RAO) < RAO / 1_000);
         // Interest rate stretches with ShortSlowPrice, not the live mid-block spot.
         assert_eq!(ShortSlowPrice::<Test>::get(second), Some(slow));
-        assert_eq!(view.rate_bps, pos.rate_bps(2_000, 20_000, slow));
+        let short = ShortParamsStore::<Test>::get();
+        let lending = LendingParamsStore::<Test>::get();
+        let util_second = Lending::short_rate_bps(second, &lending, &short);
+        assert_eq!(view.rate_bps, pos.rate_bps(util_second, 20_000, slow));
         assert_eq!(view.ends_from, 12 + 50_400);
 
         let all = Lending::positions_of(&alice());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], Lending::position_view(&alice(), first).unwrap());
         assert_eq!(all[1], view);
+        let util_first = Lending::short_rate_bps(first, &lending, &short);
         assert_eq!(
             all[0].rate_bps,
             position(alice(), first).unwrap().rate_bps(
-                2_000,
+                util_first,
                 20_000,
                 Lending::short_interest_price(first)
             )
@@ -424,8 +430,10 @@ fn market_shows_the_lift_total_the_room_under_the_lift_cap_and_the_long_base_rat
         assert_eq!(empty.long_lift_total, 0);
         // The largest lift the 1% cap allows on a pool with no long.
         assert_eq!(empty.long_cap_room, POOL_TAO / 101);
-        assert_eq!(empty.base_rate_bps, 1_800);
-        assert_eq!(empty.long_staker_yield_bps, empty.staker_yield_bps);
+        // Short base tracks measured yield (seeded 2,000); no APR floor.
+        assert_eq!(empty.base_rate_bps, 2_000);
+        assert_eq!(empty.staker_yield_bps, 2_000);
+        // Long yield still uses root proportion; long base keeps its APR floor.
         assert_eq!(empty.long_base_rate_bps, 2_000);
 
         open_standard_long(alice(), netuid);

@@ -123,6 +123,14 @@ async def test_composes_and_plans_offline(
             [wallet.coldkey.ss58_address],
             {"data": {"free": 10**10}},
         )
+    if op == "open_short_with_root_stake":
+        # Fee only from free TAO; collateral is locked root stake (DEFAULT_RUNTIME).
+        substrate.seed(
+            "System",
+            "Account",
+            [wallet.coldkey.ss58_address],
+            {"data": {"free": 10**10}},
+        )
     plan = await client.plan(build(op, INTENT_SAMPLES[op]), wallet)
     assert plan.op == op
     assert plan.summary

@@ -93,8 +93,8 @@ pub struct ShortParams {
     /// this share of its pool TAO at the start of the block of an open, less the proceeds
     /// of that open.
     pub max_short_share_bps: u32,
-    /// Blocks after which a short expires: the chain closes it in full, or it becomes
-    /// overdue.
+    /// Blocks after which a short expires: the chain closes it in full, or force-settles
+    /// it as a default when the full close cannot fill.
     pub max_short_duration_blocks: u32,
 }
 

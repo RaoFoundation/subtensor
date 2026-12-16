@@ -210,6 +210,11 @@ INTENT_SAMPLES: dict[str, dict] = {
     "set_min_collateral": {"netuid": 1, "min_alpha": 1.0},
     # Lending: sized to the quotes FakeSubstrate answers (see DEFAULT_RUNTIME).
     "open_short": {"netuid": 1, "alpha": 1.0},
+    "open_short_with_root_stake": {
+        "netuid": 1,
+        "alpha": 1.0,
+        "hotkey": BOB_HOT,
+    },
     "close_short": {"netuid": 1},
     "open_long": {"netuid": 1, "tao": 1.0, "hotkey_ss58": BOB_HOT},
     "close_long": {"netuid": 1},

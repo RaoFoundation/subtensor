@@ -138,6 +138,7 @@ fn a_swap_moves_every_short_with_its_custody_schedule_and_expiry() {
 fn the_new_key_is_charged_and_closes_the_moved_short() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         swap(&alice(), &fresh());

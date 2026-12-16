@@ -220,10 +220,47 @@ pub fn within_share(total: u128, of: u64, bps: u32) -> bool {
 }
 
 /// The base rate of a subnet whose stakers earn `yield_bps` a year:
-/// `min(max(apr, y), cap)`. The stored compatibility margin does not enter it.
+/// `min(max(apr, y), cap)`. Used by **longs**. The stored compatibility margin
+/// does not enter it.
 #[must_use]
 pub fn base_rate_bps(apr_bps: u32, cap_bps: u32, yield_bps: u32) -> u32 {
     apr_bps.max(yield_bps).min(cap_bps)
+}
+
+/// Short base rate from a measured staker yield: `min(y, cap)`. No APR floor.
+#[must_use]
+pub fn measured_base_rate_bps(cap_bps: u32, yield_bps: u32) -> u32 {
+    yield_bps.min(cap_bps)
+}
+
+/// Short interest rate scaled by open-interest utilisation of the short cap.
+///
+/// `base_bps` is [`base_rate_bps`]. `counted` and `pool_tao` / `share_bps` are the same
+/// numerator and share the open-interest cap check uses (`within_share`), so utilisation
+/// `u = counted * 10_000 / (share_bps * pool_tao)` is 1 exactly when no more shorts can
+/// open. The rate is `base + (cap - base) * u`, floored, then clamped to `cap_bps`.
+/// Linear from `base` at empty to `cap` at full; no kink.
+#[must_use]
+pub fn utilisation_scaled_rate_bps(
+    base_bps: u32,
+    cap_bps: u32,
+    counted: u128,
+    pool_tao: u64,
+    share_bps: u32,
+) -> u32 {
+    let base = base_bps.min(cap_bps);
+    let cap = cap_bps;
+    if base >= cap {
+        return cap;
+    }
+    let denom = u128::from(share_bps).saturating_mul(u128::from(pool_tao));
+    if denom == 0 {
+        return if counted == 0 { base } else { cap };
+    }
+    // addon = floor((cap - base) * counted * BPS / denom)
+    let span = u128::from(cap.saturating_sub(base));
+    let addon = mul_div_floor(span, counted.saturating_mul(BPS), denom).unwrap_or(span);
+    u32::try_from(u128::from(base).saturating_add(addon).min(u128::from(cap))).unwrap_or(cap)
 }
 
 /// The yearly rate in bps of a position with debt `num` over holdings `den = C + P`:
@@ -633,6 +670,51 @@ mod tests {
         // A root proportion of 12.83% gives 25.66%; 96% gives 192%.
         assert_eq!(base_rate_bps(APR, CAP, 2_566), 2_566);
         assert_eq!(base_rate_bps(APR, CAP, 19_200), 19_200);
+    }
+
+    #[test]
+    fn utilisation_scaled_rate_is_linear_from_base_to_cap() {
+        let share = 100u32;
+        let pool = 1_000_000u64;
+        // Cap amount: share * pool / BPS = 10_000. At that count within_share is exact.
+        let full = 10_000u128;
+        assert!(within_share(full, pool, share));
+        assert!(!within_share(full + 1, pool, share));
+
+        assert_eq!(
+            utilisation_scaled_rate_bps(APR, CAP, 0, pool, share),
+            APR,
+            "u = 0 is the base"
+        );
+        assert_eq!(
+            utilisation_scaled_rate_bps(APR, CAP, full / 2, pool, share),
+            (APR + CAP) / 2,
+            "u = 0.5 is the midpoint"
+        );
+        assert_eq!(
+            utilisation_scaled_rate_bps(APR, CAP, full, pool, share),
+            CAP,
+            "u = 1 is the cap"
+        );
+        // Past the openable boundary still clamps to the cap.
+        assert_eq!(
+            utilisation_scaled_rate_bps(APR, CAP, full * 2, pool, share),
+            CAP
+        );
+        // A flat floor (base == cap) stays flat whatever the utilisation.
+        assert_eq!(
+            utilisation_scaled_rate_bps(APR, APR, full / 2, pool, share),
+            APR
+        );
+        assert_eq!(
+            utilisation_scaled_rate_bps(APR, APR, full, pool, share),
+            APR
+        );
+        // Empty pool or zero share: empty books keep the base; any count pays the cap.
+        assert_eq!(utilisation_scaled_rate_bps(APR, CAP, 0, 0, share), APR);
+        assert_eq!(utilisation_scaled_rate_bps(APR, CAP, 1, 0, share), CAP);
+        assert_eq!(utilisation_scaled_rate_bps(APR, CAP, 0, pool, 0), APR);
+        assert_eq!(utilisation_scaled_rate_bps(APR, CAP, 1, pool, 0), CAP);
     }
 
     #[test]

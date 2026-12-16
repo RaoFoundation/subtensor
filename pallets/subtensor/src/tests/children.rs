@@ -5714,3 +5714,41 @@ fn test_owner_subnet_maturation_does_not_lift_global_suspension() {
         assert_eq!(SubtensorModule::get_parents(&child, other), vec![]);
     });
 }
+
+#[test]
+fn test_empty_set_children_rejected_below_threshold_without_existing_relation() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let coldkey = U256::from(10);
+        let hotkey = U256::from(11);
+        let child = U256::from(12);
+        add_network(netuid, 100, 0);
+        SubtokenEnabled::<Test>::insert(netuid, true);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &coldkey, &hotkey
+        ));
+        StakeThreshold::<Test>::put(1_000_000_000_000u64);
+
+        // Zero-stake hotkey with no live or pending children cannot enqueue an empty update.
+        assert_err!(
+            SubtensorModule::do_schedule_children(
+                RuntimeOrigin::signed(coldkey),
+                hotkey,
+                netuid,
+                vec![],
+            ),
+            Error::<Test>::NotEnoughStakeToSetChildkeys
+        );
+        assert!(!PendingChildKeys::<Test>::contains_key(netuid, hotkey));
+
+        // Once a live relation exists, clearing below the threshold still succeeds.
+        ChildKeys::<Test>::insert(hotkey, netuid, vec![(u64::MAX, child)]);
+        assert_ok!(SubtensorModule::do_schedule_children(
+            RuntimeOrigin::signed(coldkey),
+            hotkey,
+            netuid,
+            vec![],
+        ));
+        assert!(PendingChildKeys::<Test>::contains_key(netuid, hotkey));
+    });
+}

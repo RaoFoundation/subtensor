@@ -567,26 +567,29 @@ fn each_yield_multiplier_affects_only_its_own_side() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         set_root_proportion(netuid, 0.5);
-        // At the default multiplier of 2: y = 10,000 bps on both sides.
+        // Shorts use measured yield (seeded 2,000). Longs still use root-proportion ×
+        // LongYieldPerRootProportion (default 2 → 10,000 bps at r = 0.5).
+        set_measured_yield(netuid, 2_000);
         let market = Lending::market_view(netuid).unwrap();
         assert_eq!(
             (market.staker_yield_bps, market.long_staker_yield_bps),
-            (10_000, 10_000)
+            (2_000, 10_000)
         );
         assert_eq!(
             (market.base_rate_bps, market.long_base_rate_bps),
-            (10_000, 10_000)
+            (2_000, 10_000)
         );
 
-        // Raise only the short multiplier: short yield and base move, long stays.
+        // With an EMA already stored, ShortYieldPerRootProportion does not move the
+        // short yield or base (it only seeds the no-sample fallback).
         assert_ok!(Lending::set_short_yield_per_root_proportion(
             RuntimeOrigin::root(),
             4
         ));
         let market = Lending::market_view(netuid).unwrap();
-        assert_eq!(market.staker_yield_bps, 20_000);
+        assert_eq!(market.staker_yield_bps, 2_000);
         assert_eq!(market.long_staker_yield_bps, 10_000);
-        assert_eq!(market.base_rate_bps, 20_000);
+        assert_eq!(market.base_rate_bps, 2_000);
         assert_eq!(market.long_base_rate_bps, 10_000);
 
         // Raise only the long multiplier: long yield and base move, short stays.
@@ -595,10 +598,17 @@ fn each_yield_multiplier_affects_only_its_own_side() {
             1
         ));
         let market = Lending::market_view(netuid).unwrap();
-        assert_eq!(market.staker_yield_bps, 20_000);
+        assert_eq!(market.staker_yield_bps, 2_000);
         assert_eq!(market.long_staker_yield_bps, 5_000);
-        assert_eq!(market.base_rate_bps, 20_000);
+        assert_eq!(market.base_rate_bps, 2_000);
         // Long APR is 1,800: max(1,800, 5,000) = 5,000 under the 20,000 long cap.
+        assert_eq!(market.long_base_rate_bps, 5_000);
+
+        // Measured yield still drives the short base when it changes.
+        set_measured_yield(netuid, 7_500);
+        let market = Lending::market_view(netuid).unwrap();
+        assert_eq!(market.staker_yield_bps, 7_500);
+        assert_eq!(market.base_rate_bps, 7_500);
         assert_eq!(market.long_base_rate_bps, 5_000);
     });
 }
@@ -958,21 +968,17 @@ fn every_change_of_the_lending_parameters_applies_at_once() {
     }
 }
 
-// A higher rate applies to an open position from the next block: the charge that follows
-// the change accrues the blocks after it at the new rate.
+// A higher measured yield applies to an open short from the next block: the charge that
+// follows the change accrues the blocks after it at the new rate.
 #[test]
 fn a_raise_of_the_rate_is_charged_from_the_next_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         run_lending_to(901);
-        assert_ok!(Lending::set_lending_params(
-            RuntimeOrigin::root(),
-            LendingParams {
-                apr_bps: 4_000,
-                ..lending()
-            }
-        ));
+        // Short base tracks measured yield, not apr_bps.
+        set_measured_yield(netuid, 4_000);
         assert_eq!(Lending::market_view(netuid).unwrap().base_rate_bps, 4_000);
         let pos = position(alice(), netuid).unwrap();
         // 900 blocks at this fixture's 20% and 900 blocks at 40%, at the live slow price.
