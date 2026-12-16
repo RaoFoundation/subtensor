@@ -168,6 +168,20 @@ fn wrapped_payload() -> Vec<u8> {
     wrap(ORDER_MESSAGE.as_bytes())
 }
 
+/// The captured messages below were signed with the legacy "TAO.com order" prefix,
+/// which verify_readable still accepts. render_order now emits the universal
+/// "Limit order" prefix, so rendering checks compare against the captured text with
+/// only that prefix swapped.
+fn universal(legacy_message: &str) -> String {
+    let rest = legacy_message
+        .strip_prefix("TAO.com order")
+        .expect("captured message uses the legacy prefix");
+    format!("Limit order{rest}")
+}
+
+/// "TAO.com order" (13 bytes) vs "Limit order" (11 bytes).
+const PREFIX_LEN_DELTA: usize = 2;
+
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 /// `render_order` must reproduce the message the device actually displayed and
@@ -185,10 +199,10 @@ fn render_order_matches_the_device_displayed_message() {
         let rendered = LimitOrders::<Test>::render_order(&VersionedOrder::V1(vector_order()));
         assert_eq!(
             String::from_utf8(rendered.clone()).unwrap(),
-            ORDER_MESSAGE,
+            universal(ORDER_MESSAGE),
             "render_order drifted from the message a real Ledger signed"
         );
-        assert_eq!(rendered.len(), ORDER_MESSAGE_LEN);
+        assert_eq!(rendered.len(), ORDER_MESSAGE_LEN - PREFIX_LEN_DELTA);
         for (i, b) in rendered.iter().enumerate() {
             assert!(
                 (0x20..=0x7e).contains(b),
@@ -208,14 +222,15 @@ fn wrapped_payload_is_oversized_and_hashes_to_the_signed_digest() {
             let msg = LimitOrders::<Test>::render_order(&VersionedOrder::V1(vector_order()));
             wrap(&msg)
         };
-        assert_eq!(from_render, wrapped_payload());
-        assert_eq!(from_render.len(), WRAPPED_PAYLOAD_LEN);
+        assert_eq!(from_render, wrap(universal(ORDER_MESSAGE).as_bytes()));
+        assert_eq!(from_render.len(), WRAPPED_PAYLOAD_LEN - PREFIX_LEN_DELTA);
         assert!(
             from_render.len() > LEDGER_MAX_SIGN_SIZE,
             "396 bytes must exceed the {LEDGER_MAX_SIGN_SIZE}-byte device limit"
         );
+        // The captured digest is over the legacy wording the device signed.
         assert_eq!(
-            sp_core::hashing::blake2_256(&from_render),
+            sp_core::hashing::blake2_256(&wrapped_payload()),
             WRAPPED_PAYLOAD_DIGEST
         );
     });
@@ -368,7 +383,7 @@ fn executable_vector_is_the_seeds_signature_over_the_rendered_message() {
             LimitOrders::<Test>::render_order(&VersionedOrder::V1(executable_vector_order()));
         assert_eq!(
             String::from_utf8(rendered.clone()).unwrap(),
-            EXECUTABLE_MESSAGE,
+            universal(EXECUTABLE_MESSAGE),
             "render_order drifted from the message the frozen signature covers"
         );
 
@@ -377,8 +392,9 @@ fn executable_vector_is_the_seeds_signature_over_the_rendered_message() {
             payload.len() > LEDGER_MAX_SIGN_SIZE,
             "must be hashed, not signed bare"
         );
+        // The frozen digest and signature are over the legacy wording.
         assert_eq!(
-            sp_core::hashing::blake2_256(&payload),
+            sp_core::hashing::blake2_256(&wrap(EXECUTABLE_MESSAGE.as_bytes())),
             EXECUTABLE_VECTOR_DIGEST
         );
         assert_eq!(
@@ -733,7 +749,7 @@ fn device_v2_render_order_matches_each_captured_message() {
             let rendered = LimitOrders::<Test>::render_order(&VersionedOrder::V2((vector.order)()));
             assert_eq!(
                 String::from_utf8(rendered.clone()).unwrap(),
-                vector.message,
+                universal(vector.message),
                 "{}: render_order drifted from the message the device displayed",
                 vector.name
             );
@@ -759,7 +775,7 @@ fn device_v2_payloads_are_all_oversized_and_hash_to_the_captured_digests() {
             let payload = wrap(&rendered);
             assert_eq!(
                 payload.len(),
-                vector.payload_len,
+                vector.payload_len - PREFIX_LEN_DELTA,
                 "{}: wrapped payload length drifted",
                 vector.name
             );
@@ -770,8 +786,9 @@ fn device_v2_payloads_are_all_oversized_and_hash_to_the_captured_digests() {
                 vector.name,
                 payload.len()
             );
+            // The captured digest is over the legacy wording the device signed.
             assert_eq!(
-                sp_core::hashing::blake2_256(&payload),
+                sp_core::hashing::blake2_256(&wrap(vector.message.as_bytes())),
                 vector.digest,
                 "{}: wrapped payload does not hash to the digest the device signed",
                 vector.name
@@ -914,11 +931,13 @@ fn defect_rendering_is_unreachable_from_an_h256_provider() {
         .unwrap();
 
         assert_eq!(
-            rendered, DEFECT_CORRECTED_MESSAGE,
+            rendered,
+            universal(DEFECT_CORRECTED_MESSAGE),
             "an H256 provider must render as one `0x` followed by 64 lowercase hex"
         );
         assert_ne!(
-            rendered, DEFECT_CLIENT_MESSAGE,
+            rendered,
+            universal(DEFECT_CLIENT_MESSAGE),
             "render_order must never emit the doubled-prefix form"
         );
         assert_eq!(

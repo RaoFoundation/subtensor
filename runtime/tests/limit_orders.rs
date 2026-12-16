@@ -2865,7 +2865,7 @@ fn render_order_readable(order: &Order<AccountId>) -> Vec<u8> {
     };
     let netuid: u16 = u16::from(order.netuid);
     format!(
-        "TAO.com order v1: {label} {amount} on subnet {netuid}, \
+        "Limit order v1: {label} {amount} on subnet {netuid}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate} to {fee_recipient}, relayer {relayer}, \
 max slippage {max_slippage}, chain {chain_id}, \

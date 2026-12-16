@@ -313,7 +313,7 @@ function renderAccount(addr: string): string {
  *
  * Canonical form (single line, `, ` between fields):
  *
- *   TAO.com order v1: {LABEL} {amount} on subnet {netuid}, {PRICE_WORD} {limit_price},
+ *   Limit order v1: {LABEL} {amount} on subnet {netuid}, {PRICE_WORD} {limit_price},
  *   expiry {expiry}, hotkey {hotkey}, fee {fee_rate} to {fee_recipient},
  *   relayer {relayer}, max slippage {max_slippage}, chain {chain_id},
  *   partial fills {partial}, signer {signer}
@@ -336,7 +336,7 @@ export function formatOrderMessage(order: Order): string {
     }
 
     return (
-        `TAO.com order v1: ${label} ${order.amount.toString()} on subnet ${order.netuid.toString()}, ` +
+        `Limit order v1: ${label} ${order.amount.toString()} on subnet ${order.netuid.toString()}, ` +
         `${priceWord} ${order.limit_price.toString()}, expiry ${order.expiry.toString()}, ` +
         `hotkey ${renderAccount(order.hotkey)}, ` +
         `fee ${order.fee_rate.toString()} to ${renderAccount(order.fee_recipient)}, ` +
@@ -392,7 +392,7 @@ export function formatOrderMessageV2(order: OrderV2): string {
     }
 
     return (
-        `TAO.com order v2: ${label} ${formatOrderAmount(order.amount)} on subnet ${order.netuid.toString()}, ` +
+        `Limit order v2: ${label} ${formatOrderAmount(order.amount)} on subnet ${order.netuid.toString()}, ` +
         `${priceWord} ${order.limit_price.toString()}, expiry ${order.expiry.toString()}, ` +
         `hotkey ${renderAccount(order.hotkey)}, ` +
         `fee ${order.fee_rate.toString()} to ${renderAccount(order.fee_recipient)}, ` +
