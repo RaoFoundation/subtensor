@@ -8056,6 +8056,9 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         use crate::migrations::migrate_reconcile_alpha_accounting::{
             MIGRATION_NAME, migrate_reconcile_alpha_accounting,
         };
+        use crate::migrations::migrate_seed_beta_basket::{
+            SeedBetaBasketV2Migration, SeedBetaBasketV2Progress,
+        };
         use crate::migrations::migrate_total_alpha_staked::{
             TotalAlphaStakedMigration, TotalAlphaStakedProgress,
         };
@@ -8140,7 +8143,8 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         let _ =
             <Test as crate::Config>::AlphaAssets::burn_alpha(sn_exact, AlphaBalance::from(150u64));
 
-        // While TotalAlphaStaked backfill is in progress, defer without mutating or stamping.
+        // While TotalAlphaStaked backfill or beta-basket seed is in progress, defer
+        // without mutating or stamping.
         TotalAlphaStakedMigration::<Test>::put(TotalAlphaStakedProgress { cursor: Vec::new() });
         let deferred_weight = migrate_reconcile_alpha_accounting::<Test>();
         assert_eq!(deferred_weight, <Test as Config>::DbWeight::get().reads(2));
@@ -8151,8 +8155,24 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         );
         TotalAlphaStakedMigration::<Test>::kill();
 
+        SeedBetaBasketV2Migration::<Test>::put(SeedBetaBasketV2Progress::ClearShares {
+            cursor: None,
+        });
+        let deferred_basket_weight = migrate_reconcile_alpha_accounting::<Test>();
+        assert_eq!(
+            deferred_basket_weight,
+            <Test as Config>::DbWeight::get().reads(3)
+        );
+        assert!(!HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+        SeedBetaBasketV2Migration::<Test>::kill();
+
         let first_weight = migrate_reconcile_alpha_accounting::<Test>();
-        assert!(first_weight.ref_time() > 0);
+        // 50 base reads + 2 (mint SN 1) + 3 (recycle SN 2) + 2 (mint SN 3) = 57 reads;
+        // 2 + 3 + 2 + 1 (HasMigrationRun) = 8 writes.
+        assert_eq!(
+            first_weight,
+            <Test as Config>::DbWeight::get().reads_writes(57, 8)
+        );
         assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
 
         // Root and dissolved subnet untouched.
@@ -8231,7 +8251,7 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         let fixed_point_weight = migrate_reconcile_alpha_accounting::<Test>();
         assert_eq!(
             fixed_point_weight,
-            <Test as Config>::DbWeight::get().reads_writes(49, 1)
+            <Test as Config>::DbWeight::get().reads_writes(50, 1)
         );
         assert_eq!(
             SubnetAlphaOut::<Test>::get(sn_shortfall),

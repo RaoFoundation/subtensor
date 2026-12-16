@@ -793,32 +793,30 @@ impl<T: Config> Pallet<T> {
             return Ok(None);
         };
 
-        // Settle against the pre-credit holding so newly flushed alpha does not absorb
-        // past inflation. Live-total bump waits until the credit is known to stick.
-        Self::settle_basket_sell_allowance(hotkey, origin_netuid);
-        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
-            hotkey,
-            escrow,
-            origin_netuid,
-            root_alpha,
-        );
-
-        // Re-read the holding after the credit so share-pool rounding is priced in.
-        let held_after: u64 =
-            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, origin_netuid)
-                .to_u64();
-        let assigned = held_after.saturating_sub(held_before);
-        let Some(origin_after) = Self::try_realizable_tao_for_alpha(origin_netuid, held_after)?
-        else {
-            // Adding the credit crossed into terminal territory. Undo only the amount
-            // actually assigned to the holding, recycle the whole unassigned credit, and
-            // leave the pre-existing position untouched.
-            Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+        // Attempt the credit in a nested transaction so crossing into terminal territory
+        // rolls back the exact pool mutation (including share-pool rounding) before
+        // recycling the full unassigned credit. Live-total bump waits until it sticks.
+        let credited = with_transaction(|| {
+            Self::settle_basket_sell_allowance(hotkey, origin_netuid);
+            Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
                 hotkey,
                 escrow,
                 origin_netuid,
-                assigned.into(),
+                root_alpha,
             );
+            let held_after: u64 =
+                Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, origin_netuid)
+                    .to_u64();
+            let assigned = held_after.saturating_sub(held_before);
+            match Self::try_realizable_tao_for_alpha(origin_netuid, held_after) {
+                Ok(Some(origin_after)) => {
+                    TransactionOutcome::Commit(Ok(Some((assigned, origin_after))))
+                }
+                Ok(None) => TransactionOutcome::Rollback(Ok(None)),
+                Err(err) => TransactionOutcome::Rollback(Err(err)),
+            }
+        })?;
+        let Some((assigned, origin_after)) = credited else {
             Self::recycle_subnet_alpha(origin_netuid, root_alpha);
             return Ok(None);
         };

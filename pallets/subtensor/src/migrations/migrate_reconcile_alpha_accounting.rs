@@ -15,7 +15,8 @@ use crate::{
     Config, HasMigrationRun, LendingInterface, NetworksAdded, Pallet, PendingBasketDeposits,
     PendingGammaEmission, PendingOwnerCut, PendingRootAlphaDivs, PendingServerEmission,
     PendingValidatorEmission, SubnetAlphaOut, SubnetProtocolAlpha, TotalAlphaStaked,
-    UnconvertedGammaEmission, migrations::migrate_total_alpha_staked,
+    UnconvertedGammaEmission,
+    migrations::{migrate_seed_beta_basket, migrate_total_alpha_staked},
 };
 use frame_support::{traits::Get, weights::Weight};
 use pallet_alpha_assets::AlphaAssetsInterface;
@@ -89,12 +90,20 @@ pub fn migrate_reconcile_alpha_accounting<T: Config>() -> Weight {
         return T::DbWeight::get().reads(reads);
     }
 
-    // Do not reconcile while TotalAlphaStaked is still being backfilled, or staked
-    // alpha would be misclassified as surplus. Leave unstamped so the next upgrade retries.
+    // Do not reconcile while TotalAlphaStaked backfill or beta-basket seeding is still in
+    // progress, or unattributed/staked alpha would be misclassified as surplus. Leave
+    // unstamped so the next upgrade retries.
     reads = reads.saturating_add(1);
     if migrate_total_alpha_staked::in_progress::<T>() {
         log::error!(
             "reconcile_alpha_accounting_v1: deferred because TotalAlphaStaked backfill is in progress"
+        );
+        return T::DbWeight::get().reads(reads);
+    }
+    reads = reads.saturating_add(1);
+    if migrate_seed_beta_basket::seed_beta_basket_v2_in_progress::<T>() {
+        log::error!(
+            "reconcile_alpha_accounting_v1: deferred because beta-basket seed is in progress"
         );
         return T::DbWeight::get().reads(reads);
     }
@@ -204,8 +213,9 @@ pub mod reconcile_alpha_accounting {
         #[cfg(feature = "try-runtime")]
         fn pre_upgrade() -> Result<Vec<u8>, TryRuntimeError> {
             ensure!(
-                !migrate_total_alpha_staked::in_progress::<T>(),
-                "TotalAlphaStaked backfill must complete before reconciling alpha accounting"
+                !migrate_total_alpha_staked::in_progress::<T>()
+                    && !migrate_seed_beta_basket::seed_beta_basket_v2_in_progress::<T>(),
+                "TotalAlphaStaked backfill and beta-basket seed must complete before reconciling alpha accounting"
             );
             let (claims, _) = live_claims_per_subnet::<T>();
             let subnets = claims
