@@ -34,7 +34,7 @@ export interface ProtectedWorkflowAdapter extends ProtectedAccountClient {
   rpc(method: string, params: unknown[]): Promise<any>
   eraBirth(period: number, current: number): number
   seal(key: Uint8Array, bytes: Uint8Array): Uint8Array
-  verify(proof: Uint8Array, payload: Uint8Array, descriptor: Uint8Array, generation: bigint, commitment: Uint8Array): boolean
+  verify(proof: Uint8Array, payload: Uint8Array, descriptor: Uint8Array, generation: bigint, commitment: Uint8Array, account?: Uint8Array | null): boolean
   intentReader(block: string): Promise<any>
   submitBytes(bytes: Uint8Array, address: string, options: ProtectedTransactionOptions): Promise<any>
   followShielded(carrier: any, innerHash: string, period: number, options: ProtectedTransactionOptions): Promise<any>
@@ -148,7 +148,9 @@ export class ProtectedWalletClient {
     await assertAuthorityCurrent(this.adapter, authority)
     options.signal?.throwIfAborted()
     const signature = plan.key.signAuthorization(plan.payload)
-    if (!this.adapter.verify(signature, plan.payload, authority.descriptor, plan.generation, plan.key.authorizationCurrentCommitment())) throw new Error('wallet authorization proof failed verification')
+    // Pass the permanent AccountId32: required for in-place migrated V1 wallets
+    // whose account differs from account_id(descriptor) (verify_hashed_authorization_for_account).
+    if (!this.adapter.verify(signature, plan.payload, authority.descriptor, plan.generation, plan.key.authorizationCurrentCommitment(), this.keypair.publicKey)) throw new Error('wallet authorization proof failed verification')
     const signed = plan.runtime.encodeSignedExtrinsic(plan.callData, this.keypair.publicKey, signature, this.keypair.cryptoType, { ...plan.txParams, metadataHashEnabled: plan.txParams.metadataHash != null })
     return { ...signed, hex: hex(signed.bytes), nonce: Number(plan.nonce), signerAddress: this.keypair.ss58Address }
   }

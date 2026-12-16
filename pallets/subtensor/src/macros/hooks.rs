@@ -189,6 +189,8 @@ mod hooks {
                 .saturating_add(migrations::migrate_fix_total_issuance_evm_fees::migrate_fix_total_issuance_evm_fees::<T>())
                 // Freeze Balances↔Subtensor gap and enable burn/recycle counters (default Burn).
                 .saturating_add(migrations::migrate_tao_removal_accounting::migrate_tao_removal_accounting::<T>())
+                // Scale staker-yield EMA from whole bps to nano-bps (no upward deadzone).
+                .saturating_add(migrations::migrate_staker_yield_ema_precision::migrate_staker_yield_ema_precision::<T>())
                 // Remove deprecated conviction lock storage.
                 .saturating_add(migrations::migrate_remove_deprecated_conviction_maps::migrate_remove_deprecated_conviction_maps::<T>())
                 // Reset testnet conviction lock storage before deploying the current design.
@@ -268,7 +270,8 @@ mod hooks {
             migrations::migrate_subnet_state::subnet_state::try_state::<T>()?;
             migrations::migrate_resync_basket_sell_cap_v3::try_state::<T>()?;
             migrations::migrate_reconcile_alpha_accounting::try_state::<T>()?;
-            migrations::migrate_tao_removal_accounting::try_state::<T>()
+            migrations::migrate_tao_removal_accounting::try_state::<T>()?;
+            migrations::migrate_staker_yield_ema_precision::try_state::<T>()
         }
 
         fn on_idle(_block: BlockNumberFor<T>, limit: Weight) -> Weight {

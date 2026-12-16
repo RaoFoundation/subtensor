@@ -504,9 +504,9 @@ class OpenShortWithRootStake(Intent):
     """Open a short whose collateral is a lock on your root stake.
 
     Same economics as :class:`OpenShort`, except the collateral ``C`` is not taken from
-    free TAO: it locks ``C`` of your existing stake on root (netuid 0) on ``hotkey``. That
-    stake stays staked and keeps earning root dividends; only the locked amount cannot be
-    unstaked, moved, transferred, or swapped. Sale proceeds stay in lending custody. The
+    free TAO: it locks ``C`` of your existing stake on root (netuid 0) on ``hotkey_ss58``.
+    That stake stays staked and keeps earning root dividends; only the locked amount cannot
+    be unstaked, moved, transferred, or swapped. Sale proceeds stay in lending custody. The
     free-TAO call ``open_short`` is unchanged.
     """
 
@@ -525,7 +525,7 @@ class OpenShortWithRootStake(Intent):
             ),
         }
     )
-    hotkey: str = field(
+    hotkey_ss58: str = field(
         metadata={
             "help": "Hotkey whose root stake is locked as collateral. The stake stays on root.",
         }
@@ -574,7 +574,7 @@ class OpenShortWithRootStake(Intent):
                 netuid=self.netuid,
                 q=self.alpha.rao,
                 collateral=collateral,
-                hotkey=self.hotkey,
+                hotkey=self.hotkey_ss58,
             ),
             derived={"min_tao_out": partial(self._derived_min_tao_out, substrate)},
         )
@@ -585,7 +585,7 @@ class OpenShortWithRootStake(Intent):
         preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
         quote, free_root = await asyncio.gather(
             self._quote(substrate),
-            _staked_rao(substrate, self.hotkey, dispatch_origin, 0),
+            _staked_rao(substrate, self.hotkey_ss58, dispatch_origin, 0),
         )
         collateral = await self._collateral(substrate)
         if free_root < collateral:
@@ -598,7 +598,7 @@ class OpenShortWithRootStake(Intent):
             "proceeds_tao": _decimal(Balance.from_rao(int(quote["proceeds"]))),
             "cover_tao": _decimal(Balance.from_rao(int(quote["cover"]))),
             "collateral_tao": _decimal(Balance.from_rao(collateral)),
-            "hotkey": self.hotkey,
+            "hotkey": self.hotkey_ss58,
         }
         return preview
 
@@ -608,12 +608,19 @@ class OpenShortWithRootStake(Intent):
             if self._collateral_rao is None
             else f" with {Balance.from_rao(self._collateral_rao)} locked on root"
         )
-        hk = self.hotkey
+        hk = self.hotkey_ss58
         short_hk = f"{hk[:8]}…" if len(hk) > 8 else hk
         return f"short {self.alpha} on netuid {self.netuid}{collateral} (root hotkey {short_hk})"
 
     def spend(self) -> Spend:
         return UNBOUNDED
+
+    def touches_netuids(self) -> list[int]:
+        # Root stake (netuid 0) is locked as collateral alongside the short's netuid.
+        netuids = [0]
+        if self.netuid != 0:
+            netuids.append(self.netuid)
+        return netuids
 
 
 @register

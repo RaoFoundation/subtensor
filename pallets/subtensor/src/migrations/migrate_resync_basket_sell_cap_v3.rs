@@ -134,7 +134,24 @@ pub fn migrate_resync_basket_sell_cap_v3<T: Config>() -> Weight {
     db.reads_writes(reads, writes)
 }
 
+/// Whether `netuid` is mid-dissolution: queued, actively cleaning, or marked
+/// [`SubnetLifecycleState::PendingDissolution`] / [`SubnetLifecycleState::Dissolving`].
+///
+/// Between [`DissolveCleanupPhase::NetworkParameters`] (which removes
+/// [`crate::SubnetBasketLiveAlpha`]) and [`DissolveCleanupPhase::NetworkPendingBasketDeposits`]
+/// (which clears remaining basket rows), the live-alpha maps are intentionally out of sync.
+/// The per-block self-check must skip those subnets; it does not change chain behavior.
+#[cfg(feature = "try-runtime")]
+fn mid_dissolution_netuid<T: Config>(netuid: NetUid) -> bool {
+    matches!(
+        SubnetState::<T>::get(netuid),
+        Some(SubnetLifecycleState::PendingDissolution | SubnetLifecycleState::Dissolving)
+    ) || CurrentDissolveCleanupStatus::<T>::get().is_some_and(|status| status.netuid == netuid)
+        || DissolveCleanupQueue::<T>::get().contains(&netuid)
+}
+
 /// `SubnetBasketLiveAlpha` equals the sum of the funds' watermarks on every subnet.
+/// Mid-dissolution subnets are skipped (see [`mid_dissolution_netuid`]).
 #[cfg(feature = "try-runtime")]
 pub(crate) fn try_state<T: Config>() -> Result<(), sp_runtime::TryRuntimeError> {
     if !HasMigrationRun::<T>::get(MIGRATION_NAME) {
@@ -142,10 +159,16 @@ pub(crate) fn try_state<T: Config>() -> Result<(), sp_runtime::TryRuntimeError> 
     }
     let mut sums: BTreeMap<NetUid, u64> = BTreeMap::new();
     for (_, netuid, live) in BasketLiveAlpha::<T>::iter() {
+        if mid_dissolution_netuid::<T>(netuid) {
+            continue;
+        }
         let entry = sums.entry(netuid).or_default();
         *entry = entry.saturating_add(live);
     }
     for (netuid, total) in SubnetBasketLiveAlpha::<T>::iter() {
+        if mid_dissolution_netuid::<T>(netuid) {
+            continue;
+        }
         frame_support::ensure!(
             sums.remove(&netuid).unwrap_or(0) == total,
             "SubnetBasketLiveAlpha must equal the sum of BasketLiveAlpha"

@@ -44,6 +44,7 @@ use frame_support::{
         Get,
         tokens::{Fortitude, Preservation, fungible::Inspect, fungible::Mutate},
     },
+    weights::Weight,
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
@@ -346,8 +347,9 @@ impl<T: Config> Pallet<T> {
 
     /// Accrues `pos` to the debt sums `sums` of its subnet and burns the interest its
     /// collateral pays ([`Self::burn_short_interest`]). Then writes the books down to what
-    /// custody holds, if the payment left dust the chain removed. Returns the interest
-    /// paid, in rao TAO.
+    /// custody holds, if the payment left dust the chain removed. Returns `(interest_paid,
+    /// flush_weight)`: the interest in rao TAO and any basket-flush weight from a
+    /// root-stake draw.
     ///
     /// This is the accrual of a close, of a scheduled charge and of an expiry (the chain's
     /// close, and the accrual of a short it could not close). It never defaults the
@@ -360,7 +362,7 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
         sums: &DebtSums,
         lending: &LendingParams,
-    ) -> u64 {
+    ) -> (u64, Weight) {
         let root_backed = Self::is_root_backed(netuid, who);
         if root_backed {
             Self::follow_root_stake(netuid, who, pos);
@@ -368,7 +370,7 @@ impl<T: Config> Pallet<T> {
         let before = *pos;
         let amount = pos.accrue_to(sums);
         if amount == 0 {
-            return 0;
+            return (0, Weight::zero());
         }
         let rate_bps = before.rate_bps(
             Self::short_rate_bps(netuid, lending, &ShortParamsStore::<T>::get()),
@@ -376,10 +378,10 @@ impl<T: Config> Pallet<T> {
             Self::short_interest_price(netuid),
         );
         // A root-backed short pays from its locked root stake; the rest from custody.
-        let tao = if root_backed {
+        let (tao, flush_weight) = if root_backed {
             Self::burn_root_interest(netuid, who, pos, amount)
         } else {
-            Self::burn_short_interest(custody, amount)
+            (Self::burn_short_interest(custody, amount), Weight::zero())
         };
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
@@ -388,7 +390,7 @@ impl<T: Config> Pallet<T> {
             rate_bps,
         });
         Self::write_down_books(netuid, who, pos, custody);
-        tao
+        (tao, flush_weight)
     }
 
     /// Pays `amount` rao of interest out of `custody`: the TAO is burned. It leaves the
@@ -988,7 +990,8 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, &lending);
-        let interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
+        let (interest, _flush_weight) =
+            Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
         let formula =
             Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
         // The rounded-up cost plus the safety margin. Custody that cannot pay the margin
@@ -1012,7 +1015,7 @@ impl<T: Config> Pallet<T> {
             .ok_or(Error::<T>::Overflow)?;
         // A root-backed short moves into custody only the locked stake the payment needs.
         // `retire` releases the rest of the lock as free stake.
-        Self::materialize_root_collateral(
+        let _ = Self::materialize_root_collateral(
             netuid,
             who,
             &custody,

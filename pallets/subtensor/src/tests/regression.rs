@@ -6,11 +6,12 @@ use super::mock::*;
 use crate::{
     BasketRate, BasketShares, BurnIncreaseMult, ChainIdentityV2, CheckColdkeySwap,
     ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
-    ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots, Error,
-    FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
-    PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold, SubnetAlphaOut,
-    SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled,
-    TotalNetworks, WeightCommits, Weights, subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
+    ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots,
+    DecayingLock, Error, FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, Lock,
+    MechanismCountCurrent, PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold,
+    SubnetAlphaOut, SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey,
+    SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use alloc::collections::BTreeMap;
 use frame_support::{
@@ -2689,5 +2690,112 @@ fn edge_paths_conserve_subnet_alpha_to_exact_rao() {
             PendingValidatorEmission::<Test>::get(netuid),
             val_before + AlphaBalance::from(1u64)
         );
+    });
+}
+
+// Conviction-lock bypass with root-stake shorts (Jacob audit on #3484):
+// `transfer_lock_with_policy` must count lending root lock in unavailable free stake,
+// matching stake_availability / do_lock_stake / ensure_transfer_respects_collateral.
+// Without that, A can transfer the conviction-locked hotkey's stake as if free while a
+// short still locks the sibling hotkey — B receives unlocked stake and A keeps both locks.
+// PROTECTED_REGRESSION: significant unlock of conviction-locked stake; changes require explicit human approval.
+#[test]
+fn transfer_stake_cannot_bypass_conviction_lock_via_root_short_lock() {
+    new_test_ext(1).execute_with(|| {
+        let (a, b, hk1, hk2) = (U256::from(1), U256::from(2), U256::from(10), U256::from(11));
+        let netuid = NetUid::ROOT;
+        let each = AlphaBalance::from(100_000_000_000u64);
+
+        add_network(netuid, 10, 0);
+        root_register_ok(hk1, a);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(&a, &hk2));
+        // Second hotkey must exist on root for stake; register via create is enough for staking maps.
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &a, netuid, each);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(&hk2, &a, netuid, each);
+        DecayingLock::<Test>::insert(a, netuid, false);
+
+        assert_ok!(SubtensorModule::do_lock_stake(&a, netuid, &hk1, each));
+        // Root-collateral short locks the free stake on hk2.
+        set_mock_lending_root_lock(a, hk2, each.to_u64());
+
+        assert_eq!(
+            SubtensorModule::lending_root_lock_for_coldkey(&a, netuid),
+            each
+        );
+        assert_eq!(SubtensorModule::get_current_locked(&a, netuid), each);
+        // No free stake left once both locks are counted.
+        assert_eq!(
+            SubtensorModule::available_to_unstake(&a, netuid),
+            AlphaBalance::ZERO
+        );
+
+        assert_ok!(SubtensorModule::set_reject_locked_alpha(
+            RuntimeOrigin::signed(b),
+            false
+        ));
+
+        // Transfer the conviction-locked hotkey's stake. Either the conviction lock
+        // travels with it, or the call is refused — never leave A with both locks while
+        // B holds unlocked stake.
+        let transfer = SubtensorModule::do_transfer_stake(
+            RuntimeOrigin::signed(a),
+            b,
+            hk1,
+            netuid,
+            netuid,
+            each,
+        );
+
+        match transfer {
+            Ok(()) => {
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &a, netuid),
+                    AlphaBalance::ZERO
+                );
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &b, netuid),
+                    each
+                );
+                // Lock followed the transferred stake.
+                assert!(Lock::<Test>::get((a, netuid, hk1)).is_none());
+                assert_eq!(
+                    Lock::<Test>::get((b, netuid, hk1))
+                        .expect("destination must receive the conviction lock")
+                        .locked_mass,
+                    each
+                );
+                // A still holds the short-locked stake on hk2; no conviction lock remains on A.
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk2, &a, netuid),
+                    each
+                );
+                assert_eq!(
+                    SubtensorModule::lending_root_lock_for_coldkey(&a, netuid),
+                    each
+                );
+                assert_eq!(
+                    SubtensorModule::get_current_locked(&a, netuid),
+                    AlphaBalance::ZERO
+                );
+            }
+            Err(_) => {
+                // Refused is also acceptable: A keeps both locks, B got nothing unlocked.
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &a, netuid),
+                    each
+                );
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &b, netuid),
+                    AlphaBalance::ZERO
+                );
+                assert_eq!(
+                    Lock::<Test>::get((a, netuid, hk1))
+                        .expect("origin conviction lock remains")
+                        .locked_mass,
+                    each
+                );
+                assert!(Lock::<Test>::get((b, netuid, hk1)).is_none());
+            }
+        }
     });
 }

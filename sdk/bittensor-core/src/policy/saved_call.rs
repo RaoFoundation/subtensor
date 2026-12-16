@@ -471,6 +471,17 @@ fn expected(
                     "min_tao_out": actual["params"]["min_tao_out"].clone()
                 }
             }),
+            "open_short_with_root_stake" => json!({
+                "pallet": "Lending",
+                "call": "open_short_with_root_stake",
+                "params": {
+                    "netuid": args["netuid"],
+                    "q": args["alpha"],
+                    "collateral": if args["collateral"].is_null() { actual["params"]["collateral"].clone() } else { args["collateral"].clone() },
+                    "min_tao_out": actual["params"]["min_tao_out"].clone(),
+                    "hotkey": args["hotkey"]
+                }
+            }),
             "close_short" => json!({
                 "pallet": "Lending",
                 "call": "close_short",

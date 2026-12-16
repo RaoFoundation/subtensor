@@ -58,9 +58,11 @@ pub enum ProxyType {
     Lock,
     /// Spend gamma deposits only (`spend_gamma`).
     GammaSpend,
-    /// Open and close lending positions only (`open_short`, `close_short`,
-    /// `open_long`, `close_long`, `open_buy_long`, `close_buy_long`). Never
-    /// root lending admin calls.
+    /// Open and close lending positions only (`open_short`,
+    /// `open_short_with_root_stake`, `close_short`, `open_long`, `close_long`,
+    /// `open_buy_long`, `close_buy_long`). A Lending delegate can lock the
+    /// principal's root stake as short collateral and put that stake at risk.
+    /// Never root lending admin calls.
     Lending,
 }
 

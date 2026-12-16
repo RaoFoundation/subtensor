@@ -30,8 +30,9 @@ use crate::{
     DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, DissolveCleanupQueue, Error, Event,
     HasMigrationRun, MAX_BASKET_SWAP_LEGS, MIN_BASKET_TRADE_TAO, NetworksAdded, Owner,
     PendingBasketDeposits, SubnetAlphaIn, SubnetAlphaOut, SubnetBasketLiveAlpha,
-    SubnetBasketSellRate, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMovingPrice,
-    SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake, Uids,
+    SubnetBasketSellRate, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLifecycleState,
+    SubnetMovingPrice, SubnetProtocolFlow, SubnetState, SubnetTAO, SubnetTaoFlow, SubtokenEnabled,
+    TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -2662,6 +2663,43 @@ fn test_hotkey_rotation_does_not_inflate_sell_allowance() {
             BasketSellAllowance::<Test>::get(fund.hotkey, fund.netuid_a),
             0.into()
         );
+    });
+}
+
+/// Between NetworkParameters (SubnetBasketLiveAlpha removed) and
+/// NetworkPendingBasketDeposits (remaining basket rows cleared), the per-block
+/// sell-cap self-check must skip the dissolving netuid rather than fail.
+#[cfg(feature = "try-runtime")]
+#[test]
+fn basket_sell_cap_try_state_skips_mid_dissolution_between_phases() {
+    new_test_ext(1).execute_with(|| {
+        use crate::migrations::migrate_resync_basket_sell_cap_v3::{MIGRATION_NAME, try_state};
+        use crate::subnets::dissolution::{DissolveCleanupPhase, DissolveCleanupStatus};
+
+        let fund = setup_fund();
+        let netuid = fund.netuid_a;
+        let live = 50_000_000_000u64;
+        BasketLiveAlpha::<Test>::insert(fund.hotkey, netuid, live);
+        SubnetBasketLiveAlpha::<Test>::insert(netuid, live);
+        HasMigrationRun::<Test>::insert(MIGRATION_NAME, true);
+
+        // Consistent live state passes.
+        assert_ok!(try_state::<Test>());
+
+        // After NetworkParameters: subnet aggregate gone, per-fund watermark still present
+        // (PendingBasketDeposits / leftover BasketLiveAlpha clear later).
+        SubnetBasketLiveAlpha::<Test>::remove(netuid);
+        assert!(
+            try_state::<Test>().is_err(),
+            "without a dissolution marker the self-check must reject the gap"
+        );
+
+        SubnetState::<Test>::insert(netuid, SubnetLifecycleState::Dissolving);
+        let mut status = DissolveCleanupStatus::new(netuid);
+        status.set_phase(DissolveCleanupPhase::NetworkPendingBasketDeposits);
+        CurrentDissolveCleanupStatus::<Test>::put(Some(status));
+
+        assert_ok!(try_state::<Test>());
     });
 }
 

@@ -10,8 +10,9 @@
 )]
 
 use frame_support::assert_ok;
+use pallet_subtensor::coinbase::staker_yield::{bps_to_ema, ema_scaled, ema_to_bps};
 use pallet_subtensor::{
-    NetworksAdded, StakerYieldHalfLifeBlocks, SubnetStakerYieldBps, SubnetStakerYieldStakePeak,
+    NetworksAdded, StakerYieldHalfLifeBlocks, SubnetStakerYieldEma, SubnetStakerYieldStakePeak,
     TotalAlphaStaked,
 };
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
@@ -90,7 +91,7 @@ fn longs_still_use_apr_floor_and_root_proportion() {
 fn no_sample_subnet_reads_two_times_root_proportion() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        SubnetStakerYieldBps::<Test>::remove(netuid);
+        SubnetStakerYieldEma::<Test>::remove(netuid);
         assert_eq!(ShortYieldPerRootProportion::<Test>::get(), 2);
         set_root_proportion(netuid, 0.5);
         let expected = SubtensorModule::lending_staker_yield_bps(netuid, 2);
@@ -124,7 +125,7 @@ fn hand_computation_instantaneous_yield() {
 fn first_sample_blends_from_seed() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        SubnetStakerYieldBps::<Test>::remove(netuid);
+        SubnetStakerYieldEma::<Test>::remove(netuid);
         set_root_proportion(netuid, 0.5);
         let seed = SubtensorModule::lending_staker_yield_bps(netuid, 2);
         assert_eq!(seed, 10_000);
@@ -140,14 +141,17 @@ fn first_sample_blends_from_seed() {
             1_000_000_000_000,
             tempo,
         );
-        let expected =
-            pallet_subtensor::coinbase::staker_yield::ema_u32(seed, instant, tempo, half_life);
+        let expected_ema = ema_scaled(bps_to_ema(seed), instant, tempo, half_life);
 
         SubtensorModule::record_staker_yield_sample(netuid, paid);
-        let first = SubnetStakerYieldBps::<Test>::get(netuid).unwrap();
-        assert_eq!(first, expected);
-        assert_ne!(first, instant, "first sample must not replace the seed raw");
-        assert!(first < seed || instant >= seed);
+        let first = SubnetStakerYieldEma::<Test>::get(netuid).unwrap();
+        assert_eq!(first, expected_ema);
+        let first_bps = ema_to_bps(first);
+        assert_ne!(
+            first_bps, instant,
+            "first sample must not replace the seed raw"
+        );
+        assert!(first_bps < seed || instant >= seed);
     });
 }
 
@@ -156,7 +160,7 @@ fn first_sample_blends_from_seed() {
 fn zero_paid_subnet_decays_from_seed_toward_zero() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        SubnetStakerYieldBps::<Test>::remove(netuid);
+        SubnetStakerYieldEma::<Test>::remove(netuid);
         set_root_proportion(netuid, 0.5);
         let seed = SubtensorModule::lending_staker_yield_bps(netuid, 2);
         assert!(seed > 0);
@@ -170,7 +174,7 @@ fn zero_paid_subnet_decays_from_seed_toward_zero() {
         for _ in 0..8 {
             SubnetStakerYieldStakePeak::<Test>::insert(netuid, 1_000_000_000_000u64);
             SubtensorModule::record_staker_yield_sample(netuid, AlphaBalance::ZERO);
-            let y = SubnetStakerYieldBps::<Test>::get(netuid).unwrap();
+            let y = SubtensorModule::measured_staker_yield_bps(netuid);
             assert!(y < previous, "y={y} previous={previous}");
             previous = y;
         }
@@ -187,7 +191,7 @@ fn peak_stake_resists_unstake_before_epoch() {
         let netuid = NetUid::from(1);
         NetworksAdded::<Test>::insert(netuid, true);
         // Pre-seed so the first sample EMAs from a known value, not the root-proportion seed.
-        SubnetStakerYieldBps::<Test>::insert(netuid, 0);
+        SubnetStakerYieldEma::<Test>::insert(netuid, 0);
         SubnetStakerYieldStakePeak::<Test>::insert(netuid, 1_000_000_000_000u64);
         TotalAlphaStaked::<Test>::insert(netuid, AlphaBalance::from(1_000_000u64));
         let paid = AlphaBalance::from(10_000_000_000u64);
@@ -198,16 +202,19 @@ fn peak_stake_resists_unstake_before_epoch() {
             1_000_000_000_000,
             tempo,
         );
-        let expected =
-            pallet_subtensor::coinbase::staker_yield::ema_u32(0, instant, tempo, half_life);
+        let expected = ema_scaled(0, instant, tempo, half_life);
         SubtensorModule::record_staker_yield_sample(netuid, paid);
-        let y = SubnetStakerYieldBps::<Test>::get(netuid).unwrap();
+        let y = SubnetStakerYieldEma::<Test>::get(netuid).unwrap();
         let spiked = pallet_subtensor::coinbase::staker_yield::instantaneous_staker_yield_bps(
             paid.to_u64(),
             1_000_000,
             tempo,
         );
-        assert!(y < spiked, "y={y} spiked={spiked}");
+        assert!(
+            ema_to_bps(y) < spiked,
+            "y={} spiked={spiked}",
+            ema_to_bps(y)
+        );
         assert_eq!(y, expected);
     });
 }
@@ -216,16 +223,16 @@ fn peak_stake_resists_unstake_before_epoch() {
 fn zero_stake_peak_blends_zero_instant_from_seed() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        SubnetStakerYieldBps::<Test>::remove(netuid);
+        SubnetStakerYieldEma::<Test>::remove(netuid);
         set_root_proportion(netuid, 0.5);
         let seed = SubtensorModule::lending_staker_yield_bps(netuid, 2);
         SubnetStakerYieldStakePeak::<Test>::insert(netuid, 0);
         TotalAlphaStaked::<Test>::insert(netuid, AlphaBalance::ZERO);
         let tempo = u64::from(SubtensorModule::get_tempo(netuid)).max(1);
         let half_life = StakerYieldHalfLifeBlocks::<Test>::get().max(1);
-        let expected = pallet_subtensor::coinbase::staker_yield::ema_u32(seed, 0, tempo, half_life);
+        let expected = ema_scaled(bps_to_ema(seed), 0, tempo, half_life);
         SubtensorModule::record_staker_yield_sample(netuid, AlphaBalance::from(1_000));
-        assert_eq!(SubnetStakerYieldBps::<Test>::get(netuid), Some(expected));
-        assert!(expected < seed);
+        assert_eq!(SubnetStakerYieldEma::<Test>::get(netuid), Some(expected));
+        assert!(ema_to_bps(expected) < seed);
     });
 }

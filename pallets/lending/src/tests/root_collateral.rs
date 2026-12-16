@@ -11,9 +11,11 @@
 
 use frame_support::{assert_noop, assert_ok, weights::Weight};
 use pallet_subtensor::{
-    Error as SubtensorError, FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubtokenEnabled,
+    BasketShares, Error as SubtensorError, FirstEmissionBlockNumber, NetworkRegistrationAllowed,
+    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubtokenEnabled, Uids,
 };
 use sp_core::U256;
+use substrate_fixed::types::I96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
 
 use super::{mock::*, setup::*};
@@ -355,6 +357,54 @@ fn a_close_draws_only_what_the_buy_back_needs_and_releases_the_rest() {
             root_stake(alice(), root_hotkey())
         ));
         assert_invariants();
+    });
+}
+
+/// A root-stake draw flushes pending basket deposits on the hotkey first (best effort),
+/// so share minting sees the pre-draw stake; the drawn amount is then taken from that stake.
+#[test]
+fn draw_flushes_pending_basket_deposits_then_draws_stake() {
+    new_test_ext().execute_with(|| {
+        ensure_root_network();
+        stake_on_root(alice());
+        // Flush needs a root UID so the credit is kept, not recycled as a straggler.
+        Uids::<Test>::insert(NetUid::ROOT, root_hotkey(), 0u16);
+        RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(0));
+
+        let origin = another_subnet(7);
+        let credit = 1_000_000u64;
+        SubnetAlphaOut::<Test>::mutate(origin, |alpha| {
+            *alpha = alpha.saturating_add(credit.into());
+        });
+        SubtensorModule::enqueue_basket_deposit(&root_hotkey(), origin, credit.into());
+        assert!(PendingBasketDeposits::<Test>::contains_key(
+            root_hotkey(),
+            origin
+        ));
+        let shares_before = BasketShares::<Test>::get(root_hotkey());
+        let stake_before = root_stake(alice(), root_hotkey());
+        let draw = 100 * RAO;
+
+        let (drawn, flush_weight) = SubtensorModule::lending_draw_root_stake_for_burn(
+            &alice(),
+            &root_hotkey(),
+            AlphaBalance::from(draw),
+        );
+
+        assert_eq!(drawn.to_u64(), draw);
+        assert_eq!(root_stake(alice(), root_hotkey()), stake_before - draw);
+        assert!(
+            !PendingBasketDeposits::<Test>::contains_key(root_hotkey(), origin),
+            "draw must flush pending basket deposits before reading stake"
+        );
+        assert!(
+            BasketShares::<Test>::get(root_hotkey()) > shares_before,
+            "flushed credit must mint basket shares against pre-draw stake"
+        );
+        assert!(
+            flush_weight.ref_time() > 0,
+            "flush work must be reported for on_initialize accounting"
+        );
     });
 }
 

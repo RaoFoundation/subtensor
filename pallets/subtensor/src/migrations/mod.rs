@@ -87,6 +87,7 @@ pub mod migrate_set_nominator_min_stake;
 pub mod migrate_set_registration_enable;
 pub mod migrate_set_subtoken_enabled;
 pub mod migrate_stake_threshold;
+pub mod migrate_staker_yield_ema_precision;
 pub mod migrate_stamp_beta_baselines;
 pub mod migrate_storage_bloat_v2;
 pub mod migrate_subnet_balances;

@@ -87,6 +87,8 @@ pub struct Collected {
     pub reads: u32,
     /// Charges that ended in a default, of either side.
     pub defaults: u32,
+    /// Basket-flush weight from root-stake draws during short interest / default settles.
+    pub flush_weight: Weight,
 }
 
 impl Collected {
@@ -260,20 +262,27 @@ impl<T: Config> Pallet<T> {
         for entry in fired.entries {
             Self::take_fired(Lane::Charge, &entry);
             let (netuid, who) = (entry.netuid, &entry.who);
-            let defaulted = match entry.side {
+            let (defaulted, flush_weight) = match entry.side {
                 Side::Short => {
                     collected.charges = collected.charges.saturating_add(1);
                     Self::charge_due(netuid, who, now, &lending)
                 }
                 Side::Long => {
                     collected.long_charges = collected.long_charges.saturating_add(1);
-                    Self::charge_long_due(netuid, who, now, &lending)
+                    (
+                        Self::charge_long_due(netuid, who, now, &lending),
+                        Weight::zero(),
+                    )
                 }
                 Side::BuyLong => {
                     collected.long_charges = collected.long_charges.saturating_add(1);
-                    Self::charge_buy_long_due(netuid, who, now, &lending)
+                    (
+                        Self::charge_buy_long_due(netuid, who, now, &lending),
+                        Weight::zero(),
+                    )
                 }
             };
+            collected.flush_weight = collected.flush_weight.saturating_add(flush_weight);
             if defaulted {
                 collected.defaults = collected.defaults.saturating_add(1);
             }
@@ -287,41 +296,43 @@ impl<T: Config> Pallet<T> {
     /// [`Self::expire_short`]: try a normal full close first (`retry_close`); only if that
     /// fails, force-settle via [`Self::force_settle_short`]. The end-window check runs
     /// **before** `settle_interest` so the close / force-settle path owns interest once
-    /// (no double charge). Returns whether it defaulted. Nothing here can fail.
+    /// (no double charge). Returns `(defaulted, flush_weight)`. Nothing here can fail.
     pub(crate) fn charge_due(
         netuid: NetUid,
         who: &T::AccountId,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
-    ) -> bool {
+    ) -> (bool, Weight) {
         let Some(pos) = Positions::<T>::get(netuid, who) else {
-            return false;
+            return (false, Weight::zero());
         };
         if Self::is_dissolving(netuid) {
             // The dissolution settles this short.
-            return false;
+            return (false, Weight::zero());
         }
         // Past the end window: borrower gets the normal close when it can fill (Jacob
         // 2026-12-16 / Greg). Same order as expire_short — before any charge settle.
         if Self::ends_by(Side::Short, pos.opened_at) < now {
             if Self::retry_close(netuid, who) {
-                return false;
+                return (false, Weight::zero());
             }
-            Self::force_settle_short(netuid, who, pos, now, lending);
-            return true;
+            let flush_weight = Self::force_settle_short(netuid, who, pos, now, lending);
+            return (true, flush_weight);
         }
         let mut pos = pos;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
-        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
+        let (_, mut flush_weight) =
+            Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
-            Self::default_short(netuid, who, &pos, &custody);
-            return true;
+            flush_weight =
+                flush_weight.saturating_add(Self::default_short(netuid, who, &pos, &custody));
+            return (true, flush_weight);
         }
         pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         Positions::<T>::insert(netuid, who, pos);
         Self::schedule_charge(Side::Short, netuid, who, pos.charge_by);
-        false
+        (false, flush_weight)
     }
 
     /// Defaults a short: buys back what its proceeds and remaining collateral can, up to
@@ -341,13 +352,16 @@ impl<T: Config> Pallet<T> {
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
-    ) {
+    ) -> Weight {
         // A root-backed short moves all of its locked stake into custody first: a default
         // spends all of its collateral. Stake that is no longer there is not collateral.
         let mut pos = *pos;
+        let mut flush_weight = Weight::zero();
         if Self::is_root_backed(netuid, who) {
-            pos.collateral =
+            let (collateral, weight) =
                 Self::materialize_root_collateral(netuid, who, custody, pos.collateral);
+            pos.collateral = collateral;
+            flush_weight = weight;
         }
         let pos = &pos;
         let funds = pos.proceeds.saturating_add(pos.collateral);
@@ -389,5 +403,6 @@ impl<T: Config> Pallet<T> {
             residual_alpha,
             residual_burned,
         });
+        flush_weight
     }
 }

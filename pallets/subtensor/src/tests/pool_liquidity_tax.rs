@@ -64,9 +64,11 @@ fn root_can_set_the_rate() {
         assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(900));
         assert_eq!(SubtensorModule::get_pool_liquidity_tax_bps(), 900);
         assert_noop!(
-            SubtensorModule::set_pool_liquidity_tax_bps(10_001),
+            SubtensorModule::set_pool_liquidity_tax_bps(5_001),
             Error::<Test>::InvalidPoolLiquidityTaxBps
         );
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(5_000));
+        assert_eq!(SubtensorModule::get_pool_liquidity_tax_bps(), 5_000);
     });
 }
 

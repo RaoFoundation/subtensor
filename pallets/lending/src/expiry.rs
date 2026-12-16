@@ -33,6 +33,7 @@
 //! the dissolution settles it.
 
 use alloc::vec::Vec;
+use frame_support::weights::Weight;
 use frame_system::pallet_prelude::BlockNumberFor;
 use subtensor_runtime_common::NetUid;
 
@@ -54,6 +55,8 @@ pub struct Expired {
     pub longs: u32,
     /// `Schedule` keys the walks read.
     pub reads: u32,
+    /// Basket-flush weight from root-stake draws during short force-settles.
+    pub flush_weight: Weight,
 }
 
 impl Expired {
@@ -143,7 +146,9 @@ impl<T: Config> Pallet<T> {
                 Side::Short => match Positions::<T>::get(netuid, who) {
                     Some(pos) if is_due(pos.opened_at) => {
                         Self::take_fired(lane, &entry);
-                        Self::expire_short(netuid, who, pos, now, &lending);
+                        expired.flush_weight = expired
+                            .flush_weight
+                            .saturating_add(Self::expire_short(netuid, who, pos, now, &lending));
                     }
                     // Position already gone: drop the orphan end row (and its ticket).
                     None => Self::take_fired(lane, &entry),
@@ -179,11 +184,11 @@ impl<T: Config> Pallet<T> {
         pos: Position<BlockNumberFor<T>>,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
-    ) {
+    ) -> Weight {
         if Self::retry_close(netuid, who) {
-            return;
+            return Weight::zero();
         }
-        Self::force_settle_short(netuid, who, pos, now, lending);
+        Self::force_settle_short(netuid, who, pos, now, lending)
     }
 
     /// The chain's full close of a short that has reached its maximum duration: all of `q`
@@ -203,10 +208,11 @@ impl<T: Config> Pallet<T> {
         mut pos: Position<BlockNumberFor<T>>,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
-    ) {
+    ) -> Weight {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
-        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
-        Self::default_short(netuid, who, &pos, &custody);
+        let (_, settle_flush) =
+            Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
+        settle_flush.saturating_add(Self::default_short(netuid, who, &pos, &custody))
     }
 }

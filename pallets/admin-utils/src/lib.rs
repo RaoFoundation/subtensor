@@ -4172,7 +4172,7 @@ pub mod pallet {
         /// Sets the annual pool liquidity tax in basis points (default 0 = off).
         /// Applied each block to every non-root subnet's TAO and alpha reserves at a
         /// matched fraction so the pool price does not change. Root only. `bps` must be
-        /// at most 10_000.
+        /// at most 5_000.
         #[pallet::call_index(140)]
         #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_pool_liquidity_tax_bps())]
         pub fn sudo_set_pool_liquidity_tax_bps(origin: OriginFor<T>, bps: u16) -> DispatchResult {

@@ -5201,3 +5201,159 @@ fn test_zero_dividend_and_incentive_short_circuits_preserve_state() {
         );
     });
 }
+
+/// Jacob 2026-12-16: yield sample annualises over actual blocks since the last
+/// mechanism step, not the current tempo — so a 50_400 → 360 tempo switch after
+/// accumulation cannot inflate the sample.
+#[test]
+fn staker_yield_tempo_switch_uses_elapsed_blocks() {
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(1);
+        let owner_hk = U256::from(100);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        let stake = 1_000_000_000_000u64;
+        let long = 50_400u64;
+        let short = 360u16;
+
+        SubtensorModule::set_tempo_unchecked(netuid, long as u16);
+        LastMechansimStepBlock::<Test>::insert(netuid, 1);
+        System::set_block_number(1 + long);
+        // Owner shrinks tempo right before the epoch that pays the long accumulation.
+        SubtensorModule::set_tempo_unchecked(netuid, short);
+
+        TotalAlphaStaked::<Test>::insert(netuid, AlphaBalance::from(stake));
+        SubnetStakerYieldStakePeak::<Test>::insert(netuid, stake);
+        // Seed EMA so the sample event's instant_bps is easy to read in isolation.
+        SubnetStakerYieldEma::<Test>::insert(netuid, 0u64);
+
+        let elapsed = SubtensorModule::staker_yield_elapsed_blocks(netuid);
+        assert_eq!(elapsed, long);
+        assert_ne!(elapsed, u64::from(short));
+
+        // Same per-block rate as the 7_300 bps hand example, scaled to `long`.
+        let paid = AlphaBalance::from(stake / 10_000 * long / u64::from(short));
+        System::reset_events();
+        SubtensorModule::record_staker_yield_sample(netuid, paid);
+
+        let instant = match System::events().into_iter().find_map(|r| match r.event {
+            RuntimeEvent::SubtensorModule(Event::StakerYieldSample { instant_bps, .. }) => {
+                Some(instant_bps)
+            }
+            _ => None,
+        }) {
+            Some(bps) => bps,
+            None => panic!("expected StakerYieldSample"),
+        };
+        assert_eq!(instant, 7_300);
+        // Using the new tempo would have inflated by long/short = 140×.
+        assert_ne!(
+            crate::coinbase::staker_yield::instantaneous_staker_yield_bps(
+                paid.to_u64(),
+                stake,
+                u64::from(short)
+            ),
+            7_300
+        );
+    });
+}
+
+/// Pre-start subnets (no `FirstEmissionBlockNumber`) leave EMA storage unset so
+/// readers keep the `2 × root_proportion` seed.
+#[test]
+fn staker_yield_pre_start_empty_epochs_leave_storage_none() {
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(1);
+        let owner_hk = U256::from(100);
+        let netuid = add_dynamic_network_without_emission_block(&owner_hk, &owner_ck);
+        assert!(FirstEmissionBlockNumber::<Test>::get(netuid).is_none());
+        let seed = SubtensorModule::lending_staker_yield_bps(netuid, 2);
+        assert_eq!(SubtensorModule::measured_staker_yield_bps(netuid), seed);
+
+        SubtensorModule::track_staker_yield_stake_peak(netuid);
+        SubtensorModule::record_staker_yield_sample(netuid, AlphaBalance::ZERO);
+        assert!(SubnetStakerYieldEma::<Test>::get(netuid).is_none());
+        assert!(!SubnetStakerYieldStakePeak::<Test>::contains_key(netuid));
+        assert_eq!(SubtensorModule::measured_staker_yield_bps(netuid), seed);
+    });
+}
+
+/// After dissolution clears yield state, a reused netuid reads the seed again.
+#[test]
+fn staker_yield_reused_netuid_after_dissolve_reads_seed() {
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(1);
+        let owner_hk = U256::from(100);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        FirstEmissionBlockNumber::<Test>::insert(netuid, 1u64);
+        SubnetStakerYieldEma::<Test>::insert(
+            netuid,
+            crate::coinbase::staker_yield::bps_to_ema(1_800),
+        );
+        SubnetStakerYieldStakePeak::<Test>::insert(netuid, 1_000_000u64);
+        assert_eq!(SubtensorModule::measured_staker_yield_bps(netuid), 1_800);
+
+        let mut meter =
+            frame_support::weights::WeightMeter::with_limit(frame_support::weights::Weight::MAX);
+        assert!(SubtensorModule::remove_network_parameters(
+            netuid, &mut meter
+        ));
+        assert!(SubnetStakerYieldEma::<Test>::get(netuid).is_none());
+        assert!(!SubnetStakerYieldStakePeak::<Test>::contains_key(netuid));
+
+        let seed = SubtensorModule::lending_staker_yield_bps(netuid, 2);
+        assert_eq!(SubtensorModule::measured_staker_yield_bps(netuid), seed);
+    });
+}
+
+/// First epoch with no prior `LastMechansimStepBlock` falls back to tempo.
+#[test]
+fn staker_yield_first_epoch_falls_back_to_tempo() {
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(1);
+        let owner_hk = U256::from(100);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        SubtensorModule::set_tempo_unchecked(netuid, 360);
+        assert!(!LastMechansimStepBlock::<Test>::contains_key(netuid));
+        assert_eq!(SubtensorModule::staker_yield_elapsed_blocks(netuid), 360);
+    });
+}
+
+/// A short / trigger epoch annualises over the short elapsed window so a longer
+/// configured tempo cannot deflate the sample.
+#[test]
+fn staker_yield_short_epoch_does_not_deflate() {
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(1);
+        let owner_hk = U256::from(100);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        let stake = 1_000_000_000_000u64;
+        let elapsed = 10u64;
+        let tempo = 360u16;
+
+        SubtensorModule::set_tempo_unchecked(netuid, tempo);
+        LastMechansimStepBlock::<Test>::insert(netuid, 100);
+        System::set_block_number(100 + elapsed);
+        assert_eq!(
+            SubtensorModule::staker_yield_elapsed_blocks(netuid),
+            elapsed
+        );
+
+        TotalAlphaStaked::<Test>::insert(netuid, AlphaBalance::from(stake));
+        SubnetStakerYieldStakePeak::<Test>::insert(netuid, stake);
+        SubnetStakerYieldEma::<Test>::insert(netuid, 0u64);
+
+        let paid = AlphaBalance::from(stake / 10_000 * elapsed / u64::from(tempo));
+        System::reset_events();
+        SubtensorModule::record_staker_yield_sample(netuid, paid);
+        let instant = match System::events().into_iter().find_map(|r| match r.event {
+            RuntimeEvent::SubtensorModule(Event::StakerYieldSample { instant_bps, .. }) => {
+                Some(instant_bps)
+            }
+            _ => None,
+        }) {
+            Some(bps) => bps,
+            None => panic!("expected StakerYieldSample"),
+        };
+        assert!((instant as i64 - 7_300).abs() <= 1, "instant={instant}");
+    });
+}

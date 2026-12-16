@@ -664,7 +664,10 @@ export interface NativePowGpuMinerConstructor {
 }
 
 export interface NativeEvmPqDerivation {
+  h160: Buffer
+  mappedAccount: Buffer
   pqPublic: Buffer
+  ethSignature: Buffer
   pqSignature: Buffer
 }
 

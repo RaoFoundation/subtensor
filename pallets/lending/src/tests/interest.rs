@@ -10,9 +10,9 @@
 )]
 
 use frame_support::{assert_ok, traits::Hooks};
-use pallet_subtensor::{SubnetAlphaIn, SubtokenEnabled};
+use pallet_subtensor::{SubnetAlphaIn, SubtokenEnabled, TotalTaoBurned};
 use sp_core::U256;
-use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::types::{ShortKind, Side};
@@ -125,10 +125,11 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
 
             // Custody fell by exactly the interest: it came from the collateral alone.
             assert_eq!(balance(&custody_account), held - total);
-            // Invariant 7. The interest is burned: it left total issuance, in the
-            // balances and in the chain's own count, to the rao.
+            // Invariant 7. Default Burn mode: Balances TI falls; Subtensor TI stays;
+            // TotalTaoBurned tracks the burned interest.
             assert_eq!(tao_issuance(), tao_issued - total);
-            assert_eq!(subtensor_issuance(), subtensor_issued - total);
+            assert_eq!(subtensor_issuance(), subtensor_issued);
+            assert_eq!(TotalTaoBurned::<Test>::get(), TaoBalance::from(total));
             // The pool is not touched: its TAO, its alpha and its price are as they were,
             // and no alpha was minted or burned.
             assert_eq!((pool_tao(netuid), pool_alpha(netuid)), pool);
@@ -1309,7 +1310,7 @@ fn overdue_charge_closes_normally_when_fillable_and_refunds() {
 
         System::reset_events();
         let lending = LendingParamsStore::<Test>::get();
-        let defaulted = Lending::charge_due(netuid, &alice(), now, &lending);
+        let (defaulted, _) = Lending::charge_due(netuid, &alice(), now, &lending);
 
         assert!(!defaulted, "fillable overdue short must close, not default");
         assert!(position(alice(), netuid).is_none());
@@ -1360,7 +1361,7 @@ fn overdue_charge_defaults_only_when_close_cannot_fill() {
 
         System::reset_events();
         let lending = LendingParamsStore::<Test>::get();
-        let defaulted = Lending::charge_due(netuid, &alice(), now, &lending);
+        let (defaulted, _) = Lending::charge_due(netuid, &alice(), now, &lending);
 
         assert!(defaulted);
         assert!(position(alice(), netuid).is_none());

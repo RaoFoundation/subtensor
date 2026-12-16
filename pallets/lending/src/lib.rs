@@ -201,7 +201,7 @@ pub mod pallet {
 
     /// Short-side multiplier `X_short` on root proportion. Default 2. After the
     /// measured-yield change (2026-12-16) shorts use the EMA of nominator
-    /// dividends when stored; when [`pallet_subtensor::SubnetStakerYieldBps`] is
+    /// dividends when stored; when [`pallet_subtensor::SubnetStakerYieldEma`] is
     /// absent this value still seeds the short yield as `X_short × root_proportion`
     /// (and the first EMA sample blends from `2 × root_proportion`). Set by root
     /// with `set_short_yield_per_root_proportion`.
@@ -522,6 +522,11 @@ pub mod pallet {
             tao_spent: u64,
             refund: u64,
         },
+        /// Deprecated placeholder kept at its live-spec-507 index (8) so that
+        /// [`ShortSettledOnDissolution`] and later variants keep stable indexes.
+        /// Pre-v8 overdue shorts no longer emit this; force-settle at end uses
+        /// [`ShortDefaulted`] / [`ShortExpired`] instead. Never deposited.
+        ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the slow buy-back price used by the settlement. `paid` went into the subnet's pot
         /// and `refund` back to the holder. The settlement charged no interest. Dissolution
@@ -885,6 +890,8 @@ pub mod pallet {
                 .saturating_add(Self::schedule_reads_weight(
                     expired.reads.saturating_add(collected.reads),
                 ))
+                .saturating_add(collected.flush_weight)
+                .saturating_add(expired.flush_weight)
         }
 
         fn on_runtime_upgrade() -> Weight {

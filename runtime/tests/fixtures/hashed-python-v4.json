@@ -2,7 +2,7 @@
   "generator": "sdk/python/scripts/record_hashed_vectors.py",
   "spec_version": 508,
   "transaction_version": 3,
-  "metadata_sha256": "26bc88c83bfbe6679d5f41e4b4f221cea6799a78526caa293e3466902d4704e8",
+  "metadata_sha256": "f16a79a0bd00574e68dc317d3f8f756748979d65657b41d4533e5491313242ca",
   "wallets": [
     {
       "crypto_type": 4,

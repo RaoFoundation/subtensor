@@ -281,6 +281,9 @@ impl IntentCall {
                 "amount",
             ],
             "Lending.open_short" => &["netuid", "q", "collateral", "min_tao_out"],
+            "Lending.open_short_with_root_stake" => {
+                &["netuid", "q", "collateral", "min_tao_out", "hotkey"]
+            }
             "Lending.close_short" => &["netuid", "max_tao_in"],
             "Lending.open_long" => &["netuid", "lifted_tao", "collateral_alpha", "hotkey"],
             "Lending.open_buy_long" => &[
@@ -342,6 +345,9 @@ impl IntentCall {
         if function == "root_register" {
             scope.push(0);
         }
+        if function == "open_short_with_root_stake" && !scope.contains(&0) {
+            scope.push(0);
+        }
         if pallet == "LimitOrders" {
             if let Some(order) = optional_field(&params, "order")? {
                 scope.push(order_netuid(order)?);
@@ -378,6 +384,7 @@ impl IntentCall {
                 Spend::Bounded(number(field(&params, "limit_price")?)?)
             }
             "Lending.open_short" => Spend::Bounded(number(field(&params, "collateral")?)?),
+            "Lending.open_short_with_root_stake" => Spend::Unbounded,
             operation if crate::policy::transaction::unbounded_account_spend(operation) => {
                 Spend::Unbounded
             }

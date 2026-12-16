@@ -18,7 +18,7 @@
 //! when the lock reaches zero; a short with `C = 0` holds the same `P + L` in custody
 //! either way.
 
-use frame_support::{dispatch::DispatchResult, ensure};
+use frame_support::{dispatch::DispatchResult, ensure, weights::Weight};
 use frame_system::pallet_prelude::BlockNumberFor;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
@@ -43,15 +43,16 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Locks `amount` of the root stake of `who` on `hotkey` as the collateral of its new
-    /// short on `netuid`. Refused if that stake, less its miner collateral and the locks
-    /// already on it, or the coldkey's root availability, does not cover `amount`.
+    /// short on `netuid`. Caller must already have run
+    /// [`pallet_subtensor::Pallet::lending_ensure_root_stake_covers`] (once, before commit)
+    /// so the stake covers `amount`; this path does not walk the coldkey's staking-hotkey
+    /// list again.
     pub(crate) fn lock_root_collateral(
         netuid: NetUid,
         who: &T::AccountId,
         hotkey: &T::AccountId,
         amount: u64,
     ) -> DispatchResult {
-        Subtensor::<T>::lending_ensure_root_stake_covers(who, hotkey, AlphaBalance::from(amount))?;
         let total = RootStakeLockedTotal::<T>::get(who, hotkey)
             .checked_add(amount)
             .ok_or(Error::<T>::Overflow)?;
@@ -136,22 +137,22 @@ impl<T: Config> Pallet<T> {
     /// Pays `amount` rao of interest of the short of `who` on `netuid`, which
     /// [`Position::accrue_to`] has already taken out of `C`, by drawing it from the locked
     /// root stake and burning it. What the stake cannot pay goes back to `accrual.due`, and
-    /// `C` follows the lock. Returns the TAO burned. It cannot fail.
+    /// `C` follows the lock. Returns `(burned, flush_weight)`. It cannot fail.
     pub(crate) fn burn_root_interest(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &mut Position<BlockNumberFor<T>>,
         amount: u64,
-    ) -> u64 {
+    ) -> (u64, Weight) {
         let Some(mut lock) = Self::root_lock(netuid, who) else {
-            return 0;
+            return (0, Weight::zero());
         };
-        let drawn = Subtensor::<T>::lending_draw_root_stake_for_burn(
+        let (drawn, flush_weight) = Subtensor::<T>::lending_draw_root_stake_for_burn(
             who,
             &lock.hotkey,
             AlphaBalance::from(amount.min(lock.locked)),
-        )
-        .to_u64();
+        );
+        let drawn = drawn.to_u64();
         Self::lower_root_lock(netuid, who, &mut lock, drawn);
         Self::deposit_drawn(netuid, who, &lock.hotkey, drawn);
         pos.accrual.due = pos.accrual.due.saturating_add(amount.saturating_sub(drawn));
@@ -159,36 +160,36 @@ impl<T: Config> Pallet<T> {
         if !Self::is_root_backed(netuid, who) {
             pos.collateral = 0;
         }
-        drawn
+        (drawn, flush_weight)
     }
 
     /// Moves up to `amount` rao of the locked root stake of the short of `who` on `netuid`
     /// into `custody`, for an end that pays from custody. The lock falls by what moved; the
-    /// caller's books count that TAO in custody from here. Returns the TAO moved. It cannot
-    /// fail.
+    /// caller's books count that TAO in custody from here. Returns `(moved, flush_weight)`.
+    /// It cannot fail.
     pub(crate) fn materialize_root_collateral(
         netuid: NetUid,
         who: &T::AccountId,
         custody: &T::AccountId,
         amount: u64,
-    ) -> u64 {
+    ) -> (u64, Weight) {
         let Some(mut lock) = Self::root_lock(netuid, who) else {
-            return 0;
+            return (0, Weight::zero());
         };
         let amount = amount.min(lock.locked);
         if amount == 0 {
-            return 0;
+            return (0, Weight::zero());
         }
-        let drawn = Subtensor::<T>::lending_draw_root_stake_to_account(
+        let (drawn, flush_weight) = Subtensor::<T>::lending_draw_root_stake_to_account(
             who,
             &lock.hotkey,
             custody,
             AlphaBalance::from(amount),
-        )
-        .to_u64();
+        );
+        let drawn = drawn.to_u64();
         Self::lower_root_lock(netuid, who, &mut lock, drawn);
         Self::deposit_drawn(netuid, who, &lock.hotkey, drawn);
-        drawn
+        (drawn, flush_weight)
     }
 
     /// Removes the lock of a short that ended: what is still locked becomes free stake of

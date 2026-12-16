@@ -105,7 +105,7 @@ pub(crate) fn constants() -> Value {
         "FORBIDDEN_ALLOW_ITEMS": {"stake":"use 'staking' after reviewing the complete Staking authority","unstake":"use 'staking' after reviewing the complete Staking authority","registration":"Registration can burn protected-account TAO immediately","lock":"Lock can freeze protected-account stake permanently","any":"Any can transfer and change proxies immediately","transfer":"Transfer moves free balance immediately","smalltransfer":"SmallTransfer moves free balance immediately","small-transfer":"SmallTransfer moves free balance immediately","small_transfer":"SmallTransfer moves free balance immediately","nontransfer":"NonTransfer can manage proxies and defeat the delay","non-transfer":"NonTransfer can manage proxies and defeat the delay","non_transfer":"NonTransfer can manage proxies and defeat the delay","noncritical":"NonCritical can transfer free balance immediately","non-critical":"NonCritical can transfer free balance immediately","non_critical":"NonCritical can transfer free balance immediately"},
         "PROXY_TYPE_INTENT_OPS": {
             "Staking":["add_stake","remove_stake","move_stake","swap_stake","add_stake_limit","remove_stake_limit","unstake_all","unstake_all_alpha","stake_into_basket","claim_root","claim_root_with_hotkey"],
-            "ChildKeys":["set_children","set_childkey_take"],"BasketTrading":["swap_basket","swap_basket_many"],"Lending":["open_short","close_short","open_long","close_long","open_buy_long","close_buy_long"],"Registration":["burned_register","pow_register"],"Lock":["lock_stake","move_lock","set_perpetual_lock"],"RootClaim":["claim_root","claim_root_with_hotkey"],"Validate":["serve_axon","serve_axon_tls","serve_prometheus","reset_axon","associate_evm_key"],"Weights":["set_weights","commit_weights","reveal_weights"],"Owner":["set_hyperparameter","set_subnet_identity"],"SwapHotkey":["swap_hotkey"],"SubnetLeaseBeneficiary":["start_call","set_subnet_identity","set_hyperparameter","set_service"]
+            "ChildKeys":["set_children","set_childkey_take"],"BasketTrading":["swap_basket","swap_basket_many"],"Lending":["open_short","open_short_with_root_stake","close_short","open_long","close_long","open_buy_long","close_buy_long"],"Registration":["burned_register","pow_register"],"Lock":["lock_stake","move_lock","set_perpetual_lock"],"RootClaim":["claim_root","claim_root_with_hotkey"],"Validate":["serve_axon","serve_axon_tls","serve_prometheus","reset_axon","associate_evm_key"],"Weights":["set_weights","commit_weights","reveal_weights"],"Owner":["set_hyperparameter","set_subnet_identity"],"SwapHotkey":["swap_hotkey"],"SubnetLeaseBeneficiary":["start_call","set_subnet_identity","set_hyperparameter","set_service"]
         },
         "DEFEATING_ZERO_DELAY_TYPES":["Any","NonCritical","Transfer","SmallTransfer","NonTransfer"],
         "PROTECTED_MANAGEMENT_OPS":["add_proxy","remove_proxy","remove_proxies","kill_pure_proxy"],
@@ -588,6 +588,7 @@ const TRUSTED_LEAVES: &[&str] = &[
     "Lending.open_buy_long",
     "Lending.open_long",
     "Lending.open_short",
+    "Lending.open_short_with_root_stake",
     "Proxy.add_proxy",
     "Proxy.announce",
     "Proxy.create_protected_pure",

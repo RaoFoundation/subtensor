@@ -469,7 +469,7 @@ async function prepare(intent: Intent, reader: IntentReader, context: IntentCont
       break
     }
     case 'remark': plan.call = descriptor('System', 'remark_with_event', { remark: encoder.encode(String(a.remark)) }); break
-    case 'open_short': case 'close_short': case 'open_long': case 'close_long':
+    case 'open_short': case 'open_short_with_root_stake': case 'close_short': case 'open_long': case 'close_long':
     case 'open_buy_long': case 'close_buy_long':
     case 'set_shorting_enabled': case 'set_longing_enabled': case 'set_buy_longing_enabled':
     case 'set_short_funding': case 'set_short_yield_per_root_proportion': case 'set_long_yield_per_root_proportion':

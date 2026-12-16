@@ -1506,7 +1506,7 @@ pub mod pallet {
     }
 
     /// Default pool liquidity tax: 0 (off). Root sets it via
-    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 10_000).
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 5_000).
     #[pallet::type_value]
     pub fn DefaultPoolLiquidityTaxBps<T: Config>() -> u16 {
         crate::coinbase::pool_liquidity_tax::DEFAULT_POOL_LIQUIDITY_TAX_BPS
@@ -3597,13 +3597,13 @@ pub mod pallet {
     /// Annual pool liquidity tax in basis points (default 0 = off). Applied each
     /// block to every non-root subnet's `SubnetTAO` and `SubnetAlphaIn` at a matched
     /// fraction so the pool price does not change. Root sets it via
-    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 10_000).
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 5_000).
     #[pallet::storage]
     pub type PoolLiquidityTaxBps<T> =
         StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
 
     /// Exact EMA half-life (blocks) for the measured alpha-staker yield used by lending
-    /// shorts: blend weight `a = 1 − 2^(−tempo/H)`. Default 50_400 = 7 days. Root sets
+    /// shorts: blend weight `a = 1 − 2^(−elapsed/H)`. Default 50_400 = 7 days. Root sets
     /// it via `AdminUtils::sudo_set_staker_yield_half_life_blocks`.
     #[pallet::type_value]
     pub fn DefaultStakerYieldHalfLifeBlocks<T: Config>() -> u64 {
@@ -3614,12 +3614,15 @@ pub mod pallet {
     pub type StakerYieldHalfLifeBlocks<T> =
         StorageValue<_, u64, ValueQuery, DefaultStakerYieldHalfLifeBlocks<T>>;
 
-    /// MAP (netuid) --> bps | EMA of measured alpha-staker yield (bps/year). Updated once
-    /// per subnet epoch from nominator dividends after take over the tempo's peak stake.
-    /// `OptionQuery`: when absent, readers fall back to `2 × root_proportion`, and the
-    /// first sample EMA-blends into that seed (Jacob 2026-12-16).
+    /// MAP (netuid) --> nano-bps | High-precision EMA of measured alpha-staker yield.
+    /// Updated once per subnet epoch from nominator dividends after take over the
+    /// tempo's peak stake. Values are whole-bps × [`crate::coinbase::staker_yield::YIELD_EMA_SCALE`];
+    /// readers convert with [`Pallet::measured_staker_yield_bps`]. `OptionQuery`: when
+    /// absent, readers fall back to `2 × root_proportion`, and the first sample
+    /// EMA-blends into that seed (Jacob 2026-12-16). Replaces the former whole-bps
+    /// `SubnetStakerYieldBps` map (see `migrate_staker_yield_ema_precision`).
     #[pallet::storage]
-    pub type SubnetStakerYieldBps<T: Config> = StorageMap<_, Identity, NetUid, u32, OptionQuery>;
+    pub type SubnetStakerYieldEma<T: Config> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
 
     /// MAP (netuid) --> rao | Peak of [`TotalAlphaStaked`] over the current tempo, for the
     /// measured-yield denominator (resists unstake-before-epoch inflation).

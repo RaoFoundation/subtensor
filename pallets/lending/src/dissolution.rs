@@ -283,7 +283,7 @@ impl<T: Config> Pallet<T> {
         let due = owed.saturating_add(pos.lifted_tao);
         // A root-backed short moves into custody only the locked stake the payment needs;
         // `retire` releases the rest of the lock as free stake.
-        Self::materialize_root_collateral(
+        let _ = Self::materialize_root_collateral(
             netuid,
             who,
             &custody,

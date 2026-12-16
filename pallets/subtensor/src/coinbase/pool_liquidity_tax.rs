@@ -4,11 +4,12 @@
 //! [`crate::SubnetTAO`] and [`crate::SubnetAlphaIn`], so the pool price does not
 //! change. The fraction compounds to [`crate::PoolLiquidityTaxBps`] per year
 //! (default 0 = off; root sets it via `AdminUtils::sudo_set_pool_liquidity_tax_bps`,
-//! max 10_000). TAO is destroyed via [`Pallet::recycle_or_burn_tao`] (Balances
-//! issuance always falls; [`crate::TotalIssuance`] only under recycle mode) and
-//! leaves [`crate::TotalStake`]; alpha leaves issuance via
-//! [`Pallet::recycle_subnet_alpha`]. Nothing is paid to anyone. Reserves never
-//! fall below [`POOL_LIQUIDITY_TAX_FLOOR`] (the production swap minimum).
+//! max [`MAX_POOL_LIQUIDITY_TAX_BPS`] = 5_000). TAO is destroyed via
+//! [`Pallet::recycle_or_burn_tao`] (Balances issuance always falls;
+//! [`crate::TotalIssuance`] only under recycle mode) and leaves
+//! [`crate::TotalStake`]; alpha leaves issuance via [`Pallet::recycle_subnet_alpha`].
+//! Nothing is paid to anyone. Reserves never fall below [`POOL_LIQUIDITY_TAX_FLOOR`]
+//! (the production swap minimum).
 //!
 //! Rounding: the per-block fraction is computed from
 //! `f = 1 - (1 - r)^(1/BLOCKS_PER_YEAR)` in Q64 and rounded **up** by one ULP so
@@ -34,8 +35,9 @@ use crate::staking::lending::BLOCKS_PER_YEAR;
 /// Default annual tax: 0 (off). Root enables it with `sudo_set_pool_liquidity_tax_bps`.
 pub const DEFAULT_POOL_LIQUIDITY_TAX_BPS: u16 = 0;
 
-/// Maximum annual tax: 100% (10_000 bps).
-pub const MAX_POOL_LIQUIDITY_TAX_BPS: u16 = 10_000;
+/// Maximum annual tax: 50% (5_000 bps). Cap stays below 10_000 so the Q64 rate
+/// never hits the `r_q64 >= one` full-drain branch (Jacob 2026-12-16).
+pub const MAX_POOL_LIQUIDITY_TAX_BPS: u16 = 5_000;
 
 /// Reserve floor matching production `SwapMinimumReserve` (1e6 rao).
 pub const POOL_LIQUIDITY_TAX_FLOOR: u64 = 1_000_000;
@@ -46,7 +48,7 @@ impl<T: Config> Pallet<T> {
         PoolLiquidityTaxBps::<T>::get()
     }
 
-    /// Sets the annual tax in bps. `bps > 10_000` is refused.
+    /// Sets the annual tax in bps. `bps > `[`MAX_POOL_LIQUIDITY_TAX_BPS`] is refused.
     pub fn set_pool_liquidity_tax_bps(bps: u16) -> DispatchResult {
         ensure!(
             bps <= MAX_POOL_LIQUIDITY_TAX_BPS,

@@ -27,7 +27,7 @@ use frame_system::RawOrigin;
 use pallet_subtensor::{
     BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMovingPrice, SubnetStakerYieldBps, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    SubnetMovingPrice, SubnetStakerYieldEma, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
     subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
@@ -333,7 +333,10 @@ pub fn lending_subnet() -> NetUid {
 
 /// Seeds the measured short-side staker yield EMA of `netuid` (bps/year).
 pub fn set_measured_yield(netuid: NetUid, bps: u32) {
-    SubnetStakerYieldBps::<Test>::insert(netuid, bps);
+    SubnetStakerYieldEma::<Test>::insert(
+        netuid,
+        pallet_subtensor::coinbase::staker_yield::bps_to_ema(bps),
+    );
 }
 
 /// One more subnet with the standard pool, on a chain that already has a lending subnet.

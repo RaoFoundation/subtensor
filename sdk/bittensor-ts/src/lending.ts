@@ -373,6 +373,55 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         },
       }
     }
+    case 'open_short_with_root_stake': {
+      const q = (a.alpha as Balance).rao
+      const hotkey = String(a.hotkey_ss58)
+      const [quote, freeRoot, rateEffects] = await Promise.all([
+        quoteLending(reader, 'quote_open_short', [a.netuid, q], block),
+        stakedRao(reader, hotkey, context.coldkey, 0, block),
+        baseRateEffect(reader, a.netuid, 'short', block),
+      ])
+      const proceeds = unsigned(quote.proceeds, 'proceeds')
+      const cover = unsigned(quote.cover, 'cover')
+      const least = unsigned(quote.min_collateral, 'min_collateral')
+      const minTaoOut = floorMulRatio(proceeds, oneMinusRatio(tol))
+      let collateralRao: bigint
+      if (a.collateral != null) {
+        collateralRao = (a.collateral as Balance).rao
+      } else {
+        const cushioned = ceilMulRatio(cover, onePlusRatio(tol))
+        collateralRao = cushioned > minTaoOut ? cushioned - minTaoOut : 0n
+      }
+      const violations: string[] = []
+      if (collateralRao < least) violations.push(`the collateral ${Balance.fromRao(collateralRao)} is below the ${Balance.fromRao(least)} the cover needs now`)
+      if (freeRoot < collateralRao) {
+        violations.push(
+          `the free root stake on ${hotkey} is ${Balance.fromRao(freeRoot)}; it cannot lock ${Balance.fromRao(collateralRao)} of short collateral`,
+        )
+      }
+      return {
+        call: {
+          pallet: 'Lending',
+          call: 'open_short_with_root_stake',
+          params: { netuid: a.netuid, q, collateral: collateralRao, min_tao_out: minTaoOut, hotkey },
+        },
+        spendRao: 'unbounded',
+        warnings: [],
+        violations,
+        effects: [
+          `short ${Balance.fromRao(q, a.netuid)} on netuid ${a.netuid} locking ${Balance.fromRao(collateralRao)} of root stake on ${hotkey}`,
+          ...rateEffects,
+        ],
+        preview: {
+          proceeds_tao: dec(proceeds),
+          min_tao_out: dec(minTaoOut),
+          cover_tao: dec(cover),
+          min_collateral_tao: dec(least),
+          collateral_tao: dec(collateralRao),
+          hotkey,
+        },
+      }
+    }
     case 'close_short': {
       const quote = await quoteLending(reader, 'quote_close_short', [context.coldkey, a.netuid], block)
       const interest = unsigned(quote.interest, 'interest')

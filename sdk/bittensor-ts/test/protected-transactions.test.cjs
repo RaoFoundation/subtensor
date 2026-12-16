@@ -48,6 +48,36 @@ test('rotating submission selects finalized generation and signs the complete pa
   assert.equal(state.signatures.at(-1)[3],3n)
   assert(state.queries.filter(row => ['Accounts','Account'].includes(row[1])).every(row => row[2]))
 })
+test('in-place migrated wallet signs with permanent account passed to verify', async () => {
+  // Permanent AccountId32 differs from account_id(descriptor); verify must receive it.
+  const permanent = Buffer.alloc(32, 99)
+  const seed = Buffer.alloc(32, 34)
+  const key = sdk.Keypair.fromMigratedSeed(seed, permanent, sdk.CRYPTO_HASHED)
+  assert.deepEqual(Buffer.from(key.publicKey), permanent)
+  assert.notDeepEqual(Buffer.from(key.publicKey), Buffer.from(sdk.Keypair.fromSeed(seed, sdk.CRYPTO_HASHED).publicKey))
+  const {state, adapter} = fixture()
+  // Rebind fixture queries/session onto the migrated key.
+  const session = new ProtectedWalletClient(adapter, key)
+  adapter.query = async (p, s, a, b) => {
+    state.queries.push([p, s, b])
+    if (s === 'HashedAccountsEnabled') return state.enabled
+    if (s === 'Account') return {nonce: state.nonce, data: {free: 100000n}}
+    if (s === 'Accounts' || s === 'MlDsaAccounts') {
+      return {
+        descriptor: key.authorizationDescriptor(),
+        generation: state.generation,
+        commitment: key.atGeneration(state.generation).authorizationCurrentCommitment(),
+      }
+    }
+    if (s === 'NextKey') return Buffer.alloc(1184, b === state.bestHead ? 1 : 9)
+    return null
+  }
+  await session.submit(remark, {allowRawCall: true})
+  assert.equal(state.signatures.length, 1)
+  assert.equal(state.signatures[0].length, 6)
+  assert.deepEqual(Buffer.from(state.signatures[0][5]), permanent)
+  assert.equal(state.submissions.length, 1)
+})
 test('pending nonce, changed authority and disabled authorization refuse before broadcast', async () => {
   const {session,state,adapter} = fixture()
   state.pending++

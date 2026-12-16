@@ -625,19 +625,23 @@ impl<T: Config> Pallet<T> {
     /// Draws up to `amount` of the locked root stake of `coldkey` on `hotkey` for lending:
     /// takes it off the stake on root, settles it one for one like a root unstake (the root
     /// reserve, the total stake and the root-claim watermarks), and burns the TAO: it leaves
-    /// the root subnet account and total issuance. Returns the stake drawn: `amount`, or
-    /// less if the pair holds less stake.
+    /// the root subnet account and total issuance. Returns `(drawn, flush_weight)`: the stake
+    /// drawn (`amount`, or less if the pair holds less stake) and the weight of the
+    /// best-effort basket flush run before the draw.
     ///
     /// The lock is the collateral, so no unstake guard applies: no availability check, no
     /// root hold, no rate limit and no minimum. The root hold of the stake left is not
-    /// restarted, and pending basket deposits of the hotkey are not flushed first (they go
-    /// to whoever is staked when they flush). The caller lowers its lock by the amount
-    /// returned. It never fails: a draw that cannot settle rolls back and returns zero.
+    /// restarted. Pending basket deposits of the hotkey are flushed first (same path as a
+    /// root unstake, bounded by [`super::basket_flush::MAX_BASKET_FLUSH_ROWS`]) so share
+    /// minting sees the pre-draw stake; if the flush does not complete, the draw still
+    /// proceeds (block hooks must never fail on a pending flush). The caller lowers its
+    /// lock by the amount returned. It never fails: a draw that cannot settle rolls back
+    /// and returns zero drawn (the flush outside the draw transaction still stands).
     pub fn lending_draw_root_stake_for_burn(
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         amount: AlphaBalance,
-    ) -> AlphaBalance {
+    ) -> (AlphaBalance, Weight) {
         Self::lending_draw_root_stake(coldkey, hotkey, None, amount)
     }
 
@@ -648,7 +652,7 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         to: &T::AccountId,
         amount: AlphaBalance,
-    ) -> AlphaBalance {
+    ) -> (AlphaBalance, Weight) {
         Self::lending_draw_root_stake(coldkey, hotkey, Some(to), amount)
     }
 
@@ -657,17 +661,23 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         to: Option<&T::AccountId>,
         amount: AlphaBalance,
-    ) -> AlphaBalance {
+    ) -> (AlphaBalance, Weight) {
         if amount.is_zero() {
-            return AlphaBalance::ZERO;
+            return (AlphaBalance::ZERO, Weight::zero());
         }
-        with_transaction(
-            || match Self::try_lending_draw_root_stake(coldkey, hotkey, to, amount) {
+        // Best-effort flush before the draw transaction (Jacob 2026-12-16): same as a
+        // normal root unstake. Incomplete flush does not abort the draw — never
+        // `BasketDepositPending` from a block-hook path.
+        let (flush_work, _, _completed) = Self::flush_basket_deposits_for_hotkey(hotkey);
+        let flush_weight = Self::basket_flush_weight(flush_work);
+        let drawn = with_transaction(|| {
+            match Self::try_lending_draw_root_stake(coldkey, hotkey, to, amount) {
                 Ok(drawn) => TransactionOutcome::Commit(Ok(drawn)),
                 Err(error) => TransactionOutcome::Rollback(Err(error)),
-            },
-        )
-        .unwrap_or(AlphaBalance::ZERO)
+            }
+        })
+        .unwrap_or(AlphaBalance::ZERO);
+        (drawn, flush_weight)
     }
 
     fn try_lending_draw_root_stake(

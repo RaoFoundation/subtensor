@@ -53,6 +53,12 @@ importers:
       '@polkadot/api':
         specifier: '*'
         version: 16.5.6
+      '@polkadot/types':
+        specifier: '*'
+        version: 16.5.6
+      '@polkadot/types-codec':
+        specifier: '*'
+        version: 16.5.6
       '@zombienet/orchestrator':
         specifier: 0.0.105
         version: 0.0.105(@polkadot/util@13.5.9)(@types/node@25.9.2)(chokidar@3.6.0)

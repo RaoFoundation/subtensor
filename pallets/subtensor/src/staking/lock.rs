@@ -1808,9 +1808,16 @@ impl<T: Config> Pallet<T> {
                 last_update: now,
             });
 
-        // Exclude both locked mass and bonded miner collateral from transferable free stake.
+        // Exclude locked mass, bonded miner collateral, and lending root-stake short
+        // collateral from transferable free stake (same set as stake_availability /
+        // do_lock_stake / ensure_transfer_respects_collateral). Omitting the short lock
+        // would treat short-locked root as free and leave the conviction lock behind
+        // while unlocked stake moves to the destination.
         let collateral = Self::total_miner_collateral_for_coldkey(origin_coldkey, netuid);
-        let unavailable = source_lock.locked_mass.saturating_add(collateral);
+        let unavailable = source_lock
+            .locked_mass
+            .saturating_add(collateral)
+            .saturating_add(Self::lending_root_lock_for_coldkey(origin_coldkey, netuid));
         let available_stake = total_alpha.saturating_sub(unavailable);
 
         // Reduce remaining_to_transfer by min(remaining_to_transfer, available stake)

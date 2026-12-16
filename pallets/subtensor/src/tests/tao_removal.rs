@@ -8,7 +8,7 @@ use sp_runtime::traits::Zero;
 
 fn fund(account: &AccountId, amount: u64) {
     let credit = SubtensorModule::mint_tao(amount.into());
-    let _ = SubtensorModule::spend_tao(account, credit, amount.into()).unwrap();
+    assert_ok!(SubtensorModule::spend_tao(account, credit, amount.into()));
 }
 
 #[test]

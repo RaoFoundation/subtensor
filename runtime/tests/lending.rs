@@ -27,7 +27,7 @@ use pallet_lending::{
 use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV2;
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMechanism, SubnetMovingPrice, SubnetStakerYieldBps, SubnetTAO, SubtokenEnabled,
+    SubnetMechanism, SubnetMovingPrice, SubnetStakerYieldEma, SubnetTAO, SubtokenEnabled,
     TotalStake,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized};
@@ -146,7 +146,10 @@ fn enabled_market() -> NetUid {
         RuntimeOrigin::root(),
         true
     ));
-    SubnetStakerYieldBps::<Runtime>::insert(netuid, 1_800);
+    SubnetStakerYieldEma::<Runtime>::insert(
+        netuid,
+        pallet_subtensor::coinbase::staker_yield::bps_to_ema(1_800),
+    );
     fund(&alice(), START);
     begin_block();
     netuid
@@ -508,7 +511,10 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         begin_block();
         // Short base is measured staker yield (no APR floor). Seed the launch APR so
         // the charge below stays at the 1,800 bps floor this smoke test expects.
-        SubnetStakerYieldBps::<Runtime>::insert(netuid, 1_800);
+        SubnetStakerYieldEma::<Runtime>::insert(
+            netuid,
+            pallet_subtensor::coinbase::staker_yield::bps_to_ema(1_800),
+        );
         let issued = alpha_issuance(netuid);
         // Lift the open-interest share so util-scaled short interest stays at the measured
         // base: this test is about open / charge / close, not cap utilisation.

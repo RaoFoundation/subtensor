@@ -1110,6 +1110,12 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
     };
     if matches!(op, "root_register" | "set_root_claim_threshold") {
         add(&json!(0))?;
+    } else if op == "open_short_with_root_stake" {
+        // Locks root stake (netuid 0) as collateral for a short on `netuid`.
+        add(&json!(0))?;
+        if !args["netuid"].is_null() {
+            add(&args["netuid"])?;
+        }
     } else if op == "set_subnet_emission_enabled" {
         for value in args["netuids"].as_array().into_iter().flatten() {
             add(value)?;
@@ -1183,6 +1189,7 @@ fn intent_metadata(input: &Value) -> Result<Value, PolicyError> {
                 | "open_long"
                 | "open_buy_long"
                 | "close_long"
+                | "open_short_with_root_stake"
         )
         || (op == "burned_register" && args["max_burn_tao"].is_null())
         || (op == "open_short" && args["collateral"].is_null());

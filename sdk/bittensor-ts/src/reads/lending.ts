@@ -28,7 +28,6 @@ function shortRecord(view: ReadView, coldkey: string, info: ChainRecord) {
     charge_by: num(pos.charge_by),
     ends_from: num(info.ends_from),
     ends_by: num(info.ends_by),
-    overdue: Boolean(pos.overdue),
     custody: String(info.custody ?? ''),
   }
 }
