@@ -1513,6 +1513,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_owner_immune_neuron_limit', {'netuid': netuid, 'immune_neurons': immune_neurons})
 
     @staticmethod
+    def sudo_set_pool_liquidity_tax_bps(bps: 'u16') -> Call:
+        "Sets the annual pool liquidity tax in basis points (default 1_800 = 18%/yr). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 10_000."
+        return Call('AdminUtils', 'sudo_set_pool_liquidity_tax_bps', {'bps': bps})
+
+    @staticmethod
     def sudo_set_rao_recycled(netuid: 'NetUid', rao_recycled: 'TaoBalance') -> Call:
         'The extrinsic sets the recycled RAO for a subnet. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the recycled RAO.'
         return Call('AdminUtils', 'sudo_set_rao_recycled', {'netuid': netuid, 'rao_recycled': rao_recycled})
@@ -1541,6 +1546,11 @@ class AdminUtils:
     def sudo_set_stake_threshold(min_stake: 'u64') -> Call:
         'The extrinsic sets the weights min stake. It is only callable by the root account. The extrinsic will call the Subtensor pallet to set the weights min stake.'
         return Call('AdminUtils', 'sudo_set_stake_threshold', {'min_stake': min_stake})
+
+    @staticmethod
+    def sudo_set_staker_yield_half_life_blocks(blocks: 'u64') -> Call:
+        'Sets the EMA half-life (blocks) of the measured alpha-staker yield used by lending shorts. Default 50_400 ≈ 7 days. Must be at least 1.'
+        return Call('AdminUtils', 'sudo_set_staker_yield_half_life_blocks', {'blocks': blocks})
 
     @staticmethod
     def sudo_set_start_call_delay(delay: 'u64') -> Call:
@@ -2169,6 +2179,11 @@ class Lending:
     def open_short(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64') -> Call:
         "Opens a short on `netuid`: mints `q` alpha, sells it into the pool for at least `min_tao_out` and locks the proceeds with `collateral` in the position's custody."
         return Call('Lending', 'open_short', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out})
+
+    @staticmethod
+    def open_short_with_root_stake(netuid: 'NetUid', q: 'u64', collateral: 'u64', min_tao_out: 'u64', hotkey: 'AccountId32') -> Call:
+        "Opens a short on `netuid` as `open_short` does, with `collateral` locked out of the caller's root stake on `hotkey` instead of paid from its free balance. The stake stays staked and keeps earning root dividends; only `collateral` of it is locked. Custody holds the proceeds (and a lift-funded short's lifted TAO) alone."
+        return Call('Lending', 'open_short_with_root_stake', {'netuid': netuid, 'q': q, 'collateral': collateral, 'min_tao_out': min_tao_out, 'hotkey': hotkey})
 
     @staticmethod
     def set_is_buy_longing_enabled(enabled: 'bool') -> Call:
