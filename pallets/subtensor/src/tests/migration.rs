@@ -8045,3 +8045,213 @@ fn test_migrate_enable_basket_trading_only_stamps_when_already_on() {
         assert_eq!(weight, <Test as Config>::DbWeight::get().reads_writes(2, 1));
     });
 }
+
+// =============================================================================
+// Reconcile per-subnet ALPHA accounting (one-shot, stamped)
+// =============================================================================
+
+#[test]
+fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent() {
+    new_test_ext(1).execute_with(|| {
+        use crate::migrations::migrate_reconcile_alpha_accounting::{
+            MIGRATION_NAME, migrate_reconcile_alpha_accounting,
+        };
+        use crate::migrations::migrate_total_alpha_staked::{
+            TotalAlphaStakedMigration, TotalAlphaStakedProgress,
+        };
+        use pallet_alpha_assets::AlphaAssetsInterface;
+
+        // Root and dissolved subnet must not be touched.
+        NetworksAdded::<Test>::insert(NetUid::ROOT, true);
+        SubnetAlphaOut::<Test>::insert(NetUid::ROOT, AlphaBalance::from(9_999u64));
+        TotalAlphaStaked::<Test>::insert(NetUid::ROOT, AlphaBalance::from(5_000u64));
+
+        let sn_dissolved = NetUid::from(9u16);
+        NetworksAdded::<Test>::insert(sn_dissolved, false);
+        SubnetAlphaOut::<Test>::insert(sn_dissolved, AlphaBalance::from(777u64));
+
+        // SN 1: overstated AlphaBurned (live_claims <= alpha_out < live_claims + burned).
+        // live_claims = 1000 + 200 + 50 + 60 + 70 + 80 + 90 + 110 (basket) + 40 (ugamma) = 1700
+        // alpha_out = 2500, burned = 1150 -> accounted = 2850 -> excess_burned = 350 -> burned = 800.
+        let sn_over_burned = NetUid::from(1u16);
+        NetworksAdded::<Test>::insert(sn_over_burned, true);
+        TotalAlphaStaked::<Test>::insert(sn_over_burned, AlphaBalance::from(1_000u64));
+        SubnetProtocolAlpha::<Test>::insert(sn_over_burned, AlphaBalance::from(200u64));
+        PendingServerEmission::<Test>::insert(sn_over_burned, AlphaBalance::from(50u64));
+        PendingValidatorEmission::<Test>::insert(sn_over_burned, AlphaBalance::from(60u64));
+        PendingRootAlphaDivs::<Test>::insert(sn_over_burned, AlphaBalance::from(70u64));
+        PendingOwnerCut::<Test>::insert(sn_over_burned, AlphaBalance::from(80u64));
+        PendingGammaEmission::<Test>::insert(sn_over_burned, AlphaBalance::from(90u64));
+        PendingBasketDeposits::<Test>::insert(
+            U256::from(1),
+            sn_over_burned,
+            AlphaBalance::from(110u64),
+        );
+        UnconvertedGammaEmission::<Test>::insert(
+            sn_over_burned,
+            NetUid::from(2u16),
+            AlphaBalance::from(40u64),
+        );
+        SubnetAlphaOut::<Test>::insert(sn_over_burned, AlphaBalance::from(2_500u64));
+        let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
+            sn_over_burned,
+            AlphaBalance::from(1_150u64),
+        );
+
+        // SN 2: stranded unowned surplus in SubnetAlphaOut (e.g. SN 70 + roundoff dust).
+        // live_claims = 1000, burned = 100, alpha_out = 1350 -> recycle 250 -> alpha_out = 1100.
+        let sn_surplus = NetUid::from(2u16);
+        NetworksAdded::<Test>::insert(sn_surplus, true);
+        TotalAlphaStaked::<Test>::insert(sn_surplus, AlphaBalance::from(1_000u64));
+        let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
+            sn_surplus,
+            AlphaBalance::from(1_350u64),
+        );
+        SubnetAlphaOut::<Test>::insert(sn_surplus, AlphaBalance::from(1_350u64));
+        let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
+            sn_surplus,
+            AlphaBalance::from(100u64),
+        );
+
+        // SN 3: alpha_out < live_claims -> rebase burned to 0 and mint shortfall via mint_alpha.
+        let sn_short = NetUid::from(3u16);
+        NetworksAdded::<Test>::insert(sn_short, true);
+        TotalAlphaStaked::<Test>::insert(sn_short, AlphaBalance::from(2_000u64));
+        let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
+            sn_short,
+            AlphaBalance::from(1_800u64),
+        );
+        SubnetAlphaOut::<Test>::insert(sn_short, AlphaBalance::from(1_800u64));
+        let _ =
+            <Test as crate::Config>::AlphaAssets::burn_alpha(sn_short, AlphaBalance::from(300u64));
+
+        // SN 4: already exact -> untouched.
+        let sn_exact = NetUid::from(4u16);
+        NetworksAdded::<Test>::insert(sn_exact, true);
+        TotalAlphaStaked::<Test>::insert(sn_exact, AlphaBalance::from(500u64));
+        SubnetAlphaOut::<Test>::insert(sn_exact, AlphaBalance::from(650u64));
+        let _ =
+            <Test as crate::Config>::AlphaAssets::burn_alpha(sn_exact, AlphaBalance::from(150u64));
+
+        // While TotalAlphaStaked backfill is in progress, defer without mutating or stamping.
+        TotalAlphaStakedMigration::<Test>::put(TotalAlphaStakedProgress { cursor: Vec::new() });
+        let deferred_weight = migrate_reconcile_alpha_accounting::<Test>();
+        assert_eq!(deferred_weight, <Test as Config>::DbWeight::get().reads(2));
+        assert!(!HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_surplus),
+            AlphaBalance::from(1_350u64)
+        );
+        TotalAlphaStakedMigration::<Test>::kill();
+
+        let first_weight = migrate_reconcile_alpha_accounting::<Test>();
+        assert!(first_weight.ref_time() > 0);
+        assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+
+        // Root and dissolved subnet untouched.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(NetUid::ROOT),
+            AlphaBalance::from(9_999u64)
+        );
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_dissolved),
+            AlphaBalance::from(777u64)
+        );
+
+        // SN 1: AlphaBurned rebased 1150 -> 800; SubnetAlphaOut untouched at 2500.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_over_burned),
+            AlphaBalance::from(2_500u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_over_burned),
+            AlphaBalance::from(800u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_over_burned),
+            AlphaBalance::ZERO
+        );
+
+        // SN 2: surplus 250 recycled; AlphaBurned untouched at 100.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_surplus),
+            AlphaBalance::from(1_100u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_surplus),
+            AlphaBalance::from(100u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_surplus),
+            AlphaBalance::from(250u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_surplus),
+            AlphaBalance::from(1_100u64)
+        );
+
+        // SN 3: AlphaBurned cleared to 0; 200 shortfall minted via mint_alpha.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_short),
+            AlphaBalance::from(2_000u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_short),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_short),
+            AlphaBalance::from(2_000u64)
+        );
+
+        // SN 4: exact subnet untouched.
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_exact),
+            AlphaBalance::from(650u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_exact),
+            AlphaBalance::from(150u64)
+        );
+
+        // Clearing the stamp and re-running on reconciled state is a strict fixed point
+        // (writes only the stamp, leaves every counter unchanged).
+        HasMigrationRun::<Test>::remove(MIGRATION_NAME.to_vec());
+        let fixed_point_weight = migrate_reconcile_alpha_accounting::<Test>();
+        assert_eq!(
+            fixed_point_weight.ref_time()
+                % <Test as Config>::DbWeight::get()
+                    .reads_writes(1, 0)
+                    .ref_time(),
+            <Test as Config>::DbWeight::get().writes(1).ref_time()
+                % <Test as Config>::DbWeight::get()
+                    .reads_writes(1, 0)
+                    .ref_time()
+        );
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_over_burned),
+            AlphaBalance::from(2_500u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_over_burned),
+            AlphaBalance::from(800u64)
+        );
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_surplus),
+            AlphaBalance::from(1_100u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_surplus),
+            AlphaBalance::from(250u64)
+        );
+
+        // Stamped re-run is a 1-read no-op.
+        SubnetAlphaOut::<Test>::insert(sn_exact, AlphaBalance::from(999u64));
+        let second_weight = migrate_reconcile_alpha_accounting::<Test>();
+        assert_eq!(second_weight, <Test as Config>::DbWeight::get().reads(1));
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(sn_exact),
+            AlphaBalance::from(999u64)
+        );
+    });
+}

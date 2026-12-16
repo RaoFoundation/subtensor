@@ -2251,6 +2251,12 @@ type Migrations = (
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
         Runtime,
     >,
+    // One-shot reconciliation of SubnetAlphaOut and AlphaAssets::AlphaBurned against live
+    // alpha claims (including PendingBasketDeposits, UnconvertedGammaEmission, and open
+    // lending longs) so SubnetAlphaOut == live_claims + AlphaBurned holds to exact rao.
+    pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::reconcile_alpha_accounting::Migration<
+        Runtime,
+    >,
 );
 
 // Unchecked extrinsic type as expected by this runtime.

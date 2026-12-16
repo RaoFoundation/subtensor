@@ -2,6 +2,7 @@
 //! of positions at a coldkey swap, the settlement of a dissolved subnet's positions, and
 //! seeding dissolve-settle averages when a subnet starts trading.
 
+use alloc::collections::BTreeMap;
 use frame_support::{pallet_prelude::Weight, traits::Get};
 use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
@@ -155,5 +156,18 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
                 Side::BuyLong => BuyLongPositions::<T>::get(netuid, coldkey)
                     .is_some_and(|pos| pos.hotkey == *hotkey),
             })
+    }
+
+    fn alpha_held_per_subnet() -> (BTreeMap<NetUid, u128>, u64) {
+        let mut held = BTreeMap::<NetUid, u128>::new();
+        let mut reads = 2u64;
+        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
+            reads = reads.saturating_add(1);
+            let entry = held.entry(netuid).or_default();
+            *entry = entry
+                .saturating_add(u128::from(pos.collateral))
+                .saturating_add(u128::from(pos.lifted_alpha));
+        }
+        (held, reads)
     }
 }

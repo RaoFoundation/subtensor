@@ -843,3 +843,33 @@ fn lifts_keep_the_price_on_weighted_pools() {
         });
     }
 }
+
+#[test]
+fn reconcile_alpha_accounting_preserves_open_long_alpha_at_non_unit_price() {
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet_weighted(20);
+        let (tao, alpha) = (pool_tao(netuid), pool_alpha(netuid));
+        let collateral = START_STAKE / 4;
+        let lift = 37 * RAO + 123_456_789;
+        let lifted = lifted_alpha(lift, tao, alpha).unwrap();
+        assert_ne!(lifted, lift, "price must differ from 1:1");
+
+        // Align SubnetAlphaOut to live stake before opening the long.
+        let initial_staked = pallet_subtensor::TotalAlphaStaked::<Test>::get(netuid);
+        pallet_subtensor::SubnetAlphaOut::<Test>::insert(netuid, initial_staked);
+
+        assert_ok!(open_long(alice(), netuid, lift, collateral));
+        let alpha_out_before = pallet_subtensor::SubnetAlphaOut::<Test>::get(netuid);
+        let expected_held = u128::from(collateral) + u128::from(lifted);
+        let (held, _) = <Lending as pallet_subtensor::LendingInterface<U256>>::alpha_held_per_subnet();
+        assert_eq!(held.get(&netuid).copied().unwrap_or(0), expected_held);
+
+        let _ = pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::migrate_reconcile_alpha_accounting::<Test>();
+        assert_eq!(
+            pallet_subtensor::SubnetAlphaOut::<Test>::get(netuid),
+            alpha_out_before,
+            "reconciliation must count collateral + lifted_alpha, not lifted_tao",
+        );
+        assert_invariants();
+    });
+}

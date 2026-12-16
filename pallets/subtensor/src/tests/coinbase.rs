@@ -4763,10 +4763,7 @@ fn test_alpha_dividends_release_collateral_on_full_emission() {
 
         let alpha_take = SubtensorModule::get_hotkey_take_float(&owner_hk).saturating_mul(dividend);
         let take: AlphaBalance = alpha_take.saturating_to_num::<u64>().into();
-        let nominator: AlphaBalance = dividend
-            .saturating_sub(alpha_take)
-            .saturating_to_num::<u64>()
-            .into();
+        let nominator: AlphaBalance = AlphaBalance::from(1_000_000u64).saturating_sub(take);
         let state =
             MinerCollateral::<Test>::get((netuid, owner_hk, owner_ck)).expect("still locked");
         let released: AlphaBalance = 1_000_000u64.into();
@@ -4837,10 +4834,7 @@ fn test_alpha_dividends_floor_capture_only_from_take() {
         let dividend: U96F32 = U96F32::from_num(1_000_000u64);
         let alpha_take = SubtensorModule::get_hotkey_take_float(&owner_hk).saturating_mul(dividend);
         let take: AlphaBalance = alpha_take.saturating_to_num::<u64>().into();
-        let nominator: AlphaBalance = dividend
-            .saturating_sub(alpha_take)
-            .saturating_to_num::<u64>()
-            .into();
+        let nominator: AlphaBalance = AlphaBalance::from(1_000_000u64).saturating_sub(take);
         let mut alpha_dividends: BTreeMap<U256, U96F32> = BTreeMap::new();
         alpha_dividends.insert(owner_hk, dividend);
 
