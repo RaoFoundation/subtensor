@@ -55,7 +55,7 @@ pub struct LongParamsView {
 }
 
 /// One subnet as lending sees it.
-#[freeze_struct("2dc5d3904beb825")]
+#[freeze_struct("82f1ca1f4627688")]
 #[derive(Encode, Decode, DecodeWithMemTracking, TypeInfo, Clone, PartialEq, Eq, Debug)]
 pub struct MarketView {
     /// Live pool TAO (`SubnetTAO`), in rao.
@@ -79,9 +79,11 @@ pub struct MarketView {
     /// `pool_tao` here is the live pool; the open itself uses
     /// `min(start-of-block unchanged, live after the op)`.
     pub cap_room: u64,
-    /// The short-side stakers' yearly yield `y_short = X_short × root_proportion`, in bps.
+    /// The short-side measured staker yield (EMA of epoch nominator dividends / peak stake), in bps.
     pub staker_yield_bps: u32,
-    /// The short base rate `min(max(short APR, y_short), short cap)`, in bps.
+    /// The short interest rate every open short of the subnet accrues at before
+    /// per-position stretch, in bps: `min(y_measured, short cap)` scaled linearly by
+    /// open-interest utilisation of the short cap up to `rate_cap_bps`.
     pub base_rate_bps: u32,
     /// The lifted TAO of the open longs, in rao.
     pub long_lift_total: u64,
@@ -356,7 +358,7 @@ impl<T: Config> Pallet<T> {
         let long_lift_total = LongLiftTotal::<T>::get(netuid);
         let staker_yield_bps = Self::short_staker_yield_bps(netuid);
         let long_staker_yield_bps = Self::long_staker_yield_bps(netuid);
-        let base_rate_bps = lending.base_rate_bps(staker_yield_bps);
+        let base_rate_bps = Self::short_rate_bps(netuid, &lending, &short);
         Some(MarketView {
             pool_tao,
             pool_alpha: SubnetAlphaIn::<T>::get(netuid).to_u64(),
@@ -396,7 +398,7 @@ impl<T: Config> Pallet<T> {
             custody: Self::custody_of(who, netuid, position.opened_at),
             notional: position.notional(spot),
             rate_bps: position.rate_bps(
-                Self::base_rate_bps(netuid, &lending),
+                Self::short_rate_bps(netuid, &lending, &ShortParamsStore::<T>::get()),
                 lending.rate_cap_bps,
                 Self::short_interest_price(netuid),
             ),

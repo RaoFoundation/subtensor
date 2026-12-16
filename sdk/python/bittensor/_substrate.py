@@ -333,7 +333,10 @@ class Substrate(Protocol):
         call,
         *,
         descriptor: bytes,
+        nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        era_start: Optional[int] = None,
+        era_start_hash: Optional[str] = None,
         tip: int = 0,
         metadata_hash: Optional[bytes] = None,
     ):
@@ -1023,14 +1026,32 @@ class RpcSubstrate:
         call,
         *,
         descriptor: bytes,
+        nonce: Optional[int] = None,
         period: Optional[int] = DEFAULT_ERA_PERIOD,
+        era_start: Optional[int] = None,
+        era_start_hash: Optional[str] = None,
         tip: int = 0,
         metadata_hash: Optional[bytes] = None,
     ):
+        """A versioned complete-payload request for an ML-DSA-capable offline signer.
+
+        ``nonce`` pins the request's nonce (fixed-key accounts only, when it is
+        not the current one). ``era_start`` and ``era_start_hash`` pin the
+        mortal era's birth block, as :meth:`submit` does, so that two requests
+        prepared separately, such as a Shield carrier at ``N`` and its inner
+        extrinsic at ``N + 1``, share one era. ``era_start_hash`` must be the
+        hash of the era's birth block. Neither applies to an immortal
+        (``period=None``) request.
+        """
+        if period is None and (era_start is not None or era_start_hash is not None):
+            raise ValueError("era_start and era_start_hash require a mortal period")
+        if era_start_hash is not None and era_start is None:
+            raise ValueError("era_start_hash requires era_start")
         return await self.raw.prepare_mldsa_unsigned(
             call,
             descriptor=descriptor,
-            era={"period": period} if period is not None else None,
+            era=_era(period, era_start, era_start_hash) if period is not None else None,
+            nonce=nonce,
             tip=tip,
             metadata_hash=metadata_hash,
         )

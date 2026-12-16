@@ -301,10 +301,11 @@ where
     <T as pallet_balances::Config>::Balance: Into<TaoBalance> + Copy,
 {
     fn on_nonzero_unbalanced(dust: pallet_balances::CreditOf<T, ()>) {
+        // Credit drop already lowers Balances issuance; route Subtensor TI + counters
+        // through the global burn/recycle switch (counted once).
         let amount: TaoBalance = frame_support::traits::Imbalance::peek(&dust).into();
-        TotalIssuance::<T>::mutate(|total| {
-            *total = total.saturating_sub(amount);
-        });
+        Pallet::<T>::note_tao_removal(amount);
+        drop(dust);
     }
 }
 
@@ -668,6 +669,39 @@ pub mod pallet {
         /// Burn the miner emission sent to the burn UID
         Burn,
         /// Recycle the miner emission sent to the recycle UID
+        Recycle,
+    }
+
+    /// Global mode for every TAO removal that goes through [`Pallet::recycle_or_burn_tao`] /
+    /// [`Pallet::recycle_or_burn_credit`] (fees, dust, swaps, lending custody, pool tax TAO
+    /// side, root registration, leftover emission credit, …). Distinct from
+    /// [`RecycleOrBurnEnum`], which only controls alpha emission to burn/recycle UIDs.
+    ///
+    /// - [`Self::Burn`] (default): destroy the coins — Balances total issuance falls, but
+    ///   [`TotalIssuance`] does **not**, so the emission schedule never re-mints them and
+    ///   the 21M cap still counts them as issued.
+    /// - [`Self::Recycle`]: destroy the coins and also lower [`TotalIssuance`], so they
+    ///   can be minted again later (legacy recycle behaviour).
+    #[derive(
+        TypeInfo,
+        Encode,
+        Decode,
+        DecodeWithMemTracking,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Debug,
+        Default,
+        MaxEncodedLen,
+    )]
+    pub enum TaoRemovalMode {
+        /// Destroy TAO without lowering Subtensor [`TotalIssuance`].
+        #[default]
+        #[codec(index = 0)]
+        Burn,
+        /// Destroy TAO and lower Subtensor [`TotalIssuance`] (re-mintable).
+        #[codec(index = 1)]
         Recycle,
     }
 
@@ -1471,6 +1505,13 @@ pub mod pallet {
         0
     }
 
+    /// Default pool liquidity tax: 0 (off). Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 5_000).
+    #[pallet::type_value]
+    pub fn DefaultPoolLiquidityTaxBps<T: Config>() -> u16 {
+        crate::coinbase::pool_liquidity_tax::DEFAULT_POOL_LIQUIDITY_TAX_BPS
+    }
+
     /// Default Reveal Period Epochs
     #[pallet::type_value]
     pub fn DefaultRevealPeriodEpochs<T: Config>() -> u64 {
@@ -2102,15 +2143,15 @@ pub mod pallet {
         DefaultZeroAlpha<T>,
     >;
     // Staking Counters
-    /// The Subtensor [`TotalIssuance`] represents the total issuance of tokens on the Bittensor network.
+    /// The Subtensor [`TotalIssuance`] tracks cumulative TAO ever issued for the emission
+    /// schedule (the 21M hard cap).
     ///
-    /// It is comprised of three parts:
-    /// * The total amount of issued tokens, tracked in the TotalIssuance of the Balances pallet
-    /// * The total amount of tokens staked in the system, tracked in [`TotalStake`]
-    /// * The total amount of tokens locked up for subnet reg, tracked in [`TotalSubnetLocked`] attained by iterating over subnet lock.
+    /// Under [`TaoRemovalMode::Burn`] it intentionally diverges from
+    /// `Balances::total_issuance`: burned TAO leaves Balances but stays counted here so it
+    /// is never re-minted. Invariant after
+    /// `migrate_tao_removal_accounting`:
+    /// `TotalIssuance == Balances::total_issuance + TotalTaoBurned + IssuanceAccountingGap`.
     ///
-    /// Eventually, Bittensor should migrate to using Holds afterwhich time we will not require this
-    /// separate accounting.
     /// ITEM ( maximum_number_of_networks )
     #[pallet::storage]
     pub type SubnetLimit<T> = StorageValue<_, u16, ValueQuery, DefaultSubnetLimit<T>>;
@@ -2118,6 +2159,48 @@ pub mod pallet {
     /// ITEM ( total_issuance )
     #[pallet::storage]
     pub type TotalIssuance<T> = StorageValue<_, TaoBalance, ValueQuery, DefaultTotalIssuance<T>>;
+
+    /// Global burn-vs-recycle switch for all TAO removals that go through
+    /// [`Pallet::recycle_or_burn_tao`] / [`Pallet::recycle_or_burn_credit`]. Default
+    /// [`TaoRemovalMode::Burn`]. Root sets it via
+    /// `AdminUtils::sudo_set_tao_removal_mode`.
+    #[pallet::storage]
+    pub type RemovalMode<T: Config> = StorageValue<_, TaoRemovalMode, ValueQuery>;
+
+    /// Cumulative TAO destroyed under burn mode since the accounting upgrade
+    /// (Balances issuance down; [`TotalIssuance`] unchanged). Starts at 0; no backfill.
+    #[pallet::storage]
+    pub type TotalTaoBurned<T: Config> = StorageValue<_, TaoBalance, ValueQuery>;
+
+    /// Cumulative TAO recycled under recycle mode since the accounting upgrade
+    /// (both Balances issuance and [`TotalIssuance`] down). Starts at 0; no backfill.
+    #[pallet::storage]
+    pub type TotalTaoRecycled<T: Config> = StorageValue<_, TaoBalance, ValueQuery>;
+
+    /// Finalized TAO burned during the previous block (readable rate).
+    #[pallet::storage]
+    pub type TaoBurnedLastBlock<T: Config> = StorageValue<_, TaoBalance, ValueQuery>;
+
+    /// Finalized TAO recycled during the previous block (readable rate).
+    #[pallet::storage]
+    pub type TaoRecycledLastBlock<T: Config> = StorageValue<_, TaoBalance, ValueQuery>;
+
+    /// TAO burned so far in the current block; rolled into [`TaoBurnedLastBlock`] at
+    /// `on_initialize`.
+    #[pallet::storage]
+    pub type TaoBurnedThisBlock<T: Config> = StorageValue<_, TaoBalance, ValueQuery>;
+
+    /// TAO recycled so far in the current block; rolled into [`TaoRecycledLastBlock`] at
+    /// `on_initialize`.
+    #[pallet::storage]
+    pub type TaoRecycledThisBlock<T: Config> = StorageValue<_, TaoBalance, ValueQuery>;
+
+    /// Frozen at `migrate_tao_removal_accounting`:
+    /// `Subtensor TotalIssuance − Balances::total_issuance` at that moment (signed so a
+    /// pre-existing Balances surplus is negative). Lets the invariant hold when the two
+    /// ledgers already disagreed before burn accounting.
+    #[pallet::storage]
+    pub type IssuanceAccountingGap<T: Config> = StorageValue<_, i128, ValueQuery>;
 
     /// ITEM ( total_stake )
     #[pallet::storage]
@@ -3510,6 +3593,42 @@ pub mod pallet {
     // FIXME: this storage is used interchangably for alpha/tao
     #[pallet::storage]
     pub type StakeThreshold<T> = StorageValue<_, u64, ValueQuery, DefaultStakeThreshold<T>>;
+
+    /// Annual pool liquidity tax in basis points (default 0 = off). Applied each
+    /// block to every non-root subnet's `SubnetTAO` and `SubnetAlphaIn` at a matched
+    /// fraction so the pool price does not change. Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 5_000).
+    #[pallet::storage]
+    pub type PoolLiquidityTaxBps<T> =
+        StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
+
+    /// Exact EMA half-life (blocks) for the measured alpha-staker yield used by lending
+    /// shorts: blend weight `a = 1 − 2^(−elapsed/H)`. Default 50_400 = 7 days. Root sets
+    /// it via `AdminUtils::sudo_set_staker_yield_half_life_blocks`.
+    #[pallet::type_value]
+    pub fn DefaultStakerYieldHalfLifeBlocks<T: Config>() -> u64 {
+        crate::coinbase::staker_yield::DEFAULT_STAKER_YIELD_HALF_LIFE_BLOCKS
+    }
+
+    #[pallet::storage]
+    pub type StakerYieldHalfLifeBlocks<T> =
+        StorageValue<_, u64, ValueQuery, DefaultStakerYieldHalfLifeBlocks<T>>;
+
+    /// MAP (netuid) --> nano-bps | High-precision EMA of measured alpha-staker yield.
+    /// Updated once per subnet epoch from nominator dividends after take over the
+    /// tempo's peak stake. Values are whole-bps × [`crate::coinbase::staker_yield::YIELD_EMA_SCALE`];
+    /// readers convert with [`Pallet::measured_staker_yield_bps`]. `OptionQuery`: when
+    /// absent, readers fall back to `2 × root_proportion`, and the first sample
+    /// EMA-blends into that seed (Jacob 2026-12-16). Replaces the former whole-bps
+    /// `SubnetStakerYieldBps` map (see `migrate_staker_yield_ema_precision`).
+    #[pallet::storage]
+    pub type SubnetStakerYieldEma<T: Config> = StorageMap<_, Identity, NetUid, u64, OptionQuery>;
+
+    /// MAP (netuid) --> rao | Peak of [`TotalAlphaStaked`] over the current tempo, for the
+    /// measured-yield denominator (resists unstake-before-epoch inflation).
+    #[pallet::storage]
+    pub type SubnetStakerYieldStakePeak<T: Config> =
+        StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// MAP (netuid, who) --> VecDeque<(hash, commit_epoch, commit_block, _unused)>
     /// Stores a queue of commit-reveal-v2 commits for an account on a given netuid.

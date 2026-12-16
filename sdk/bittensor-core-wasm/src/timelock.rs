@@ -3,13 +3,13 @@
 //! `revealRound`, fetch the round's signature over HTTP, then finish with
 //! `decryptWithSignature`.
 
-use bittensor_core::timelock::epoch_schedule::EpochScheduleState;
+use bittensor_core::timelock::epoch_schedule::{self, EpochScheduleError, EpochScheduleState};
 use bittensor_core::{mlkem, timelock};
-use js_sys::{Array, Uint8Array};
+use js_sys::{Array, BigInt, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::errors::to_js_err;
-use crate::values::u64_arg;
+use crate::errors::{to_js_err, value_err};
+use crate::values::{set_own, u64_arg};
 
 fn bytes_round_pair(bytes: &[u8], round: u64) -> Array {
     let out = Array::new();
@@ -138,4 +138,135 @@ pub fn encrypt_mlkem768(
 #[wasm_bindgen(js_name = mlkemKdfId)]
 pub fn mlkem_kdf_id() -> Vec<u8> {
     mlkem::KDF_ID.to_vec()
+}
+
+fn state_field(obj: &JsValue, name: &str) -> Result<JsValue, JsValue> {
+    Reflect::get(obj, &JsValue::from_str(name))
+        .map_err(|_| value_err(format!("epoch state missing {name}")))
+}
+
+fn epoch_state_from_js(state: &JsValue) -> Result<EpochScheduleState, JsValue> {
+    let tempo_val = u64_arg(&state_field(state, "tempo")?, "tempo")?;
+    let tempo = u16::try_from(tempo_val).map_err(|_| value_err("tempo exceeds u16"))?;
+    Ok(EpochScheduleState {
+        last_epoch_block: u64_arg(&state_field(state, "lastEpochBlock")?, "lastEpochBlock")?,
+        pending_epoch_at: u64_arg(&state_field(state, "pendingEpochAt")?, "pendingEpochAt")?,
+        subnet_epoch_index: u64_arg(&state_field(state, "subnetEpochIndex")?, "subnetEpochIndex")?,
+        tempo,
+        blocks_since_last_step: u64_arg(
+            &state_field(state, "blocksSinceLastStep")?,
+            "blocksSinceLastStep",
+        )?,
+        current_block: u64_arg(&state_field(state, "currentBlock")?, "currentBlock")?,
+    })
+}
+
+fn big_u64_js(value: u64) -> Result<JsValue, JsValue> {
+    BigInt::new(&JsValue::from_str(&value.to_string()))
+        .map(Into::into)
+        .map_err(|_| value_err("failed to build BigInt"))
+}
+
+fn epoch_state_to_js(state: EpochScheduleState) -> Result<JsValue, JsValue> {
+    let out = Object::new();
+    set_own(&out, "lastEpochBlock", &big_u64_js(state.last_epoch_block)?)?;
+    set_own(&out, "pendingEpochAt", &big_u64_js(state.pending_epoch_at)?)?;
+    set_own(
+        &out,
+        "subnetEpochIndex",
+        &big_u64_js(state.subnet_epoch_index)?,
+    )?;
+    set_own(&out, "tempo", &JsValue::from(state.tempo))?;
+    set_own(
+        &out,
+        "blocksSinceLastStep",
+        &big_u64_js(state.blocks_since_last_step)?,
+    )?;
+    set_own(&out, "currentBlock", &big_u64_js(state.current_block)?)?;
+    Ok(out.into())
+}
+
+#[wasm_bindgen(js_name = epochShouldRun)]
+pub fn should_run_epoch(state: &JsValue, block: &JsValue) -> Result<bool, JsValue> {
+    Ok(epoch_schedule::should_run_epoch(
+        &epoch_state_from_js(state)?,
+        u64_arg(block, "block")?,
+    ))
+}
+
+#[wasm_bindgen(js_name = epochCurrentPreRunCoinbase)]
+pub fn current_epoch_pre_run_coinbase(
+    state: &JsValue,
+    block: &JsValue,
+) -> Result<JsValue, JsValue> {
+    big_u64_js(epoch_schedule::current_epoch_with_lookahead(
+        &epoch_state_from_js(state)?,
+        u64_arg(block, "block")?,
+    ))
+}
+
+#[wasm_bindgen(js_name = epochCurrentWithLookahead)]
+pub fn current_epoch_with_lookahead(state: &JsValue, block: &JsValue) -> Result<JsValue, JsValue> {
+    big_u64_js(epoch_schedule::current_epoch_with_lookahead(
+        &epoch_state_from_js(state)?,
+        u64_arg(block, "block")?,
+    ))
+}
+
+#[wasm_bindgen(js_name = epochSimulateRunCoinbase)]
+pub fn simulate_run_coinbase(state: &JsValue, block: &JsValue) -> Result<JsValue, JsValue> {
+    epoch_state_to_js(epoch_schedule::simulate_run_coinbase(
+        &epoch_state_from_js(state)?,
+        u64_arg(block, "block")?,
+    ))
+}
+
+#[wasm_bindgen(js_name = epochAdvanceBlocks)]
+pub fn advance_blocks(state: &JsValue, start: &JsValue, end: &JsValue) -> Result<JsValue, JsValue> {
+    epoch_state_to_js(epoch_schedule::advance_blocks(
+        &epoch_state_from_js(state)?,
+        u64_arg(start, "start")?,
+        u64_arg(end, "end")?,
+    ))
+}
+
+#[wasm_bindgen(js_name = epochPredictFirstRevealBlock)]
+pub fn predict_first_reveal_block(
+    state: &JsValue,
+    reveal_period_epochs: &JsValue,
+) -> Result<JsValue, JsValue> {
+    epoch_schedule::predict_first_reveal_block(
+        &epoch_state_from_js(state)?,
+        u64_arg(reveal_period_epochs, "revealPeriodEpochs")?,
+    )
+    .map_err(|err| value_err(err.to_string()))
+    .and_then(big_u64_js)
+}
+
+#[wasm_bindgen(js_name = epochPredictFirstRevealBlockResult)]
+pub fn predict_first_reveal_block_result(
+    state: &JsValue,
+    reveal_period_epochs: &JsValue,
+) -> Result<JsValue, JsValue> {
+    let out = Object::new();
+    match epoch_schedule::predict_first_reveal_block(
+        &epoch_state_from_js(state)?,
+        u64_arg(reveal_period_epochs, "revealPeriodEpochs")?,
+    ) {
+        Ok(block) => {
+            set_own(&out, "ok", &JsValue::TRUE)?;
+            set_own(&out, "block", &big_u64_js(block)?)?;
+            set_own(&out, "error", &JsValue::NULL)?;
+        }
+        Err(error) => {
+            let name = match error {
+                EpochScheduleError::BoundExceeded => "BoundExceeded",
+                EpochScheduleError::TempoIsZero => "TempoIsZero",
+            };
+            set_own(&out, "ok", &JsValue::FALSE)?;
+            set_own(&out, "block", &JsValue::NULL)?;
+            set_own(&out, "error", &JsValue::from_str(name))?;
+        }
+    }
+    Ok(out.into())
 }

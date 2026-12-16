@@ -210,6 +210,11 @@ INTENT_SAMPLES: dict[str, dict] = {
     "set_min_collateral": {"netuid": 1, "min_alpha": 1.0},
     # Lending: sized to the quotes FakeSubstrate answers (see DEFAULT_RUNTIME).
     "open_short": {"netuid": 1, "alpha": 1.0},
+    "open_short_with_root_stake": {
+        "netuid": 1,
+        "alpha": 1.0,
+        "hotkey_ss58": BOB_HOT,
+    },
     "close_short": {"netuid": 1},
     "open_long": {"netuid": 1, "tao": 1.0, "hotkey_ss58": BOB_HOT},
     "close_long": {"netuid": 1},
@@ -287,6 +292,7 @@ INTENT_SAMPLES: dict[str, dict] = {
         "other_signatories": [BOB],
         "call": {"op": "transfer", "dest_ss58": BOB, "amount_tao": 0.1},
         "timepoint": {"height": 1, "index": 0},
+        "call_hash": "0x" + "11" * 32,
     },
     "fund_evm_key": {"evm_address": "0x" + "11" * 20, "amount_tao": 1.0},
     "evm_withdraw": {"amount_tao": 1.0},

@@ -168,7 +168,7 @@ fn expected_message(expected: ExpectedMessage<'_>) -> String {
         signer,
     } = expected;
     format!(
-        "TAO.com order v1: {label} {amount} on subnet {netuid_val}, \
+        "Limit order v1: {label} {amount} on subnet {netuid_val}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate_ppb} to {fee_recipient}, relayer {relayer_str}, \
 max slippage {max_slippage_str}, chain {chain_id}, \

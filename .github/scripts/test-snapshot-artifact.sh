@@ -35,16 +35,17 @@ write_artifacts() {
 
 artifact() {
   local id="$1" name="$2" created="$3" branch="$4" repository_id="$5" expired="$6" run_id="$7"
+  local size_in_bytes="${8:-1234}"
   local head_sha
   printf -v head_sha '%040x' "$run_id"
   jq -nc \
     --argjson id "$id" --arg name "$name" --arg created "$created" --arg branch "$branch" \
     --argjson repository_id "$repository_id" --argjson expired "$expired" --argjson run_id "$run_id" \
-    --arg head_sha "$head_sha" '
+    --argjson size_in_bytes "$size_in_bytes" --arg head_sha "$head_sha" '
       {
         id: $id,
         name: $name,
-        size_in_bytes: 1234,
+        size_in_bytes: $size_in_bytes,
         expired: $expired,
         digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         created_at: $created,
@@ -142,6 +143,34 @@ fi
 optional=$(select_fixture optional)
 grep -qx 'found=false' <<<"$optional"
 
+# A truncated newest artifact (<75% of the recent median size) is skipped with a
+# warning in favor of the prior complete snapshot.
+day1=$(artifact 21 try-runtime-snap-v0.10.1-mainnet 2026-07-08T02:00:00Z main "$repo_id" false 201 749000000)
+day2=$(artifact 22 try-runtime-snap-v0.10.1-mainnet 2026-07-09T02:00:00Z main "$repo_id" false 202 750000000)
+day3=$(artifact 23 try-runtime-snap-v0.10.1-mainnet 2026-07-10T02:00:00Z main "$repo_id" false 203 751000000)
+day4=$(artifact 24 try-runtime-snap-v0.10.1-mainnet 2026-07-11T02:00:00Z main "$repo_id" false 204 752000000)
+truncated_newest=$(artifact 25 try-runtime-snap-v0.10.1-mainnet 2026-07-12T02:00:00Z main "$repo_id" false 205 436000000)
+write_artifacts "$(jq -nc --argjson a "$day1" --argjson b "$day2" --argjson c "$day3" --argjson d "$day4" --argjson e "$truncated_newest" '[ $a, $b, $c, $d, $e ]')"
+truncated_output="$tmp/truncated-output"
+: > "$truncated_output"
+truncated_log=$(ARTIFACTS_JSON_FILE="$tmp/artifacts.json" \
+  WORKFLOW_RUNS_JSON_FILE="$tmp/workflow-runs.json" NOW_EPOCH="$now" \
+  "$helper" select try-runtime-snap-v0.10.1-mainnet main "$repo_id" \
+    .github/workflows/refresh-mainnet-snapshot.yml 72 "$truncated_output" required)
+grep -qx 'artifact-id=24' "$truncated_output"
+grep -q '^::warning::Skipping try-runtime-snap-v0.10.1-mainnet artifact 25 ' <<<"$truncated_log"
+
+# A permanent size drop after a chain reset converges once 3 of the 5 most
+# recent trusted snapshots have the new smaller size.
+reset_old1=$(artifact 31 try-runtime-snap-v0.10.1-mainnet 2026-07-08T02:00:00Z main "$repo_id" false 301 1500000000)
+reset_old2=$(artifact 32 try-runtime-snap-v0.10.1-mainnet 2026-07-09T02:00:00Z main "$repo_id" false 302 690000000)
+reset_new1=$(artifact 33 try-runtime-snap-v0.10.1-mainnet 2026-07-10T02:00:00Z main "$repo_id" false 303 70460000)
+reset_new2=$(artifact 34 try-runtime-snap-v0.10.1-mainnet 2026-07-11T02:00:00Z main "$repo_id" false 304 70480000)
+reset_new3=$(artifact 35 try-runtime-snap-v0.10.1-mainnet 2026-07-12T02:00:00Z main "$repo_id" false 305 70500000)
+write_artifacts "$(jq -nc --argjson a "$reset_old1" --argjson b "$reset_old2" --argjson c "$reset_new1" --argjson d "$reset_new2" --argjson e "$reset_new3" '[ $a, $b, $c, $d, $e ]')"
+reset_selected=$(select_fixture)
+grep -qx 'artifact-id=35' <<<"$reset_selected"
+
 # Validate a complete manifest, then prove identity, size, and checksum failures are rejected.
 printf 'snapshot payload' > "$tmp/mainnet.snap"
 size=$(stat -c '%s' "$tmp/mainnet.snap" 2>/dev/null || stat -f '%z' "$tmp/mainnet.snap")
@@ -169,6 +198,21 @@ jq -n \
 "$helper" validate "$tmp/mainnet.manifest.json" "$tmp/mainnet.snap" mainnet \
   0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03 \
   0.10.1 647ca2b0493ed5c74399b73f2595643ba785c1b8 >/dev/null
+
+jq '.state_root = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
+  "$tmp/mainnet.manifest.json" > "$tmp/mainnet-with-root.manifest.json"
+"$helper" validate "$tmp/mainnet-with-root.manifest.json" "$tmp/mainnet.snap" mainnet \
+  0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03 \
+  0.10.1 647ca2b0493ed5c74399b73f2595643ba785c1b8 >/dev/null
+
+jq '.state_root = "0x1234"' \
+  "$tmp/mainnet.manifest.json" > "$tmp/mainnet-bad-root.manifest.json"
+if "$helper" validate "$tmp/mainnet-bad-root.manifest.json" "$tmp/mainnet.snap" mainnet \
+  0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03 \
+  0.10.1 647ca2b0493ed5c74399b73f2595643ba785c1b8 >/dev/null 2>&1; then
+  echo "expected malformed state_root to fail" >&2
+  exit 1
+fi
 
 if "$helper" validate "$tmp/mainnet.manifest.json" "$tmp/mainnet.snap" mainnet \
   0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03 \

@@ -2,17 +2,19 @@
 //! the default of a long are in `longs`; its charges are scheduled and run here.
 //!
 //! Accrual. A short owes interest for every block on its opening TAO value `P` (the sale
-//! proceeds locked at open), at that block's rate `min(cap, base_b * max(1, u))` with
-//! `u = q * ShortSlowPrice / (C + P)` and `base_b = min(max(apr, y_b), cap)`. Live one-block
-//! spot does not enter the amount or the rate: the stretch uses the 25-block EMA. No short
-//! is visited per block. Each subnet with open shorts has a debt index (`DebtIndexes`):
-//! three running sums of per-block rate terms that do not depend on any position
-//! (`math::DebtSums`). `on_initialize` reads the subnet's base rate and slow price once per
-//! block and adds one term to each sum: the only per-block work, and it is per subnet. A
-//! position keeps the sums it last accrued to. Its interest over the blocks since is a
-//! function of its `P`, its `q`, its `C + P` and the difference of the sums
-//! (`math::accrue`), so a charge or a close costs the same after one block as after a
-//! thousand.
+//! proceeds locked at open), at that block's rate `min(cap, r_b * max(1, u_stretch))` with
+//! `u_stretch = q * ShortSlowPrice / (C + P)` and `r_b` the utilisation-scaled short rate:
+//! `r_b = base + (cap - base) * u_cap`, where `base = min(max(apr, y_b), cap)` and `u_cap`
+//! is open-interest utilisation of the short cap (the same count and share the open check
+//! uses). Live one-block spot does not enter the amount or the rate: the stretch uses the
+//! 25-block EMA. No short is visited per block. Each subnet with open shorts has a debt
+//! index (`DebtIndexes`): three running sums of per-block rate terms that do not depend on
+//! any position (`math::DebtSums`). `on_initialize` reads the subnet's util-scaled short
+//! rate and slow price once per block and adds one term to each sum: the only per-block
+//! work, and it is per subnet. A position keeps the sums it last accrued to. Its interest
+//! over the blocks since is a function of its `P`, its `q`, its `C + P` and the difference
+//! of the sums (`math::accrue`), so a charge or a close costs the same after one block as
+//! after a thousand.
 //!
 //! The index is stepped before anything else in a block reads it, so a short opened in a
 //! block starts to accrue with the next block, and a short that ends in a block has paid
@@ -37,17 +39,20 @@
 //! charge its next one is in the next window. A change of the interval applies from each
 //! position's next charge.
 //!
-//! An overdue short (`expiry`) accrues at the rate cap. Each of its scheduled charges that
-//! it can pay is followed by the chain's full close of it, tried again. If that close goes
-//! through, the short has ended; if not, the short waits for its next charge.
-//!
-//! The default. A scheduled charge is the only place a short defaults: when it leaves the
-//! collateral at zero with interest still due. No price defaults a short. The proceeds buy
-//! the minted alpha back, up to `q`, with no swap fee, and the alpha bought is burned; what
-//! the proceeds could not buy moves to `ResidualAlpha`; the unpaid interest is forgiven.
-//! TAO the buy did not spend goes into the pool: what is left when the proceeds bought all
-//! of `q`, what one buy could not take, or all of it when the pool did not take the buy.
-//! Nothing goes back to the holder at a default. A close never defaults a position.
+//! The default. A short defaults in three places: a scheduled charge that leaves the
+//! collateral at zero with interest still due; an end-block force settle when the chain
+//! cannot close the short in full (`expiry`); and a scheduled charge of a short whose end
+//! window has already ended (a pre-v8 overdue short left open at upgrade, end-lane entry
+//! already gone) **after** a normal full close was tried and failed — same rule as
+//! `expire_short` / Jacob 2026-12-16: the borrower gets the normal close when it can fill.
+//! No price alone defaults a short. The proceeds and remaining collateral buy the alpha
+//! back, up to `q`, with no swap fee; a minted short burns what it bought and moves the
+//! rest of `q` to `ResidualAlpha`; a lift-funded short returns the bought alpha and its
+//! lifted TAO to the pool. The unpaid interest is forgiven. TAO the buy did not spend goes
+//! into the pool, then any TAO restored above what the open removed (`P`, or `L + P`) is
+//! burned as a squeeze — the same rule as a holder's close — so the pool never ends above
+//! its pre-open TAO by leftover collateral. Nothing goes back to the holder at a default.
+//! A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no charge and no default: its entry is
 //! dropped when it fires and the dissolution settles the position. That settlement
@@ -57,12 +62,13 @@
 use alloc::vec::Vec;
 use frame_support::weights::Weight;
 use frame_system::pallet_prelude::BlockNumberFor;
+use pallet_subtensor::SubnetTAO;
 use sp_runtime::{SaturatedConversion, traits::Saturating};
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
     Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, LongParamsStore, Pallet,
-    Positions, ShortSlowPrice, SyntheticOutstanding, WeightInfo,
+    Positions, ShortParamsStore, ShortSlowPrice, SyntheticOutstanding, WeightInfo,
     math::{DebtSums, Price, RateSums},
     params::LendingParams,
     schedule::Lane,
@@ -81,6 +87,8 @@ pub struct Collected {
     pub reads: u32,
     /// Charges that ended in a default, of either side.
     pub defaults: u32,
+    /// Basket-flush weight from root-stake draws during short interest / default settles.
+    pub flush_weight: Weight,
 }
 
 impl Collected {
@@ -116,10 +124,10 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Brings one debt index up to `now` and returns it. Every block it had not counted is
-    /// added at the base rates read now (shorts on opening TAO, longs on lifted TAO): on a
-    /// running chain that is this block alone, added by `on_initialize`, and a later call
-    /// in the block adds nothing. Short sums stretch with [`ShortSlowPrice`], not live
-    /// one-block spot.
+    /// added at the rates read now (shorts on opening TAO at the utilisation-scaled short
+    /// rate, longs on lifted TAO at the long base rate): on a running chain that is this
+    /// block alone, added by `on_initialize`, and a later call in the block adds nothing.
+    /// Short sums stretch with [`ShortSlowPrice`], not live one-block spot.
     fn step_debt_index(
         netuid: NetUid,
         mut index: DebtIndex<BlockNumberFor<T>>,
@@ -128,12 +136,12 @@ impl<T: Config> Pallet<T> {
     ) -> DebtIndex<BlockNumberFor<T>> {
         let blocks: u64 = now.saturating_sub(index.at).saturated_into();
         if blocks > 0 {
-            let short_yield_bps = Self::short_staker_yield_bps(netuid);
-            let base_bps = lending.base_rate_bps(short_yield_bps);
+            let short = ShortParamsStore::<T>::get();
+            let short_bps = Self::short_rate_bps(netuid, lending, &short);
             let price = Self::short_interest_price(netuid);
             index
                 .sums
-                .step(base_bps, lending.rate_cap_bps, blocks, price);
+                .step(short_bps, lending.rate_cap_bps, blocks, price);
             let long = LongParamsStore::<T>::get();
             index.rates.step(
                 long.base_rate_bps(Self::long_staker_yield_bps(netuid)),
@@ -203,20 +211,16 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The weight of `count` scheduled charges of shorts. A charge burns interest and is
-    /// scheduled again, or defaults the short. A charge of an overdue short that does not
-    /// default is followed by the chain's full close of it, which goes through or is rolled
-    /// back. The weight is the larger of the two measurements for that many shorts, each
-    /// the heaviest way of its kind (a default; a charge and then a close that goes
-    /// through), so it covers any mix.
+    /// scheduled again, or defaults the short. The weight is the charge measurement for
+    /// that many shorts (the heaviest way: a default).
     #[must_use]
     pub fn short_charges_weight(count: u32) -> Weight {
         <T as Config>::WeightInfo::charge_due(count)
-            .max(<T as Config>::WeightInfo::charge_due_overdue(count))
     }
 
     /// The weight of `count` expiries of shorts. An expiry closes the short in full, or
-    /// its close is rolled back and the short is charged and becomes overdue. The weight is
-    /// the larger of the two measurements for that many shorts, so it covers any mix.
+    /// force-settles it as a default when the full close cannot fill. The weight is the
+    /// larger of the two measurements for that many shorts, so it covers any mix.
     #[must_use]
     pub fn short_expiries_weight(count: u32) -> Weight {
         <T as Config>::WeightInfo::expire_shorts(count)
@@ -258,20 +262,27 @@ impl<T: Config> Pallet<T> {
         for entry in fired.entries {
             Self::take_fired(Lane::Charge, &entry);
             let (netuid, who) = (entry.netuid, &entry.who);
-            let defaulted = match entry.side {
+            let (defaulted, flush_weight) = match entry.side {
                 Side::Short => {
                     collected.charges = collected.charges.saturating_add(1);
                     Self::charge_due(netuid, who, now, &lending)
                 }
                 Side::Long => {
                     collected.long_charges = collected.long_charges.saturating_add(1);
-                    Self::charge_long_due(netuid, who, now, &lending)
+                    (
+                        Self::charge_long_due(netuid, who, now, &lending),
+                        Weight::zero(),
+                    )
                 }
                 Side::BuyLong => {
                     collected.long_charges = collected.long_charges.saturating_add(1);
-                    Self::charge_buy_long_due(netuid, who, now, &lending)
+                    (
+                        Self::charge_buy_long_due(netuid, who, now, &lending),
+                        Weight::zero(),
+                    )
                 }
             };
+            collected.flush_weight = collected.flush_weight.saturating_add(flush_weight);
             if defaulted {
                 collected.defaults = collected.defaults.saturating_add(1);
             }
@@ -280,60 +291,100 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Charges one short whose charge was just taken, and schedules its next charge or
-    /// defaults it. An overdue short that paid its charge is then closed in full, if the
-    /// chain's close of it goes through now. Returns whether it defaulted. Nothing here can
-    /// fail.
+    /// defaults it. A short whose end window has already ended (a pre-v8 overdue short
+    /// whose end-lane entry was dropped, or any short left past its end) is handled like
+    /// [`Self::expire_short`]: try a normal full close first (`retry_close`); only if that
+    /// fails, force-settle via [`Self::force_settle_short`]. The end-window check runs
+    /// **before** `settle_interest` so the close / force-settle path owns interest once
+    /// (no double charge). Returns `(defaulted, flush_weight)`. Nothing here can fail.
     pub(crate) fn charge_due(
         netuid: NetUid,
         who: &T::AccountId,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
-    ) -> bool {
-        let Some(mut pos) = Positions::<T>::get(netuid, who) else {
-            return false;
+    ) -> (bool, Weight) {
+        let Some(pos) = Positions::<T>::get(netuid, who) else {
+            return (false, Weight::zero());
         };
         if Self::is_dissolving(netuid) {
             // The dissolution settles this short.
-            return false;
+            return (false, Weight::zero());
         }
+        // Past the end window: borrower gets the normal close when it can fill (Jacob
+        // 2026-12-16 / Greg). Same order as expire_short — before any charge settle.
+        if Self::ends_by(Side::Short, pos.opened_at) < now {
+            if Self::retry_close(netuid, who) {
+                return (false, Weight::zero());
+            }
+            let flush_weight = Self::force_settle_short(netuid, who, pos, now, lending);
+            return (true, flush_weight);
+        }
+        let mut pos = pos;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
-        Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
+        let (_, mut flush_weight) =
+            Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
-            Self::default_short(netuid, who, &pos, &custody);
-            return true;
+            flush_weight =
+                flush_weight.saturating_add(Self::default_short(netuid, who, &pos, &custody));
+            return (true, flush_weight);
         }
         pos.charge_by = Self::next_charge_by(now, lending.charge_interval_blocks);
         Positions::<T>::insert(netuid, who, pos);
         Self::schedule_charge(Side::Short, netuid, who, pos.charge_by);
-        if pos.overdue {
-            // The short is stored with its charge paid and its next one scheduled. A close
-            // that goes through removes both; one that fails leaves them.
-            Self::retry_close(netuid, who);
-        }
-        false
+        (false, flush_weight)
     }
 
-    /// Defaults a short whose scheduled charge left its collateral at zero with interest
-    /// still due: buys back what its proceeds can, up to `q` ([`Self::buy_back`]), burns
-    /// it, moves the rest of `q` to `ResidualAlpha` and removes the position. A lift-funded
-    /// short puts what it bought back into the pool's reserve instead, has no residual,
-    /// and its lifted TAO goes into the pool. TAO the
-    /// buy-back did not spend goes into the pool, and the holder gets nothing. The unpaid
-    /// interest is forgiven with it.
-    fn default_short(
+    /// Defaults a short: buys back what its proceeds and remaining collateral can, up to
+    /// `q` ([`Self::buy_back`]), burns it (minted) or returns it to the pool (lift-funded),
+    /// then for a minted short burns what it can of the unbought residual from the subnet's
+    /// alpha reserve and writes only the unburnable remainder to `ResidualAlpha`, and
+    /// removes the position. A lift-funded short has no residual and its lifted TAO goes
+    /// into the pool. TAO the buy-back did not spend goes into the pool; then any TAO this
+    /// settle put into the pool above what the open removed (`P`, or `L + P`) is burned
+    /// via [`Self::apply_squeeze_burn`] so the pool never ends above its pre-open TAO.
+    /// The holder gets nothing. The unpaid interest is forgiven with it.
+    ///
+    /// Called when a scheduled charge left collateral at zero with interest still due, and
+    /// when an end-block full close could not fill ([`Self::force_settle_short`]).
+    pub(crate) fn default_short(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
-    ) {
-        let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
+    ) -> Weight {
+        // A root-backed short moves all of its locked stake into custody first: a default
+        // spends all of its collateral. Stake that is no longer there is not collateral.
+        let mut pos = *pos;
+        let mut flush_weight = Weight::zero();
+        if Self::is_root_backed(netuid, who) {
+            let (collateral, weight) =
+                Self::materialize_root_collateral(netuid, who, custody, pos.collateral);
+            pos.collateral = collateral;
+            flush_weight = weight;
+        }
+        let pos = &pos;
+        let funds = pos.proceeds.saturating_add(pos.collateral);
+        // Measure SubnetTAO before the buy-back so the squeeze burn matches a holder's
+        // close: only the net TAO this settle put into the pool above what the open
+        // removed. Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
+        let pool_tao_before = SubnetTAO::<T>::get(netuid).to_u64();
+        let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
+        let restored = SubnetTAO::<T>::get(netuid)
+            .to_u64()
+            .saturating_sub(pool_tao_before);
+        let removed = pos.proceeds.saturating_add(pos.lifted_tao);
+        if let Some(subnet) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
+            Self::apply_squeeze_burn(netuid, who, &subnet, restored, removed);
+        }
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
-        let residual_alpha = match pos.kind {
+        let residual = match pos.kind {
             ShortKind::Mint => pos.q.saturating_sub(bought.alpha_bought),
             ShortKind::Lift => 0,
         };
+        let residual_burned = Self::burn_minted_residual(netuid, residual);
+        let residual_alpha = residual.saturating_sub(residual_burned);
         Self::retire(netuid, who, pos, residual_alpha);
         if pos.kind == ShortKind::Lift {
             Self::deposit_event(Event::ShortLiftReturned {
@@ -350,6 +401,8 @@ impl<T: Config> Pallet<T> {
             tao_spent: bought.tao_spent,
             tao_to_pool: bought.tao_to_pool,
             residual_alpha,
+            residual_burned,
         });
+        flush_weight
     }
 }

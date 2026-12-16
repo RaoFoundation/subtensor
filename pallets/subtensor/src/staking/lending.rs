@@ -32,6 +32,7 @@
 use frame_support::{
     dispatch::DispatchResult,
     ensure,
+    storage::{TransactionOutcome, with_transaction},
     traits::tokens::{Preservation, fungible::Mutate},
     weights::{Weight, WeightMeter},
 };
@@ -41,8 +42,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::{
-    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
-    SubnetLifecycleState, SubnetMechanism, SubnetOwnerHotkey, SubnetState, TotalStake,
+    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaIn,
+    SubnetAlphaOut, SubnetLifecycleState, SubnetMechanism, SubnetOwnerHotkey, SubnetState,
+    TotalStake,
 };
 
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
@@ -333,6 +335,35 @@ impl<T: Config> Pallet<T> {
         Ok(burned)
     }
 
+    /// Burns residual minted short alpha from the subnet's alpha reserve (`SubnetAlphaIn`)
+    /// with no TAO paid, matching a buy-and-burn's end state for that alpha. Never drops
+    /// the reserve below `keep_at_least` (the swap minimum that keeps the pool quoting).
+    /// Returns how much was burned; the caller leaves any remainder on its residual book.
+    ///
+    /// Accounting: take `burned` out of `SubnetAlphaIn`, move it through outstanding alpha,
+    /// then recycle so alpha issuance and the subnet's alpha asset total both fall by
+    /// `burned` — the same net as [`Self::lending_buy_and_burn`] without a TAO swap.
+    pub fn lending_burn_alpha_from_reserve(
+        netuid: NetUid,
+        amount: AlphaBalance,
+        keep_at_least: AlphaBalance,
+    ) -> AlphaBalance {
+        if amount.is_zero() {
+            return AlphaBalance::ZERO;
+        }
+        let in_reserve = SubnetAlphaIn::<T>::get(netuid);
+        let burnable = amount.min(in_reserve.saturating_sub(keep_at_least));
+        if burnable.is_zero() {
+            return AlphaBalance::ZERO;
+        }
+        Self::decrease_provided_alpha_reserve(netuid, burnable);
+        SubnetAlphaOut::<T>::mutate(netuid, |total| {
+            *total = total.saturating_add(burnable);
+        });
+        Self::recycle_subnet_alpha(netuid, burnable);
+        burnable
+    }
+
     /// Counts `tao` that is already on the subnet account as pool reserve, with no alpha
     /// out: TAO a lending trade could not spend, which goes into the pool. The price rises.
     /// It cannot fail.
@@ -565,6 +596,131 @@ impl<T: Config> Pallet<T> {
         Self::increase_provided_alpha_reserve(netuid, alpha);
     }
 
+    /// Checks that `amount` of the root stake `coldkey` holds on `hotkey` can be locked as
+    /// the collateral of a short: `hotkey` is a hotkey account, the pair's stake less its
+    /// miner collateral and the root stake its shorts already lock covers `amount`, and the
+    /// coldkey-wide root availability (conviction lock, miner collateral and every lending
+    /// lock taken off) covers it too. Moves nothing.
+    pub fn lending_ensure_root_stake_covers(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        amount: AlphaBalance,
+    ) -> DispatchResult {
+        ensure!(
+            Self::hotkey_account_exists(hotkey),
+            Error::<T>::HotKeyAccountNotExists
+        );
+        let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, NetUid::ROOT);
+        let held = Self::get_miner_collateral_locked(NetUid::ROOT, hotkey, coldkey).saturating_add(
+            AlphaBalance::from(T::Lending::root_stake_locked(coldkey, hotkey)),
+        );
+        ensure!(
+            stake.saturating_sub(held) >= amount,
+            Error::<T>::StakeUnavailable
+        );
+        Self::ensure_available_to_unstake(coldkey, NetUid::ROOT, amount)?;
+        Ok(())
+    }
+
+    /// Draws up to `amount` of the locked root stake of `coldkey` on `hotkey` for lending:
+    /// takes it off the stake on root, settles it one for one like a root unstake (the root
+    /// reserve, the total stake and the root-claim watermarks), and burns the TAO: it leaves
+    /// the root subnet account and total issuance. Returns `(drawn, flush_weight)`: the stake
+    /// drawn (`amount`, or less if the pair holds less stake) and the weight of the
+    /// best-effort basket flush run before the draw.
+    ///
+    /// The lock is the collateral, so no unstake guard applies: no availability check, no
+    /// root hold, no rate limit and no minimum. The root hold of the stake left is not
+    /// restarted. Pending basket deposits of the hotkey are flushed first (same path as a
+    /// root unstake, bounded by [`super::basket_flush::MAX_BASKET_FLUSH_ROWS`]) so share
+    /// minting sees the pre-draw stake; if the flush does not complete, the draw still
+    /// proceeds (block hooks must never fail on a pending flush). The caller lowers its
+    /// lock by the amount returned. It never fails: a draw that cannot settle rolls back
+    /// and returns zero drawn (the flush outside the draw transaction still stands).
+    pub fn lending_draw_root_stake_for_burn(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        amount: AlphaBalance,
+    ) -> (AlphaBalance, Weight) {
+        Self::lending_draw_root_stake(coldkey, hotkey, None, amount)
+    }
+
+    /// [`Self::lending_draw_root_stake_for_burn`], except that the TAO goes to `to`: the
+    /// collateral of a short moved into its custody before the short pays out.
+    pub fn lending_draw_root_stake_to_account(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        to: &T::AccountId,
+        amount: AlphaBalance,
+    ) -> (AlphaBalance, Weight) {
+        Self::lending_draw_root_stake(coldkey, hotkey, Some(to), amount)
+    }
+
+    fn lending_draw_root_stake(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        to: Option<&T::AccountId>,
+        amount: AlphaBalance,
+    ) -> (AlphaBalance, Weight) {
+        if amount.is_zero() {
+            return (AlphaBalance::ZERO, Weight::zero());
+        }
+        // Best-effort flush before the draw transaction (Jacob 2026-12-16): same as a
+        // normal root unstake. Incomplete flush does not abort the draw — never
+        // `BasketDepositPending` from a block-hook path.
+        let (flush_work, _, _completed) = Self::flush_basket_deposits_for_hotkey(hotkey);
+        let flush_weight = Self::basket_flush_weight(flush_work);
+        let drawn = with_transaction(|| {
+            match Self::try_lending_draw_root_stake(coldkey, hotkey, to, amount) {
+                Ok(drawn) => TransactionOutcome::Commit(Ok(drawn)),
+                Err(error) => TransactionOutcome::Rollback(Err(error)),
+            }
+        })
+        .unwrap_or(AlphaBalance::ZERO);
+        (drawn, flush_weight)
+    }
+
+    fn try_lending_draw_root_stake(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        to: Option<&T::AccountId>,
+        amount: AlphaBalance,
+    ) -> Result<AlphaBalance, DispatchError> {
+        let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, NetUid::ROOT);
+        let draw = amount.min(stake);
+        if draw.is_zero() {
+            return Ok(AlphaBalance::ZERO);
+        }
+        let removed = Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+            hotkey,
+            coldkey,
+            NetUid::ROOT,
+            draw,
+        );
+        ensure!(removed == draw, Error::<T>::NotEnoughStakeToWithdraw);
+        let swap = Self::swap_alpha_for_tao(
+            NetUid::ROOT,
+            draw,
+            T::SwapInterface::min_price::<TaoBalance>(),
+            true,
+        )?;
+        let tao = swap.amount_paid_out;
+        Self::remove_stake_adjust_root_claimed_for_hotkey_and_coldkey(hotkey, coldkey, draw)?;
+        if !Self::coldkey_has_root_stake(coldkey) {
+            Self::maybe_remove_coldkey_index(coldkey);
+        }
+        Self::maybe_remove_staking_hotkey(hotkey, coldkey);
+        Self::record_tao_outflow(NetUid::ROOT, tao);
+        Self::cleanup_lock_if_zero(coldkey, NetUid::ROOT);
+        let root_account =
+            Self::get_subnet_account_id(NetUid::ROOT).ok_or(Error::<T>::SubnetNotExists)?;
+        match to {
+            Some(to) => Self::transfer_tao(&root_account, to, tao)?,
+            None => Self::recycle_or_burn_credit(Self::withdraw_tao_as_credit(&root_account, tao)?),
+        }
+        Ok(draw)
+    }
+
     /// Charges `weight` to `meter` whether or not the meter has room for it: work that runs
     /// whole in one block is charged in full. If the weight does not fit, the meter comes
     /// out full, with all of the weight counted, so nothing else is taken from it in this
@@ -632,11 +788,24 @@ pub trait LendingInterface<AccountId> {
     /// (subtoken trading is now active). Preserves an existing valid snapshot. A runtime
     /// without lending is a no-op.
     fn on_trading_start(netuid: NetUid) -> Weight;
-    /// Whether an open long of `coldkey`, of either kind, took its collateral from the
-    /// stake on `hotkey`: the collateral goes back to that hotkey when the long ends. Such
-    /// a hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
+    /// Whether an open position of `coldkey` uses the stake on `hotkey`: a long of either
+    /// kind that took its collateral from it (the collateral goes back to that hotkey when
+    /// the long ends), or a short whose collateral is root stake locked on it. Such a
+    /// hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
     /// on it, so that a coldkey swap counts it among the hotkeys it moves. Read-only.
     fn uses_staking_hotkey(coldkey: &AccountId, hotkey: &AccountId) -> bool;
+    /// Alpha currently held outside `TotalAlphaStaked` by open longs (collateral plus
+    /// lifted alpha) per subnet, together with the storage reads spent counting it.
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64);
+    /// The root stake of `coldkey` on `hotkey` that open shorts hold locked as their
+    /// collateral, in rao: it stays staked and earns, and cannot leave the position.
+    fn root_stake_locked(coldkey: &AccountId, hotkey: &AccountId) -> u64;
+    /// The root stake of `coldkey` that open shorts hold locked, on all its hotkeys.
+    fn total_root_stake_locked(coldkey: &AccountId) -> u64;
+    /// A hotkey swap moved the root stake of `coldkey` from `old_hotkey` to `new_hotkey`:
+    /// the locks of its shorts on that stake follow it. Not called for stake the swap
+    /// keeps on `old_hotkey`.
+    fn on_hotkey_swap(coldkey: &AccountId, old_hotkey: &AccountId, new_hotkey: &AccountId);
 }
 
 impl<AccountId> LendingInterface<AccountId> for () {
@@ -670,4 +839,18 @@ impl<AccountId> LendingInterface<AccountId> for () {
     fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {
         false
     }
+
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
+        (alloc::collections::BTreeMap::new(), 0)
+    }
+
+    fn root_stake_locked(_coldkey: &AccountId, _hotkey: &AccountId) -> u64 {
+        0
+    }
+
+    fn total_root_stake_locked(_coldkey: &AccountId) -> u64 {
+        0
+    }
+
+    fn on_hotkey_swap(_coldkey: &AccountId, _old_hotkey: &AccountId, _new_hotkey: &AccountId) {}
 }

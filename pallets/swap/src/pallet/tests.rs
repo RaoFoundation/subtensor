@@ -917,7 +917,7 @@ fn test_convert_deltas() {
             let w_quote_pt =
                 Perquintill::from_rational((w_quote * w_accuracy) as u128, w_accuracy as u128);
             let bal = Balancer::new(w_quote_pt).unwrap();
-            SwapBalancer::<Test>::insert(netuid, bal);
+            SwapBalancer::<Test>::insert(netuid, &bal);
 
             // Calculate expected swap results (buy and sell) using f64 math
             let y = tao as f64;
@@ -928,23 +928,27 @@ fn test_convert_deltas() {
             let expected_sell = y * (1. - (x / (x + d)).powf(w1_div_w2));
             let expected_buy = x * (1. - (y / (y + d)).powf(w2_div_w1));
 
+            let sell_step = BasicSwapStep::<Test, AlphaBalance, TaoBalance>::new(
+                alpha.into(),
+                tao.into(),
+                bal.clone(),
+                0,
+                U64F64::from_num(0),
+            );
+            let buy_step = BasicSwapStep::<Test, TaoBalance, AlphaBalance>::new(
+                alpha.into(),
+                tao.into(),
+                bal,
+                0,
+                U64F64::from_num(0),
+            );
             assert_abs_diff_eq!(
-                u64::from(
-                    BasicSwapStep::<Test, AlphaBalance, TaoBalance>::convert_deltas(
-                        netuid,
-                        delta_in.into()
-                    )
-                ),
+                u64::from(SwapStep::convert_deltas(&sell_step, delta_in.into())),
                 expected_sell as u64,
                 epsilon = 2u64
             );
             assert_abs_diff_eq!(
-                u64::from(
-                    BasicSwapStep::<Test, TaoBalance, AlphaBalance>::convert_deltas(
-                        netuid,
-                        delta_in.into()
-                    )
-                ),
+                u64::from(SwapStep::convert_deltas(&buy_step, delta_in.into())),
                 expected_buy as u64,
                 epsilon = 2u64
             );
@@ -1415,5 +1419,41 @@ fn test_swap_prevents_zero_reserve_and_rolls_back_on_error() {
         );
         assert!(!PalSwapInitialized::<Test>::contains_key(fresh));
         assert!(!SwapBalancer::<Test>::contains_key(fresh));
+    });
+}
+
+#[test]
+fn test_near_depletion_limit_swap_clamps_and_equal_weight_limit_delta() {
+    new_test_ext().execute_with(|| {
+        // Near-depletion buy: w_quote = 0.95, tao = 100_000, alpha = 1_000_000_000,
+        // requested = 10_000_000, limit = 1_000_000. True post-swap reserve << 1 rao,
+        // so the limit must clamp input to 266_384 rao instead of taking all 10_000_000.
+        let netuid = NetUid::from(77);
+        TaoReserve::set_mock_reserve(netuid, TaoBalance::from(100_000_u64));
+        AlphaReserve::set_mock_reserve(netuid, AlphaBalance::from(1_000_000_000_u64));
+        let bal = Balancer::new(Perquintill::from_percent(95)).unwrap();
+        SwapBalancer::<Test>::insert(netuid, bal);
+        PalSwapInitialized::<Test>::insert(netuid, true);
+
+        let res = Pallet::<Test>::do_swap(
+            netuid,
+            GetAlphaForTao::with_amount(10_000_000_u64),
+            U64F64::from_num(1_000_000_u64),
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(res.amount_paid_in, TaoBalance::from(266_384_u64));
+
+        // 50/50 limit delta hits exact integer square-root boundaries (sqrt(9) == 3).
+        let half = Balancer::default();
+        assert_eq!(
+            half.calculate_quote_delta_in(
+                U64F64::from_num(1_u64),
+                U64F64::from_num(9_u64),
+                1_000_000_000_u64,
+            ),
+            2_000_000_000_u64
+        );
     });
 }

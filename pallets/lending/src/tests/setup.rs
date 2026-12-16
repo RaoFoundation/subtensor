@@ -27,7 +27,7 @@ use frame_system::RawOrigin;
 use pallet_subtensor::{
     BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    SubnetMovingPrice, SubnetStakerYieldEma, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
     subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
@@ -306,6 +306,9 @@ pub fn lending_subnet_weighted(weight: u64) -> NetUid {
         RuntimeOrigin::root(),
         true
     ));
+    // Short base is measured yield (no APR floor). Seed a non-zero EMA so util-scaled
+    // rates stay in the ranges property tests and interest smokes expect.
+    set_measured_yield(netuid, 2_000);
     for who in [alice(), bob(), carol(), dave()] {
         if balance(&who) == 0 {
             fund(&who, START_BALANCE);
@@ -321,15 +324,26 @@ pub fn lending_subnet_weighted(weight: u64) -> NetUid {
 pub fn lending_subnet() -> NetUid {
     let netuid = lending_subnet_weighted(50);
     // Tests that spell out the old 20% short APR keep that scenario explicitly; the launch
-    // default itself is now 18%.
+    // default itself is now 18%. Short base is measured yield (no APR floor), so seed the
+    // EMA at 2_000 bps so interest scenarios that assumed the old floor keep working.
     LendingParamsStore::<Test>::mutate(|params| params.apr_bps = 2_000);
+    set_measured_yield(netuid, 2_000);
     netuid
+}
+
+/// Seeds the measured short-side staker yield EMA of `netuid` (bps/year).
+pub fn set_measured_yield(netuid: NetUid, bps: u32) {
+    SubnetStakerYieldEma::<Test>::insert(
+        netuid,
+        pallet_subtensor::coinbase::staker_yield::bps_to_ema(bps),
+    );
 }
 
 /// One more subnet with the standard pool, on a chain that already has a lending subnet.
 pub fn another_subnet(index: u64) -> NetUid {
     let netuid = add_dynamic_network(&U256::from(100 + index), &U256::from(200 + index));
     setup_pool(netuid, 50);
+    set_measured_yield(netuid, 2_000);
     netuid
 }
 
@@ -732,13 +746,17 @@ pub fn open_min(who: U256, netuid: NetUid, q: u64) {
     ));
 }
 
-/// Lifts the open-interest cap to the whole pool, for tests that are not about it.
+/// Lifts the open-interest cap off the books, for tests that are not about it.
+///
+/// `max_short_share_bps = u32::MAX` so the open check never binds and utilisation-scaled
+/// short interest stays at the floor base (the util addon floors to zero for ordinary
+/// test sizes).
 pub fn uncap(netuid: NetUid) {
     let _ = netuid;
     assert_ok!(Lending::set_short_params(
         RuntimeOrigin::root(),
         crate::params::ShortParams {
-            max_short_share_bps: 10_000,
+            max_short_share_bps: u32::MAX,
             ..crate::ShortParamsStore::<Test>::get()
         }
     ));
@@ -1069,7 +1087,7 @@ pub fn subtensor_issuance() -> u64 {
 /// Asserts the state invariants: the try-state checks, invariants 1 to 3 of the shorts and
 /// invariant 1 of the longs with equality. No test sends TAO to a custody account unless it
 /// says so, so the custody of a short holds exactly `C + P + L` (`L` is zero for a minted
-/// short).
+/// short; `C` is locked root stake, not custody, for a short opened with root stake).
 pub fn assert_invariants() {
     assert_ok!(Lending::do_try_state());
     let mut lifted = std::collections::BTreeMap::<NetUid, u64>::new();
@@ -1092,7 +1110,7 @@ pub fn assert_invariants() {
         *short_lifted.entry(netuid).or_default() += pos.lifted_tao;
         assert_eq!(
             balance(&Lending::custody_of(&who, netuid, pos.opened_at)),
-            pos.custody_books(),
+            pos.custody_tao(Lending::is_root_backed(netuid, &who)),
             "invariant 3: custody of {who:?} on {netuid:?}"
         );
     }

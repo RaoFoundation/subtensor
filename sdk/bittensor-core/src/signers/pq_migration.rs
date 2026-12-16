@@ -82,6 +82,7 @@ impl PqMigrationSigner {
     }
 }
 
+#[derive(Clone)]
 pub struct SlhPqMigrationSigner {
     key: SlhPqMigrationKeypair,
     address: [u8; 32],

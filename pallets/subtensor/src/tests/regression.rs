@@ -6,11 +6,12 @@ use super::mock::*;
 use crate::{
     BasketRate, BasketShares, BurnIncreaseMult, ChainIdentityV2, CheckColdkeySwap,
     ColdkeySwapAnnouncementDelay, ColdkeySwapAnnouncements, ColdkeySwapDestinationReservations,
-    ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots, Error,
-    FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, MechanismCountCurrent,
-    PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold, SubnetAlphaOut,
-    SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled,
-    TotalNetworks, WeightCommits, Weights, subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
+    ColdkeySwapDisputes, ColdkeySwapReservedDestination, ColdkeySwapV2PolicySnapshots,
+    DecayingLock, Error, FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, Lock,
+    MechanismCountCurrent, PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold,
+    SubnetAlphaOut, SubnetEpochIndex, SubnetLimit, SubnetMechanism, SubnetOwnerHotkey,
+    SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use alloc::collections::BTreeMap;
 use frame_support::{
@@ -2249,5 +2250,550 @@ fn miner_withhold_full_then_lower_restores_miner_payouts_without_reset() {
             SubtensorModule::get_subnet_emission_weights(netuid),
             weights_before
         );
+    });
+}
+
+fn assert_subnet_alpha_conserved(netuid: NetUid) {
+    let (claims, _) =
+        crate::migrations::migrate_reconcile_alpha_accounting::live_claims_per_subnet::<Test>();
+    let Some(&live_claims) = claims.get(&netuid) else {
+        panic!("netuid {netuid} missing from live_claims_per_subnet");
+    };
+    let burned = u128::from(pallet_alpha_assets::AlphaBurned::<Test>::get(netuid).to_u64());
+    assert_eq!(
+        u128::from(SubnetAlphaOut::<Test>::get(netuid).to_u64()),
+        live_claims.saturating_add(burned),
+        "SubnetAlphaOut must equal live claims plus AlphaBurned for netuid {netuid}"
+    );
+}
+
+fn drain_and_distribute_epoch(netuid: NetUid, epoch_block: u64) {
+    System::set_block_number(epoch_block);
+    let emissions = SubtensorModule::drain_pending(&[netuid], epoch_block);
+    assert!(emissions.contains_key(&netuid));
+    SubtensorModule::distribute_emissions_to_subnets(&emissions);
+}
+
+#[test]
+fn multi_mechanism_partial_zero_incentive_conserves_server_emission() {
+    use crate::{
+        ChildKeys, LastUpdate, ParentKeys, PendingOwnerCut, PendingRootAlphaDivs,
+        PendingServerEmission,
+    };
+
+    let setup_split = |netuid: NetUid| -> u64 {
+        SubtensorModule::set_validator_permit_for_uid(netuid, 1, true);
+        SubtensorModule::set_max_allowed_uids(netuid, 64);
+        assert_ok!(SubtensorModule::do_set_mechanism_count(
+            netuid,
+            MechId::from(2)
+        ));
+        assert_ok!(SubtensorModule::do_set_emission_split(
+            netuid,
+            Some(vec![32_768, 32_767])
+        ));
+        let m0 = SubtensorModule::get_mechanism_storage_index(netuid, MechId::from(0));
+        let weight_block = SubtensorModule::get_current_block_as_u64().saturating_add(5);
+        System::set_block_number(weight_block);
+        Weights::<Test>::insert(m0, 1u16, vec![(0u16, u16::MAX)]);
+        LastUpdate::<Test>::insert(m0, vec![0u64, weight_block]);
+        weight_block
+    };
+    let server_budget = AlphaBalance::from(147_600_821_392u64);
+    let val_budget = AlphaBalance::from(31_996_261_274u64);
+
+    // Case 1: local alpha validator absorbs the silent mechanism's mining share with 0 rao lost.
+    new_test_ext(1).execute_with(|| {
+        let (owner_hk, owner_ck) = (U256::from(6_100), U256::from(6_101));
+        let (val_hk, val_ck) = (U256::from(6_102), U256::from(6_103));
+        let netuid = add_dynamic_network_disable_commit_reveal(&owner_hk, &owner_ck);
+        remove_owner_registration_stake(netuid);
+        SubtensorModule::set_tempo_unchecked(netuid, 10);
+        SubtensorModule::set_tao_weight(0);
+        register_ok_neuron(netuid, val_hk, val_ck, 0);
+
+        let init_stake = AlphaBalance::from(100_000_000_000u64);
+        let owner_budget = AlphaBalance::from(64_618_356_498u64);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(
+            netuid,
+            init_stake + server_budget + val_budget + owner_budget,
+        ));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &val_hk, &val_ck, netuid, init_stake,
+        );
+        let weight_block = setup_split(netuid);
+        PendingServerEmission::<Test>::insert(netuid, server_budget);
+        PendingValidatorEmission::<Test>::insert(netuid, val_budget);
+        PendingOwnerCut::<Test>::insert(netuid, owner_budget);
+        assert_subnet_alpha_conserved(netuid);
+
+        drain_and_distribute_epoch(netuid, weight_block.saturating_add(15));
+        let burned = pallet_alpha_assets::AlphaBurned::<Test>::get(netuid);
+        assert!(burned > AlphaBalance::ZERO && burned < server_budget);
+        assert_eq!(
+            SubtensorModule::get_stake_for_hotkey_on_subnet(&val_hk, netuid),
+            init_stake + val_budget + server_budget.saturating_sub(burned),
+        );
+        assert_subnet_alpha_conserved(netuid);
+    });
+
+    // Case 2: root-only validator recycles both the silent mining share and local validator budget.
+    new_test_ext(1).execute_with(|| {
+        let (owner_hk, owner_ck) = (U256::from(6_200), U256::from(6_201));
+        let (val_hk, val_ck) = (U256::from(6_202), U256::from(6_203));
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid = add_dynamic_network_disable_commit_reveal(&owner_hk, &owner_ck);
+        remove_owner_registration_stake(netuid);
+        SubtensorModule::set_tempo_unchecked(netuid, 10);
+        SubtensorModule::set_tao_weight(u64::MAX / 5);
+        root_register_ok(val_hk, val_ck);
+        ChildKeys::<Test>::remove(val_hk, netuid);
+        ParentKeys::<Test>::remove(owner_hk, netuid);
+        register_ok_neuron(netuid, val_hk, val_ck, 0);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &val_hk,
+            &val_ck,
+            NetUid::ROOT,
+            10_000_000_000_000u64.into(),
+        );
+        let weight_block = setup_split(netuid);
+        let root_budget = AlphaBalance::from(115_194_559_986u64);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(
+            netuid,
+            server_budget + val_budget + root_budget,
+        ));
+        PendingServerEmission::<Test>::insert(netuid, server_budget);
+        PendingValidatorEmission::<Test>::insert(netuid, val_budget);
+        PendingRootAlphaDivs::<Test>::insert(netuid, root_budget);
+        assert_subnet_alpha_conserved(netuid);
+
+        let recycled_before = pallet_alpha_assets::AlphaRecycled::<Test>::get(netuid);
+        drain_and_distribute_epoch(netuid, weight_block.saturating_add(15));
+        let burned = pallet_alpha_assets::AlphaBurned::<Test>::get(netuid);
+        assert!(burned > AlphaBalance::ZERO && burned < server_budget);
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(netuid).saturating_sub(recycled_before),
+            val_budget + server_budget.saturating_sub(burned),
+        );
+        assert!(PendingBasketDeposits::<Test>::get(val_hk, netuid) > AlphaBalance::ZERO);
+        assert_subnet_alpha_conserved(netuid);
+    });
+}
+
+#[test]
+fn coinbase_blocks_and_epochs_conserve_alpha_to_exact_rao() {
+    use crate::{Delegates, LastUpdate, SubnetTAO};
+
+    new_test_ext(1).execute_with(|| {
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid =
+            add_dynamic_network_disable_commit_reveal(&U256::from(6_300), &U256::from(6_301));
+        remove_owner_registration_stake(netuid);
+        SubtensorModule::set_tempo_unchecked(netuid, 10);
+        SubtensorModule::set_tao_weight(u64::MAX / 5);
+        SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(50_000_000_000_000u64));
+        crate::tests::mock::setup_reserves(
+            netuid,
+            TaoBalance::from(100_000_000_000_000u64),
+            AlphaBalance::from(100_000_000_000_000u64),
+        );
+        assert_ok!(Swap::maybe_initialize_palswap(netuid, None));
+
+        let mut init_alpha = AlphaBalance::ZERO;
+        for i in 0u64..3 {
+            let (hk, ck, nom) = (
+                U256::from(6_310 + i * 2),
+                U256::from(6_311 + i * 2),
+                U256::from(6_330 + i),
+            );
+            root_register_ok(hk, ck);
+            register_ok_neuron(netuid, hk, ck, 0);
+            let stake = AlphaBalance::from((i + 1) * 33_333_333_333u64);
+            let nom_stake = AlphaBalance::from((i + 2) * 17_777_777_777u64);
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk, &ck, netuid, stake,
+            );
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk, &nom, netuid, nom_stake,
+            );
+            init_alpha = init_alpha + stake + nom_stake;
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk,
+                &ck,
+                NetUid::ROOT,
+                ((i + 1) * 11_111_111_111u64).into(),
+            );
+            Delegates::<Test>::insert(
+                hk,
+                sp_runtime::PerU16::from_parts((u16::MAX / 9) * (i as u16 + 1)),
+            );
+            SubtensorModule::set_validator_permit_for_uid(netuid, (i + 1) as u16, true);
+        }
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(netuid, init_alpha));
+        for i in 0u64..2 {
+            register_ok_neuron(
+                netuid,
+                U256::from(6_350 + i * 2),
+                U256::from(6_351 + i * 2),
+                0,
+            );
+        }
+
+        let u = u64::MAX / 100;
+        let (b, r, o, v) = (u * 7, u * 3, u * 13, u * 37);
+        assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
+            netuid,
+            vec![0, 1, 2, 3, 4],
+            vec![b, r, o, v, u64::MAX - b - r - o - v],
+        ));
+
+        let weight_block = SubtensorModule::get_current_block_as_u64().saturating_add(2);
+        System::set_block_number(weight_block);
+        let idx = SubtensorModule::get_mechanism_storage_index(netuid, 0u8.into());
+        for uid in 1u16..=3 {
+            Weights::<Test>::insert(idx, uid, vec![(4u16, 40_000), (5u16, 25_535)]);
+        }
+        LastUpdate::<Test>::insert(idx, vec![0, weight_block, weight_block, weight_block, 0, 0]);
+        assert_subnet_alpha_conserved(netuid);
+
+        let subnet_emissions = BTreeMap::from([(netuid, U96F32::from_num(12_345_678u64))]);
+        for step in 0u64..10 {
+            System::set_block_number(weight_block.saturating_add(step + 1));
+            let credit = SubtensorModule::mint_tao(12_345_678u64.into());
+            SubtensorModule::emit_to_subnets(&[netuid], &subnet_emissions, credit, step % 3 != 0);
+            assert_subnet_alpha_conserved(netuid);
+        }
+
+        drain_and_distribute_epoch(netuid, weight_block.saturating_add(15));
+        assert!(
+            PendingBasketDeposits::<Test>::iter()
+                .any(|(_, n, amt)| n == netuid && amt > AlphaBalance::ZERO)
+        );
+        assert_subnet_alpha_conserved(netuid);
+    });
+}
+
+#[test]
+fn edge_paths_conserve_subnet_alpha_to_exact_rao() {
+    use crate::{PendingOwnerCut, PendingRootAlphaDivs, SubnetTAO, TotalAlphaStaked};
+    use frame_support::traits::Currency;
+
+    // 1. Author-fee partial and zero fills at min_price burn unfilled fee alpha.
+    new_test_ext(1).execute_with(|| {
+        let settle_fee =
+            |id: u64, tao: u64, alpha: u64, fee: u64| -> (NetUid, TaoBalance, AlphaBalance) {
+                let n =
+                    add_dynamic_network_disable_commit_reveal(&U256::from(id), &U256::from(id + 1));
+                remove_owner_registration_stake(n);
+                let pool_tao = TaoBalance::from(tao);
+                crate::tests::mock::setup_reserves(n, pool_tao, AlphaBalance::from(alpha));
+                assert_ok!(Swap::maybe_initialize_palswap(n, None));
+                let Some(acct) = SubtensorModule::get_subnet_account_id(n) else {
+                    panic!("subnet account missing");
+                };
+                Balances::make_free_balance_be(&acct, pool_tao);
+                let fee_alpha = AlphaBalance::from(fee);
+                SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(n, fee_alpha));
+                let Ok(paid) = SubtensorModule::settle_alpha_fee_to_author(n, fee_alpha) else {
+                    panic!("fee settlement at min_price should succeed");
+                };
+                assert_subnet_alpha_conserved(n);
+                (n, paid, fee_alpha)
+            };
+        let (sn_p, paid_p, fee_p) = settle_fee(
+            6_400,
+            100_000_000_000,
+            99_950_000_000_000_000,
+            100_000_000_000_000,
+        );
+        let burned_p = pallet_alpha_assets::AlphaBurned::<Test>::get(sn_p);
+        assert!(paid_p > TaoBalance::ZERO && burned_p > AlphaBalance::ZERO && burned_p < fee_p);
+
+        let (sn_z, paid_z, fee_z) = settle_fee(6_402, 1_000, 999_999_999, 500_000_000);
+        assert_eq!(paid_z, TaoBalance::ZERO);
+        assert_eq!(pallet_alpha_assets::AlphaBurned::<Test>::get(sn_z), fee_z);
+    });
+
+    // 2. Terminal basket credit rollback leaves no 1-rao share-pool dust in TotalAlphaStaked.
+    new_test_ext(1).execute_with(|| {
+        let (val_hk, staker_ck) = (U256::from(6_412), U256::from(6_413));
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid =
+            add_dynamic_network_disable_commit_reveal(&U256::from(6_410), &U256::from(6_411));
+        remove_owner_registration_stake(netuid);
+        root_register_ok(val_hk, staker_ck);
+        register_ok_neuron(netuid, val_hk, staker_ck, 0);
+        crate::tests::mock::setup_reserves(
+            netuid,
+            TaoBalance::from(99u64),
+            AlphaBalance::from(100u64),
+        );
+        assert_ok!(Swap::maybe_initialize_palswap(netuid, None));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &val_hk,
+            &staker_ck,
+            NetUid::ROOT,
+            1_000_000_000u64.into(),
+        );
+        BasketShares::<Test>::insert(val_hk, 1_000u64);
+        // V = 3_000_000, D = 2_000_000 -> 1_000_000 quotes 999_999 (1-rao pool rounding).
+        let (init, div, pending) = (
+            AlphaBalance::from(2_000_000u64),
+            AlphaBalance::from(1_000_000u64),
+            AlphaBalance::from(1_000_000u64),
+        );
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(
+            netuid,
+            init + div + pending,
+        ));
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &val_hk, &staker_ck, netuid, init,
+        );
+        SubtensorModule::increase_stake_for_hotkey_on_subnet(&val_hk, netuid, div);
+        SubtensorModule::enqueue_basket_deposit(&val_hk, netuid, pending);
+        let staked_before = TotalAlphaStaked::<Test>::get(netuid);
+        assert_subnet_alpha_conserved(netuid);
+
+        let _ = SubtensorModule::settle_basket_deposits_for_test(&val_hk);
+        assert_eq!(
+            PendingBasketDeposits::<Test>::get(val_hk, netuid),
+            AlphaBalance::ZERO
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(netuid),
+            pending
+        );
+        assert_eq!(TotalAlphaStaked::<Test>::get(netuid), staked_before);
+        assert_subnet_alpha_conserved(netuid);
+    });
+
+    // 3. Missing SubnetOwnerHotkey recycles owner_cut instead of stranding it.
+    new_test_ext(1).execute_with(|| {
+        let netuid =
+            add_dynamic_network_disable_commit_reveal(&U256::from(6_420), &U256::from(6_421));
+        remove_owner_registration_stake(netuid);
+        SubnetOwnerHotkey::<Test>::remove(netuid);
+        let owner_cut = AlphaBalance::from(123_456_789u64);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(netuid, owner_cut));
+        PendingOwnerCut::<Test>::insert(netuid, owner_cut);
+        assert_subnet_alpha_conserved(netuid);
+
+        PendingOwnerCut::<Test>::insert(netuid, AlphaBalance::ZERO);
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+            owner_cut,
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(netuid),
+            owner_cut
+        );
+        assert_subnet_alpha_conserved(netuid);
+    });
+
+    // 4. Nonzero CKBurn apportions and recycles exact burn share with 0-rao conservation.
+    new_test_ext(1).execute_with(|| {
+        let (parent_hk, parent_ck) = (U256::from(6_432), U256::from(6_433));
+        let (child_hk, child_ck) = (U256::from(6_434), U256::from(6_435));
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid =
+            add_dynamic_network_disable_commit_reveal(&U256::from(6_430), &U256::from(6_431));
+        remove_owner_registration_stake(netuid);
+        SubtensorModule::set_tao_weight(0);
+        SubtensorModule::set_ck_burn(u64::MAX / 2);
+        let stake = AlphaBalance::from(10_000_000_000u64);
+        let val_budget = AlphaBalance::from(1_000_000_001u64);
+        SubtensorModule::resolve_to_alpha_out(SubtensorModule::mint_alpha(
+            netuid,
+            stake + stake + val_budget,
+        ));
+        for (hk, ck) in [(parent_hk, parent_ck), (child_hk, child_ck)] {
+            register_ok_neuron(netuid, hk, ck, 0);
+            SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+                &hk, &ck, netuid, stake,
+            );
+        }
+        mock_set_children_no_epochs(netuid, &parent_hk, &[(u64::MAX, child_hk)]);
+        PendingValidatorEmission::<Test>::insert(netuid, val_budget);
+        assert_subnet_alpha_conserved(netuid);
+
+        PendingValidatorEmission::<Test>::insert(netuid, AlphaBalance::ZERO);
+        SubtensorModule::distribute_emission(
+            netuid,
+            AlphaBalance::ZERO,
+            val_budget,
+            AlphaBalance::ZERO,
+            AlphaBalance::ZERO,
+        );
+        assert!(pallet_alpha_assets::AlphaRecycled::<Test>::get(netuid) > AlphaBalance::ZERO);
+        assert_subnet_alpha_conserved(netuid);
+    });
+
+    // 5. Capped root takes the entire validator slot; zero baseline gives 0 to root.
+    new_test_ext(1).execute_with(|| {
+        add_network(NetUid::ROOT, 1, 0);
+        let netuid =
+            add_dynamic_network_disable_commit_reveal(&U256::from(6_440), &U256::from(6_441));
+        remove_owner_registration_stake(netuid);
+        crate::tests::mock::setup_reserves(
+            netuid,
+            TaoBalance::from(1_000_000_000_000u64),
+            AlphaBalance::from(1_000_000_000_000u64),
+        );
+        assert_ok!(Swap::maybe_initialize_palswap(netuid, None));
+        let emit_block = || {
+            let emit = BTreeMap::from([(netuid, U96F32::from_num(1_000_000_000u64))]);
+            let credit = SubtensorModule::mint_tao(1_000_000_000u64.into());
+            SubtensorModule::emit_to_subnets(&[netuid], &emit, credit, true);
+            assert_subnet_alpha_conserved(netuid);
+        };
+
+        SubtensorModule::set_tao_weight(0);
+        let val_w = u64::MAX / 100;
+        assert_ok!(SubtensorModule::do_set_subnet_emission_weights(
+            netuid,
+            vec![0, 1, 2, 3, 4],
+            vec![0, 0, 0, val_w, u64::MAX - val_w],
+        ));
+        SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(100_000_000_000_000u64));
+        SubtensorModule::set_tao_weight(u64::MAX);
+        emit_block();
+        assert_eq!(
+            PendingValidatorEmission::<Test>::get(netuid),
+            AlphaBalance::ZERO
+        );
+        assert!(PendingRootAlphaDivs::<Test>::get(netuid) > AlphaBalance::ZERO);
+
+        // Tiny validator_w (< 2^32, truncates to 0 in Q32) wins 1 rao by largest remainder.
+        let (root_before, val_before) = (
+            PendingRootAlphaDivs::<Test>::get(netuid),
+            PendingValidatorEmission::<Test>::get(netuid),
+        );
+        SubtensorModule::set_tao_weight(0);
+        let tiny_val_w = (1u64 << 32) - 1;
+        let w_big = (u64::MAX / 4) + 3_500_000_000;
+        crate::SubnetEmissionWeights::<Test>::insert(
+            netuid,
+            SubtensorModule::emission_weights_to_vec([
+                w_big,
+                w_big,
+                w_big,
+                tiny_val_w,
+                u64::MAX - tiny_val_w - 3 * w_big,
+            ]),
+        );
+        emit_block();
+        assert_eq!(PendingRootAlphaDivs::<Test>::get(netuid), root_before);
+        assert_eq!(
+            PendingValidatorEmission::<Test>::get(netuid),
+            val_before + AlphaBalance::from(1u64)
+        );
+    });
+}
+
+// Conviction-lock bypass with root-stake shorts (Jacob audit on #3484):
+// `transfer_lock_with_policy` must count lending root lock in unavailable free stake,
+// matching stake_availability / do_lock_stake / ensure_transfer_respects_collateral.
+// Without that, A can transfer the conviction-locked hotkey's stake as if free while a
+// short still locks the sibling hotkey — B receives unlocked stake and A keeps both locks.
+// PROTECTED_REGRESSION: significant unlock of conviction-locked stake; changes require explicit human approval.
+#[test]
+fn transfer_stake_cannot_bypass_conviction_lock_via_root_short_lock() {
+    new_test_ext(1).execute_with(|| {
+        let (a, b, hk1, hk2) = (U256::from(1), U256::from(2), U256::from(10), U256::from(11));
+        let netuid = NetUid::ROOT;
+        let each = AlphaBalance::from(100_000_000_000u64);
+
+        add_network(netuid, 10, 0);
+        root_register_ok(hk1, a);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(&a, &hk2));
+        // Second hotkey must exist on root for stake; register via create is enough for staking maps.
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &a, netuid, each);
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(&hk2, &a, netuid, each);
+        DecayingLock::<Test>::insert(a, netuid, false);
+
+        assert_ok!(SubtensorModule::do_lock_stake(&a, netuid, &hk1, each));
+        // Root-collateral short locks the free stake on hk2.
+        set_mock_lending_root_lock(a, hk2, each.to_u64());
+
+        assert_eq!(
+            SubtensorModule::lending_root_lock_for_coldkey(&a, netuid),
+            each
+        );
+        assert_eq!(SubtensorModule::get_current_locked(&a, netuid), each);
+        // No free stake left once both locks are counted.
+        assert_eq!(
+            SubtensorModule::available_to_unstake(&a, netuid),
+            AlphaBalance::ZERO
+        );
+
+        assert_ok!(SubtensorModule::set_reject_locked_alpha(
+            RuntimeOrigin::signed(b),
+            false
+        ));
+
+        // Transfer the conviction-locked hotkey's stake. Either the conviction lock
+        // travels with it, or the call is refused — never leave A with both locks while
+        // B holds unlocked stake.
+        let transfer = SubtensorModule::do_transfer_stake(
+            RuntimeOrigin::signed(a),
+            b,
+            hk1,
+            netuid,
+            netuid,
+            each,
+        );
+
+        match transfer {
+            Ok(()) => {
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &a, netuid),
+                    AlphaBalance::ZERO
+                );
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &b, netuid),
+                    each
+                );
+                // Lock followed the transferred stake.
+                assert!(Lock::<Test>::get((a, netuid, hk1)).is_none());
+                assert_eq!(
+                    Lock::<Test>::get((b, netuid, hk1)).map(|lock| lock.locked_mass),
+                    Some(each),
+                    "destination must receive the conviction lock"
+                );
+                // A still holds the short-locked stake on hk2; no conviction lock remains on A.
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk2, &a, netuid),
+                    each
+                );
+                assert_eq!(
+                    SubtensorModule::lending_root_lock_for_coldkey(&a, netuid),
+                    each
+                );
+                assert_eq!(
+                    SubtensorModule::get_current_locked(&a, netuid),
+                    AlphaBalance::ZERO
+                );
+            }
+            Err(_) => {
+                // Refused is also acceptable: A keeps both locks, B got nothing unlocked.
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &a, netuid),
+                    each
+                );
+                assert_eq!(
+                    SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(&hk1, &b, netuid),
+                    AlphaBalance::ZERO
+                );
+                assert_eq!(
+                    Lock::<Test>::get((a, netuid, hk1)).map(|lock| lock.locked_mass),
+                    Some(each),
+                    "origin conviction lock remains"
+                );
+                assert!(Lock::<Test>::get((b, netuid, hk1)).is_none());
+            }
+        }
     });
 }

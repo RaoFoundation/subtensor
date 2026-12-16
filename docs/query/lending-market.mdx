@@ -14,11 +14,13 @@ whether the chain emits to the subnet; it is not an admission requirement.
   `X_short × root_proportion` (default `X_short = 2`).
 - `long_staker_yield_bps`: the long-side yearly yield, in bps:
   `X_long × root_proportion` (default `X_long = 2`).
-- Shorts: `short_base_rate_bps` (the yearly rate of a short before its
-  utilisation), `short_alpha_owed` (the alpha the open shorts owe),
-  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
-  proceeds one more short can add under the cap) and `residual_alpha`
-  (minted alpha that defaulted shorts did not buy back).
+- Shorts: `short_base_rate_bps` (the yearly util-scaled short rate before
+  per-position stretch: floor base scaled linearly by open-interest
+  utilisation of the short cap up to `rate_cap_bps`), `short_alpha_owed`
+  (the alpha the open shorts owe), `short_proceeds_tao` (the TAO their sales
+  paid), `short_room_tao` (the most proceeds one more short can add under the
+  cap) and `residual_alpha` (minted alpha that defaulted shorts did not buy
+  back).
 - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
   borrowed) and `long_room_tao` (the most TAO one more long can borrow under
   the cap).
@@ -58,7 +60,7 @@ Async is the same surface awaited: `async with bt.Subtensor() as client:`.
 
 ## On-chain implementation
 
-- Runtime API [`LendingRuntimeApi.market_v2`](/code/runtime/src/lib.rs#L3297-L3299)
-- Runtime API [`LendingRuntimeApi.market`](/code/runtime/src/lib.rs#L3293-L3295)
+- Runtime API [`LendingRuntimeApi.market_v2`](/code/runtime/src/lib.rs#L3362-L3364)
+- Runtime API [`LendingRuntimeApi.market`](/code/runtime/src/lib.rs#L3358-L3360)
 
 Every file is browsable under [/code](/code) exactly as built into the runtime.

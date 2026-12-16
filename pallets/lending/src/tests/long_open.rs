@@ -843,3 +843,35 @@ fn lifts_keep_the_price_on_weighted_pools() {
         });
     }
 }
+
+#[test]
+fn reconcile_alpha_accounting_preserves_open_long_alpha_at_non_unit_price() {
+    use frame_support::traits::OnRuntimeUpgrade;
+    use pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::Migration;
+
+    new_test_ext().execute_with(|| {
+        let netuid = long_subnet_weighted(20);
+        let collateral = START_STAKE / 4;
+        let lift = 37 * RAO + 123_456_789;
+        let lifted = lifted_alpha(lift, pool_tao(netuid), pool_alpha(netuid)).unwrap();
+        assert_ne!(lifted, lift, "price must differ from 1:1");
+
+        // Align SubnetAlphaOut to live stake before opening the long.
+        pallet_subtensor::SubnetAlphaOut::<Test>::insert(
+            netuid,
+            pallet_subtensor::TotalAlphaStaked::<Test>::get(netuid),
+        );
+        assert_ok!(open_long(alice(), netuid, lift, collateral));
+        let before = alpha_out(netuid);
+        let (held, _) =
+            <Lending as pallet_subtensor::LendingInterface<U256>>::alpha_held_per_subnet();
+        assert_eq!(
+            held.get(&netuid).copied(),
+            Some(u128::from(collateral) + u128::from(lifted))
+        );
+
+        let _ = Migration::<Test>::on_runtime_upgrade();
+        assert_eq!(alpha_out(netuid), before);
+        assert_invariants();
+    });
+}

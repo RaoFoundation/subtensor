@@ -123,6 +123,14 @@ async def test_composes_and_plans_offline(
             [wallet.coldkey.ss58_address],
             {"data": {"free": 10**10}},
         )
+    if op == "open_short_with_root_stake":
+        # Fee only from free TAO; collateral is locked root stake (DEFAULT_RUNTIME).
+        substrate.seed(
+            "System",
+            "Account",
+            [wallet.coldkey.ss58_address],
+            {"data": {"free": 10**10}},
+        )
     plan = await client.plan(build(op, INTENT_SAMPLES[op]), wallet)
     assert plan.op == op
     assert plan.summary
@@ -185,13 +193,14 @@ _STAKE_ON_7 = {"op": "add_stake", "hotkey_ss58": BOB_HOT, "netuid": 7, "amount_t
             },
         ),
         (
-            # Saved bytes may differ from the in-policy inner_args they were announced with.
+            # Saved bytes are semantically bound to inner_op/inner_args in build() via
+            # bind_saved_intent, so policy checks reflect the inner intent's spend/netuid.
             "execute_proxy_announced",
             {
                 "delegate_ss58": BOB,
                 "real_ss58": ALICE,
                 "inner_op": "add_stake",
-                "inner_args": {"hotkey_ss58": BOB_HOT, "netuid": 1, "amount_tao": 0.5},
+                "inner_args": {k: v for k, v in _STAKE_ON_7.items() if k != "op"},
                 "announced_call_data": "0x00",
             },
         ),
