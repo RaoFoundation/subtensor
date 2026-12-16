@@ -60,6 +60,7 @@ ShortKind = Any
 ShortParams = Any
 Slot = Any
 TaoBalance = Any
+TaoRemovalMode = Any
 TickIndex = Any
 Timepoint = Any
 TransactionV3 = Any
@@ -1514,7 +1515,7 @@ class AdminUtils:
 
     @staticmethod
     def sudo_set_pool_liquidity_tax_bps(bps: 'u16') -> Call:
-        "Sets the annual pool liquidity tax in basis points (default 0 = off). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 10_000."
+        "Sets the annual pool liquidity tax in basis points (default 0 = off). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 5_000."
         return Call('AdminUtils', 'sudo_set_pool_liquidity_tax_bps', {'bps': bps})
 
     @staticmethod
@@ -1621,6 +1622,11 @@ class AdminUtils:
     def sudo_set_tao_flow_smoothing_factor(smoothing_factor: 'u64') -> Call:
         'Sets TAO flow smoothing factor (alpha)'
         return Call('AdminUtils', 'sudo_set_tao_flow_smoothing_factor', {'smoothing_factor': smoothing_factor})
+
+    @staticmethod
+    def sudo_set_tao_removal_mode(mode: 'TaoRemovalMode') -> Call:
+        'Sets the global TAO removal mode for every recycle_or_burn site (fees, dust, swaps, lending custody, pool-tax TAO, root registration, leftover emission). - `Burn` (default): Balances issuance falls; Subtensor `TotalIssuance` does not. - `Recycle`: both fall (legacy re-mintable behaviour). Root only.'
+        return Call('AdminUtils', 'sudo_set_tao_removal_mode', {'mode': mode})
 
     @staticmethod
     def sudo_set_tao_usd_price_oracle(oracle: 'Any') -> Call:
