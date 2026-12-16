@@ -859,11 +859,9 @@ pub mod pallet {
         fn on_initialize(now: BlockNumberFor<T>) -> Weight {
             // Room freed by closes in the previous block is available from this block.
             Self::clear_short_closed_counted_this_block();
-            let short_settle_price = Self::update_short_settle_prices();
-            // ShortSlowPrice always: every active trading subnet, switches and positions
-            // do not gate it. Block-start pool records stay switch-gated below.
-            let slow_updated = Self::update_short_slow_prices();
-            let recorded = Self::record_block_start_pools(now);
+            // Single pass over live subnets: settle averages (trading subnets), ShortSlowPrice
+            // (always-on), and BlockStartPools (switch-gated).
+            let (short_settle_price, slow_updated, recorded) = Self::step_pools_and_averages(now);
             let indexed = Self::step_debt_indexes(now);
             let expired = Self::expire_due(now);
             let collected = Self::collect_due(now);

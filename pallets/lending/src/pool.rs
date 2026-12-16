@@ -3,7 +3,7 @@
 //! A buy or a sale earlier in a block moves the live pool. A check that read the live pool
 //! could be moved by a trade the opener makes in the same block and undoes after the open.
 //! So the block hook records the pool of every subnet once, before any extrinsic of the
-//! block and before lending's own trades of the block ([`Pallet::record_block_start_pools`]),
+//! block and before lending's own trades of the block ([`Pallet::step_pools_and_averages`]),
 //! and the checks of an open read that record ([`Pallet::block_start_pool`]).
 //!
 //! The record is the pool after the chain's own block step: lending's hook runs after the
@@ -42,7 +42,7 @@ pub const BLOCK_START_READS_PER_SUBNET: u64 = 8;
 /// Storage reads of one subnet's [`ShortSlowPrice`] step: the subnet in the list, its
 /// dissolution state, the four swap price reads, and the stored slow cover price.
 ///
-/// FILL-IN: DbWeight estimate until a dedicated `update_short_slow_prices` benchmark lands
+/// FILL-IN: DbWeight estimate until a dedicated `step_pools_and_averages` benchmark lands
 /// on reference hardware. Matches the established `block_start_weight` style.
 pub const SHORT_SLOW_PRICE_READS_PER_SUBNET: u64 = 6;
 
@@ -118,7 +118,7 @@ impl<T: Config> Pallet<T> {
 
     /// Updates [`ShortSlowPrice`] from `spot` at the start of the block: seeds on first
     /// write, otherwise `next = a * spot + (1 - a) * old` with half-life 25 blocks.
-    /// Called from [`Self::update_short_slow_prices`] with the live spot, before any
+    /// Called from [`Self::step_pools_and_averages`] with the live spot, before any
     /// extrinsic of the block.
     pub(crate) fn step_short_slow_price(netuid: NetUid, spot: Price) {
         let next = match ShortSlowPrice::<T>::get(netuid) {
@@ -135,6 +135,18 @@ impl<T: Config> Pallet<T> {
         ShortSlowPrice::<T>::insert(netuid, next);
     }
 
+    fn seed_settle_price(netuid: NetUid, spot: impl FnOnce() -> Price) -> Price {
+        match ShortSlowPrice::<T>::get(netuid) {
+            Some(slow) => {
+                let moving = Price::saturating_from_num(
+                    pallet_subtensor::SubnetMovingPrice::<T>::get(netuid),
+                );
+                slow.max(moving)
+            }
+            None => spot(),
+        }
+    }
+
     /// Seeds [`ShortSettlePrice`] and [`ShortSettleAlpha`] for `netuid` when either map is
     /// missing. Preserves a full existing snapshot. Seed price is
     /// `max(ShortSlowPrice, SubnetMovingPrice)` when the slow cover EMA exists, else live
@@ -147,15 +159,7 @@ impl<T: Config> Pallet<T> {
         }
         let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
         if !has_price {
-            let seed = match ShortSlowPrice::<T>::get(netuid) {
-                Some(slow) => {
-                    let moving = Price::saturating_from_num(
-                        pallet_subtensor::SubnetMovingPrice::<T>::get(netuid).to_num::<f64>(),
-                    );
-                    slow.max(moving)
-                }
-                None => Self::spot_price(netuid),
-            };
+            let seed = Self::seed_settle_price(netuid, || Self::spot_price(netuid));
             ShortSettlePrice::<T>::insert(netuid, seed);
         }
         if !has_alpha {
@@ -164,100 +168,113 @@ impl<T: Config> Pallet<T> {
         true
     }
 
-    /// Seeds or steps [`ShortSlowPrice`] for every active trading subnet from the live
-    /// pool spot. Runs every block in the lending hook, independent of the three lending
-    /// switches and of whether the subnet has open positions. Root and dissolving subnets
-    /// are skipped (dissolution still removes the entry). Returns how many subnets were
-    /// updated.
-    pub(crate) fn update_short_slow_prices() -> u32 {
-        let mut updated = 0u32;
-        for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
-            if netuid.is_root() || Self::is_dissolving(netuid) {
-                continue;
-            }
-            Self::step_short_slow_price(netuid, Self::spot_price(netuid));
-            updated = updated.saturating_add(1);
+    /// Advances the dissolution settle EMAs for one non-root, non-dissolving subnet.
+    /// Returns `(reads, writes)` matching the settle weight accounting.
+    fn step_settle_subnet(
+        netuid: NetUid,
+        current_block: u64,
+        moving_alpha: Price,
+        spot: Price,
+    ) -> (u64, u64) {
+        // FirstEmission + SubtokenEnabled.
+        let Some(first_emission_block) = FirstEmissionBlockNumber::<T>::get(netuid) else {
+            return (2, 0);
+        };
+        if !SubtokenEnabled::<T>::get(netuid) {
+            return (2, 0);
         }
-        updated
+        let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
+        let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
+            // Missing snapshot on a trading subnet: seed from max(slow, moving) or spot.
+            let seed = Self::seed_settle_price(netuid, || spot);
+            ShortSettlePrice::<T>::insert(netuid, seed);
+            ShortSettleAlpha::<T>::insert(netuid, alpha);
+            return (6, 2);
+        };
+        let Some(old_alpha) = ShortSettleAlpha::<T>::get(netuid) else {
+            // Only a partially initialized pre-launch development state can reach this.
+            ShortSettleAlpha::<T>::insert(netuid, alpha);
+            return (4, 1);
+        };
+        let step = pallet_subtensor::Pallet::<T>::moving_price_step_with(
+            netuid,
+            first_emission_block,
+            current_block,
+            moving_alpha,
+        );
+        let one_minus_step = Price::saturating_from_num(1).saturating_sub(step);
+        let next = step
+            .saturating_mul(spot)
+            .saturating_add(one_minus_step.saturating_mul(old));
+        let alpha_step = step.saturating_mul(Price::saturating_from_num(alpha));
+        let retained_alpha = one_minus_step.saturating_mul(Price::saturating_from_num(old_alpha));
+        ShortSettlePrice::<T>::insert(netuid, next);
+        ShortSettleAlpha::<T>::insert(
+            netuid,
+            alpha_step
+                .saturating_add(retained_alpha)
+                .saturating_to_num::<u64>(),
+        );
+        (10, 2)
     }
 
-    /// Advances the dissolution settle EMAs of every trading subnet, independent of open
-    /// loans. Skips dissolving subnets (freeze). Seeds a missing snapshot with the same
-    /// math as the first write used to; then steps price and alpha with
-    /// `SubnetMovingPrice`'s factor.
-    ///
-    /// Separate from [`ShortSlowPrice`]: settlement averages track every trading subnet;
-    /// the slow cover price walks every active trading subnet every block.
-    ///
-    /// Weight scales with the number of trading subnets (~128 on mainnet), not with open
-    /// positions. An already-seeded step costs about [`SETTLE_STEP_READS_PER_SUBNET`] reads
-    /// and [`SETTLE_STEP_WRITES_PER_SUBNET`] writes; there is no scan of position books.
-    pub(crate) fn update_short_settle_prices() -> Weight {
-        let mut reads = 0u64;
-        let mut writes = 0u64;
+    /// Runs the three per-block pool/EMA updates in a single pass over live subnets,
+    /// preserving per-subnet ordering and gating:
+    /// 1. `ShortSettlePrice` / `ShortSettleAlpha` (trading subnets, pre-step `ShortSlowPrice` on seed),
+    /// 2. `ShortSlowPrice` (all non-root, non-dissolving subnets, independent of switches),
+    /// 3. `BlockStartPools` (all non-root, non-dissolving subnets when any switch is on).
+    pub(crate) fn step_pools_and_averages(now: BlockNumberFor<T>) -> (Weight, u32, u32) {
+        let any_switch = IsShortingEnabled::<T>::get()
+            || IsLongingEnabled::<T>::get()
+            || IsBuyLongingEnabled::<T>::get();
+        let current_block = pallet_subtensor::Pallet::<T>::get_current_block_as_u64();
+        let moving_alpha =
+            Price::saturating_from_num(pallet_subtensor::SubnetMovingAlpha::<T>::get());
+        let mut settle_reads = 0u64;
+        let mut settle_writes = 0u64;
+        let mut slow_updated = 0u32;
+        let mut recorded = 0u32;
+
         for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
-            // NetworksAdded walk already paid; per candidate: FirstEmission + SubtokenEnabled.
-            reads = reads.saturating_add(2);
-            if netuid.is_root() || !Self::trading_is_active(netuid) {
+            if netuid.is_root() {
+                settle_reads = settle_reads.saturating_add(2);
                 continue;
             }
-            reads = reads.saturating_add(1);
             if Self::is_dissolving(netuid) {
+                settle_reads = settle_reads.saturating_add(3);
                 continue;
             }
-            let alpha = SubnetAlphaIn::<T>::get(netuid).to_u64();
-            reads = reads.saturating_add(1);
-            let Some(old) = ShortSettlePrice::<T>::get(netuid) else {
-                // Missing snapshot on a trading subnet: seed from max(slow, moving) or spot.
-                reads = reads.saturating_add(2);
-                let seed = match ShortSlowPrice::<T>::get(netuid) {
-                    Some(slow) => {
-                        let moving = Price::saturating_from_num(
-                            pallet_subtensor::SubnetMovingPrice::<T>::get(netuid).to_num::<f64>(),
-                        );
-                        slow.max(moving)
-                    }
-                    None => Self::spot_price(netuid),
-                };
-                ShortSettlePrice::<T>::insert(netuid, seed);
-                ShortSettleAlpha::<T>::insert(netuid, alpha);
-                writes = writes.saturating_add(2);
-                continue;
-            };
-            let Some(old_alpha) = ShortSettleAlpha::<T>::get(netuid) else {
-                // Only a partially initialized pre-launch development state can reach this.
-                ShortSettleAlpha::<T>::insert(netuid, alpha);
-                writes = writes.saturating_add(1);
-                continue;
-            };
-            let Some(step) = pallet_subtensor::Pallet::<T>::moving_price_step(netuid) else {
-                continue;
-            };
-            // moving_price_step + spot_price (swap's four) on top of the settle reads above.
-            reads = reads.saturating_add(6);
-            let current = Self::spot_price(netuid);
-            let next = step.saturating_mul(current).saturating_add(
-                Price::saturating_from_num(1)
-                    .saturating_sub(step)
-                    .saturating_mul(old),
-            );
-            let alpha_step = step.saturating_mul(Price::saturating_from_num(alpha));
-            let retained_alpha = Price::saturating_from_num(1)
-                .saturating_sub(step)
-                .saturating_mul(Price::saturating_from_num(old_alpha));
-            ShortSettlePrice::<T>::insert(netuid, next);
-            ShortSettleAlpha::<T>::insert(
-                netuid,
-                alpha_step
-                    .saturating_add(retained_alpha)
-                    .saturating_to_num::<u64>(),
-            );
-            writes = writes.saturating_add(2);
+            let spot = Self::spot_price(netuid);
+            let (reads, writes) =
+                Self::step_settle_subnet(netuid, current_block, moving_alpha, spot);
+            settle_reads = settle_reads.saturating_add(reads);
+            settle_writes = settle_writes.saturating_add(writes);
+
+            Self::step_short_slow_price(netuid, spot);
+            slow_updated = slow_updated.saturating_add(1);
+
+            if any_switch {
+                BlockStartPools::<T>::insert(
+                    netuid,
+                    BlockStartPool {
+                        at: now,
+                        tao: SubnetTAO::<T>::get(netuid).to_u64(),
+                        alpha: SubnetAlphaIn::<T>::get(netuid).to_u64(),
+                        spot,
+                    },
+                );
+                recorded = recorded.saturating_add(1);
+            }
         }
-        T::DbWeight::get().reads_writes(reads, writes)
+        (
+            T::DbWeight::get().reads_writes(settle_reads, settle_writes),
+            slow_updated,
+            recorded,
+        )
     }
 
     /// Records the pool of `netuid` as the pool of the start of block `now`.
+    #[cfg(any(test, feature = "runtime-benchmarks"))]
     pub(crate) fn record_block_start_pool(netuid: NetUid, now: BlockNumberFor<T>) {
         let Pool { tao, alpha, spot } = Self::live_pool(netuid);
         BlockStartPools::<T>::insert(
@@ -271,27 +288,32 @@ impl<T: Config> Pallet<T> {
         );
     }
 
-    /// Records the pool of every live subnet at the start of block `now`, if any switch is
-    /// on. The block hook calls it after [`Self::update_short_slow_prices`]. Returns the
-    /// number of subnets it recorded. Does not touch [`ShortSlowPrice`]: that walk is
-    /// always-on and switch-independent.
-    pub(crate) fn record_block_start_pools(now: BlockNumberFor<T>) -> u32 {
-        if !IsShortingEnabled::<T>::get()
-            && !IsLongingEnabled::<T>::get()
-            && !IsBuyLongingEnabled::<T>::get()
-        {
-            return 0;
-        }
-        let mut recorded = 0u32;
+    #[cfg(test)]
+    pub(crate) fn update_short_settle_prices() -> Weight {
+        let current_block = pallet_subtensor::Pallet::<T>::get_current_block_as_u64();
+        let moving_alpha =
+            Price::saturating_from_num(pallet_subtensor::SubnetMovingAlpha::<T>::get());
+        let mut reads = 0u64;
+        let mut writes = 0u64;
         for netuid in pallet_subtensor::Pallet::<T>::get_all_subnet_netuids() {
-            // The root subnet has no pool, and a subnet being dissolved opens no position.
-            if netuid.is_root() || Self::is_dissolving(netuid) {
+            if netuid.is_root() {
+                reads = reads.saturating_add(2);
                 continue;
             }
-            Self::record_block_start_pool(netuid, now);
-            recorded = recorded.saturating_add(1);
+            if Self::is_dissolving(netuid) {
+                reads = reads.saturating_add(3);
+                continue;
+            }
+            let (r, w) = Self::step_settle_subnet(
+                netuid,
+                current_block,
+                moving_alpha,
+                Self::spot_price(netuid),
+            );
+            reads = reads.saturating_add(r);
+            writes = writes.saturating_add(w);
         }
-        recorded
+        T::DbWeight::get().reads_writes(reads, writes)
     }
 
     /// The weight of the records of a block that recorded `recorded` subnets: the three
