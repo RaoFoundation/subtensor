@@ -73,7 +73,6 @@ pallet-subtensor-swap = { path = "pallets/swap", default-features = false }
 pallet-subtensor-swap-runtime-api = { path = "pallets/swap/runtime-api", default-features = false }
 pallet-subtensor-swap-rpc = { path = "pallets/swap/rpc", default-features = false }
 procedural-fork = { path = "support/procedural-fork", default-features = false }
-safe-bigmath = { package = "safe-bigmath", default-features = false, git = "https://github.com/sam0x17/safe-bigmath", rev = "c37eadb7bfafea2ba4d5bf23d58beb4fcd12825b" }
 safe-math = { path = "primitives/safe-math", default-features = false }
 share-pool = { path = "primitives/share-pool", default-features = false }
 subtensor-macros = { path = "support/macros", default-features = false }
@@ -365,7 +364,6 @@ fips204 = { path = "vendor/fips204" }
 fips205 = { path = "vendor/fips205" }
 w3f-bls = { path = "vendor/w3f-bls" }
 zstd-sys = { git = "https://github.com/gztensor/zstd-sys" }
-zstd-safe = { git = "https://github.com/gztensor/zstd-safe", rev = "42cc34ef6abe5d35d982f6afefb5d7e4e69f5f18" }
 # Backport the upstream bounded-allocation fix for RUSTSEC-2026-0491 to both
 # versions pinned by libp2p and litep2p; upstream 280c0e5c4e3002d73ba0762835ef82272d1d33a6.
 hickory-proto-0244 = { path = "vendor/hickory-dns/hickory-proto-0.24.4", package = "hickory-proto" }
