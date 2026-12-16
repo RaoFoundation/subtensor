@@ -557,22 +557,25 @@ impl<T: Config> Pallet<T> {
         work
     }
 
-    /// Run one credit's own step of a batch deposit in a nested transaction. `Ok(value)`
-    /// commits the step; `Err` rolls back only this credit's writes and re-queues the credit
-    /// (inside the enclosing batch transaction, so a later batch rollback undoes the re-queue
-    /// and the outer re-queue takes over), returning `None` so the batch continues without it.
+    /// Run one credit's step in a transaction: `Ok(Some(v))` commits, `Ok(None)` rolls back
+    /// and recycles the unassigned credit, and `Err` rolls back and re-queues it.
     fn isolate_basket_credit<R>(
         hotkey: &T::AccountId,
         origin_netuid: NetUid,
         root_alpha: AlphaBalance,
-        step: impl FnOnce() -> Result<R, DispatchError>,
-    ) -> Option<R> {
+        step: impl FnOnce() -> Result<Option<R>, DispatchError>,
+    ) -> Option<Option<R>> {
         let outcome = with_transaction(|| match step() {
-            Ok(value) => TransactionOutcome::Commit(Ok(value)),
+            Ok(Some(value)) => TransactionOutcome::Commit(Ok(Some(value))),
+            Ok(None) => TransactionOutcome::Rollback(Ok(None)),
             Err(err) => TransactionOutcome::Rollback(Err(err)),
         });
         match outcome {
-            Ok(value) => Some(value),
+            Ok(Some(value)) => Some(Some(value)),
+            Ok(None) => {
+                Self::recycle_subnet_alpha(origin_netuid, root_alpha);
+                Some(None)
+            }
             Err(err) => {
                 log::debug!(
                     "basket credit re-queued after isolated failure: hotkey={hotkey:?} origin={origin_netuid:?} err={err:?}"
@@ -774,7 +777,7 @@ impl<T: Config> Pallet<T> {
     /// One credit's step of the batch: credit the origin alpha to the fund's holding on that
     /// subnet and value it as the live realizable delta on that holding alone.
     /// `Ok(Some(delta))` accumulated; `Ok(None)` the holding is (or would become) terminally
-    /// untradeable and the credit was recycled; `Err` an unknown failure the caller isolates.
+    /// untradeable (caller rolls back and recycles the credit); `Err` an unknown failure to re-queue.
     fn try_accumulate_basket_credit(
         hotkey: &T::AccountId,
         escrow: &T::AccountId,
@@ -786,38 +789,25 @@ impl<T: Config> Pallet<T> {
                 .to_u64();
         let Some(origin_before) = Self::try_realizable_tao_for_alpha(origin_netuid, held_before)?
         else {
-            // Do not add fresh dividends to a holding which is already terminally
-            // untradeable. The credit has not been assigned to a staker yet, so recycle it
-            // rather than manufacturing shares with a zero mark.
-            Self::recycle_subnet_alpha(origin_netuid, root_alpha);
             return Ok(None);
         };
 
-        // Attempt the credit in a nested transaction so crossing into terminal territory
-        // rolls back the exact pool mutation (including share-pool rounding) before
-        // recycling the full unassigned credit. Live-total bump waits until it sticks.
-        let credited = with_transaction(|| {
-            Self::settle_basket_sell_allowance(hotkey, origin_netuid);
-            Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
-                hotkey,
-                escrow,
-                origin_netuid,
-                root_alpha,
-            );
-            let held_after: u64 =
-                Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, origin_netuid)
-                    .to_u64();
-            let assigned = held_after.saturating_sub(held_before);
-            match Self::try_realizable_tao_for_alpha(origin_netuid, held_after) {
-                Ok(Some(origin_after)) => {
-                    TransactionOutcome::Commit(Ok(Some((assigned, origin_after))))
-                }
-                Ok(None) => TransactionOutcome::Rollback(Ok(None)),
-                Err(err) => TransactionOutcome::Rollback(Err(err)),
-            }
-        })?;
-        let Some((assigned, origin_after)) = credited else {
-            Self::recycle_subnet_alpha(origin_netuid, root_alpha);
+        // Settle against the pre-credit holding so newly flushed alpha does not absorb
+        // past inflation. If the post-credit quote returns `None`, `isolate_basket_credit`
+        // rolls back the exact pool mutation and recycles `root_alpha`.
+        Self::settle_basket_sell_allowance(hotkey, origin_netuid);
+        Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            hotkey,
+            escrow,
+            origin_netuid,
+            root_alpha,
+        );
+        let held_after: u64 =
+            Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, escrow, origin_netuid)
+                .to_u64();
+        let assigned = held_after.saturating_sub(held_before);
+        let Some(origin_after) = Self::try_realizable_tao_for_alpha(origin_netuid, held_after)?
+        else {
             return Ok(None);
         };
         if assigned > 0 {

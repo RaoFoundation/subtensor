@@ -8046,111 +8046,69 @@ fn test_migrate_enable_basket_trading_only_stamps_when_already_on() {
     });
 }
 
-// =============================================================================
-// Reconcile per-subnet ALPHA accounting (one-shot, stamped)
-// =============================================================================
-
 #[test]
 fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent() {
-    new_test_ext(1).execute_with(|| {
-        use crate::migrations::migrate_reconcile_alpha_accounting::{
-            MIGRATION_NAME, migrate_reconcile_alpha_accounting,
-        };
-        use crate::migrations::migrate_seed_beta_basket::{
-            SeedBetaBasketV2Migration, SeedBetaBasketV2Progress,
-        };
-        use crate::migrations::migrate_total_alpha_staked::{
-            TotalAlphaStakedMigration, TotalAlphaStakedProgress,
-        };
-        use pallet_alpha_assets::AlphaAssetsInterface;
+    use crate::migrations::migrate_reconcile_alpha_accounting::{MIGRATION_NAME, Migration};
+    use crate::migrations::migrate_seed_beta_basket::{
+        SeedBetaBasketV2Migration, SeedBetaBasketV2Progress,
+    };
+    use crate::migrations::migrate_total_alpha_staked::{
+        TotalAlphaStakedMigration, TotalAlphaStakedProgress,
+    };
+    use frame_support::traits::OnRuntimeUpgrade;
+    use pallet_alpha_assets::{
+        AlphaAssetsInterface, AlphaBurned, AlphaRecycled, TotalAlphaIssuance,
+    };
 
-        // Root and dissolved subnet must not be touched.
+    new_test_ext(1).execute_with(|| {
+        let db = <Test as Config>::DbWeight::get();
+        let sn_dissolved = NetUid::from(9u16);
         NetworksAdded::<Test>::insert(NetUid::ROOT, true);
         SubnetAlphaOut::<Test>::insert(NetUid::ROOT, AlphaBalance::from(9_999u64));
         TotalAlphaStaked::<Test>::insert(NetUid::ROOT, AlphaBalance::from(5_000u64));
-
-        let sn_dissolved = NetUid::from(9u16);
         NetworksAdded::<Test>::insert(sn_dissolved, false);
         SubnetAlphaOut::<Test>::insert(sn_dissolved, AlphaBalance::from(777u64));
 
-        // SN 1: SubnetAlphaOut shortfall with every live claim bucket populated.
-        // live_claims = 1000 + 200 + 50 + 60 + 70 + 80 + 90 + 110 (basket) + 40 (ugamma) = 1700
-        // burned = 1150 -> target = 2850; alpha_out = 2500 -> mint shortfall 350 -> alpha_out = 2850,
-        // AlphaBurned untouched at 1150.
-        let sn_shortfall = NetUid::from(1u16);
-        NetworksAdded::<Test>::insert(sn_shortfall, true);
-        TotalAlphaStaked::<Test>::insert(sn_shortfall, AlphaBalance::from(1_000u64));
-        SubnetProtocolAlpha::<Test>::insert(sn_shortfall, AlphaBalance::from(200u64));
-        PendingServerEmission::<Test>::insert(sn_shortfall, AlphaBalance::from(50u64));
-        PendingValidatorEmission::<Test>::insert(sn_shortfall, AlphaBalance::from(60u64));
-        PendingRootAlphaDivs::<Test>::insert(sn_shortfall, AlphaBalance::from(70u64));
-        PendingOwnerCut::<Test>::insert(sn_shortfall, AlphaBalance::from(80u64));
-        PendingGammaEmission::<Test>::insert(sn_shortfall, AlphaBalance::from(90u64));
-        PendingBasketDeposits::<Test>::insert(
-            U256::from(1),
-            sn_shortfall,
-            AlphaBalance::from(110u64),
-        );
+        // (netuid, staked, alpha_out, mint_issuance, burned)
+        // SN 1: shortfall within burned (all claim buckets populated)
+        // SN 2: stranded surplus; SN 3: shortfall exceeding burned; SN 4: exact.
+        let seeds: [(u16, u64, u64, bool, u64); 4] = [
+            (1, 1_000, 2_500, true, 1_150),
+            (2, 1_000, 1_350, true, 100),
+            (3, 2_000, 1_800, true, 300),
+            (4, 500, 650, false, 150),
+        ];
+        for (id, staked, out, mint, burned) in seeds {
+            let n = NetUid::from(id);
+            NetworksAdded::<Test>::insert(n, true);
+            TotalAlphaStaked::<Test>::insert(n, AlphaBalance::from(staked));
+            if mint {
+                let _ =
+                    <Test as crate::Config>::AlphaAssets::mint_alpha(n, AlphaBalance::from(out));
+            }
+            SubnetAlphaOut::<Test>::insert(n, AlphaBalance::from(out));
+            let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(n, AlphaBalance::from(burned));
+        }
+        let sn1 = NetUid::from(1u16);
+        SubnetProtocolAlpha::<Test>::insert(sn1, AlphaBalance::from(200u64));
+        PendingServerEmission::<Test>::insert(sn1, AlphaBalance::from(50u64));
+        PendingValidatorEmission::<Test>::insert(sn1, AlphaBalance::from(60u64));
+        PendingRootAlphaDivs::<Test>::insert(sn1, AlphaBalance::from(70u64));
+        PendingOwnerCut::<Test>::insert(sn1, AlphaBalance::from(80u64));
+        PendingGammaEmission::<Test>::insert(sn1, AlphaBalance::from(90u64));
+        PendingBasketDeposits::<Test>::insert(U256::from(1), sn1, AlphaBalance::from(110u64));
         UnconvertedGammaEmission::<Test>::insert(
-            sn_shortfall,
+            sn1,
             NetUid::from(2u16),
             AlphaBalance::from(40u64),
         );
-        let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
-            sn_shortfall,
-            AlphaBalance::from(2_500u64),
-        );
-        SubnetAlphaOut::<Test>::insert(sn_shortfall, AlphaBalance::from(2_500u64));
-        let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
-            sn_shortfall,
-            AlphaBalance::from(1_150u64),
-        );
 
-        // SN 2: stranded unowned surplus in SubnetAlphaOut (e.g. SN 70 + roundoff dust).
-        // live_claims = 1000, burned = 100, alpha_out = 1350 -> recycle 250 -> alpha_out = 1100.
-        let sn_surplus = NetUid::from(2u16);
-        NetworksAdded::<Test>::insert(sn_surplus, true);
-        TotalAlphaStaked::<Test>::insert(sn_surplus, AlphaBalance::from(1_000u64));
-        let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
-            sn_surplus,
-            AlphaBalance::from(1_350u64),
-        );
-        SubnetAlphaOut::<Test>::insert(sn_surplus, AlphaBalance::from(1_350u64));
-        let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
-            sn_surplus,
-            AlphaBalance::from(100u64),
-        );
-
-        // SN 3: alpha_out < live_claims -> AlphaBurned still untouched, mint full shortfall (500).
-        let sn_deep_short = NetUid::from(3u16);
-        NetworksAdded::<Test>::insert(sn_deep_short, true);
-        TotalAlphaStaked::<Test>::insert(sn_deep_short, AlphaBalance::from(2_000u64));
-        let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
-            sn_deep_short,
-            AlphaBalance::from(1_800u64),
-        );
-        SubnetAlphaOut::<Test>::insert(sn_deep_short, AlphaBalance::from(1_800u64));
-        let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
-            sn_deep_short,
-            AlphaBalance::from(300u64),
-        );
-
-        // SN 4: already exact -> untouched.
-        let sn_exact = NetUid::from(4u16);
-        NetworksAdded::<Test>::insert(sn_exact, true);
-        TotalAlphaStaked::<Test>::insert(sn_exact, AlphaBalance::from(500u64));
-        SubnetAlphaOut::<Test>::insert(sn_exact, AlphaBalance::from(650u64));
-        let _ =
-            <Test as crate::Config>::AlphaAssets::burn_alpha(sn_exact, AlphaBalance::from(150u64));
-
-        // While TotalAlphaStaked backfill or beta-basket seed is in progress, defer
-        // without mutating or stamping.
+        // Defer without mutating or stamping while either prerequisite backfill is active.
         TotalAlphaStakedMigration::<Test>::put(TotalAlphaStakedProgress { cursor: Vec::new() });
-        let deferred_weight = migrate_reconcile_alpha_accounting::<Test>();
-        assert_eq!(deferred_weight, <Test as Config>::DbWeight::get().reads(2));
-        assert!(!HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+        assert_eq!(Migration::<Test>::on_runtime_upgrade(), db.reads(2));
+        assert!(!HasMigrationRun::<Test>::get(MIGRATION_NAME));
         assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_surplus),
+            SubnetAlphaOut::<Test>::get(NetUid::from(2u16)),
             AlphaBalance::from(1_350u64)
         );
         TotalAlphaStakedMigration::<Test>::kill();
@@ -8158,125 +8116,83 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         SeedBetaBasketV2Migration::<Test>::put(SeedBetaBasketV2Progress::ClearShares {
             cursor: None,
         });
-        let deferred_basket_weight = migrate_reconcile_alpha_accounting::<Test>();
-        assert_eq!(
-            deferred_basket_weight,
-            <Test as Config>::DbWeight::get().reads(3)
-        );
-        assert!(!HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+        assert_eq!(Migration::<Test>::on_runtime_upgrade(), db.reads(3));
+        assert!(!HasMigrationRun::<Test>::get(MIGRATION_NAME));
         SeedBetaBasketV2Migration::<Test>::kill();
 
-        let first_weight = migrate_reconcile_alpha_accounting::<Test>();
-        // 50 base reads + 2 (mint SN 1) + 3 (recycle SN 2) + 2 (mint SN 3) = 57 reads;
-        // 2 + 3 + 2 + 1 (HasMigrationRun) = 8 writes.
-        assert_eq!(
-            first_weight,
-            <Test as Config>::DbWeight::get().reads_writes(57, 8)
-        );
-        assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME.to_vec()));
+        #[cfg(feature = "try-runtime")]
+        let pre_state = match Migration::<Test>::pre_upgrade() {
+            Ok(state) => state,
+            Err(err) => panic!("pre_upgrade failed: {err:?}"),
+        };
 
-        // Root and dissolved subnet untouched.
+        // 50 base reads + 2 (mint SN 1) + 3 (recycle SN 2) + 2 (mint SN 3) = 57 reads; 8 writes.
         assert_eq!(
-            SubnetAlphaOut::<Test>::get(NetUid::ROOT),
-            AlphaBalance::from(9_999u64)
+            Migration::<Test>::on_runtime_upgrade(),
+            db.reads_writes(57, 8)
         );
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_dissolved),
-            AlphaBalance::from(777u64)
-        );
+        assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME));
 
-        // SN 1: shortfall 350 minted into SubnetAlphaOut and TotalAlphaIssuance; AlphaBurned untouched.
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_shortfall),
-            AlphaBalance::from(2_850u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_shortfall),
-            AlphaBalance::from(2_850u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_shortfall),
-            AlphaBalance::from(1_150u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_shortfall),
-            AlphaBalance::ZERO
-        );
+        #[cfg(feature = "try-runtime")]
+        {
+            assert_ok!(Migration::<Test>::post_upgrade(pre_state));
+            assert_ok!(crate::migrations::migrate_reconcile_alpha_accounting::try_state::<Test>());
+        }
 
-        // SN 2: surplus 250 recycled; AlphaBurned untouched at 100.
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_surplus),
-            AlphaBalance::from(1_100u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_surplus),
-            AlphaBalance::from(100u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_surplus),
-            AlphaBalance::from(250u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_surplus),
-            AlphaBalance::from(1_100u64)
-        );
+        // (netuid, alpha_out, expected_issuance, burned, recycled)
+        let expected: [(u16, u64, Option<u64>, u64, u64); 4] = [
+            (1, 2_850, Some(2_850), 1_150, 0),
+            (2, 1_100, Some(1_100), 100, 250),
+            (3, 2_300, Some(2_300), 300, 0),
+            (4, 650, None, 150, 0),
+        ];
+        let assert_reconciled = || {
+            assert_eq!(
+                SubnetAlphaOut::<Test>::get(NetUid::ROOT),
+                AlphaBalance::from(9_999u64)
+            );
+            assert_eq!(
+                SubnetAlphaOut::<Test>::get(sn_dissolved),
+                AlphaBalance::from(777u64)
+            );
+            for (id, out, iss, burned, recycled) in expected {
+                let n = NetUid::from(id);
+                assert_eq!(SubnetAlphaOut::<Test>::get(n), AlphaBalance::from(out));
+                if let Some(iss) = iss {
+                    assert_eq!(TotalAlphaIssuance::<Test>::get(n), AlphaBalance::from(iss));
+                }
+                assert_eq!(AlphaBurned::<Test>::get(n), AlphaBalance::from(burned));
+                assert_eq!(AlphaRecycled::<Test>::get(n), AlphaBalance::from(recycled));
+            }
+        };
+        assert_reconciled();
 
-        // SN 3: AlphaBurned untouched at 300; 500 shortfall minted via mint_alpha.
+        // Clearing the stamp and re-running on reconciled state is a strict fixed point.
+        HasMigrationRun::<Test>::remove(MIGRATION_NAME);
         assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_deep_short),
-            AlphaBalance::from(2_300u64)
+            Migration::<Test>::on_runtime_upgrade(),
+            db.reads_writes(50, 1)
         );
-        assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_deep_short),
-            AlphaBalance::from(300u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_deep_short),
-            AlphaBalance::from(2_300u64)
-        );
+        assert_reconciled();
 
-        // SN 4: exact subnet untouched.
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_exact),
-            AlphaBalance::from(650u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_exact),
-            AlphaBalance::from(150u64)
-        );
+        // Stamped re-run is a 1-read no-op and still passes hooks on reconciled state.
+        #[cfg(feature = "try-runtime")]
+        let pre2 = match Migration::<Test>::pre_upgrade() {
+            Ok(state) => state,
+            Err(err) => panic!("second pre_upgrade failed: {err:?}"),
+        };
+        assert_eq!(Migration::<Test>::on_runtime_upgrade(), db.reads(1));
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(Migration::<Test>::post_upgrade(pre2));
 
-        // Clearing the stamp and re-running on reconciled state is a strict fixed point
-        // (writes only the stamp, leaves every counter unchanged).
-        HasMigrationRun::<Test>::remove(MIGRATION_NAME.to_vec());
-        let fixed_point_weight = migrate_reconcile_alpha_accounting::<Test>();
-        assert_eq!(
-            fixed_point_weight,
-            <Test as Config>::DbWeight::get().reads_writes(50, 1)
-        );
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_shortfall),
-            AlphaBalance::from(2_850u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_shortfall),
-            AlphaBalance::from(1_150u64)
-        );
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_surplus),
-            AlphaBalance::from(1_100u64)
-        );
-        assert_eq!(
-            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_surplus),
-            AlphaBalance::from(250u64)
-        );
-
-        // Stamped re-run is a 1-read no-op.
-        SubnetAlphaOut::<Test>::insert(sn_exact, AlphaBalance::from(999u64));
-        let second_weight = migrate_reconcile_alpha_accounting::<Test>();
-        assert_eq!(second_weight, <Test as Config>::DbWeight::get().reads(1));
-        assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_exact),
-            AlphaBalance::from(999u64)
+        // Stamped re-run ignores post-migration state, while try_state catches a 1-rao leak.
+        let sn4 = NetUid::from(4u16);
+        SubnetAlphaOut::<Test>::insert(sn4, AlphaBalance::from(651u64));
+        assert_eq!(Migration::<Test>::on_runtime_upgrade(), db.reads(1));
+        assert_eq!(SubnetAlphaOut::<Test>::get(sn4), AlphaBalance::from(651u64));
+        #[cfg(feature = "try-runtime")]
+        assert!(
+            crate::migrations::migrate_reconcile_alpha_accounting::try_state::<Test>().is_err()
         );
     });
 }

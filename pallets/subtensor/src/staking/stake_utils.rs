@@ -1162,10 +1162,7 @@ impl<T: Config> Pallet<T> {
                     T::SwapInterface::min_price::<TaoBalance>(),
                     true,
                 )?;
-                let unfilled = fee.saturating_sub(fee_swap.amount_paid_in);
-                if !unfilled.is_zero() {
-                    Self::burn_subnet_alpha(netuid, unfilled);
-                }
+                Self::burn_subnet_alpha(netuid, fee.saturating_sub(fee_swap.amount_paid_in));
                 if !fee_swap.amount_paid_out.is_zero() {
                     Self::transfer_tao_from_subnet(
                         netuid,
