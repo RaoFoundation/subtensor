@@ -263,6 +263,19 @@ const DEFECT_CORRECTED_MESSAGE = `TAO.com order v2: Limit buy 1000000000 ppb of 
 // wrong bytes. Re-wrapping puts it in this realm.
 const bytes = (text: string) => new Uint8Array(stringToU8a(text));
 const wrapped = () => u8aWrapBytes(bytes(ORDER_MESSAGE));
+
+// The captured messages were signed with the legacy "TAO.com order" prefix, which the
+// runtime still accepts. The TS formatters now emit the universal "Limit order"
+// prefix, so rendering checks compare against the captured text with only that
+// prefix swapped.
+const universal = (legacyMessage: string): string => {
+    if (!legacyMessage.startsWith("TAO.com order")) {
+        throw new Error("captured message uses the legacy prefix");
+    }
+    return "Limit order" + legacyMessage.slice("TAO.com order".length);
+};
+// "TAO.com order" (13 bytes) vs "Limit order" (11 bytes).
+const PREFIX_LEN_DELTA = 2;
 const digest = () => blake2AsU8a(wrapped(), 256);
 
 describeSuite({
@@ -275,8 +288,8 @@ describeSuite({
             title: "the TS formatter reproduces the message the device displayed and signed",
             test: () => {
                 const msg = formatOrderMessage(VECTOR_ORDER);
-                expect(msg).toBe(ORDER_MESSAGE);
-                expect(bytes(msg)).toHaveLength(ORDER_MESSAGE_BYTE_LENGTH);
+                expect(msg).toBe(universal(ORDER_MESSAGE));
+                expect(bytes(msg)).toHaveLength(ORDER_MESSAGE_BYTE_LENGTH - PREFIX_LEN_DELTA);
                 for (let i = 0; i < msg.length; i++) {
                     const code = msg.charCodeAt(i);
                     expect(
@@ -376,12 +389,18 @@ describeSuite({
                 // The message the order renders to, the digest it hashes to, and the
                 // signature the helper produced must all match the frozen vector —
                 // i.e. our signing path is byte-for-byte the one a Ledger takes.
-                expect(formatOrderMessage(asV1(signed.order))).toBe(EXECUTABLE_MESSAGE);
+                expect(formatOrderMessage(asV1(signed.order))).toBe(universal(EXECUTABLE_MESSAGE));
                 const payload = u8aWrapBytes(bytes(EXECUTABLE_MESSAGE));
                 expect(payload.length).toBeGreaterThan(LEDGER_MAX_SIGN_SIZE);
                 expect(u8aToHex(blake2AsU8a(payload, 256))).toBe(EXECUTABLE_DIGEST);
                 expect("Ed25519" in signed.signature).toBe(true);
-                expect((signed.signature as { Ed25519: string }).Ed25519).toBe(EXECUTABLE_SIGNATURE);
+                // EXECUTABLE_SIGNATURE is frozen over the legacy wording, which the
+                // runtime still accepts; the helper now signs the universal wording.
+                const universalPayload = u8aWrapBytes(bytes(universal(EXECUTABLE_MESSAGE)));
+                const expected = signer.sign(blake2AsU8a(universalPayload, 256));
+                expect((signed.signature as { Ed25519: string }).Ed25519).toBe(u8aToHex(expected));
+                const legacySignature = signer.sign(blake2AsU8a(payload, 256));
+                expect(u8aToHex(legacySignature)).toBe(EXECUTABLE_SIGNATURE);
             },
         });
 
@@ -391,7 +410,7 @@ describeSuite({
             test: () => {
                 for (const vector of DEVICE_V2_VECTORS) {
                     const msg = formatOrderMessageV2(vector.order);
-                    expect(msg, vector.name).toBe(vector.message);
+                    expect(msg, vector.name).toBe(universal(vector.message));
                     for (let i = 0; i < msg.length; i++) {
                         const code = msg.charCodeAt(i);
                         expect(
@@ -409,9 +428,11 @@ describeSuite({
             test: () => {
                 for (const vector of DEVICE_V2_VECTORS) {
                     const payload = u8aWrapBytes(bytes(formatOrderMessageV2(vector.order)));
-                    expect(payload.length, vector.name).toBe(vector.payloadLen);
+                    expect(payload.length, vector.name).toBe(vector.payloadLen - PREFIX_LEN_DELTA);
                     expect(payload.length).toBeGreaterThan(LEDGER_MAX_SIGN_SIZE);
-                    expect(u8aToHex(blake2AsU8a(payload, 256)), vector.name).toBe(vector.digest);
+                    // The captured digest is over the legacy wording the device signed.
+                    const legacyPayload = u8aWrapBytes(bytes(vector.message));
+                    expect(u8aToHex(blake2AsU8a(legacyPayload, 256)), vector.name).toBe(vector.digest);
                 }
             },
         });
@@ -455,8 +476,8 @@ describeSuite({
                     has_linked_order: true,
                 };
                 const msg = formatOrderMessageV2(order);
-                expect(msg).toBe(DEFECT_CORRECTED_MESSAGE);
-                expect(msg).not.toBe(DEFECT_CLIENT_MESSAGE);
+                expect(msg).toBe(universal(DEFECT_CORRECTED_MESSAGE));
+                expect(msg).not.toBe(universal(DEFECT_CLIENT_MESSAGE));
                 expect(msg.includes("0x0x")).toBe(false);
             },
         });

@@ -52,6 +52,13 @@ impl<AccountId> OwnerAuthPolicy<AccountId> for () {
 /// hashed commitment as well (see `verify_readable`).
 pub const LEDGER_MAX_SIGN_SIZE: usize = 256;
 
+/// Prefix of the canonical human-readable ("clear-signing") order message.
+pub const READABLE_MESSAGE_PREFIX: &str = "Limit order";
+
+/// Prefix of the legacy human-readable order message. Signatures over the legacy
+/// rendering are still accepted for backward compatibility.
+pub const LEGACY_READABLE_MESSAGE_PREFIX: &str = "TAO.com order";
+
 // ── Data structures ──────────────────────────────────────────────────────────
 
 /// Internal direction of a net pool trade. Used only for `GroupExecutionSummary`
@@ -943,6 +950,18 @@ pub mod pallet {
         /// load-bearing: it prevents a signature produced for an "any relayer" order
         /// from being transplanted onto an "empty relayer list" order (or vice versa).
         pub(crate) fn render_order(order: &VersionedOrder<T::AccountId>) -> Vec<u8> {
+            Self::render_order_with_prefix(order, READABLE_MESSAGE_PREFIX)
+        }
+
+        /// The legacy rendering, which starts with `LEGACY_READABLE_MESSAGE_PREFIX`
+        /// instead of `READABLE_MESSAGE_PREFIX`. Still accepted by
+        /// `verify_readable` so orders signed before the prefix change, and
+        /// clients that still produce the legacy wording, keep verifying.
+        pub(crate) fn render_order_legacy(order: &VersionedOrder<T::AccountId>) -> Vec<u8> {
+            Self::render_order_with_prefix(order, LEGACY_READABLE_MESSAGE_PREFIX)
+        }
+
+        fn render_order_with_prefix(order: &VersionedOrder<T::AccountId>, prefix: &str) -> Vec<u8> {
             let version = order.version_tag();
             let o = order.view();
 
@@ -989,7 +1008,7 @@ pub mod pallet {
             };
 
             let msg = format!(
-                "TAO.com order {version}: {label} {amount} on subnet {netuid}, \
+                "{prefix} {version}: {label} {amount} on subnet {netuid}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate} to {fee_recipient}, relayer {relayer}, \
 max slippage {max_slippage}, chain {chain_id}, \
@@ -1010,6 +1029,7 @@ partial fills {partial}, signer {signer}{tail}",
                 partial = o.partial_fills_enabled,
                 signer = Self::render_account(&o.signer),
                 tail = tail,
+                prefix = prefix,
             );
 
             msg.into_bytes()
@@ -1035,7 +1055,18 @@ partial fills {partial}, signer {signer}{tail}",
         /// Ledger form at all — it has no `<Bytes>…</Bytes>` envelope, which the device's
         /// `tx_raw_parse` requires, so a Ledger can never produce it.
         pub(crate) fn verify_readable(signed_order: &SignedOrder<T::AccountId>) -> bool {
-            let msg = Self::render_order(&signed_order.order);
+            // Accept the canonical `Limit order` rendering, and fall back to the legacy
+            // `TAO.com order` rendering so already-signed orders and existing clients
+            // keep verifying. The canonical form is checked first.
+            Self::verify_readable_message(signed_order, &Self::render_order(&signed_order.order))
+                || Self::verify_readable_message(
+                    signed_order,
+                    &Self::render_order_legacy(&signed_order.order),
+                )
+        }
+
+        /// Check the readable-form signature against one rendered message `msg`.
+        fn verify_readable_message(signed_order: &SignedOrder<T::AccountId>, msg: &[u8]) -> bool {
             let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
             let signed_bytes = if payload.len() > LEDGER_MAX_SIGN_SIZE {
                 sp_core::hashing::blake2_256(&payload).to_vec()
