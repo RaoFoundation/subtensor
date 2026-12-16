@@ -176,11 +176,11 @@ fn the_interest_is_on_the_lifted_tao_and_the_price_sets_the_alpha_it_costs() {
 }
 
 #[test]
-fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
+fn each_side_applies_its_own_rate_inputs_independently() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let mut short = LendingParamsStore::<Test>::get();
-        short.apr_bps = 1_800;
+        short.apr_bps = 1_800; // retained for storage; shorts ignore it
         short.rate_cap_bps = 2_000;
         assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), short));
         assert_ok!(Lending::set_long_params(
@@ -195,10 +195,13 @@ fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
             let market = Lending::market_view(netuid).unwrap();
             (market.base_rate_bps, market.long_base_rate_bps)
         };
-        // Below the APRs, then above each APR and above the short cap.
+        // Shorts: measured yield capped at the short rate_cap. Longs: APR floor / root yield.
+        set_measured_yield(netuid, 0);
         set_root_proportion(netuid, 0.0);
-        assert_eq!(rates(), (1_800, 3_000));
-        set_root_proportion(netuid, 0.10);
+        assert_eq!(rates(), (0, 3_000));
+        set_measured_yield(netuid, 1_500);
+        assert_eq!(rates(), (1_500, 3_000));
+        set_measured_yield(netuid, 5_000);
         assert_eq!(rates(), (2_000, 3_000));
         set_root_proportion(netuid, 0.16);
         assert_eq!(rates(), (2_000, 3_200));
@@ -210,7 +213,7 @@ fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
         short.rate_cap_bps = 5_000;
         assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), short));
         assert_eq!(crate::LongParamsStore::<Test>::get(), long_before);
-        assert_eq!(rates(), (4_000, 3_200));
+        assert_eq!(rates(), (5_000, 3_200));
         assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
             crate::params::LongParams {
@@ -220,7 +223,7 @@ fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
             }
         ));
         assert_eq!(LendingParamsStore::<Test>::get().apr_bps, 4_000);
-        assert_eq!(rates(), (4_000, 1_800));
+        assert_eq!(rates(), (5_000, 1_800));
         assert_invariants();
     });
 }
