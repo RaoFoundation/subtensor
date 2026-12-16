@@ -312,7 +312,15 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                     lending.charge_interval_blocks = rng.range(1, 3_000) as u32;
                     lending.apr_bps = rng.range(100, 9_000) as u32;
                     lending.rate_cap_bps = lending.rate_cap_bps.max(lending.apr_bps);
-                    assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), lending));
+                    assert_ok!(Lending::set_lending_params(
+                        RuntimeOrigin::root(),
+                        lending.clone()
+                    ));
+                    // Short base tracks measured yield, not apr_bps. Keep the EMA in lockstep
+                    // with the random APR so InterestCharged stays in the invariant band.
+                    for netuid in subnets {
+                        set_measured_yield(netuid, lending.apr_bps);
+                    }
                 }
                 // Blocks pass: a few with every hook run, or a jump.
                 76..=89 => step_lending(rng.range(1, 30)),

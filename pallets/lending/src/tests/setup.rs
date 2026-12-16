@@ -306,6 +306,9 @@ pub fn lending_subnet_weighted(weight: u64) -> NetUid {
         RuntimeOrigin::root(),
         true
     ));
+    // Short base is measured yield (no APR floor). Seed a non-zero EMA so util-scaled
+    // rates stay in the ranges property tests and interest smokes expect.
+    set_measured_yield(netuid, 2_000);
     for who in [alice(), bob(), carol(), dave()] {
         if balance(&who) == 0 {
             fund(&who, START_BALANCE);
@@ -337,6 +340,7 @@ pub fn set_measured_yield(netuid: NetUid, bps: u32) {
 pub fn another_subnet(index: u64) -> NetUid {
     let netuid = add_dynamic_network(&U256::from(100 + index), &U256::from(200 + index));
     setup_pool(netuid, 50);
+    set_measured_yield(netuid, 2_000);
     netuid
 }
 
