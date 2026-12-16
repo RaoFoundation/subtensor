@@ -4,6 +4,7 @@ const { buildIntent, listIntentTools, checkIntentPolicy, intentFromJSON, isPrepa
 const { Balance } = require('../dist/balance.js')
 const { hyperparameterToRaw, OWNER_HYPERPARAMETERS } = require('../dist/intent-hyperparameters.js')
 const { defaultWeights, ONE } = require('../dist/emission-weights.js')
+const { pythonCatalogSnapshot } = require('./python-catalog-snapshot.cjs')
 const { IntentCall } = require('../dist/transaction.js')
 
 const context = { coldkey: 'coldkey', hotkey: 'hotkey', hotkeyPublicKey: new Uint8Array(32), feePayer: 'coldkey' }
@@ -352,8 +353,9 @@ test('hash-only approval retains semantic descriptor for native hash verificatio
   assert.equal(plan.spendRao, 1250000000n)
 })
 
-test('all 34 owner hyperparameters have exact human-unit conversion', async () => {
-  assert.equal(OWNER_HYPERPARAMETERS.length, 34)
+test('all owner hyperparameters have exact human-unit conversion', async () => {
+  // Expected names come from the Python source of truth (bittensor.intents.hyperparameters.OWNER_HYPERPARAMETERS).
+  assert.deepEqual([...OWNER_HYPERPARAMETERS].sort(), [...pythonCatalogSnapshot().ownerHyperparameters].sort())
   assert.equal(hyperparameterToRaw('collateral_drain_ratio', '1.5'), 3n << 63n)
   assert.equal(hyperparameterToRaw('min_burn', '1.000000001'), 1000000001n)
   assert.equal(hyperparameterToRaw('bonds_penalty', '0.5'), 32768n)
