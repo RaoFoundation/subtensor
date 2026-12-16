@@ -1313,7 +1313,7 @@ export interface ReadParams {
   quote_mint_gamma_with_stake: { netuid: number; amount_alpha: number | string }
   quote_open_buy_long: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }
   quote_open_long: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }
-  quote_open_short: { netuid: number; amount_alpha: number | string }
+  quote_open_short: { netuid: number } & ({ amount_alpha: number | string; alpha?: never } | { alpha: number | string; amount_alpha?: never })
   quote_stake: { netuid: number; amount_tao: number | string }
   quote_unstake: { netuid: number; amount_alpha: number | string }
   reveal_period: { netuid: number }

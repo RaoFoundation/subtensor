@@ -181,7 +181,7 @@ export async function prepareGammaIntent(op: string, args: Record<string, any>, 
     const terms = { netuid: args.netuid, min_amount_out: minimum, daily_spend_cap: dailyCap }
     call(op === 'mint_gamma' ? { hotkey: args.hotkey_ss58, amount: sent, ...terms } : { origin_hotkey: args.origin_hotkey_ss58, destination_hotkey: args.hotkey_ss58, alpha_amount: sent, ...terms })
     if (existing) dailyCap = cap(existing)
-    plan.preview = { gamma: gammaFromUnits(gamma), minimum_gamma: gammaFromUnits(minimum), alpha_burned: Balance.fromRao(alpha, args.netuid).amountString, tao_value: Balance.fromRao(value).amountString, deposit_balance_gamma: existing ? gammaFromUnits(existing.balance) : null, daily_spend_cap_gamma: dailyCap == null ? null : gammaFromUnits(dailyCap) }
+    plan.preview = { gamma: gammaFromUnits(gamma), minimum_gamma: gammaFromUnits(minimum), alpha_burned: Balance.fromRao(alpha, args.netuid).amountString, alpha_burned_rao: alpha, tao_value: Balance.fromRao(value).amountString, tao_value_rao: value, deposit_balance_gamma: existing ? gammaFromUnits(existing.balance) : null, daily_spend_cap_gamma: dailyCap == null ? null : gammaFromUnits(dailyCap) }
   } else if (op === 'move_gamma') {
     if (own(args.origin_hotkey_ss58, args.destination_hotkey_ss58)) throw new RangeError('move_gamma: origin and destination hotkeys are the same')
     const [origin, destination] = await Promise.all([deposit(args.origin_hotkey_ss58), deposit(args.destination_hotkey_ss58)])

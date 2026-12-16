@@ -1,6 +1,6 @@
 import { evaluatePolicy } from './policy'
 import { Balance } from './balance'
-import { type ReadView, type ChainRecord, st, api, integer, num, fixed, bigintRatio, utf8Text, fromHex, toHex, blockOf, keyOf } from './reads/base'
+import { type ReadView, type ChainRecord, st, api, integer, num, fixed, bigintRatio, textRecord, utf8Text, fromHex, toHex, blockOf, keyOf } from './reads/base'
 /** Immutable Quicknet beacon schedule; also used by sdk/bittensor-core timelock constants. */
 export function commitmentRevealTime(round: number | bigint): Date {
   const timestamp = BigInt(evaluatePolicy<string>('validation.timelock.time', { round })) * 1000n
@@ -118,7 +118,7 @@ export class Metagraph implements Iterable<MetagraphNeuron> {
   readonly owner_hotkey: string; readonly owner_coldkey: string; readonly network_registered_at: number; readonly num_uids: number; readonly max_uids: number; readonly price: number | null; readonly moving_price: number | null; readonly identity: ChainRecord | null
   constructor(netuid: number, readonly raw: ChainRecord, commitmentMap: Record<string, NeuronCommitment>) {
     this.netuid = netuid; this.mechid = Math.floor(num(raw.netuid ?? netuid) / 4096); this.name = String(utf8Text(raw.name) ?? ''); this.symbol = String(utf8Text(raw.symbol) ?? ''); this.block = num(raw.block); this.tempo = num(raw.tempo); this.last_step = num(raw.last_step); this.blocks_since_last_step = num(raw.blocks_since_last_step)
-    this.owner_hotkey = String(raw.owner_hotkey); this.owner_coldkey = String(raw.owner_coldkey); this.network_registered_at = num(raw.network_registered_at); this.max_uids = num(raw.max_uids); this.identity = raw.identity && typeof raw.identity === 'object' ? raw.identity : null
+    this.owner_hotkey = String(raw.owner_hotkey); this.owner_coldkey = String(raw.owner_coldkey); this.network_registered_at = num(raw.network_registered_at); this.max_uids = num(raw.max_uids); this.identity = raw.identity && typeof raw.identity === 'object' ? textRecord(raw.identity) : null
     const alphaIn = integer(raw.alpha_in); this.price = alphaIn ? bigintRatio(integer(raw.tao_in), alphaIn) : null; this.moving_price = raw.moving_price?.bits == null ? null : fixed(raw.moving_price, 32)
     this.unregistered_commitments = { ...commitmentMap }
     this.neurons = (raw.hotkeys ?? []).map((hotkey: any, uid: number): MetagraphNeuron => {
@@ -127,7 +127,7 @@ export class Metagraph implements Iterable<MetagraphNeuron> {
       const value = (name: string) => raw[name]?.[uid]
       const balance = (name: string, tao = false) => Balance.fromRao(integer(value(name)), tao ? 0 : netuid, tao ? undefined : this.symbol || undefined)
       const collateral = (name: string) => raw.collateral_locked == null ? null : balance(name)
-      return { uid, hotkey: key, coldkey: String(value('coldkeys')), active: Boolean(value('active')), validator_permit: Boolean(value('validator_permit')), last_update: num(value('last_update')), block_at_registration: num(value('block_at_registration')), rank: num(value('rank')) / 65535, trust: num(value('trust')) / 65535, consensus: num(value('consensus')) / 65535, incentive: num(value('incentives')) / 65535, dividends: num(value('dividends')) / 65535, pruning_score: num(value('pruning_score')) / 65535, emission: balance('emission'), alpha_stake: balance('alpha_stake'), tao_stake: balance('tao_stake', true), total_stake: balance('total_stake'), axon: axonEndpoint(value('axons')), identity: value('identities') && typeof value('identities') === 'object' ? value('identities') : null, commitment, collateral_locked: collateral('collateral_locked'), collateral_min: collateral('collateral_min'), collateral_earned: collateral('collateral_earned') }
+      return { uid, hotkey: key, coldkey: String(value('coldkeys')), active: Boolean(value('active')), validator_permit: Boolean(value('validator_permit')), last_update: num(value('last_update')), block_at_registration: num(value('block_at_registration')), rank: num(value('rank')) / 65535, trust: num(value('trust')) / 65535, consensus: num(value('consensus')) / 65535, incentive: num(value('incentives')) / 65535, dividends: num(value('dividends')) / 65535, pruning_score: num(value('pruning_score')) / 65535, emission: balance('emission'), alpha_stake: balance('alpha_stake'), tao_stake: balance('tao_stake', true), total_stake: balance('total_stake'), axon: axonEndpoint(value('axons')), identity: value('identities') && typeof value('identities') === 'object' ? textRecord(value('identities')) : null, commitment, collateral_locked: collateral('collateral_locked'), collateral_min: collateral('collateral_min'), collateral_earned: collateral('collateral_earned') }
     })
     this.num_uids = num(raw.num_uids ?? this.neurons.length)
   }

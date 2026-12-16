@@ -500,22 +500,26 @@ export interface OpenLongInput {
   collateral?: IntentAmountInput | null
 }
 /** Open a short on a subnet's alpha: name the alpha to sell. */
-export interface OpenShortInput {
+interface OpenShortBaseInput {
   /** Subnet whose alpha the short borrows and sells. */
   netuid: number | bigint | `${bigint}`
-  /** Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance. */
-  alpha: IntentAmountInput
   /** How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows. */
   rate_tolerance?: number
   /** TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. */
   collateral?: IntentAmountInput | null
 }
+export type OpenShortInput = OpenShortBaseInput & (
+  | {
+  /** Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance. */
+  alpha: IntentAmountInput; amount_alpha?: never }
+  | {
+  /** Alpha to sell. The chain mints it and sells it into the pool. The command locks the TAO collateral the cover needs, with a cushion for a move of the pool within --rate-tolerance. */
+  amount_alpha: IntentAmountInput; alpha?: never }
+)
 /** Open a short whose collateral is a lock on your root stake. */
-export interface OpenShortWithRootStakeInput {
+interface OpenShortWithRootStakeBaseInput {
   /** Subnet whose alpha the short borrows and sells. */
   netuid: number | bigint | `${bigint}`
-  /** Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral. */
-  alpha: IntentAmountInput
   /** Hotkey whose root stake is locked as collateral. The stake stays on root. */
   hotkey_ss58: string
   /** How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows. */
@@ -523,6 +527,14 @@ export interface OpenShortWithRootStakeInput {
   /** TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion. */
   collateral?: IntentAmountInput | null
 }
+export type OpenShortWithRootStakeInput = OpenShortWithRootStakeBaseInput & (
+  | {
+  /** Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral. */
+  alpha: IntentAmountInput; amount_alpha?: never }
+  | {
+  /** Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral. */
+  amount_alpha: IntentAmountInput; alpha?: never }
+)
 /** Register using an owner-enabled proof instead of TAO. */
 export interface PowRegisterInput {
   /** Non-root subnet with PoW enabled. */
@@ -1377,8 +1389,8 @@ export interface MultisigExecuteJSON extends MultisigExecuteInput { op: 'multisi
 export interface MultisigThreshold1JSON extends MultisigThreshold1Input { op: 'multisig_threshold_1' }
 export interface OpenBuyLongJSON extends OpenBuyLongInput { op: 'open_buy_long' }
 export interface OpenLongJSON extends OpenLongInput { op: 'open_long' }
-export interface OpenShortJSON extends OpenShortInput { op: 'open_short' }
-export interface OpenShortWithRootStakeJSON extends OpenShortWithRootStakeInput { op: 'open_short_with_root_stake' }
+export type OpenShortJSON = OpenShortInput & { op: 'open_short' }
+export type OpenShortWithRootStakeJSON = OpenShortWithRootStakeInput & { op: 'open_short_with_root_stake' }
 export interface PowRegisterJSON extends PowRegisterInput { op: 'pow_register' }
 export interface RefundCrowdloanJSON extends RefundCrowdloanInput { op: 'refund_crowdloan' }
 export interface RegisterLeasedNetworkJSON extends RegisterLeasedNetworkInput { op: 'register_leased_network' }

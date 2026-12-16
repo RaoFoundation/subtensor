@@ -66,15 +66,37 @@ export const blockOf = (view: ReadView): number => {
 }
 export const bal = (view: ReadView, value: any, netuid = 0): Balance => view.balance(integer(value), netuid)
 export const keyOf = (key: any): any => Array.isArray(key) && key.length === 1 ? key[0] : key
+function isByteArray(value: unknown): value is Array<number | bigint> {
+  return Array.isArray(value) && value.every(v =>
+    (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 255) ||
+    (typeof v === 'bigint' && v >= 0n && v <= 255n),
+  )
+}
 export const textRecord = (value: ChainRecord | null | undefined): ChainRecord | null => value ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, utf8Text(v)])) : null
 export function utf8Text(value: any): any {
   let bytes: Uint8Array
   if (typeof value === 'string' && /^0x(?:[0-9a-f]{2})*$/i.test(value)) bytes = fromHex(value)
   else if (value instanceof Uint8Array) bytes = value
-  else if (Array.isArray(value) && value.every(v => Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 255)) bytes = Uint8Array.from(value.map(Number))
+  else if (isByteArray(value)) bytes = Uint8Array.from(value.map(Number))
   else return value
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
   catch { return toHex(bytes) }
+}
+export function decodeMetagraphTexts<T>(graph: T): T {
+  if (graph == null || typeof graph !== 'object' || Array.isArray(graph)) return graph
+  const record = graph as ChainRecord
+  const out: ChainRecord = { ...record }
+  if ('name' in record) out.name = utf8Text(record.name)
+  if ('symbol' in record) out.symbol = utf8Text(record.symbol)
+  if ('identity' in record && record.identity != null && typeof record.identity === 'object') {
+    out.identity = textRecord(record.identity as ChainRecord)
+  }
+  if ('identities' in record && Array.isArray(record.identities)) {
+    out.identities = record.identities.map((item: unknown) =>
+      item != null && typeof item === 'object' ? textRecord(item as ChainRecord) : item,
+    )
+  }
+  return out as T
 }
 export function absentFeature(error: unknown): boolean {
   return error instanceof Error && /(?:not found|unknown (?:storage|runtime|method)|unavailable|does not exist|not supported)/i.test(error.message)

@@ -309,10 +309,15 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
       effects: [`borrow ${Balance.fromRao(liftedTao)} to buy ~${Balance.fromRao(boughtAlpha, a.netuid)} against ${Balance.fromRao(collateralRao, a.netuid)}`, ...rateEffects],
       preview: {
         borrowed_tao: dec(liftedTao),
+        borrowed_rao: liftedTao,
         collateral_alpha: dec(collateralRao, a.netuid),
+        collateral_rao: collateralRao,
         bought_alpha: dec(boughtAlpha, a.netuid),
+        bought_alpha_rao: boughtAlpha,
         min_alpha_out: dec(minAlphaOut, a.netuid),
+        min_alpha_out_rao: minAlphaOut,
         lifted_alpha: dec(liftedAlpha, a.netuid),
+        lifted_alpha_rao: liftedAlpha,
       },
     }
   }
@@ -324,8 +329,11 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
     effects: [`borrow ${Balance.fromRao(liftedTao)} against ${Balance.fromRao(collateralRao, a.netuid)} on ${a.hotkey_ss58}`, ...rateEffects],
     preview: {
       borrowed_tao: dec(liftedTao),
+      borrowed_rao: liftedTao,
       collateral_alpha: dec(collateralRao, a.netuid),
+      collateral_rao: collateralRao,
       lifted_alpha: dec(liftedAlpha, a.netuid),
+      lifted_alpha_rao: liftedAlpha,
     },
   }
 }
@@ -366,10 +374,15 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         requiredFreeByAccount: [{ address: context.coldkey, requiredRao: collateralRao, availableRao: free }],
         preview: {
           proceeds_tao: dec(proceeds),
+          proceeds_rao: proceeds,
           min_tao_out: dec(minTaoOut),
+          min_tao_out_rao: minTaoOut,
           cover_tao: dec(cover),
+          cover_rao: cover,
           min_collateral_tao: dec(least),
+          min_collateral_rao: least,
           collateral_tao: dec(collateralRao),
+          collateral_rao: collateralRao,
         },
       }
     }
@@ -414,10 +427,15 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         ],
         preview: {
           proceeds_tao: dec(proceeds),
+          proceeds_rao: proceeds,
           min_tao_out: dec(minTaoOut),
+          min_tao_out_rao: minTaoOut,
           cover_tao: dec(cover),
+          cover_rao: cover,
           min_collateral_tao: dec(least),
+          min_collateral_rao: least,
           collateral_tao: dec(collateralRao),
+          collateral_rao: collateralRao,
           hotkey,
         },
       }
@@ -435,9 +453,13 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         effects: [`close short on netuid ${a.netuid}; estimated refund ${Balance.fromRao(refund)}`],
         preview: {
           interest_tao: dec(interest),
+          interest_rao: interest,
           buyback_cost_tao: dec(cost),
+          buyback_cost_rao: cost,
           max_tao_in: dec(maxTaoIn),
+          max_tao_in_rao: maxTaoIn,
           refund_tao: dec(refund),
+          refund_rao: refund,
         },
       }
     }
@@ -463,9 +485,13 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         requiredFreeByAccount: [{ address: context.coldkey, requiredRao: repay, availableRao: free }],
         preview: {
           interest_tao: dec(interest),
+          interest_rao: interest,
           interest_alpha_sold: dec(sold, a.netuid),
+          interest_alpha_sold_rao: sold,
           repay_tao: dec(repay),
+          repay_rao: repay,
           collateral_returned_alpha: dec(returned, a.netuid),
+          collateral_returned_rao: returned,
         },
       }
     }
@@ -483,10 +509,15 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         effects: [`close buying long on netuid ${a.netuid}; estimated return ~${Balance.fromRao(returned, a.netuid)}`],
         preview: {
           interest_tao: dec(interest),
+          interest_rao: interest,
           interest_alpha_sold: dec(interestSold, a.netuid),
+          interest_alpha_sold_rao: interestSold,
           repay_tao: dec(repay),
+          repay_rao: repay,
           repay_alpha_sold: dec(repaySold, a.netuid),
+          repay_alpha_sold_rao: repaySold,
           collateral_returned_alpha: dec(returned, a.netuid),
+          collateral_returned_rao: returned,
         },
       }
     }

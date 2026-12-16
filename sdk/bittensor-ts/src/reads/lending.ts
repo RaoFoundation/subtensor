@@ -206,73 +206,124 @@ export const lendingReads = {
   quote_open_short: async (view: ReadView, p: { netuid: number; amount_alpha: number | string }) => {
     const q = Balance.fromAmount(p.amount_alpha, p.netuid).rao
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_open_short'), [p.netuid, q]))
+    const proceedsRao = integer(out.proceeds)
+    const notionalRao = integer(out.notional)
+    const coverRao = integer(out.cover)
+    const minCollateralRao = integer(out.min_collateral)
     return {
       netuid: num(p.netuid),
       amount_alpha: bal(view, q, p.netuid),
-      proceeds_tao: bal(view, out.proceeds),
-      notional_tao: bal(view, out.notional),
-      cover_tao: bal(view, out.cover),
-      min_collateral_tao: bal(view, out.min_collateral),
+      amount_rao: q,
+      proceeds_tao: bal(view, proceedsRao),
+      proceeds_rao: proceedsRao,
+      notional_tao: bal(view, notionalRao),
+      notional_rao: notionalRao,
+      cover_tao: bal(view, coverRao),
+      cover_rao: coverRao,
+      min_collateral_tao: bal(view, minCollateralRao),
+      min_collateral_rao: minCollateralRao,
     }
   },
   quote_close_short: async (view: ReadView, p: { netuid: number; coldkey_ss58: string }) => {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_close_short'), [p.coldkey_ss58, p.netuid]))
+    const interestRao = integer(out.interest)
+    const buybackCostRao = integer(out.cost)
+    const refundRao = integer(out.refund)
     return {
       netuid: num(p.netuid),
       coldkey: p.coldkey_ss58,
-      interest_tao: bal(view, out.interest),
-      buyback_cost_tao: bal(view, out.cost),
-      refund_tao: bal(view, out.refund),
+      interest_tao: bal(view, interestRao),
+      interest_rao: interestRao,
+      buyback_cost_tao: bal(view, buybackCostRao),
+      buyback_cost_rao: buybackCostRao,
+      refund_tao: bal(view, refundRao),
+      refund_rao: refundRao,
     }
   },
   quote_open_long: async (view: ReadView, p: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }) => {
     const lifted = Balance.fromTao(p.amount_tao).rao
     const collateral = Balance.fromAmount(p.collateral_alpha ?? 0, p.netuid).rao
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_open_long'), [p.netuid, lifted, collateral]))
+    const liftedAlphaRao = integer(out.lifted_alpha)
+    const requiredAlphaRao = integer(out.required_alpha)
     return {
       netuid: num(p.netuid),
       amount_tao: bal(view, lifted),
+      amount_rao: lifted,
       collateral_alpha: bal(view, collateral, p.netuid),
-      lifted_alpha: bal(view, out.lifted_alpha, p.netuid),
-      required_alpha: bal(view, out.required_alpha, p.netuid),
+      collateral_rao: collateral,
+      lifted_alpha: bal(view, liftedAlphaRao, p.netuid),
+      lifted_alpha_rao: liftedAlphaRao,
+      required_alpha: bal(view, requiredAlphaRao, p.netuid),
+      required_alpha_rao: requiredAlphaRao,
     }
   },
   quote_close_long: async (view: ReadView, p: { netuid: number; coldkey_ss58: string }) => {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_close_long'), [p.coldkey_ss58, p.netuid]))
+    const interestRao = integer(out.interest_burned)
+    const alphaSoldRao = integer(out.alpha_sold)
+    const repayRao = integer(out.lifted_tao)
+    const liftedAlphaRao = integer(out.lifted_alpha)
+    const collateralReturnedRao = integer(out.collateral_returned)
     return {
       netuid: num(p.netuid),
       coldkey: p.coldkey_ss58,
-      interest_tao: bal(view, out.interest_burned),
-      alpha_sold: bal(view, out.alpha_sold, p.netuid),
-      repay_tao: bal(view, out.lifted_tao),
-      lifted_alpha: bal(view, out.lifted_alpha, p.netuid),
-      collateral_returned_alpha: bal(view, out.collateral_returned, p.netuid),
+      interest_tao: bal(view, interestRao),
+      interest_rao: interestRao,
+      alpha_sold: bal(view, alphaSoldRao, p.netuid),
+      alpha_sold_rao: alphaSoldRao,
+      repay_tao: bal(view, repayRao),
+      repay_rao: repayRao,
+      lifted_alpha: bal(view, liftedAlphaRao, p.netuid),
+      lifted_alpha_rao: liftedAlphaRao,
+      collateral_returned_alpha: bal(view, collateralReturnedRao, p.netuid),
+      collateral_returned_rao: collateralReturnedRao,
     }
   },
   quote_open_buy_long: async (view: ReadView, p: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }) => {
     const lifted = Balance.fromTao(p.amount_tao).rao
     const collateral = Balance.fromAmount(p.collateral_alpha ?? 0, p.netuid).rao
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_open_buy_long'), [p.netuid, lifted, collateral]))
+    const liftedAlphaRao = integer(out.lifted_alpha)
+    const requiredAlphaRao = integer(out.required_alpha)
+    const boughtAlphaRao = integer(out.alpha_bought)
     return {
       netuid: num(p.netuid),
       amount_tao: bal(view, lifted),
+      amount_rao: lifted,
       collateral_alpha: bal(view, collateral, p.netuid),
-      lifted_alpha: bal(view, out.lifted_alpha, p.netuid),
-      required_alpha: bal(view, out.required_alpha, p.netuid),
-      bought_alpha: bal(view, out.alpha_bought, p.netuid),
+      collateral_rao: collateral,
+      lifted_alpha: bal(view, liftedAlphaRao, p.netuid),
+      lifted_alpha_rao: liftedAlphaRao,
+      required_alpha: bal(view, requiredAlphaRao, p.netuid),
+      required_alpha_rao: requiredAlphaRao,
+      bought_alpha: bal(view, boughtAlphaRao, p.netuid),
+      bought_alpha_rao: boughtAlphaRao,
     }
   },
   quote_close_buy_long: async (view: ReadView, p: { netuid: number; coldkey_ss58: string }) => {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_close_buy_long'), [p.coldkey_ss58, p.netuid]))
+    const interestRao = integer(out.interest_burned)
+    const interestAlphaSoldRao = integer(out.interest_alpha_sold)
+    const repayRao = integer(out.lifted_tao)
+    const repayAlphaSoldRao = integer(out.alpha_sold)
+    const liftedAlphaRao = integer(out.lifted_alpha)
+    const collateralReturnedRao = integer(out.collateral_returned)
     return {
       netuid: num(p.netuid),
       coldkey: p.coldkey_ss58,
-      interest_tao: bal(view, out.interest_burned),
-      interest_alpha_sold: bal(view, out.interest_alpha_sold, p.netuid),
-      repay_tao: bal(view, out.lifted_tao),
-      repay_alpha_sold: bal(view, out.alpha_sold, p.netuid),
-      lifted_alpha: bal(view, out.lifted_alpha, p.netuid),
-      collateral_returned_alpha: bal(view, out.collateral_returned, p.netuid),
+      interest_tao: bal(view, interestRao),
+      interest_rao: interestRao,
+      interest_alpha_sold: bal(view, interestAlphaSoldRao, p.netuid),
+      interest_alpha_sold_rao: interestAlphaSoldRao,
+      repay_tao: bal(view, repayRao),
+      repay_rao: repayRao,
+      repay_alpha_sold: bal(view, repayAlphaSoldRao, p.netuid),
+      repay_alpha_sold_rao: repayAlphaSoldRao,
+      lifted_alpha: bal(view, liftedAlphaRao, p.netuid),
+      lifted_alpha_rao: liftedAlphaRao,
+      collateral_returned_alpha: bal(view, collateralReturnedRao, p.netuid),
+      collateral_returned_rao: collateralReturnedRao,
     }
   },
 }

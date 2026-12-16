@@ -30,7 +30,26 @@ async function availability(view: ReadView, coldkey: string, netuids: number[]) 
   })
 }
 function quote(view: ReadView, r: ChainRecord, netuid: number) {
-  return { tao: bal(view, r.tao_amount), alpha: bal(view, r.alpha_amount, netuid), tao_fee: bal(view, r.tao_fee), alpha_fee: bal(view, r.alpha_fee, netuid), tao_slippage: bal(view, r.tao_slippage), alpha_slippage: bal(view, r.alpha_slippage, netuid) }
+  const taoRao = integer(r.tao_amount)
+  const alphaRao = integer(r.alpha_amount)
+  const taoFeeRao = integer(r.tao_fee)
+  const alphaFeeRao = integer(r.alpha_fee)
+  const taoSlippageRao = integer(r.tao_slippage)
+  const alphaSlippageRao = integer(r.alpha_slippage)
+  return {
+    tao: bal(view, taoRao),
+    alpha: bal(view, alphaRao, netuid),
+    tao_fee: bal(view, taoFeeRao),
+    alpha_fee: bal(view, alphaFeeRao, netuid),
+    tao_slippage: bal(view, taoSlippageRao),
+    alpha_slippage: bal(view, alphaSlippageRao, netuid),
+    tao_rao: taoRao,
+    alpha_rao: alphaRao,
+    tao_fee_rao: taoFeeRao,
+    alpha_fee_rao: alphaFeeRao,
+    tao_slippage_rao: taoSlippageRao,
+    alpha_slippage_rao: alphaSlippageRao,
+  }
 }
 export const stakingReads = {
   stake: async (view: ReadView, p: { coldkey_ss58: string; hotkey_ss58: string; netuid: number }) => {

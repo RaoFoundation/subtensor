@@ -32,8 +32,16 @@ export async function dispatchRead(view: ReadView, name: string, params?: Record
 export async function dispatchRead(view: ReadView, name: string, params: Record<string, unknown> = {}): Promise<unknown> {
   const spec = READ_CATALOG.find(row => row.name === name)
   if (!spec) throw new Error(`unknown read ${name}`)
-  for (const key of Object.keys(params)) if (!(key in spec.params)) throw new TypeError(`unknown parameter ${key} for ${name}`)
-  const normalized: Record<string, unknown> = { ...spec.defaults, ...params }
+  let rawParams = params
+  if (name === 'quote_open_short' && 'alpha' in params) {
+    if ('amount_alpha' in params && params.amount_alpha !== undefined && params.alpha !== undefined) {
+      throw new TypeError('quote_open_short: pass amount_alpha or alpha, not both')
+    }
+    const { alpha, ...rest } = params
+    rawParams = alpha === undefined ? rest : { ...rest, amount_alpha: alpha }
+  }
+  for (const key of Object.keys(rawParams)) if (!(key in spec.params)) throw new TypeError(`unknown parameter ${key} for ${name}`)
+  const normalized: Record<string, unknown> = { ...spec.defaults, ...rawParams }
   for (const [key, kind] of Object.entries(spec.params)) {
     let value = normalized[key]
     if (key.endsWith('_ss58s') && Array.isArray(value)) value = normalized[key] = await Promise.all(value.map(entry => readAddress(entry, key)))
