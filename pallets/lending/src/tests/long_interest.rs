@@ -18,7 +18,7 @@ use frame_support::{assert_ok, dispatch::GetDispatchInfo, traits::Hooks};
 use pallet_subtensor::{SubnetTAO, TotalTaoBurned};
 use pallet_subtensor_swap::FeeRate;
 use sp_core::U256;
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
