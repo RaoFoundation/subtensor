@@ -21,7 +21,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    Event, ResidualAlpha, ShortParamsStore, TotalPositions, params::ShortParams, positions::Fee,
+    params::ShortParams, positions::Fee, Event, ResidualAlpha, ShortParamsStore, TotalPositions,
 };
 
 fn set_duration(blocks: u32) {
@@ -414,11 +414,9 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
             )),
             "{events:?}"
         );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, Event::ShortLiftReturned { .. }))
-        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::ShortLiftReturned { .. })));
         let defaulted = defaults();
         assert_eq!(defaulted.len(), 1, "{events:?}");
         let (who, alpha_bought, _spent, _to_pool, residual, burned) = defaulted[0];
@@ -433,10 +431,7 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
         assert_eq!(scheduled_ends(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(ResidualAlpha::<Test>::get(netuid), 0);
-        assert_eq!(
-            alpha_issuance(netuid),
-            issued.0 - alpha_bought - burned
-        );
+        assert_eq!(alpha_issuance(netuid), issued.0 - alpha_bought - burned);
         assert_eq!(tao_issuance(), issued.1 - interest);
         assert_eq!(balance(&alice()), holder);
         System::reset_events();
