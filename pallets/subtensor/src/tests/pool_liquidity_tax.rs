@@ -1,0 +1,192 @@
+//! Pool liquidity tax: per-block matched burn of SubnetTAO and SubnetAlphaIn.
+
+use frame_support::{assert_noop, assert_ok};
+use substrate_fixed::types::U64F64;
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
+
+use super::mock::*;
+use crate::{
+    Error, Event, NetworksAdded, SubnetAlphaIn, SubnetAlphaOut, SubnetMechanism, SubnetTAO,
+    SubtokenEnabled, TotalIssuance, TotalStake,
+    coinbase::pool_liquidity_tax::{
+        DEFAULT_POOL_LIQUIDITY_TAX_BPS, POOL_LIQUIDITY_TAX_FLOOR, matched_burns,
+    },
+    staking::lending::BLOCKS_PER_YEAR,
+};
+
+fn fund_pool(netuid: NetUid, tao: u64, alpha: u64) {
+    NetworksAdded::<Test>::insert(netuid, true);
+    SubnetMechanism::<Test>::insert(netuid, 1u16);
+    SubtokenEnabled::<Test>::insert(netuid, true);
+    SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
+    SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
+    SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
+    let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+    add_balance_to_coldkey_account(&account, TaoBalance::from(tao + 1_000_000));
+    TotalStake::<Test>::mutate(|t| *t = t.saturating_add(TaoBalance::from(tao)));
+    TotalIssuance::<Test>::mutate(|t| *t = t.saturating_add(TaoBalance::from(tao)));
+}
+
+fn spot(netuid: NetUid) -> U64F64 {
+    let tao = SubnetTAO::<Test>::get(netuid).to_u64();
+    let alpha = SubnetAlphaIn::<Test>::get(netuid).to_u64();
+    U64F64::from_num(tao) / U64F64::from_num(alpha)
+}
+
+#[test]
+fn default_rate_is_eighteen_percent() {
+    new_test_ext(1).execute_with(|| {
+        assert_eq!(
+            SubtensorModule::get_pool_liquidity_tax_bps(),
+            DEFAULT_POOL_LIQUIDITY_TAX_BPS
+        );
+    });
+}
+
+#[test]
+fn root_can_set_the_rate() {
+    new_test_ext(1).execute_with(|| {
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(900));
+        assert_eq!(SubtensorModule::get_pool_liquidity_tax_bps(), 900);
+        assert_noop!(
+            SubtensorModule::set_pool_liquidity_tax_bps(10_001),
+            Error::<Test>::InvalidPoolLiquidityTaxBps
+        );
+    });
+}
+
+#[test]
+fn one_block_keeps_the_price_and_burns_issuance() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let tao0 = 50_000 * 1_000_000_000u64;
+        let alpha0 = 500_000 * 1_000_000_000u64;
+        fund_pool(netuid, tao0, alpha0);
+        // Root pool: must stay untouched.
+        NetworksAdded::<Test>::insert(NetUid::ROOT, true);
+        SubnetTAO::<Test>::insert(NetUid::ROOT, TaoBalance::from(tao0));
+        SubnetAlphaIn::<Test>::insert(NetUid::ROOT, AlphaBalance::from(alpha0));
+
+        let price0 = spot(netuid);
+        let issuance0 = TotalIssuance::<Test>::get();
+        let stake0 = TotalStake::<Test>::get();
+        let alpha_out0 = SubnetAlphaOut::<Test>::get(netuid);
+        let root_tao0 = SubnetTAO::<Test>::get(NetUid::ROOT);
+
+        let weight = SubtensorModule::apply_pool_liquidity_tax();
+        assert!(weight.ref_time() > 0);
+
+        let tao1 = SubnetTAO::<Test>::get(netuid).to_u64();
+        let alpha1 = SubnetAlphaIn::<Test>::get(netuid).to_u64();
+        assert!(tao1 < tao0 && alpha1 < alpha0);
+        assert_eq!(spot(netuid), price0);
+        assert!(tao1 >= POOL_LIQUIDITY_TAX_FLOOR);
+        assert!(alpha1 >= POOL_LIQUIDITY_TAX_FLOOR);
+
+        let burned_tao = tao0 - tao1;
+        let burned_alpha = alpha0 - alpha1;
+        assert_eq!(
+            TotalIssuance::<Test>::get(),
+            issuance0.saturating_sub(TaoBalance::from(burned_tao))
+        );
+        assert_eq!(
+            TotalStake::<Test>::get(),
+            stake0.saturating_sub(TaoBalance::from(burned_tao))
+        );
+        // Alpha issuance falls by the recycled amount (Out was bumped then recycled).
+        assert_eq!(
+            SubnetAlphaOut::<Test>::get(netuid),
+            alpha_out0 // net zero on Out after recycle
+        );
+        let _ = burned_alpha;
+        assert_eq!(SubnetTAO::<Test>::get(NetUid::ROOT), root_tao0);
+
+        System::assert_last_event(
+            Event::PoolLiquidityTaxed {
+                netuid,
+                tao_burned: TaoBalance::from(burned_tao),
+                alpha_burned: AlphaBalance::from(burned_alpha),
+            }
+            .into(),
+        );
+    });
+}
+
+#[test]
+fn zero_rate_burns_nothing() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        let tao0 = 50_000 * 1_000_000_000u64;
+        let alpha0 = 500_000 * 1_000_000_000u64;
+        fund_pool(netuid, tao0, alpha0);
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(0));
+        SubtensorModule::apply_pool_liquidity_tax();
+        assert_eq!(SubnetTAO::<Test>::get(netuid).to_u64(), tao0);
+        assert_eq!(SubnetAlphaIn::<Test>::get(netuid).to_u64(), alpha0);
+    });
+}
+
+#[test]
+fn floor_stops_the_tax() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        fund_pool(netuid, POOL_LIQUIDITY_TAX_FLOOR, POOL_LIQUIDITY_TAX_FLOOR);
+        SubtensorModule::apply_pool_liquidity_tax();
+        assert_eq!(
+            SubnetTAO::<Test>::get(netuid).to_u64(),
+            POOL_LIQUIDITY_TAX_FLOOR
+        );
+        assert_eq!(
+            SubnetAlphaIn::<Test>::get(netuid).to_u64(),
+            POOL_LIQUIDITY_TAX_FLOOR
+        );
+    });
+}
+
+#[test]
+fn matched_burns_keep_cross_multiply_equal() {
+    let tao = 50_000_000_000_000u64;
+    let alpha = 500_000_000_000_000u64;
+    let f = SubtensorModule::pool_liquidity_tax_fraction_q64(1_800);
+    // Call without ext: pure math.
+    let (bt, ba) = matched_burns(tao, alpha, f, POOL_LIQUIDITY_TAX_FLOOR);
+    assert!(bt > 0 && ba > 0);
+    assert_eq!(
+        sp_core::U256::from(tao) * sp_core::U256::from(ba),
+        sp_core::U256::from(alpha) * sp_core::U256::from(bt)
+    );
+}
+
+#[test]
+fn yearly_compound_is_near_eighteen_percent() {
+    new_test_ext(1).execute_with(|| {
+        let netuid = NetUid::from(1);
+        // Large pool so floor and integer dust are negligible over a year of
+        // simulated steps (we apply the burn math directly, not 2.6M block hooks).
+        let tao0 = 1_000_000 * 1_000_000_000u64;
+        let alpha0 = 10_000_000 * 1_000_000_000u64;
+        fund_pool(netuid, tao0, alpha0);
+        let f = SubtensorModule::pool_liquidity_tax_fraction_q64(1_800);
+        let mut tao = tao0;
+        let mut alpha = alpha0;
+        let year = BLOCKS_PER_YEAR as u64;
+        for _ in 0..year {
+            let (bt, ba) = matched_burns(tao, alpha, f, POOL_LIQUIDITY_TAX_FLOOR);
+            if bt == 0 {
+                break;
+            }
+            tao -= bt;
+            alpha -= ba;
+        }
+        let kept = tao as f64 / tao0 as f64;
+        // Target keep = 0.82; allow ±1.5% absolute for series + integer rounding.
+        assert!(
+            (kept - 0.82).abs() < 0.015,
+            "kept fraction {kept} not near 0.82 after one year"
+        );
+        assert_eq!(
+            sp_core::U256::from(tao0) * sp_core::U256::from(alpha),
+            sp_core::U256::from(alpha0) * sp_core::U256::from(tao)
+        );
+    });
+}

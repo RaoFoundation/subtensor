@@ -1133,5 +1133,19 @@ mod events {
             /// Hotkey released.
             hotkey: T::AccountId,
         },
+        /// Root set the annual pool liquidity tax rate in basis points.
+        PoolLiquidityTaxBpsSet {
+            /// New annual rate in bps (10_000 = 100%/yr).
+            bps: u16,
+        },
+        /// The per-block pool liquidity tax burned matched TAO and alpha from a subnet.
+        PoolLiquidityTaxed {
+            /// Subnet whose reserves were taxed.
+            netuid: NetUid,
+            /// TAO burned from the pool (left total issuance and total stake).
+            tao_burned: TaoBalance,
+            /// Alpha burned from the pool reserve (left alpha issuance).
+            alpha_burned: AlphaBalance,
+        },
     }
 }

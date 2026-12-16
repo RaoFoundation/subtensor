@@ -7,7 +7,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V508 Upgrade',
   description:
-    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, burn minted residual from SubnetAlphaIn, root-stake short collateral, utilisation-scaled short interest, and ProxyType::Lending.',
+    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, burn minted residual from SubnetAlphaIn, root-stake short collateral, pool liquidity tax, utilisation-scaled short interest, and ProxyType::Lending.',
   alternates: {canonical: '/releases/v508-upgrade'},
 };
 
@@ -76,6 +76,18 @@ export default function Page() {
             nothing. Interest and settlements draw from the locked stake inside the pallet. The
             free-TAO path (<code>open_short</code>) is unchanged;{' '}
             <code>transaction_version</code> stays at 3.
+          </p>
+        </section>
+
+        <section className={styles.section} id='pool-liquidity-tax'>
+          <h2 className={styles.subtitle}>Pool liquidity tax</h2>
+          <p>
+            Each block, every non-root subnet burns the same fraction of both{' '}
+            <code>SubnetTAO</code> and <code>SubnetAlphaIn</code>, so the pool price does not
+            change. The fraction compounds to 18%/yr by default (root-settable via{' '}
+            <code>sudo_set_pool_liquidity_tax_bps</code>). Both sides leave issuance; nothing is
+            paid to anyone. Reserves never fall below the swap minimum floor. Root (netuid 0) is
+            untouched.
           </p>
         </section>
 

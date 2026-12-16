@@ -90,6 +90,10 @@ pub trait WeightInfo {
 	fn sudo_set_total_issuance() -> Weight;
 	fn sudo_set_rao_recycled() -> Weight;
 	fn sudo_set_stake_threshold() -> Weight;
+	/// Reuses the stake-threshold setter weight until reference benchmarks regenerate it.
+	fn sudo_set_pool_liquidity_tax_bps() -> Weight {
+		Self::sudo_set_stake_threshold()
+	}
 	fn sudo_set_nominator_min_required_stake() -> Weight;
 	fn sudo_set_tx_delegate_take_rate_limit() -> Weight;
 	fn sudo_set_min_delegate_take() -> Weight;

@@ -1471,6 +1471,12 @@ pub mod pallet {
         0
     }
 
+    /// Default pool liquidity tax: 18%/yr (1_800 bps).
+    #[pallet::type_value]
+    pub fn DefaultPoolLiquidityTaxBps<T: Config>() -> u16 {
+        crate::coinbase::pool_liquidity_tax::DEFAULT_POOL_LIQUIDITY_TAX_BPS
+    }
+
     /// Default Reveal Period Epochs
     #[pallet::type_value]
     pub fn DefaultRevealPeriodEpochs<T: Config>() -> u64 {
@@ -3510,6 +3516,14 @@ pub mod pallet {
     // FIXME: this storage is used interchangably for alpha/tao
     #[pallet::storage]
     pub type StakeThreshold<T> = StorageValue<_, u64, ValueQuery, DefaultStakeThreshold<T>>;
+
+    /// Annual pool liquidity tax in basis points (default 1_800 = 18%/yr). Applied each
+    /// block to every non-root subnet's `SubnetTAO` and `SubnetAlphaIn` at a matched
+    /// fraction so the pool price does not change. Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps`.
+    #[pallet::storage]
+    pub type PoolLiquidityTaxBps<T> =
+        StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
 
     /// MAP (netuid, who) --> VecDeque<(hash, commit_epoch, commit_block, _unused)>
     /// Stores a queue of commit-reveal-v2 commits for an account on a given netuid.

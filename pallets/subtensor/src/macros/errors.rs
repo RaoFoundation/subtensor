@@ -527,5 +527,7 @@ mod errors {
         /// Staker `claim_root` claims are not blocked by this allowance (they still debit
         /// realized TAO from it, saturating at 0); dissolution is exempt.
         BasketSellAllowanceExceeded,
+        /// Pool liquidity tax bps exceeds 10_000 (100%/yr).
+        InvalidPoolLiquidityTaxBps,
     }
 }
