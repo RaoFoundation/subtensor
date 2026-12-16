@@ -79,6 +79,17 @@ for path in sorted((root / "sdk/python/bittensor/reads").glob("*.py")):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id in ("scalar_read", "_hyperparam"):
             reads.append(eval_expr(node.value.args[0], constants))
 
+# Intent names: top-level classes registered with @register, keyed by their ``op``
+# (mirrors bittensor.intents.registry.REGISTRY / list_tools()).
+intents = []
+for path in sorted((root / "sdk/python/bittensor/intents").glob("*.py")):
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.ClassDef) and any(isinstance(d, ast.Name) and d.id == "register" for d in node.decorator_list):
+            for stmt in node.body:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+                if any(isinstance(t, ast.Name) and t.id == "op" for t in targets) and stmt.value is not None:
+                    intents.append(ast.literal_eval(stmt.value))
+
 hyper_tree = ast.parse((root / "sdk/python/bittensor/intents/hyperparameters.py").read_text())
 owner_hyperparameters = None
 for node in hyper_tree.body:
@@ -94,5 +105,6 @@ print(json.dumps({
     "callParams": call_params,
     "errors": errors,
     "reads": sorted(reads),
+    "intents": sorted(intents),
     "ownerHyperparameters": owner_hyperparameters,
 }))
