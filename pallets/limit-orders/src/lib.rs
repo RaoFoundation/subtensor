@@ -1067,7 +1067,7 @@ partial fills {partial}, signer {signer}{tail}",
 
         /// Check the readable-form signature against one rendered message `msg`.
         fn verify_readable_message(signed_order: &SignedOrder<T::AccountId>, msg: &[u8]) -> bool {
-            let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
+            let payload = [b"<Bytes>".as_slice(), msg, b"</Bytes>".as_slice()].concat();
             let signed_bytes = if payload.len() > LEDGER_MAX_SIGN_SIZE {
                 sp_core::hashing::blake2_256(&payload).to_vec()
             } else {
