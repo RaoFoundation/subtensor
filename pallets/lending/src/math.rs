@@ -220,10 +220,17 @@ pub fn within_share(total: u128, of: u64, bps: u32) -> bool {
 }
 
 /// The base rate of a subnet whose stakers earn `yield_bps` a year:
-/// `min(max(apr, y), cap)`. The stored compatibility margin does not enter it.
+/// `min(max(apr, y), cap)`. Used by **longs**. The stored compatibility margin
+/// does not enter it.
 #[must_use]
 pub fn base_rate_bps(apr_bps: u32, cap_bps: u32, yield_bps: u32) -> u32 {
     apr_bps.max(yield_bps).min(cap_bps)
+}
+
+/// Short base rate from a measured staker yield: `min(y, cap)`. No APR floor.
+#[must_use]
+pub fn measured_base_rate_bps(cap_bps: u32, yield_bps: u32) -> u32 {
+    yield_bps.min(cap_bps)
 }
 
 /// Short interest rate scaled by open-interest utilisation of the short cap.

@@ -29,10 +29,8 @@ fn set_long(change: impl FnOnce(&mut LongParams)) {
     assert_ok!(Lending::set_long_params(RuntimeOrigin::root(), params));
 }
 
-// A flat rate: `apr_bps = rate_cap_bps = 1,800` on both independent sides is 18% a
-// year for every position. Each base rate is `min(max(apr, y), cap)`, so its cap
-// holds it at the APR whatever the subnet yield, and the rate is `min(cap, base * u)`,
-// so the cap holds it there whatever the utilisation.
+// A flat rate: shorts need measured yield ≥ cap (base = min(y, cap) = cap); longs still
+// use `apr_bps = rate_cap_bps` so `min(max(apr, y), cap)` stays at the APR.
 #[test]
 fn an_apr_equal_to_the_rate_cap_is_a_flat_rate() {
     new_test_ext().execute_with(|| {
@@ -45,6 +43,7 @@ fn an_apr_equal_to_the_rate_cap_is_a_flat_rate() {
             p.apr_bps = 1_800;
             p.rate_cap_bps = 1_800;
         });
+        set_measured_yield(netuid, 1_800);
         assert_ok!(Lending::do_try_state());
         open_standard(alice(), netuid);
         open_standard_long(alice(), netuid);
@@ -55,7 +54,7 @@ fn an_apr_equal_to_the_rate_cap_is_a_flat_rate() {
                 .rate_bps
         };
         let market = || Lending::market_view(netuid).unwrap();
-        // Whatever the staker yield: no root TAO, a yield of 25.66% and a yield of 192%.
+        // Shorts ignore root proportion; longs stay flat at apr = cap whatever y_long.
         for root_proportion in [0.0, 0.1283, 0.96] {
             set_root_proportion(netuid, root_proportion);
             assert_eq!(market().base_rate_bps, 1_800, "{root_proportion}");

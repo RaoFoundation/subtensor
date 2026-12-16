@@ -199,9 +199,10 @@ pub mod pallet {
         2
     }
 
-    /// Short-side multiplier `X_short` on root proportion for the short staker yield:
-    /// `y_short = X_short × root_proportion` (in bps). Default 2. Set by root with
-    /// `set_short_yield_per_root_proportion`.
+    /// Deprecated for shorts (2026-12-16): short yield is the measured EMA of
+    /// nominator dividends, not `X_short × root_proportion`. Kept so existing
+    /// storage and `set_short_yield_per_root_proportion` remain decodable; shorts
+    /// no longer read it. Default 2.
     #[pallet::storage]
     pub type ShortYieldPerRootProportion<T: Config> =
         StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;

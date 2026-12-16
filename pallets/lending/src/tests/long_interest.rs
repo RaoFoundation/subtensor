@@ -305,16 +305,20 @@ fn the_rate_is_capped() {
 fn the_base_rate_follows_twice_the_root_proportion_block_by_block() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
+        // Shorts use measured yield (seeded constant); this test is about the long side's
+        // root-proportion model, which is unchanged.
+        set_measured_yield(netuid, 1_800);
         open_standard_long(alice(), netuid);
-        // For 600 blocks the subnet has a root proportion of 12.83%: the yield is 25.66%
-        // and is the base rate of both sides.
+        // For 600 blocks the subnet has a root proportion of 12.83%: long yield is 25.66%.
         run_lending_to(1_000);
         let market = || Lending::market_view(netuid).unwrap();
         set_root_proportion(netuid, 0.1283);
-        let high = market().base_rate_bps;
-        assert_eq!(market().long_base_rate_bps, high);
-        assert_eq!(market().staker_yield_bps, 2_566);
+        let high = market().long_base_rate_bps;
+        assert_eq!(market().long_staker_yield_bps, 2_566);
         assert_eq!(high, 2_566);
+        // Short base stays on measured yield, not root proportion.
+        assert_eq!(market().staker_yield_bps, 1_800);
+        assert_eq!(market().base_rate_bps, 1_800);
         run_lending_to(1_600);
         set_root_proportion(netuid, 0.0);
         assert_eq!(market().base_rate_bps, 1_800);

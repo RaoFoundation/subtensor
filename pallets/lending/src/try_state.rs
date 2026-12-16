@@ -325,9 +325,10 @@ impl<T: Config> Pallet<T> {
             let base = Self::short_rate_bps(netuid, &lending, &short);
             let price = Self::short_interest_price(netuid);
             let rate = pos.rate_bps(base, lending.rate_cap_bps, price);
+            // Shorts have no APR floor: base = min(y_measured, cap), then util-scaled.
             ensure!(
-                lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
-                "9: apr <= util-scaled short rate <= rate <= cap does not hold"
+                base <= rate && rate <= lending.rate_cap_bps,
+                "9: util-scaled short rate <= position rate <= cap does not hold"
             );
         }
         Ok(())

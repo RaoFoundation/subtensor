@@ -697,7 +697,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			// Standard Error: 27_905
 			.saturating_add(Weight::from_parts(17_748_786, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().reads((7_u64).saturating_mul(n.into())))
+			// +1 read/subnet: SubnetStakerYieldBps for the measured short yield.
+			.saturating_add(T::DbWeight::get().reads((8_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 2661).saturating_mul(n.into()))
 	}
@@ -1995,7 +1996,8 @@ impl WeightInfo for () {
 			// Standard Error: 27_905
 			.saturating_add(Weight::from_parts(17_748_786, 0).saturating_mul(n.into()))
 			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().reads((7_u64).saturating_mul(n.into())))
+			// +1 read/subnet: SubnetStakerYieldBps for the measured short yield.
+			.saturating_add(RocksDbWeight::get().reads((8_u64).saturating_mul(n.into())))
 			.saturating_add(RocksDbWeight::get().writes((1_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 2661).saturating_mul(n.into()))
 	}

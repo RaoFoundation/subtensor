@@ -27,7 +27,7 @@ use frame_system::RawOrigin;
 use pallet_subtensor::{
     BurnHalfLife, BurnIncreaseMult, CurrentDissolveCleanupStatus, DissolveCleanupQueue,
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    SubnetMovingPrice, SubnetStakerYieldBps, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
     subnets::dissolution::DissolveCleanupStatus,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized, SwapBalancer};
@@ -321,9 +321,16 @@ pub fn lending_subnet_weighted(weight: u64) -> NetUid {
 pub fn lending_subnet() -> NetUid {
     let netuid = lending_subnet_weighted(50);
     // Tests that spell out the old 20% short APR keep that scenario explicitly; the launch
-    // default itself is now 18%.
+    // default itself is now 18%. Short base is measured yield (no APR floor), so seed the
+    // EMA at 2_000 bps so interest scenarios that assumed the old floor keep working.
     LendingParamsStore::<Test>::mutate(|params| params.apr_bps = 2_000);
+    set_measured_yield(netuid, 2_000);
     netuid
+}
+
+/// Seeds the measured short-side staker yield EMA of `netuid` (bps/year).
+pub fn set_measured_yield(netuid: NetUid, bps: u32) {
+    SubnetStakerYieldBps::<Test>::insert(netuid, bps);
 }
 
 /// One more subnet with the standard pool, on a chain that already has a lending subnet.

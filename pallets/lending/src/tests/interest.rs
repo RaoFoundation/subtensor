@@ -10,9 +10,8 @@
 )]
 
 use frame_support::{assert_ok, traits::Hooks};
-use pallet_subtensor::{SubnetAlphaIn, SubnetAlphaOutEmission, SubtokenEnabled};
+use pallet_subtensor::{SubnetAlphaIn, SubtokenEnabled};
 use sp_core::U256;
-use substrate_fixed::types::U96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
@@ -526,36 +525,24 @@ fn a_crush_keeps_interest_anchored_to_opening_tao() {
     });
 }
 
-// The staker yield lending reads is twice the subnet's root proportion, and the short base
-// rate is `min(max(apr, y), cap)`. The stored margin is retained but ignored.
+// Short base is `min(y_measured, cap)` with no APR floor. Measured yield is seeded in
+// `lending_subnet`; changing it moves the floor and the util-scaled market rate.
 #[test]
-fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
+fn the_short_base_rate_follows_measured_yield_without_an_apr_floor() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
-        // Lift the open-interest share so util-scaling adds nothing: this test is about
-        // the floor `min(max(apr, y), cap)` the util-scaled rate starts from.
         uncap(netuid);
         open_standard(alice(), netuid);
         let floor = |netuid| Lending::base_rate_bps(netuid, &LendingParamsStore::<Test>::get());
         let market = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
         let y = |netuid| Lending::short_staker_yield_bps(netuid);
-        // No TAO on the root subnet: the root proportion is zero, the yield is zero and
-        // the floor (and the market rate under a full-pool share) is the APR.
-        assert_eq!(
-            SubtensorModule::root_proportion(netuid),
-            U96F32::from_num(0)
-        );
-        assert_eq!(y(netuid), 0);
+        // Seeded at 2_000 by lending_subnet; APR no longer floors the base.
+        assert_eq!(y(netuid), 2_000);
         assert_eq!(floor(netuid), 2_000);
         assert_eq!(market(netuid), 2_000);
 
-        // A root proportion of about 12.83%: the yield and floor are 25.66%.
-        set_root_proportion(netuid, 0.1283);
-        let r = SubtensorModule::root_proportion(netuid).to_num::<f64>();
-        assert!((r - 0.1283).abs() < 1e-6, "{r}");
-        let yield_bps = y(netuid);
-        assert_eq!(yield_bps, 2_566);
-        assert_eq!(yield_bps, (2.0 * r * 10_000.0).round() as u32);
+        set_measured_yield(netuid, 2_566);
+        assert_eq!(y(netuid), 2_566);
         assert_eq!(floor(netuid), 2_566);
         assert_eq!(market(netuid), 2_566);
         assert_eq!(
@@ -563,33 +550,22 @@ fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
             2_566
         );
 
-        // The charge reads it, and the compatibility margin does not change it.
         System::reset_events();
         run_lending_to(short_charge_block(alice(), netuid));
         assert_eq!(charges()[0].2, 2_566);
-        set_lending(|params| params.yield_margin_bps = 0);
-        assert_eq!(market(netuid), 2_566);
-        set_lending(|params| params.yield_margin_bps = 500);
 
-        // A root proportion of 96%: the yield and floor are 192%.
-        set_root_proportion(netuid, 0.96);
+        // Zero measured yield → base 0 (APR does not catch it).
+        set_measured_yield(netuid, 0);
+        assert_eq!(y(netuid), 0);
+        assert_eq!(floor(netuid), 0);
+        assert_eq!(market(netuid), 0);
+
+        // Cap clamps the base.
+        set_lending(|params| params.rate_cap_bps = 5_000);
+        set_measured_yield(netuid, 19_200);
         assert_eq!(y(netuid), 19_200);
-        assert_eq!(floor(netuid), 19_200);
-        assert_eq!(market(netuid), 19_200);
-        // Close to one the floor stops at the cap.
-        set_root_proportion(netuid, 0.999);
-        assert_eq!(y(netuid), 19_980);
-        assert_eq!(floor(netuid), 19_980);
-        assert_eq!(market(netuid), 19_980);
-
-        // The yield reads the root proportion and nothing else: not the emission set, not
-        // the alpha outside the pool and not the last block's emission.
-        set_root_proportion(netuid, 0.1283);
-        SubtokenEnabled::<Test>::insert(netuid, false);
-        SubnetAlphaOutEmission::<Test>::insert(netuid, AlphaBalance::from(1_000 * RAO));
-        assert_eq!(y(netuid), 2_566);
-        assert_eq!(floor(netuid), 2_566);
-        assert_eq!(market(netuid), 2_566);
+        assert_eq!(floor(netuid), 5_000);
+        assert_eq!(market(netuid), 5_000);
         assert_invariants();
     });
 }

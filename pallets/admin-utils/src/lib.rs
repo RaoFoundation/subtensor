@@ -4179,6 +4179,18 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::Pallet::<T>::set_pool_liquidity_tax_bps(bps)
         }
+
+        /// Sets the EMA half-life (blocks) of the measured alpha-staker yield used by
+        /// lending shorts. Default 50_400 ≈ 7 days. Must be at least 1.
+        #[pallet::call_index(141)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_staker_yield_half_life_blocks())]
+        pub fn sudo_set_staker_yield_half_life_blocks(
+            origin: OriginFor<T>,
+            blocks: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_staker_yield_half_life_blocks(blocks)
+        }
     }
 
     impl<T: Config> Pallet<T> {

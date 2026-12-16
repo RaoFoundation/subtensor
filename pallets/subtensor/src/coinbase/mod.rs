@@ -6,6 +6,7 @@ pub mod pool_liquidity_tax;
 pub mod reveal_commits;
 pub mod root;
 pub mod run_coinbase;
+pub mod staker_yield;
 pub mod subnet_emissions;
 pub mod tao;
 pub mod tempo_control;

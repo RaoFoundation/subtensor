@@ -79,11 +79,11 @@ pub struct MarketView {
     /// `pool_tao` here is the live pool; the open itself uses
     /// `min(start-of-block unchanged, live after the op)`.
     pub cap_room: u64,
-    /// The short-side stakers' yearly yield `y_short = X_short × root_proportion`, in bps.
+    /// The short-side measured staker yield (EMA of epoch nominator dividends / peak stake), in bps.
     pub staker_yield_bps: u32,
     /// The short interest rate every open short of the subnet accrues at before
-    /// per-position stretch, in bps: the floor `min(max(short APR, y_short), short cap)`
-    /// scaled linearly by open-interest utilisation of the short cap up to `rate_cap_bps`.
+    /// per-position stretch, in bps: `min(y_measured, short cap)` scaled linearly by
+    /// open-interest utilisation of the short cap up to `rate_cap_bps`.
     pub base_rate_bps: u32,
     /// The lifted TAO of the open longs, in rao.
     pub long_lift_total: u64,

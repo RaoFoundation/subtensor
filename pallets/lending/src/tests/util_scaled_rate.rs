@@ -55,7 +55,7 @@ fn empty_books_pay_the_floor_base() {
             p.apr_bps = 2_000;
             p.rate_cap_bps = 20_000;
         });
-        set_root_proportion(netuid, 0.0);
+        set_measured_yield(netuid, 2_000);
         let market = Lending::market_view(netuid).unwrap();
         assert_eq!(market.base_rate_bps, 2_000);
         assert_eq!(expected_short_rate(netuid), 2_000);
@@ -72,7 +72,7 @@ fn half_cap_utilisation_pays_the_midpoint() {
             p.apr_bps = 2_000;
             p.rate_cap_bps = 20_000;
         });
-        set_root_proportion(netuid, 0.0);
+        set_measured_yield(netuid, 2_000);
         // Cap = 1% of the pool = 500 TAO. Half = 250 TAO of counted open interest.
         set_share(100);
         let pool_before = Lending::short_cap_pool_tao(netuid);
@@ -113,7 +113,7 @@ fn full_cap_utilisation_pays_the_rate_cap() {
             p.apr_bps = 2_000;
             p.rate_cap_bps = 20_000;
         });
-        set_root_proportion(netuid, 0.0);
+        set_measured_yield(netuid, 2_000);
         set_share(100);
         crate::ShortFunding::<Test>::put(crate::types::ShortKind::Mint);
         let pool_before = Lending::short_cap_pool_tao(netuid);
@@ -161,7 +161,7 @@ fn an_open_short_reprices_when_another_short_fills_the_cap() {
             p.apr_bps = 2_000;
             p.rate_cap_bps = 20_000;
         });
-        set_root_proportion(netuid, 0.0);
+        set_measured_yield(netuid, 2_000);
         set_share(100);
         crate::ShortFunding::<Test>::put(crate::types::ShortKind::Mint);
 
@@ -215,7 +215,7 @@ fn longs_are_unchanged_by_short_cap_utilisation() {
             p.apr_bps = 2_000;
             p.rate_cap_bps = 20_000;
         });
-        set_root_proportion(netuid, 0.0);
+        set_measured_yield(netuid, 2_000);
         set_share(100);
         open_standard_long(alice(), netuid);
         let long_before = Lending::long_position_view(&alice(), netuid)

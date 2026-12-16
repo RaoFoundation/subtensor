@@ -154,14 +154,12 @@ impl<T: Config> Pallet<T> {
         <T as pallet_subtensor::Config>::SwapInterface::current_alpha_price(netuid.into())
     }
 
-    /// The short staker yield of `netuid`: `X_short × root_proportion` in bps, with
-    /// `X_short` from [`crate::ShortYieldPerRootProportion`].
+    /// The short staker yield of `netuid`: the EMA'd measured alpha-staker yield
+    /// (nominator dividends after take over tempo peak stake), in bps/year.
+    /// [`crate::ShortYieldPerRootProportion`] is unused for shorts.
     #[must_use]
     pub fn short_staker_yield_bps(netuid: NetUid) -> u32 {
-        pallet_subtensor::Pallet::<T>::lending_staker_yield_bps(
-            netuid,
-            crate::ShortYieldPerRootProportion::<T>::get(),
-        )
+        pallet_subtensor::Pallet::<T>::measured_staker_yield_bps(netuid)
     }
 
     /// The long staker yield of `netuid`: `X_long × root_proportion` in bps, with
@@ -174,11 +172,15 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    /// The base rate of `netuid` under `lending`: `min(max(apr, y_short), cap)` with
-    /// `y_short` the short-side staker yield. This is the floor before utilisation scaling.
+    /// The short base rate of `netuid` under `lending`: `min(y_measured, cap)`.
+    /// No APR floor — `lending.apr_bps` is retained for storage/API compatibility
+    /// but does not enter the short base. Utilisation scaling still lifts toward cap.
     #[must_use]
     pub fn base_rate_bps(netuid: NetUid, lending: &LendingParams) -> u32 {
-        lending.base_rate_bps(Self::short_staker_yield_bps(netuid))
+        crate::math::measured_base_rate_bps(
+            lending.rate_cap_bps,
+            Self::short_staker_yield_bps(netuid),
+        )
     }
 
     /// Pool TAO the short open-interest utilisation reads: `min(start-of-block, live)`,

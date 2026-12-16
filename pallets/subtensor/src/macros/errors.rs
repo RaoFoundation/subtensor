@@ -529,5 +529,7 @@ mod errors {
         BasketSellAllowanceExceeded,
         /// Pool liquidity tax bps exceeds 10_000 (100%/yr).
         InvalidPoolLiquidityTaxBps,
+        /// Staker-yield EMA half-life must be at least one block.
+        InvalidStakerYieldHalfLife,
     }
 }
