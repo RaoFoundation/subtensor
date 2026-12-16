@@ -1,10 +1,9 @@
-import { expect, beforeAll } from "vitest";
+import { blake2_256 } from "@bittensor/sdk";
 import { describeSuite } from "@moonwall/cli";
 import { subtensor } from "@polkadot-api/descriptors";
 import { u32 } from "@polkadot-api/substrate-bindings";
-import { Keyring } from "@polkadot/keyring";
-import { blake2AsU8a } from "@polkadot/util-crypto";
 import { Binary, type TypedApi } from "polkadot-api";
+import { beforeAll, expect } from "vitest";
 import {
     addNewSubnetwork,
     addStake,
@@ -16,6 +15,7 @@ import {
     getStake,
     getStakingHotkeys,
     getSubnetOwner,
+    keyringPairFromUri,
     sendTransaction,
     startCall,
     tao,
@@ -196,7 +196,7 @@ describeSuite({
             id: "T06",
             title: "announcements from before V500 can be executed, disputed, cleared, and reset",
             test: async () => {
-                const sudo = new Keyring({ type: "sr25519" }).addFromUri("//Alice");
+                const sudo = keyringPairFromUri("//Alice");
                 const executor = generateKeyringPair("sr25519");
                 const disputant = generateKeyringPair("sr25519");
                 const clearer = generateKeyringPair("sr25519");
@@ -211,9 +211,8 @@ describeSuite({
                     await forceSetBalance(api, key.address);
                 }
                 // Seed the legacy SCALE values as though they survived the runtime upgrade.
-                const value = Binary.fromBytes(
-                    Uint8Array.from([...u32.enc(0), ...blake2AsU8a(destination.publicKey, 256)])
-                );
+                const destinationHash = blake2_256(destination.publicKey);
+                const value = Binary.fromBytes(Uint8Array.from([...u32.enc(0), ...destinationHash]));
                 const items = await Promise.all(
                     keys.map(
                         async (key): Promise<[Binary, Binary]> => [

@@ -19,6 +19,7 @@ from hashlib import blake2b
 from itertools import islice
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar
 
+from .._policy import evaluate_policy
 from ..mldsa import supports_fixed_profile
 from ..sp_core import (
     CRYPTO_ECDSA,
@@ -1551,8 +1552,10 @@ class SubstrateConnection:
         expected_spec_version: Optional[int] = None,
         _registration_checked: bool = False,
     ):
-        if not 0 <= nonce < 2**32 - 1:
-            raise ValueError("standard post-quantum nonce is exhausted or invalid")
+        try:
+            evaluate_policy("transaction.signing_bounds", {"nonce": nonce, "period": None})
+        except (TypeError, ValueError) as error:
+            raise ValueError("standard post-quantum nonce is exhausted or invalid") from error
         block_hash = (
             signing_snapshot.block_hash
             if signing_snapshot is not None
@@ -1747,13 +1750,19 @@ class SubstrateConnection:
                 "from an existing wallet, or have a sponsor register its public descriptor"
             )
         try:
-            if descriptor_bytes(state["descriptor"]) != bytes(keypair.hashed_descriptor):
-                raise ValueError("descriptor mismatch")
             generation = int(state["generation"])
             commitment = raw_bytes(state["commitment"])
             confirmed_nonce = int((account or {}).get("nonce", 0))
-            if not 0 <= generation < 2**64 - 1 or len(commitment) != (64 if mldsa else 32):
-                raise ValueError("invalid generation or commitment")
+            if evaluate_policy(
+                "transaction.authority_snapshot",
+                {
+                    "descriptor": descriptor_bytes(state["descriptor"]),
+                    "expected_descriptor": bytes(keypair.hashed_descriptor),
+                    "generation": generation,
+                    "commitment": commitment,
+                },
+            ):
+                raise ValueError("invalid registered authority")
         except (KeyError, TypeError, ValueError) as error:
             raise SubstrateRequestException(
                 "registered hashed account does not match this wallet"
@@ -1834,19 +1843,37 @@ class SubstrateConnection:
             snapshot.commitment,
             snapshot.nonce,
         )
-        if not 0 <= generation < 2**64 - 1 - generation_offset:
+        if evaluate_policy(
+            "transaction.authority_snapshot",
+            {
+                "descriptor": snapshot.descriptor,
+                "expected_descriptor": bytes(keypair.hashed_descriptor),
+                "generation": generation,
+                "commitment": commitment,
+                "offset": generation_offset,
+            },
+        ):
             raise SubstrateRequestException("hashed signing generation is exhausted")
         codec = await self._runtimes.codec_at(block_hash)
         _require_spec_version(codec, expected_spec_version)
 
         if signature is None:
             pending_nonce = await self._nonces.next_for(keypair.ss58_address, use_cache=False)
-            if pending_nonce != confirmed_nonce:
+            nonce_reason = evaluate_policy(
+                "transaction.authority_nonce",
+                {
+                    "pending": pending_nonce,
+                    "finalized": confirmed_nonce,
+                    "requested": nonce,
+                    "offset": generation_offset,
+                },
+            )
+            if nonce_reason == "pending":
                 raise SubstrateRequestException(
                     "hashed account has a pending transaction; "
                     "wait for finalization before signing again"
                 )
-            if nonce is not None and nonce != confirmed_nonce + generation_offset:
+            if nonce_reason == "requested":
                 raise SubstrateRequestException(
                     "hashed accounts must use the current on-chain nonce; refresh and sign again"
                 )
@@ -1906,26 +1933,55 @@ class SubstrateConnection:
         *,
         descriptor: bytes,
         era=None,
+        nonce: Optional[int] = None,
         tip=0,
         tip_asset_id=None,
         metadata_hash=None,
     ):
-        """Prepare a full-payload versioned request for a post-quantum-capable signer."""
+        """Prepare a full-payload versioned request for a post-quantum-capable signer.
+
+        ``nonce`` pins the request's nonce instead of taking the account's next
+        index. Only fixed-key (stateless) accounts accept a nonce other than the
+        current one, such as ``N + 1`` for a Shield inner extrinsic whose
+        carrier is signed at ``N``; a rotating account's inner proof also needs
+        the next key generation, which a descriptor cannot authorize. The
+        nonce is not reserved: another submission from the account can consume
+        it before this request is attached.
+        """
         from ..mldsa_signing import prepare_mldsa_extrinsic
         from ..sp_core import Keypair
 
         public = Keypair.from_hashed_descriptor(bytes(descriptor))
         if public.crypto_type not in PQ_CRYPTO_TYPES:
             raise ValueError("offline post-quantum preparation requires a post-quantum descriptor")
+        if nonce is not None and (
+            isinstance(nonce, bool) or not isinstance(nonce, int) or nonce < 0
+        ):
+            raise ValueError("nonce must be a non-negative integer")
         if is_stateless_pq(public):
             snapshot = await self._hashed_snapshot_at(
                 public, await self.get_chain_finalised_head(), call=call
             )
+            if nonce is not None and nonce < snapshot.nonce:
+                raise ValueError(
+                    f"nonce {nonce} has already been consumed; the account's "
+                    f"finalized nonce is {snapshot.nonce}"
+                )
             snapshot = replace(
-                snapshot, nonce=await self._nonces.next_for(public.ss58_address, use_cache=False)
+                snapshot,
+                nonce=(
+                    nonce
+                    if nonce is not None
+                    else await self._nonces.next_for(public.ss58_address, use_cache=False)
+                ),
             )
         else:
             snapshot = await self.prepare_hashed_snapshot(public, call=call)
+            if nonce is not None and nonce != snapshot.nonce:
+                raise ValueError(
+                    "a rotating post-quantum account signs only at its current on-chain "
+                    f"nonce {snapshot.nonce}"
+                )
         codec = await self._runtimes.codec_at(snapshot.block_hash)
         era, era_block_hash = (
             await self._normalize_era_at(era, snapshot.block_hash, codec)

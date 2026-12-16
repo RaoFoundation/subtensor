@@ -196,7 +196,7 @@ impl PqConsensusKeys {
                     "secret URI cannot be empty; omit suri to generate random keys".into(),
                 ));
             }
-            ensure_secure_suri_endpoint(client.endpoint())?;
+            ensure_secure_suri_endpoint(&client.endpoint())?;
         }
         let result = client.rpc_value(
             "author_generatePqConsensusKeys",

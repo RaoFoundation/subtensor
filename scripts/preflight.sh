@@ -396,13 +396,25 @@ fetch_snapshot() {
   [[ -s $cache/mainnet.snap ]]
 }
 try_runtime_check() {
-  local mbm=() cache=${PREFLIGHT_CACHE_DIR:-$HOME/.cache/subtensor-preflight}
-  [[ -s "$TRY_RUNTIME_WASM" ]] || { echo "try-runtime wasm not found at $TRY_RUNTIME_WASM"; return 1; }
+  local mbm=() cache=${PREFLIGHT_CACHE_DIR:-$HOME/.cache/subtensor-preflight} wasm=$TRY_RUNTIME_WASM wasm_link=''
+  [[ -s "$wasm" ]] || { echo "try-runtime wasm not found at $wasm"; return 1; }
   [[ "$(grep -cE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=' runtime/src/lib.rs)" == 1 ]] ||
     { echo "expected exactly one MultiBlockMigrator definition"; return 1; }
   grep -qE '^[[:space:]]*type MultiBlockMigrator[[:space:]]*=[[:space:]]*\(\)[[:space:]]*;' runtime/src/lib.rs && mbm=(--disable-mbm-checks)
   fetch_snapshot || return 1
-  RUST_LOG=remote-ext=debug,runtime=debug try-runtime --runtime "$TRY_RUNTIME_WASM" on-runtime-upgrade \
+  # try-runtime-cli v0.10.1 lowercases --runtime, breaking case-sensitive paths
+  # with uppercase segments (e.g. ~/Desktop/...).
+  if [[ "$wasm" =~ [A-Z] ]]; then
+    if [[ "$wasm" == "$ROOT"/* && ! "${wasm#"$ROOT"/}" =~ [A-Z] ]]; then
+      wasm=${wasm#"$ROOT"/}
+    else
+      wasm_link="/tmp/try-runtime-wasm-$$.wasm"
+      ln -sf "$wasm" "$wasm_link"
+      trap 'rm -f "$wasm_link"' RETURN
+      wasm=$wasm_link
+    fi
+  fi
+  RUST_LOG=remote-ext=debug,runtime=debug try-runtime --runtime "$wasm" on-runtime-upgrade \
     --checks=all --blocktime 12000 --disable-spec-version-check --no-weight-warnings \
     ${mbm[@]:+"${mbm[@]}"} snap --path "$cache/mainnet.snap"
 }

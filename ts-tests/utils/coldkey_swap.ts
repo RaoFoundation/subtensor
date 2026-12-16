@@ -1,4 +1,4 @@
-import { Keyring } from "@polkadot/keyring";
+import { keyringPairFromUri } from "./account.ts";
 import { waitForTransactionWithRetry } from "./transactions.js";
 import type { TypedApi } from "polkadot-api";
 import { MultiAddress, type subtensor } from "@polkadot-api/descriptors";
@@ -10,8 +10,7 @@ export async function sudoSwapColdkey(
     oldAddress: string,
     newAddress: string
 ): Promise<void> {
-    const keyring = new Keyring({ type: "sr25519" });
-    const alice = keyring.addFromUri("//Alice");
+    const alice = keyringPairFromUri("//Alice");
     const internalCall = api.tx.SubtensorModule.swap_coldkey({
         destination_coldkey: newAddress,
     });
