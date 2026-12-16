@@ -2845,7 +2845,10 @@ fn fee_failure_after_buy_rolls_back_swap() {
 /// (SS58 prefix 42, single-line, `, `-separated fields). If this drifts from the
 /// pallet's `render_order`, the signature over it will simply fail to verify —
 /// which is exactly the invariant this test would then catch.
-fn render_order_readable(order: &Order<AccountId>) -> Vec<u8> {
+///
+/// `prefix` is the message's leading words: the canonical `"Limit order"` or the
+/// legacy `"TAO.com order"`, both of which the runtime accepts.
+fn render_order_readable(order: &Order<AccountId>, prefix: &str) -> Vec<u8> {
     fn ss58(a: &AccountId) -> String {
         a.to_ss58check_with_version(Ss58AddressFormat::custom(42))
     }
@@ -2865,7 +2868,7 @@ fn render_order_readable(order: &Order<AccountId>) -> Vec<u8> {
     };
     let netuid: u16 = u16::from(order.netuid);
     format!(
-        "TAO.com order v1: {label} {amount} on subnet {netuid}, \
+        "{prefix} v1: {label} {amount} on subnet {netuid}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate} to {fee_recipient}, relayer {relayer}, \
 max slippage {max_slippage}, chain {chain_id}, \
@@ -2891,8 +2894,8 @@ partial fills {partial}, signer {signer}",
 /// verifies against the same rule. The readable message is always oversized (three
 /// SS58 addresses alone are 144 characters), so this is the hashed shape in
 /// practice — the `else` arm exists only to mirror the runtime exactly.
-fn readable_signed_bytes(order: &Order<AccountId>) -> Vec<u8> {
-    let msg = render_order_readable(order);
+fn readable_signed_bytes(order: &Order<AccountId>, prefix: &str) -> Vec<u8> {
+    let msg = render_order_readable(order, prefix);
     let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
     if payload.len() > pallet_limit_orders::LEDGER_MAX_SIGN_SIZE {
         sp_core::hashing::blake2_256(&payload).to_vec()
@@ -2901,13 +2904,24 @@ fn readable_signed_bytes(order: &Order<AccountId>) -> Vec<u8> {
     }
 }
 
-/// End-to-end: a LimitBuy order signed with the human-readable ("clear-signing")
-/// payload — `<Bytes>` ++ render_order ++ `</Bytes>` — executes through
-/// `execute_batched_orders`, is marked Fulfilled, and credits staked alpha to the
-/// signer. Exercises the `verify_readable` acceptance branch against the real
-/// runtime (chain_id 0).
+/// End-to-end: a LimitBuy order signed with the canonical human-readable
+/// ("clear-signing") payload — `<Bytes>` ++ `Limit order v1: …` ++ `</Bytes>` —
+/// executes through `execute_batched_orders`, is marked Fulfilled, and credits
+/// staked alpha to the signer. Exercises the `verify_readable` acceptance branch
+/// against the real runtime (chain_id 0).
 #[test]
 fn execute_batched_orders_readable_signature_executes() {
+    assert_readable_signed_order_executes(pallet_limit_orders::READABLE_ORDER_PREFIX);
+}
+
+/// Backwards compatibility: an order signed over the legacy
+/// `TAO.com order v1: …` readable message still executes end-to-end.
+#[test]
+fn execute_batched_orders_legacy_readable_signature_executes() {
+    assert_readable_signed_order_executes(pallet_limit_orders::LEGACY_READABLE_ORDER_PREFIX);
+}
+
+fn assert_readable_signed_order_executes(prefix: &str) {
     new_test_ext().execute_with(|| {
         let netuid = NetUid::from(1u16);
         let alice = Sr25519Keyring::Alice;
@@ -2939,7 +2953,7 @@ fn execute_batched_orders_readable_signature_executes() {
         let order = VersionedOrder::V1(inner.clone());
         let id = order_id(&order);
 
-        let sig = alice.pair().sign(&readable_signed_bytes(&inner));
+        let sig = alice.pair().sign(&readable_signed_bytes(&inner, prefix));
         let signed = SignedOrder {
             order,
             signature: MultiSignature::Sr25519(sig).into(),

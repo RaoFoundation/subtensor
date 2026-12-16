@@ -17,6 +17,7 @@ import {
     fetchChainId,
     filterEvents,
     getOrderStatus,
+    LEGACY_READABLE_ORDER_PREFIX,
     orderId,
     registerLimitOrderTypes,
 } from "../../../../utils/limit-orders.js";
@@ -26,8 +27,10 @@ import {
 // form a hardware wallet (Ledger) displays field-by-field.  It exercises the
 // runtime's `verify_readable` path:
 //   signature.verify(b"<Bytes>" ++ utf8(render_order(order)) ++ b"</Bytes>", signer)
-// for BOTH an ed25519 signer (the hardware/Ledger case) and an sr25519 signer.
-// Both orders are relayed/submitted by Alice via execute_batched_orders.
+// for BOTH an ed25519 signer (the hardware/Ledger case) and an sr25519 signer,
+// with the canonical `Limit order` prefix, and once more with the legacy
+// `TAO.com order` prefix, which the runtime still accepts.
+// All orders are relayed/submitted by Alice via execute_batched_orders.
 
 describeSuite({
     id: "DEV_SUB_LIMIT_ORDERS_READABLE",
@@ -167,6 +170,48 @@ describeSuite({
                     await polkadotJs.query.system.account<AccountInfo>(srSigner.address)
                 ).data.free.toBigInt();
                 expect(taoBalanceAfter).toBeLessThan(taoBalanceBefore);
+            },
+        });
+
+        it({
+            id: "T03",
+            title: "LimitBuy still executes with a legacy 'TAO.com order' readable signature",
+            test: async () => {
+                const stakeBefore = await devGetAlphaStake(polkadotJs, srHotKey.address, srSigner.address, netuid);
+
+                // Different amount from T02 so the order id is new.
+                const signed = buildReadableSignedOrder(
+                    polkadotJs,
+                    {
+                        signer: srSigner,
+                        hotkey: srHotKey.address,
+                        netuid,
+                        orderType: "LimitBuy",
+                        amount: tao(50),
+                        limitPrice: FAR_FUTURE,
+                        expiry: FAR_FUTURE,
+                        feeRate: 0,
+                        feeRecipient: srSigner.address,
+                        chainId,
+                    },
+                    LEGACY_READABLE_ORDER_PREFIX
+                );
+
+                const {
+                    result: [attempt],
+                } = await context.createBlock([
+                    await polkadotJs.tx.limitOrders.executeBatchedOrders(netuid, [signed]).signAsync(alice, { era: 0 }),
+                ]);
+                expect(attempt.successful).toEqual(true);
+
+                const events = await polkadotJs.query.system.events();
+                expect(filterEvents(events, "OrderExecuted").length).toBe(1);
+
+                const id = orderId(polkadotJs, signed.order);
+                expect(await getOrderStatus(polkadotJs, id)).toBe("Fulfilled");
+
+                const stakeAfter = await devGetAlphaStake(polkadotJs, srHotKey.address, srSigner.address, netuid);
+                expect(stakeAfter).toBeGreaterThan(stakeBefore);
             },
         });
     },

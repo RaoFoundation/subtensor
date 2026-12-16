@@ -11,6 +11,7 @@ import {
     formatOrderAmount,
     formatOrderMessage,
     formatOrderMessageV2,
+    LEGACY_READABLE_ORDER_PREFIX,
 } from "../../../../utils/limit-orders.js";
 
 // Hardware test vector for the human-readable ("clear-signing") signing form.
@@ -274,7 +275,7 @@ describeSuite({
             id: "T01",
             title: "the TS formatter reproduces the message the device displayed and signed",
             test: () => {
-                const msg = formatOrderMessage(VECTOR_ORDER);
+                const msg = formatOrderMessage(VECTOR_ORDER, LEGACY_READABLE_ORDER_PREFIX);
                 expect(msg).toBe(ORDER_MESSAGE);
                 expect(bytes(msg)).toHaveLength(ORDER_MESSAGE_BYTE_LENGTH);
                 for (let i = 0; i < msg.length; i++) {
@@ -360,23 +361,27 @@ describeSuite({
 
                 // `api` is unused by the readable builder (the payload is rendered from
                 // the params, not from chain metadata), so no chain state is needed.
-                const signed = buildReadableSignedOrder(null, {
-                    signer,
-                    hotkey: BOB_SS58,
-                    netuid: 1,
-                    orderType: "LimitBuy",
-                    amount: 1_000n,
-                    limitPrice: 1_000_000_000n,
-                    expiry: 18_446_744_073_709_551_615n,
-                    feeRate: 0,
-                    feeRecipient: CHARLIE_SS58,
-                    chainId: 945n,
-                });
+                const signed = buildReadableSignedOrder(
+                    null,
+                    {
+                        signer,
+                        hotkey: BOB_SS58,
+                        netuid: 1,
+                        orderType: "LimitBuy",
+                        amount: 1_000n,
+                        limitPrice: 1_000_000_000n,
+                        expiry: 18_446_744_073_709_551_615n,
+                        feeRate: 0,
+                        feeRecipient: CHARLIE_SS58,
+                        chainId: 945n,
+                    },
+                    LEGACY_READABLE_ORDER_PREFIX
+                );
 
                 // The message the order renders to, the digest it hashes to, and the
                 // signature the helper produced must all match the frozen vector —
                 // i.e. our signing path is byte-for-byte the one a Ledger takes.
-                expect(formatOrderMessage(asV1(signed.order))).toBe(EXECUTABLE_MESSAGE);
+                expect(formatOrderMessage(asV1(signed.order), LEGACY_READABLE_ORDER_PREFIX)).toBe(EXECUTABLE_MESSAGE);
                 const payload = u8aWrapBytes(bytes(EXECUTABLE_MESSAGE));
                 expect(payload.length).toBeGreaterThan(LEDGER_MAX_SIGN_SIZE);
                 expect(u8aToHex(blake2AsU8a(payload, 256))).toBe(EXECUTABLE_DIGEST);
@@ -390,7 +395,7 @@ describeSuite({
             title: "the TS v2 formatter reproduces each captured device message",
             test: () => {
                 for (const vector of DEVICE_V2_VECTORS) {
-                    const msg = formatOrderMessageV2(vector.order);
+                    const msg = formatOrderMessageV2(vector.order, LEGACY_READABLE_ORDER_PREFIX);
                     expect(msg, vector.name).toBe(vector.message);
                     for (let i = 0; i < msg.length; i++) {
                         const code = msg.charCodeAt(i);
@@ -408,7 +413,9 @@ describeSuite({
             title: "every captured v2 payload is oversized and hashes to the pinned digest",
             test: () => {
                 for (const vector of DEVICE_V2_VECTORS) {
-                    const payload = u8aWrapBytes(bytes(formatOrderMessageV2(vector.order)));
+                    const payload = u8aWrapBytes(
+                        bytes(formatOrderMessageV2(vector.order, LEGACY_READABLE_ORDER_PREFIX))
+                    );
                     expect(payload.length, vector.name).toBe(vector.payloadLen);
                     expect(payload.length).toBeGreaterThan(LEDGER_MAX_SIGN_SIZE);
                     expect(u8aToHex(blake2AsU8a(payload, 256)), vector.name).toBe(vector.digest);
@@ -454,7 +461,7 @@ describeSuite({
                     },
                     has_linked_order: true,
                 };
-                const msg = formatOrderMessageV2(order);
+                const msg = formatOrderMessageV2(order, LEGACY_READABLE_ORDER_PREFIX);
                 expect(msg).toBe(DEFECT_CORRECTED_MESSAGE);
                 expect(msg).not.toBe(DEFECT_CLIENT_MESSAGE);
                 expect(msg.includes("0x0x")).toBe(false);

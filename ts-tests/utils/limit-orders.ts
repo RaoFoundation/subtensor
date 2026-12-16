@@ -304,6 +304,18 @@ function renderAccount(addr: string): string {
 }
 
 /**
+ * Leading words of the canonical human-readable order message. Mirrors
+ * `READABLE_ORDER_PREFIX` in `pallets/limit-orders/src/lib.rs`.
+ */
+export const READABLE_ORDER_PREFIX = "Limit order";
+
+/**
+ * Leading words of the legacy human-readable order message. The runtime still
+ * accepts signatures over it. Mirrors `LEGACY_READABLE_ORDER_PREFIX`.
+ */
+export const LEGACY_READABLE_ORDER_PREFIX = "TAO.com order";
+
+/**
  * Format the canonical human-readable ("clear-signing") message for an order.
  *
  * This is a PURE function of the order's V1 fields and MUST match the runtime's
@@ -313,12 +325,15 @@ function renderAccount(addr: string): string {
  *
  * Canonical form (single line, `, ` between fields):
  *
- *   TAO.com order v1: {LABEL} {amount} on subnet {netuid}, {PRICE_WORD} {limit_price},
+ *   Limit order v1: {LABEL} {amount} on subnet {netuid}, {PRICE_WORD} {limit_price},
  *   expiry {expiry}, hotkey {hotkey}, fee {fee_rate} to {fee_recipient},
  *   relayer {relayer}, max slippage {max_slippage}, chain {chain_id},
  *   partial fills {partial}, signer {signer}
+ *
+ * Pass `LEGACY_READABLE_ORDER_PREFIX` as `prefix` to build the legacy
+ * `TAO.com order v1: …` message instead.
  */
-export function formatOrderMessage(order: Order): string {
+export function formatOrderMessage(order: Order, prefix: string = READABLE_ORDER_PREFIX): string {
     const label =
         order.order_type === "LimitBuy" ? "Limit buy" : order.order_type === "TakeProfit" ? "Take-profit" : "Stop-loss";
 
@@ -336,7 +351,7 @@ export function formatOrderMessage(order: Order): string {
     }
 
     return (
-        `TAO.com order v1: ${label} ${order.amount.toString()} on subnet ${order.netuid.toString()}, ` +
+        `${prefix} v1: ${label} ${order.amount.toString()} on subnet ${order.netuid.toString()}, ` +
         `${priceWord} ${order.limit_price.toString()}, expiry ${order.expiry.toString()}, ` +
         `hotkey ${renderAccount(order.hotkey)}, ` +
         `fee ${order.fee_rate.toString()} to ${renderAccount(order.fee_recipient)}, ` +
@@ -374,7 +389,7 @@ export function formatOrderAmount(amount: OrderAmount): string {
  * v1 form except: version tag `v2`, amount via {@link formatOrderAmount}, and a
  * `, has-linked-order {true|false}` tail. v1 renders no tail on purpose.
  */
-export function formatOrderMessageV2(order: OrderV2): string {
+export function formatOrderMessageV2(order: OrderV2, prefix: string = READABLE_ORDER_PREFIX): string {
     const label =
         order.order_type === "LimitBuy" ? "Limit buy" : order.order_type === "TakeProfit" ? "Take-profit" : "Stop-loss";
 
@@ -392,7 +407,7 @@ export function formatOrderMessageV2(order: OrderV2): string {
     }
 
     return (
-        `TAO.com order v2: ${label} ${formatOrderAmount(order.amount)} on subnet ${order.netuid.toString()}, ` +
+        `${prefix} v2: ${label} ${formatOrderAmount(order.amount)} on subnet ${order.netuid.toString()}, ` +
         `${priceWord} ${order.limit_price.toString()}, expiry ${order.expiry.toString()}, ` +
         `hotkey ${renderAccount(order.hotkey)}, ` +
         `fee ${order.fee_rate.toString()} to ${renderAccount(order.fee_recipient)}, ` +
@@ -407,11 +422,15 @@ export function formatOrderMessageV2(order: OrderV2): string {
 /**
  * v2 counterpart of {@link buildReadableSignedOrder}.
  */
-export function buildReadableSignedOrderV2(api: any, params: OrderV2Params): SignedOrder {
+export function buildReadableSignedOrderV2(
+    api: any,
+    params: OrderV2Params,
+    prefix: string = READABLE_ORDER_PREFIX
+): SignedOrder {
     const versionedOrder = buildVersionedOrderV2(params);
     const v2 = asV2(versionedOrder);
 
-    const wrapped = u8aWrapBytes(stringToU8a(formatOrderMessageV2(v2)));
+    const wrapped = u8aWrapBytes(stringToU8a(formatOrderMessageV2(v2, prefix)));
     const signedBytes = wrapped.length > LEDGER_MAX_SIGN_SIZE ? blake2AsU8a(wrapped, 256) : wrapped;
     const sig = params.signer.sign(signedBytes);
 
@@ -448,12 +467,20 @@ export function buildReadableSignedOrderV2(api: any, params: OrderV2Params): Sig
  *
  * The signature scheme tag (`Sr25519` vs `Ed25519`) follows the signer's
  * keypair type, so the same helper works for both schemes.
+ *
+ * `prefix` defaults to the canonical `Limit order`; pass
+ * `LEGACY_READABLE_ORDER_PREFIX` to sign the legacy `TAO.com order` message.
  */
-export function buildReadableSignedOrder(api: any, params: OrderParams): SignedOrder {
+export function buildReadableSignedOrder(
+    api: any,
+    params: OrderParams,
+    prefix: string = READABLE_ORDER_PREFIX
+): SignedOrder {
     const versionedOrder = buildVersionedOrder(params);
 
-    // Render the canonical message, convert to UTF-8 bytes, then wrap.
-    const message = formatOrderMessage(asV1(versionedOrder));
+    // Render the message (canonical unless a legacy prefix is passed), convert
+    // to UTF-8 bytes, then wrap.
+    const message = formatOrderMessage(asV1(versionedOrder), prefix);
     const wrapped = u8aWrapBytes(stringToU8a(message));
     const signedBytes = wrapped.length > LEDGER_MAX_SIGN_SIZE ? blake2AsU8a(wrapped, 256) : wrapped;
     const sig = params.signer.sign(signedBytes);

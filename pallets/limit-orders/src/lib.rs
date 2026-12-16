@@ -52,6 +52,16 @@ impl<AccountId> OwnerAuthPolicy<AccountId> for () {
 /// hashed commitment as well (see `verify_readable`).
 pub const LEDGER_MAX_SIGN_SIZE: usize = 256;
 
+/// Prefix of the canonical human-readable ("clear-signing") order message, e.g.
+/// `Limit order v2: Limit buy …`. Clients should sign this form.
+pub const READABLE_ORDER_PREFIX: &str = "Limit order";
+
+/// Prefix of the legacy human-readable order message, e.g.
+/// `TAO.com order v2: Limit buy …`. The rest of the message is identical to the
+/// canonical form. Signatures over it are still accepted so orders (and Ledger
+/// signatures) produced by older clients keep executing.
+pub const LEGACY_READABLE_ORDER_PREFIX: &str = "TAO.com order";
+
 // ── Data structures ──────────────────────────────────────────────────────────
 
 /// Internal direction of a net pool trade. Used only for `GroupExecutionSummary`
@@ -942,7 +952,22 @@ pub mod pallet {
         /// The `none` vs `[]` distinction for the relayer field is deliberate and
         /// load-bearing: it prevents a signature produced for an "any relayer" order
         /// from being transplanted onto an "empty relayer list" order (or vice versa).
+        ///
+        /// Renders with the canonical [`READABLE_ORDER_PREFIX`] (`Limit order`). See
+        /// [`Self::render_order_legacy`] for the still-accepted `TAO.com order` form.
         pub(crate) fn render_order(order: &VersionedOrder<T::AccountId>) -> Vec<u8> {
+            Self::render_order_with_prefix(order, READABLE_ORDER_PREFIX)
+        }
+
+        /// The legacy readable message: byte-identical to [`Self::render_order`]
+        /// except that it starts with [`LEGACY_READABLE_ORDER_PREFIX`]
+        /// (`TAO.com order`). Kept so signatures made by older clients and devices
+        /// still verify.
+        pub(crate) fn render_order_legacy(order: &VersionedOrder<T::AccountId>) -> Vec<u8> {
+            Self::render_order_with_prefix(order, LEGACY_READABLE_ORDER_PREFIX)
+        }
+
+        fn render_order_with_prefix(order: &VersionedOrder<T::AccountId>, prefix: &str) -> Vec<u8> {
             let version = order.version_tag();
             let o = order.view();
 
@@ -989,11 +1014,12 @@ pub mod pallet {
             };
 
             let msg = format!(
-                "TAO.com order {version}: {label} {amount} on subnet {netuid}, \
+                "{prefix} {version}: {label} {amount} on subnet {netuid}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate} to {fee_recipient}, relayer {relayer}, \
 max slippage {max_slippage}, chain {chain_id}, \
 partial fills {partial}, signer {signer}{tail}",
+                prefix = prefix,
                 version = version,
                 label = label,
                 amount = o.amount.render(),
@@ -1034,21 +1060,38 @@ partial fills {partial}, signer {signer}{tail}",
         /// 47 bytes (`<Bytes>` + 32-byte hash + `</Bytes>`), and `verify_order` is not a
         /// Ledger form at all — it has no `<Bytes>…</Bytes>` envelope, which the device's
         /// `tx_raw_parse` requires, so a Ledger can never produce it.
+        ///
+        /// Two renderings are accepted: the canonical `Limit order …` message
+        /// ([`Self::render_order`]) is tried first, then the legacy `TAO.com order …`
+        /// message ([`Self::render_order_legacy`]). Both commit to exactly the same
+        /// fields, so accepting either cannot let a signature authorize different terms.
         pub(crate) fn verify_readable(signed_order: &SignedOrder<T::AccountId>) -> bool {
-            let msg = Self::render_order(&signed_order.order);
-            let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
+            if !matches!(
+                signed_order.signature,
+                OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
+            ) || !T::OwnerAuthPolicy::allows(signed_order.order.signer())
+            {
+                return false;
+            }
+            Self::verify_readable_message(signed_order, &Self::render_order(&signed_order.order))
+                || Self::verify_readable_message(
+                    signed_order,
+                    &Self::render_order_legacy(&signed_order.order),
+                )
+        }
+
+        /// Check `signed_order.signature` against one rendered readable message,
+        /// applying the `<Bytes>` envelope and Ledger's oversize-hash rule.
+        fn verify_readable_message(signed_order: &SignedOrder<T::AccountId>, msg: &[u8]) -> bool {
+            let payload = [b"<Bytes>".as_slice(), msg, b"</Bytes>".as_slice()].concat();
             let signed_bytes = if payload.len() > LEDGER_MAX_SIGN_SIZE {
                 sp_core::hashing::blake2_256(&payload).to_vec()
             } else {
                 payload
             };
-            matches!(
-                signed_order.signature,
-                OrderSignature::Sr25519(_) | OrderSignature::Ed25519(_)
-            ) && T::OwnerAuthPolicy::allows(signed_order.order.signer())
-                && signed_order
-                    .signature
-                    .verify(signed_bytes.as_slice(), signed_order.order.signer())
+            signed_order
+                .signature
+                .verify(signed_bytes.as_slice(), signed_order.order.signer())
         }
 
         /// Validates all execution preconditions for a signed order.
@@ -1094,8 +1137,9 @@ partial fills {partial}, signer {signer}{tail}",
             // and an order signed in the wrapped form falls through to a second verify.
             // The human-readable ("clear-signing") form is checked LAST: it is the least
             // common and involves the SS58/format rendering work, so it should only run
-            // on fall-through. Exercising all three verifications is the worst case the
-            // weights must account for.
+            // on fall-through. Within it, the canonical `Limit order` message is tried
+            // before the legacy `TAO.com order` one, so a legacy readable signature
+            // (four verifications) is the worst case the weights must account for.
             ensure!(
                 Self::verify_order(signed_order)
                     || Self::verify_wrapped(signed_order, order_id)

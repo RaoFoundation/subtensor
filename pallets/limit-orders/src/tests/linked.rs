@@ -70,7 +70,15 @@ fn v2_base(order_type: OrderType, amount: OrderAmount) -> OrderV2<AccountId> {
 }
 
 fn readable_signed_bytes(order: &VersionedOrder<AccountId>) -> Vec<u8> {
-    let msg = LimitOrders::render_order(order);
+    wrap_readable(LimitOrders::render_order(order))
+}
+
+/// Same as `readable_signed_bytes`, over the legacy `TAO.com order` message.
+fn legacy_readable_signed_bytes(order: &VersionedOrder<AccountId>) -> Vec<u8> {
+    wrap_readable(LimitOrders::render_order_legacy(order))
+}
+
+fn wrap_readable(msg: Vec<u8>) -> Vec<u8> {
     let payload = [
         b"<Bytes>".as_slice(),
         msg.as_slice(),
@@ -816,7 +824,9 @@ fn v2_readable_message_includes_link_fields() {
             has_linked_order: true,
         });
         let rendered = String::from_utf8(LimitOrders::render_order(&order)).unwrap();
-        assert!(rendered.starts_with("TAO.com order v2:"));
+        assert!(rendered.starts_with("Limit order v2:"));
+        let legacy = String::from_utf8(LimitOrders::render_order_legacy(&order)).unwrap();
+        assert!(legacy.starts_with("TAO.com order v2:"));
         assert!(rendered.contains(
             "250000000 ppb of order 0xabababababababababababababababababababababababababababababababab output"
         ));
@@ -843,7 +853,9 @@ fn v1_readable_message_unchanged() {
             partial_fills_enabled: false,
         });
         let rendered = String::from_utf8(LimitOrders::render_order(&v1)).unwrap();
-        assert!(rendered.starts_with("TAO.com order v1:"));
+        assert!(rendered.starts_with("Limit order v1:"));
+        let legacy = String::from_utf8(LimitOrders::render_order_legacy(&v1)).unwrap();
+        assert!(legacy.starts_with("TAO.com order v1:"));
         assert!(!rendered.contains("has-linked-order"));
         assert!(rendered.contains("Limit buy 1000 on subnet 1"));
     });
@@ -1523,6 +1535,54 @@ fn readable_signed_linked_order_executes() {
         let sig = AccountKeyring::Alice
             .pair()
             .sign(&readable_signed_bytes(&versioned));
+        let consumer = crate::SignedOrder {
+            order: versioned,
+            signature: crate::OrderSignature::Sr25519(sig),
+            partial_fill: None,
+        };
+
+        assert_ok!(LimitOrders::execute_orders(
+            RuntimeOrigin::signed(charlie()),
+            bounded(vec![consumer]),
+            true,
+        ));
+        assert_eq!(swap_buys(), vec![200]);
+    });
+}
+
+/// Backwards compatibility through the extrinsic: a linked v2 order signed over
+/// the legacy `TAO.com order v2` message still executes via `execute_orders`.
+#[test]
+fn legacy_readable_signed_linked_order_executes() {
+    new_test_ext().execute_with(|| {
+        setup_rotation_balances();
+
+        let provider = make_signed_v2_order(
+            AccountKeyring::Alice,
+            bob(),
+            netuid(),
+            OrderType::TakeProfit,
+            OrderAmount::Fixed(500),
+            0,
+            true,
+        );
+        let provider_id = order_id(&provider.order);
+        assert_ok!(LimitOrders::execute_orders(
+            RuntimeOrigin::signed(charlie()),
+            bounded(vec![provider]),
+            true,
+        ));
+
+        let versioned = VersionedOrder::V2(v2_base(
+            OrderType::LimitBuy,
+            OrderAmount::LinkedPercentage {
+                provider: provider_id,
+                pct: Perbill::from_percent(50),
+            },
+        ));
+        let sig = AccountKeyring::Alice
+            .pair()
+            .sign(&legacy_readable_signed_bytes(&versioned));
         let consumer = crate::SignedOrder {
             order: versioned,
             signature: crate::OrderSignature::Sr25519(sig),

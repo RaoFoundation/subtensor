@@ -8,6 +8,9 @@
 //! feeds it, the injectivity of the canonical message (a change to ANY order field
 //! must produce a different message and therefore break the original signature),
 //! and the deliberate `none` vs `[]` relayer-rendering distinction.
+//!
+//! The canonical message starts with `Limit order`; section G covers the legacy
+//! `TAO.com order` message, which must still verify.
 
 use frame_support::{
     BoundedVec, assert_noop, assert_ok,
@@ -168,7 +171,7 @@ fn expected_message(expected: ExpectedMessage<'_>) -> String {
         signer,
     } = expected;
     format!(
-        "TAO.com order v1: {label} {amount} on subnet {netuid_val}, \
+        "Limit order v1: {label} {amount} on subnet {netuid_val}, \
 {price_word} {limit_price}, expiry {expiry}, hotkey {hotkey}, \
 fee {fee_rate_ppb} to {fee_recipient}, relayer {relayer_str}, \
 max slippage {max_slippage_str}, chain {chain_id}, \
@@ -623,6 +626,218 @@ fn readable_ecdsa_signature_rejected() {
             !LimitOrders::<Test>::verify_readable(&signed),
             "ecdsa signature must not pass verify_readable"
         );
+        let price = MockSwap::current_alpha_price(netuid());
+        assert_noop!(
+            LimitOrders::<Test>::is_order_valid(&signed, id, 1_000_000, price, &bob()),
+            Error::<Test>::InvalidSignature
+        );
+    });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// G. Legacy `TAO.com order` readable format (backwards compatibility)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// The bytes an older client signs: the legacy `TAO.com order …` message in the
+/// `<Bytes>` envelope, hashed when oversized exactly like the canonical form.
+fn legacy_readable_signed_bytes(order: &VersionedOrder<AccountId>) -> Vec<u8> {
+    let msg = LimitOrders::<Test>::render_order_legacy(order);
+    let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
+    if payload.len() > crate::LEDGER_MAX_SIGN_SIZE {
+        sp_core::hashing::blake2_256(&payload).to_vec()
+    } else {
+        payload
+    }
+}
+
+fn make_legacy_readable_signed_order(
+    keyring: AccountKeyring,
+    order: Order<AccountId>,
+) -> crate::SignedOrder<AccountId> {
+    let versioned = VersionedOrder::V1(order);
+    let sig = keyring
+        .pair()
+        .sign(&legacy_readable_signed_bytes(&versioned));
+    crate::SignedOrder {
+        order: versioned,
+        signature: crate::OrderSignature::Sr25519(sig),
+        partial_fill: None,
+    }
+}
+
+/// `render_order` now leads with `Limit order`; the legacy rendering is the same
+/// message with only the prefix swapped back to `TAO.com order`.
+#[test]
+fn canonical_prefix_is_limit_order_and_legacy_differs_only_by_prefix() {
+    new_test_ext().execute_with(|| {
+        let orders = [
+            VersionedOrder::V1(base_buy_order()),
+            VersionedOrder::V1(Order {
+                order_type: OrderType::StopLoss,
+                max_slippage: Some(Perbill::from_percent(1)),
+                relayer: Some(BoundedVec::try_from(vec![bob(), charlie()]).unwrap()),
+                ..base_buy_order()
+            }),
+        ];
+        for order in orders {
+            let canonical = String::from_utf8(LimitOrders::<Test>::render_order(&order)).unwrap();
+            let legacy =
+                String::from_utf8(LimitOrders::<Test>::render_order_legacy(&order)).unwrap();
+            assert!(canonical.starts_with("Limit order v1: "), "{canonical}");
+            assert!(legacy.starts_with("TAO.com order v1: "), "{legacy}");
+            assert_eq!(
+                canonical.strip_prefix("Limit order"),
+                legacy.strip_prefix("TAO.com order"),
+                "legacy and canonical messages must commit to identical fields"
+            );
+            assert_all_printable_ascii(legacy.as_bytes());
+        }
+    });
+}
+
+/// Golden vector for the legacy message, independently reconstructed — pins the
+/// exact `TAO.com order v1` bytes older clients sign.
+#[test]
+fn render_order_legacy_golden_limit_buy() {
+    new_test_ext().execute_with(|| {
+        let expected = expected_message(ExpectedMessage {
+            label: "Limit buy",
+            price_word: "limit price",
+            amount: 1_000,
+            netuid_val: u16::from(netuid()),
+            limit_price: u64::MAX,
+            expiry: u64::MAX,
+            hotkey: &bob(),
+            fee_rate_ppb: 0,
+            fee_recipient: &fee_recipient(),
+            relayer_str: "none",
+            max_slippage_str: "none",
+            chain_id: 945,
+            partial: false,
+            signer: &alice(),
+        })
+        .replacen("Limit order v1:", "TAO.com order v1:", 1);
+        let rendered =
+            LimitOrders::<Test>::render_order_legacy(&VersionedOrder::V1(base_buy_order()));
+        assert_eq!(String::from_utf8(rendered).unwrap(), expected);
+    });
+}
+
+#[test]
+fn is_order_valid_accepts_legacy_readable_sr25519_signature() {
+    new_test_ext().execute_with(|| {
+        MockTime::set(1_000_000);
+        MockSwap::set_price(1.0);
+
+        let signed = make_legacy_readable_signed_order(AccountKeyring::Alice, base_buy_order());
+        let id = LimitOrders::<Test>::derive_order_id(&signed.order);
+
+        assert!(
+            LimitOrders::<Test>::verify_readable(&signed),
+            "a signature over the legacy TAO.com order message must still pass verify_readable"
+        );
+        let price = MockSwap::current_alpha_price(netuid());
+        assert_ok!(LimitOrders::<Test>::is_order_valid(
+            &signed,
+            id,
+            1_000_000,
+            price,
+            &bob()
+        ));
+    });
+}
+
+#[test]
+fn is_order_valid_accepts_legacy_readable_ed25519_signature() {
+    new_test_ext().execute_with(|| {
+        MockTime::set(1_000_000);
+        MockSwap::set_price(1.0);
+
+        let ed_pair = sp_core::ed25519::Pair::from_legacy_string("//Alice", None);
+        let order = Order {
+            signer: AccountId::from(ed_pair.public()),
+            ..base_buy_order()
+        };
+        let versioned = VersionedOrder::V1(order);
+        let signed = crate::SignedOrder {
+            signature: crate::OrderSignature::Ed25519(
+                ed_pair.sign(&legacy_readable_signed_bytes(&versioned)),
+            ),
+            order: versioned,
+            partial_fill: None,
+        };
+        let id = LimitOrders::<Test>::derive_order_id(&signed.order);
+
+        assert!(LimitOrders::<Test>::verify_readable(&signed));
+        let price = MockSwap::current_alpha_price(netuid());
+        assert_ok!(LimitOrders::<Test>::is_order_valid(
+            &signed,
+            id,
+            1_000_000,
+            price,
+            &bob()
+        ));
+    });
+}
+
+/// A legacy signature still commits to every field: moving it onto a changed
+/// order is rejected, just as for the canonical form.
+#[test]
+fn legacy_readable_signature_transplant_rejected() {
+    new_test_ext().execute_with(|| {
+        MockTime::set(1_000_000);
+        MockSwap::set_price(1.0);
+
+        let signed_base =
+            make_legacy_readable_signed_order(AccountKeyring::Alice, base_buy_order());
+        let mutated = VersionedOrder::V1(Order {
+            amount: 2_000,
+            ..base_buy_order()
+        });
+        let id = LimitOrders::<Test>::derive_order_id(&mutated);
+        let signed = crate::SignedOrder {
+            order: mutated,
+            signature: signed_base.signature,
+            partial_fill: None,
+        };
+
+        assert!(!LimitOrders::<Test>::verify_readable(&signed));
+        let price = MockSwap::current_alpha_price(netuid());
+        assert_noop!(
+            LimitOrders::<Test>::is_order_valid(&signed, id, 1_000_000, price, &bob()),
+            Error::<Test>::InvalidSignature
+        );
+    });
+}
+
+/// Only the two known prefixes are accepted: a signature over the same fields
+/// under any other prefix is rejected.
+#[test]
+fn readable_signature_with_unknown_prefix_rejected() {
+    new_test_ext().execute_with(|| {
+        MockTime::set(1_000_000);
+        MockSwap::set_price(1.0);
+
+        let versioned = VersionedOrder::V1(base_buy_order());
+        let canonical = String::from_utf8(LimitOrders::<Test>::render_order(&versioned)).unwrap();
+        let bogus = canonical.replacen("Limit order", "Some other order", 1);
+        let payload = [
+            b"<Bytes>".as_slice(),
+            bogus.as_bytes(),
+            b"</Bytes>".as_slice(),
+        ]
+        .concat();
+        let sig = AccountKeyring::Alice
+            .pair()
+            .sign(&sp_core::hashing::blake2_256(&payload));
+        let signed = crate::SignedOrder {
+            order: versioned,
+            signature: crate::OrderSignature::Sr25519(sig),
+            partial_fill: None,
+        };
+        let id = LimitOrders::<Test>::derive_order_id(&signed.order);
+
+        assert!(!LimitOrders::<Test>::verify_readable(&signed));
         let price = MockSwap::current_alpha_price(netuid());
         assert_noop!(
             LimitOrders::<Test>::is_order_valid(&signed, id, 1_000_000, price, &bob()),

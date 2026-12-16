@@ -18,8 +18,13 @@
 //! `pair.sign()` applies a length rule for ecdsa only — so on this path the device
 //! hashes and a software signer does not.
 //!
+//! Every vector here was captured with the **legacy** `TAO.com order` prefix, so the
+//! rendering checks use `render_order_legacy`, and the recorded signatures passing
+//! `verify_readable` is the hardware proof that the legacy format is still accepted
+//! now that the canonical prefix is `Limit order`.
+//!
 //! Two things are pinned here:
-//!   1. `render_order` produces byte-for-byte the message the device displayed and
+//!   1. `render_order_legacy` produces byte-for-byte the message the device displayed and
 //!      signed, and its wrapped payload hashes to the digest the device signed over.
 //!   2. That digest, not the payload, is what the recorded device signature verifies
 //!      against — on real hardware.
@@ -182,7 +187,8 @@ fn render_order_matches_the_device_displayed_message() {
             "the vector was captured at SS58 prefix 42"
         );
 
-        let rendered = LimitOrders::<Test>::render_order(&VersionedOrder::V1(vector_order()));
+        let rendered =
+            LimitOrders::<Test>::render_order_legacy(&VersionedOrder::V1(vector_order()));
         assert_eq!(
             String::from_utf8(rendered.clone()).unwrap(),
             ORDER_MESSAGE,
@@ -205,7 +211,7 @@ fn render_order_matches_the_device_displayed_message() {
 fn wrapped_payload_is_oversized_and_hashes_to_the_signed_digest() {
     new_test_ext().execute_with(|| {
         let from_render = {
-            let msg = LimitOrders::<Test>::render_order(&VersionedOrder::V1(vector_order()));
+            let msg = LimitOrders::<Test>::render_order_legacy(&VersionedOrder::V1(vector_order()));
             wrap(&msg)
         };
         assert_eq!(from_render, wrapped_payload());
@@ -364,8 +370,9 @@ fn executable_vector_order() -> Order<AccountId> {
 #[test]
 fn executable_vector_is_the_seeds_signature_over_the_rendered_message() {
     new_test_ext().execute_with(|| {
-        let rendered =
-            LimitOrders::<Test>::render_order(&VersionedOrder::V1(executable_vector_order()));
+        let rendered = LimitOrders::<Test>::render_order_legacy(&VersionedOrder::V1(
+            executable_vector_order(),
+        ));
         assert_eq!(
             String::from_utf8(rendered.clone()).unwrap(),
             EXECUTABLE_MESSAGE,
@@ -730,7 +737,8 @@ fn device_v2_render_order_matches_each_captured_message() {
         );
 
         for vector in device_v2_vectors() {
-            let rendered = LimitOrders::<Test>::render_order(&VersionedOrder::V2((vector.order)()));
+            let rendered =
+                LimitOrders::<Test>::render_order_legacy(&VersionedOrder::V2((vector.order)()));
             assert_eq!(
                 String::from_utf8(rendered.clone()).unwrap(),
                 vector.message,
@@ -755,7 +763,8 @@ fn device_v2_render_order_matches_each_captured_message() {
 fn device_v2_payloads_are_all_oversized_and_hash_to_the_captured_digests() {
     new_test_ext().execute_with(|| {
         for vector in device_v2_vectors() {
-            let rendered = LimitOrders::<Test>::render_order(&VersionedOrder::V2((vector.order)()));
+            let rendered =
+                LimitOrders::<Test>::render_order_legacy(&VersionedOrder::V2((vector.order)()));
             let payload = wrap(&rendered);
             assert_eq!(
                 payload.len(),
@@ -908,9 +917,9 @@ fn defect_order() -> OrderV2<AccountId> {
 #[test]
 fn defect_rendering_is_unreachable_from_an_h256_provider() {
     new_test_ext().execute_with(|| {
-        let rendered = String::from_utf8(LimitOrders::<Test>::render_order(&VersionedOrder::V2(
-            defect_order(),
-        )))
+        let rendered = String::from_utf8(LimitOrders::<Test>::render_order_legacy(
+            &VersionedOrder::V2(defect_order()),
+        ))
         .unwrap();
 
         assert_eq!(

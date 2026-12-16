@@ -17,20 +17,22 @@ use crate::{Call, Config, Pallet};
 /// The key identified by `public` must already be registered in the keystore
 /// (e.g. via `sp_io::crypto::sr25519_generate`) before calling this.
 ///
-/// The order is signed in the **human-readable ("clear-signing") form** on
-/// purpose: it is the worst case for `is_order_valid`, which tries
-/// `verify_order` (raw) and `verify_wrapped` (hash) first and only succeeds on
-/// the final `verify_readable`. Signing this form forces all three signature
-/// verifications to run, so the measured weight reflects the true worst case.
+/// The order is signed in the **legacy human-readable ("clear-signing") form**
+/// (`TAO.com order …`) on purpose: it is the worst case for `is_order_valid`,
+/// which tries `verify_order` (raw) and `verify_wrapped` (hash) first, then
+/// `verify_readable`, which checks the canonical `Limit order …` message before
+/// falling back to the legacy one. Signing the legacy form forces all four
+/// signature verifications (and both renderings) to run, so the measured weight
+/// reflects the true worst case.
 fn sign_order<T: crate::Config>(
     public: sp_core::sr25519::Public,
     order: &crate::VersionedOrder<T::AccountId>,
 ) -> crate::SignedOrder<T::AccountId> {
     // Mirror the on-chain check in `verify_readable`: the signed message is the
-    // `<Bytes>…</Bytes>`-wrapped canonical readable rendering of the order, hashed
+    // `<Bytes>…</Bytes>`-wrapped legacy readable rendering of the order, hashed
     // when it exceeds Ledger's raw-signing limit (which it always does in practice)
     // exactly as the device does before signing.
-    let msg = crate::pallet::Pallet::<T>::render_order(order);
+    let msg = crate::pallet::Pallet::<T>::render_order_legacy(order);
     let payload = [b"<Bytes>".as_slice(), &msg, b"</Bytes>".as_slice()].concat();
     let signed_bytes = if payload.len() > crate::LEDGER_MAX_SIGN_SIZE {
         sp_core::hashing::blake2_256(&payload).to_vec()
