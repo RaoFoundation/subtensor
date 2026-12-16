@@ -176,11 +176,11 @@ fn the_interest_is_on_the_lifted_tao_and_the_price_sets_the_alpha_it_costs() {
 }
 
 #[test]
-fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
+fn each_side_applies_its_own_rate_inputs_independently() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         let mut short = LendingParamsStore::<Test>::get();
-        short.apr_bps = 1_800;
+        short.apr_bps = 1_800; // retained for storage; shorts ignore it
         short.rate_cap_bps = 2_000;
         assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), short));
         assert_ok!(Lending::set_long_params(
@@ -195,10 +195,13 @@ fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
             let market = Lending::market_view(netuid).unwrap();
             (market.base_rate_bps, market.long_base_rate_bps)
         };
-        // Below the APRs, then above each APR and above the short cap.
+        // Shorts: measured yield capped at the short rate_cap. Longs: APR floor / root yield.
+        set_measured_yield(netuid, 0);
         set_root_proportion(netuid, 0.0);
-        assert_eq!(rates(), (1_800, 3_000));
-        set_root_proportion(netuid, 0.10);
+        assert_eq!(rates(), (0, 3_000));
+        set_measured_yield(netuid, 1_500);
+        assert_eq!(rates(), (1_500, 3_000));
+        set_measured_yield(netuid, 5_000);
         assert_eq!(rates(), (2_000, 3_000));
         set_root_proportion(netuid, 0.16);
         assert_eq!(rates(), (2_000, 3_200));
@@ -210,7 +213,7 @@ fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
         short.rate_cap_bps = 5_000;
         assert_ok!(Lending::set_lending_params(RuntimeOrigin::root(), short));
         assert_eq!(crate::LongParamsStore::<Test>::get(), long_before);
-        assert_eq!(rates(), (4_000, 3_200));
+        assert_eq!(rates(), (5_000, 3_200));
         assert_ok!(Lending::set_long_params(
             RuntimeOrigin::root(),
             crate::params::LongParams {
@@ -220,7 +223,7 @@ fn each_side_applies_its_own_apr_and_cap_to_the_same_subnet_yield() {
             }
         ));
         assert_eq!(LendingParamsStore::<Test>::get().apr_bps, 4_000);
-        assert_eq!(rates(), (4_000, 1_800));
+        assert_eq!(rates(), (5_000, 1_800));
         assert_invariants();
     });
 }
@@ -305,16 +308,20 @@ fn the_rate_is_capped() {
 fn the_base_rate_follows_twice_the_root_proportion_block_by_block() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
+        // Shorts use measured yield (seeded constant); this test is about the long side's
+        // root-proportion model, which is unchanged.
+        set_measured_yield(netuid, 1_800);
         open_standard_long(alice(), netuid);
-        // For 600 blocks the subnet has a root proportion of 12.83%: the yield is 25.66%
-        // and is the base rate of both sides.
+        // For 600 blocks the subnet has a root proportion of 12.83%: long yield is 25.66%.
         run_lending_to(1_000);
         let market = || Lending::market_view(netuid).unwrap();
         set_root_proportion(netuid, 0.1283);
-        let high = market().base_rate_bps;
-        assert_eq!(market().long_base_rate_bps, high);
-        assert_eq!(market().staker_yield_bps, 2_566);
+        let high = market().long_base_rate_bps;
+        assert_eq!(market().long_staker_yield_bps, 2_566);
         assert_eq!(high, 2_566);
+        // Short base stays on measured yield, not root proportion.
+        assert_eq!(market().staker_yield_bps, 1_800);
+        assert_eq!(market().base_rate_bps, 1_800);
         run_lending_to(1_600);
         set_root_proportion(netuid, 0.0);
         assert_eq!(market().base_rate_bps, 1_800);
@@ -1127,9 +1134,9 @@ fn property_every_long_charge_sells_what_pays_the_model_amount_and_burns_it() {
     }
 }
 
-// A fresh chain caps the long rate at 200%, the short cap: a staker yield above the 18% long
-// APR passes through to longs up to that cap, exactly as it does to shorts. Before the
-// change a long was held at 18% whatever the yield.
+// A fresh chain caps the long rate at 200% (the shared launch short cap). A staker yield
+// above the 18% long APR passes through to longs up to that cap. Shorts use measured yield
+// instead of root proportion, with no APR floor.
 #[test]
 fn a_fresh_chain_caps_the_long_rate_at_the_short_cap_and_passes_a_high_yield_through() {
     new_test_ext().execute_with(|| {
@@ -1143,6 +1150,8 @@ fn a_fresh_chain_caps_the_long_rate_at_the_short_cap_and_passes_a_high_yield_thr
         // Both sides at their launch parameters.
         crate::LongParamsStore::<Test>::put(fresh.clone());
         LendingParamsStore::<Test>::put(crate::params::LendingParams::default());
+        // Clear the helper's measured-yield seed so shorts start at 0 here.
+        set_measured_yield(netuid, 0);
         let rates = || {
             let market = Lending::market_view(netuid).unwrap();
             (
@@ -1152,25 +1161,30 @@ fn a_fresh_chain_caps_the_long_rate_at_the_short_cap_and_passes_a_high_yield_thr
             )
         };
         set_root_proportion(netuid, 0.0);
-        assert_eq!(rates(), (0, 1_800, 1_800));
-        // 25.66%, 100% and 180% a year: above the 18% APR, each is the rate of both sides.
+        // Shorts: measured 0 → base 0 (no APR floor). Longs: 18% APR floor.
+        assert_eq!(rates(), (0, 0, 1_800));
+        // 25.66%, 100% and 180% a year: above the 18% APR, each is the long rate. Shorts
+        // stay on measured yield (still 0).
         for (proportion, expected) in [(0.1283, 2_566), (0.5, 10_000), (0.9, 18_000)] {
             set_root_proportion(netuid, proportion);
             let (yield_bps, short_rate, long_rate) = rates();
+            assert_eq!((yield_bps, short_rate), (0, 0), "{proportion}");
             assert!(
-                yield_bps.abs_diff(expected) <= 1,
-                "{proportion}: {yield_bps}"
+                long_rate.abs_diff(expected) <= 1,
+                "{proportion}: {long_rate}"
             );
-            assert_eq!((short_rate, long_rate), (yield_bps, yield_bps));
-            assert_eq!(Lending::long_base_rate_bps(netuid), yield_bps);
+            assert_eq!(Lending::long_base_rate_bps(netuid), long_rate);
         }
-        // The cap still binds: under a lower long cap the long rate stops there and the
-        // short rate does not.
+        // The long cap still binds under a lower long cap; shorts stay on measured yield.
         crate::LongParamsStore::<Test>::put(crate::params::LongParams {
             rate_cap_bps: 5_000,
             ..fresh
         });
         let (yield_bps, short_rate, long_rate) = rates();
-        assert_eq!((short_rate, long_rate), (yield_bps, 5_000));
+        assert_eq!((yield_bps, short_rate, long_rate), (0, 0, 5_000));
+        // High measured yield lifts shorts to the short cap; longs stay at their own cap.
+        set_measured_yield(netuid, 18_000);
+        let (yield_bps, short_rate, long_rate) = rates();
+        assert_eq!((yield_bps, short_rate, long_rate), (18_000, 18_000, 5_000));
     });
 }

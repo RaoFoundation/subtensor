@@ -261,7 +261,7 @@ fn ends() -> Vec<(Side, U256)> {
     lending_events()
         .into_iter()
         .filter_map(|event| match event {
-            Event::ShortExpired { who, .. } | Event::ShortOverdue { who, .. } => {
+            Event::ShortExpired { who, .. } | Event::ShortDefaulted { who, .. } => {
                 Some((Side::Short, who))
             }
             Event::LongExpired { who, .. } => Some((Side::Long, who)),

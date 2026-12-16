@@ -319,6 +319,78 @@ fn a_partial_repayment_lowers_the_base_pro_rata() {
     );
 }
 
+/// A v7 short with `interest_base: None` encodes eight bytes shorter than
+/// `PositionV7::max_encoded_len` (the `Option` tag alone). The migration must still drop
+/// its overdue field; matching only the max length left those rows undecodable on
+/// try-runtime against a live testnet at storage version 7.
+#[test]
+fn a_v7_short_with_no_frozen_base_loses_its_overdue_flag() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let current = position(alice(), netuid).unwrap();
+        let accrual = Accrual {
+            seen: current.accrual.seen,
+            remainder: 7,
+            due: 3,
+        };
+        let proceeds = 99 * RAO;
+        let lifted = 120 * RAO;
+        // Raw v7 bytes with `interest_base: None` (length MEL − 8) and overdue set.
+        let v7_none = (
+            Q,
+            proceeds,
+            COLLATERAL,
+            5u64,
+            accrual,
+            1_799u64,
+            true,
+            ShortKind::Lift,
+            lifted,
+            Option::<u64>::None,
+        )
+            .encode();
+        assert_eq!(
+            v7_none.len(),
+            crate::migrations::position_v7_none_encoded_len_for_test::<u64>()
+        );
+        let key = Positions::<Test>::hashed_key_for(netuid, bob());
+        unhashed::put_raw(&key, &v7_none);
+        ShortProceedsTotal::<Test>::mutate(netuid, |total| *total += proceeds);
+        ShortLiftTotal::<Test>::mutate(netuid, |total| *total += lifted);
+        crate::SyntheticOutstanding::<Test>::mutate(netuid, |total| *total += Q);
+        ShortCapPrincipalTotal::<Test>::remove(netuid);
+        StorageVersion::new(7).put::<Lending>();
+
+        #[cfg(feature = "try-runtime")]
+        let before = crate::migrations::before::<Test>();
+        Lending::on_runtime_upgrade();
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(crate::migrations::ensure_initialized::<Test>(before));
+
+        let migrated = position(bob(), netuid).unwrap();
+        assert_eq!(
+            migrated,
+            Position {
+                q: Q,
+                proceeds,
+                collateral: COLLATERAL,
+                opened_at: 5,
+                accrual,
+                charge_by: 1_799,
+                kind: ShortKind::Lift,
+                lifted_tao: lifted,
+                interest_base: None,
+            }
+        );
+        assert_eq!(
+            StorageVersion::get::<Lending>(),
+            StorageVersion::new(crate::migrations::VERSION)
+        );
+        assert_eq!(position(alice(), netuid), Some(current));
+    });
+}
+
 /// A short stored before the frozen base (the v3-v5 layout) is migrated with no base: it
 /// keeps accruing on its proceeds, and the cap counts its proceeds. A second run changes
 /// nothing.
@@ -373,7 +445,6 @@ fn a_short_of_the_old_layout_keeps_its_proceeds_based_interest() {
                 opened_at: 5,
                 accrual,
                 charge_by: 1_799,
-                overdue: false,
                 kind: ShortKind::Lift,
                 lifted_tao: lifted,
                 interest_base: None,
@@ -576,10 +647,11 @@ fn cap_totals_stay_consistent_across_expiry_default_and_dissolution() {
     });
 }
 
-/// Overdue interest after a sandwich still charges the rate cap on the frozen floor, not
-/// on the crushed proceeds.
+/// Force-settle at end after a sandwich removes the short in that block. Interest of the
+/// end stretch is on the frozen floor (far above the crushed proceeds), then the default
+/// runs and no position remains for later charges.
 #[test]
-fn overdue_interest_of_a_sandwiched_short_is_on_its_floor() {
+fn force_settle_of_a_sandwiched_short_charges_interest_on_its_floor() {
     new_test_ext().execute_with(|| {
         let netuid = sandwich_subnet(ShortKind::Mint, true);
         dump_now(netuid);
@@ -587,34 +659,50 @@ fn overdue_interest_of_a_sandwiched_short_is_on_its_floor() {
         let opened = position(bob(), netuid).unwrap();
         let base = opened.opening_tao();
         assert!(base > opened.proceeds * 50);
-        // Shorten the duration and pump the price so the chain close fails: the short
-        // becomes overdue and then accrues at the rate cap on the frozen base.
         set_duration(7_200);
         set_spot(netuid, 10.0);
-        run_lending_to(Lending::ends_from(
-            crate::types::Side::Short,
-            opened.opened_at,
-        ));
-        let overdue = position(bob(), netuid).expect("underwater expiry leaves the short open");
-        assert!(overdue.overdue);
-        assert_eq!(overdue.interest_base, Some(base));
-        let at = short_charge_block(bob(), netuid);
-        let blocks = at - System::block_number();
-        let before_c = overdue.collateral;
-        run_lending_to(at);
-        let after = position(bob(), netuid).expect("overdue short survives its charge");
-        assert_eq!(after.interest_base, Some(base));
-        let burned = before_c.saturating_sub(after.collateral);
-        // Cap rate 20_000 bps on the floor for `blocks`.
-        let on_floor = u128::from(base) * 20_000 * u128::from(blocks) / (10_000 * u128::from(YEAR));
-        let on_proceeds =
-            u128::from(opened.proceeds) * 20_000 * u128::from(blocks) / (10_000 * u128::from(YEAR));
+        let end = Lending::ends_from(crate::types::Side::Short, opened.opened_at);
+        run_lending_to(end.saturating_sub(1));
+        let before = position(bob(), netuid).expect("short still open before its end");
+        assert_eq!(before.interest_base, Some(base));
+        let seen = before.accrual.seen;
+        System::reset_events();
+        run_lending_to(end);
+        assert!(position(bob(), netuid).is_none());
+        let interest = lending_events()
+            .into_iter()
+            .find_map(|event| match event {
+                crate::Event::InterestCharged { who, tao, .. } if who == bob() => Some(tao),
+                _ => None,
+            })
+            .expect("force settle charges interest first");
         assert!(
-            u128::from(burned) + u128::from(after.accrual.due) >= on_floor.saturating_sub(2),
-            "burned {burned} + due {}, expected at least {on_floor}",
-            after.accrual.due
+            lending_events()
+                .iter()
+                .any(|e| matches!(e, crate::Event::ShortDefaulted { who, .. } if *who == bob()))
         );
-        assert!(u128::from(burned) + u128::from(after.accrual.due) > on_proceeds * 50);
+        // Rebuild the window the end accrued over from the debt index left after the end
+        // (the subnet may have dropped it if this was its last short).
+        let price = Lending::short_interest_price(netuid);
+        let mut sums = seen;
+        // At least the end block itself; a lower bound on floor interest for one block.
+        sums.step(2_000, 20_000, 1, price);
+        let on_floor = accrue(
+            base,
+            before.q,
+            before.holdings(),
+            &sums.since(&seen),
+            before.accrual.remainder,
+        );
+        let on_proceeds = accrue(
+            opened.proceeds,
+            before.q,
+            before.holdings(),
+            &sums.since(&seen),
+            before.accrual.remainder,
+        );
+        assert!(interest >= on_floor.owed.min(before.collateral).saturating_sub(2));
+        assert!(on_floor.owed > on_proceeds.owed.saturating_mul(50));
         assert_invariants();
     });
 }

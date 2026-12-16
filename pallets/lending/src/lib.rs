@@ -54,14 +54,16 @@
 //! the live pool from `pallet_subtensor`, and trades through its swap, so every quote and
 //! every execution uses the one curve the chain trades on.
 //!
-//! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
-//!   below;
+//! - [`positions`]: `open_short`, `open_short_with_root_stake`, `close_short` and the
+//!   buy-back they share with the paths below;
+//! - [`root_collateral`]: the root-stake lock that is the collateral of a short opened with
+//!   `open_short_with_root_stake`;
 //! - [`longs`]: `open_long`, `close_long`, the interest of a long and its default;
 //! - [`buy_longs`]: `open_buy_long`, `close_buy_long` and the default of a buying long;
 //! - [`interest`]: the debt index interest accrues on, the charges of a block and the
 //!   default of a short;
-//! - [`expiry`]: the ends of a block, the chain's full close of a short, the overdue short
-//!   it could not close, and the end of a long;
+//! - [`expiry`]: the ends of a block, the chain's full close of a short or its force settle
+//!   when the close cannot fill, and the end of a long;
 //! - [`schedule`]: the windows of the charges and of the ends, the coin that decides the
 //!   block a position fires at, and the walk that finds the positions that fire;
 //! - [`dissolution`]: the settlement of a dissolved subnet's positions;
@@ -90,6 +92,7 @@ pub mod migrations;
 pub mod params;
 pub mod pool;
 pub mod positions;
+pub mod root_collateral;
 pub mod schedule;
 pub mod types;
 pub mod views;
@@ -132,7 +135,9 @@ pub mod pallet {
         params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
-        types::{BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, Side},
+        types::{
+            BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, ShortRootLock, Side,
+        },
     };
 
     /// Storage layout version.
@@ -194,9 +199,12 @@ pub mod pallet {
         2
     }
 
-    /// Short-side multiplier `X_short` on root proportion for the short staker yield:
-    /// `y_short = X_short × root_proportion` (in bps). Default 2. Set by root with
-    /// `set_short_yield_per_root_proportion`.
+    /// Short-side multiplier `X_short` on root proportion. Default 2. After the
+    /// measured-yield change (2026-12-16) shorts use the EMA of nominator
+    /// dividends when stored; when [`pallet_subtensor::SubnetStakerYieldBps`] is
+    /// absent this value still seeds the short yield as `X_short × root_proportion`
+    /// (and the first EMA sample blends from `2 × root_proportion`). Set by root
+    /// with `set_short_yield_per_root_proportion`.
     #[pallet::storage]
     pub type ShortYieldPerRootProportion<T: Config> =
         StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;
@@ -235,6 +243,33 @@ pub mod pallet {
         <T as frame_system::Config>::AccountId,
         Position<BlockNumberFor<T>>,
         OptionQuery,
+    >;
+
+    /// The root-stake lock backing the collateral `C` of a short, by subnet and holder.
+    /// Present exactly while the short, opened with `open_short_with_root_stake`, has
+    /// locked stake left; its `locked` is the short's `C`, and its custody holds `P + L`.
+    #[pallet::storage]
+    pub type ShortRootCollateral<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        ShortRootLock<<T as frame_system::Config>::AccountId>,
+        OptionQuery,
+    >;
+
+    /// The sum of `ShortRootCollateral.locked` per `(coldkey, hotkey)` over all subnets:
+    /// what the unstake, move, transfer and lock guards of `pallet_subtensor` read.
+    #[pallet::storage]
+    pub type RootStakeLockedTotal<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        u64,
+        ValueQuery,
     >;
 
     /// Every open long, by subnet and holder: one per coldkey per subnet. Keyed by the
@@ -310,9 +345,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortSlowPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
-    /// Minted alpha that defaulted minted shorts could not buy back, in rao. It stays in the
-    /// subnet's alpha issuance and is never burned. A lift-funded short adds nothing: it
-    /// minted nothing.
+    /// Minted alpha that defaulted minted shorts could not buy back and that the chain
+    /// could not burn from the subnet's alpha reserve (the reserve floor), in rao. It
+    /// stays in the subnet's alpha issuance. A lift-funded short adds nothing: it minted
+    /// nothing. When the reserve can take the residual, that alpha is burned from
+    /// `SubnetAlphaIn` at settlement and never lands here.
     #[pallet::storage]
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -378,8 +415,8 @@ pub mod pallet {
     /// interest charge and the window of its end. Every open position of a live subnet
     /// has one entry of the charge lane, in the window that ends at its `charge_by`, and
     /// one entry of the end lane of its side, in the set of its opening block, until the
-    /// chain has tried to end it: an overdue short and a long whose end was refused have
-    /// none, and their charges try again.
+    /// chain has ended it. A long whose end was refused has no end entry, and its charges
+    /// try its default again.
     ///
     /// The keys are stored as they are, so the map iterates a lane by window and a window
     /// by ticket: the place of the position on the circle for that window. The hook reads
@@ -454,13 +491,16 @@ pub mod pallet {
             tao: u64,
             rate_bps: u32,
         },
-        /// A short defaulted at a scheduled charge that left its collateral at zero with
-        /// interest still due. Its proceeds bought `alpha_bought` back for `tao_spent`, with
-        /// no swap fee; the alpha was burned, and `residual_alpha` moved to
-        /// `ResidualAlpha`. `tao_to_pool` is locked TAO the buy-back did not spend and that
-        /// went into the pool with no alpha out: what was left after all of `q` was bought
-        /// back, or all of it if the pool did not take the buy. A default refunds nothing
-        /// to the holder.
+        /// A short defaulted: at a scheduled charge that left its collateral at zero with
+        /// interest still due, or at its end block when the chain could not close it in
+        /// full. Its proceeds and remaining collateral bought `alpha_bought` back for
+        /// `tao_spent`, with no swap fee; a minted short burned the bought alpha and then
+        /// burned what it could of the unbought residual from the subnet's alpha reserve
+        /// (`residual_burned`), writing only the unburnable remainder to `ResidualAlpha`
+        /// as `residual_alpha`; a lift-funded short returned the alpha to the pool and
+        /// burns nothing from the reserve. `tao_to_pool` is locked TAO the buy-back did
+        /// not spend and that went into the pool with no alpha out. A default refunds
+        /// nothing to the holder.
         ShortDefaulted {
             who: T::AccountId,
             netuid: NetUid,
@@ -468,10 +508,13 @@ pub mod pallet {
             tao_spent: u64,
             tao_to_pool: u64,
             residual_alpha: u64,
+            residual_burned: u64,
         },
-        /// A short reached its maximum duration and the chain closed it in full, at that
-        /// block or at a later retry: `alpha_bought`, all of its `q`, was bought back for
-        /// `tao_spent` with no swap fee and burned, and `refund` went back to the holder.
+        /// A short reached its maximum duration and the chain closed it in full:
+        /// `alpha_bought`, all of its `q`, was bought back for `tao_spent` with no swap fee
+        /// and burned (or returned for a lift-funded short), and `refund` went back to the
+        /// holder. When the full close cannot fill, the short is force-settled as a
+        /// [`ShortDefaulted`] in the same block instead.
         ShortExpired {
             who: T::AccountId,
             netuid: NetUid,
@@ -479,14 +522,11 @@ pub mod pallet {
             tao_spent: u64,
             refund: u64,
         },
-        /// A short reached its maximum duration and the chain could not close it in full.
-        /// It stays open and is overdue: it accrues at the rate cap from the next block,
-        /// and the chain tries the full close again after each of its scheduled charges,
-        /// until the close goes through or the short defaults.
-        ShortOverdue { who: T::AccountId, netuid: NetUid },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the slow buy-back price used by the settlement. `paid` went into the subnet's pot
-        /// and `refund` back to the holder. The settlement charged no interest.
+        /// and `refund` back to the holder. The settlement charged no interest. Dissolution
+        /// does not buy alpha back and does not burn residual from the reserve: the
+        /// subnet's cleanup retires the pool.
         ShortSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
@@ -665,13 +705,39 @@ pub mod pallet {
         },
         /// A short close burned pool TAO above what the short removed at open. On a
         /// holder's voluntary close, `tao` is the measured SubnetTAO excess after fees
-        /// (buy-back swap fees are not burned). On a chain end (expiry or overdue retry),
-        /// `tao` is `cost − P` of the fee-free buy-back (update 39). The holder's cost and
-        /// refund are unchanged either way.
+        /// (buy-back swap fees are not burned). On a chain end that closes in full, `tao` is
+        /// `cost − P` of the fee-free buy-back (update 39). The holder's cost and refund are
+        /// unchanged either way. A force settle at end (default) does not burn a squeeze
+        /// gain.
         ShortSqueezeBurned {
             who: T::AccountId,
             netuid: NetUid,
             tao: u64,
+        },
+        /// A short opened with `open_short_with_root_stake` locked `locked` of the
+        /// holder's root stake on `hotkey` as its collateral. The stake stays staked and
+        /// keeps earning; `PositionOpened` reports the same amount as `collateral`.
+        ShortRootCollateralLocked {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            locked: u64,
+        },
+        /// `drawn` of the locked root stake of a short left the holder's stake: burned as
+        /// interest, or moved into the short's custody to pay its end.
+        ShortRootCollateralDrawn {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            drawn: u64,
+        },
+        /// A short ended and `released` of its locked root stake, the part its end did not
+        /// draw, became free stake of the holder again.
+        ShortRootCollateralReleased {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            released: u64,
         },
     }
 
@@ -772,9 +838,10 @@ pub mod pallet {
         /// switch is on (`pool`): the checks of an open in this block read that record.
         /// Then adds this block to the debt index of every subnet with open positions, ends
         /// the positions whose end fires at this block (a short is closed in full or
-        /// becomes overdue, a long defaults) and runs the interest charges that fire at
-        /// this block (`schedule`). There is no per-block budget: every position the draw
-        /// picks, and every position left in a window that has ended, is processed here.
+        /// force-settled as a default, a long defaults) and runs the interest charges that
+        /// fire at this block (`schedule`). There is no per-block budget: every position
+        /// the draw picks, and every position left in a window that has ended, is processed
+        /// here.
         ///
         /// The weight is counted after the work, from what ran: the measured idle hook
         /// plus the measured parts that ran on top of it, each side by its own measurement
@@ -1029,6 +1096,24 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_root(origin)?;
             Self::do_set_long_yield_per_root_proportion(multiplier)
+        }
+
+        /// Opens a short on `netuid` as `open_short` does, with `collateral` locked out of
+        /// the caller's root stake on `hotkey` instead of paid from its free balance. The
+        /// stake stays staked and keeps earning root dividends; only `collateral` of it is
+        /// locked. Custody holds the proceeds (and a lift-funded short's lifted TAO) alone.
+        #[pallet::call_index(20)]
+        #[pallet::weight(<T as Config>::WeightInfo::open_short_with_root_stake())]
+        pub fn open_short_with_root_stake(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            q: u64,
+            collateral: u64,
+            min_tao_out: u64,
+            hotkey: T::AccountId,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_open_short_with_root_stake(&who, netuid, q, collateral, min_tao_out, &hotkey)
         }
     }
 }

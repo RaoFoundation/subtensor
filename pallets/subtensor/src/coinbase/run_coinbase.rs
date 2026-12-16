@@ -409,6 +409,8 @@ impl<T: Config> Pallet<T> {
             PendingValidatorEmission::<T>::mutate(*netuid_i, |total| {
                 *total = total.saturating_add(tou64!(pending_validator_alpha).into());
             });
+            // Peak TotalAlphaStaked over the tempo for the measured-yield denominator.
+            Self::track_staker_yield_stake_peak(*netuid_i);
 
             if root_sell_flag {
                 // Only accumulate root alpha divs if root sell is allowed.
@@ -758,6 +760,9 @@ impl<T: Config> Pallet<T> {
         // dividend emission still drives release rate / earned; only the
         // validator take is capturable.
         let _ = AlphaDividendsPerSubnet::<T>::clear_prefix(netuid, u32::MAX, None);
+        // Measured staker yield: sum nominator alpha after take (what staked
+        // alpha holders receive). Peak stake over the tempo is the denominator.
+        let mut staker_alpha_paid = AlphaBalance::ZERO;
         for (hotkey, alpha_divs) in alpha_dividends {
             let owner: T::AccountId = Owner::<T>::get(&hotkey);
             let total: AlphaBalance = tou64!(alpha_divs).into();
@@ -774,6 +779,7 @@ impl<T: Config> Pallet<T> {
             let nominator_alpha: AlphaBalance = tou64!(nominator_divs).into();
             if !nominator_alpha.is_zero() {
                 log::debug!("hotkey: {hotkey:?} alpha_divs: {nominator_divs:?}");
+                staker_alpha_paid = staker_alpha_paid.saturating_add(nominator_alpha);
                 if Self::hotkey_share_pool_has_members(&hotkey, netuid) {
                     // The beta escrow can hold shares in this pool: its part of the credit
                     // is live basket alpha and must enter the sell-cap accumulator.
@@ -802,6 +808,7 @@ impl<T: Config> Pallet<T> {
                 TotalHotkeyAlphaLastEpoch::<T>::insert(hotkey, netuid, total_hotkey_alpha);
             }
         }
+        Self::record_staker_yield_sample(netuid, staker_alpha_paid);
 
         // Distribute root alpha divs. Same ownership rule: full root emission
         // for release/earned; only validator take is capturable.

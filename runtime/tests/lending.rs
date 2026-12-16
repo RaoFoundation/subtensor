@@ -27,7 +27,8 @@ use pallet_lending::{
 use pallet_lending_runtime_api::runtime_decl_for_lending_runtime_api::LendingRuntimeApiV2;
 use pallet_subtensor::{
     FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMechanism, SubnetMovingPrice, SubnetTAO, SubtokenEnabled, TotalStake,
+    SubnetMechanism, SubnetMovingPrice, SubnetStakerYieldBps, SubnetTAO, SubtokenEnabled,
+    TotalStake,
 };
 use pallet_subtensor_swap::{FeeRate, PalSwapInitialized};
 use substrate_fixed::types::I96F32;
@@ -136,12 +137,16 @@ fn begin_block() {
 }
 
 /// A chain with one deep subnet and shorting switched on by root; Alice holds 100,000 TAO.
+///
+/// Seeds the measured staker-yield EMA at the historical short APR floor (1,800 bps) so
+/// short interest in these runtime smoke tests stays at the util-scaled floor rate.
 fn enabled_market() -> NetUid {
     let netuid = pool_subnet(7);
     assert_ok!(Lending::set_is_shorting_enabled(
         RuntimeOrigin::root(),
         true
     ));
+    SubnetStakerYieldBps::<Runtime>::insert(netuid, 1_800);
     fund(&alice(), START);
     begin_block();
     netuid
@@ -501,7 +506,19 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
             pallet_lending::Error::<Runtime>::ShortingDisabled
         );
         begin_block();
+        // Short base is measured staker yield (no APR floor). Seed the launch APR so
+        // the charge below stays at the 1,800 bps floor this smoke test expects.
+        SubnetStakerYieldBps::<Runtime>::insert(netuid, 1_800);
         let issued = alpha_issuance(netuid);
+        // Lift the open-interest share so util-scaled short interest stays at the measured
+        // base: this test is about open / charge / close, not cap utilisation.
+        assert_ok!(Lending::set_short_params(
+            RuntimeOrigin::root(),
+            ShortParams {
+                max_short_share_bps: pallet_lending::params::MAX_SHORT_SHARE_BPS,
+                ..ShortParamsStore::<Runtime>::get()
+            }
+        ));
 
         open(&alice(), netuid);
 
@@ -542,8 +559,8 @@ fn a_short_opens_pays_interest_and_closes_in_the_runtime() {
         let after = Api::position(alice(), netuid).unwrap().position;
         let charged = COLLATERAL - after.collateral;
         // Interest accrues on the frozen opening principal `B = max(P, floor(q × slow))`
-        // (update 48), not on the sale proceeds alone. Default 18% a year for the blocks
-        // since the open.
+        // (update 48), not on the sale proceeds alone. Short base is the measured staker
+        // yield (1,800 bps here); util-scaling is a no-op under the full share above.
         let on_base = (u128::from(view.position.opening_tao()) * 1_800 * u128::from(blocks)
             / (10_000 * 2_628_000)) as u64;
         assert!(charged > on_base * 95 / 100 && charged <= on_base);
@@ -631,7 +648,6 @@ fn the_longest_duration_does_not_wrap_the_block_numbers_of_the_runtime() {
         <Lending as Hooks<u32>>::on_initialize(charge_by);
         let after = Api::position(alice(), netuid).expect("the short is open");
         assert!(after.position.collateral < COLLATERAL);
-        assert!(!after.position.overdue);
         let interval = LendingParamsStore::<Runtime>::get().charge_interval_blocks;
         for now in [u64::from(charge_by), 4_000_000_000, u64::from(u32::MAX) - 1] {
             assert_eq!(
@@ -978,12 +994,7 @@ fn the_hook_weighs_each_item_it_runs_by_its_own_measurement() {
     // A side is weighed at the heaviest way its items can end: no single measurement of a
     // short is above the weight the hook charges for that many shorts.
     for n in [1u32, 16, 64, 1_000] {
-        assert!(
-            Lending::short_charges_weight(n).ref_time()
-                >= Weights::charge_due(n)
-                    .ref_time()
-                    .max(Weights::charge_due_overdue(n).ref_time())
-        );
+        assert!(Lending::short_charges_weight(n).ref_time() >= Weights::charge_due(n).ref_time());
         assert!(
             Lending::short_expiries_weight(n).ref_time()
                 >= Weights::expire_shorts(n)

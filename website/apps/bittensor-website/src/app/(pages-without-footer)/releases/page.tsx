@@ -27,8 +27,10 @@ const releases: Release[] = [
     date: 'Proposed',
     title: 'Runtime and Python SDK',
     summary:
-      'Raises the runtime spec from 506 to 508 without adding runtime calls or storage ' +
-      'migrations, and ships Python SDK 11.3.13 / bittensor-core 0.1.20.',
+      'Raises the runtime spec from 507 to 508. Lending shorts that cannot fully close at ' +
+      'their end block are force-settled as a default; the overdue state and ShortOverdue ' +
+      'event are removed. Adds ProxyType::Lending (index 23). Ships Python SDK 11.3.14 / ' +
+      'bittensor-core 0.1.21.',
     href: '/releases/v508-upgrade',
   },
   {

@@ -25,6 +25,11 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         let basket_flush_weight = Self::flush_pending_basket_deposits_block();
         // --- 4c. The background beta-index sweep advances one bounded page per block from
         // `on_initialize` (not here), so its work is charged into the hook's weight.
+        // --- 4d. Pool liquidity tax: burn the same fraction of SubnetTAO and
+        // SubnetAlphaIn on every non-root subnet (price unchanged). After emissions so
+        // the tax sees the post-injection reserves; before the EMA so moving prices
+        // track the post-tax spot (ratio unchanged).
+        let liquidity_tax_weight = Self::apply_pool_liquidity_tax();
         // --- 5. Update moving prices AFTER using them for emissions.
         Self::update_moving_prices();
         // --- 6. Update roop prop AFTER using them for emissions.
@@ -39,7 +44,9 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         }
 
         // Return the weight that the fixed block-step envelope does not include.
-        Ok(basket_flush_weight.saturating_add(null_epoch_weight))
+        Ok(basket_flush_weight
+            .saturating_add(null_epoch_weight)
+            .saturating_add(liquidity_tax_weight))
     }
 
     fn try_set_pending_children(block_number: u64) {

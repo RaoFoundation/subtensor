@@ -15,16 +15,15 @@
 //!
 //! An end closes a short as its holder's close does, with no slippage bound: it settles
 //! the accrued interest, buys all of `q` back from the proceeds and then the collateral,
-//! burns it and refunds the rest. The close is all or nothing. No part of `q` is written
-//! off at an end.
+//! burns it (or returns it with `L` for a lift-funded short) and refunds the rest. The
+//! close is all or nothing when it can fill.
 //!
-//! A short the chain cannot close in full stays open and becomes overdue. Its interest up
-//! to that block is charged at its own rate, and from the next block it accrues at the
-//! rate cap. Its entry of the end lane is gone: the chain tries the full close again at
-//! each of its interest charges (`interest`), once in every charge window, at a random
-//! block, after the charge. The short ends when a
-//! close goes through, when its holder closes it, or when a charge leaves its collateral
-//! at zero with interest still due: then it defaults as any short does.
+//! A short the chain cannot close in full is force-settled in that same block: interest
+//! is charged, the proceeds and remaining collateral buy back as much of `q` as they can
+//! (the default path: a minted short burns what it bought and writes the rest to
+//! `ResidualAlpha`; a lift-funded short returns the bought alpha and `L` to the pool),
+//! and the position is removed. The holder gets nothing. There is no overdue state and no
+//! later retry.
 //!
 //! An end defaults a long (`longs`): its accrued interest is charged first, and the chain
 //! does not take the lifted TAO from the holder.
@@ -38,7 +37,7 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    Config, Event, LendingParamsStore, LongParamsStore, LongPositions, Pallet, Positions,
+    Config, LendingParamsStore, LongParamsStore, LongPositions, Pallet, Positions,
     ShortParamsStore,
     params::LendingParams,
     positions::CloseBy,
@@ -172,8 +171,8 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Closes one expired short in full, as its holder's close does and with no slippage
-    /// bound. If the close fails, for any reason, nothing of it is left and the short
-    /// becomes overdue ([`Self::mark_overdue`]).
+    /// bound. If the close fails, for any reason, the short is force-settled in this block
+    /// as a default ([`Self::force_settle_short`]).
     fn expire_short(
         netuid: NetUid,
         who: &T::AccountId,
@@ -184,7 +183,7 @@ impl<T: Config> Pallet<T> {
         if Self::retry_close(netuid, who) {
             return;
         }
-        Self::mark_overdue(netuid, who, pos, now, lending);
+        Self::force_settle_short(netuid, who, pos, now, lending);
     }
 
     /// The chain's full close of a short that has reached its maximum duration: all of `q`
@@ -194,12 +193,11 @@ impl<T: Config> Pallet<T> {
         Self::do_close_short(who, netuid, u64::MAX, CloseBy::Chain).is_ok()
     }
 
-    /// Makes a short the chain could not close at its end overdue. Its interest up to
-    /// `now` is charged at its own rate first, so the rate cap applies from the next block
-    /// and to no block before the expiry. The short keeps its scheduled charge, where the
-    /// chain tries the close again. It does not default here: only a scheduled charge
-    /// defaults a short.
-    fn mark_overdue(
+    /// Force-settles a short the chain could not close in full at its end: charges interest
+    /// up to `now` at the short's own rate, then defaults it. The default buys back as much
+    /// of `q` as the remaining proceeds and collateral can pay for, writes off the rest,
+    /// and removes the position. The holder gets nothing.
+    pub(crate) fn force_settle_short(
         netuid: NetUid,
         who: &T::AccountId,
         mut pos: Position<BlockNumberFor<T>>,
@@ -209,11 +207,6 @@ impl<T: Config> Pallet<T> {
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
-        pos.overdue = true;
-        Positions::<T>::insert(netuid, who, pos);
-        Self::deposit_event(Event::ShortOverdue {
-            who: who.clone(),
-            netuid,
-        });
+        Self::default_short(netuid, who, &pos, &custody);
     }
 }

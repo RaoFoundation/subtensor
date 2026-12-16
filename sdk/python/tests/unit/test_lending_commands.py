@@ -396,7 +396,6 @@ def _short_info(**position) -> dict:
             "collateral": 30,
             "opened_at": 1,
             "charge_by": 2,
-            "overdue": False,
             **position,
         },
         "notional": 40,

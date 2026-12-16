@@ -94,6 +94,16 @@ PROXY_TYPE_INTENT_OPS: dict[str, frozenset[str]] = {
     ),
     "ChildKeys": frozenset({"set_children", "set_childkey_take"}),
     "BasketTrading": frozenset({"swap_basket", "swap_basket_many"}),
+    "Lending": frozenset(
+        {
+            "open_short",
+            "close_short",
+            "open_long",
+            "close_long",
+            "open_buy_long",
+            "close_buy_long",
+        }
+    ),
     "Registration": frozenset({"burned_register", "pow_register"}),
     "Lock": frozenset({"lock_stake", "move_lock", "set_perpetual_lock"}),
     "RootClaim": frozenset({"claim_root", "claim_root_with_hotkey"}),

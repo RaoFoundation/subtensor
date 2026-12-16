@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.14"},
+    {"name": "bittensor-core", "version": "0.1.21"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v508-upgrade/page.tsx",
+  "public_path": "/releases/v508-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.14 and bittensor-core 0.1.21 ship the paired Python SDK release for runtime spec 508. Lending short-position docs and CLI no longer describe overdue state; a short the chain cannot close in full at its end is force-settled as a default in that block. Adds the Lending proxy type to PROXY_TYPES and protected-account intent maps."
+}
