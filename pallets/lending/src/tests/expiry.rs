@@ -21,7 +21,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid};
 
 use super::{mock::*, setup::*};
 use crate::{
-    params::ShortParams, positions::Fee, Event, ResidualAlpha, ShortParamsStore, TotalPositions,
+    Event, ResidualAlpha, ShortParamsStore, TotalPositions, params::ShortParams, positions::Fee,
 };
 
 fn set_duration(blocks: u32) {
@@ -414,9 +414,11 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
             )),
             "{events:?}"
         );
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, Event::ShortLiftReturned { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ShortLiftReturned { .. }))
+        );
         let defaulted = defaults();
         assert_eq!(defaulted.len(), 1, "{events:?}");
         let (who, alpha_bought, _spent, _to_pool, residual, burned) = defaulted[0];
