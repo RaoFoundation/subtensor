@@ -899,6 +899,8 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_usd_price_oracle),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_gamma_enabled),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_subnet_gamma_emission_whitelisted),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_pool_liquidity_tax_bps),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_staker_yield_half_life_blocks),
     ]
 );
 
