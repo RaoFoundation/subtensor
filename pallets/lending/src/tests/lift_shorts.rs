@@ -491,13 +491,21 @@ fn a_lift_funded_default_returns_its_lift_and_leaves_no_residual() {
                         tao_spent,
                         tao_to_pool,
                         residual_alpha,
+                        residual_burned,
                         ..
-                    } => Some((*alpha_bought, *tao_spent, *tao_to_pool, *residual_alpha)),
+                    } => Some((
+                        *alpha_bought,
+                        *tao_spent,
+                        *tao_to_pool,
+                        *residual_alpha,
+                        *residual_burned,
+                    )),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{events:?}"));
-            let (alpha_bought, tao_spent, tao_to_pool, residual_alpha) = defaulted;
+            let (alpha_bought, tao_spent, tao_to_pool, residual_alpha, residual_burned) = defaulted;
             assert_eq!(residual_alpha, 0);
+            assert_eq!(residual_burned, 0);
             if pump {
                 assert!(alpha_bought < Q, "{events:?}");
             } else {

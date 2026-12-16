@@ -843,23 +843,28 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
             tao_spent,
             tao_to_pool,
             residual_alpha,
+            residual_burned,
             ..
         } = last_event()
         else {
             panic!("{:?}", last_event());
         };
-        // All the proceeds were spent in the one buy, and the rest of `q` is residual. The
-        // buy is the one priced before: the interest of the same block did not move the
-        // pool.
+        // All the proceeds were spent in the one buy. The unbought rest was burned from
+        // the alpha reserve (enough headroom above the swap minimum). The buy is the one
+        // priced before: the interest of the same block did not move the pool.
         assert_eq!((tao_spent, tao_to_pool), (opened.proceeds, 0));
         assert_eq!(alpha_bought, buys);
         assert!(alpha_bought < Q);
-        assert_eq!(residual_alpha, Q - alpha_bought);
+        assert_eq!(residual_burned, Q - alpha_bought);
+        assert_eq!(residual_alpha, 0);
         assert!(position(alice(), netuid).is_none());
-        // The residual moved from the outstanding book to the residual book.
-        assert_eq!(books(netuid), (0, Q - alpha_bought, 0));
-        // Invariant 6: issuance fell by the alpha bought alone; the residual is never burned.
-        assert_eq!(alpha_issuance(netuid), issued - alpha_bought);
+        // Nothing left on the residual book: the reserve took the whole unbought amount.
+        assert_eq!(books(netuid), (0, 0, 0));
+        // Issuance fell by the alpha bought and the residual burned from the reserve.
+        assert_eq!(
+            alpha_issuance(netuid),
+            issued - alpha_bought - residual_burned
+        );
         // The holder gets nothing back.
         assert_eq!(balance(&alice()), holder);
         // The pool gained all the proceeds, and nothing else: the collateral was burned
@@ -868,7 +873,7 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
         assert_eq!(tao_issuance(), tao_issued - collateral);
         assert_invariants();
-        // The residual stays through later opens and closes on the subnet.
+        // A later open and close still leaves the residual book empty.
         thin_cover();
         open_min(bob(), netuid, 200 * RAO);
         let before_bob = alpha_issuance(netuid);
@@ -877,8 +882,29 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
             netuid,
             u64::MAX
         ));
-        assert_eq!(books(netuid), (0, Q - alpha_bought, 0));
+        assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(alpha_issuance(netuid), before_bob - 200 * RAO);
+    });
+}
+
+// The residual burn never drains the pool below the swap minimum that keeps quoting.
+#[test]
+fn residual_burn_stops_at_the_swap_minimum_reserve() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let min = u64::from(SwapMinimumReserve::get());
+        let headroom = 250_000u64;
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(min + headroom));
+        let issued = alpha_issuance(netuid);
+        let asked = headroom.saturating_mul(4);
+        let burned = Lending::burn_minted_residual(netuid, asked);
+        assert_eq!(burned, headroom);
+        assert_eq!(pool_alpha(netuid), min);
+        assert_eq!(alpha_issuance(netuid), issued - headroom);
+        // A second burn finds no headroom left.
+        assert_eq!(Lending::burn_minted_residual(netuid, asked), 0);
+        assert_eq!(pool_alpha(netuid), min);
+        assert_eq!(alpha_issuance(netuid), issued - headroom);
     });
 }
 
@@ -995,7 +1021,9 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
                 alpha_bought: 0,
                 tao_spent: 0,
                 tao_to_pool: opened.proceeds,
+                // Reserve sits below the swap minimum, so none of `q` can be burned from it.
                 residual_alpha: Q,
+                residual_burned: 0,
             }
         );
         assert!(position(alice(), netuid).is_none());
@@ -1005,7 +1033,8 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
         // The pool has the proceeds. The collateral was burned as the interest of the
         // same charge, which needs no trade.
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
-        // Nothing was bought, so no alpha was burned; the TAO burned is the interest.
+        // Nothing was bought and the reserve floor blocked a residual burn; the TAO burned
+        // is the interest.
         assert_eq!(
             (alpha_issuance(netuid), tao_issuance()),
             (issued.0, issued.1 - collateral)

@@ -314,10 +314,11 @@ impl<T: Config> Pallet<T> {
 
     /// Defaults a short: buys back what its proceeds and remaining collateral can, up to
     /// `q` ([`Self::buy_back`]), burns it (minted) or returns it to the pool (lift-funded),
-    /// moves the rest of `q` to `ResidualAlpha` for a minted short, and removes the
-    /// position. A lift-funded short has no residual and its lifted TAO goes into the pool.
-    /// TAO the buy-back did not spend goes into the pool, and the holder gets nothing. The
-    /// unpaid interest is forgiven with it.
+    /// then for a minted short burns what it can of the unbought residual from the subnet's
+    /// alpha reserve and writes only the unburnable remainder to `ResidualAlpha`, and
+    /// removes the position. A lift-funded short has no residual and its lifted TAO goes
+    /// into the pool. TAO the buy-back did not spend goes into the pool, and the holder
+    /// gets nothing. The unpaid interest is forgiven with it.
     ///
     /// Called when a scheduled charge left collateral at zero with interest still due, and
     /// when an end-block full close could not fill ([`Self::force_settle_short`]).
@@ -328,13 +329,16 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
     ) {
         let funds = pos.proceeds.saturating_add(pos.collateral);
+        // Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
-        let residual_alpha = match pos.kind {
+        let residual = match pos.kind {
             ShortKind::Mint => pos.q.saturating_sub(bought.alpha_bought),
             ShortKind::Lift => 0,
         };
+        let residual_burned = Self::burn_minted_residual(netuid, residual);
+        let residual_alpha = residual.saturating_sub(residual_burned);
         Self::retire(netuid, who, pos, residual_alpha);
         if pos.kind == ShortKind::Lift {
             Self::deposit_event(Event::ShortLiftReturned {
@@ -351,6 +355,7 @@ impl<T: Config> Pallet<T> {
             tao_spent: bought.tao_spent,
             tao_to_pool: bought.tao_to_pool,
             residual_alpha,
+            residual_burned,
         });
     }
 }

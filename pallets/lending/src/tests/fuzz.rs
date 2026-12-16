@@ -337,11 +337,16 @@ fn run_with(seed: u64, steps: u32, kind: ShortKind) -> Seen {
                         netuid,
                         alpha_bought,
                         residual_alpha,
+                        residual_burned,
                         ..
                     } => {
-                        expected[at(netuid)].alpha_issuance -= minted * alpha_bought;
+                        expected[at(netuid)].alpha_issuance -=
+                            minted * (alpha_bought + residual_burned);
                         expected[at(netuid)].residual += residual_alpha;
-                        assert!(minted == 1 || residual_alpha == 0, "seed {seed}");
+                        assert!(
+                            minted == 1 || (residual_alpha == 0 && residual_burned == 0),
+                            "seed {seed}"
+                        );
                         seen.short_ends += 1;
                     }
                     // An expiry buys all of `q` back and writes nothing off.
@@ -684,12 +689,17 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
                 tao_spent,
                 tao_to_pool,
                 residual_alpha,
+                residual_burned,
                 ..
             } = events[1]
             else {
                 panic!("seed {seed}: {events:?}");
             };
-            assert_eq!(residual_alpha, q - alpha_bought, "seed {seed}");
+            assert_eq!(
+                residual_alpha + residual_burned,
+                q - alpha_bought,
+                "seed {seed}"
+            );
             // The interest of the same charge did not move the pool: the buy-back is the
             // one priced before it, to the rao.
             if alpha_bought == q {
@@ -697,9 +707,11 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
                 assert_eq!(tao_spent, cost, "seed {seed}");
                 assert!(tao_spent <= pos.proceeds, "seed {seed}");
                 assert_eq!(tao_to_pool, pos.proceeds - tao_spent, "seed {seed}");
+                assert_eq!((residual_alpha, residual_burned), (0, 0), "seed {seed}");
                 in_the_green += 1;
             } else {
-                // All the proceeds are spent and what they could not buy stays minted.
+                // All the proceeds are spent; unbought alpha is burned from the reserve
+                // when the floor allows, else left on ResidualAlpha.
                 assert_eq!(tao_spent, pos.proceeds, "seed {seed}");
                 assert_eq!(tao_to_pool, 0, "seed {seed}");
                 assert_eq!(alpha_bought, buys, "seed {seed}");
@@ -712,9 +724,12 @@ fn property_a_default_buys_back_what_the_proceeds_can_and_refunds_nothing() {
             assert!(position(who, netuid).is_none());
             assert_eq!(balance(&custody_account), 0);
             assert_eq!(books(netuid), (0, residual_alpha, 0));
-            // Invariant 6: issuance falls by the alpha the default bought, never by the
-            // interest or by the residual.
-            assert_eq!(alpha_issuance(netuid), issued - alpha_bought, "seed {seed}");
+            // Issuance falls by the alpha bought and any residual burned from the reserve.
+            assert_eq!(
+                alpha_issuance(netuid),
+                issued - alpha_bought - residual_burned,
+                "seed {seed}"
+            );
             // Invariant 7: the interest is burned, and no other TAO.
             assert_eq!(tao_issuance(), tao_issued - interest, "seed {seed}");
             assert_invariants();

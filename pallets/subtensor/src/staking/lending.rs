@@ -41,8 +41,9 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::{Order, SwapHandler};
 
 use crate::{
-    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaOut,
-    SubnetLifecycleState, SubnetMechanism, SubnetOwnerHotkey, SubnetState, TotalStake,
+    Config, Error, GetAlphaForTao, GetTaoForAlpha, NetworksAdded, Pallet, SubnetAlphaIn,
+    SubnetAlphaOut, SubnetLifecycleState, SubnetMechanism, SubnetOwnerHotkey, SubnetState,
+    TotalStake,
 };
 
 /// Blocks per year at 12 s: 7,200 a day for 365 days.
@@ -331,6 +332,35 @@ impl<T: Config> Pallet<T> {
             Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
         }
         Ok(burned)
+    }
+
+    /// Burns residual minted short alpha from the subnet's alpha reserve (`SubnetAlphaIn`)
+    /// with no TAO paid, matching a buy-and-burn's end state for that alpha. Never drops
+    /// the reserve below `keep_at_least` (the swap minimum that keeps the pool quoting).
+    /// Returns how much was burned; the caller leaves any remainder on its residual book.
+    ///
+    /// Accounting: take `burned` out of `SubnetAlphaIn`, move it through outstanding alpha,
+    /// then recycle so alpha issuance and the subnet's alpha asset total both fall by
+    /// `burned` — the same net as [`Self::lending_buy_and_burn`] without a TAO swap.
+    pub fn lending_burn_alpha_from_reserve(
+        netuid: NetUid,
+        amount: AlphaBalance,
+        keep_at_least: AlphaBalance,
+    ) -> AlphaBalance {
+        if amount.is_zero() {
+            return AlphaBalance::ZERO;
+        }
+        let in_reserve = SubnetAlphaIn::<T>::get(netuid);
+        let burnable = amount.min(in_reserve.saturating_sub(keep_at_least));
+        if burnable.is_zero() {
+            return AlphaBalance::ZERO;
+        }
+        Self::decrease_provided_alpha_reserve(netuid, burnable);
+        SubnetAlphaOut::<T>::mutate(netuid, |total| {
+            *total = total.saturating_add(burnable);
+        });
+        Self::recycle_subnet_alpha(netuid, burnable);
+        burnable
     }
 
     /// Counts `tao` that is already on the subnet account as pool reserve, with no alpha

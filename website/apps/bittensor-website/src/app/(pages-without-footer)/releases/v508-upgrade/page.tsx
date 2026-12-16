@@ -7,7 +7,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V508 Upgrade',
   description:
-    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, utilisation-scaled short interest, and ProxyType::Lending.',
+    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, burn minted residual from SubnetAlphaIn, utilisation-scaled short interest, and ProxyType::Lending.',
   alternates: {canonical: '/releases/v508-upgrade'},
 };
 
@@ -51,6 +51,18 @@ export default function Page() {
             Storage version 8 drops the <code>overdue</code> field on stored shorts. A short that was
             overdue at upgrade is rewritten in place and force-settled at its next scheduled interest
             charge.
+          </p>
+        </section>
+
+        <section className={styles.section} id='residual-alpha-burn'>
+          <h2 className={styles.subtitle}>Minted residual burned from the alpha reserve</h2>
+          <p>
+            When a minted short defaults or is force-settled at its end and the buy-back cannot take
+            all of its alpha, the unbought residual is burned from <code>SubnetAlphaIn</code> with
+            no TAO paid, so supply matches a full buy-back. The burn never drops the reserve below
+            the swap minimum that keeps the pool quoting; only the unburnable remainder stays on{' '}
+            <code>ResidualAlpha</code>. Lift-funded shorts and dissolution settlement are unchanged.{' '}
+            <code>ShortDefaulted</code> reports <code>residual_burned</code>.
           </p>
         </section>
 

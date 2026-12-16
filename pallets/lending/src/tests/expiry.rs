@@ -53,8 +53,8 @@ fn expiries() -> Vec<(U256, u64, u64, u64)> {
 }
 
 /// The `ShortDefaulted` events since the last reset, as
-/// `(who, alpha_bought, tao_spent, tao_to_pool, residual_alpha)`.
-fn defaults() -> Vec<(U256, u64, u64, u64, u64)> {
+/// `(who, alpha_bought, tao_spent, tao_to_pool, residual_alpha, residual_burned)`.
+fn defaults() -> Vec<(U256, u64, u64, u64, u64, u64)> {
     lending_events()
         .into_iter()
         .filter_map(|event| match event {
@@ -64,8 +64,16 @@ fn defaults() -> Vec<(U256, u64, u64, u64, u64)> {
                 tao_spent,
                 tao_to_pool,
                 residual_alpha,
+                residual_burned,
                 ..
-            } => Some((who, alpha_bought, tao_spent, tao_to_pool, residual_alpha)),
+            } => Some((
+                who,
+                alpha_bought,
+                tao_spent,
+                tao_to_pool,
+                residual_alpha,
+                residual_burned,
+            )),
             _ => None,
         })
         .collect()
@@ -377,8 +385,8 @@ fn an_underwater_lift_funded_end_force_settles_in_that_block() {
     });
 }
 
-// The same end on a minted short: bought alpha is burned, the rest of `q` goes to
-// ResidualAlpha, and the position is removed.
+// The same end on a minted short: bought alpha is burned, the unbought residual is burned
+// from the alpha reserve, ResidualAlpha stays 0, and the position is removed.
 #[test]
 fn an_underwater_minted_end_force_settles_in_that_block() {
     new_test_ext().execute_with(|| {
@@ -413,18 +421,22 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
         );
         let defaulted = defaults();
         assert_eq!(defaulted.len(), 1, "{events:?}");
-        let (who, alpha_bought, _spent, _to_pool, residual) = defaulted[0];
+        let (who, alpha_bought, _spent, _to_pool, residual, burned) = defaulted[0];
         assert_eq!(who, alice());
         assert_eq!(alpha_bought, buys);
-        assert_eq!(residual, Q - buys);
+        assert_eq!(burned, Q - buys);
+        assert_eq!(residual, 0);
         assert!(expiries().is_empty());
         assert!(position(alice(), netuid).is_none());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_eq!(scheduled_charges(), 0);
         assert_eq!(scheduled_ends(), 0);
-        assert_eq!(books(netuid), (0, residual, 0));
-        assert_eq!(ResidualAlpha::<Test>::get(netuid), residual);
-        assert_eq!(alpha_issuance(netuid), issued.0 - alpha_bought);
+        assert_eq!(books(netuid), (0, 0, 0));
+        assert_eq!(ResidualAlpha::<Test>::get(netuid), 0);
+        assert_eq!(
+            alpha_issuance(netuid),
+            issued.0 - alpha_bought - burned
+        );
         assert_eq!(tao_issuance(), issued.1 - interest);
         assert_eq!(balance(&alice()), holder);
         System::reset_events();
@@ -471,7 +483,9 @@ fn an_expiry_on_a_pool_that_cannot_trade_force_settles_in_that_block() {
                 alpha_bought: 0,
                 tao_spent: 0,
                 tao_to_pool: before.proceeds + before.collateral - interest,
+                // Reserve is below the swap minimum, so the residual stays on the book.
                 residual_alpha: Q,
+                residual_burned: 0,
             }
         );
         assert!(expiries().is_empty());

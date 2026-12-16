@@ -32,7 +32,8 @@
 //!    - the rest of custody goes back to the holder;
 //!    - `q` leaves `SyntheticOutstanding`, its proceeds leave `ShortProceedsTotal`, and the
 //!      position is removed. The sold alpha (minted or lifted) stays where the sale put it:
-//!      none is burned.
+//!      dissolution does not burn residual from the reserve (the cleanup retires the pool;
+//!      burning mid-settlement would move `SubnetAlphaIn` before the pot is split).
 //! 3. Every long is settled. The collateral of a long is ordinary alpha in the split of the
 //!    pot: it gets the share any staked alpha gets, of the pot as it is with the lifted TAO
 //!    of the longs in it. The pot `P` is `SubnetTAO`, with what the shorts paid in it. The
@@ -282,6 +283,8 @@ impl<T: Config> Pallet<T> {
         let due = owed.saturating_add(pos.lifted_tao);
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
         let (paid, refund) = Self::pay_out(&custody, pot.as_ref(), due, who);
+        // No buy-back and no residual burn: the cleanup retires the pool. Burning from
+        // SubnetAlphaIn here would move the reserve before the pot is split.
         Self::retire(netuid, who, &pos, 0);
         if pos.kind == ShortKind::Lift {
             Self::deposit_event(Event::ShortLiftReturned {

@@ -399,8 +399,9 @@ impl<T: Config> Pallet<T> {
     /// Removes every record of a short that ended (a close by its holder or by the chain,
     /// a default or a dissolution settlement): the position, its scheduled charge, its
     /// expiry entry, the holder's entry and the count, and takes it off the subnet's books.
-    /// `residual` is the part of `q` that was not bought back; it moves to `ResidualAlpha`.
-    /// Moves no funds.
+    /// `residual` is the part of a minted short's `q` that was not bought back and could
+    /// not be burned from the subnet's alpha reserve; it moves to `ResidualAlpha`. Moves
+    /// no funds.
     pub(crate) fn retire(
         netuid: NetUid,
         who: &T::AccountId,
@@ -417,6 +418,23 @@ impl<T: Config> Pallet<T> {
         if residual > 0 {
             ResidualAlpha::<T>::mutate(netuid, |total| *total = total.saturating_add(residual));
         }
+    }
+
+    /// Burns residual minted short alpha from `SubnetAlphaIn` after a chain settlement
+    /// that could not buy all of `q` back. Uses the swap minimum reserve as the floor so
+    /// the pool keeps quoting. Returns how much was burned; the caller writes the rest to
+    /// `ResidualAlpha`. A zero residual (and every lift-funded short) is a no-op.
+    pub(crate) fn burn_minted_residual(netuid: NetUid, residual: u64) -> u64 {
+        if residual == 0 {
+            return 0;
+        }
+        let keep_at_least = AlphaBalance::from(T::MinimumReserve::get().get());
+        pallet_subtensor::Pallet::<T>::lending_burn_alpha_from_reserve(
+            netuid,
+            AlphaBalance::from(residual),
+            keep_at_least,
+        )
+        .to_u64()
     }
 
     /// Removes the records a position of either side shares with the other: its scheduled

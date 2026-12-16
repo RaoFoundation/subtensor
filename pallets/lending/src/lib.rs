@@ -310,9 +310,11 @@ pub mod pallet {
     #[pallet::storage]
     pub type ShortSlowPrice<T> = StorageMap<_, Identity, NetUid, Price, OptionQuery>;
 
-    /// Minted alpha that defaulted minted shorts could not buy back, in rao. It stays in the
-    /// subnet's alpha issuance and is never burned. A lift-funded short adds nothing: it
-    /// minted nothing.
+    /// Minted alpha that defaulted minted shorts could not buy back and that the chain
+    /// could not burn from the subnet's alpha reserve (the reserve floor), in rao. It
+    /// stays in the subnet's alpha issuance. A lift-funded short adds nothing: it minted
+    /// nothing. When the reserve can take the residual, that alpha is burned from
+    /// `SubnetAlphaIn` at settlement and never lands here.
     #[pallet::storage]
     pub type ResidualAlpha<T> = StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
@@ -457,10 +459,13 @@ pub mod pallet {
         /// A short defaulted: at a scheduled charge that left its collateral at zero with
         /// interest still due, or at its end block when the chain could not close it in
         /// full. Its proceeds and remaining collateral bought `alpha_bought` back for
-        /// `tao_spent`, with no swap fee; a minted short burned the alpha and moved
-        /// `residual_alpha` to `ResidualAlpha`; a lift-funded short returned the alpha to
-        /// the pool. `tao_to_pool` is locked TAO the buy-back did not spend and that went
-        /// into the pool with no alpha out. A default refunds nothing to the holder.
+        /// `tao_spent`, with no swap fee; a minted short burned the bought alpha and then
+        /// burned what it could of the unbought residual from the subnet's alpha reserve
+        /// (`residual_burned`), writing only the unburnable remainder to `ResidualAlpha`
+        /// as `residual_alpha`; a lift-funded short returned the alpha to the pool and
+        /// burns nothing from the reserve. `tao_to_pool` is locked TAO the buy-back did
+        /// not spend and that went into the pool with no alpha out. A default refunds
+        /// nothing to the holder.
         ShortDefaulted {
             who: T::AccountId,
             netuid: NetUid,
@@ -468,6 +473,7 @@ pub mod pallet {
             tao_spent: u64,
             tao_to_pool: u64,
             residual_alpha: u64,
+            residual_burned: u64,
         },
         /// A short reached its maximum duration and the chain closed it in full:
         /// `alpha_bought`, all of its `q`, was bought back for `tao_spent` with no swap fee
@@ -483,7 +489,9 @@ pub mod pallet {
         },
         /// A short was settled when its subnet was dissolved: it owed its alpha at `price`,
         /// the slow buy-back price used by the settlement. `paid` went into the subnet's pot
-        /// and `refund` back to the holder. The settlement charged no interest.
+        /// and `refund` back to the holder. The settlement charged no interest. Dissolution
+        /// does not buy alpha back and does not burn residual from the reserve: the
+        /// subnet's cleanup retires the pool.
         ShortSettledOnDissolution {
             who: T::AccountId,
             netuid: NetUid,
