@@ -1,5 +1,5 @@
 import { Balance, RAO_PER_TAO } from './balance'
-import { missingMetadataFeature, type ChainRecord } from './reads/base'
+import { missingMetadataFeature, withBigIntJson, type ChainRecord } from './reads/base'
 import { unwrapLendingResult, type ModuleErrorProvider } from './reads/lending'
 import { ChainError } from './transport'
 import type { IntentContext, IntentDescriptor, IntentReader, IntentSpend } from './intents'
@@ -307,7 +307,7 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
       warnings,
       violations,
       effects: [`borrow ${Balance.fromRao(liftedTao)} to buy ~${Balance.fromRao(boughtAlpha, a.netuid)} against ${Balance.fromRao(collateralRao, a.netuid)}`, ...rateEffects],
-      preview: {
+      preview: withBigIntJson({
         borrowed_tao: dec(liftedTao),
         borrowed_rao: liftedTao,
         collateral_alpha: dec(collateralRao, a.netuid),
@@ -318,7 +318,7 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
         min_alpha_out_rao: minAlphaOut,
         lifted_alpha: dec(liftedAlpha, a.netuid),
         lifted_alpha_rao: liftedAlpha,
-      },
+      }),
     }
   }
   return {
@@ -327,14 +327,14 @@ async function prepareOpenLong(op: 'open_long' | 'open_buy_long', a: Record<stri
     warnings,
     violations,
     effects: [`borrow ${Balance.fromRao(liftedTao)} against ${Balance.fromRao(collateralRao, a.netuid)} on ${a.hotkey_ss58}`, ...rateEffects],
-    preview: {
+    preview: withBigIntJson({
       borrowed_tao: dec(liftedTao),
       borrowed_rao: liftedTao,
       collateral_alpha: dec(collateralRao, a.netuid),
       collateral_rao: collateralRao,
       lifted_alpha: dec(liftedAlpha, a.netuid),
       lifted_alpha_rao: liftedAlpha,
-    },
+    }),
   }
 }
 
@@ -372,7 +372,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         violations,
         effects: [`short ${Balance.fromRao(q, a.netuid)} on netuid ${a.netuid} locking ${Balance.fromRao(collateralRao)} collateral`, ...rateEffects],
         requiredFreeByAccount: [{ address: context.coldkey, requiredRao: collateralRao, availableRao: free }],
-        preview: {
+        preview: withBigIntJson({
           proceeds_tao: dec(proceeds),
           proceeds_rao: proceeds,
           min_tao_out: dec(minTaoOut),
@@ -383,7 +383,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
           min_collateral_rao: least,
           collateral_tao: dec(collateralRao),
           collateral_rao: collateralRao,
-        },
+        }),
       }
     }
     case 'open_short_with_root_stake': {
@@ -425,7 +425,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
           `short ${Balance.fromRao(q, a.netuid)} on netuid ${a.netuid} locking ${Balance.fromRao(collateralRao)} of root stake on ${hotkey}`,
           ...rateEffects,
         ],
-        preview: {
+        preview: withBigIntJson({
           proceeds_tao: dec(proceeds),
           proceeds_rao: proceeds,
           min_tao_out: dec(minTaoOut),
@@ -437,7 +437,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
           collateral_tao: dec(collateralRao),
           collateral_rao: collateralRao,
           hotkey,
-        },
+        }),
       }
     }
     case 'close_short': {
@@ -451,7 +451,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         warnings: [],
         violations: [],
         effects: [`close short on netuid ${a.netuid}; estimated refund ${Balance.fromRao(refund)}`],
-        preview: {
+        preview: withBigIntJson({
           interest_tao: dec(interest),
           interest_rao: interest,
           buyback_cost_tao: dec(cost),
@@ -460,7 +460,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
           max_tao_in_rao: maxTaoIn,
           refund_tao: dec(refund),
           refund_rao: refund,
-        },
+        }),
       }
     }
     case 'open_long':
@@ -483,7 +483,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         violations,
         effects: [`repay ${Balance.fromRao(repay)} and return ~${Balance.fromRao(returned, a.netuid)} to stake`],
         requiredFreeByAccount: [{ address: context.coldkey, requiredRao: repay, availableRao: free }],
-        preview: {
+        preview: withBigIntJson({
           interest_tao: dec(interest),
           interest_rao: interest,
           interest_alpha_sold: dec(sold, a.netuid),
@@ -492,7 +492,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
           repay_rao: repay,
           collateral_returned_alpha: dec(returned, a.netuid),
           collateral_returned_rao: returned,
-        },
+        }),
       }
     }
     case 'close_buy_long': {
@@ -507,7 +507,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
         warnings: [],
         violations: [],
         effects: [`close buying long on netuid ${a.netuid}; estimated return ~${Balance.fromRao(returned, a.netuid)}`],
-        preview: {
+        preview: withBigIntJson({
           interest_tao: dec(interest),
           interest_rao: interest,
           interest_alpha_sold: dec(interestSold, a.netuid),
@@ -518,7 +518,7 @@ export async function prepareLendingIntent(op: string, a: Record<string, any>, r
           repay_alpha_sold_rao: repaySold,
           collateral_returned_alpha: dec(returned, a.netuid),
           collateral_returned_rao: returned,
-        },
+        }),
       }
     }
     case 'set_shorting_enabled':

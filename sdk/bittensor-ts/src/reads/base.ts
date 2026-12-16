@@ -98,6 +98,18 @@ export function decodeMetagraphTexts<T>(graph: T): T {
   }
   return out as T
 }
+export function withBigIntJson<T extends object>(record: T): T {
+  Object.defineProperty(record, 'toJSON', {
+    enumerable: false,
+    configurable: true,
+    value(this: Record<string, unknown>) {
+      return Object.fromEntries(
+        Object.entries(this).map(([key, entry]) => [key, typeof entry === 'bigint' ? entry.toString() : entry]),
+      )
+    },
+  })
+  return record
+}
 export function absentFeature(error: unknown): boolean {
   return error instanceof Error && /(?:not found|unknown (?:storage|runtime|method)|unavailable|does not exist|not supported)/i.test(error.message)
 }

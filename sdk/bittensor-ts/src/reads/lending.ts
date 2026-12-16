@@ -2,7 +2,7 @@ import { Balance } from '../balance'
 import { chainErrorFromDispatch, type ChainErrorInfo } from '../chain-errors'
 import { ChainError } from '../transport'
 import type { ScaleValue } from '../types'
-import { type ChainRecord, type ReadView, missingMetadataFeature, api, bal, fixed, integer, num } from './base'
+import { type ChainRecord, type ReadView, missingMetadataFeature, api, bal, fixed, integer, num, withBigIntJson } from './base'
 
 const LENDING_API = 'LendingRuntimeApi'
 
@@ -210,7 +210,7 @@ export const lendingReads = {
     const notionalRao = integer(out.notional)
     const coverRao = integer(out.cover)
     const minCollateralRao = integer(out.min_collateral)
-    return {
+    return withBigIntJson({
       netuid: num(p.netuid),
       amount_alpha: bal(view, q, p.netuid),
       amount_rao: q,
@@ -222,14 +222,14 @@ export const lendingReads = {
       cover_rao: coverRao,
       min_collateral_tao: bal(view, minCollateralRao),
       min_collateral_rao: minCollateralRao,
-    }
+    })
   },
   quote_close_short: async (view: ReadView, p: { netuid: number; coldkey_ss58: string }) => {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_close_short'), [p.coldkey_ss58, p.netuid]))
     const interestRao = integer(out.interest)
     const buybackCostRao = integer(out.cost)
     const refundRao = integer(out.refund)
-    return {
+    return withBigIntJson({
       netuid: num(p.netuid),
       coldkey: p.coldkey_ss58,
       interest_tao: bal(view, interestRao),
@@ -238,7 +238,7 @@ export const lendingReads = {
       buyback_cost_rao: buybackCostRao,
       refund_tao: bal(view, refundRao),
       refund_rao: refundRao,
-    }
+    })
   },
   quote_open_long: async (view: ReadView, p: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }) => {
     const lifted = Balance.fromTao(p.amount_tao).rao
@@ -246,7 +246,7 @@ export const lendingReads = {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_open_long'), [p.netuid, lifted, collateral]))
     const liftedAlphaRao = integer(out.lifted_alpha)
     const requiredAlphaRao = integer(out.required_alpha)
-    return {
+    return withBigIntJson({
       netuid: num(p.netuid),
       amount_tao: bal(view, lifted),
       amount_rao: lifted,
@@ -256,7 +256,7 @@ export const lendingReads = {
       lifted_alpha_rao: liftedAlphaRao,
       required_alpha: bal(view, requiredAlphaRao, p.netuid),
       required_alpha_rao: requiredAlphaRao,
-    }
+    })
   },
   quote_close_long: async (view: ReadView, p: { netuid: number; coldkey_ss58: string }) => {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_close_long'), [p.coldkey_ss58, p.netuid]))
@@ -265,7 +265,7 @@ export const lendingReads = {
     const repayRao = integer(out.lifted_tao)
     const liftedAlphaRao = integer(out.lifted_alpha)
     const collateralReturnedRao = integer(out.collateral_returned)
-    return {
+    return withBigIntJson({
       netuid: num(p.netuid),
       coldkey: p.coldkey_ss58,
       interest_tao: bal(view, interestRao),
@@ -278,7 +278,7 @@ export const lendingReads = {
       lifted_alpha_rao: liftedAlphaRao,
       collateral_returned_alpha: bal(view, collateralReturnedRao, p.netuid),
       collateral_returned_rao: collateralReturnedRao,
-    }
+    })
   },
   quote_open_buy_long: async (view: ReadView, p: { netuid: number; amount_tao: number | string; collateral_alpha?: number | string }) => {
     const lifted = Balance.fromTao(p.amount_tao).rao
@@ -287,7 +287,7 @@ export const lendingReads = {
     const liftedAlphaRao = integer(out.lifted_alpha)
     const requiredAlphaRao = integer(out.required_alpha)
     const boughtAlphaRao = integer(out.alpha_bought)
-    return {
+    return withBigIntJson({
       netuid: num(p.netuid),
       amount_tao: bal(view, lifted),
       amount_rao: lifted,
@@ -299,7 +299,7 @@ export const lendingReads = {
       required_alpha_rao: requiredAlphaRao,
       bought_alpha: bal(view, boughtAlphaRao, p.netuid),
       bought_alpha_rao: boughtAlphaRao,
-    }
+    })
   },
   quote_close_buy_long: async (view: ReadView, p: { netuid: number; coldkey_ss58: string }) => {
     const out = await unwrapLendingResult(view, await view.runtime(api(LENDING_API, 'quote_close_buy_long'), [p.coldkey_ss58, p.netuid]))
@@ -309,7 +309,7 @@ export const lendingReads = {
     const repayAlphaSoldRao = integer(out.alpha_sold)
     const liftedAlphaRao = integer(out.lifted_alpha)
     const collateralReturnedRao = integer(out.collateral_returned)
-    return {
+    return withBigIntJson({
       netuid: num(p.netuid),
       coldkey: p.coldkey_ss58,
       interest_tao: bal(view, interestRao),
@@ -324,6 +324,6 @@ export const lendingReads = {
       lifted_alpha_rao: liftedAlphaRao,
       collateral_returned_alpha: bal(view, collateralReturnedRao, p.netuid),
       collateral_returned_rao: collateralReturnedRao,
-    }
+    })
   },
 }

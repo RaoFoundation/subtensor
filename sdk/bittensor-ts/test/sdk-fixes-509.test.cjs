@@ -83,11 +83,11 @@ test('queryBatch and balances.getMany preserve duplicate addresses and key order
   )
   assert.deepEqual(rpcKeys[0], [keyA, keyB, keyC])
   assert.equal(batch.length, 5)
-  assert.equal(batch[0].data.free, 500n)
-  assert.equal(batch[1].data.free, 500n)
-  assert.equal(batch[2].data.free, 250n)
-  assert.equal(batch[3].data.free, 0n)
-  assert.equal(batch[4].data.free, 500n)
+  assert.equal(batch[0].data.free, 500)
+  assert.equal(batch[1].data.free, 500)
+  assert.equal(batch[2].data.free, 250)
+  assert.equal(batch[3].data.free, 0)
+  assert.equal(batch[4].data.free, 500)
 
   const manyDup = await client.balances.getMany([alice.ss58Address, alice.ss58Address])
   assert.equal(manyDup[alice.ss58Address].rao, 500n)
@@ -102,7 +102,8 @@ test('package.json exports ./package.json and build:wasm cleans dist/wasm/.gitig
   const pkgRoot = path.join(__dirname, '..')
   const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'))
   assert.equal(pkg.exports['./package.json'], './package.json')
-  assert.equal(pkg.exports['./browser'].default, './dist/browser.mjs')
+  assert.equal(pkg.exports['./browser'].import, './dist/browser.mjs')
+  assert.equal(Object.prototype.hasOwnProperty.call(pkg.exports['./browser'], 'default'), false)
   assert.match(pkg.scripts['build:wasm'], /\.gitignore/)
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bittensor-sdk-pkg-'))
@@ -275,21 +276,28 @@ test('quote results and lending plan previews include machine-readable rao bigin
   assert.equal(openShortQuote.notional_rao, 2_000_000_000n)
   assert.equal(openShortQuote.cover_rao, 2_500_000_000n)
   assert.equal(openShortQuote.amount_rao, 2_000_000_000n)
+  assert.equal(Object.prototype.propertyIsEnumerable.call(openShortQuote, 'toJSON'), false)
+  const openShortJson = JSON.parse(JSON.stringify(openShortQuote))
+  assert.equal(openShortJson.min_collateral_rao, '14618945040')
+  assert.equal(openShortJson.proceeds_rao, '2000000000')
 
   const closeShortQuote = await dispatchRead(view, 'quote_close_short', { netuid: 3, coldkey_ss58: alice.ss58Address })
   assert.equal(closeShortQuote.interest_rao, 10_000_000n)
   assert.equal(closeShortQuote.buyback_cost_rao, 1_000_000_000n)
   assert.equal(closeShortQuote.refund_rao, 400_000_000n)
+  assert.equal(JSON.parse(JSON.stringify(closeShortQuote)).refund_rao, '400000000')
 
   const stakeQuote = await dispatchRead(view, 'quote_stake', { netuid: 3, amount_tao: '1' })
   assert.equal(stakeQuote.tao_rao, 1_000_000_000n)
   assert.equal(stakeQuote.alpha_rao, 2_000_000_000n)
   assert.equal(stakeQuote.tao_fee_rao, 1_000_000n)
   assert.equal(stakeQuote.alpha_fee_rao, 2_000_000n)
+  assert.equal(JSON.parse(JSON.stringify(stakeQuote)).alpha_rao, '2000000000')
 
   const gammaQuote = await dispatchRead(view, 'quote_mint_gamma', { netuid: 3, amount_tao: '1' })
   assert.equal(gammaQuote.alpha_burned_rao, 5_000_000_000n)
   assert.equal(gammaQuote.tao_value_rao, 2_500_000_000n)
+  assert.equal(JSON.parse(JSON.stringify(gammaQuote)).alpha_burned_rao, '5000000000')
 
   const reader = {
     blockHash: async () => '0x' + '11'.repeat(32),
@@ -309,6 +317,9 @@ test('quote results and lending plan previews include machine-readable rao bigin
   assert.equal(plan.preview.cover_rao, 2_500_000_000n)
   assert.equal(typeof plan.preview.collateral_rao, 'bigint')
   assert.equal(typeof plan.preview.min_tao_out_rao, 'bigint')
+  const previewJson = JSON.parse(JSON.stringify(plan.preview))
+  assert.equal(previewJson.min_collateral_rao, '14618945040')
+  assert.equal(previewJson.proceeds_rao, '2000000000')
 })
 
 test('quoteOpenShort and open_short accept consistent alpha/amount_alpha and positional/object args', async () => {
@@ -363,12 +374,78 @@ test('quoteOpenShort and open_short accept consistent alpha/amount_alpha and pos
   assert.deepEqual(rootAmountAlpha.toJSON(), rootAlpha.toJSON())
 })
 
+test('concurrent namespace quotes snapshot and freeze arguments across awaits', async () => {
+  const delayedView = {
+    block: 200,
+    at: async () => delayedView,
+    query: async () => null,
+    queryMap: async () => [],
+    queryBatch: async () => [],
+    constant: async () => 0n,
+    balance: (rao, netuid = 0) => Balance.fromRao(rao, netuid),
+    runtime: async (_item, params) => {
+      const netuid = params[0]
+      return {
+        Ok: {
+          proceeds: BigInt(netuid) * 1_000_000_000n,
+          notional: BigInt(netuid) * 1_000_000_000n,
+          cover: BigInt(netuid) * 2_000_000_000n,
+          min_collateral: BigInt(netuid) * 500_000_000n,
+        },
+      }
+    },
+  }
+  const lendingNs = bindReadNamespace({}, 'Lending', async () => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    return delayedView
+  })
+
+  const sharedParams = { netuid: 1, alpha: '2' }
+  const firstPromise = lendingNs.quoteOpenShort(sharedParams)
+  sharedParams.netuid = 9
+  const secondPromise = lendingNs.quoteOpenShort(sharedParams)
+  const [first, second] = await Promise.all([firstPromise, secondPromise])
+
+  assert.equal(first.netuid, 1)
+  assert.equal(first.min_collateral_rao, 500_000_000n)
+  assert.equal(second.netuid, 9)
+  assert.equal(second.min_collateral_rao, 4_500_000_000n)
+
+  const delayedDispatchView = {
+    at: async () => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return delayedView
+    },
+  }
+  const directParams = { netuid: 2, alpha: '2' }
+  const directFirstPromise = dispatchRead(delayedDispatchView, 'quote_open_short', directParams)
+  directParams.netuid = 8
+  const directSecondPromise = dispatchRead(delayedDispatchView, 'quote_open_short', directParams)
+  const [directFirst, directSecond] = await Promise.all([directFirstPromise, directSecondPromise])
+  assert.equal(directFirst.netuid, 2)
+  assert.equal(directFirst.min_collateral_rao, 1_000_000_000n)
+  assert.equal(directSecond.netuid, 8)
+  assert.equal(directSecond.min_collateral_rao, 4_000_000_000n)
+})
+
+test('generated namespace types omit named-params overloads for hand-written Node methods', () => {
+  const dts = fs.readFileSync(path.join(__dirname, '../src/read-namespaces.ts'), 'utf8')
+  for (const method of [
+    'burn', 'commit_reveal_enabled', 'commitRevealEnabled', 'metagraph',
+    'subnet', 'subnet_hyperparameters', 'subnetHyperparameters',
+    'stake', 'stake_for_coldkey', 'stakeForColdkey',
+  ]) {
+    assert.equal(new RegExp(`^\\s+${method}\\(params: ReadParams`, 'm').test(dts), false, `${method} should not advertise named params`)
+  }
+  assert.match(dts, /^\s+quoteOpenShort\(params: ReadParams\['quote_open_short'\]/m)
+})
+
 test('README build instructions and catalog counts match the repository', () => {
   const readme = fs.readFileSync(path.join(__dirname, '../README.md'), 'utf8')
   const readsCount = listReads().length
   const intentsCount = listIntentTools().length
-  assert.match(readme, new RegExp(`listReads\\(\\) describes all ${readsCount} registered reads`))
-  assert.match(readme, new RegExp(`listIntentTools\\(\\) describes\\s+all ${intentsCount} semantic operations`))
+  assert.match(readme, new RegExp('`listReads\\(\\)`\\s+describes\\s+all\\s+' + readsCount + '\\s+registered\\s+reads'))
+  assert.match(readme, new RegExp('`listIntentTools\\(\\)`\\s+describes\\s+all\\s+' + intentsCount + '\\s+semantic\\s+operations'))
   assert.match(readme, /wasm-pack`? `0\.13\.1`/)
   assert.match(readme, /rust-toolchain\.toml/)
   assert.match(readme, /Node\.js `>= 22`/)

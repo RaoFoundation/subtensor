@@ -1,6 +1,6 @@
 import { Balance } from '../balance'
 import { accountRecord, subnetRecord } from '../staking-records'
-import { type ReadView, type ChainRecord, st, api, num, integer, raoToNumber, bal, blockOf, keyOf } from './base'
+import { type ReadView, type ChainRecord, st, api, num, integer, raoToNumber, bal, blockOf, keyOf, withBigIntJson } from './base'
 import { subnetStates, type SubnetLifecycleState } from './subnets'
 export interface ReadStakePosition { hotkey: string; coldkey: string; netuid: number; stake: Balance; is_registered: boolean; subnet_state: SubnetLifecycleState | null; raw: ChainRecord }
 export interface StakeValuation { coldkey: string; block: number; positions: ReadStakePosition[]; stake_value: Balance; tao_per_alpha: Record<number, number>; spot_value(stake: Balance): Balance }
@@ -36,7 +36,7 @@ function quote(view: ReadView, r: ChainRecord, netuid: number) {
   const alphaFeeRao = integer(r.alpha_fee)
   const taoSlippageRao = integer(r.tao_slippage)
   const alphaSlippageRao = integer(r.alpha_slippage)
-  return {
+  return withBigIntJson({
     tao: bal(view, taoRao),
     alpha: bal(view, alphaRao, netuid),
     tao_fee: bal(view, taoFeeRao),
@@ -49,7 +49,7 @@ function quote(view: ReadView, r: ChainRecord, netuid: number) {
     alpha_fee_rao: alphaFeeRao,
     tao_slippage_rao: taoSlippageRao,
     alpha_slippage_rao: alphaSlippageRao,
-  }
+  })
 }
 export const stakingReads = {
   stake: async (view: ReadView, p: { coldkey_ss58: string; hotkey_ss58: string; netuid: number }) => {
@@ -79,5 +79,5 @@ export const stakingReads = {
   quote_stake: async (view: ReadView, p: { netuid: number; amount_tao: number | string }) => quote(view, await view.runtime(api('SwapRuntimeApi', 'sim_swap_tao_for_alpha'), [p.netuid, Balance.fromTao(p.amount_tao).rao]), p.netuid),
   quote_unstake: async (view: ReadView, p: { netuid: number; amount_alpha: number | string }) => quote(view, await view.runtime(api('SwapRuntimeApi', 'sim_swap_alpha_for_tao'), [p.netuid, Balance.fromAmount(p.amount_alpha, p.netuid).rao]), p.netuid),
   alpha_prices: async (view: ReadView): Promise<Record<number, number>> => Object.fromEntries((await priceRows(view)).map(row => [num(row.netuid), raoToNumber(integer(row.price))])),
-  alpha_price: async (view: ReadView, p: { netuid: number }) => { const price = integer(await view.runtime(api('SwapRuntimeApi', 'current_alpha_price'), [p.netuid])); return { netuid: p.netuid, tao_per_alpha: raoToNumber(price), price_rao: price } },
+  alpha_price: async (view: ReadView, p: { netuid: number }) => { const price = integer(await view.runtime(api('SwapRuntimeApi', 'current_alpha_price'), [p.netuid])); return withBigIntJson({ netuid: p.netuid, tao_per_alpha: raoToNumber(price), price_rao: price }) },
 }
