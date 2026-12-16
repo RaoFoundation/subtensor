@@ -3526,9 +3526,9 @@ pub mod pallet {
     pub type PoolLiquidityTaxBps<T> =
         StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
 
-    /// EMA half-life (blocks) for the measured alpha-staker yield used by lending shorts.
-    /// Default 50_400 ≈ 7 days. Root sets it via
-    /// `AdminUtils::sudo_set_staker_yield_half_life_blocks`.
+    /// Exact EMA half-life (blocks) for the measured alpha-staker yield used by lending
+    /// shorts: blend weight `a = 1 − 2^(−tempo/H)`. Default 50_400 = 7 days. Root sets
+    /// it via `AdminUtils::sudo_set_staker_yield_half_life_blocks`.
     #[pallet::type_value]
     pub fn DefaultStakerYieldHalfLifeBlocks<T: Config>() -> u64 {
         crate::coinbase::staker_yield::DEFAULT_STAKER_YIELD_HALF_LIFE_BLOCKS
