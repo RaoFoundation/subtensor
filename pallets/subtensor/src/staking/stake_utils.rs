@@ -330,61 +330,6 @@ impl<T: Config> Pallet<T> {
         (total_stake, alpha_stake, tao_stake)
     }
 
-    /// Calculates the weighted combination of alpha and TAO stake for hotkeys on a subnet.
-    ///
-    pub fn get_stake_weights_for_network(
-        netuid: NetUid,
-    ) -> (Vec<I64F64>, Vec<I64F64>, Vec<I64F64>) {
-        // Retrieve the global tao weight.
-        let tao_weight: I64F64 = I64F64::saturating_from_num(Self::get_tao_weight());
-        log::debug!("tao_weight: {tao_weight:?}");
-
-        // Step 1: Get subnetwork size
-        let n: u16 = Self::get_subnetwork_n(netuid);
-
-        // Step 2: Get stake of all hotkeys (neurons) ordered by uid
-        let alpha_stake: Vec<I64F64> = (0..n)
-            .map(|uid| {
-                if Keys::<T>::contains_key(netuid, uid) {
-                    let hotkey: T::AccountId = Keys::<T>::get(netuid, uid);
-                    I64F64::saturating_from_num(Self::get_inherited_for_hotkey_on_subnet(
-                        &hotkey, netuid,
-                    ))
-                } else {
-                    I64F64::saturating_from_num(0)
-                }
-            })
-            .collect();
-        log::debug!("alpha_stake: {alpha_stake:?}");
-
-        // Step 3: Calculate the TAO stake vector.
-        // Initialize a vector to store TAO stakes for each neuron.
-        let tao_stake: Vec<I64F64> = (0..n)
-            .map(|uid| {
-                if Keys::<T>::contains_key(netuid, uid) {
-                    let hotkey: T::AccountId = Keys::<T>::get(netuid, uid);
-                    I64F64::saturating_from_num(Self::get_tao_inherited_for_hotkey_on_subnet(
-                        &hotkey, netuid,
-                    ))
-                } else {
-                    I64F64::saturating_from_num(0)
-                }
-            })
-            .collect();
-        log::trace!("tao_stake: {tao_stake:?}");
-
-        // Step 4: Combine alpha and TAO stakes.
-        // Calculate the weighted average of alpha and TAO stakes for each neuron.
-        let total_stake: Vec<I64F64> = alpha_stake
-            .iter()
-            .zip(tao_stake.iter())
-            .map(|(alpha_i, tao_i)| alpha_i.saturating_add(tao_i.saturating_mul(tao_weight)))
-            .collect();
-        log::trace!("total_stake: {total_stake:?}");
-
-        (total_stake, alpha_stake, tao_stake)
-    }
-
     /// Reporting-only stake weights that hide hotkeys after dissolution settlement pays them.
     pub fn get_reported_stake_weights_for_network(
         netuid: NetUid,
@@ -458,15 +403,14 @@ impl<T: Config> Pallet<T> {
             })
     }
 
-    /// Null stake election uses the same inherited-stake arithmetic as Yuma,
-    /// but loads registered balances once and shares delegation inputs between
-    /// alpha and root stake. The cache is bounded by the registered population;
-    /// external parents are read directly rather than retained in the cache.
-    pub(crate) fn get_null_stake_weights_for_network(
+    /// Calculates the weighted combination of alpha and TAO stake for hotkeys on a subnet,
+    /// loading registered balances once and sharing delegation inputs between alpha and root stake.
+    pub fn get_stake_weights_for_network(
         netuid: NetUid,
     ) -> (Vec<I64F64>, Vec<I64F64>, Vec<I64F64>) {
         let n = Self::get_subnetwork_n(netuid);
         let tao_weight = I64F64::saturating_from_num(Self::get_tao_weight());
+        log::debug!("tao_weight: {tao_weight:?}");
         let hotkeys: Vec<Option<T::AccountId>> = (0..n)
             .map(|uid| Keys::<T>::try_get(netuid, uid).ok())
             .collect();
@@ -550,6 +494,9 @@ impl<T: Config> Pallet<T> {
             .zip(&tao_stake)
             .map(|(alpha, tao)| alpha.saturating_add(tao.saturating_mul(tao_weight)))
             .collect();
+        log::debug!("alpha_stake: {alpha_stake:?}");
+        log::trace!("tao_stake: {tao_stake:?}");
+        log::trace!("total_stake: {total_stake:?}");
         (total_stake, alpha_stake, tao_stake)
     }
 

@@ -1015,7 +1015,7 @@ pub fn weighted_median(
         let mut lo_stake: I32F32 = I32F32::saturating_from_num(0);
         let mut hi_stake: I32F32 = I32F32::saturating_from_num(0);
 
-        for idx in current_partition_index.clone() {
+        for &idx in &current_partition_index {
             if get_safe::<I32F32>(score, idx) == pivot {
                 continue;
             }
@@ -1028,10 +1028,10 @@ pub fn weighted_median(
             }
         }
         if (minority < partition_lo.saturating_add(lo_stake)) && (!lower.is_empty()) {
-            current_partition_index = lower.clone();
+            core::mem::swap(&mut current_partition_index, &mut lower);
             partition_hi = partition_lo.saturating_add(lo_stake);
         } else if (partition_hi.saturating_sub(hi_stake) <= minority) && (!upper.is_empty()) {
-            current_partition_index = upper.clone();
+            core::mem::swap(&mut current_partition_index, &mut upper);
             partition_lo = partition_hi.saturating_sub(hi_stake);
         } else {
             return pivot;
@@ -1269,20 +1269,21 @@ pub fn interpolate_sparse(
     let zero: I32F32 = I32F32::saturating_from_num(0);
     let mut result: Vec<Vec<(u16, I32F32)>> = vec![vec![]; rows];
     for i in 0..rows {
+        let m1_row = mat1.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        let m2_row = mat2.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        if m1_row.is_empty() && m2_row.is_empty() {
+            continue;
+        }
         let mut row1: Vec<I32F32> = vec![zero; columns as usize];
-        if let Some(row) = mat1.get(i) {
-            for (j, value) in row {
-                if let Some(entry) = row1.get_mut(*j as usize) {
-                    *entry = *value;
-                }
+        for (j, value) in m1_row {
+            if let Some(entry) = row1.get_mut(*j as usize) {
+                *entry = *value;
             }
         }
         let mut row2: Vec<I32F32> = vec![zero; columns as usize];
-        if let Some(row) = mat2.get(i) {
-            for (j, value) in row {
-                if let Some(entry) = row2.get_mut(*j as usize) {
-                    *entry = *value;
-                }
+        for (j, value) in m2_row {
+            if let Some(entry) = row2.get_mut(*j as usize) {
+                *entry = *value;
             }
         }
         for j in 0..columns as usize {
@@ -1428,6 +1429,11 @@ pub fn mat_ema_sparse(
     let mut old_it = old.iter();
 
     for new_row in new.iter() {
+        let old_row = old_it.next();
+        if new_row.is_empty() && old_row.is_none_or(Vec::is_empty) {
+            result.push(Vec::new());
+            continue;
+        }
         let mut acc_row = vec![zero; n];
 
         // Add alpha * new
@@ -1438,7 +1444,7 @@ pub fn mat_ema_sparse(
         }
 
         // Add (1 - alpha) * old
-        if let Some(orow) = old_it.next() {
+        if let Some(orow) = old_row {
             for &(j, v) in orow.iter() {
                 if let Some(cell) = acc_row.get_mut(j as usize) {
                     *cell = cell.saturating_add(one_minus_alpha.saturating_mul(v));

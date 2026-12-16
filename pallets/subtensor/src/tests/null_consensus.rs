@@ -75,6 +75,42 @@ fn null_cached_stake_matches_original_delegation_arithmetic() {
         );
         // The original path returns zero for a missing registered key.
         Keys::<Test>::remove(netuid, 3);
+        let expected_triple = || {
+            let tao_weight = substrate_fixed::types::I64F64::saturating_from_num(
+                SubtensorModule::get_tao_weight(),
+            );
+            let n = SubtensorModule::get_subnetwork_n(netuid);
+            let expected_alpha: Vec<_> = (0..n)
+                .map(|uid| {
+                    Keys::<Test>::try_get(netuid, uid)
+                        .map(|hk| {
+                            substrate_fixed::types::I64F64::saturating_from_num(
+                                SubtensorModule::get_inherited_for_hotkey_on_subnet(&hk, netuid),
+                            )
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            let expected_tao: Vec<_> = (0..n)
+                .map(|uid| {
+                    Keys::<Test>::try_get(netuid, uid)
+                        .map(|hk| {
+                            substrate_fixed::types::I64F64::saturating_from_num(
+                                SubtensorModule::get_tao_inherited_for_hotkey_on_subnet(
+                                    &hk, netuid,
+                                ),
+                            )
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            let expected_total: Vec<_> = expected_alpha
+                .iter()
+                .zip(&expected_tao)
+                .map(|(a, t)| a.saturating_add(t.saturating_mul(tao_weight)))
+                .collect();
+            (expected_total, expected_alpha, expected_tao)
+        };
         for balance in [0, 1, 987_654_321, u64::MAX] {
             TotalHotkeyAlpha::<Test>::insert(external, netuid, AlphaBalance::from(balance));
             TotalHotkeyAlpha::<Test>::insert(
@@ -98,19 +134,19 @@ fn null_cached_stake_matches_original_delegation_arithmetic() {
                 for owner in [registered_parent, external] {
                     SubnetOwnerHotkey::<Test>::insert(netuid, owner);
                     assert_eq!(
-                        SubtensorModule::get_null_stake_weights_for_network(netuid),
                         SubtensorModule::get_stake_weights_for_network(netuid),
+                        expected_triple(),
                         "balance={balance}, suspended={suspended}, owner={owner:?}",
                     );
                 }
             }
         }
         // A cache lives only within one calculation, never across stake changes.
+        let before = SubtensorModule::get_stake_weights_for_network(netuid);
         TotalHotkeyAlpha::<Test>::insert(child, netuid, AlphaBalance::from(42));
-        assert_eq!(
-            SubtensorModule::get_null_stake_weights_for_network(netuid),
-            SubtensorModule::get_stake_weights_for_network(netuid),
-        );
+        let after = SubtensorModule::get_stake_weights_for_network(netuid);
+        assert_ne!(after, before);
+        assert_eq!(after, expected_triple());
     });
 }
 
