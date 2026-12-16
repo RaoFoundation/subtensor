@@ -32,11 +32,15 @@ export function snapshotReadValue(value: unknown, active = new Set<object>()): u
   const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null) return value
   if (active.has(value)) return value
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  // Accessor-backed objects (e.g. wallets with lazily unlocked keys) are live views:
+  // never invoke their getters; pass them through untouched.
+  if (Object.values(descriptors).some(d => d.get !== undefined || d.set !== undefined)) return value
   active.add(value)
   try {
     const copy: Record<string, unknown> = {}
     for (const key of Object.keys(value)) {
-      copy[key] = snapshotReadValue((value as Record<string, unknown>)[key], active)
+      copy[key] = snapshotReadValue(descriptors[key].value, active)
     }
     return Object.freeze(copy)
   } finally {
