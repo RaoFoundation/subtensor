@@ -47,8 +47,19 @@ export type Quote = {ok: true; amountOut: bigint} | {ok: false; reason: string};
 /** What the hub did with an order. */
 export type OrderStatus = 'pending' | 'settled' | 'refunded' | 'rejected' | 'skipped';
 
+/** Spoke asset kinds from `Wire.sol` — stable is the only credit that can leave USDC owed. */
+export const ASSET_STABLE = 0;
+
 /** The portal carried out the hub's answer to an order. */
-export type Answer = {amount: bigint; refund: boolean; hash: string};
+export type Answer = {
+  amount: bigint;
+  refund: boolean;
+  hash: string;
+  /** Recipient named in the Credited event. */
+  to: string;
+  /** Wire asset kind (0 = USDC, others mint tokens directly). */
+  asset: number;
+};
 
 export type Rails = {
   config: RailsConfig;
@@ -268,7 +279,13 @@ export async function findAnswer(
   for (const log of logs) {
     const parsed = PORTAL.parseLog({topics: [...log.topics], data: log.data});
     if (parsed?.args.answersOrder) {
-      return {amount: parsed.args.amount, refund: parsed.args.refund, hash: log.transactionHash};
+      return {
+        amount: parsed.args.amount,
+        refund: parsed.args.refund,
+        hash: log.transactionHash,
+        to: String(parsed.args.to),
+        asset: Number(parsed.args.asset),
+      };
     }
   }
   return null;
