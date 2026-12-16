@@ -431,12 +431,13 @@ fn at_the_cap_a_year_of_interest_is_twice_the_opening_tao() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
-        // Flat 100%: apr equals the cap at the apr bound, so every short pays that rate
-        // on opening TAO.
+        // Flat 100%: measured yield equals the cap, so base = min(y, cap) = cap and every
+        // short pays that rate on opening TAO (apr_bps is unused for shorts).
         set_lending(|params| {
             params.apr_bps = 10_000;
             params.rate_cap_bps = 10_000;
         });
+        set_measured_yield(netuid, 10_000);
         let before = position(alice(), netuid).unwrap();
         let debt = before.opening_tao();
         let at = short_charge_block(alice(), netuid);
