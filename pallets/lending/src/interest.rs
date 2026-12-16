@@ -47,8 +47,10 @@
 //! buy the alpha back, up to `q`, with no swap fee; a minted short burns what it bought
 //! and moves the rest of `q` to `ResidualAlpha`; a lift-funded short returns the bought
 //! alpha and its lifted TAO to the pool. The unpaid interest is forgiven. TAO the buy did
-//! not spend goes into the pool. Nothing goes back to the holder at a default. A close
-//! never defaults a position.
+//! not spend goes into the pool, then any TAO restored above what the open removed
+//! (`P`, or `L + P`) is burned as a squeeze — the same rule as a holder's close — so the
+//! pool never ends above its pre-open TAO by leftover collateral. Nothing goes back to
+//! the holder at a default. A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no charge and no default: its entry is
 //! dropped when it fires and the dissolution settles the position. That settlement
@@ -58,8 +60,9 @@
 use alloc::vec::Vec;
 use frame_support::weights::Weight;
 use frame_system::pallet_prelude::BlockNumberFor;
+use pallet_subtensor::SubnetTAO;
 use sp_runtime::{SaturatedConversion, traits::Saturating};
-use subtensor_runtime_common::NetUid;
+use subtensor_runtime_common::{NetUid, Token};
 
 use crate::{
     Config, DebtIndexes, Event, LendingParamsStore, LongLiftTotal, LongParamsStore, Pallet,
@@ -317,8 +320,10 @@ impl<T: Config> Pallet<T> {
     /// then for a minted short burns what it can of the unbought residual from the subnet's
     /// alpha reserve and writes only the unburnable remainder to `ResidualAlpha`, and
     /// removes the position. A lift-funded short has no residual and its lifted TAO goes
-    /// into the pool. TAO the buy-back did not spend goes into the pool, and the holder
-    /// gets nothing. The unpaid interest is forgiven with it.
+    /// into the pool. TAO the buy-back did not spend goes into the pool; then any TAO this
+    /// settle put into the pool above what the open removed (`P`, or `L + P`) is burned
+    /// via [`Self::apply_squeeze_burn`] so the pool never ends above its pre-open TAO.
+    /// The holder gets nothing. The unpaid interest is forgiven with it.
     ///
     /// Called when a scheduled charge left collateral at zero with interest still due, and
     /// when an end-block full close could not fill ([`Self::force_settle_short`]).
@@ -337,8 +342,18 @@ impl<T: Config> Pallet<T> {
         }
         let pos = &pos;
         let funds = pos.proceeds.saturating_add(pos.collateral);
-        // Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
+        // Measure SubnetTAO before the buy-back so the squeeze burn matches a holder's
+        // close: only the net TAO this settle put into the pool above what the open
+        // removed. Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
+        let pool_tao_before = SubnetTAO::<T>::get(netuid).to_u64();
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
+        let restored = SubnetTAO::<T>::get(netuid)
+            .to_u64()
+            .saturating_sub(pool_tao_before);
+        let removed = pos.proceeds.saturating_add(pos.lifted_tao);
+        if let Some(subnet) = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid) {
+            Self::apply_squeeze_burn(netuid, who, &subnet, restored, removed);
+        }
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
         let residual = match pos.kind {

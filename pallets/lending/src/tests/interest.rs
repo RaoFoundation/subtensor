@@ -698,14 +698,16 @@ fn a_short_settles_on_dissolution_with_emission_flags_off() {
 }
 
 // A default refunds nothing (decision of 2026-12-04). When the proceeds buy back all of
-// `q` with TAO to spare, that TAO goes into the pool: it is counted in the pool's TAO, and
-// the holder's balance does not move.
+// `q` with TAO to spare, that TAO goes into the pool up to `P` (what the open removed).
+// Collateral was already exhausted as interest, so restored = removed and there is no
+// squeeze burn. The holder's balance does not move.
 #[test]
 fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
         uncap(netuid);
+        let pool_before_open = pool_tao(netuid);
         open_thin(alice(), netuid, RAO / 50);
         let custody_account = custody(alice(), netuid);
         // The price falls by half: the short is in the green.
@@ -775,14 +777,20 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
         assert_eq!(balance(&alice()), holder);
         assert_eq!(balance(&custody_account), 0);
         // Invariant 6: the alpha bought is burned, and no other alpha.
-        // Invariant 7: the interest is burned, and no other TAO. The pool gained the
-        // buy-back's TAO and the spare proceeds: all the proceeds. No fee went to the
-        // block author.
+        // Invariant 7: the interest is burned, and no other TAO (restored = P = removed).
+        // The pool gained the buy-back's TAO and the spare proceeds: all the proceeds.
+        // No fee went to the block author. Pool ends at or below its pre-open TAO.
         assert_eq!(alpha_issuance(netuid), issued.0 - Q);
         assert_eq!(tao_issuance(), issued.1 - last);
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_eq!(pool_tao(netuid), pool + tao_spent + tao_to_pool);
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
+        assert!(pool_tao(netuid) <= pool_before_open);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ShortSqueezeBurned { .. }))
+        );
         assert_invariants();
     });
 }
@@ -792,6 +800,7 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        let pool_before_open = pool_tao(netuid);
         open_thin(alice(), netuid, RAO / 50);
         let opened = position(alice(), netuid).unwrap();
         // The price rises six times: the proceeds cannot buy the alpha back.
@@ -845,10 +854,17 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
         // The holder gets nothing back.
         assert_eq!(balance(&alice()), holder);
         // The pool gained all the proceeds, and nothing else: the collateral was burned
-        // as interest. A trade the chain makes pays no fee: the block author got nothing.
+        // as interest (C exhausted → restored = P = removed, no squeeze). A trade the
+        // chain makes pays no fee: the block author got nothing. Pool ≤ pre-open TAO.
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
+        assert!(pool_tao(netuid) <= pool_before_open);
         assert_eq!(tao_issuance(), tao_issued - collateral);
+        assert!(
+            !lending_events()
+                .iter()
+                .any(|e| matches!(e, Event::ShortSqueezeBurned { .. }))
+        );
         assert_invariants();
         // A later open and close still leaves the residual book empty.
         thin_cover();

@@ -367,14 +367,28 @@ fn an_underwater_lift_funded_end_force_settles_in_that_block() {
         assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(ResidualAlpha::<Test>::get(netuid), 0);
         // Lift-funded: nothing minted or burned as alpha issuance; bought alpha went back
-        // to the pool with `L`.
+        // to the pool with `L`. Leftover collateral above P+L is burned as a squeeze.
+        let excess = before.collateral.saturating_sub(interest);
         assert_eq!(alpha_issuance(netuid), issued.0);
-        assert_eq!(tao_issuance(), issued.1 - interest);
+        assert_eq!(tao_issuance(), issued.1 - interest - excess);
         assert_eq!(balance(&alice()), holder);
         // A lift buy-back takes alpha out of the pool and deposits it again: SubnetAlphaIn
-        // is unchanged. The TAO spent and `L` (in tao_to_pool) raise SubnetTAO.
+        // is unchanged. The pool keeps P+L (what the open removed); excess C is burned.
         assert_eq!(pool_alpha(netuid), pool.1);
-        assert_eq!(pool_tao(netuid), pool.0 + defaulted[0].2 + defaulted[0].3);
+        assert_eq!(
+            pool_tao(netuid),
+            pool.0 + before.proceeds + before.lifted_tao
+        );
+        assert_eq!(
+            lending_events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::ShortSqueezeBurned { tao, .. } => Some(tao),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            if excess > 0 { vec![excess] } else { vec![] }
+        );
         // No further interest: the position is gone.
         System::reset_events();
         run_lending_to(9_001);
@@ -402,6 +416,7 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
         assert!(buys > 0 && buys < Q);
         let holder = balance(&alice());
         let issued = (alpha_issuance(netuid), tao_issuance());
+        let pool_before = pool_tao(netuid);
         System::reset_events();
 
         run_lending_to(7_201);
@@ -433,9 +448,21 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
         assert_eq!(scheduled_ends(), 0);
         assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(ResidualAlpha::<Test>::get(netuid), 0);
+        let excess = before.collateral.saturating_sub(interest);
         assert_eq!(alpha_issuance(netuid), issued.0 - alpha_bought - burned);
-        assert_eq!(tao_issuance(), issued.1 - interest);
+        assert_eq!(tao_issuance(), issued.1 - interest - excess);
         assert_eq!(balance(&alice()), holder);
+        assert_eq!(pool_tao(netuid), pool_before + before.proceeds);
+        assert_eq!(
+            lending_events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::ShortSqueezeBurned { tao, .. } => Some(tao),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            if excess > 0 { vec![excess] } else { vec![] }
+        );
         System::reset_events();
         run_lending_to(9_001);
         assert!(charges().is_empty());
@@ -445,13 +472,14 @@ fn an_underwater_minted_end_force_settles_in_that_block() {
 }
 
 // A pool that cannot sell `q` at any price: the end force-settles in that block. Nothing
-// is bought; for a minted short the whole of `q` is residual and locked TAO goes into the
-// pool.
+// is bought; for a minted short the whole of `q` is residual. Locked TAO above what the
+// open removed is burned as a squeeze so the pool keeps only `P`.
 #[test]
 fn an_expiry_on_a_pool_that_cannot_trade_force_settles_in_that_block() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        let pool_before_open = pool_tao(netuid);
         open_standard(alice(), netuid);
         set_duration(7_200);
         run_lending_to(7_200);
@@ -460,10 +488,10 @@ fn an_expiry_on_a_pool_that_cannot_trade_force_settles_in_that_block() {
         let before = position(alice(), netuid).unwrap();
         let holder = balance(&alice());
         let pool = pool_tao(netuid);
+        let issued = tao_issuance();
         System::reset_events();
         run_lending_to(7_201);
         let events = lending_events();
-        assert_eq!(events.len(), 2, "{events:?}");
         let Event::InterestCharged { tao: interest, .. } = events[0] else {
             panic!("{events:?}");
         };
@@ -471,26 +499,39 @@ fn an_expiry_on_a_pool_that_cannot_trade_force_settles_in_that_block() {
             interest > 0 && interest <= before.collateral,
             "{interest} / {before:?}"
         );
-        // Remaining custody after interest goes into the pool; nothing is bought.
+        let excess = before.collateral.saturating_sub(interest);
+        // Remaining custody after interest goes into the pool, then excess above P burns.
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::ShortDefaulted {
+                    who,
+                    alpha_bought: 0,
+                    tao_spent: 0,
+                    tao_to_pool,
+                    residual_alpha: Q,
+                    residual_burned: 0,
+                    ..
+                } if *who == alice()
+                    && *tao_to_pool == before.proceeds + before.collateral - interest
+            )),
+            "{events:?}"
+        );
         assert_eq!(
-            events[1],
-            Event::ShortDefaulted {
-                who: alice(),
-                netuid,
-                alpha_bought: 0,
-                tao_spent: 0,
-                tao_to_pool: before.proceeds + before.collateral - interest,
-                // Reserve is below the swap minimum, so the residual stays on the book.
-                residual_alpha: Q,
-                residual_burned: 0,
-            }
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::ShortSqueezeBurned { tao, .. } => Some(*tao),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            if excess > 0 { vec![excess] } else { vec![] }
         );
         assert!(expiries().is_empty());
         assert_eq!(balance(&alice()), holder);
-        assert_eq!(
-            pool_tao(netuid),
-            pool + before.proceeds + before.collateral - interest
-        );
+        assert_eq!(pool_tao(netuid), pool + before.proceeds);
+        assert!(pool_tao(netuid) <= pool_before_open);
+        assert_eq!(tao_issuance(), issued - interest - excess);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(books(netuid), (0, Q, 0));
         assert_ok!(Lending::do_try_state());

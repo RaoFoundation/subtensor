@@ -6,7 +6,8 @@
 //! `max(0, cost - P)`, is burned out of the pool's reserve and the subnet account. The
 //! holder's cost and refund do not change. A holder's voluntary close has its own
 //! fee-aware excess burn (see `voluntary_squeeze`). A short the chain cannot close in full
-//! is force-settled as a default in that same block: that path has no squeeze burn.
+//! is force-settled as a default in that same block: that path burns the same
+//! restored-minus-removed excess (leftover collateral above `P` or `L + P`).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -272,27 +273,49 @@ fn the_cap_leaves_the_holders_cost_and_refund_unchanged() {
 }
 
 // Test 4: a short the chain cannot close at its end (the price rose six times) is
-// force-settled as a default in that block. There is no squeeze burn and no later retry.
+// force-settled as a default in that block. Remaining collateral that would have left
+// the pool above its pre-open TAO is burned as a squeeze; there is no later retry.
 #[test]
-fn an_underwater_end_force_settles_with_no_squeeze_burn() {
+fn an_underwater_end_force_settles_and_burns_collateral_excess() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         set_duration(DURATION);
+        let pool_before_open = pool_tao(netuid);
         open_standard(alice(), netuid);
         let pos = position(alice(), netuid).unwrap();
+        let pool_after_open = pool_tao(netuid);
+        let removed = pos.proceeds + pos.lifted_tao;
         scale_price(netuid, 6, 1);
-        let interest = flat_interest(&pos, netuid, 2_000, 1_800).owed;
-        let funds = pos.proceeds + pos.collateral - interest;
-        assert!(Lending::buy_cost(netuid, Q, Fee::None).unwrap() > funds);
+        // Stop one block before the end so intermediate charges have already run.
+        run_lending_to(END - 1);
+        let before = position(alice(), netuid).unwrap();
+        assert!(
+            Lending::buy_cost(netuid, Q, Fee::None).unwrap() > before.proceeds + before.collateral
+        );
+        let issued_before = tao_issuance();
         System::reset_events();
 
         run_lending_to(END);
 
-        assert!(squeezed().is_empty());
-        assert!(lending_events().iter().any(|event| matches!(
-            event,
-            Event::ShortDefaulted { who, .. } if *who == alice()
-        )));
+        let interest = interest_charged();
+        let defaulted = lending_events().into_iter().find_map(|event| match event {
+            Event::ShortDefaulted {
+                who,
+                tao_spent,
+                tao_to_pool,
+                ..
+            } if who == alice() => Some((tao_spent, tao_to_pool)),
+            _ => None,
+        });
+        let (spent, to_pool) = defaulted.expect("ShortDefaulted");
+        let restored = spent + to_pool;
+        let excess = restored.saturating_sub(removed);
+        assert!(excess > 0, "force-settle must burn leftover collateral");
+        assert_eq!(squeezed(), vec![excess]);
+        // Pool keeps what the open removed (P + L), not leftover C.
+        assert_eq!(pool_tao(netuid), pool_after_open + removed);
+        assert!(pool_tao(netuid) <= pool_before_open);
+        assert_eq!(tao_issuance(), issued_before - interest - excess);
         assert!(position(alice(), netuid).is_none());
         assert_eq!(TotalPositions::<Test>::get(), 0);
         assert_invariants();
