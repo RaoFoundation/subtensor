@@ -535,7 +535,7 @@ impl<T: Config> Pallet<T> {
                 );
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 0));
 
-                Self::recycle_tao(&coldkey, swap_cost.into())?;
+                Self::recycle_or_burn_tao(&coldkey, swap_cost.into())?;
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 2));
 
                 Self::perform_hotkey_swap_on_all_subnets_prepared(
@@ -829,7 +829,7 @@ impl<T: Config> Pallet<T> {
         );
 
         // 5. Remove the swap cost from the coldkey's account + Recycle the tokens
-        Self::recycle_tao(coldkey, swap_cost)?;
+        Self::recycle_or_burn_tao(coldkey, swap_cost)?;
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 
         // 7. Swap owner.

@@ -706,7 +706,7 @@ impl<T: Config> Pallet<T> {
             Self::get_subnet_account_id(NetUid::ROOT).ok_or(Error::<T>::SubnetNotExists)?;
         match to {
             Some(to) => Self::transfer_tao(&root_account, to, tao)?,
-            None => Self::recycle_credit(Self::withdraw_tao_as_credit(&root_account, tao)?),
+            None => Self::recycle_or_burn_credit(Self::withdraw_tao_as_credit(&root_account, tao)?),
         }
         Ok(draw)
     }

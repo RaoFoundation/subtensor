@@ -491,7 +491,7 @@ impl<T: Config> Pallet<T> {
         {
             // The subnet account ID is guaranteed to have adequate balance for this
             // recycle because of transfer operation earlier. No need to check this result.
-            let _ = Self::recycle_tao(&subnet_account_id, tao_recycled_for_registration);
+            let _ = Self::recycle_or_burn_tao(&subnet_account_id, tao_recycled_for_registration);
             weight.saturating_accrue(db_weight.reads(2));
             weight.saturating_accrue(db_weight.writes(1));
         }

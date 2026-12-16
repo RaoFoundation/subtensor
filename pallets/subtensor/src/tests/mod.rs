@@ -62,6 +62,7 @@ mod swap_coldkey;
 mod swap_hotkey;
 mod swap_hotkey_with_subnet;
 mod tao;
+mod tao_removal;
 mod tempo_control;
 mod total_alpha_staked;
 mod uids;

@@ -194,18 +194,26 @@ impl<T: Config> Pallet<T> {
         Self::transfer_tao(&subnet_account, coldkey, amount)
     }
 
-    /// Permanently remove TAO amount from existence by moving to the burn
-    /// address. Does not effect issuance rate
+    /// Legacy path: move TAO to the `burntnsr` account without changing either
+    /// issuance ledger. Kept only for the historical `migrate_alpha_v2` flush —
+    /// live removals must use [`Self::recycle_or_burn_tao`].
     pub fn burn_tao(coldkey: &T::AccountId, amount: BalanceOf<T>) -> DispatchResult {
         let burn_address: T::AccountId = T::BurnAccountId::get().into_account_truncating();
         Self::transfer_tao(coldkey, &burn_address, amount)?;
         Ok(())
     }
 
-    /// Remove TAO from existence and reduce total issuance.
-    /// Effects issuance rate by reducing TI.
-    /// Does not allow the account to drop below ED.
-    pub fn recycle_tao(coldkey: &T::AccountId, amount: BalanceOf<T>) -> DispatchResult {
+    /// Destroy `amount` of TAO from `coldkey` under the global [`TaoRemovalMode`].
+    ///
+    /// Always lowers Balances total issuance (withdraw + drop). Under
+    /// [`TaoRemovalMode::Recycle`] also lowers [`TotalIssuance`] so the coins can be
+    /// re-minted; under [`TaoRemovalMode::Burn`] leaves [`TotalIssuance`] alone so the
+    /// emission schedule keeps counting them as issued. Does not allow the account to
+    /// drop below ED. Counts each rao once into the burn/recycle totals.
+    pub fn recycle_or_burn_tao(coldkey: &T::AccountId, amount: BalanceOf<T>) -> DispatchResult {
+        if amount.is_zero() {
+            return Ok(());
+        }
         // Ensure that the coldkey doesn't drop below ED
         let max_preserving_amount = <T as Config>::Currency::reducible_balance(
             coldkey,
@@ -217,22 +225,88 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InsufficientTaoBalance
         );
 
-        // Decrease subtensor pallet total issuance
-        TotalIssuance::<T>::mutate(|total| {
-            *total = total.saturating_sub(amount);
-        });
-
-        let _ = <T as Config>::Currency::withdraw(
+        let credit = <T as Config>::Currency::withdraw(
             coldkey,
             amount,
             Precision::Exact,
             Preservation::Expendable,
             Fortitude::Force,
         )
-        .map_err(|_| Error::<T>::BalanceWithdrawalError)?
-        .peek();
-
+        .map_err(|_| Error::<T>::BalanceWithdrawalError)?;
+        Self::recycle_or_burn_credit(credit);
         Ok(())
+    }
+
+    /// Legacy alias for [`Self::recycle_or_burn_tao`]. Prefer the new name at call sites.
+    pub fn recycle_tao(coldkey: &T::AccountId, amount: BalanceOf<T>) -> DispatchResult {
+        Self::recycle_or_burn_tao(coldkey, amount)
+    }
+
+    /// Record a TAO removal whose Balances issuance drop is already committed (credit /
+    /// imbalance about to be dropped, or already dropped). Under recycle mode also lowers
+    /// [`TotalIssuance`]. Counts each rao once — callers that already went through this
+    /// helper must not also route the same amount through another removal path.
+    pub fn note_tao_removal(amount: TaoBalance) {
+        if amount.is_zero() {
+            return;
+        }
+        match RemovalMode::<T>::get() {
+            TaoRemovalMode::Recycle => {
+                TotalIssuance::<T>::mutate(|total| {
+                    *total = total.saturating_sub(amount);
+                });
+                TotalTaoRecycled::<T>::mutate(|total| {
+                    *total = total.saturating_add(amount);
+                });
+                TaoRecycledThisBlock::<T>::mutate(|total| {
+                    *total = total.saturating_add(amount);
+                });
+            }
+            TaoRemovalMode::Burn => {
+                // Balances issuance already fell (or falls when the caller drops the
+                // credit); Subtensor TI stays put.
+                TotalTaoBurned::<T>::mutate(|total| {
+                    *total = total.saturating_add(amount);
+                });
+                TaoBurnedThisBlock::<T>::mutate(|total| {
+                    *total = total.saturating_add(amount);
+                });
+            }
+        }
+    }
+
+    /// Apply [`TaoRemovalMode`] to an already-withdrawn credit (Balances issuance falls
+    /// when the credit is dropped).
+    pub fn recycle_or_burn_credit(credit: CreditOf<T>) {
+        let amount = credit.peek();
+        Self::note_tao_removal(amount);
+        drop(credit);
+    }
+
+    /// Roll current-block burn/recycle accumulators into the last-block counters and
+    /// zero the current-block slots. Called once from `on_initialize`.
+    pub(crate) fn roll_tao_removal_block_counters() -> Weight {
+        let burned = TaoBurnedThisBlock::<T>::take();
+        let recycled = TaoRecycledThisBlock::<T>::take();
+        TaoBurnedLastBlock::<T>::put(burned);
+        TaoRecycledLastBlock::<T>::put(recycled);
+        T::DbWeight::get().reads_writes(2, 4)
+    }
+
+    /// Root-only setter for [`RemovalMode`]. Emits [`Event::TaoRemovalModeSet`].
+    pub fn set_tao_removal_mode(mode: TaoRemovalMode) -> DispatchResult {
+        RemovalMode::<T>::put(mode);
+        Self::deposit_event(Event::TaoRemovalModeSet { mode });
+        Ok(())
+    }
+
+    /// `TotalIssuance == Balances::total_issuance + TotalTaoBurned + IssuanceAccountingGap`.
+    pub fn issuance_accounting_holds() -> bool {
+        let balances = i128::from(u64::from(<T as Config>::Currency::total_issuance()));
+        let burned = i128::from(u64::from(TotalTaoBurned::<T>::get()));
+        let gap = IssuanceAccountingGap::<T>::get();
+        let expected = balances.saturating_add(burned).saturating_add(gap);
+        i128::from(u64::from(TotalIssuance::<T>::get())) == expected
     }
 
     pub fn can_remove_balance_from_coldkey_account(
@@ -265,10 +339,12 @@ impl<T: Config> Pallet<T> {
     /// The mint workflow is following:
     ///   1. mint_tao in block_emission
     ///   2. spend_tao in run_coinbase (distribute to subnets)
-    ///   3. None should be left, so burn the remainder using burn_credit for records
+    ///   3. None should be left, so recycle_or_burn the remainder via recycle_or_burn_credit
     pub fn mint_tao(amount: BalanceOf<T>) -> CreditOf<T> {
-        // Hard-limit maximum issuance to 21M TAO. Never issue more.
-        let current_issuance = <T as Config>::Currency::total_issuance();
+        // Cap against Subtensor TotalIssuance (not Balances alone): burn mode lowers
+        // Balances without lowering Subtensor TI, and must not open mint headroom toward
+        // the 21M hard limit.
+        let current_issuance = TotalIssuance::<T>::get();
 
         let remaining_issuance =
             TaoBalance::from(MAX_TAO_ISSUANCE).saturating_sub(current_issuance);
@@ -322,20 +398,16 @@ impl<T: Config> Pallet<T> {
         Ok(credit)
     }
 
-    /// Finalizes the unused part of the minted TAO.
+    /// Finalizes the unused part of the minted TAO under [`TaoRemovalMode`].
     pub fn recycle_credit(credit: CreditOf<T>) {
         let amount = credit.peek();
         if !amount.is_zero() {
-            // Some credit is remaining: Decrease subtensor pallet total issuance
             log::debug!(
-                "recycle_credit received non-zero credit ({}); will reduce TotalIssuance",
-                amount,
+                "recycle_or_burn_credit received non-zero credit ({amount}); mode={:?}",
+                RemovalMode::<T>::get(),
             );
-
-            TotalIssuance::<T>::mutate(|total| {
-                *total = total.saturating_sub(amount);
-            });
         }
+        Self::recycle_or_burn_credit(credit);
     }
 
     pub fn get_total_issuance() -> TaoBalance {

@@ -290,7 +290,7 @@ impl<T: Config> Pallet<T> {
         let remaining_balance = remaining_credit.peek();
         if !remaining_balance.is_zero() {
             // log::error!("Unspent imbalance remains: remaining_balance = {remaining_balance:?}");
-            Self::recycle_credit(remaining_credit);
+            Self::recycle_or_burn_credit(remaining_credit);
         }
     }
 

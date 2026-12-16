@@ -9,7 +9,7 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::mock::*;
 use crate::{
     Error, Event, NetworksAdded, PoolLiquidityTaxBps, SubnetAlphaIn, SubnetAlphaOut,
-    SubnetMechanism, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake,
+    SubnetMechanism, SubnetTAO, SubtokenEnabled, TotalIssuance, TotalStake, TotalTaoBurned,
     coinbase::pool_liquidity_tax::{
         DEFAULT_POOL_LIQUIDITY_TAX_BPS, POOL_LIQUIDITY_TAX_FLOOR, matched_burns,
     },
@@ -101,9 +101,11 @@ fn one_block_keeps_the_price_and_burns_issuance() {
 
         let burned_tao = tao0 - tao1;
         let burned_alpha = alpha0 - alpha1;
+        // Default Burn mode: Subtensor TI stays; Balances drop is tracked in TotalTaoBurned.
+        assert_eq!(TotalIssuance::<Test>::get(), issuance0);
         assert_eq!(
-            TotalIssuance::<Test>::get(),
-            issuance0.saturating_sub(TaoBalance::from(burned_tao))
+            TotalTaoBurned::<Test>::get(),
+            TaoBalance::from(burned_tao)
         );
         assert_eq!(
             TotalStake::<Test>::get(),

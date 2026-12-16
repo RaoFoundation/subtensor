@@ -15,11 +15,11 @@ use sp_core::U256;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
-use crate::types::ShortKind;
+use crate::types::{ShortKind, Side};
 use crate::{
-    DebtIndexes, Event, LendingParamsStore, TotalPositions, WeightInfo,
+    DebtIndexes, Event, LendingParamsStore, ShortParamsStore, TotalPositions, WeightInfo,
     math::{DebtSums, accrue, accrue_at_cap, rate_bps, value_floor},
-    params::LendingParams,
+    params::{LendingParams, ShortParams},
     positions::Fee,
 };
 
@@ -1275,4 +1275,114 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
             }
         });
     }
+}
+
+/// Past-end charge path (pre-v8 overdue left open): try a normal full close first.
+fn set_short_duration(blocks: u32) {
+    assert_ok!(Lending::set_short_params(
+        RuntimeOrigin::root(),
+        ShortParams {
+            max_short_duration_blocks: blocks,
+            ..ShortParamsStore::<Test>::get()
+        }
+    ));
+}
+
+/// Jump past the short's end window without running expiry hooks (end-lane orphan).
+fn jump_past_end_without_expiry(opened_at: u64) -> u64 {
+    set_short_duration(7_200);
+    let ends = Lending::ends_by(Side::Short, opened_at);
+    System::set_block_number(ends + 1);
+    ends + 1
+}
+
+#[test]
+fn overdue_charge_closes_normally_when_fillable_and_refunds() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        open_standard(alice(), netuid);
+        let before = position(alice(), netuid).unwrap();
+        let holder_before = balance(&alice());
+        let now = jump_past_end_without_expiry(before.opened_at);
+        assert!(position(alice(), netuid).is_some());
+
+        System::reset_events();
+        let lending = LendingParamsStore::<Test>::get();
+        let defaulted = Lending::charge_due(netuid, &alice(), now, &lending);
+
+        assert!(!defaulted, "fillable overdue short must close, not default");
+        assert!(position(alice(), netuid).is_none());
+        let events = lending_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ShortExpired { who, refund, .. } if *who == alice() && *refund > 0)),
+            "expected ShortExpired with refund: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ShortDefaulted { .. })),
+            "must not default: {events:?}"
+        );
+        assert!(balance(&alice()) > holder_before);
+        // Interest settled once (inside do_close_short), not twice.
+        let interest_events = charges();
+        assert!(
+            interest_events.len() <= 1,
+            "no double interest: {interest_events:?}"
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn overdue_charge_defaults_only_when_close_cannot_fill() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        open_standard(alice(), netuid);
+        // Pump price so P+C cannot buy q back (same shape as underwater expiry tests).
+        let alpha = pool_alpha(netuid);
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha / 6));
+        let before = position(alice(), netuid).unwrap();
+        let now = jump_past_end_without_expiry(before.opened_at);
+        let interest = flat_interest(
+            &position(alice(), netuid).unwrap(),
+            netuid,
+            2_000,
+            now.saturating_sub(before.opened_at),
+        )
+        .owed;
+        let funds = before.proceeds + before.collateral - interest;
+        assert!(Lending::buy_cost(netuid, Q, Fee::None).unwrap() > funds);
+
+        System::reset_events();
+        let lending = LendingParamsStore::<Test>::get();
+        let defaulted = Lending::charge_due(netuid, &alice(), now, &lending);
+
+        assert!(defaulted);
+        assert!(position(alice(), netuid).is_none());
+        let events = lending_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ShortDefaulted { who, .. } if *who == alice())),
+            "expected ShortDefaulted: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ShortExpired { .. })),
+            "must not emit ShortExpired on failed fill: {events:?}"
+        );
+        let interest_events = charges();
+        assert_eq!(
+            interest_events.len(),
+            1,
+            "force_settle settles interest once: {interest_events:?}"
+        );
+        assert_invariants();
+    });
 }

@@ -79,15 +79,17 @@ impl<T: Config> Pallet<T> {
         .unwrap_or_else(|_| CreditOf::<T>::zero())
     }
 
-    /// Burns up to `amount` rao of `from`: the TAO leaves the account and total issuance, and
-    /// no account or pool is credited. Returns the amount burned.
+    /// Destroys up to `amount` rao of `from` under Subtensor's global
+    /// [`pallet_subtensor::TaoRemovalMode`]: the TAO leaves the account (and, in recycle
+    /// mode, Subtensor total issuance); no account or pool is credited. Returns the
+    /// amount removed.
     pub(crate) fn burn(from: &T::AccountId, amount: u64) -> u64 {
         if amount == 0 {
             return 0;
         }
         let credit = Self::take(from, amount);
         let burned = credit.peek().to_u64();
-        pallet_subtensor::Pallet::<T>::recycle_credit(credit);
+        pallet_subtensor::Pallet::<T>::recycle_or_burn_credit(credit);
         burned
     }
 
@@ -101,7 +103,7 @@ impl<T: Config> Pallet<T> {
         match CurrencyOf::<T>::resolve(to, credit) {
             Ok(()) => amount,
             Err(credit) => {
-                pallet_subtensor::Pallet::<T>::recycle_credit(credit);
+                pallet_subtensor::Pallet::<T>::recycle_or_burn_credit(credit);
                 0
             }
         }

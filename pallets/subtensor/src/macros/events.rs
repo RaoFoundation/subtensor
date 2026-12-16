@@ -1138,11 +1138,12 @@ mod events {
             /// New annual rate in bps (10_000 = 100%/yr).
             bps: u16,
         },
-        /// The per-block pool liquidity tax burned matched TAO and alpha from a subnet.
+        /// The per-block pool liquidity tax destroyed matched TAO and alpha from a subnet.
         PoolLiquidityTaxed {
             /// Subnet whose reserves were taxed.
             netuid: NetUid,
-            /// TAO burned from the pool (left total issuance and total stake).
+            /// TAO removed from the pool via recycle_or_burn (and from total stake).
+            /// Field name kept for compat; numbers follow [`TaoRemovalMode`].
             tao_burned: TaoBalance,
             /// Alpha burned from the pool reserve (left alpha issuance).
             alpha_burned: AlphaBalance,
@@ -1151,6 +1152,12 @@ mod events {
         StakerYieldHalfLifeBlocksSet {
             /// New half-life in blocks.
             blocks: u64,
+        },
+        /// Root set the global TAO removal mode (burn vs recycle) for fees, dust,
+        /// swaps, lending custody, pool-tax TAO, and other recycle_or_burn sites.
+        TaoRemovalModeSet {
+            /// New mode.
+            mode: TaoRemovalMode,
         },
         /// One epoch sample of measured alpha-staker yield was recorded and EMA'd.
         StakerYieldSample {

@@ -4,8 +4,9 @@
 //! [`crate::SubnetTAO`] and [`crate::SubnetAlphaIn`], so the pool price does not
 //! change. The fraction compounds to [`crate::PoolLiquidityTaxBps`] per year
 //! (default 0 = off; root sets it via `AdminUtils::sudo_set_pool_liquidity_tax_bps`,
-//! max 10_000). Both sides are burned: TAO leaves the subnet account,
-//! [`crate::TotalIssuance`], and [`crate::TotalStake`]; alpha leaves issuance via
+//! max 10_000). TAO is destroyed via [`Pallet::recycle_or_burn_tao`] (Balances
+//! issuance always falls; [`crate::TotalIssuance`] only under recycle mode) and
+//! leaves [`crate::TotalStake`]; alpha leaves issuance via
 //! [`Pallet::recycle_subnet_alpha`]. Nothing is paid to anyone. Reserves never
 //! fall below [`POOL_LIQUIDITY_TAX_FLOOR`] (the production swap minimum).
 //!
@@ -141,7 +142,7 @@ impl<T: Config> Pallet<T> {
         let tao_bal = TaoBalance::from(burn_tao);
         let alpha_bal = AlphaBalance::from(burn_alpha);
 
-        Self::recycle_tao(&account, tao_bal).ok()?;
+        Self::recycle_or_burn_tao(&account, tao_bal).ok()?;
         Self::decrease_provided_tao_reserve(netuid, tao_bal);
         TotalStake::<T>::mutate(|total| *total = total.saturating_sub(tao_bal));
 

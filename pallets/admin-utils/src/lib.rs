@@ -4192,6 +4192,21 @@ pub mod pallet {
             ensure_root(origin)?;
             pallet_subtensor::Pallet::<T>::set_staker_yield_half_life_blocks(blocks)
         }
+
+        /// Sets the global TAO removal mode for every recycle_or_burn site (fees, dust,
+        /// swaps, lending custody, pool-tax TAO, root registration, leftover emission).
+        /// - `Burn` (default): Balances issuance falls; Subtensor `TotalIssuance` does not.
+        /// - `Recycle`: both fall (legacy re-mintable behaviour).
+        /// Root only.
+        #[pallet::call_index(142)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_tao_removal_mode())]
+        pub fn sudo_set_tao_removal_mode(
+            origin: OriginFor<T>,
+            mode: pallet_subtensor::TaoRemovalMode,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_tao_removal_mode(mode)
+        }
     }
 
     impl<T: Config> Pallet<T> {

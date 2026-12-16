@@ -3273,6 +3273,27 @@ impl_runtime_apis! {
         }
     }
 
+    impl subtensor_custom_rpc_runtime_api::TaoRemovalRuntimeApi<Block> for Runtime {
+        fn get_total_tao_burned() -> TaoBalance {
+            pallet_subtensor::TotalTaoBurned::<Runtime>::get()
+        }
+        fn get_total_tao_recycled() -> TaoBalance {
+            pallet_subtensor::TotalTaoRecycled::<Runtime>::get()
+        }
+        fn get_tao_burned_last_block() -> TaoBalance {
+            pallet_subtensor::TaoBurnedLastBlock::<Runtime>::get()
+        }
+        fn get_tao_recycled_last_block() -> TaoBalance {
+            pallet_subtensor::TaoRecycledLastBlock::<Runtime>::get()
+        }
+        fn get_tao_removal_mode() -> u8 {
+            match pallet_subtensor::RemovalMode::<Runtime>::get() {
+                pallet_subtensor::TaoRemovalMode::Burn => 0u8,
+                pallet_subtensor::TaoRemovalMode::Recycle => 1u8,
+            }
+        }
+    }
+
     impl sp_consensus_babe::BabeApi<Block> for Runtime {
         fn configuration() -> BabeConfiguration {
             let config = BabeEpochConfiguration::default();

@@ -43,14 +43,16 @@
 //! collateral at zero with interest still due; an end-block force settle when the chain
 //! cannot close the short in full (`expiry`); and a scheduled charge of a short whose end
 //! window has already ended (a pre-v8 overdue short left open at upgrade, end-lane entry
-//! already gone). No price alone defaults a short. The proceeds and remaining collateral
-//! buy the alpha back, up to `q`, with no swap fee; a minted short burns what it bought
-//! and moves the rest of `q` to `ResidualAlpha`; a lift-funded short returns the bought
-//! alpha and its lifted TAO to the pool. The unpaid interest is forgiven. TAO the buy did
-//! not spend goes into the pool, then any TAO restored above what the open removed
-//! (`P`, or `L + P`) is burned as a squeeze — the same rule as a holder's close — so the
-//! pool never ends above its pre-open TAO by leftover collateral. Nothing goes back to
-//! the holder at a default. A close never defaults a position.
+//! already gone) **after** a normal full close was tried and failed — same rule as
+//! `expire_short` / Jacob 2026-12-16: the borrower gets the normal close when it can fill.
+//! No price alone defaults a short. The proceeds and remaining collateral buy the alpha
+//! back, up to `q`, with no swap fee; a minted short burns what it bought and moves the
+//! rest of `q` to `ResidualAlpha`; a lift-funded short returns the bought alpha and its
+//! lifted TAO to the pool. The unpaid interest is forgiven. TAO the buy did not spend goes
+//! into the pool, then any TAO restored above what the open removed (`P`, or `L + P`) is
+//! burned as a squeeze — the same rule as a holder's close — so the pool never ends above
+//! its pre-open TAO by leftover collateral. Nothing goes back to the holder at a default.
+//! A close never defaults a position.
 //!
 //! A position of a subnet being dissolved has no charge and no default: its entry is
 //! dropped when it fires and the dissolution settles the position. That settlement
@@ -281,31 +283,38 @@ impl<T: Config> Pallet<T> {
 
     /// Charges one short whose charge was just taken, and schedules its next charge or
     /// defaults it. A short whose end window has already ended (a pre-v8 overdue short
-    /// whose end-lane entry was dropped, or any short left past its end) is force-settled
-    /// here after interest, under this hook's weight budget. Returns whether it defaulted.
-    /// Nothing here can fail.
+    /// whose end-lane entry was dropped, or any short left past its end) is handled like
+    /// [`Self::expire_short`]: try a normal full close first (`retry_close`); only if that
+    /// fails, force-settle via [`Self::force_settle_short`]. The end-window check runs
+    /// **before** `settle_interest` so the close / force-settle path owns interest once
+    /// (no double charge). Returns whether it defaulted. Nothing here can fail.
     pub(crate) fn charge_due(
         netuid: NetUid,
         who: &T::AccountId,
         now: BlockNumberFor<T>,
         lending: &LendingParams,
     ) -> bool {
-        let Some(mut pos) = Positions::<T>::get(netuid, who) else {
+        let Some(pos) = Positions::<T>::get(netuid, who) else {
             return false;
         };
         if Self::is_dissolving(netuid) {
             // The dissolution settles this short.
             return false;
         }
+        // Past the end window: borrower gets the normal close when it can fill (Jacob
+        // 2026-12-16 / Greg). Same order as expire_short — before any charge settle.
+        if Self::ends_by(Side::Short, pos.opened_at) < now {
+            if Self::retry_close(netuid, who) {
+                return false;
+            }
+            Self::force_settle_short(netuid, who, pos, now, lending);
+            return true;
+        }
+        let mut pos = pos;
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, lending);
         Self::settle_interest(netuid, who, &mut pos, &custody, &sums, lending);
         if pos.collateral == 0 && pos.accrual.due > 0 {
-            Self::default_short(netuid, who, &pos, &custody);
-            return true;
-        }
-        // Past the end window: force-settle under the charge budget (no overdue state).
-        if Self::ends_by(Side::Short, pos.opened_at) < now {
             Self::default_short(netuid, who, &pos, &custody);
             return true;
         }

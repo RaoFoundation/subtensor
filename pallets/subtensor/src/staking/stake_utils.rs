@@ -1163,14 +1163,14 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Settle the AMM's block-author fee taken in TAO, which is already sitting on the
-    /// subnet's pot: pay the block author, or burn it when no author is known. Single source
-    /// of truth for every TAO-buying path.
+    /// subnet's pot: pay the block author, or destroy it under [`crate::TaoRemovalMode`]
+    /// when no author is known. Single source of truth for every TAO-buying path.
     pub(crate) fn settle_tao_fee_to_author(netuid: NetUid, fee: TaoBalance) -> DispatchResult {
         match T::AuthorshipProvider::author() {
             Some(block_author) => Self::transfer_tao_from_subnet(netuid, &block_author, fee.into()),
             None => {
                 if let Some(subnet_account) = Self::get_subnet_account_id(netuid) {
-                    let _ = Self::burn_tao(&subnet_account, fee.into());
+                    let _ = Self::recycle_or_burn_tao(&subnet_account, fee.into());
                 }
                 Ok(())
             }

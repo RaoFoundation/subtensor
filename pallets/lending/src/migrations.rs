@@ -41,9 +41,10 @@
 //! close in full at its end is force-settled in that block as a default; there is no
 //! overdue flag, rate-cap accrual, or retry-at-charge. Every short stored with the overdue
 //! field (layouts through v7) is rewritten without it. An overdue short left open at
-//! upgrade keeps its charge schedule: the next charge force-settles it under the charge
-//! hook's weight budget (see [`Pallet::charge_due`]). Settling every overdue short in the
-//! upgrade itself would be unbounded AMM work with only DB-weight accounting.
+//! upgrade keeps its charge schedule: the next charge runs the same end-window rule as
+//! [`Pallet::expire_short`] — try a normal full close first, then force-settle only if
+//! that fails (see [`Pallet::charge_due`]; Jacob 2026-12-16). Settling every overdue short
+//! in the upgrade itself would be unbounded AMM work with only DB-weight accounting.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -221,8 +222,9 @@ fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
 }
 
 /// Migrates every short of an older layout to the current one (no overdue field). Does
-/// not settle: a formerly overdue short is rewritten in place and force-settled at its
-/// next charge under the hook weight budget. Returns the positions read and rewritten.
+/// not settle: a formerly overdue short is rewritten in place and handled at its next
+/// charge under the hook weight budget (normal close first, then force-settle). Returns
+/// the positions read and rewritten.
 ///
 /// No-op when the pallet is already at [`VERSION`]: a current short with
 /// `interest_base: None` shares its byte length with [`PositionV5`], so a second run must
@@ -373,7 +375,7 @@ const REMOVED_WORK_BUDGETS: &[u8] = b"WorkBudgetsStore";
 /// backfills schedule tickets, and seeds settle averages for every trading subnet.
 /// Existing parameter values and valid settle snapshots stay unchanged. Repeated upgrades
 /// change nothing once storage matches. Formerly overdue shorts stay open until their
-/// next charge force-settles them.
+/// next charge tries a normal close, then force-settles only if that fails.
 pub fn initialize<T: Config>() -> Weight {
     let mut writes: u64 = 0;
     let mut reads: u64 = 0;
@@ -473,8 +475,8 @@ pub fn before<T: Config>() -> Before {
 
 /// Every stored short that must remain after the upgrade, keyed by its raw storage key,
 /// with the encoding it must have: an older layout rewritten without the overdue field, or
-/// a current layout unchanged. Formerly overdue shorts remain; they settle at the next
-/// charge.
+/// a current layout unchanged. Formerly overdue shorts remain; the next charge tries a
+/// normal close first, then force-settles only if that fails.
 #[cfg(feature = "try-runtime")]
 fn expected_positions<T: Config>() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
     let mut out = alloc::vec::Vec::new();
