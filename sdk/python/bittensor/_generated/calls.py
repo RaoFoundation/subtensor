@@ -1549,7 +1549,7 @@ class AdminUtils:
 
     @staticmethod
     def sudo_set_staker_yield_half_life_blocks(blocks: 'u64') -> Call:
-        'Sets the EMA half-life (blocks) of the measured alpha-staker yield used by lending shorts. Default 50_400 ≈ 7 days. Must be at least 1.'
+        'Sets the exact EMA half-life (blocks) of the measured alpha-staker yield used by lending shorts (`a = 1 − 2^(−tempo/H)`). Default 50_400 = 7 days. Must be at least 1.'
         return Call('AdminUtils', 'sudo_set_staker_yield_half_life_blocks', {'blocks': blocks})
 
     @staticmethod
