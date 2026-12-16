@@ -610,10 +610,7 @@ class OpenShortWithRootStake(Intent):
         )
         hk = self.hotkey
         short_hk = f"{hk[:8]}…" if len(hk) > 8 else hk
-        return (
-            f"short {self.alpha} on netuid {self.netuid}{collateral} "
-            f"(root hotkey {short_hk})"
-        )
+        return f"short {self.alpha} on netuid {self.netuid}{collateral} (root hotkey {short_hk})"
 
     def spend(self) -> Spend:
         return UNBOUNDED

@@ -1,5 +1,7 @@
 //! Pool liquidity tax: per-block matched burn of SubnetTAO and SubnetAlphaIn.
 
+#![allow(clippy::arithmetic_side_effects)]
+
 use frame_support::{assert_noop, assert_ok};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};

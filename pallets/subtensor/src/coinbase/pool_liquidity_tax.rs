@@ -62,8 +62,8 @@ impl<T: Config> Pallet<T> {
             return 0;
         }
         let bps = u128::from(bps.min(MAX_POOL_LIQUIDITY_TAX_BPS));
-        let r_q64 = (bps << 64) / 10_000u128;
-        let one = 1u128 << 64;
+        let one = 1u128.wrapping_shl(64);
+        let r_q64 = bps.wrapping_shl(64).checked_div(10_000u128).unwrap_or(0);
         if r_q64 >= one {
             return one;
         }
@@ -182,7 +182,10 @@ pub(crate) fn match_alpha_to_tao(tao: u64, alpha: u64, burn_tao: u64) -> u64 {
         return 0;
     }
     let num = U256::from(alpha).saturating_mul(U256::from(burn_tao));
-    (num / U256::from(tao)).low_u128().min(u128::from(u64::MAX)) as u64
+    num.checked_div(U256::from(tao))
+        .unwrap_or(U256::zero())
+        .low_u128()
+        .min(u128::from(u64::MAX)) as u64
 }
 
 fn match_tao_to_alpha(tao: u64, alpha: u64, burn_alpha: u64) -> u64 {
@@ -190,58 +193,72 @@ fn match_tao_to_alpha(tao: u64, alpha: u64, burn_alpha: u64) -> u64 {
         return 0;
     }
     let num = U256::from(tao).saturating_mul(U256::from(burn_alpha));
-    (num / U256::from(alpha))
+    num.checked_div(U256::from(alpha))
+        .unwrap_or(U256::zero())
         .low_u128()
         .min(u128::from(u64::MAX)) as u64
 }
 
 fn mul_q64_floor(amount: u64, f_q64: u128) -> u64 {
     let product = U256::from(amount).saturating_mul(U256::from(f_q64));
-    (product >> 64).low_u128().min(u128::from(u64::MAX)) as u64
+    shr64(product).low_u128().min(u128::from(u64::MAX)) as u64
+}
+
+/// Logical right-shift by 64 on `U256` (clippy forbids `>>` on the call site).
+#[inline]
+#[allow(clippy::arithmetic_side_effects)]
+fn shr64(x: U256) -> U256 {
+    x >> 64
 }
 
 fn ln_one_minus_q64(r_q64: u128) -> i128 {
     if r_q64 == 0 {
         return 0;
     }
-    let one = 1u128 << 64;
+    let one = 1u128.wrapping_shl(64);
     if r_q64 >= one {
-        return i128::MIN / 2;
+        return i128::MIN.saturating_div(2);
     }
     let mut term = r_q64;
     let mut sum = 0u128;
     for k in 1u128..=24 {
-        sum = sum.saturating_add(term / k);
-        term = ((U256::from(term) * U256::from(r_q64)) >> 64).low_u128();
+        sum = sum.saturating_add(term.checked_div(k).unwrap_or(0));
+        term = shr64(U256::from(term).saturating_mul(U256::from(r_q64))).low_u128();
         if term == 0 {
             break;
         }
     }
-    -(sum as i128)
+    0i128.saturating_sub(i128::try_from(sum).unwrap_or(i128::MAX))
 }
 
 fn div_q64_toward_neg(x: i128, n: u128) -> i128 {
     if n == 0 {
         return x;
     }
-    let n = n as i128;
-    let q = x / n;
-    if x % n != 0 && x < 0 { q - 1 } else { q }
+    let n = i128::try_from(n).unwrap_or(i128::MAX);
+    let q = x.checked_div(n).unwrap_or(0);
+    let rem = x.checked_rem(n).unwrap_or(0);
+    if rem != 0 && x < 0 {
+        q.saturating_sub(1)
+    } else {
+        q
+    }
 }
 
 fn neg_expm1_q64(x: i128) -> u128 {
     if x >= 0 {
         return 0;
     }
-    let mut term: i128 = 1i128 << 64;
+    let one_q = 1i128.wrapping_shl(64);
+    let mut term = one_q;
     let mut sum = term;
     for k in 1i128..=24 {
-        term = (term.saturating_mul(x)) / ((1i128 << 64).saturating_mul(k));
+        let denom = one_q.saturating_mul(k);
+        term = term.saturating_mul(x).checked_div(denom).unwrap_or(0);
         sum = sum.saturating_add(term);
         if term == 0 {
             break;
         }
     }
-    let one = 1i128 << 64;
-    one.saturating_sub(sum).max(0) as u128
+    u128::try_from(one_q.saturating_sub(sum).max(0)).unwrap_or(0)
 }
