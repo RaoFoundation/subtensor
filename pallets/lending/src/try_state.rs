@@ -23,8 +23,9 @@ use subtensor_runtime_common::Token;
 use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal,
-    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
+    RootStakeLockedTotal, Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore,
+    ShortProceedsTotal, ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice,
+    SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -191,13 +192,15 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Invariant 3: the custody of each position holds its `C + P + L` (`L` is zero for a
-    /// minted short). Anyone can send TAO to a custody account, so a surplus is not a fault
+    /// minted short; `C` is locked root stake, not custody, for a short opened with root
+    /// stake). Anyone can send TAO to a custody account, so a surplus is not a fault
     /// here: it goes back to the holder when the position ends. The tests assert the
     /// equality after every operation.
     fn check_custody() -> Result<(), TryRuntimeError> {
         for (netuid, who, pos) in Positions::<T>::iter() {
-            let books = pos
-                .collateral
+            let root_backed = Self::is_root_backed(netuid, &who);
+            let collateral = if root_backed { 0 } else { pos.collateral };
+            let books = collateral
                 .checked_add(pos.proceeds)
                 .and_then(|books| books.checked_add(pos.lifted_tao))
                 .ok_or("3: collateral + proceeds + lifted TAO overflows")?;
@@ -207,6 +210,30 @@ impl<T: Config> Pallet<T> {
                 "3: custody holds less than collateral + proceeds + lifted TAO"
             );
         }
+        // A root-stake lock is the collateral of an open short: it is that short's `C`, it
+        // is never empty, and the per-pair totals the unstake guards read are its sums.
+        let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u128>::new();
+        for (netuid, who, lock) in ShortRootCollateral::<T>::iter() {
+            let pos = Positions::<T>::get(netuid, &who)
+                .ok_or("3r: a root-stake lock without an open short")?;
+            ensure!(lock.locked > 0, "3r: an empty root-stake lock is stored");
+            ensure!(
+                lock.locked == pos.collateral,
+                "3r: a root-stake lock is not its short's collateral"
+            );
+            let total = locked.entry((who, lock.hotkey)).or_default();
+            *total = total.saturating_add(u128::from(lock.locked));
+        }
+        for (who, hotkey, total) in RootStakeLockedTotal::<T>::iter() {
+            ensure!(
+                locked.remove(&(who, hotkey)) == Some(u128::from(total)),
+                "3r: RootStakeLockedTotal is not the sum of the root-stake locks"
+            );
+        }
+        ensure!(
+            locked.is_empty(),
+            "3r: a root-stake lock is missing from RootStakeLockedTotal"
+        );
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
         // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.
         let mut held = BTreeMap::<NetUid, u128>::new();

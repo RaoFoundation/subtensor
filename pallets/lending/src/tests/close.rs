@@ -376,6 +376,7 @@ fn there_is_no_top_up_and_no_withdrawal_for_either_side() {
             "open_buy_long",
             "open_long",
             "open_short",
+            "open_short_with_root_stake",
             "set_is_buy_longing_enabled",
             "set_is_longing_enabled",
             "set_is_shorting_enabled",

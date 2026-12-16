@@ -37,6 +37,7 @@ use core::marker::PhantomData;
 /// Weight functions needed for `pallet_lending`.
 pub trait WeightInfo {
 	fn open_short() -> Weight;
+	fn open_short_with_root_stake() -> Weight;
 	fn close_short() -> Weight;
 	fn open_long() -> Weight;
 	fn close_long() -> Weight;
@@ -138,6 +139,16 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(420_119_000, 11306)
 			.saturating_add(T::DbWeight::get().reads(32_u64))
 			.saturating_add(T::DbWeight::get().writes(19_u64))
+	}
+	/// Not yet measured: the `open_short` measurement plus the root-stake cover check and
+	/// lock (`Owner`, `Alpha`, `TotalHotkeyShares`, `TotalHotkeyAlpha`, `StakingHotkeys`,
+	/// `MinerCollateral`, `ColdkeyMinerCollateral`, conviction lock, `RootStakeLockedTotal`
+	/// reads; `ShortRootCollateral` and `RootStakeLockedTotal` writes) less the collateral
+	/// transfer. Regenerate on reference hardware in CI.
+	fn open_short_with_root_stake() -> Weight {
+		Self::open_short()
+			.saturating_add(T::DbWeight::get().reads(10_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetState` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -1426,6 +1437,16 @@ impl WeightInfo for () {
 		Weight::from_parts(420_119_000, 11306)
 			.saturating_add(RocksDbWeight::get().reads(32_u64))
 			.saturating_add(RocksDbWeight::get().writes(19_u64))
+	}
+	/// Not yet measured: the `open_short` measurement plus the root-stake cover check and
+	/// lock (`Owner`, `Alpha`, `TotalHotkeyShares`, `TotalHotkeyAlpha`, `StakingHotkeys`,
+	/// `MinerCollateral`, `ColdkeyMinerCollateral`, conviction lock, `RootStakeLockedTotal`
+	/// reads; `ShortRootCollateral` and `RootStakeLockedTotal` writes) less the collateral
+	/// transfer. Regenerate on reference hardware in CI.
+	fn open_short_with_root_stake() -> Weight {
+		<() as WeightInfo>::open_short()
+			.saturating_add(RocksDbWeight::get().reads(10_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	/// Storage: `SubtensorModule::SubnetState` (r:1 w:0)
 	/// Proof: `SubtensorModule::SubnetState` (`max_values`: None, `max_size`: None, mode: `Measured`)

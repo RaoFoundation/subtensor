@@ -7,7 +7,7 @@ import styles from '../v436-upgrade/page.module.css';
 export const metadata: Metadata = {
   title: 'The V508 Upgrade',
   description:
-    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, burn minted residual from SubnetAlphaIn, utilisation-scaled short interest, and ProxyType::Lending.',
+    'Runtime version 508 and Python SDK 11.3.14 / bittensor-core 0.1.21: force-settle lending shorts at end, burn minted residual from SubnetAlphaIn, root-stake short collateral, utilisation-scaled short interest, and ProxyType::Lending.',
   alternates: {canonical: '/releases/v508-upgrade'},
 };
 
@@ -66,6 +66,19 @@ export default function Page() {
           </p>
         </section>
 
+        <section className={styles.section} id='root-stake-collateral'>
+          <h2 className={styles.subtitle}>Short collateral from locked root stake</h2>
+          <p>
+            A short can take its collateral as a lock on the caller&apos;s existing root stake
+            (netuid 0) via <code>open_short_with_root_stake</code>. The stake stays on the chosen
+            hotkey and keeps earning root dividends; only the locked amount is unavailable to
+            unstake, move, transfer, or swap. Sale proceeds stay in lending custody and earn
+            nothing. Interest and settlements draw from the locked stake inside the pallet. The
+            free-TAO path (<code>open_short</code>) is unchanged;{' '}
+            <code>transaction_version</code> stays at 3.
+          </p>
+        </section>
+
         <section className={styles.section} id='short-interest-utilisation'>
           <h2 className={styles.subtitle}>Utilisation-scaled short interest</h2>
           <p>
@@ -87,7 +100,8 @@ export default function Page() {
           </h2>
           <p>
             V508 adds <code>ProxyType::Lending</code> (index 23). That narrow proxy admits only the
-            six position open/close calls (<code>open_short</code>, <code>close_short</code>,{' '}
+            seven position open/close calls (<code>open_short</code>,{' '}
+            <code>open_short_with_root_stake</code>, <code>close_short</code>,{' '}
             <code>open_long</code>, <code>close_long</code>, <code>open_buy_long</code>,{' '}
             <code>close_buy_long</code>). It never reaches lending root admin. Broad proxies such as{' '}
             <code>NonTransfer</code>, <code>NonCritical</code>, and <code>NonFungible</code> still

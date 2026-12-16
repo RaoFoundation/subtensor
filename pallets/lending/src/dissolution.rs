@@ -281,6 +281,14 @@ impl<T: Config> Pallet<T> {
         // A lift-funded short also owes back its lifted TAO, first: the pot is paid
         // `L + owed`, capped at what custody holds. A minted short owes `owed` alone.
         let due = owed.saturating_add(pos.lifted_tao);
+        // A root-backed short moves into custody only the locked stake the payment needs;
+        // `retire` releases the rest of the lock as free stake.
+        Self::materialize_root_collateral(
+            netuid,
+            who,
+            &custody,
+            due.saturating_sub(Self::balance(&custody)),
+        );
         let pot = pallet_subtensor::Pallet::<T>::get_subnet_account_id(netuid);
         let (paid, refund) = Self::pay_out(&custody, pot.as_ref(), due, who);
         // No buy-back and no residual burn: the cleanup retires the pool. Burning from

@@ -174,12 +174,29 @@ impl<BlockNumber> PositionV7<BlockNumber> {
     }
 }
 
+/// Encoded length of [`PositionV7`] with `interest_base: None`: one byte for the
+/// `Option` tag and no payload. [`PositionV7::max_encoded_len`] assumes `Some`, so it is
+/// eight bytes longer. Live testnet positions at storage version 7 use this shorter length.
+fn position_v7_none_len<BlockNumber: MaxEncodedLen>() -> usize {
+    PositionV7::<BlockNumber>::max_encoded_len().saturating_sub(8)
+}
+
+/// Test helper: the encoded length of a v7 short with `interest_base: None`.
+#[cfg(test)]
+pub fn position_v7_none_encoded_len_for_test<BlockNumber: MaxEncodedLen>() -> usize {
+    position_v7_none_len::<BlockNumber>()
+}
+
 /// An older-layout short decoded to the current layout, with whether it was overdue, or
 /// `None` if the bytes are already the current layout.
 ///
 /// A current short with `interest_base: None` has the same byte length as [`PositionV5`].
 /// [`migrate_positions`] therefore runs only when the pallet storage version is below
 /// [`VERSION`], so a migrated short is never re-read as v5 on a later upgrade.
+///
+/// A v7 short with `interest_base: None` is eight bytes shorter than
+/// [`PositionV7::max_encoded_len`]; both lengths are accepted so the overdue field is
+/// dropped either way.
 fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
     encoded: &[u8],
 ) -> Option<(Position<BlockNumber>, bool)> {
@@ -192,7 +209,9 @@ fn upgraded<BlockNumber: Encode + Decode + MaxEncodedLen>(
         PositionV5::<BlockNumber>::decode(&mut &encoded[..])
             .ok()
             .map(PositionV5::into_current)
-    } else if len == PositionV7::<BlockNumber>::max_encoded_len() {
+    } else if len == PositionV7::<BlockNumber>::max_encoded_len()
+        || len == position_v7_none_len::<BlockNumber>()
+    {
         PositionV7::<BlockNumber>::decode(&mut &encoded[..])
             .ok()
             .map(PositionV7::into_current)

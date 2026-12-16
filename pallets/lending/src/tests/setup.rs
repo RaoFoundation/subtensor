@@ -1073,7 +1073,7 @@ pub fn subtensor_issuance() -> u64 {
 /// Asserts the state invariants: the try-state checks, invariants 1 to 3 of the shorts and
 /// invariant 1 of the longs with equality. No test sends TAO to a custody account unless it
 /// says so, so the custody of a short holds exactly `C + P + L` (`L` is zero for a minted
-/// short).
+/// short; `C` is locked root stake, not custody, for a short opened with root stake).
 pub fn assert_invariants() {
     assert_ok!(Lending::do_try_state());
     let mut lifted = std::collections::BTreeMap::<NetUid, u64>::new();
@@ -1096,7 +1096,7 @@ pub fn assert_invariants() {
         *short_lifted.entry(netuid).or_default() += pos.lifted_tao;
         assert_eq!(
             balance(&Lending::custody_of(&who, netuid, pos.opened_at)),
-            pos.custody_books(),
+            pos.custody_tao(Lending::is_root_backed(netuid, &who)),
             "invariant 3: custody of {who:?} on {netuid:?}"
         );
     }

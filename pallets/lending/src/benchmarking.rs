@@ -406,6 +406,42 @@ mod benchmarks {
         assert!(Positions::<T>::contains_key(netuid, &caller));
     }
 
+    /// `open_short` with the collateral locked out of the caller's root stake on a hotkey
+    /// the caller owns, on a holder list one short of full.
+    #[benchmark]
+    fn open_short_with_root_stake() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = holder::<T>(0);
+        let hotkey = long_hotkey::<T>();
+        pallet_subtensor::Pallet::<T>::create_account_if_non_existent(&caller, &hotkey)
+            .expect("the benchmark hotkey is created");
+        pallet_subtensor::Pallet::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &caller,
+            NetUid::ROOT,
+            AlphaBalance::from(SHORT_COLLATERAL),
+        );
+        let held: Vec<(Side, NetUid)> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
+            .map(|raw| (Side::Short, NetUid::from(raw as u16)))
+            .collect();
+        HolderPositions::<T>::insert(&caller, BoundedVec::truncate_from(held));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(caller.clone()),
+            netuid,
+            SHORT_Q,
+            SHORT_COLLATERAL,
+            0,
+            hotkey,
+        );
+
+        assert!(crate::ShortRootCollateral::<T>::contains_key(
+            netuid, &caller
+        ));
+    }
+
     #[benchmark]
     fn close_short() {
         let netuid = NetUid::from(1);

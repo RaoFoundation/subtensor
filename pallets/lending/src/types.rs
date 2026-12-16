@@ -173,6 +173,18 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
             .saturating_add(self.lifted_tao)
     }
 
+    /// The TAO its custody holds on its books: `P + L` for a short whose collateral is
+    /// locked root stake (`root_backed`), whose `C` stays on the holder's stake, and
+    /// [`Self::custody_books`] otherwise.
+    #[must_use]
+    pub fn custody_tao(&self, root_backed: bool) -> u64 {
+        if root_backed {
+            self.proceeds.saturating_add(self.lifted_tao)
+        } else {
+            self.custody_books()
+        }
+    }
+
     /// The debt value at `spot`: `floor(q * spot)`. Views and settlement still read this;
     /// short interest does not: it uses [`Self::opening_tao`].
     #[must_use]
@@ -271,6 +283,21 @@ impl<BlockNumber: Copy> Position<BlockNumber> {
         }
         amount
     }
+}
+
+/// The root stake that is the collateral `C` of a short opened with
+/// `open_short_with_root_stake`. The stake stays on root on `(holder, hotkey)` and keeps
+/// earning root dividends; `locked` of it cannot leave the position while the short is
+/// open. Interest and the end of the short draw from it. `locked` is the short's `C`.
+#[freeze_struct("9308c6d7923adabe")]
+#[derive(
+    Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
+)]
+pub struct ShortRootLock<AccountId> {
+    /// The hotkey of the locked stake.
+    pub hotkey: AccountId,
+    /// The root stake still locked, in rao (one alpha of root is one TAO).
+    pub locked: u64,
 }
 
 /// Interest accrual of one long. Every scheduled charge, and every end of the long (a

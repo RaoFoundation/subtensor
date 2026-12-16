@@ -54,8 +54,10 @@
 //! the live pool from `pallet_subtensor`, and trades through its swap, so every quote and
 //! every execution uses the one curve the chain trades on.
 //!
-//! - [`positions`]: `open_short`, `close_short` and the buy-back they share with the paths
-//!   below;
+//! - [`positions`]: `open_short`, `open_short_with_root_stake`, `close_short` and the
+//!   buy-back they share with the paths below;
+//! - [`root_collateral`]: the root-stake lock that is the collateral of a short opened with
+//!   `open_short_with_root_stake`;
 //! - [`longs`]: `open_long`, `close_long`, the interest of a long and its default;
 //! - [`buy_longs`]: `open_buy_long`, `close_buy_long` and the default of a buying long;
 //! - [`interest`]: the debt index interest accrues on, the charges of a block and the
@@ -90,6 +92,7 @@ pub mod migrations;
 pub mod params;
 pub mod pool;
 pub mod positions;
+pub mod root_collateral;
 pub mod schedule;
 pub mod types;
 pub mod views;
@@ -132,7 +135,9 @@ pub mod pallet {
         params::{LendingParams, LongParams, ShortParams},
         positions::CloseBy,
         schedule::{BlockKey, Lane, TicketKey},
-        types::{BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, Side},
+        types::{
+            BlockStartPool, DebtIndex, LongPosition, Position, ShortKind, ShortRootLock, Side,
+        },
     };
 
     /// Storage layout version.
@@ -235,6 +240,33 @@ pub mod pallet {
         <T as frame_system::Config>::AccountId,
         Position<BlockNumberFor<T>>,
         OptionQuery,
+    >;
+
+    /// The root-stake lock backing the collateral `C` of a short, by subnet and holder.
+    /// Present exactly while the short, opened with `open_short_with_root_stake`, has
+    /// locked stake left; its `locked` is the short's `C`, and its custody holds `P + L`.
+    #[pallet::storage]
+    pub type ShortRootCollateral<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        ShortRootLock<<T as frame_system::Config>::AccountId>,
+        OptionQuery,
+    >;
+
+    /// The sum of `ShortRootCollateral.locked` per `(coldkey, hotkey)` over all subnets:
+    /// what the unstake, move, transfer and lock guards of `pallet_subtensor` read.
+    #[pallet::storage]
+    pub type RootStakeLockedTotal<T: Config> = StorageDoubleMap<
+        _,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        u64,
+        ValueQuery,
     >;
 
     /// Every open long, by subnet and holder: one per coldkey per subnet. Keyed by the
@@ -679,6 +711,31 @@ pub mod pallet {
             netuid: NetUid,
             tao: u64,
         },
+        /// A short opened with `open_short_with_root_stake` locked `locked` of the
+        /// holder's root stake on `hotkey` as its collateral. The stake stays staked and
+        /// keeps earning; `PositionOpened` reports the same amount as `collateral`.
+        ShortRootCollateralLocked {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            locked: u64,
+        },
+        /// `drawn` of the locked root stake of a short left the holder's stake: burned as
+        /// interest, or moved into the short's custody to pay its end.
+        ShortRootCollateralDrawn {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            drawn: u64,
+        },
+        /// A short ended and `released` of its locked root stake, the part its end did not
+        /// draw, became free stake of the holder again.
+        ShortRootCollateralReleased {
+            who: T::AccountId,
+            netuid: NetUid,
+            hotkey: T::AccountId,
+            released: u64,
+        },
     }
 
     #[pallet::error]
@@ -1036,6 +1093,24 @@ pub mod pallet {
         ) -> DispatchResult {
             ensure_root(origin)?;
             Self::do_set_long_yield_per_root_proportion(multiplier)
+        }
+
+        /// Opens a short on `netuid` as `open_short` does, with `collateral` locked out of
+        /// the caller's root stake on `hotkey` instead of paid from its free balance. The
+        /// stake stays staked and keeps earning root dividends; only `collateral` of it is
+        /// locked. Custody holds the proceeds (and a lift-funded short's lifted TAO) alone.
+        #[pallet::call_index(20)]
+        #[pallet::weight(<T as Config>::WeightInfo::open_short_with_root_stake())]
+        pub fn open_short_with_root_stake(
+            origin: OriginFor<T>,
+            netuid: NetUid,
+            q: u64,
+            collateral: u64,
+            min_tao_out: u64,
+            hotkey: T::AccountId,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_open_short_with_root_stake(&who, netuid, q, collateral, min_tao_out, &hotkey)
         }
     }
 }

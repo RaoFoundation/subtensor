@@ -239,13 +239,14 @@ call_filter_group!(
 );
 
 // Operating lending positions. These move the principal's TAO into position custody, open
-// short exposure, or take the principal's stake as collateral and pay lifted TAO to its free
-// balance. Only `Any` and the explicit `Lending` grant reach them; broad proxies keep them
+// short exposure, lock the principal's root stake as short collateral, or take the
+// principal's stake as collateral and pay lifted TAO to its free balance. Only `Any` and the explicit `Lending` grant reach them; broad proxies keep them
 // denied.
 call_filter_group!(
     LendingCalls,
     [
         RuntimeCall::Lending(LendingCall::open_short),
+        RuntimeCall::Lending(LendingCall::open_short_with_root_stake),
         RuntimeCall::Lending(LendingCall::close_short),
         RuntimeCall::Lending(LendingCall::open_long),
         RuntimeCall::Lending(LendingCall::close_long),

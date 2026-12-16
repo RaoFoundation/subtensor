@@ -319,6 +319,78 @@ fn a_partial_repayment_lowers_the_base_pro_rata() {
     );
 }
 
+/// A v7 short with `interest_base: None` encodes eight bytes shorter than
+/// `PositionV7::max_encoded_len` (the `Option` tag alone). The migration must still drop
+/// its overdue field; matching only the max length left those rows undecodable on
+/// try-runtime against a live testnet at storage version 7.
+#[test]
+fn a_v7_short_with_no_frozen_base_loses_its_overdue_flag() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        open_standard(alice(), netuid);
+        let current = position(alice(), netuid).unwrap();
+        let accrual = Accrual {
+            seen: current.accrual.seen,
+            remainder: 7,
+            due: 3,
+        };
+        let proceeds = 99 * RAO;
+        let lifted = 120 * RAO;
+        // Raw v7 bytes with `interest_base: None` (length MEL − 8) and overdue set.
+        let v7_none = (
+            Q,
+            proceeds,
+            COLLATERAL,
+            5u64,
+            accrual,
+            1_799u64,
+            true,
+            ShortKind::Lift,
+            lifted,
+            Option::<u64>::None,
+        )
+            .encode();
+        assert_eq!(
+            v7_none.len(),
+            crate::migrations::position_v7_none_encoded_len_for_test::<u64>()
+        );
+        let key = Positions::<Test>::hashed_key_for(netuid, bob());
+        unhashed::put_raw(&key, &v7_none);
+        ShortProceedsTotal::<Test>::mutate(netuid, |total| *total += proceeds);
+        ShortLiftTotal::<Test>::mutate(netuid, |total| *total += lifted);
+        crate::SyntheticOutstanding::<Test>::mutate(netuid, |total| *total += Q);
+        ShortCapPrincipalTotal::<Test>::remove(netuid);
+        StorageVersion::new(7).put::<Lending>();
+
+        #[cfg(feature = "try-runtime")]
+        let before = crate::migrations::before::<Test>();
+        Lending::on_runtime_upgrade();
+        #[cfg(feature = "try-runtime")]
+        assert_ok!(crate::migrations::ensure_initialized::<Test>(before));
+
+        let migrated = position(bob(), netuid).unwrap();
+        assert_eq!(
+            migrated,
+            Position {
+                q: Q,
+                proceeds,
+                collateral: COLLATERAL,
+                opened_at: 5,
+                accrual,
+                charge_by: 1_799,
+                kind: ShortKind::Lift,
+                lifted_tao: lifted,
+                interest_base: None,
+            }
+        );
+        assert_eq!(
+            StorageVersion::get::<Lending>(),
+            StorageVersion::new(crate::migrations::VERSION)
+        );
+        assert_eq!(position(alice(), netuid), Some(current));
+    });
+}
+
 /// A short stored before the frozen base (the v3-v5 layout) is migrated with no base: it
 /// keeps accruing on its proceeds, and the cap counts its proceeds. A second run changes
 /// nothing.

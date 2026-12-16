@@ -2066,7 +2066,7 @@ mod tests {
         ));
     }
 
-    /// `Lending` admits only the six open/close position calls, never root
+    /// `Lending` admits only the seven open/close position calls, never root
     /// lending admin calls, transfers, staking, or anything else. Only `Any`
     /// and `Lending` itself are supersets; broad proxies keep the group denied.
     #[test]
@@ -2085,6 +2085,14 @@ mod tests {
             collateral: 1,
             min_tao_out: 0,
         });
+        let open_short_with_root_stake =
+            RuntimeCall::Lending(LendingCall::open_short_with_root_stake {
+                netuid,
+                q: 1,
+                collateral: 1,
+                min_tao_out: 0,
+                hotkey: hotkey.clone(),
+            });
         let close_short = RuntimeCall::Lending(LendingCall::close_short {
             netuid,
             max_tao_in: 1,
@@ -2122,6 +2130,7 @@ mod tests {
 
         let allowed = [
             &open_short,
+            &open_short_with_root_stake,
             &close_short,
             &open_long,
             &close_long,
@@ -2186,6 +2195,7 @@ mod tests {
                 );
             }
             assert!(!allowed_calls(broad).contains("Lending::open_short"));
+            assert!(!allowed_calls(broad).contains("Lending::open_short_with_root_stake"));
             assert!(!allowed_calls(broad).contains("Lending::set_is_shorting_enabled"));
         }
 

@@ -661,6 +661,15 @@ _HELP = {
 short_app.command("open", help=_HELP["open_short"], short_help=_short_help("open_short"))(
     intent_command("open_short")
 )
+short_app.command(
+    "open-with-root-stake",
+    help=_HELP.get(
+        "open_short_with_root_stake",
+        "Open a short whose collateral locks your root stake on a hotkey "
+        "(stake stays staked and keeps earning dividends).",
+    ),
+    short_help="Open a short with root-stake collateral",
+)(intent_command("open_short_with_root_stake"))
 short_app.command("close", help=_HELP["close_short"], short_help=_short_help("close_short"))(
     intent_command("close_short")
 )

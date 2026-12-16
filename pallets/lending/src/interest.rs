@@ -328,6 +328,14 @@ impl<T: Config> Pallet<T> {
         pos: &crate::types::Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
     ) {
+        // A root-backed short moves all of its locked stake into custody first: a default
+        // spends all of its collateral. Stake that is no longer there is not collateral.
+        let mut pos = *pos;
+        if Self::is_root_backed(netuid, who) {
+            pos.collateral =
+                Self::materialize_root_collateral(netuid, who, custody, pos.collateral);
+        }
+        let pos = &pos;
         let funds = pos.proceeds.saturating_add(pos.collateral);
         // Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);

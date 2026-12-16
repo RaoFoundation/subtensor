@@ -27,6 +27,7 @@ mod long_overflow;
 mod open;
 mod params;
 mod ranking;
+mod root_collateral;
 mod schedule;
 mod short_interest_base;
 mod slow_price;

@@ -276,11 +276,13 @@ impl<T: Config> Pallet<T> {
     /// only for a short with no frozen base.
     pub(crate) fn write_down_books(
         netuid: NetUid,
+        who: &T::AccountId,
         pos: &mut Position<BlockNumberFor<T>>,
         custody: &T::AccountId,
     ) {
         let principal = pos.opening_tao();
-        let (proceeds_off, lift_off) = Self::follow_custody(pos, custody);
+        let root_backed = Self::is_root_backed(netuid, who);
+        let (proceeds_off, lift_off) = Self::follow_custody(pos, custody, root_backed);
         Self::lower_proceeds_total(netuid, proceeds_off);
         Self::lower_short_lift_total(netuid, lift_off);
         Self::lower_cap_principal_total(netuid, principal.saturating_sub(pos.opening_tao()));
@@ -350,6 +352,10 @@ impl<T: Config> Pallet<T> {
         sums: &DebtSums,
         lending: &LendingParams,
     ) -> u64 {
+        let root_backed = Self::is_root_backed(netuid, who);
+        if root_backed {
+            Self::follow_root_stake(netuid, who, pos);
+        }
         let before = *pos;
         let amount = pos.accrue_to(sums);
         if amount == 0 {
@@ -360,14 +366,19 @@ impl<T: Config> Pallet<T> {
             lending.rate_cap_bps,
             Self::short_interest_price(netuid),
         );
-        let tao = Self::burn_short_interest(custody, amount);
+        // A root-backed short pays from its locked root stake; the rest from custody.
+        let tao = if root_backed {
+            Self::burn_root_interest(netuid, who, pos, amount)
+        } else {
+            Self::burn_short_interest(custody, amount)
+        };
         Self::deposit_event(Event::InterestCharged {
             who: who.clone(),
             netuid,
             tao,
             rate_bps,
         });
-        Self::write_down_books(netuid, pos, custody);
+        Self::write_down_books(netuid, who, pos, custody);
         tao
     }
 
@@ -401,13 +412,14 @@ impl<T: Config> Pallet<T> {
     /// expiry entry, the holder's entry and the count, and takes it off the subnet's books.
     /// `residual` is the part of a minted short's `q` that was not bought back and could
     /// not be burned from the subnet's alpha reserve; it moves to `ResidualAlpha`. Moves
-    /// no funds.
+    /// no funds: root stake still locked as the short's collateral becomes free stake.
     pub(crate) fn retire(
         netuid: NetUid,
         who: &T::AccountId,
         pos: &Position<BlockNumberFor<T>>,
         residual: u64,
     ) {
+        Self::release_root_collateral(netuid, who);
         Positions::<T>::remove(netuid, who);
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
@@ -740,7 +752,27 @@ impl<T: Config> Pallet<T> {
         collateral: u64,
         min_tao_out: u64,
     ) -> DispatchResult {
-        with_storage_layer(|| Self::open_short_in_layer(who, netuid, q, collateral, min_tao_out))
+        with_storage_layer(|| {
+            Self::open_short_in_layer(who, netuid, q, collateral, min_tao_out, None)
+        })
+    }
+
+    /// `open_short_with_root_stake`: the checks and the position of `open_short`, with the
+    /// collateral locked out of the root stake of `who` on `hotkey` (`root_collateral`)
+    /// instead of moved from its free balance into custody. The collateral must not be
+    /// zero. One storage layer, as `open_short`.
+    pub(crate) fn do_open_short_with_root_stake(
+        who: &T::AccountId,
+        netuid: NetUid,
+        q: u64,
+        collateral: u64,
+        min_tao_out: u64,
+        hotkey: &T::AccountId,
+    ) -> DispatchResult {
+        ensure!(collateral > 0, Error::<T>::InvalidAmount);
+        with_storage_layer(|| {
+            Self::open_short_in_layer(who, netuid, q, collateral, min_tao_out, Some(hotkey))
+        })
     }
 
     fn open_short_in_layer(
@@ -749,6 +781,7 @@ impl<T: Config> Pallet<T> {
         q: u64,
         collateral: u64,
         min_tao_out: u64,
+        root_hotkey: Option<&T::AccountId>,
     ) -> DispatchResult {
         Self::ensure_open_allowed(netuid)?;
         ensure!(
@@ -774,16 +807,24 @@ impl<T: Config> Pallet<T> {
             sale.cover.is_some_and(|cover| held >= cover),
             Error::<T>::CoverageNotMet
         );
-        ensure!(
-            CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
-                .to_u64()
-                >= collateral,
-            Error::<T>::InsufficientBalance
-        );
+        match root_hotkey {
+            Some(hotkey) => pallet_subtensor::Pallet::<T>::lending_ensure_root_stake_covers(
+                who,
+                hotkey,
+                AlphaBalance::from(collateral),
+            )?,
+            None => ensure!(
+                CurrencyOf::<T>::reducible_balance(who, Preservation::Preserve, Fortitude::Polite)
+                    .to_u64()
+                    >= collateral,
+                Error::<T>::InsufficientBalance
+            ),
+        }
 
         // Commit. Custody is funded with the larger amount first, so neither transfer can
         // leave it below the existential deposit: the cover makes their sum far larger. The
-        // proceeds and the lifted TAO leave the subnet account in one transfer.
+        // proceeds and the lifted TAO leave the subnet account in one transfer. Root-stake
+        // collateral does not enter custody.
         let from_subnet = sale
             .proceeds
             .checked_add(sale.lifted_tao)
@@ -791,7 +832,7 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let custody = Self::custody_of(who, netuid, now);
         let fund_collateral = || -> DispatchResult {
-            if collateral > 0 {
+            if collateral > 0 && root_hotkey.is_none() {
                 CurrencyOf::<T>::transfer(
                     who,
                     &custody,
@@ -835,6 +876,9 @@ impl<T: Config> Pallet<T> {
         );
         Positions::<T>::insert(netuid, who, pos);
         Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
+        if let Some(hotkey) = root_hotkey {
+            Self::lock_root_collateral(netuid, who, hotkey, collateral)?;
+        }
         SyntheticOutstanding::<T>::insert(
             netuid,
             SyntheticOutstanding::<T>::get(netuid)
@@ -935,6 +979,14 @@ impl<T: Config> Pallet<T> {
         let to_subnet = cost
             .checked_add(pos.lifted_tao)
             .ok_or(Error::<T>::Overflow)?;
+        // A root-backed short moves into custody only the locked stake the payment needs.
+        // `retire` releases the rest of the lock as free stake.
+        Self::materialize_root_collateral(
+            netuid,
+            who,
+            &custody,
+            to_subnet.saturating_sub(Self::balance(&custody)),
+        );
         let (paid, refund) = Self::pay_out(&custody, Some(&subnet), to_subnet, who);
         ensure!(paid == to_subnet, Error::<T>::CloseInsolvent);
         // Measure SubnetTAO before the buy-back (and before a lift's L is deposited) so a
