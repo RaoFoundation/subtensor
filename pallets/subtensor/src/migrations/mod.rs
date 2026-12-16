@@ -74,6 +74,7 @@ pub mod migrate_reset_max_burn;
 pub mod migrate_reset_tnet_conviction_locks;
 pub mod migrate_reset_unactive_sn;
 pub mod migrate_restore_staking_hotkeys;
+pub mod migrate_resync_basket_sell_cap_v3;
 pub mod migrate_resync_total_stake;
 pub mod migrate_seed_basket_sell_cap;
 pub mod migrate_seed_basket_sell_cap_v2;

@@ -443,6 +443,8 @@ impl<T: Config> Pallet<T> {
             PendingValidatorEmission::<T>::mutate(*netuid_i, |total| {
                 *total = total.saturating_add(pending_validator_alpha);
             });
+            // Peak TotalAlphaStaked over the tempo for the measured-yield denominator.
+            Self::track_staker_yield_stake_peak(*netuid_i);
 
             if root_sell_flag {
                 // Only accumulate root alpha divs if root sell is allowed.
@@ -801,6 +803,9 @@ impl<T: Config> Pallet<T> {
         // Distribute alpha divs. Full dividend drives collateral release; only validator
         // take is capturable.
         let _ = AlphaDividendsPerSubnet::<T>::clear_prefix(netuid, u32::MAX, None);
+        // Measured staker yield: sum nominator alpha after take (what staked
+        // alpha holders receive). Peak stake over the tempo is the denominator.
+        let mut staker_alpha_paid = AlphaBalance::ZERO;
         for (hotkey, alpha_divs) in alpha_dividends {
             let owner: T::AccountId = Owner::<T>::get(&hotkey);
             let (liquid_take, nominator_alpha) = split_dividend_take(&hotkey, &owner, alpha_divs);
@@ -810,8 +815,13 @@ impl<T: Config> Pallet<T> {
             }
             if !nominator_alpha.is_zero() {
                 log::debug!("hotkey: {hotkey:?} alpha_divs: {nominator_alpha:?}");
+                staker_alpha_paid = staker_alpha_paid.saturating_add(nominator_alpha);
                 if Self::hotkey_share_pool_has_members(&hotkey, netuid) {
+                    // The beta escrow can hold shares in this pool: its part of the credit
+                    // is live basket alpha and must enter the sell-cap accumulator.
+                    let escrow_before = Self::basket_live_escrow_alpha(&hotkey, netuid);
                     Self::increase_stake_for_hotkey_on_subnet(&hotkey, netuid, nominator_alpha);
+                    Self::note_basket_escrow_growth(&hotkey, netuid, escrow_before);
                 } else {
                     // Nobody holds shares in this pool, so a pool-wide credit would sit
                     // unowned in `TotalHotkeyAlpha` until the first later depositor is
@@ -834,6 +844,7 @@ impl<T: Config> Pallet<T> {
                 TotalHotkeyAlphaLastEpoch::<T>::insert(hotkey, netuid, total_hotkey_alpha);
             }
         }
+        Self::record_staker_yield_sample(netuid, staker_alpha_paid);
 
         // Distribute root alpha divs.
         let _ = RootAlphaDividendsPerSubnet::<T>::clear_prefix(netuid, u32::MAX, None);

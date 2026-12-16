@@ -1471,6 +1471,13 @@ pub mod pallet {
         0
     }
 
+    /// Default pool liquidity tax: 0 (off). Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 10_000).
+    #[pallet::type_value]
+    pub fn DefaultPoolLiquidityTaxBps<T: Config>() -> u16 {
+        crate::coinbase::pool_liquidity_tax::DEFAULT_POOL_LIQUIDITY_TAX_BPS
+    }
+
     /// Default Reveal Period Epochs
     #[pallet::type_value]
     pub fn DefaultRevealPeriodEpochs<T: Config>() -> u64 {
@@ -3510,6 +3517,39 @@ pub mod pallet {
     // FIXME: this storage is used interchangably for alpha/tao
     #[pallet::storage]
     pub type StakeThreshold<T> = StorageValue<_, u64, ValueQuery, DefaultStakeThreshold<T>>;
+
+    /// Annual pool liquidity tax in basis points (default 0 = off). Applied each
+    /// block to every non-root subnet's `SubnetTAO` and `SubnetAlphaIn` at a matched
+    /// fraction so the pool price does not change. Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 10_000).
+    #[pallet::storage]
+    pub type PoolLiquidityTaxBps<T> =
+        StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;
+
+    /// Exact EMA half-life (blocks) for the measured alpha-staker yield used by lending
+    /// shorts: blend weight `a = 1 − 2^(−tempo/H)`. Default 50_400 = 7 days. Root sets
+    /// it via `AdminUtils::sudo_set_staker_yield_half_life_blocks`.
+    #[pallet::type_value]
+    pub fn DefaultStakerYieldHalfLifeBlocks<T: Config>() -> u64 {
+        crate::coinbase::staker_yield::DEFAULT_STAKER_YIELD_HALF_LIFE_BLOCKS
+    }
+
+    #[pallet::storage]
+    pub type StakerYieldHalfLifeBlocks<T> =
+        StorageValue<_, u64, ValueQuery, DefaultStakerYieldHalfLifeBlocks<T>>;
+
+    /// MAP (netuid) --> bps | EMA of measured alpha-staker yield (bps/year). Updated once
+    /// per subnet epoch from nominator dividends after take over the tempo's peak stake.
+    /// `OptionQuery`: when absent, readers fall back to `2 × root_proportion`, and the
+    /// first sample EMA-blends into that seed (Jacob 2026-12-16).
+    #[pallet::storage]
+    pub type SubnetStakerYieldBps<T: Config> = StorageMap<_, Identity, NetUid, u32, OptionQuery>;
+
+    /// MAP (netuid) --> rao | Peak of [`TotalAlphaStaked`] over the current tempo, for the
+    /// measured-yield denominator (resists unstake-before-epoch inflation).
+    #[pallet::storage]
+    pub type SubnetStakerYieldStakePeak<T: Config> =
+        StorageMap<_, Identity, NetUid, u64, ValueQuery>;
 
     /// MAP (netuid, who) --> VecDeque<(hash, commit_epoch, commit_block, _unused)>
     /// Stores a queue of commit-reveal-v2 commits for an account on a given netuid.

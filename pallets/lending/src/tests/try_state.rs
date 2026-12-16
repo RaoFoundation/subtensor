@@ -118,7 +118,7 @@ fn invariant_8_no_collateral_with_interest_due() {
                 pos.accrual.due = 1;
             });
         },
-        "8: a position that is not overdue has no collateral and interest due",
+        "8: no open position has no collateral and interest due",
     );
     // Either one alone is a state the pallet reaches.
     assert_eq!(
@@ -126,22 +126,6 @@ fn invariant_8_no_collateral_with_interest_due() {
             Positions::<Test>::mutate(netuid, alice(), |pos| {
                 pos.as_mut().unwrap().accrual.due = 1;
             });
-        }),
-        Ok(())
-    );
-    // So is an overdue short with both: the expiry the chain could not close charged
-    // it, and its next scheduled charge defaults it.
-    assert_eq!(
-        broken(|netuid| {
-            let pos = position(alice(), netuid).unwrap();
-            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
-            Positions::<Test>::mutate(netuid, alice(), |pos| {
-                let pos = pos.as_mut().unwrap();
-                pos.overdue = true;
-                pos.collateral = 0;
-                pos.accrual.due = 1;
-            });
-            Lending::burn(&custody(alice(), netuid), COLLATERAL);
         }),
         Ok(())
     );
@@ -217,25 +201,6 @@ fn invariant_10_the_schedule_and_the_expiry_index() {
             Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
         },
         "10: position with no scheduled end",
-    );
-    // An overdue short has no scheduled end: the hook took it.
-    fails_with(
-        |netuid| {
-            Positions::<Test>::mutate(netuid, alice(), |pos| {
-                pos.as_mut().unwrap().overdue = true;
-            });
-        },
-        "10: an overdue short has a scheduled end",
-    );
-    assert_eq!(
-        broken(|netuid| {
-            let pos = position(alice(), netuid).unwrap();
-            Lending::unschedule_end(Side::Short, netuid, &alice(), pos.opened_at);
-            Positions::<Test>::mutate(netuid, alice(), |pos| {
-                pos.as_mut().unwrap().overdue = true;
-            });
-        }),
-        Ok(())
     );
     // An entry of the schedule is of an open position, in the window of that position
     // and at the place of its ticket for that window.

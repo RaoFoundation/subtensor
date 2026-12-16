@@ -346,7 +346,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     //   `spec_version`, and `authoring_version` are the same between Wasm and native.
     // This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
     //   the compatible custom types.
-    spec_version: 507,
+    spec_version: 508,
     impl_version: 1,
     apis: RUNTIME_API_VERSIONS,
     transaction_version: 3,
@@ -2249,6 +2249,11 @@ type Migrations = (
     // BasketLiveAlpha watermarks. Separate stamp so chains that already ran v1 do not
     // re-run the escrow-only seed; try-runtime checks totals include pending.
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
+        Runtime,
+    >,
+    // v3: resync per-fund and per-subnet basket live alpha to escrow + pending after
+    // unnoted dividend growth and over-subtracted debits drifted them.
+    pallet_subtensor::migrations::migrate_resync_basket_sell_cap_v3::resync_basket_sell_cap_v3::Migration<
         Runtime,
     >,
     // One-shot reconciliation of SubnetAlphaOut against live alpha claims plus AlphaBurned.
