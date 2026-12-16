@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "packages": [
+    {"name": "bittensor", "version": "11.3.15"},
+    {"name": "bittensor-core", "version": "0.1.22"}
+  ],
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v509-upgrade/page.tsx",
+  "public_path": "/releases/v509-upgrade",
+  "audiences": ["Python SDK users", "miners and validators"],
+  "summary": "Bittensor 11.3.15 and bittensor-core 0.1.22 ship the paired Python SDK release for runtime spec 509, carrying forward the V508 SDK and native core surface with no new SDK features."
+}
