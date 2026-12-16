@@ -1157,7 +1157,8 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
 /// the short owes on its opening TAO over the blocks since its last accrual by those sums,
 /// and what the collateral holds; that amount is between the base-rate and the cap amounts
 /// of the same blocks; the interest leaves total issuance, to the rao; and the pool gets
-/// none of it. Stretch follows ShortSlowPrice, not a mid-block live spot dump.
+/// none of it. A default / past-end force settle may also burn squeeze excess above what
+/// the open removed. Stretch follows ShortSlowPrice, not a mid-block live spot dump.
 #[test]
 fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
     for seed in 1..=12u64 {
@@ -1183,6 +1184,7 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                 }
             }
             let mut burned_total = 0u64;
+            let mut squeeze_total = 0u64;
             let tao_issued = tao_issuance();
             let pool = pool_tao(netuid);
             let mut defaulted = false;
@@ -1211,47 +1213,62 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                 // A charge makes no trade, so it does not move the price. A default buys
                 // alpha back, which moves the price for the charges after it in the block.
                 for event in lending_events() {
-                    let (who, burned, rate) = match event {
+                    match event {
                         Event::InterestCharged {
-                            who, tao, rate_bps, ..
-                        } => (who, tao, rate_bps),
-                        Event::ShortDefaulted { .. } => continue,
-                        _ => continue,
-                    };
-                    let (_, pos) = before.iter().find(|(holder, _)| *holder == who).unwrap();
-                    let debt = pos.opening_tao();
-                    let expected_rate = rate_bps(
-                        2_000,
-                        lending.rate_cap_bps,
-                        u128::from(pos.notional(price)),
-                        pos.holdings(),
-                    );
-                    assert_eq!(rate, expected_rate, "seed {seed}");
-                    assert!((lending.apr_bps..=lending.rate_cap_bps).contains(&rate));
-                    let window = model.since(&pos.accrual.seen);
-                    let accrued =
-                        accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder);
-                    // Never below the base rate on every block, never above the cap.
-                    let at_base = accrue(debt, 0, u128::MAX, &window, pos.accrual.remainder);
-                    let at_cap = accrue_at_cap(debt, &window, pos.accrual.remainder);
-                    assert!(at_base.owed <= accrued.owed && accrued.owed <= at_cap.owed);
-                    let due = pos.accrual.due + accrued.owed;
-                    assert_eq!(burned, due.min(pos.collateral), "seed {seed}");
-                    burned_total += burned;
-                    // Invariant 8: a short that could not pay is gone.
-                    if due > pos.collateral {
-                        assert!(position(who, netuid).is_none(), "seed {seed}");
+                            who,
+                            tao,
+                            rate_bps: charged_rate,
+                            ..
+                        } => {
+                            let (_, pos) =
+                                before.iter().find(|(holder, _)| *holder == who).unwrap();
+                            let debt = pos.opening_tao();
+                            let expected_rate = rate_bps(
+                                2_000,
+                                lending.rate_cap_bps,
+                                u128::from(pos.notional(price)),
+                                pos.holdings(),
+                            );
+                            assert_eq!(charged_rate, expected_rate, "seed {seed}");
+                            assert!(
+                                (lending.apr_bps..=lending.rate_cap_bps).contains(&charged_rate)
+                            );
+                            let window = model.since(&pos.accrual.seen);
+                            let accrued =
+                                accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder);
+                            // Never below the base rate on every block, never above the cap.
+                            let at_base =
+                                accrue(debt, 0, u128::MAX, &window, pos.accrual.remainder);
+                            let at_cap = accrue_at_cap(debt, &window, pos.accrual.remainder);
+                            assert!(at_base.owed <= accrued.owed && accrued.owed <= at_cap.owed);
+                            let due = pos.accrual.due + accrued.owed;
+                            assert_eq!(tao, due.min(pos.collateral), "seed {seed}");
+                            burned_total += tao;
+                            // Invariant 8: a short that could not pay is gone.
+                            if due > pos.collateral {
+                                assert!(position(who, netuid).is_none(), "seed {seed}");
+                            }
+                        }
+                        Event::ShortSqueezeBurned { tao, .. } => {
+                            squeeze_total += tao;
+                        }
+                        Event::ShortDefaulted { .. } => {}
+                        _ => {}
                     }
                 }
-                // Invariant 7: the interest is burned as TAO, and nothing else is.
-                assert_eq!(tao_issuance(), tao_issued - burned_total, "seed {seed}");
+                // Invariant 7: interest and any default squeeze excess leave issuance.
+                assert_eq!(
+                    tao_issuance(),
+                    tao_issued - burned_total - squeeze_total,
+                    "seed {seed}"
+                );
                 defaulted |= lending_events()
                     .iter()
                     .any(|event| matches!(event, Event::ShortDefaulted { .. }));
                 assert_invariants();
             }
             // None of the interest is in the pool: the pool's TAO only moves by the
-            // defaults' buy-backs.
+            // defaults' buy-backs (and their squeeze burns).
             assert!(burned_total > 0, "seed {seed}");
             if !defaulted {
                 assert_eq!(pool_tao(netuid), pool, "seed {seed}");
