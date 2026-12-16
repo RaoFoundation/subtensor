@@ -12,8 +12,8 @@
 use frame_support::assert_ok;
 use pallet_subtensor::coinbase::staker_yield::{bps_to_ema, ema_scaled, ema_to_bps};
 use pallet_subtensor::{
-    NetworksAdded, StakerYieldHalfLifeBlocks, SubnetStakerYieldEma, SubnetStakerYieldStakePeak,
-    TotalAlphaStaked,
+    FirstEmissionBlockNumber, NetworksAdded, StakerYieldHalfLifeBlocks, SubnetStakerYieldEma,
+    SubnetStakerYieldStakePeak, TotalAlphaStaked,
 };
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
@@ -190,6 +190,8 @@ fn peak_stake_resists_unstake_before_epoch() {
     new_test_ext().execute_with(|| {
         let netuid = NetUid::from(1);
         NetworksAdded::<Test>::insert(netuid, true);
+        // Pre-start hygiene skips EMA writes until emission has begun.
+        FirstEmissionBlockNumber::<Test>::insert(netuid, 1u64);
         // Pre-seed so the first sample EMAs from a known value, not the root-proportion seed.
         SubnetStakerYieldEma::<Test>::insert(netuid, 0);
         SubnetStakerYieldStakePeak::<Test>::insert(netuid, 1_000_000_000_000u64);

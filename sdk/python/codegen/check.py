@@ -282,6 +282,8 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_owner_hparam_rate_limit",
         "sudo_set_rao_recycled",
         "sudo_set_recycle_or_burn",
+        # global burn-vs-recycle switch for TAO removals — root-only
+        "sudo_set_tao_removal_mode",
         # basket concentration cap (swap_basket guardrail) — root-only, no semantic wrapper
         "sudo_set_basket_concentration_cap",
         # validator basket trading gates and budget — root-only governance toggles

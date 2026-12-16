@@ -15,10 +15,10 @@
 )]
 
 use frame_support::{assert_ok, dispatch::GetDispatchInfo, traits::Hooks};
-use pallet_subtensor::SubnetTAO;
+use pallet_subtensor::{SubnetTAO, TotalTaoBurned};
 use pallet_subtensor_swap::FeeRate;
 use sp_core::U256;
-use subtensor_runtime_common::{NetUid, TaoBalance};
+use subtensor_runtime_common::{NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{
@@ -74,6 +74,7 @@ fn a_charge_sells_collateral_into_the_pool_and_burns_the_tao_the_sale_paid() {
         let alpha_issued = alpha_issuance(netuid);
         let issued = tao_issuance();
         let counted = subtensor_issuance();
+        let burned_before = TotalTaoBurned::<Test>::get();
         let author_held = balance(&author());
 
         run_lending_to(1_801);
@@ -88,10 +89,14 @@ fn a_charge_sells_collateral_into_the_pool_and_burns_the_tao_the_sale_paid() {
         assert_eq!(pool_alpha(netuid), pool_a + sell);
         assert_eq!(alpha_out(netuid), outside - sell);
         assert_eq!(alpha_issuance(netuid), alpha_issued);
-        // Invariant 6: the TAO the sale paid is burned. It left total issuance, and no
-        // account was credited with it.
+        // Invariant 6 / Burn mode: sale TAO leaves Balances issuance only; Subtensor
+        // TotalIssuance stays (emission schedule); TotalTaoBurned rises by the burn.
         assert_eq!(tao_issuance(), issued - proceeds);
-        assert_eq!(subtensor_issuance(), counted - proceeds);
+        assert_eq!(subtensor_issuance(), counted);
+        assert_eq!(
+            TotalTaoBurned::<Test>::get(),
+            burned_before.saturating_add(TaoBalance::from(proceeds))
+        );
         assert_eq!(balance(&alice()), held);
         assert_eq!(stake(alice(), netuid), staked);
         // The TAO that left the pool is the TAO that was burned. The interest sale is a

@@ -102,6 +102,14 @@ export const storage = Object.freeze({
     LastHotkeyEmissionOnNetuid: ["SubtensorModule", "LastHotkeyEmissionOnNetuid"] as const,
     SubnetLimit: ["SubtensorModule", "SubnetLimit"] as const,
     TotalIssuance: ["SubtensorModule", "TotalIssuance"] as const,
+    RemovalMode: ["SubtensorModule", "RemovalMode"] as const,
+    TotalTaoBurned: ["SubtensorModule", "TotalTaoBurned"] as const,
+    TotalTaoRecycled: ["SubtensorModule", "TotalTaoRecycled"] as const,
+    TaoBurnedLastBlock: ["SubtensorModule", "TaoBurnedLastBlock"] as const,
+    TaoRecycledLastBlock: ["SubtensorModule", "TaoRecycledLastBlock"] as const,
+    TaoBurnedThisBlock: ["SubtensorModule", "TaoBurnedThisBlock"] as const,
+    TaoRecycledThisBlock: ["SubtensorModule", "TaoRecycledThisBlock"] as const,
+    IssuanceAccountingGap: ["SubtensorModule", "IssuanceAccountingGap"] as const,
     TotalStake: ["SubtensorModule", "TotalStake"] as const,
     SubnetMovingAlpha: ["SubtensorModule", "SubnetMovingAlpha"] as const,
     SubnetMovingPrice: ["SubtensorModule", "SubnetMovingPrice"] as const,
@@ -298,6 +306,10 @@ export const storage = Object.freeze({
     LastTxBlockChildKeyTake: ["SubtensorModule", "LastTxBlockChildKeyTake"] as const,
     LastTxBlockDelegateTake: ["SubtensorModule", "LastTxBlockDelegateTake"] as const,
     StakeThreshold: ["SubtensorModule", "StakeThreshold"] as const,
+    PoolLiquidityTaxBps: ["SubtensorModule", "PoolLiquidityTaxBps"] as const,
+    StakerYieldHalfLifeBlocks: ["SubtensorModule", "StakerYieldHalfLifeBlocks"] as const,
+    SubnetStakerYieldEma: ["SubtensorModule", "SubnetStakerYieldEma"] as const,
+    SubnetStakerYieldStakePeak: ["SubtensorModule", "SubnetStakerYieldStakePeak"] as const,
     WeightCommits: ["SubtensorModule", "WeightCommits"] as const,
     TimelockedWeightCommits: ["SubtensorModule", "TimelockedWeightCommits"] as const,
     CRV3WeightCommits: ["SubtensorModule", "CRV3WeightCommits"] as const,
@@ -580,6 +592,8 @@ export const storage = Object.freeze({
     LongParamsStore: ["Lending", "LongParamsStore"] as const,
     LendingParamsStore: ["Lending", "LendingParamsStore"] as const,
     Positions: ["Lending", "Positions"] as const,
+    ShortRootCollateral: ["Lending", "ShortRootCollateral"] as const,
+    RootStakeLockedTotal: ["Lending", "RootStakeLockedTotal"] as const,
     LongPositions: ["Lending", "LongPositions"] as const,
     BuyLongPositions: ["Lending", "BuyLongPositions"] as const,
     HolderPositions: ["Lending", "HolderPositions"] as const,
@@ -1003,6 +1017,13 @@ export const runtimeApi = Object.freeze({
   TaggedTransactionQueue: Object.freeze({
     validate_transaction: ["TaggedTransactionQueue", "validate_transaction"] as const,
   }),
+  TaoRemovalRuntimeApi: Object.freeze({
+    get_total_tao_burned: ["TaoRemovalRuntimeApi", "get_total_tao_burned"] as const,
+    get_total_tao_recycled: ["TaoRemovalRuntimeApi", "get_total_tao_recycled"] as const,
+    get_tao_burned_last_block: ["TaoRemovalRuntimeApi", "get_tao_burned_last_block"] as const,
+    get_tao_recycled_last_block: ["TaoRemovalRuntimeApi", "get_tao_recycled_last_block"] as const,
+    get_tao_removal_mode: ["TaoRemovalRuntimeApi", "get_tao_removal_mode"] as const,
+  }),
   TransactionPaymentApi: Object.freeze({
     query_info: ["TransactionPaymentApi", "query_info"] as const,
     query_fee_details: ["TransactionPaymentApi", "query_fee_details"] as const,
@@ -1322,12 +1343,14 @@ export const calls = Object.freeze({
     sudo_set_owner_cut_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_owner_cut_enabled", { "netuid": netuid, "enabled": enabled }] },
     sudo_set_owner_hparam_rate_limit(epochs: number): GeneratedCall { return ["AdminUtils", "sudo_set_owner_hparam_rate_limit", { "epochs": epochs }] },
     sudo_set_owner_immune_neuron_limit(netuid: number, immune_neurons: number): GeneratedCall { return ["AdminUtils", "sudo_set_owner_immune_neuron_limit", { "netuid": netuid, "immune_neurons": immune_neurons }] },
+    sudo_set_pool_liquidity_tax_bps(bps: number): GeneratedCall { return ["AdminUtils", "sudo_set_pool_liquidity_tax_bps", { "bps": bps }] },
     sudo_set_rao_recycled(netuid: number, rao_recycled: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_rao_recycled", { "netuid": netuid, "rao_recycled": rao_recycled }] },
     sudo_set_recycle_or_burn(netuid: number, recycle_or_burn: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_recycle_or_burn", { "netuid": netuid, "recycle_or_burn": recycle_or_burn }] },
     sudo_set_rho(netuid: number, rho: number): GeneratedCall { return ["AdminUtils", "sudo_set_rho", { "netuid": netuid, "rho": rho }] },
     sudo_set_serving_rate_limit(netuid: number, serving_rate_limit: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_serving_rate_limit", { "netuid": netuid, "serving_rate_limit": serving_rate_limit }] },
     sudo_set_sn_owner_hotkey(netuid: number, hotkey: string | Uint8Array): GeneratedCall { return ["AdminUtils", "sudo_set_sn_owner_hotkey", { "netuid": netuid, "hotkey": hotkey }] },
     sudo_set_stake_threshold(min_stake: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_stake_threshold", { "min_stake": min_stake }] },
+    sudo_set_staker_yield_half_life_blocks(blocks: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_staker_yield_half_life_blocks", { "blocks": blocks }] },
     sudo_set_start_call_delay(delay: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_start_call_delay", { "delay": delay }] },
     sudo_set_subnet_emission_enabled(netuid: number, enabled: boolean): GeneratedCall { return ["AdminUtils", "sudo_set_subnet_emission_enabled", { "netuid": netuid, "enabled": enabled }] },
     sudo_set_subnet_emission_weights(netuid: number, uids: ScaleValue, values: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_subnet_emission_weights", { "netuid": netuid, "uids": uids, "values": values }] },
@@ -1342,6 +1365,7 @@ export const calls = Object.freeze({
     sudo_set_tao_flow_cutoff(flow_cutoff: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_tao_flow_cutoff", { "flow_cutoff": flow_cutoff }] },
     sudo_set_tao_flow_normalization_exponent(exponent: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_tao_flow_normalization_exponent", { "exponent": exponent }] },
     sudo_set_tao_flow_smoothing_factor(smoothing_factor: bigint | number | string): GeneratedCall { return ["AdminUtils", "sudo_set_tao_flow_smoothing_factor", { "smoothing_factor": smoothing_factor }] },
+    sudo_set_tao_removal_mode(mode: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_tao_removal_mode", { "mode": mode }] },
     sudo_set_tao_usd_price_oracle(oracle: ScaleValue): GeneratedCall { return ["AdminUtils", "sudo_set_tao_usd_price_oracle", { "oracle": oracle }] },
     sudo_set_target_registrations_per_interval(netuid: number, target_registrations_per_interval: number): GeneratedCall { return ["AdminUtils", "sudo_set_target_registrations_per_interval", { "netuid": netuid, "target_registrations_per_interval": target_registrations_per_interval }] },
     sudo_set_tempo(netuid: number, tempo: number): GeneratedCall { return ["AdminUtils", "sudo_set_tempo", { "netuid": netuid, "tempo": tempo }] },
@@ -1471,6 +1495,7 @@ export const calls = Object.freeze({
     open_buy_long(netuid: number, lifted_tao: bigint | number | string, collateral_alpha: bigint | number | string, hotkey: string | Uint8Array, min_alpha_out: bigint | number | string): GeneratedCall { return ["Lending", "open_buy_long", { "netuid": netuid, "lifted_tao": lifted_tao, "collateral_alpha": collateral_alpha, "hotkey": hotkey, "min_alpha_out": min_alpha_out }] },
     open_long(netuid: number, lifted_tao: bigint | number | string, collateral_alpha: bigint | number | string, hotkey: string | Uint8Array): GeneratedCall { return ["Lending", "open_long", { "netuid": netuid, "lifted_tao": lifted_tao, "collateral_alpha": collateral_alpha, "hotkey": hotkey }] },
     open_short(netuid: number, q: bigint | number | string, collateral: bigint | number | string, min_tao_out: bigint | number | string): GeneratedCall { return ["Lending", "open_short", { "netuid": netuid, "q": q, "collateral": collateral, "min_tao_out": min_tao_out }] },
+    open_short_with_root_stake(netuid: number, q: bigint | number | string, collateral: bigint | number | string, min_tao_out: bigint | number | string, hotkey: string | Uint8Array): GeneratedCall { return ["Lending", "open_short_with_root_stake", { "netuid": netuid, "q": q, "collateral": collateral, "min_tao_out": min_tao_out, "hotkey": hotkey }] },
     set_is_buy_longing_enabled(enabled: boolean): GeneratedCall { return ["Lending", "set_is_buy_longing_enabled", { "enabled": enabled }] },
     set_is_longing_enabled(enabled: boolean): GeneratedCall { return ["Lending", "set_is_longing_enabled", { "enabled": enabled }] },
     set_is_shorting_enabled(enabled: boolean): GeneratedCall { return ["Lending", "set_is_shorting_enabled", { "enabled": enabled }] },
@@ -3805,6 +3830,13 @@ export const callDescriptors = [
   },
   {
     "pallet": "AdminUtils",
+    "function": "sudo_set_pool_liquidity_tax_bps",
+    "args": [
+      "bps"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
     "function": "sudo_set_rao_recycled",
     "args": [
       "netuid",
@@ -3848,6 +3880,13 @@ export const callDescriptors = [
     "function": "sudo_set_stake_threshold",
     "args": [
       "min_stake"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_staker_yield_half_life_blocks",
+    "args": [
+      "blocks"
     ]
   },
   {
@@ -3953,6 +3992,13 @@ export const callDescriptors = [
     "function": "sudo_set_tao_flow_smoothing_factor",
     "args": [
       "smoothing_factor"
+    ]
+  },
+  {
+    "pallet": "AdminUtils",
+    "function": "sudo_set_tao_removal_mode",
+    "args": [
+      "mode"
     ]
   },
   {
@@ -4816,6 +4862,17 @@ export const callDescriptors = [
       "q",
       "collateral",
       "min_tao_out"
+    ]
+  },
+  {
+    "pallet": "Lending",
+    "function": "open_short_with_root_stake",
+    "args": [
+      "netuid",
+      "q",
+      "collateral",
+      "min_tao_out",
+      "hotkey"
     ]
   },
   {

@@ -12,7 +12,8 @@
 use frame_support::{assert_noop, assert_ok, weights::Weight};
 use pallet_subtensor::{
     BasketShares, Error as SubtensorError, FirstEmissionBlockNumber, NetworkRegistrationAllowed,
-    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubtokenEnabled, Uids,
+    PendingBasketDeposits, RootClaimableThreshold, SubnetAlphaOut, SubnetFastMovingPrice,
+    SubtokenEnabled, Uids,
 };
 use sp_core::U256;
 use substrate_fixed::types::I96F32;
@@ -372,6 +373,10 @@ fn draw_flushes_pending_basket_deposits_then_draws_stake() {
         RootClaimableThreshold::<Test>::insert(NetUid::ROOT, I96F32::from_num(0));
 
         let origin = another_subnet(7);
+        // Production seeds the fast EMA from spot on first block; setup_pool only sets
+        // SubnetMovingPrice. Without FastMovingPrice, deposit admission fails closed
+        // (SlippageTooHigh) and the credit is requeued — best-effort flush looks like a no-op.
+        SubnetFastMovingPrice::<Test>::insert(origin, spot(origin));
         let credit = 1_000_000u64;
         SubnetAlphaOut::<Test>::mutate(origin, |alpha| {
             *alpha = alpha.saturating_add(credit.into());
