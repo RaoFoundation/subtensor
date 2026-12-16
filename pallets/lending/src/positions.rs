@@ -159,10 +159,14 @@ impl<T: Config> Pallet<T> {
 
     /// The short staker yield of `netuid`: the EMA'd measured alpha-staker yield
     /// (nominator dividends after take over tempo peak stake), in bps/year.
-    /// [`crate::ShortYieldPerRootProportion`] is unused for shorts.
+    /// When no EMA is stored yet, falls back to
+    /// [`crate::ShortYieldPerRootProportion`] × root proportion (default multiplier 2).
     #[must_use]
     pub fn short_staker_yield_bps(netuid: NetUid) -> u32 {
-        pallet_subtensor::Pallet::<T>::measured_staker_yield_bps(netuid)
+        pallet_subtensor::Pallet::<T>::measured_staker_yield_bps_with(
+            netuid,
+            crate::ShortYieldPerRootProportion::<T>::get(),
+        )
     }
 
     /// The long staker yield of `netuid`: `X_long × root_proportion` in bps, with

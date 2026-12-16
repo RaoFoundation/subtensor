@@ -199,10 +199,12 @@ pub mod pallet {
         2
     }
 
-    /// Deprecated for shorts (2026-12-16): short yield is the measured EMA of
-    /// nominator dividends, not `X_short × root_proportion`. Kept so existing
-    /// storage and `set_short_yield_per_root_proportion` remain decodable; shorts
-    /// no longer read it. Default 2.
+    /// Short-side multiplier `X_short` on root proportion. Default 2. After the
+    /// measured-yield change (2026-12-16) shorts use the EMA of nominator
+    /// dividends when stored; when [`pallet_subtensor::SubnetStakerYieldBps`] is
+    /// absent this value still seeds the short yield as `X_short × root_proportion`
+    /// (and the first EMA sample blends from `2 × root_proportion`). Set by root
+    /// with `set_short_yield_per_root_proportion`.
     #[pallet::storage]
     pub type ShortYieldPerRootProportion<T: Config> =
         StorageValue<_, u32, ValueQuery, DefaultYieldPerRootProportion<T>>;

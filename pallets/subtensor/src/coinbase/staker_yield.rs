@@ -14,8 +14,10 @@
 //! `y = floor(paid * BLOCKS_PER_YEAR * 10_000 / (stake * tempo))`.
 //!
 //! That sample is EMA-smoothed into [`crate::SubnetStakerYieldBps`] with half-life
-//! [`crate::StakerYieldHalfLifeBlocks`] (default 50_400 ≈ 7 days). Lending shorts
-//! read the EMA as their measured yield; longs keep the old root-proportion model.
+//! [`crate::StakerYieldHalfLifeBlocks`] (default 50_400 ≈ 7 days). Before any sample
+//! is stored, readers fall back to `2 × root_proportion` (today's short-side model);
+//! the first EMA step blends the new sample into that seed instead of replacing it.
+//! Lending shorts read the EMA (or the seed); longs keep the old root-proportion model.
 
 use frame_support::{dispatch::DispatchResult, ensure};
 use safe_math::*;
@@ -28,14 +30,34 @@ use crate::staking::lending::BLOCKS_PER_YEAR;
 /// Default EMA half-life: 50_400 blocks ≈ 7 days at 12 s.
 pub const DEFAULT_STAKER_YIELD_HALF_LIFE_BLOCKS: u64 = 50_400;
 
+/// Short-side root-proportion multiplier used to seed measured yield before any
+/// epoch sample (Jacob 2026-12-16). Matches lending's
+/// `ShortYieldPerRootProportion` / `DEFAULT_YIELD_PER_ROOT_PROPORTION` default of
+/// 2. This pallet cannot read lending storage (lending depends on subtensor), so
+/// the seed uses this constant; lending's short-side read passes the live
+/// `ShortYieldPerRootProportion` via [`Pallet::measured_staker_yield_bps_with`].
+pub const DEFAULT_MEASURED_YIELD_SEED_MULTIPLIER: u32 = 2;
+
 /// Basis-point denominator.
 const BPS: u128 = 10_000;
 
 impl<T: Config> Pallet<T> {
-    /// EMA'd measured staker yield of `netuid` in bps/year. Zero until the first
-    /// epoch with a positive stake peak records a sample.
+    /// EMA'd measured staker yield of `netuid` in bps/year.
+    ///
+    /// When [`SubnetStakerYieldBps`] has no value yet (fresh upgrade or new subnet),
+    /// returns today's short-side seed: [`Self::lending_staker_yield_bps`] with
+    /// [`DEFAULT_MEASURED_YIELD_SEED_MULTIPLIER`] (2 × root proportion).
     pub fn measured_staker_yield_bps(netuid: NetUid) -> u32 {
-        SubnetStakerYieldBps::<T>::get(netuid).unwrap_or(0)
+        Self::measured_staker_yield_bps_with(netuid, DEFAULT_MEASURED_YIELD_SEED_MULTIPLIER)
+    }
+
+    /// Like [`Self::measured_staker_yield_bps`], but the no-sample fallback uses
+    /// `seed_multiplier × root_proportion`. Lending passes its live
+    /// `ShortYieldPerRootProportion` here so a root-changed short multiplier is
+    /// honoured before the first epoch sample.
+    pub fn measured_staker_yield_bps_with(netuid: NetUid, seed_multiplier: u32) -> u32 {
+        SubnetStakerYieldBps::<T>::get(netuid)
+            .unwrap_or_else(|| Self::lending_staker_yield_bps(netuid, seed_multiplier))
     }
 
     /// Root-settable EMA half-life in blocks. Zero is refused (would make every
@@ -67,6 +89,11 @@ impl<T: Config> Pallet<T> {
     /// max `TotalAlphaStaked` observed during the tempo (manipulation-resistant
     /// denominator). Resets the peak to the live stake so the next tempo starts
     /// from the post-credit base.
+    ///
+    /// When no EMA is stored yet, the previous value is the seed
+    /// `2 × root_proportion` ([`DEFAULT_MEASURED_YIELD_SEED_MULTIPLIER`]) and the
+    /// first update blends the sample into that seed with the normal EMA weight
+    /// (Jacob 2026-12-16). Later updates EMA from the stored value as usual.
     pub fn record_staker_yield_sample(netuid: NetUid, paid: AlphaBalance) {
         if netuid.is_root() {
             return;
@@ -79,10 +106,10 @@ impl<T: Config> Pallet<T> {
         let tempo = u64::from(Self::get_tempo(netuid)).max(1);
         let instant = instantaneous_staker_yield_bps(paid.to_u64(), denom, tempo);
         let half_life = StakerYieldHalfLifeBlocks::<T>::get().max(1);
-        let updated = match SubnetStakerYieldBps::<T>::get(netuid) {
-            None => instant,
-            Some(previous) => ema_u32(previous, instant, tempo, half_life),
-        };
+        let previous = SubnetStakerYieldBps::<T>::get(netuid).unwrap_or_else(|| {
+            Self::lending_staker_yield_bps(netuid, DEFAULT_MEASURED_YIELD_SEED_MULTIPLIER)
+        });
+        let updated = ema_u32(previous, instant, tempo, half_life);
         SubnetStakerYieldBps::<T>::insert(netuid, updated);
         // Next tempo starts at the live (post-credit) stake.
         SubnetStakerYieldStakePeak::<T>::insert(netuid, live);
@@ -112,7 +139,7 @@ pub fn instantaneous_staker_yield_bps(paid: u64, stake: u64, tempo: u64) -> u32 
 
 /// EMA step: `new = old + a * (sample - old)` with
 /// `a = tempo / (tempo + half_life)` (same shape as subnet moving-price weights).
-fn ema_u32(old: u32, sample: u32, tempo: u64, half_life: u64) -> u32 {
+pub fn ema_u32(old: u32, sample: u32, tempo: u64, half_life: u64) -> u32 {
     let tempo_f = U96F32::saturating_from_num(tempo);
     let half_f = U96F32::saturating_from_num(half_life.max(1));
     let a = tempo_f.safe_div(tempo_f.saturating_add(half_f));
@@ -152,5 +179,14 @@ mod tests {
         assert!(next > 0 && next < 10_000);
         let down = ema_u32(10_000, 0, 360, 50_400);
         assert!(down < 10_000);
+    }
+
+    #[test]
+    fn first_blend_from_seed_is_not_raw_sample() {
+        let seed = 10_000u32;
+        let instant = 7_300u32;
+        let blended = ema_u32(seed, instant, 360, 50_400);
+        assert_ne!(blended, instant);
+        assert!(blended < seed && blended > instant);
     }
 }

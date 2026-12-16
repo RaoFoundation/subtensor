@@ -580,8 +580,8 @@ fn each_yield_multiplier_affects_only_its_own_side() {
             (2_000, 10_000)
         );
 
-        // ShortYieldPerRootProportion is retained but unused for short rates; changing it
-        // must not move measured yield or the short base.
+        // With an EMA already stored, ShortYieldPerRootProportion does not move the
+        // short yield or base (it only seeds the no-sample fallback).
         assert_ok!(Lending::set_short_yield_per_root_proportion(
             RuntimeOrigin::root(),
             4

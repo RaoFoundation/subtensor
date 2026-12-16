@@ -3540,7 +3540,8 @@ pub mod pallet {
 
     /// MAP (netuid) --> bps | EMA of measured alpha-staker yield (bps/year). Updated once
     /// per subnet epoch from nominator dividends after take over the tempo's peak stake.
-    /// `OptionQuery` so the first sample can seed without an EMA step from zero.
+    /// `OptionQuery`: when absent, readers fall back to `2 × root_proportion`, and the
+    /// first sample EMA-blends into that seed (Jacob 2026-12-16).
     #[pallet::storage]
     pub type SubnetStakerYieldBps<T: Config> = StorageMap<_, Identity, NetUid, u32, OptionQuery>;
 
