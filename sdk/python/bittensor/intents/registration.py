@@ -296,18 +296,19 @@ class RegisterSubnet(Intent):
     )
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(
-            calls.SubtensorModule.register_network(
-                hotkey=self.hotkey_address(wallet, self.hotkey_ss58)
-            )
+        from ._shared import simple_call
+
+        return await simple_call(
+            self, substrate, hotkey=self.hotkey_address(wallet, self.hotkey_ss58)
         )
 
     def summary(self) -> str:
         return "register a new subnet"
 
-    def spend(self) -> Spend:
-        # Locks/burns the network registration cost (can be thousands of TAO).
-        return UNBOUNDED
+    def spend(self):
+        from ._shared import spend
+
+        return spend(self)
 
 
 @register
@@ -333,7 +334,9 @@ class StartCall(Intent):
     netuid: int = field(metadata={"help": "Subnet to activate; the signer must be its owner."})
 
     async def build(self, substrate, wallet: Any):
-        return await substrate.compose(calls.SubtensorModule.start_call(netuid=self.netuid))
+        from ._shared import simple_call
+
+        return await simple_call(self, substrate)
 
     def summary(self) -> str:
         return f"activate subnet {self.netuid}"
@@ -377,11 +380,19 @@ class RootRegister(Intent):
     )
 
     async def build(self, substrate, wallet: Any):
-        hotkey = self.hotkey_address(wallet, self.hotkey_ss58)
-        return await substrate.compose(calls.SubtensorModule.root_register(hotkey=hotkey))
+        from ._shared import simple_call
+
+        return await simple_call(
+            self, substrate, hotkey=self.hotkey_address(wallet, self.hotkey_ss58)
+        )
 
     def summary(self) -> str:
         return f"register {self.hotkey_ss58 or 'wallet hotkey'} on the root network"
+
+    def spend(self):
+        from ._shared import operation_spend
+
+        return operation_spend(self.op)
 
     async def effects(self, substrate, signer_address: str) -> list[str]:
         burn, _lock = await neuron_registration_split(substrate, 0)
@@ -391,10 +402,6 @@ class RootRegister(Intent):
             "lock none",
             "auto-childkey to every subnet owner unless opted out",
         ]
-
-    def spend(self) -> Spend:
-        # Burns the demand-priced root registration cost, known only at execution.
-        return UNBOUNDED
 
     def touches_netuids(self) -> list[int]:
         return [0]
@@ -675,16 +682,20 @@ class SwapHotkey(Intent):
     )
 
     async def build(self, substrate, wallet: Any):
-        old = self.hotkey_address(wallet, self.hotkey_ss58)
-        return await substrate.compose(
-            calls.SubtensorModule.swap_hotkey(
-                hotkey=old, new_hotkey=self.new_hotkey_ss58, netuid=self.netuid
-            )
+        from ._shared import simple_call
+
+        return await simple_call(
+            self, substrate, hotkey=self.hotkey_address(wallet, self.hotkey_ss58)
         )
 
     def summary(self) -> str:
         scope = f"netuid {self.netuid}" if self.netuid is not None else "all subnets"
         return f"swap hotkey to {self.new_hotkey_ss58} ({scope})"
+
+    def spend(self):
+        from ._shared import operation_spend
+
+        return operation_spend(self.op)
 
     async def warnings(self, substrate, signer_address: str) -> list[str]:
         return ["re-keys the neuron identity; the old hotkey stops earning"]

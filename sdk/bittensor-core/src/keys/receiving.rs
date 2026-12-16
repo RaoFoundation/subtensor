@@ -6,7 +6,6 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use codec::Decode;
-use sp_core::crypto::{AccountId32, Ss58AddressFormat, Ss58Codec};
 use sp_core::hashing::blake2_256;
 use subtensor_hashed::Descriptor;
 
@@ -122,8 +121,7 @@ pub fn encode_mldsa_receiving_address(descriptor: &[u8]) -> Result<String, CoreE
         .map_err(|_| crypto_err("invalid post-quantum receiving descriptor"))?;
     let acct = subtensor_hashed::mldsa::account_id(&parsed);
     if parsed.is_stateless() && subtensor_hashed::mldsa::rejects_legacy_public_keys(&acct) {
-        return Ok(AccountId32::new(acct)
-            .to_ss58check_with_version(Ss58AddressFormat::custom(super::DEFAULT_SS58_FORMAT)));
+        return Ok(super::ss58_from_public(acct, super::DEFAULT_SS58_FORMAT));
     }
     let mut body = descriptor.to_vec();
     body.extend_from_slice(&mldsa_checksum(descriptor));
@@ -164,6 +162,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use codec::Encode;
+    use sp_core::crypto::{AccountId32, Ss58Codec};
     use subtensor_hashed::{account_id, Scheme, VERSION};
 
     use super::*;
