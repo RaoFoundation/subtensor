@@ -500,6 +500,124 @@ class OpenShort(Intent):
 
 @register
 @dataclass
+class OpenShortWithRootStake(Intent):
+    """Open a short whose collateral is a lock on your root stake.
+
+    Same economics as :class:`OpenShort`, except the collateral ``C`` is not taken from
+    free TAO: it locks ``C`` of your existing stake on root (netuid 0) on ``hotkey``. That
+    stake stays staked and keeps earning root dividends; only the locked amount cannot be
+    unstaked, moved, transferred, or swapped. Sale proceeds stay in lending custody. The
+    free-TAO call ``open_short`` is unchanged.
+    """
+
+    op = "open_short_with_root_stake"
+    signer = "coldkey"
+    wraps = (("Lending", "open_short_with_root_stake"),)
+    mev_shield_default = True
+    cli_example = "btcli lending short open-with-root-stake"
+
+    netuid: int = field(metadata={"help": SHORT_NETUID_HELP})
+    alpha: Money = field(
+        metadata={
+            "help": (
+                "Alpha to sell. The chain mints or lifts it and sells it into the pool. "
+                "Your root stake on --hotkey must cover the collateral."
+            ),
+        }
+    )
+    hotkey: str = field(
+        metadata={
+            "help": "Hotkey whose root stake is locked as collateral. The stake stays on root.",
+        }
+    )
+    rate_tolerance: float = field(
+        default=DEFAULT_RATE_TOLERANCE, metadata={"help": SHORT_TOLERANCE_HELP}
+    )
+    collateral: Optional[Money] = field(default=None, metadata={"help": SHORT_COLLATERAL_HELP})
+
+    def __post_init__(self):
+        self.alpha = alpha_amount(self.alpha, self.netuid)
+        if self.collateral is not None:
+            self.collateral = tao_amount(self.collateral)
+        self._collateral_rao: Optional[int] = None
+        _check_rate_tolerance(self.rate_tolerance, can_disable=False)
+
+    def _quote(self, substrate):
+        return _quote(substrate, LendingRuntimeApi.quote_open_short, [self.netuid, self.alpha.rao])
+
+    async def _collateral(self, substrate) -> int:
+        if self._collateral_rao is None:
+            if self.collateral is not None:
+                self._collateral_rao = self.collateral.rao
+            else:
+                quote = await self._quote(substrate)
+                self._collateral_rao = cushioned_short_collateral(
+                    int(quote["cover"]),
+                    self._min_tao_out(int(quote["proceeds"])),
+                    self.rate_tolerance,
+                )
+        return self._collateral_rao
+
+    def _min_tao_out(self, proceeds: int) -> int:
+        return int(proceeds * (1 - self.rate_tolerance))
+
+    async def _derived_min_tao_out(self, substrate) -> int:
+        return self._min_tao_out(int((await self._quote(substrate))["proceeds"]))
+
+    async def build(self, substrate, wallet: Any):
+        collateral = await self._collateral(substrate)
+        return await compose_pinned_call(
+            substrate,
+            "Lending",
+            "open_short_with_root_stake",
+            dict(
+                netuid=self.netuid,
+                q=self.alpha.rao,
+                collateral=collateral,
+                hotkey=self.hotkey,
+            ),
+            derived={"min_tao_out": partial(self._derived_min_tao_out, substrate)},
+        )
+
+    async def preflight(
+        self, substrate, dispatch_origin: str, fee_payer: str, *, call=None
+    ) -> IntentPreflight:
+        preview = await super().preflight(substrate, dispatch_origin, fee_payer, call=call)
+        quote, free_root = await asyncio.gather(
+            self._quote(substrate),
+            _staked_rao(substrate, self.hotkey, dispatch_origin, 0),
+        )
+        collateral = await self._collateral(substrate)
+        if free_root < collateral:
+            raise BittensorError(
+                "Not enough free root stake on this hotkey for the short collateral "
+                f"(need {Balance.from_rao(collateral)}, have {Balance.from_rao(free_root)})."
+            )
+        preview.preview = {
+            **(preview.preview or {}),
+            "proceeds_tao": _decimal(Balance.from_rao(int(quote["proceeds"]))),
+            "cover_tao": _decimal(Balance.from_rao(int(quote["cover"]))),
+            "collateral_tao": _decimal(Balance.from_rao(collateral)),
+            "hotkey": self.hotkey,
+        }
+        return preview
+
+    def summary(self) -> str:
+        collateral = (
+            ""
+            if self._collateral_rao is None
+            else f" with {Balance.from_rao(self._collateral_rao)} locked on root"
+        )
+        hk = self.hotkey
+        short_hk = f"{hk[:8]}…" if len(hk) > 8 else hk
+        return f"short {self.alpha} on netuid {self.netuid}{collateral} (root hotkey {short_hk})"
+
+    def spend(self) -> Spend:
+        return UNBOUNDED
+
+
+@register
+@dataclass
 class CloseShort(Intent):
     """Close your short on a subnet: buy the alpha back and get the rest of the locked TAO.
 

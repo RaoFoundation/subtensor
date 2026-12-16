@@ -1,0 +1,480 @@
+//! Shorts whose collateral is the holder's own root stake (`open_short_with_root_stake`):
+//! the stake stays staked and earns, only `C` of it is locked, and every path that ends or
+//! charges the short draws from it.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
+
+use frame_support::{assert_noop, assert_ok, weights::Weight};
+use pallet_subtensor::{
+    Error as SubtensorError, FirstEmissionBlockNumber, NetworkRegistrationAllowed, SubtokenEnabled,
+};
+use sp_core::U256;
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+
+use super::{mock::*, setup::*};
+use crate::{
+    Error, Event, LendingParamsStore, RootStakeLockedTotal, ShortRootCollateral, positions::CloseBy,
+};
+
+/// What Alice stakes on root before she opens.
+const ROOT_STAKE: u64 = 1_000 * RAO;
+
+fn root_hotkey() -> U256 {
+    U256::from(9_001)
+}
+
+fn new_root_hotkey() -> U256 {
+    U256::from(9_002)
+}
+
+fn fresh() -> U256 {
+    U256::from(77_001)
+}
+
+/// Alice's root stake on `hotkey`, in rao.
+fn root_stake(who: U256, hotkey: U256) -> u64 {
+    stake_on(who, hotkey, NetUid::ROOT)
+}
+
+/// Ensures the root subnet exists so stake and draws can settle 1:1 into its account.
+fn ensure_root_network() {
+    if SubtensorModule::if_subnet_exist(NetUid::ROOT) {
+        return;
+    }
+    SubtensorModule::init_new_network(NetUid::ROOT, 10);
+    NetworkRegistrationAllowed::<Test>::insert(NetUid::ROOT, true);
+    FirstEmissionBlockNumber::<Test>::insert(NetUid::ROOT, 0);
+    SubtokenEnabled::<Test>::insert(NetUid::ROOT, true);
+}
+
+/// Alice owns the root hotkey and stakes `ROOT_STAKE` of free TAO on it on root.
+fn stake_on_root(who: U256) {
+    ensure_root_network();
+    assert_ok!(SubtensorModule::create_account_if_non_existent(
+        &who,
+        &root_hotkey()
+    ));
+    if balance(&who) < ROOT_STAKE + EXISTENTIAL_DEPOSIT {
+        fund(&who, ROOT_STAKE + EXISTENTIAL_DEPOSIT);
+    }
+    assert_ok!(SubtensorModule::add_stake(
+        RuntimeOrigin::signed(who),
+        root_hotkey(),
+        NetUid::ROOT,
+        TaoBalance::from(ROOT_STAKE),
+    ));
+    assert_eq!(root_stake(who, root_hotkey()), ROOT_STAKE);
+}
+
+fn open_with_root(who: U256, netuid: NetUid, collateral: u64) -> sp_runtime::DispatchResult {
+    ensure_block_began(netuid);
+    Lending::open_short_with_root_stake(
+        RuntimeOrigin::signed(who),
+        netuid,
+        Q,
+        collateral,
+        0,
+        root_hotkey(),
+    )
+}
+
+/// A lending subnet on which Alice holds the standard short with `COLLATERAL` of her root
+/// stake locked.
+fn root_short() -> NetUid {
+    let netuid = lending_subnet();
+    uncap(netuid);
+    stake_on_root(alice());
+    assert_ok!(open_with_root(alice(), netuid, COLLATERAL));
+    netuid
+}
+
+fn locked(who: U256, netuid: NetUid) -> u64 {
+    ShortRootCollateral::<Test>::get(netuid, who).map_or(0, |lock| lock.locked)
+}
+
+fn unstake(who: U256, hotkey: U256, alpha: u64) -> sp_runtime::DispatchResult {
+    SubtensorModule::remove_stake(
+        RuntimeOrigin::signed(who),
+        hotkey,
+        NetUid::ROOT,
+        AlphaBalance::from(alpha),
+    )
+    .map(|_| ())
+    .map_err(|e| e.error)
+}
+
+#[test]
+fn an_open_locks_root_stake_in_place_and_custody_holds_only_the_proceeds() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        uncap(netuid);
+        stake_on_root(alice());
+        let free = balance(&alice());
+        System::reset_events();
+        assert_ok!(open_with_root(alice(), netuid, COLLATERAL));
+
+        let pos = position(alice(), netuid).unwrap();
+        assert_eq!(pos.collateral, COLLATERAL);
+        let lock = ShortRootCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert_eq!(lock.hotkey, root_hotkey());
+        assert_eq!(lock.locked, COLLATERAL);
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),
+            COLLATERAL
+        );
+        // The stake stays staked; the free balance pays nothing.
+        assert_eq!(root_stake(alice(), root_hotkey()), ROOT_STAKE);
+        assert_eq!(balance(&alice()), free);
+        assert_eq!(
+            balance(&custody(alice(), netuid)),
+            pos.proceeds + pos.lifted_tao
+        );
+        assert!(
+            lending_events().contains(&Event::ShortRootCollateralLocked {
+                who: alice(),
+                netuid,
+                hotkey: root_hotkey(),
+                locked: COLLATERAL,
+            })
+        );
+        assert_invariants();
+
+        // The free-TAO open is unchanged: no lock, and custody holds `C + P + L`.
+        open_standard(bob(), netuid);
+        let bobs = position(bob(), netuid).unwrap();
+        assert!(!ShortRootCollateral::<Test>::contains_key(netuid, bob()));
+        assert_eq!(balance(&custody(bob(), netuid)), bobs.custody_books());
+        assert_invariants();
+    });
+}
+
+#[test]
+fn an_open_needs_free_root_stake_that_covers_the_collateral() {
+    new_test_ext().execute_with(|| {
+        let first = lending_subnet();
+        let second = another_subnet(1);
+        uncap(first);
+        stake_on_root(alice());
+        assert_noop!(
+            open_with_root(alice(), first, 0),
+            Error::<Test>::InvalidAmount
+        );
+        assert_noop!(
+            open_with_root(alice(), first, ROOT_STAKE + 1),
+            SubtensorError::<Test>::StakeUnavailable
+        );
+        assert_ok!(open_with_root(alice(), first, COLLATERAL));
+        // The second short on the same hotkey only sees the stake the first left free.
+        assert_noop!(
+            open_with_root(alice(), second, ROOT_STAKE - COLLATERAL + 1),
+            SubtensorError::<Test>::StakeUnavailable
+        );
+        assert_ok!(open_with_root(alice(), second, ROOT_STAKE - COLLATERAL));
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),
+            ROOT_STAKE
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn dividends_above_the_lock_stay_free() {
+    new_test_ext().execute_with(|| {
+        let _netuid = root_short();
+        // Root dividends credited to the hotkey's stakers.
+        let dividends = 50 * RAO;
+        SubtensorModule::increase_stake_for_hotkey_on_subnet(
+            &root_hotkey(),
+            NetUid::ROOT,
+            AlphaBalance::from(dividends),
+        );
+        let staked = root_stake(alice(), root_hotkey());
+        assert!(staked >= ROOT_STAKE + dividends - 1);
+        let free = staked - COLLATERAL;
+        assert_noop!(
+            unstake(alice(), root_hotkey(), free + 1),
+            SubtensorError::<Test>::StakeUnavailable
+        );
+        assert_ok!(unstake(alice(), root_hotkey(), free));
+        assert_eq!(root_stake(alice(), root_hotkey()), COLLATERAL);
+        assert_invariants();
+    });
+}
+
+#[test]
+fn the_locked_part_cannot_be_unstaked_moved_transferred_or_swapped() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &new_root_hotkey()
+        ));
+        let over = ROOT_STAKE - COLLATERAL + RAO;
+        assert_noop!(
+            unstake(alice(), root_hotkey(), over),
+            SubtensorError::<Test>::StakeUnavailable
+        );
+        assert_eq!(
+            SubtensorModule::move_stake(
+                RuntimeOrigin::signed(alice()),
+                root_hotkey(),
+                new_root_hotkey(),
+                NetUid::ROOT,
+                NetUid::ROOT,
+                AlphaBalance::from(over),
+            )
+            .unwrap_err()
+            .error,
+            SubtensorError::<Test>::StakeUnavailable.into()
+        );
+        assert_eq!(
+            SubtensorModule::transfer_stake(
+                RuntimeOrigin::signed(alice()),
+                bob(),
+                root_hotkey(),
+                NetUid::ROOT,
+                NetUid::ROOT,
+                AlphaBalance::from(over),
+            )
+            .unwrap_err()
+            .error,
+            SubtensorError::<Test>::StakeUnavailable.into()
+        );
+        assert_eq!(
+            SubtensorModule::swap_stake(
+                RuntimeOrigin::signed(alice()),
+                root_hotkey(),
+                NetUid::ROOT,
+                netuid,
+                AlphaBalance::from(over),
+            )
+            .unwrap_err()
+            .error,
+            SubtensorError::<Test>::StakeUnavailable.into()
+        );
+        assert_eq!(
+            SubtensorModule::available_to_unstake(&alice(), NetUid::ROOT),
+            AlphaBalance::from(ROOT_STAKE - COLLATERAL)
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn interest_is_drawn_from_the_locked_stake_and_burned() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        let custody_before = balance(&custody(alice(), netuid));
+        let issuance = tao_issuance();
+        run_lending_to(short_charge_block(alice(), netuid));
+
+        let pos = position(alice(), netuid).unwrap();
+        let drawn = COLLATERAL - locked(alice(), netuid);
+        assert!(drawn > 0, "a charge drew interest");
+        assert_eq!(pos.collateral, locked(alice(), netuid));
+        assert_eq!(root_stake(alice(), root_hotkey()), ROOT_STAKE - drawn);
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()),
+            COLLATERAL - drawn
+        );
+        assert_eq!(tao_issuance(), issuance - drawn);
+        assert_eq!(balance(&custody(alice(), netuid)), custody_before);
+        assert!(lending_events().iter().any(|event| matches!(
+            event,
+            Event::InterestCharged { tao, .. } if *tao == drawn
+        )));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn stake_below_the_lock_is_collateral_exhaustion() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        thin_cover();
+        // The stake under the lock falls by a path the guards do not see.
+        SubtensorModule::decrease_stake_for_hotkey_and_coldkey_on_subnet(
+            &root_hotkey(),
+            &alice(),
+            NetUid::ROOT,
+            AlphaBalance::from(ROOT_STAKE),
+        );
+        run_lending_to(short_charge_block(alice(), netuid));
+        // Nothing backs the lock: the charge leaves no collateral and defaults the short.
+        assert!(position(alice(), netuid).is_none());
+        assert!(!ShortRootCollateral::<Test>::contains_key(netuid, alice()));
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::ShortDefaulted { .. }))
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_close_draws_only_what_the_buy_back_needs_and_releases_the_rest() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        step_lending(10);
+        let pos = position(alice(), netuid).unwrap();
+        let lock = locked(alice(), netuid);
+        let free = balance(&alice());
+        let stake = root_stake(alice(), root_hotkey());
+        System::reset_events();
+        let closed = Lending::do_close_short(&alice(), netuid, u64::MAX, CloseBy::Holder).unwrap();
+
+        assert!(position(alice(), netuid).is_none());
+        assert!(!ShortRootCollateral::<Test>::contains_key(netuid, alice()));
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        // The buy-back takes the proceeds first; only the rest comes off the stake.
+        let interest = closed.interest;
+        let drawn = closed.cost.saturating_sub(pos.proceeds);
+        assert_eq!(closed.refund, pos.proceeds.saturating_sub(closed.cost));
+        assert_eq!(root_stake(alice(), root_hotkey()), stake - interest - drawn);
+        assert_eq!(balance(&alice()), free + closed.refund);
+        assert!(
+            lending_events().contains(&Event::ShortRootCollateralReleased {
+                who: alice(),
+                netuid,
+                hotkey: root_hotkey(),
+                released: lock - interest - drawn,
+            })
+        );
+        // All of the stake is free again.
+        assert_ok!(unstake(
+            alice(),
+            root_hotkey(),
+            root_stake(alice(), root_hotkey())
+        ));
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_force_settle_draws_all_the_locked_stake() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        step_lending(10);
+        let pos = position(alice(), netuid).unwrap();
+        let free = balance(&alice());
+        let stake = root_stake(alice(), root_hotkey());
+        let lending = LendingParamsStore::<Test>::get();
+        Lending::force_settle_short(netuid, &alice(), pos, System::block_number(), &lending);
+
+        assert!(position(alice(), netuid).is_none());
+        assert!(!ShortRootCollateral::<Test>::contains_key(netuid, alice()));
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        // The whole lock left the stake (interest burned, the rest bought back); the free
+        // stake above it and the free balance are untouched.
+        assert_eq!(root_stake(alice(), root_hotkey()), stake - pos.collateral);
+        assert_eq!(balance(&alice()), free);
+        assert!(
+            lending_events()
+                .iter()
+                .any(|event| matches!(event, Event::ShortDefaulted { .. }))
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_dissolution_moves_the_locked_stake_its_payment_needs() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        let pos = position(alice(), netuid).unwrap();
+        let stake = root_stake(alice(), root_hotkey());
+        let free = balance(&alice());
+        // The settlement price is high: the debt is more than custody holds.
+        let price = Lending::spot_price(netuid) * crate::math::Price::from_num(3);
+        crate::ShortSettlePrice::<Test>::insert(netuid, price);
+        flag(netuid);
+        System::reset_events();
+        settle_now(netuid);
+
+        assert!(position(alice(), netuid).is_none());
+        assert!(!ShortRootCollateral::<Test>::contains_key(netuid, alice()));
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        let (paid, refund) = lending_events()
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ShortSettledOnDissolution { paid, refund, .. } => Some((paid, refund)),
+                _ => None,
+            })
+            .unwrap();
+        let drawn = stake - root_stake(alice(), root_hotkey());
+        assert!(drawn > 0 && drawn <= pos.collateral);
+        assert_eq!(paid + refund, pos.proceeds + pos.lifted_tao + drawn);
+        assert_eq!(refund, 0);
+        assert_eq!(balance(&alice()), free);
+    });
+}
+
+#[test]
+fn a_coldkey_swap_moves_the_lock_with_the_short() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        assert_ok!(SubtensorModule::do_swap_coldkey(&alice(), &fresh()));
+
+        let lock = ShortRootCollateral::<Test>::get(netuid, fresh()).unwrap();
+        assert_eq!(lock.locked, COLLATERAL);
+        assert_eq!(lock.hotkey, root_hotkey());
+        assert!(!ShortRootCollateral::<Test>::contains_key(netuid, alice()));
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(fresh(), root_hotkey()),
+            COLLATERAL
+        );
+        assert_eq!(root_stake(fresh(), root_hotkey()), ROOT_STAKE);
+        assert_noop!(
+            unstake(fresh(), root_hotkey(), ROOT_STAKE - COLLATERAL + 1),
+            SubtensorError::<Test>::StakeUnavailable
+        );
+        assert_invariants();
+    });
+}
+
+#[test]
+fn a_hotkey_swap_that_moves_the_stake_moves_the_lock() {
+    new_test_ext().execute_with(|| {
+        let netuid = root_short();
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &alice(),
+            &new_root_hotkey()
+        ));
+        assert_ok!(SubtensorModule::perform_hotkey_swap_on_all_subnets(
+            &root_hotkey(),
+            &new_root_hotkey(),
+            &alice(),
+            &mut Weight::zero(),
+            false,
+        ));
+
+        let lock = ShortRootCollateral::<Test>::get(netuid, alice()).unwrap();
+        assert_eq!(lock.hotkey, new_root_hotkey());
+        assert_eq!(lock.locked, COLLATERAL);
+        assert_eq!(RootStakeLockedTotal::<Test>::get(alice(), root_hotkey()), 0);
+        assert_eq!(
+            RootStakeLockedTotal::<Test>::get(alice(), new_root_hotkey()),
+            COLLATERAL
+        );
+        assert_eq!(root_stake(alice(), new_root_hotkey()), ROOT_STAKE);
+        assert_noop!(
+            unstake(alice(), new_root_hotkey(), ROOT_STAKE - COLLATERAL + 1),
+            SubtensorError::<Test>::StakeUnavailable
+        );
+        // Interest draws from the stake on the new hotkey.
+        run_lending_to(short_charge_block(alice(), netuid));
+        let drawn = COLLATERAL - locked(alice(), netuid);
+        assert!(drawn > 0);
+        assert_eq!(root_stake(alice(), new_root_hotkey()), ROOT_STAKE - drawn);
+        assert_invariants();
+    });
+}

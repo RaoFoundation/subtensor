@@ -4168,6 +4168,30 @@ pub mod pallet {
             Self::deposit_event(Event::PqAuthorityRemoved { aura });
             Ok(())
         }
+
+        /// Sets the annual pool liquidity tax in basis points (default 0 = off).
+        /// Applied each block to every non-root subnet's TAO and alpha reserves at a
+        /// matched fraction so the pool price does not change. Root only. `bps` must be
+        /// at most 10_000.
+        #[pallet::call_index(140)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_pool_liquidity_tax_bps())]
+        pub fn sudo_set_pool_liquidity_tax_bps(origin: OriginFor<T>, bps: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_pool_liquidity_tax_bps(bps)
+        }
+
+        /// Sets the exact EMA half-life (blocks) of the measured alpha-staker yield used
+        /// by lending shorts (`a = 1 − 2^(−tempo/H)`). Default 50_400 = 7 days. Must be
+        /// at least 1.
+        #[pallet::call_index(141)]
+        #[pallet::weight(<T as pallet::Config>::WeightInfo::sudo_set_staker_yield_half_life_blocks())]
+        pub fn sudo_set_staker_yield_half_life_blocks(
+            origin: OriginFor<T>,
+            blocks: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::Pallet::<T>::set_staker_yield_half_life_blocks(blocks)
+        }
     }
 
     impl<T: Config> Pallet<T> {

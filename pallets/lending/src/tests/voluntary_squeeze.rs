@@ -1,11 +1,12 @@
-//! Voluntary short close: burn only the actual excess TAO the pool kept after fees.
+//! Short close squeeze burn: burn only the actual excess TAO the pool kept after fees.
 //!
 //! At open a minted short removes sale proceeds `P` from SubnetTAO; a lift-funded short
 //! removes lift `L` plus `P`. At a holder's close the buy-back raises SubnetTAO by the
 //! net TAO that entered the reserve (`cost` less all swap fees — fee settlement stays in
 //! the lending adapter and is not changed here), and Lift deposits `L`. Excess
 //! `max(0, returned − removed)` is burned. Swap fees are excluded from the burn. Prior
-//! pool reserves are never burned. Expiry and default are unchanged here.
+//! pool reserves are never burned. Defaults and end-block force settles use the same
+//! restored-minus-removed rule (see `expiry_squeeze` and the default tests).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -271,7 +272,8 @@ fn regression_removed_100_cost_150_fee_1_burns_exactly_49() {
 
 // (d) Covered by (a) for both ShortKind::Lift and ShortKind::Mint.
 
-// (e) Expiry still burns its fee-free excess; default burns none of ShortSqueezeBurned.
+// (e) Expiry still burns its fee-free excess; a collateral-exhausted default restores
+// exactly `P` so it emits no ShortSqueezeBurned.
 #[test]
 fn expiry_still_burns_fee_free_excess() {
     const DURATION: u32 = 7_200;
@@ -304,11 +306,14 @@ fn expiry_still_burns_fee_free_excess() {
     });
 }
 
+/// Interest-triggered default with C exhausted: restored = P = removed, so no squeeze.
 #[test]
-fn default_emits_no_squeeze_burn() {
+fn collateral_exhausted_default_emits_no_squeeze_burn() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
+        let pool_before_open = pool_tao(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         let first_at = short_charge_block(alice(), netuid);
@@ -325,8 +330,9 @@ fn default_emits_no_squeeze_burn() {
         );
         assert!(
             squeezed().is_empty(),
-            "default must not emit ShortSqueezeBurned"
+            "C=0 default restores exactly P; no ShortSqueezeBurned"
         );
+        assert!(pool_tao(netuid) <= pool_before_open);
         assert_invariants();
     });
 }

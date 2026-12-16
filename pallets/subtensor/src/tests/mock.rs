@@ -962,6 +962,9 @@ pub fn new_test_ext(block_number: BlockNumber) -> sp_io::TestExternalities {
         BasketClaimRowDustCapTao::<Test>::put(0);
         BasketClaimRowDustBps::<Test>::put(0);
         BasketClaimSliceDustTao::<Test>::put(0);
+        // Production default is 0 (off). Keep an explicit put so tests that
+        // mutate the rate leave a clear baseline for the next case.
+        PoolLiquidityTaxBps::<Test>::put(0);
     });
     ext
 }

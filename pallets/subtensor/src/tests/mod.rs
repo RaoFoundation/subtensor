@@ -42,6 +42,7 @@ mod null_epoch_equivalence;
 mod null_epoch_weight;
 mod null_mechanism_limits;
 mod owner_hotkey_lock_aggregates;
+mod pool_liquidity_tax;
 mod recycle_alpha;
 mod registration;
 mod regression;

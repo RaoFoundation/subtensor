@@ -23,8 +23,9 @@ use subtensor_runtime_common::Token;
 use crate::{
     BlockStartPools, BuyLongPositions, Config, DebtIndexes, HolderPositions, LendingParamsStore,
     LongCollateralTotal, LongLiftTotal, LongParamsStore, LongPositions, Pallet, Positions,
-    Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore, ShortProceedsTotal,
-    ShortSettleAlpha, ShortSettlePrice, SyntheticOutstanding, TotalPositions,
+    RootStakeLockedTotal, Schedule, ScheduleTicket, ShortLiftTotal, ShortParamsStore,
+    ShortProceedsTotal, ShortRootCollateral, ShortSettleAlpha, ShortSettlePrice,
+    SyntheticOutstanding, TotalPositions,
     longs::LongOf,
     math::{ACCRUAL_DEN, RATE_DEN},
     schedule::Lane,
@@ -191,13 +192,15 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Invariant 3: the custody of each position holds its `C + P + L` (`L` is zero for a
-    /// minted short). Anyone can send TAO to a custody account, so a surplus is not a fault
+    /// minted short; `C` is locked root stake, not custody, for a short opened with root
+    /// stake). Anyone can send TAO to a custody account, so a surplus is not a fault
     /// here: it goes back to the holder when the position ends. The tests assert the
     /// equality after every operation.
     fn check_custody() -> Result<(), TryRuntimeError> {
         for (netuid, who, pos) in Positions::<T>::iter() {
-            let books = pos
-                .collateral
+            let root_backed = Self::is_root_backed(netuid, &who);
+            let collateral = if root_backed { 0 } else { pos.collateral };
+            let books = collateral
                 .checked_add(pos.proceeds)
                 .and_then(|books| books.checked_add(pos.lifted_tao))
                 .ok_or("3: collateral + proceeds + lifted TAO overflows")?;
@@ -207,6 +210,30 @@ impl<T: Config> Pallet<T> {
                 "3: custody holds less than collateral + proceeds + lifted TAO"
             );
         }
+        // A root-stake lock is the collateral of an open short: it is that short's `C`, it
+        // is never empty, and the per-pair totals the unstake guards read are its sums.
+        let mut locked = BTreeMap::<(T::AccountId, T::AccountId), u128>::new();
+        for (netuid, who, lock) in ShortRootCollateral::<T>::iter() {
+            let pos = Positions::<T>::get(netuid, &who)
+                .ok_or("3r: a root-stake lock without an open short")?;
+            ensure!(lock.locked > 0, "3r: an empty root-stake lock is stored");
+            ensure!(
+                lock.locked == pos.collateral,
+                "3r: a root-stake lock is not its short's collateral"
+            );
+            let total = locked.entry((who, lock.hotkey)).or_default();
+            *total = total.saturating_add(u128::from(lock.locked));
+        }
+        for (who, hotkey, total) in RootStakeLockedTotal::<T>::iter() {
+            ensure!(
+                locked.remove(&(who, hotkey)) == Some(u128::from(total)),
+                "3r: RootStakeLockedTotal is not the sum of the root-stake locks"
+            );
+        }
+        ensure!(
+            locked.is_empty(),
+            "3r: a root-stake lock is missing from RootStakeLockedTotal"
+        );
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
         // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.
         let mut held = BTreeMap::<NetUid, u128>::new();
@@ -286,22 +313,22 @@ impl<T: Config> Pallet<T> {
                 sums.covers(&pos.accrual.seen),
                 "a position has accrued past its subnet's debt sums"
             );
-            // An overdue short can carry interest its collateral could not pay at its
-            // expiry: its next scheduled charge defaults it.
             ensure!(
-                pos.overdue || !(pos.collateral == 0 && pos.accrual.due > 0),
-                "8: a position that is not overdue has no collateral and interest due"
+                !(pos.collateral == 0 && pos.accrual.due > 0),
+                "8: no open position has no collateral and interest due"
             );
             ensure!(
                 pos.accrual.remainder < ACCRUAL_DEN,
                 "9: accrual remainder is a rao or more"
             );
-            let base = Self::base_rate_bps(netuid, &lending);
+            let short = ShortParamsStore::<T>::get();
+            let base = Self::short_rate_bps(netuid, &lending, &short);
             let price = Self::short_interest_price(netuid);
             let rate = pos.rate_bps(base, lending.rate_cap_bps, price);
+            // Shorts have no APR floor: base = min(y_measured, cap), then util-scaled.
             ensure!(
-                lending.apr_bps <= base && base <= rate && rate <= lending.rate_cap_bps,
-                "9: apr <= base <= rate <= cap does not hold"
+                base <= rate && rate <= lending.rate_cap_bps,
+                "9: util-scaled short rate <= position rate <= cap does not hold"
             );
         }
         Ok(())
@@ -311,11 +338,10 @@ impl<T: Config> Pallet<T> {
     /// schedule: every open position of a live subnet has its end scheduled in the set of
     /// its opening block, so the hook ends every position that has reached its maximum
     /// duration, and has exactly one charge scheduled, in the window that ends at its
-    /// `charge_by`. An overdue short is the exception: the hook has taken its end, and its
-    /// charges retry its close. A position of a subnet being dissolved may have lost
-    /// either entry: the dissolution settles it. No entry of the schedule is stale, each
-    /// is at the place of its position's ticket, and `HolderPositions` and
-    /// `TotalPositions` list exactly the open positions.
+    /// `charge_by`. A position of a subnet being dissolved may have lost either entry: the
+    /// dissolution settles it. No entry of the schedule is stale, each is at the place of
+    /// its position's ticket, and `HolderPositions` and `TotalPositions` list exactly the
+    /// open positions.
     fn check_indexes() -> Result<(), TryRuntimeError> {
         // The last block of the charge window and the opening block of an open position.
         let blocks = |side: Side, netuid: NetUid, who: &T::AccountId| match side {
@@ -360,34 +386,15 @@ impl<T: Config> Pallet<T> {
                 "10: ticket lookup without a schedule entry"
             );
         }
-        let shorts = Positions::<T>::iter().map(|(netuid, who, pos)| {
-            (
-                Side::Short,
-                netuid,
-                who,
-                pos.charge_by,
-                pos.opened_at,
-                pos.overdue,
-            )
-        });
-        let longs = LongPositions::<T>::iter().map(|(netuid, who, pos)| {
-            (Side::Long, netuid, who, pos.charge_by, pos.opened_at, false)
-        });
-        let buy_longs = BuyLongPositions::<T>::iter().map(|(netuid, who, pos)| {
-            (
-                Side::BuyLong,
-                netuid,
-                who,
-                pos.charge_by,
-                pos.opened_at,
-                false,
-            )
-        });
+        let shorts = Positions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::Short, netuid, who, pos.charge_by, pos.opened_at));
+        let longs = LongPositions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::Long, netuid, who, pos.charge_by, pos.opened_at));
+        let buy_longs = BuyLongPositions::<T>::iter()
+            .map(|(netuid, who, pos)| (Side::BuyLong, netuid, who, pos.charge_by, pos.opened_at));
         let now = frame_system::Pallet::<T>::block_number();
         let mut open = 0u32;
-        for (side, netuid, who, charge_by, opened_at, overdue) in
-            shorts.chain(longs).chain(buy_longs)
-        {
+        for (side, netuid, who, charge_by, opened_at) in shorts.chain(longs).chain(buy_longs) {
             open = open.saturating_add(1);
             ensure!(
                 HolderPositions::<T>::get(&who).contains(&(side, netuid)),
@@ -404,14 +411,7 @@ impl<T: Config> Pallet<T> {
             // A long whose end was refused has left the schedule and is past its maximum
             // duration: its charges try its default again.
             let refused = side != Side::Short && Self::long_is_due(opened_at, now);
-            ensure!(
-                overdue || indexed || refused,
-                "10: position with no scheduled end"
-            );
-            ensure!(
-                !(overdue && indexed),
-                "10: an overdue short has a scheduled end"
-            );
+            ensure!(indexed || refused, "10: position with no scheduled end");
         }
         let mut listed = 0u32;
         for (who, held) in HolderPositions::<T>::iter() {

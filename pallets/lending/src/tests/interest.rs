@@ -10,9 +10,8 @@
 )]
 
 use frame_support::{assert_ok, traits::Hooks};
-use pallet_subtensor::{SubnetAlphaIn, SubnetAlphaOutEmission, SubtokenEnabled};
+use pallet_subtensor::{SubnetAlphaIn, SubtokenEnabled};
 use sp_core::U256;
-use substrate_fixed::types::U96F32;
 use subtensor_runtime_common::{AlphaBalance, NetUid, Token};
 
 use super::{mock::*, setup::*};
@@ -55,6 +54,7 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         // The short starts from the subnet's sums at its open: it pays from the next block.
@@ -154,6 +154,7 @@ fn interest_is_charged_every_interval_and_burned_as_tao() {
 fn interest_on_a_pool_that_cannot_trade_is_burned_all_the_same() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let at = short_charge_block(alice(), netuid);
         run_lending_to(at - 1);
@@ -242,6 +243,7 @@ fn every_position_is_charged_once_in_every_window() {
 fn a_late_charge_is_one_charge_and_the_next_is_in_the_next_window() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         assert_eq!(opened.charge_by, 3_599);
@@ -310,6 +312,7 @@ fn an_interval_change_applies_from_each_position_s_next_charge() {
 fn every_charge_that_fires_runs_in_its_block() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         let holders: Vec<U256> = (0..10).map(trader).collect();
         for who in &holders {
             assert_ok!(Lending::open_short(
@@ -385,6 +388,8 @@ fn a_hook_that_did_not_run_for_long_charges_each_position_once() {
 fn the_rate_uses_short_slow_price_not_live_spot() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        // Full-pool share so util-scaling is a no-op; this test is about the stretch.
+        uncap(netuid);
         open_standard(alice(), netuid);
         // Seed ShortSlowPrice through the block hook before checking mid-block spot moves.
         step_lending(1);
@@ -426,12 +431,13 @@ fn at_the_cap_a_year_of_interest_is_twice_the_opening_tao() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
         open_standard(alice(), netuid);
-        // Flat 100%: apr equals the cap at the apr bound, so every short pays that rate
-        // on opening TAO.
+        // Flat 100%: measured yield equals the cap, so base = min(y, cap) = cap and every
+        // short pays that rate on opening TAO (apr_bps is unused for shorts).
         set_lending(|params| {
             params.apr_bps = 10_000;
             params.rate_cap_bps = 10_000;
         });
+        set_measured_yield(netuid, 10_000);
         let before = position(alice(), netuid).unwrap();
         let debt = before.opening_tao();
         let at = short_charge_block(alice(), netuid);
@@ -464,6 +470,7 @@ fn at_the_cap_a_year_of_interest_is_twice_the_opening_tao() {
 fn a_pump_raises_short_interest_via_slow_price() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         leave_collateral(alice(), netuid, 20 * RAO);
         let at = short_charge_block(alice(), netuid);
@@ -488,6 +495,7 @@ fn a_pump_raises_short_interest_via_slow_price() {
 fn a_crush_keeps_interest_anchored_to_opening_tao() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
         let opened = position(alice(), netuid).unwrap();
         let opening_tao = opened.opening_tao();
@@ -518,61 +526,47 @@ fn a_crush_keeps_interest_anchored_to_opening_tao() {
     });
 }
 
-// The staker yield lending reads is twice the subnet's root proportion, and the short base
-// rate is `min(max(apr, y), cap)`. The stored margin is retained but ignored.
+// Short base is `min(y_measured, cap)` with no APR floor. Measured yield is seeded in
+// `lending_subnet`; changing it moves the floor and the util-scaled market rate.
 #[test]
-fn the_base_rate_follows_twice_the_root_proportion_without_a_margin() {
+fn the_short_base_rate_follows_measured_yield_without_an_apr_floor() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_standard(alice(), netuid);
-        let base = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
+        let floor = |netuid| Lending::base_rate_bps(netuid, &LendingParamsStore::<Test>::get());
+        let market = |netuid| Lending::market_view(netuid).unwrap().base_rate_bps;
         let y = |netuid| Lending::short_staker_yield_bps(netuid);
-        // No TAO on the root subnet: the root proportion is zero, the yield is zero and
-        // the base is the APR.
-        assert_eq!(
-            SubtensorModule::root_proportion(netuid),
-            U96F32::from_num(0)
-        );
-        assert_eq!(y(netuid), 0);
-        assert_eq!(base(netuid), 2_000);
+        // Seeded at 2_000 by lending_subnet; APR no longer floors the base.
+        assert_eq!(y(netuid), 2_000);
+        assert_eq!(floor(netuid), 2_000);
+        assert_eq!(market(netuid), 2_000);
 
-        // A root proportion of about 12.83%: the yield and base are 25.66%.
-        set_root_proportion(netuid, 0.1283);
-        let r = SubtensorModule::root_proportion(netuid).to_num::<f64>();
-        assert!((r - 0.1283).abs() < 1e-6, "{r}");
-        let yield_bps = y(netuid);
-        assert_eq!(yield_bps, 2_566);
-        assert_eq!(yield_bps, (2.0 * r * 10_000.0).round() as u32);
-        assert_eq!(base(netuid), 2_566);
+        set_measured_yield(netuid, 2_566);
+        assert_eq!(y(netuid), 2_566);
+        assert_eq!(floor(netuid), 2_566);
+        assert_eq!(market(netuid), 2_566);
         assert_eq!(
             Lending::market_view(netuid).unwrap().staker_yield_bps,
             2_566
         );
 
-        // The charge reads it, and the compatibility margin does not change it.
         System::reset_events();
         run_lending_to(short_charge_block(alice(), netuid));
         assert_eq!(charges()[0].2, 2_566);
-        set_lending(|params| params.yield_margin_bps = 0);
-        assert_eq!(base(netuid), 2_566);
-        set_lending(|params| params.yield_margin_bps = 500);
 
-        // A root proportion of 96%: the yield and base are 192%.
-        set_root_proportion(netuid, 0.96);
+        // Zero measured yield → base 0 (APR does not catch it).
+        set_measured_yield(netuid, 0);
+        assert_eq!(y(netuid), 0);
+        assert_eq!(floor(netuid), 0);
+        assert_eq!(market(netuid), 0);
+
+        // Cap clamps the base.
+        set_lending(|params| params.rate_cap_bps = 5_000);
+        set_measured_yield(netuid, 19_200);
         assert_eq!(y(netuid), 19_200);
-        assert_eq!(base(netuid), 19_200);
-        // Close to one the base stops at the cap.
-        set_root_proportion(netuid, 0.999);
-        assert_eq!(y(netuid), 19_980);
-        assert_eq!(base(netuid), 19_980);
-
-        // The yield reads the root proportion and nothing else: not the emission set, not
-        // the alpha outside the pool and not the last block's emission.
-        set_root_proportion(netuid, 0.1283);
-        SubtokenEnabled::<Test>::insert(netuid, false);
-        SubnetAlphaOutEmission::<Test>::insert(netuid, AlphaBalance::from(1_000 * RAO));
-        assert_eq!(y(netuid), 2_566);
-        assert_eq!(base(netuid), 2_566);
+        assert_eq!(floor(netuid), 5_000);
+        assert_eq!(market(netuid), 5_000);
         assert_invariants();
     });
 }
@@ -588,6 +582,7 @@ fn with_emission_flags_off_as(kind: ShortKind, run: impl FnOnce(NetUid)) {
     new_test_ext().execute_with(|| {
         crate::ShortFunding::<Test>::put(kind);
         let netuid = lending_subnet();
+        uncap(netuid);
         SubtokenEnabled::<Test>::insert(netuid, false);
         pallet_subtensor::NetworkRegistrationAllowed::<Test>::insert(netuid, false);
         open_standard(alice(), netuid);
@@ -703,13 +698,16 @@ fn a_short_settles_on_dissolution_with_emission_flags_off() {
 }
 
 // A default refunds nothing (decision of 2026-12-04). When the proceeds buy back all of
-// `q` with TAO to spare, that TAO goes into the pool: it is counted in the pool's TAO, and
-// the holder's balance does not move.
+// `q` with TAO to spare, that TAO goes into the pool up to `P` (what the open removed).
+// Collateral was already exhausted as interest, so restored = removed and there is no
+// squeeze burn. The holder's balance does not move.
 #[test]
 fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        uncap(netuid);
+        let pool_before_open = pool_tao(netuid);
         open_thin(alice(), netuid, RAO / 50);
         let custody_account = custody(alice(), netuid);
         // The price falls by half: the short is in the green.
@@ -779,14 +777,20 @@ fn a_default_that_buys_back_all_of_q_puts_the_spare_proceeds_into_the_pool() {
         assert_eq!(balance(&alice()), holder);
         assert_eq!(balance(&custody_account), 0);
         // Invariant 6: the alpha bought is burned, and no other alpha.
-        // Invariant 7: the interest is burned, and no other TAO. The pool gained the
-        // buy-back's TAO and the spare proceeds: all the proceeds. No fee went to the
-        // block author.
+        // Invariant 7: the interest is burned, and no other TAO (restored = P = removed).
+        // The pool gained the buy-back's TAO and the spare proceeds: all the proceeds.
+        // No fee went to the block author. Pool ends at or below its pre-open TAO.
         assert_eq!(alpha_issuance(netuid), issued.0 - Q);
         assert_eq!(tao_issuance(), issued.1 - last);
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_eq!(pool_tao(netuid), pool + tao_spent + tao_to_pool);
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
+        assert!(pool_tao(netuid) <= pool_before_open);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ShortSqueezeBurned { .. }))
+        );
         assert_invariants();
     });
 }
@@ -796,6 +800,7 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
     new_test_ext().execute_with(|| {
         minted_shorts();
         let netuid = lending_subnet();
+        let pool_before_open = pool_tao(netuid);
         open_thin(alice(), netuid, RAO / 50);
         let opened = position(alice(), netuid).unwrap();
         // The price rises six times: the proceeds cannot buy the alpha back.
@@ -824,32 +829,44 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
             tao_spent,
             tao_to_pool,
             residual_alpha,
+            residual_burned,
             ..
         } = last_event()
         else {
             panic!("{:?}", last_event());
         };
-        // All the proceeds were spent in the one buy, and the rest of `q` is residual. The
-        // buy is the one priced before: the interest of the same block did not move the
-        // pool.
+        // All the proceeds were spent in the one buy. The unbought rest was burned from
+        // the alpha reserve (enough headroom above the swap minimum). The buy is the one
+        // priced before: the interest of the same block did not move the pool.
         assert_eq!((tao_spent, tao_to_pool), (opened.proceeds, 0));
         assert_eq!(alpha_bought, buys);
         assert!(alpha_bought < Q);
-        assert_eq!(residual_alpha, Q - alpha_bought);
+        assert_eq!(residual_burned, Q - alpha_bought);
+        assert_eq!(residual_alpha, 0);
         assert!(position(alice(), netuid).is_none());
-        // The residual moved from the outstanding book to the residual book.
-        assert_eq!(books(netuid), (0, Q - alpha_bought, 0));
-        // Invariant 6: issuance fell by the alpha bought alone; the residual is never burned.
-        assert_eq!(alpha_issuance(netuid), issued - alpha_bought);
+        // Nothing left on the residual book: the reserve took the whole unbought amount.
+        assert_eq!(books(netuid), (0, 0, 0));
+        // Issuance fell by the alpha bought and the residual burned from the reserve.
+        assert_eq!(
+            alpha_issuance(netuid),
+            issued - alpha_bought - residual_burned
+        );
         // The holder gets nothing back.
         assert_eq!(balance(&alice()), holder);
         // The pool gained all the proceeds, and nothing else: the collateral was burned
-        // as interest. A trade the chain makes pays no fee: the block author got nothing.
+        // as interest (C exhausted → restored = P = removed, no squeeze). A trade the
+        // chain makes pays no fee: the block author got nothing. Pool ≤ pre-open TAO.
         assert_eq!(balance(&U256::from(BLOCK_AUTHOR)), author);
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
+        assert!(pool_tao(netuid) <= pool_before_open);
         assert_eq!(tao_issuance(), tao_issued - collateral);
+        assert!(
+            !lending_events()
+                .iter()
+                .any(|e| matches!(e, Event::ShortSqueezeBurned { .. }))
+        );
         assert_invariants();
-        // The residual stays through later opens and closes on the subnet.
+        // A later open and close still leaves the residual book empty.
         thin_cover();
         open_min(bob(), netuid, 200 * RAO);
         let before_bob = alpha_issuance(netuid);
@@ -858,8 +875,29 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
             netuid,
             u64::MAX
         ));
-        assert_eq!(books(netuid), (0, Q - alpha_bought, 0));
+        assert_eq!(books(netuid), (0, 0, 0));
         assert_eq!(alpha_issuance(netuid), before_bob - 200 * RAO);
+    });
+}
+
+// The residual burn never drains the pool below the swap minimum that keeps quoting.
+#[test]
+fn residual_burn_stops_at_the_swap_minimum_reserve() {
+    new_test_ext().execute_with(|| {
+        let netuid = lending_subnet();
+        let min = u64::from(SwapMinimumReserve::get());
+        let headroom = 250_000u64;
+        SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(min + headroom));
+        let issued = alpha_issuance(netuid);
+        let asked = headroom.saturating_mul(4);
+        let burned = Lending::burn_minted_residual(netuid, asked);
+        assert_eq!(burned, headroom);
+        assert_eq!(pool_alpha(netuid), min);
+        assert_eq!(alpha_issuance(netuid), issued - headroom);
+        // A second burn finds no headroom left.
+        assert_eq!(Lending::burn_minted_residual(netuid, asked), 0);
+        assert_eq!(pool_alpha(netuid), min);
+        assert_eq!(alpha_issuance(netuid), issued - headroom);
     });
 }
 
@@ -867,6 +905,7 @@ fn an_underwater_default_burns_what_the_proceeds_buy_and_leaves_the_rest_residua
 fn collateral_that_exactly_pays_a_charge_does_not_default_until_the_next() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         open_thin(alice(), netuid, RAO);
         let first_at = short_charge_block(alice(), netuid);
         let one_charge = flat_interest(
@@ -904,6 +943,7 @@ fn collateral_that_exactly_pays_a_charge_does_not_default_until_the_next() {
 fn a_close_with_interest_above_the_collateral_pays_what_the_collateral_holds() {
     new_test_ext().execute_with(|| {
         let netuid = lending_subnet();
+        uncap(netuid);
         // Less collateral than 1,700 blocks of interest, also at half the price.
         open_thin(alice(), netuid, RAO / 500);
         let opened = position(alice(), netuid).unwrap();
@@ -974,7 +1014,9 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
                 alpha_bought: 0,
                 tao_spent: 0,
                 tao_to_pool: opened.proceeds,
+                // Reserve sits below the swap minimum, so none of `q` can be burned from it.
                 residual_alpha: Q,
+                residual_burned: 0,
             }
         );
         assert!(position(alice(), netuid).is_none());
@@ -984,7 +1026,8 @@ fn a_default_whose_pool_cannot_trade_sends_the_proceeds_into_the_pool_and_refund
         // The pool has the proceeds. The collateral was burned as the interest of the
         // same charge, which needs no trade.
         assert_eq!(pool_tao(netuid), pool + opened.proceeds);
-        // Nothing was bought, so no alpha was burned; the TAO burned is the interest.
+        // Nothing was bought and the reserve floor blocked a residual burn; the TAO burned
+        // is the interest.
         assert_eq!(
             (alpha_issuance(netuid), tao_issuance()),
             (issued.0, issued.1 - collateral)
@@ -1056,12 +1099,11 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
                 0
             ));
         }
-        // A charge of a short is weighed as the heavier of a charge that defaults and a
-        // charge of an overdue short that is then closed. An end of a short is weighed
-        // as the heavier of a full close and a close that fails.
+        // A charge of a short is weighed as a charge that may default. An end of a short
+        // is weighed as the heavier of a full close and a force-settle default.
         assert_eq!(
             Lending::short_charges_weight(5),
-            <() as WeightInfo>::charge_due(5).max(<() as WeightInfo>::charge_due_overdue(5))
+            <() as WeightInfo>::charge_due(5)
         );
         assert_eq!(
             Lending::short_expiries_weight(5),
@@ -1115,7 +1157,8 @@ fn the_hook_reports_the_weight_of_the_work_it_ran() {
 /// the short owes on its opening TAO over the blocks since its last accrual by those sums,
 /// and what the collateral holds; that amount is between the base-rate and the cap amounts
 /// of the same blocks; the interest leaves total issuance, to the rao; and the pool gets
-/// none of it. Stretch follows ShortSlowPrice, not a mid-block live spot dump.
+/// none of it. A default / past-end force settle may also burn squeeze excess above what
+/// the open removed. Stretch follows ShortSlowPrice, not a mid-block live spot dump.
 #[test]
 fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
     for seed in 1..=12u64 {
@@ -1141,6 +1184,7 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                 }
             }
             let mut burned_total = 0u64;
+            let mut squeeze_total = 0u64;
             let tao_issued = tao_issuance();
             let pool = pool_tao(netuid);
             let mut defaulted = false;
@@ -1169,54 +1213,62 @@ fn property_every_charge_is_the_sum_of_its_blocks_and_is_burned() {
                 // A charge makes no trade, so it does not move the price. A default buys
                 // alpha back, which moves the price for the charges after it in the block.
                 for event in lending_events() {
-                    let (who, burned, rate) = match event {
+                    match event {
                         Event::InterestCharged {
-                            who, tao, rate_bps, ..
-                        } => (who, tao, rate_bps),
-                        Event::ShortDefaulted { .. } => continue,
-                        _ => continue,
-                    };
-                    let (_, pos) = before.iter().find(|(holder, _)| *holder == who).unwrap();
-                    let debt = pos.opening_tao();
-                    let expected_rate = if pos.overdue {
-                        lending.rate_cap_bps
-                    } else {
-                        rate_bps(
-                            2_000,
-                            lending.rate_cap_bps,
-                            u128::from(pos.notional(price)),
-                            pos.holdings(),
-                        )
-                    };
-                    assert_eq!(rate, expected_rate, "seed {seed}");
-                    assert!((lending.apr_bps..=lending.rate_cap_bps).contains(&rate));
-                    let window = model.since(&pos.accrual.seen);
-                    let accrued = if pos.overdue {
-                        accrue_at_cap(debt, &window, pos.accrual.remainder)
-                    } else {
-                        accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder)
-                    };
-                    // Never below the base rate on every block, never above the cap.
-                    let at_base = accrue(debt, 0, u128::MAX, &window, pos.accrual.remainder);
-                    let at_cap = accrue_at_cap(debt, &window, pos.accrual.remainder);
-                    assert!(at_base.owed <= accrued.owed && accrued.owed <= at_cap.owed);
-                    let due = pos.accrual.due + accrued.owed;
-                    assert_eq!(burned, due.min(pos.collateral), "seed {seed}");
-                    burned_total += burned;
-                    // Invariant 8: a short that could not pay is gone.
-                    if due > pos.collateral {
-                        assert!(position(who, netuid).is_none(), "seed {seed}");
+                            who,
+                            tao,
+                            rate_bps: charged_rate,
+                            ..
+                        } => {
+                            let (_, pos) =
+                                before.iter().find(|(holder, _)| *holder == who).unwrap();
+                            let debt = pos.opening_tao();
+                            let expected_rate = rate_bps(
+                                2_000,
+                                lending.rate_cap_bps,
+                                u128::from(pos.notional(price)),
+                                pos.holdings(),
+                            );
+                            assert_eq!(charged_rate, expected_rate, "seed {seed}");
+                            assert!(
+                                (lending.apr_bps..=lending.rate_cap_bps).contains(&charged_rate)
+                            );
+                            let window = model.since(&pos.accrual.seen);
+                            let accrued =
+                                accrue(debt, pos.q, pos.holdings(), &window, pos.accrual.remainder);
+                            // Never below the base rate on every block, never above the cap.
+                            let at_base =
+                                accrue(debt, 0, u128::MAX, &window, pos.accrual.remainder);
+                            let at_cap = accrue_at_cap(debt, &window, pos.accrual.remainder);
+                            assert!(at_base.owed <= accrued.owed && accrued.owed <= at_cap.owed);
+                            let due = pos.accrual.due + accrued.owed;
+                            assert_eq!(tao, due.min(pos.collateral), "seed {seed}");
+                            burned_total += tao;
+                            // Invariant 8: a short that could not pay is gone.
+                            if due > pos.collateral {
+                                assert!(position(who, netuid).is_none(), "seed {seed}");
+                            }
+                        }
+                        Event::ShortSqueezeBurned { tao, .. } => {
+                            squeeze_total += tao;
+                        }
+                        Event::ShortDefaulted { .. } => {}
+                        _ => {}
                     }
                 }
-                // Invariant 7: the interest is burned as TAO, and nothing else is.
-                assert_eq!(tao_issuance(), tao_issued - burned_total, "seed {seed}");
+                // Invariant 7: interest and any default squeeze excess leave issuance.
+                assert_eq!(
+                    tao_issuance(),
+                    tao_issued - burned_total - squeeze_total,
+                    "seed {seed}"
+                );
                 defaulted |= lending_events()
                     .iter()
                     .any(|event| matches!(event, Event::ShortDefaulted { .. }));
                 assert_invariants();
             }
             // None of the interest is in the pool: the pool's TAO only moves by the
-            // defaults' buy-backs.
+            // defaults' buy-backs (and their squeeze burns).
             assert!(burned_total > 0, "seed {seed}");
             if !defaulted {
                 assert_eq!(pool_tao(netuid), pool, "seed {seed}");

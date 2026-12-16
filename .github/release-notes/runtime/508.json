@@ -8,5 +8,5 @@
     "wallets and indexers",
     "SDK developers"
   ],
-  "summary": "V508 raises the runtime spec version from 506 to 508 and keeps transaction version 3. It adds no runtime calls or storage migrations. Refresh runtime metadata and rebuild signing payloads after activation."
+  "summary": "V508 raises the runtime spec version from 507 to 508 and keeps transaction version 3. Lending shorts that cannot fully close at their end block are force-settled in that block as a default; the overdue state, ShortOverdue event, and retry-at-charge path are removed. Storage version 8 migrates the position layout. Adds ProxyType::Lending (index 23) for the seven open/close position calls (including open_short_with_root_stake). Short interest scales linearly with open-interest utilisation of the short cap; the short base is the EMA of measured alpha-staker yield (no APR floor), capped, then util-scaled; longs keep the old APR/yield floor. When a minted short's chain settlement cannot buy all of q, the residual is burned from SubnetAlphaIn down to the swap minimum reserve. A short may lock the holder's own root stake as collateral. Each block burns an 18%/yr matched fraction of every non-root subnet's SubnetTAO and SubnetAlphaIn so pool price is unchanged. Refresh runtime metadata and rebuild signing payloads after activation."
 }
