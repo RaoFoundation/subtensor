@@ -79,10 +79,13 @@ fn snapshot_subnets<T: Config>() -> Vec<(NetUid, u128, u64)> {
 fn validate_reconciled<T: Config>(rows: &[(NetUid, u128, u64)]) -> Result<(), TryRuntimeError> {
     for &(netuid, live_claims, burned) in rows {
         let alpha_out = u128::from(SubnetAlphaOut::<T>::get(netuid).to_u64());
-        ensure!(
-            alpha_out == live_claims.saturating_add(u128::from(burned)),
-            "SubnetAlphaOut must equal live claims plus AlphaBurned"
-        );
+        let target = live_claims.saturating_add(u128::from(burned));
+        if alpha_out != target {
+            log::error!(
+                "alpha accounting mismatch on netuid={netuid}: alpha_out={alpha_out} target={target} (live_claims={live_claims}, burned={burned})"
+            );
+            return Err("SubnetAlphaOut must equal live claims plus AlphaBurned".into());
+        }
     }
     Ok(())
 }

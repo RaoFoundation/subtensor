@@ -2273,7 +2273,6 @@ fn drain_and_distribute_epoch(netuid: NetUid, epoch_block: u64) {
     SubtensorModule::distribute_emissions_to_subnets(&emissions);
 }
 
-// PROTECTED_REGRESSION: multi-mechanism partial zero-incentive must conserve all PendingServerEmission; changes require explicit human approval.
 #[test]
 fn multi_mechanism_partial_zero_incentive_conserves_server_emission() {
     use crate::{
@@ -2380,7 +2379,6 @@ fn multi_mechanism_partial_zero_incentive_conserves_server_emission() {
     });
 }
 
-// PROTECTED_REGRESSION: coinbase block emission and epoch payout must conserve alpha to 0 rao; changes require explicit human approval.
 #[test]
 fn coinbase_blocks_and_epochs_conserve_alpha_to_exact_rao() {
     use crate::{Delegates, LastUpdate, SubnetTAO};
@@ -2474,7 +2472,6 @@ fn coinbase_blocks_and_epochs_conserve_alpha_to_exact_rao() {
     });
 }
 
-// PROTECTED_REGRESSION: author-fee partial swap, terminal basket credit rollback, missing owner hotkey, nonzero CKBurn, and capped/zero root share must all conserve alpha to exact 0 rao; changes require explicit human approval.
 #[test]
 fn edge_paths_conserve_subnet_alpha_to_exact_rao() {
     use crate::{PendingOwnerCut, PendingRootAlphaDivs, SubnetTAO, TotalAlphaStaked};
