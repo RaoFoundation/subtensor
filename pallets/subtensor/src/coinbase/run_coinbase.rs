@@ -781,7 +781,11 @@ impl<T: Config> Pallet<T> {
                 log::debug!("hotkey: {hotkey:?} alpha_divs: {nominator_divs:?}");
                 staker_alpha_paid = staker_alpha_paid.saturating_add(nominator_alpha);
                 if Self::hotkey_share_pool_has_members(&hotkey, netuid) {
+                    // The beta escrow can hold shares in this pool: its part of the credit
+                    // is live basket alpha and must enter the sell-cap accumulator.
+                    let escrow_before = Self::basket_live_escrow_alpha(&hotkey, netuid);
                     Self::increase_stake_for_hotkey_on_subnet(&hotkey, netuid, nominator_alpha);
+                    Self::note_basket_escrow_growth(&hotkey, netuid, escrow_before);
                 } else {
                     // Nobody holds shares in this pool, so a pool-wide credit would sit
                     // unowned in `TotalHotkeyAlpha` until the first later depositor is

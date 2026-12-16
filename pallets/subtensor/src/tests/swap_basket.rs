@@ -2722,3 +2722,173 @@ fn test_dissolution_clears_basket_sell_cap_state() {
         let _ = (reused, owner_b);
     });
 }
+
+// =============================================================================
+// Sell-cap live alpha must follow the funds' real holdings
+// =============================================================================
+
+/// Pays `divs` alpha dividends to `hotkey` on `netuid` through the epoch payout path, so the
+/// nominator part is credited pool-wide to the hotkey (including the beta escrow's shares).
+fn pay_alpha_dividends(hotkey: U256, netuid: NetUid, divs: u64) {
+    let mut alpha_dividends = alloc::collections::BTreeMap::new();
+    alpha_dividends.insert(hotkey, substrate_fixed::types::U96F32::from_num(divs));
+    SubtensorModule::distribute_dividends_and_incentives(
+        netuid,
+        AlphaBalance::ZERO,
+        alloc::collections::BTreeMap::new(),
+        alpha_dividends,
+        alloc::collections::BTreeMap::new(),
+    );
+}
+
+fn sum_fund_live_alpha(netuid: NetUid) -> u64 {
+    BasketLiveAlpha::<Test>::iter()
+        .filter(|(_, n, _)| *n == netuid)
+        .map(|(_, _, live)| live)
+        .sum()
+}
+
+/// Nominator dividends credited pool-wide to the validator hotkey grow the escrow's
+/// holding; the fund's watermark and the subnet total must follow it.
+#[test]
+fn test_nominator_dividends_grow_basket_live_alpha() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let netuid = fund.netuid_a;
+        let escrow_before = escrow_alpha(&fund.hotkey, netuid);
+        assert_eq!(
+            BasketLiveAlpha::<Test>::get(fund.hotkey, netuid),
+            SubtensorModule::basket_live_holding_alpha(&fund.hotkey, netuid)
+        );
+
+        pay_alpha_dividends(fund.hotkey, netuid, 10_000_000_000);
+
+        let escrow_after = escrow_alpha(&fund.hotkey, netuid);
+        assert!(
+            escrow_after > escrow_before,
+            "escrow must earn nominator dividends"
+        );
+        assert_eq!(
+            BasketLiveAlpha::<Test>::get(fund.hotkey, netuid),
+            SubtensorModule::basket_live_holding_alpha(&fund.hotkey, netuid),
+            "watermark must track escrow + pending after dividends"
+        );
+        assert_eq!(
+            SubnetBasketLiveAlpha::<Test>::get(netuid),
+            sum_fund_live_alpha(netuid)
+        );
+    });
+}
+
+/// A debit larger than the fund's watermark removes only that watermark from the subnet
+/// total, so other funds' live alpha is untouched.
+#[test]
+fn test_basket_live_alpha_decrease_is_clamped_to_fund_watermark() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let netuid = fund.netuid_a;
+        let other = U256::from(4242);
+        let other_live = 1_000_000_000u64;
+        SubtensorModule::note_basket_holding_increase(&other, netuid, other_live);
+        let own = BasketLiveAlpha::<Test>::get(fund.hotkey, netuid);
+        assert_eq!(SubnetBasketLiveAlpha::<Test>::get(netuid), own + other_live);
+
+        SubtensorModule::note_basket_holding_decrease(&fund.hotkey, netuid, own + 5 * other_live);
+
+        assert_eq!(BasketLiveAlpha::<Test>::get(fund.hotkey, netuid), 0);
+        assert!(!BasketLiveAlpha::<Test>::contains_key(fund.hotkey, netuid));
+        assert_eq!(SubnetBasketLiveAlpha::<Test>::get(netuid), other_live);
+        assert_eq!(BasketLiveAlpha::<Test>::get(other, netuid), other_live);
+    });
+}
+
+/// A fund that sells holdings grown by nominator dividends must not drain the subnet's live
+/// alpha total: other funds keep earning sell allowance and can still `swap_basket`-sell.
+// PROTECTED_REGRESSION: a fund's dividend-grown sale must not zero SubnetBasketLiveAlpha and
+// freeze other funds' sell allowance (BasketSellAllowanceExceeded on every swap_basket sell).
+// PROTECTED_REGRESSION: changes require explicit human approval.
+#[test]
+fn test_dividend_grown_sale_keeps_other_funds_earning_sell_allowance() {
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let netuid = fund.netuid_a;
+        let other = U256::from(4242);
+        let other_live = 1_000_000_000u64;
+        SubtensorModule::note_basket_holding_increase(&other, netuid, other_live);
+
+        // Dividends grow the fund's escrow by several times the other fund's live alpha.
+        pay_alpha_dividends(fund.hotkey, netuid, 10_000_000_000);
+        let holding = escrow_alpha(&fund.hotkey, netuid);
+        assert!(holding > 5 * other_live);
+        assert_eq!(BasketLiveAlpha::<Test>::get(fund.hotkey, netuid), holding);
+
+        // The fund sells its whole real holding.
+        assert_ok!(swap(&fund, netuid, fund.netuid_b, holding));
+        assert_eq!(escrow_alpha(&fund.hotkey, netuid), 0);
+        assert_eq!(SubnetBasketLiveAlpha::<Test>::get(netuid), other_live);
+        assert_eq!(
+            SubnetBasketLiveAlpha::<Test>::get(netuid),
+            sum_fund_live_alpha(netuid)
+        );
+
+        // New inflation still reaches the other fund in full.
+        reset_subnet_sell_rate(netuid);
+        clear_fund_sell_unlock(&other, netuid);
+        let inflation = 50_000_000_000u64;
+        accrue_sell_unlock(netuid, inflation);
+        let allowance =
+            SubtensorModule::remaining_basket_sell_allowance_tao(&other, netuid).to_u64();
+        assert!(
+            inflation.abs_diff(allowance) <= 2,
+            "the only live fund must bank ~all inflation, got {allowance} of {inflation}"
+        );
+    });
+}
+
+/// Migration v3 settles at the old watermark, then resyncs every fund to escrow + pending
+/// and rebuilds the subnet total from the watermarks.
+#[test]
+fn test_resync_basket_sell_cap_v3_repairs_drifted_live_alpha() {
+    use crate::migrations::migrate_resync_basket_sell_cap_v3::{
+        MIGRATION_NAME, migrate_resync_basket_sell_cap_v3,
+    };
+    new_test_ext(1).execute_with(|| {
+        let fund = setup_fund();
+        let netuid = fund.netuid_a;
+        let real = SubtensorModule::basket_live_holding_alpha(&fund.hotkey, netuid);
+
+        // Drift as on mainnet: the watermark lags the escrow, the subnet total is below the
+        // sum of watermarks, and a stale watermark has no holding behind it.
+        let stale = U256::from(4343);
+        let lagging = real / 2;
+        BasketLiveAlpha::<Test>::insert(fund.hotkey, netuid, lagging);
+        BasketLiveAlpha::<Test>::insert(stale, netuid, 7_000u64);
+        SubnetBasketLiveAlpha::<Test>::insert(netuid, lagging / 3);
+
+        // The old watermark has inflation to bank.
+        clear_fund_sell_unlock(&fund.hotkey, netuid);
+        BasketSellRateLast::<Test>::insert(fund.hotkey, netuid, U64F64::from_num(0));
+        SubnetBasketSellRate::<Test>::insert(netuid, U64F64::from_num(2));
+
+        migrate_resync_basket_sell_cap_v3::<Test>();
+
+        assert!(HasMigrationRun::<Test>::get(MIGRATION_NAME));
+        assert_eq!(BasketLiveAlpha::<Test>::get(fund.hotkey, netuid), real);
+        assert!(!BasketLiveAlpha::<Test>::contains_key(stale, netuid));
+        assert_eq!(SubnetBasketLiveAlpha::<Test>::get(netuid), real);
+        assert_eq!(
+            BasketSellAllowance::<Test>::get(fund.hotkey, netuid).to_u64(),
+            lagging * 2,
+            "allowance is banked at the old watermark, not the resynced one"
+        );
+        assert_eq!(
+            BasketSellRateLast::<Test>::get(fund.hotkey, netuid),
+            U64F64::from_num(2)
+        );
+
+        // Idempotent.
+        SubnetBasketLiveAlpha::<Test>::insert(netuid, 1u64);
+        migrate_resync_basket_sell_cap_v3::<Test>();
+        assert_eq!(SubnetBasketLiveAlpha::<Test>::get(netuid), 1);
+    });
+}

@@ -2251,6 +2251,11 @@ type Migrations = (
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
         Runtime,
     >,
+    // v3: resync per-fund and per-subnet basket live alpha to escrow + pending after
+    // unnoted dividend growth and over-subtracted debits drifted them.
+    pallet_subtensor::migrations::migrate_resync_basket_sell_cap_v3::resync_basket_sell_cap_v3::Migration<
+        Runtime,
+    >,
 );
 
 // Unchecked extrinsic type as expected by this runtime.
