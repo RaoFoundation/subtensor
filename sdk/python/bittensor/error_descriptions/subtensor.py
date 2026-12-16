@@ -537,7 +537,7 @@ DESCRIPTIONS: dict[str, str] = {
     "InvalidPoolLiquidityTaxBps": (
         "The annual pool liquidity tax in basis points exceeds 10_000 (100%/yr). "
         "`AdminUtils.sudo_set_pool_liquidity_tax_bps` refuses any `bps` above that; the "
-        "live rate is in `PoolLiquidityTaxBps` (default 1_800 = 18%/yr)."
+        "live rate is in `PoolLiquidityTaxBps` (default 0 = off)."
     ),
     "InvalidStakerYieldHalfLife": (
         "The measured alpha-staker yield EMA half-life must be at least one block. "

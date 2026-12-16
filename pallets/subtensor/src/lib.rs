@@ -1471,7 +1471,8 @@ pub mod pallet {
         0
     }
 
-    /// Default pool liquidity tax: 18%/yr (1_800 bps).
+    /// Default pool liquidity tax: 0 (off). Root sets it via
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 10_000).
     #[pallet::type_value]
     pub fn DefaultPoolLiquidityTaxBps<T: Config>() -> u16 {
         crate::coinbase::pool_liquidity_tax::DEFAULT_POOL_LIQUIDITY_TAX_BPS
@@ -3517,10 +3518,10 @@ pub mod pallet {
     #[pallet::storage]
     pub type StakeThreshold<T> = StorageValue<_, u64, ValueQuery, DefaultStakeThreshold<T>>;
 
-    /// Annual pool liquidity tax in basis points (default 1_800 = 18%/yr). Applied each
+    /// Annual pool liquidity tax in basis points (default 0 = off). Applied each
     /// block to every non-root subnet's `SubnetTAO` and `SubnetAlphaIn` at a matched
     /// fraction so the pool price does not change. Root sets it via
-    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps`.
+    /// `AdminUtils::sudo_set_pool_liquidity_tax_bps` (max 10_000).
     #[pallet::storage]
     pub type PoolLiquidityTaxBps<T> =
         StorageValue<_, u16, ValueQuery, DefaultPoolLiquidityTaxBps<T>>;

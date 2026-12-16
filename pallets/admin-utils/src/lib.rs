@@ -4169,7 +4169,7 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sets the annual pool liquidity tax in basis points (default 1_800 = 18%/yr).
+        /// Sets the annual pool liquidity tax in basis points (default 0 = off).
         /// Applied each block to every non-root subnet's TAO and alpha reserves at a
         /// matched fraction so the pool price does not change. Root only. `bps` must be
         /// at most 10_000.

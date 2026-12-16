@@ -3,7 +3,8 @@
 //! Each block, every non-root subnet loses the same fraction of both
 //! [`crate::SubnetTAO`] and [`crate::SubnetAlphaIn`], so the pool price does not
 //! change. The fraction compounds to [`crate::PoolLiquidityTaxBps`] per year
-//! (default 1_800 = 18%). Both sides are burned: TAO leaves the subnet account,
+//! (default 0 = off; root sets it via `AdminUtils::sudo_set_pool_liquidity_tax_bps`,
+//! max 10_000). Both sides are burned: TAO leaves the subnet account,
 //! [`crate::TotalIssuance`], and [`crate::TotalStake`]; alpha leaves issuance via
 //! [`Pallet::recycle_subnet_alpha`]. Nothing is paid to anyone. Reserves never
 //! fall below [`POOL_LIQUIDITY_TAX_FLOOR`] (the production swap minimum).
@@ -29,8 +30,8 @@ use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use super::*;
 use crate::staking::lending::BLOCKS_PER_YEAR;
 
-/// Default annual tax: 18% (1_800 bps).
-pub const DEFAULT_POOL_LIQUIDITY_TAX_BPS: u16 = 1_800;
+/// Default annual tax: 0 (off). Root enables it with `sudo_set_pool_liquidity_tax_bps`.
+pub const DEFAULT_POOL_LIQUIDITY_TAX_BPS: u16 = 0;
 
 /// Maximum annual tax: 100% (10_000 bps).
 pub const MAX_POOL_LIQUIDITY_TAX_BPS: u16 = 10_000;

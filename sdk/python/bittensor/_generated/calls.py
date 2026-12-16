@@ -1514,7 +1514,7 @@ class AdminUtils:
 
     @staticmethod
     def sudo_set_pool_liquidity_tax_bps(bps: 'u16') -> Call:
-        "Sets the annual pool liquidity tax in basis points (default 1_800 = 18%/yr). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 10_000."
+        "Sets the annual pool liquidity tax in basis points (default 0 = off). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 10_000."
         return Call('AdminUtils', 'sudo_set_pool_liquidity_tax_bps', {'bps': bps})
 
     @staticmethod

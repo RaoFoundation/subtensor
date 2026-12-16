@@ -16,6 +16,9 @@ use crate::{
     staking::lending::BLOCKS_PER_YEAR,
 };
 
+/// Explicit rate used by tax-math tests (18%/yr). The chain default is 0 (off).
+const TAX_MATH_BPS: u16 = 1_800;
+
 fn fund_pool(netuid: NetUid, tao: u64, alpha: u64) {
     NetworksAdded::<Test>::insert(netuid, true);
     SubnetMechanism::<Test>::insert(netuid, 1u16);
@@ -38,17 +41,20 @@ fn spot(netuid: NetUid) -> U64F64 {
 }
 
 #[test]
-fn default_rate_is_eighteen_percent() {
-    assert_eq!(DEFAULT_POOL_LIQUIDITY_TAX_BPS, 1_800);
+fn default_rate_is_zero_and_burns_nothing() {
+    assert_eq!(DEFAULT_POOL_LIQUIDITY_TAX_BPS, 0);
     new_test_ext(1).execute_with(|| {
-        // The mock zeros the tax so unrelated step_block tests keep their pool.
-        assert_eq!(SubtensorModule::get_pool_liquidity_tax_bps(), 0);
         // Clearing storage restores the chain ValueQuery default.
         PoolLiquidityTaxBps::<Test>::kill();
-        assert_eq!(
-            SubtensorModule::get_pool_liquidity_tax_bps(),
-            DEFAULT_POOL_LIQUIDITY_TAX_BPS
-        );
+        assert_eq!(SubtensorModule::get_pool_liquidity_tax_bps(), 0);
+
+        let netuid = NetUid::from(1);
+        let tao0 = 50_000 * 1_000_000_000u64;
+        let alpha0 = 500_000 * 1_000_000_000u64;
+        fund_pool(netuid, tao0, alpha0);
+        SubtensorModule::apply_pool_liquidity_tax();
+        assert_eq!(SubnetTAO::<Test>::get(netuid).to_u64(), tao0);
+        assert_eq!(SubnetAlphaIn::<Test>::get(netuid).to_u64(), alpha0);
     });
 }
 
@@ -67,9 +73,7 @@ fn root_can_set_the_rate() {
 #[test]
 fn one_block_keeps_the_price_and_burns_issuance() {
     new_test_ext(1).execute_with(|| {
-        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(
-            DEFAULT_POOL_LIQUIDITY_TAX_BPS
-        ));
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(TAX_MATH_BPS));
         let netuid = NetUid::from(1);
         let tao0 = 50_000 * 1_000_000_000u64;
         let alpha0 = 500_000 * 1_000_000_000u64;
@@ -141,9 +145,7 @@ fn zero_rate_burns_nothing() {
 #[test]
 fn floor_stops_the_tax() {
     new_test_ext(1).execute_with(|| {
-        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(
-            DEFAULT_POOL_LIQUIDITY_TAX_BPS
-        ));
+        assert_ok!(SubtensorModule::set_pool_liquidity_tax_bps(TAX_MATH_BPS));
         let netuid = NetUid::from(1);
         fund_pool(netuid, POOL_LIQUIDITY_TAX_FLOOR, POOL_LIQUIDITY_TAX_FLOOR);
         SubtensorModule::apply_pool_liquidity_tax();
@@ -162,7 +164,7 @@ fn floor_stops_the_tax() {
 fn matched_burns_keep_cross_multiply_equal() {
     let tao = 50_000_000_000_000u64;
     let alpha = 500_000_000_000_000u64;
-    let f = SubtensorModule::pool_liquidity_tax_fraction_q64(1_800);
+    let f = SubtensorModule::pool_liquidity_tax_fraction_q64(TAX_MATH_BPS);
     // Call without ext: pure math.
     let (bt, ba) = matched_burns(tao, alpha, f, POOL_LIQUIDITY_TAX_FLOOR);
     assert!(bt > 0 && ba > 0);
@@ -181,7 +183,7 @@ fn yearly_compound_is_near_eighteen_percent() {
         let tao0 = 1_000_000 * 1_000_000_000u64;
         let alpha0 = 10_000_000 * 1_000_000_000u64;
         fund_pool(netuid, tao0, alpha0);
-        let f = SubtensorModule::pool_liquidity_tax_fraction_q64(1_800);
+        let f = SubtensorModule::pool_liquidity_tax_fraction_q64(TAX_MATH_BPS);
         let mut tao = tao0;
         let mut alpha = alpha0;
         let year = BLOCKS_PER_YEAR as u64;
