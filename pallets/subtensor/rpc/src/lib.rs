@@ -813,8 +813,9 @@ where
     fn get_total_tao_burned(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<TaoBalance> {
         let api = self.client.runtime_api();
         let at = at.unwrap_or_else(|| self.client.info().best_hash);
-        api.get_total_tao_burned(at)
-            .map_err(|e| Error::RuntimeError(format!("Unable to get total tao burned: {e:?}")).into())
+        api.get_total_tao_burned(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get total tao burned: {e:?}")).into()
+        })
     }
 
     fn get_total_tao_recycled(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<TaoBalance> {
@@ -850,8 +851,9 @@ where
     fn get_tao_removal_mode(&self, at: Option<<Block as BlockT>::Hash>) -> RpcResult<u8> {
         let api = self.client.runtime_api();
         let at = at.unwrap_or_else(|| self.client.info().best_hash);
-        api.get_tao_removal_mode(at)
-            .map_err(|e| Error::RuntimeError(format!("Unable to get tao removal mode: {e:?}")).into())
+        api.get_tao_removal_mode(at).map_err(|e| {
+            Error::RuntimeError(format!("Unable to get tao removal mode: {e:?}")).into()
+        })
     }
 }
 

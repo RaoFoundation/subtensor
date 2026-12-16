@@ -35,7 +35,10 @@ fn burn_mode_lowers_balances_ti_only_and_counts() {
         assert_eq!(TotalIssuance::<Test>::get(), subtensor_before);
         assert_eq!(TotalTaoBurned::<Test>::get(), TaoBalance::from(1_000u64));
         assert_eq!(TotalTaoRecycled::<Test>::get(), TaoBalance::ZERO);
-        assert_eq!(TaoBurnedThisBlock::<Test>::get(), TaoBalance::from(1_000u64));
+        assert_eq!(
+            TaoBurnedThisBlock::<Test>::get(),
+            TaoBalance::from(1_000u64)
+        );
         assert!(SubtensorModule::issuance_accounting_holds());
     });
 }
@@ -44,7 +47,9 @@ fn burn_mode_lowers_balances_ti_only_and_counts() {
 fn recycle_mode_lowers_both_tis_and_counts() {
     new_test_ext(1).execute_with(|| {
         migrations::migrate_tao_removal_accounting::migrate_tao_removal_accounting::<Test>();
-        assert_ok!(SubtensorModule::set_tao_removal_mode(TaoRemovalMode::Recycle));
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
 
         let coldkey = U256::from(2);
         fund(&coldkey, 10_000);
@@ -104,7 +109,9 @@ fn switch_flip_changes_subsequent_accounting() {
         ));
         assert_eq!(TotalTaoBurned::<Test>::get(), TaoBalance::from(100u64));
 
-        assert_ok!(SubtensorModule::set_tao_removal_mode(TaoRemovalMode::Recycle));
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            TaoRemovalMode::Recycle
+        ));
         let sub_before = TotalIssuance::<Test>::get();
         assert_ok!(SubtensorModule::recycle_or_burn_tao(
             &coldkey,

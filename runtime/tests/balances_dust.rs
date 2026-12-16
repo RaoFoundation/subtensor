@@ -98,9 +98,6 @@ fn balances_dust_removal_recycles_when_mode_is_recycle() {
             Balances::total_issuance(),
             pallet_subtensor::Pallet::<Runtime>::get_total_issuance()
         );
-        assert_eq!(
-            pallet_subtensor::TotalTaoRecycled::<Runtime>::get(),
-            dust
-        );
+        assert_eq!(pallet_subtensor::TotalTaoRecycled::<Runtime>::get(), dust);
     });
 }

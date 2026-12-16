@@ -103,10 +103,7 @@ fn one_block_keeps_the_price_and_burns_issuance() {
         let burned_alpha = alpha0 - alpha1;
         // Default Burn mode: Subtensor TI stays; Balances drop is tracked in TotalTaoBurned.
         assert_eq!(TotalIssuance::<Test>::get(), issuance0);
-        assert_eq!(
-            TotalTaoBurned::<Test>::get(),
-            TaoBalance::from(burned_tao)
-        );
+        assert_eq!(TotalTaoBurned::<Test>::get(), TaoBalance::from(burned_tao));
         assert_eq!(
             TotalStake::<Test>::get(),
             stake0.saturating_sub(TaoBalance::from(burned_tao))

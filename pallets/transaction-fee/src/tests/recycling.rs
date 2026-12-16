@@ -185,9 +185,6 @@ fn tao_fees_lower_both_tis_in_recycle_mode() {
             subtensor_issuance_before.saturating_sub(SubtensorModule::get_total_issuance()),
             charged
         );
-        assert_eq!(
-            pallet_subtensor::TotalTaoRecycled::<Test>::get(),
-            charged
-        );
+        assert_eq!(pallet_subtensor::TotalTaoRecycled::<Test>::get(), charged);
     });
 }
