@@ -674,8 +674,9 @@ the hub's registry can list it. A name is fixed when the token is created.
 
 **What the alpha token shows.** `rate` is the rate that the hub reported with the last
 mint. `principalOf(holder)` is the alpha that the holder's tokens were worth when the
-holder got them. The swap page reads the live rate from the hub and shows "worth X
-alpha, +Y% since bought". A basket token shows the same, in TAO.
+holder got them. The swap page reads the live rate from the hub and shows, in its
+list of tokens, "worth X alpha, +Y% since bought". A basket token shows the same, in
+TAO.
 
 ### 3.8 The transport
 
