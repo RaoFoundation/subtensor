@@ -5,6 +5,7 @@ const { Balance } = require('../dist/balance')
 const emission = require('../dist/emission-weights')
 const { fetchMetagraph, fetchCommitments } = require('../dist/metagraph')
 const { projectLock, blocksUntilConviction } = require('../dist/reads/locks')
+const { pythonCatalogSnapshot } = require('./python-catalog-snapshot.cjs')
 
 function view({ queries = {}, maps = {}, runtime = {}, constants = {}, block = 100, seconds = 12 } = {}) {
   const calls = []
@@ -31,8 +32,9 @@ function view({ queries = {}, maps = {}, runtime = {}, constants = {}, block = 1
   return pinned
 }
 
-test('132 Python read contracts have concrete typed handlers and validate parameters', async () => {
-  assert.equal(READ_CATALOG.length, 132)
+test('Python read contracts have concrete typed handlers and validate parameters', async () => {
+  // Expected read names come from the Python read registry (sdk/python/bittensor/reads).
+  assert.deepEqual(READ_CATALOG.map(s => s.name).sort(), pythonCatalogSnapshot().reads)
   assert.deepEqual(READ_CATALOG.map(s => s.name).sort(), Object.keys(READ_HANDLERS).sort())
   await assert.rejects(dispatchRead(view(), 'does_not_exist'), /unknown read/)
   await assert.rejects(dispatchRead(view(), 'stake', {}), /missing parameter/)
@@ -264,23 +266,27 @@ test('Node and snapshot namespaces expose snake and camel methods at the origina
   assert.equal(await snapshot.at(), snapshot)
   assert.equal(await client.neurons.hotkeyOwner('hot'), 'owner')
   assert.equal(await snapshot.neurons.hotkey_owner('hot'), 'owner')
-  assert.equal(client.reads().length, 132)
+  assert.deepEqual(client.reads().map(s => s.name).sort(), pythonCatalogSnapshot().reads)
   await client.close()
 })
 
 test('generated catalogs expose every metadata category and exact call parameter names', () => {
   const descriptors = require('../dist/descriptors')
-  const count = catalog => Object.values(catalog).reduce((sum, value) => sum + Object.keys(value).length, 0)
-  assert.equal(count(descriptors.storage), 537)
+  // Expected entries come from the committed Python metadata snapshot (sdk/python/bittensor/_generated).
+  const snapshot = pythonCatalogSnapshot()
+  const expectedItems = source => Object.fromEntries(Object.entries(source).map(([pallet, entries]) => [pallet, Object.fromEntries(entries.map(([key, container, name]) => [key, [container, name]]))]))
+  const actualItems = catalog => Object.fromEntries(Object.entries(catalog).map(([pallet, entries]) => [pallet, Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, [...value]]))]))
+  assert.deepEqual(actualItems(descriptors.storage), expectedItems(snapshot.storage))
   assert.deepEqual(descriptors.storage.Lending.ShortCapPrincipalTotal, ['Lending', 'ShortCapPrincipalTotal'])
   assert.deepEqual(descriptors.storage.LimitOrders.ApprovedOrders, ['LimitOrders', 'ApprovedOrders'])
   assert.equal(descriptors.storage.LimitOrders.OrderNonces, undefined)
   for (const name of ['SubnetGammaEmission', 'PendingGammaEmission', 'UnconvertedGammaEmission', 'SubnetGammaEmissionWhitelisted']) {
     assert.deepEqual(descriptors.storage.SubtensorModule[name], ['SubtensorModule', name])
   }
-  assert.equal(count(descriptors.constants), 150)
-  assert.equal(count(descriptors.runtimeApi), 157)
-  assert.equal(count(descriptors.calls), 409)
+  assert.deepEqual(actualItems(descriptors.constants), expectedItems(snapshot.constants))
+  assert.deepEqual(actualItems(descriptors.runtimeApi), expectedItems(snapshot.runtimeApi))
+  assert.deepEqual(Object.fromEntries(Object.entries(descriptors.calls).map(([pallet, calls]) => [pallet, Object.keys(calls)])), snapshot.calls)
+  assert.deepEqual(Object.fromEntries(descriptors.callDescriptors.map(entry => [entry.pallet + '.' + entry.function, [...entry.args]])), snapshot.callParams)
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_emission_weights_v2(1, []), ['AdminUtils', 'sudo_set_subnet_emission_weights_v2', { netuid: 1, split: [] }])
   assert.deepEqual(descriptors.calls.AdminUtils.sudo_set_subnet_gamma_emission_whitelisted(2, true), ['AdminUtils', 'sudo_set_subnet_gamma_emission_whitelisted', { netuid: 2, whitelisted: true }])
   assert.deepEqual(descriptors.calls.SubtensorModule.announce_coldkey_swap('0x1234'), ['SubtensorModule', 'announce_coldkey_swap', { new_coldkey_hash: '0x1234' }])
