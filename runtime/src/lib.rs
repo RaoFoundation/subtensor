@@ -3060,6 +3060,10 @@ impl_runtime_apis! {
             SubtensorModule::get_subnet_hyperparams_v3(netuid)
         }
 
+        fn get_credited_flow(netuid: NetUid) -> (Option<u64>, bool, i128, u128, i128) {
+            let (n, u, r) = SubtensorModule::credited_flow(netuid);
+            (pallet_subtensor::FlowStartBlock::<Runtime>::get(), pallet_subtensor::FlowGateEnabled::<Runtime>::get(), n, u.to_bits(), r.to_bits())
+        }
         fn get_dynamic_info(netuid: NetUid) -> Option<DynamicInfo<AccountId32>> {
             SubtensorModule::get_dynamic_info(netuid)
         }

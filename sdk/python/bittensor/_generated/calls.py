@@ -1113,6 +1113,11 @@ class AdminUtils:
         return Call('AdminUtils', 'schedule_legacy_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
 
     @staticmethod
+    def sudo_enable_flow_gate() -> Call:
+        'Cut over to credited flow, preserving the history collected since upgrade. Recompute the bar on the next block because its units have changed.'
+        return Call('AdminUtils', 'sudo_enable_flow_gate', {})
+
+    @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
         'The extrinsic sets the activity cutoff for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the activity cutoff.'
         return Call('AdminUtils', 'sudo_set_activity_cutoff', {'netuid': netuid, 'activity_cutoff': activity_cutoff})

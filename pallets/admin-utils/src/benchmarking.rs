@@ -1192,6 +1192,13 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_enable_flow_gate() {
+        #[extrinsic_call]
+        _(RawOrigin::Root);
+        assert!(pallet_subtensor::FlowGateEnabled::<T>::get());
+    }
+
+    #[benchmark]
     fn sudo_set_emission_bar_rank() {
         #[extrinsic_call]
         _(RawOrigin::Root, 64u16);

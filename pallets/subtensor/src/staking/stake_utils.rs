@@ -1292,6 +1292,12 @@ impl<T: Config> Pallet<T> {
         Self::maybe_remove_staking_hotkey(hotkey, coldkey);
 
         // Record TAO outflow
+        Self::flow_sell(
+            netuid,
+            coldkey,
+            alpha.saturating_sub(refund),
+            swap_result.amount_paid_out,
+        );
         Self::record_tao_outflow(
             netuid,
             swap_result
@@ -1401,6 +1407,7 @@ impl<T: Config> Pallet<T> {
         }
 
         // Record TAO inflow
+        Self::flow_buy(netuid, coldkey, swap_result.amount_paid_in);
         Self::record_tao_inflow(netuid, swap_result.amount_paid_in.into());
 
         // Cleanup locks if needed
@@ -1575,6 +1582,12 @@ impl<T: Config> Pallet<T> {
             Self::maybe_become_delegate(destination_hotkey);
         }
 
+        Self::flow_transfer(
+            netuid,
+            origin_coldkey,
+            destination_coldkey,
+            Some(alpha_removed),
+        );
         // Increase alpha on destination keys by exactly what the origin lost
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             destination_hotkey,

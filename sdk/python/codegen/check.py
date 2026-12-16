@@ -255,6 +255,7 @@ RAW_ONLY: dict[str, set[str]] = {
         # emission gate tuning (v440/v441) — root-only, no semantic wrapper
         "sudo_set_emission_bar_quantile",
         "sudo_set_emission_bar_rank",
+        "sudo_enable_flow_gate",
         "sudo_set_emission_gate_exponent",
         "sudo_set_evm_chain_id",
         "sudo_set_gamma_enabled",

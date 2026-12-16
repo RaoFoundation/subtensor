@@ -348,6 +348,12 @@ impl<T: Config> Pallet<T> {
         let burn_w = u64::from(burned_share) as u128;
         let lock_w = u64::from(collateral_topup) as u128;
         let total_w = burn_w.saturating_add(lock_w).max(1);
+        let paid = u64::from(swap_result.amount_paid_in);
+        let collateral_paid = Self::mul_div_u64(paid, lock_w as u64, total_w as u64);
+        Self::flow_in(netuid, paid.saturating_sub(collateral_paid).into());
+        if collateral_paid > 0 {
+            Self::flow_buy(netuid, coldkey, collateral_paid.into());
+        }
         let lock_alpha = if lock_w == 0 {
             AlphaBalance::ZERO
         } else if burn_w == 0 {

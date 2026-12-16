@@ -168,6 +168,7 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
             amount,
         );
         ensure!(removed == amount, Error::<T>::NotEnoughStakeToWithdraw);
+        Self::flow_transfer(netuid, from_coldkey, to_coldkey, Some(removed));
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             to_hotkey, to_coldkey, netuid, removed,
         );

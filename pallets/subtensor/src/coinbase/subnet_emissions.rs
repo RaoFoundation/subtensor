@@ -2,7 +2,7 @@ use super::*;
 use alloc::collections::BTreeMap;
 use safe_math::FixedExt;
 use substrate_fixed::transcendental::{exp, ln};
-use substrate_fixed::types::{I32F32, I64F64, U64F64, U96F32};
+use substrate_fixed::types::{I32F32, I64F64, I96F32, U64F64, U96F32};
 
 impl<T: Config> Pallet<T> {
     /// Returns the subnets that are eligible to receive emissions.
@@ -348,14 +348,40 @@ impl<T: Config> Pallet<T> {
     }
 
     // Price-based emission shares: normalize EMA prices, then pass the result
-    // through the emission gate. The shares are purely EMA-price based: no other
-    // factor reweights them. In particular `MinerBurned`, the share of a subnet's
+    // through the emission gate. After cutover, demand determines only the gate
+    // factor. In particular `MinerBurned`, the share of a subnet's
     // miner emission that its owner withholds, does not lower its share.
     // Emit-disabled subnets are zeroed and their share redistributed to enabled
     // subnets in `get_subnet_block_emissions`.
     pub(crate) fn get_shares(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
         let mut shares = Self::get_shares_price_ema(subnets_to_emit_to);
 
+        if FlowGateEnabled::<T>::get() {
+            // Hill inputs must be non-negative. Translate the entire distribution
+            // by the same offset so signed rank and ties survive, even in net outflow.
+            let scores: Vec<_> = shares
+                .keys()
+                .map(|&net| (net, Self::credited_flow(net).2))
+                .collect();
+            let floor = scores
+                .iter()
+                .fold(I96F32::default(), |low, (_, r)| low.min(*r));
+            let total = scores.iter().fold(I96F32::default(), |sum, (_, r)| {
+                sum.saturating_add(r.saturating_sub(floor))
+            });
+            if total > I96F32::default() {
+                let demand = scores
+                    .into_iter()
+                    .map(|(net, r)| {
+                        let ratio = r.saturating_sub(floor).safe_div(total);
+                        (net, U64F64::saturating_from_num(ratio))
+                    })
+                    .collect();
+                Self::maybe_update_emission_gate_bar(&demand);
+                Self::gate_prices(&mut shares, Some(&demand));
+            }
+            return shares;
+        }
         Self::maybe_update_emission_gate_bar(&shares);
         Self::apply_emission_gate(&mut shares);
         shares
@@ -436,6 +462,12 @@ impl<T: Config> Pallet<T> {
     /// all shares with a steep `h`), the ungated shares are restored so the
     /// block's emission cannot be stranded.
     pub(crate) fn apply_emission_gate(shares: &mut BTreeMap<NetUid, U64F64>) {
+        Self::gate_prices(shares, None);
+    }
+    fn gate_prices(
+        shares: &mut BTreeMap<NetUid, U64F64>,
+        demand: Option<&BTreeMap<NetUid, U64F64>>,
+    ) {
         let zero = U64F64::saturating_from_num(0);
         let one = U64F64::saturating_from_num(1);
 
@@ -447,11 +479,13 @@ impl<T: Config> Pallet<T> {
 
         let ungated = shares.clone();
 
-        for share in shares.values_mut() {
-            if *share <= zero {
+        for (net, share) in shares.iter_mut() {
+            let score = demand.and_then(|d| d.get(net)).copied().unwrap_or(*share);
+            if score <= zero {
+                *share = zero;
                 continue;
             }
-            let ratio = theta.safe_div(*share);
+            let ratio = theta.safe_div(score);
             // For s << theta, safe_pow saturates and the gate goes to ~0;
             // for s >> theta, the ratio underflows ln and safe_pow returns 0,
             // so the gate goes to 1. Both limits are the intended behavior.

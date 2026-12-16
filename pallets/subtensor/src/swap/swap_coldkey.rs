@@ -1032,6 +1032,7 @@ impl<T: Config> Pallet<T> {
                 // state.
                 Self::transfer_coldkey_positions(old_coldkey, new_coldkey)?;
                 for netuid in Self::get_all_subnet_netuids() {
+                    Self::flow_transfer(netuid, old_coldkey, new_coldkey, None);
                     Self::transfer_subnet_ownership(netuid, old_coldkey, new_coldkey);
                     Self::transfer_auto_stake_destination(
                         netuid,

@@ -686,6 +686,16 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         amount: AlphaBalance,
     ) -> dispatch::DispatchResult {
+        Self::lock_stake_inner(coldkey, netuid, hotkey, amount, true)
+    }
+
+    fn lock_stake_inner(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        amount: AlphaBalance,
+        user_stake: bool,
+    ) -> dispatch::DispatchResult {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         ensure!(!amount.is_zero(), Error::<T>::AmountTooLow);
         ensure!(
@@ -737,6 +747,16 @@ impl<T: Config> Pallet<T> {
         });
         Self::save_conviction_model(coldkey, netuid, hotkey, model);
 
+        // Owner-cut emissions carry no purchase mass. Auto-locking the new
+        // issuance must not accelerate maturity of existing purchases.
+        if user_stake {
+            Self::flow_lock(
+                netuid,
+                coldkey,
+                amount,
+                lockable.saturating_sub(before.locked_mass),
+            );
+        }
         Self::deposit_event(Event::StakeLocked {
             coldkey: coldkey.clone(),
             hotkey: hotkey.clone(),
@@ -1660,7 +1680,7 @@ impl<T: Config> Pallet<T> {
 
         // Ignore the result. It may only fail if amount is zero, which is OK to ignore because nothing
         // needs to happen in that case
-        let _ = Self::do_lock_stake(&subnet_owner_coldkey, netuid, &lock_hotkey, amount);
+        let _ = Self::lock_stake_inner(&subnet_owner_coldkey, netuid, &lock_hotkey, amount, false);
     }
 
     /// When locked stake is transfered, the lock should follow the stake

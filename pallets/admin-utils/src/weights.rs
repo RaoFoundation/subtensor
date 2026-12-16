@@ -159,6 +159,10 @@ pub trait WeightInfo {
 	fn sudo_set_tao_flow_normalization_exponent() -> Weight;
 	fn sudo_set_emission_bar_quantile() -> Weight;
 	fn sudo_set_emission_bar_rank() -> Weight;
+    // Same two writes as the rank setter plus the idempotence read.
+    fn sudo_enable_flow_gate() -> Weight {
+        Self::sudo_set_emission_bar_rank().saturating_add(RocksDbWeight::get().reads(1))
+    }
 	fn sudo_set_emission_gate_exponent() -> Weight;
 	fn sudo_set_tao_flow_smoothing_factor() -> Weight;
 	fn sudo_set_net_tao_flow_enabled() -> Weight;

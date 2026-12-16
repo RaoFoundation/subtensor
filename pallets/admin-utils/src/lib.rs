@@ -2981,6 +2981,19 @@ pub mod pallet {
             Ok(())
         }
 
+        /// Cut over to credited flow, preserving the history collected since upgrade.
+        /// Recompute the bar on the next block because its units have changed.
+        #[pallet::call_index(140)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_enable_flow_gate())]
+        pub fn sudo_enable_flow_gate(origin: OriginFor<T>) -> DispatchResult {
+            ensure_root(origin)?;
+            if !pallet_subtensor::FlowGateEnabled::<T>::get() {
+                pallet_subtensor::FlowGateEnabled::<T>::put(true);
+                pallet_subtensor::EmissionGateBar::<T>::kill();
+            }
+            Ok(())
+        }
+
         /// Sets the emission gate Hill exponent (h): cliff sharpness at the bar.
         #[pallet::call_index(101)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_emission_gate_exponent())]

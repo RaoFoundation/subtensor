@@ -545,6 +545,7 @@ impl<T: Config> Pallet<T> {
 
         // --- 2. Set this network uid to alive.
         NetworksAdded::<T>::insert(netuid, true);
+        Self::init_flow(netuid);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::Registered);
 
         // --- 3. Fill tempo memory item.

@@ -189,6 +189,7 @@ class SubnetInfoRuntimeApi:
     get_metagraph = Method('SubnetInfoRuntimeApi', 'get_metagraph')
     get_all_mechagraphs = Method('SubnetInfoRuntimeApi', 'get_all_mechagraphs')
     get_mechagraph = Method('SubnetInfoRuntimeApi', 'get_mechagraph')
+    get_credited_flow = Method('SubnetInfoRuntimeApi', 'get_credited_flow')
     get_dynamic_info = Method('SubnetInfoRuntimeApi', 'get_dynamic_info')
     get_subnet_state = Method('SubnetInfoRuntimeApi', 'get_subnet_state')
     get_selective_metagraph = Method('SubnetInfoRuntimeApi', 'get_selective_metagraph')

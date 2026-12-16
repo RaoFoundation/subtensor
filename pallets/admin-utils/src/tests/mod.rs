@@ -6277,3 +6277,21 @@ fn classical_grandpa_schedule_followed_by_classical_aura_swap_in_same_block_succ
         Ok(())
     })
 }
+
+#[test]
+fn credited_flow_cutover_requires_root_and_preserves_history() {
+    new_test_ext().execute_with(|| {
+        let net = NetUid::from(1);
+        FlowNet::<Test>::insert(net, -123);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_enable_flow_gate(origin),
+                DispatchError::BadOrigin
+            );
+        }
+        assert!(!FlowGateEnabled::<Test>::get());
+        assert_ok!(AdminUtils::sudo_enable_flow_gate(RuntimeOrigin::root()));
+        assert!(FlowGateEnabled::<Test>::get());
+        assert_eq!(FlowNet::<Test>::get(net), -123);
+    });
+}

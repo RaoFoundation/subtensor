@@ -227,6 +227,7 @@ impl<T: Config> Pallet<T> {
         if !refund.is_zero() {
             Self::transfer_tao_from_subnet(netuid, coldkey, refund)?;
         }
+        Self::flow_in(netuid, swap.amount_paid_in);
         Self::record_tao_inflow(netuid, swap.amount_paid_in);
         Self::burn_subnet_alpha(netuid, alpha);
         Ok((tao_in.saturating_sub(refund), alpha))
@@ -363,6 +364,7 @@ impl<T: Config> Pallet<T> {
         let sale = Self::swap_alpha_for_tao(netuid, unconverted.min(room.into()), floor, false)?;
         let alpha_sold = sale.amount_paid_in.saturating_add(sale.fee_paid);
         let fee = Self::settle_alpha_fee_to_author(netuid, sale.fee_to_block_author)?;
+        Self::flow_out(netuid, sale.amount_paid_out);
         Self::record_tao_outflow(netuid, sale.amount_paid_out.saturating_add(fee));
         let account = Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         let (tao, alpha) = Self::buy_and_burn_alpha(target, &account, sale.amount_paid_out)?;

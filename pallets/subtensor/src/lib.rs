@@ -2615,6 +2615,33 @@ pub mod pallet {
     /// same EMA-price shares that drive emission. Zero means "not yet computed"
     /// and disables the gate.
     pub type EmissionGateBar<T: Config> = StorageValue<_, U64F64, ValueQuery>;
+
+    /// First block of forward-only flow accounting.
+    #[pallet::storage]
+    pub type FlowStartBlock<T: Config> = StorageValue<_, u64>;
+    /// Root-controlled cutover. Collection is independent of this flag.
+    #[pallet::storage]
+    pub type FlowGateEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
+    /// Signed cumulative net traded RAO.
+    #[pallet::storage]
+    pub type FlowNet<T: Config> = StorageMap<_, Identity, NetUid, i128, ValueQuery>;
+    /// Aggregate unmatured RAO, projected lazily.
+    #[pallet::storage]
+    #[pallet::unbounded]
+    pub type FlowUnmatured<T: Config> =
+        StorageMap<_, Identity, NetUid, crate::coinbase::credited_flow::Unmatured, ValueQuery>;
+    /// Coldkey-wide, like conviction. Hotkey changes require no migration.
+    #[pallet::storage]
+    #[pallet::unbounded]
+    pub type FlowPosition<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        T::AccountId,
+        crate::coinbase::credited_flow::Unmatured,
+        ValueQuery,
+    >;
     #[pallet::type_value]
     /// Default value for flow EMA smoothing.
     pub fn DefaultFlowEmaSmoothingFactor<T: Config>() -> u64 {
