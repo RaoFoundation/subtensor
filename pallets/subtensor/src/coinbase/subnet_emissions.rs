@@ -31,13 +31,21 @@ impl<T: Config> Pallet<T> {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn get_subnet_block_emissions(
         subnets_to_emit_to: &[NetUid],
         block_emission: U96F32,
     ) -> BTreeMap<NetUid, U96F32> {
+        Self::get_subnet_block_emissions_with_total_price(subnets_to_emit_to, block_emission).0
+    }
+
+    pub(crate) fn get_subnet_block_emissions_with_total_price(
+        subnets_to_emit_to: &[NetUid],
+        block_emission: U96F32,
+    ) -> (BTreeMap<NetUid, U96F32>, U64F64) {
         // Disabled subnets get zero TAO-side emission, redistributed to enabled subnets.
         // They stay in the map so the normal alpha_out path still runs.
-        let shares = Self::get_shares(subnets_to_emit_to);
+        let (shares, total_moving_prices) = Self::get_shares_with_total_price(subnets_to_emit_to);
         log::debug!("Subnet emission shares = {shares:?}");
 
         let zero = U64F64::saturating_from_num(0.0);
@@ -57,7 +65,7 @@ impl<T: Config> Pallet<T> {
             shares_with_emission_enabled.push((netuid, share, emission_enabled));
         }
 
-        shares_with_emission_enabled
+        let emissions = shares_with_emission_enabled
             .into_iter()
             .map(|(netuid, share, emission_enabled)| {
                 let share = if has_disabled_subnets {
@@ -72,7 +80,8 @@ impl<T: Config> Pallet<T> {
                 let emission = U64F64::saturating_from_num(block_emission).saturating_mul(share);
                 (netuid, U96F32::saturating_from_num(emission))
             })
-            .collect::<BTreeMap<NetUid, U96F32>>()
+            .collect::<BTreeMap<NetUid, U96F32>>();
+        (emissions, total_moving_prices)
     }
     pub fn record_tao_inflow(netuid: NetUid, tao: TaoBalance) {
         SubnetTaoFlow::<T>::mutate(netuid, |flow| {
@@ -353,12 +362,20 @@ impl<T: Config> Pallet<T> {
     // miner emission that its owner withholds, does not lower its share.
     // Emit-disabled subnets are zeroed and their share redistributed to enabled
     // subnets in `get_subnet_block_emissions`.
+    #[cfg(test)]
     pub(crate) fn get_shares(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
-        let mut shares = Self::get_shares_price_ema(subnets_to_emit_to);
+        Self::get_shares_with_total_price(subnets_to_emit_to).0
+    }
+
+    fn get_shares_with_total_price(
+        subnets_to_emit_to: &[NetUid],
+    ) -> (BTreeMap<NetUid, U64F64>, U64F64) {
+        let (mut shares, total_moving_prices) =
+            Self::get_shares_price_ema_with_total(subnets_to_emit_to);
 
         Self::maybe_update_emission_gate_bar(&shares);
         Self::apply_emission_gate(&mut shares);
-        shares
+        (shares, total_moving_prices)
     }
 
     /// Blocks between emission gate bar recomputations. Matching the standard
@@ -478,30 +495,39 @@ impl<T: Config> Pallet<T> {
 
     // Implementation of shares that uses subnet EMA prices (SubnetMovingPrice),
     // not the active/spot alpha price.
+    #[cfg(test)]
     pub(crate) fn get_shares_price_ema(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
-        // Get sum of alpha moving prices
-        let total_moving_prices = subnets_to_emit_to
+        Self::get_shares_price_ema_with_total(subnets_to_emit_to).0
+    }
+
+    fn get_shares_price_ema_with_total(
+        subnets_to_emit_to: &[NetUid],
+    ) -> (BTreeMap<NetUid, U64F64>, U64F64) {
+        // Read moving prices once while summing.
+        let mut total_moving_prices = U64F64::saturating_from_num(0.0);
+        let prices: Vec<(NetUid, U64F64)> = subnets_to_emit_to
             .iter()
-            .map(|netuid| U64F64::saturating_from_num(Self::get_moving_alpha_price(*netuid)))
-            .fold(U64F64::saturating_from_num(0.0), |acc, ema| {
-                acc.saturating_add(ema)
-            });
+            .map(|&netuid| {
+                let moving_price = Self::get_moving_alpha_price(netuid);
+                total_moving_prices = total_moving_prices.saturating_add(moving_price);
+                (netuid, moving_price)
+            })
+            .collect();
         log::debug!("total_moving_prices: {total_moving_prices:?}");
 
         // Calculate shares.
-        subnets_to_emit_to
-            .iter()
-            .map(|netuid| {
-                let moving_price =
-                    U64F64::saturating_from_num(Self::get_moving_alpha_price(*netuid));
+        let shares = prices
+            .into_iter()
+            .map(|(netuid, moving_price)| {
                 log::debug!("moving_price_i: {moving_price:?}");
 
                 let share = moving_price
                     .checked_div(total_moving_prices)
                     .unwrap_or(U64F64::saturating_from_num(0));
 
-                (*netuid, share)
+                (netuid, share)
             })
-            .collect::<BTreeMap<NetUid, U64F64>>()
+            .collect::<BTreeMap<NetUid, U64F64>>();
+        (shares, total_moving_prices)
     }
 }

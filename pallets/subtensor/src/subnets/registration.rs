@@ -828,10 +828,18 @@ impl<T: Config> Pallet<T> {
     ///   where `f ^ BurnHalfLife = 1/2`.
     /// * Burn uses [`MinBurn`, `MaxBurn`]; PoW uses [`MinDifficulty`, `MaxDifficulty`].
     ///
+    #[cfg(test)]
     pub fn update_registration_prices_for_networks() {
+        Self::update_registration_prices_for(&Self::get_all_subnet_netuids());
+    }
+
+    pub(crate) fn update_registration_prices_for(netuids: &[NetUid]) {
         let current_block: u64 = Self::get_current_block_as_u64();
 
-        for (netuid, _) in NetworksAdded::<T>::iter() {
+        // Reset per-block registrations counter for the new block.
+        let _ = RegistrationsThisBlock::<T>::clear(u32::MAX, None);
+
+        for &netuid in netuids {
             // --- 1) Apply continuous per-block decay.
             let burn_u64: u64 = Self::get_burn(netuid).into();
             let min_burn_u64: u64 = Self::get_min_burn(netuid).into();
@@ -859,10 +867,7 @@ impl<T: Config> Pallet<T> {
                 Self::set_burn(netuid, TaoBalance::from(new_burn_u64));
             }
 
-            // --- 2) Reset per-block registrations counter for the new block.
-            Self::set_registrations_this_block(netuid, 0);
-
-            // --- 3) Root keeps interval-based admission, so reset that counter once per
+            // --- 2) Root keeps interval-based admission, so reset that counter once per
             // root tempo. Root never runs an epoch, so its `LastEpochBlock` anchor does not
             // advance and `should_run_epoch` cannot be used here: it would reset the counter
             // every block and leave the interval cap inert. A zero tempo resets every block.

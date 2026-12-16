@@ -107,6 +107,13 @@ pub fn emission_share_to_parts(share: U96F32) -> u64 {
         .saturating_to_num::<u64>()
 }
 
+/// Root proportion `weighted_root_tao / (weighted_root_tao + alpha_issuance)`.
+pub fn root_proportion_from_weighted(weighted_root_tao: U96F32, alpha_issuance: U96F32) -> U96F32 {
+    weighted_root_tao
+        .checked_div(weighted_root_tao.saturating_add(alpha_issuance))
+        .unwrap_or(U96F32::saturating_from_num(0))
+}
+
 /// Root's share of a subnet's emission: `V · x / (x + A)` with
 /// `x = root_tao · tao_weight` and `A` the subnet's alpha issuance. With the
 /// default validator share and the global `TaoWeight` this is root's
@@ -118,10 +125,7 @@ pub fn root_emission_share(
     root_tao: U96F32,
     alpha_issuance: U96F32,
 ) -> U96F32 {
-    let weighted_root_tao = root_tao.saturating_mul(tao_weight);
-    weighted_root_tao
-        .checked_div(weighted_root_tao.saturating_add(alpha_issuance))
-        .unwrap_or(U96F32::saturating_from_num(0))
+    root_proportion_from_weighted(root_tao.saturating_mul(tao_weight), alpha_issuance)
         .saturating_mul(validator)
 }
 
@@ -385,13 +389,31 @@ impl<T: Config> Pallet<T> {
         )
     }
 
+    pub(crate) fn root_emission_share_with(
+        default_validator: U96F32,
+        weighted_root_tao: U96F32,
+        alpha_issuance: AlphaBalance,
+        validator_cut: U96F32,
+    ) -> U96F32 {
+        root_proportion_from_weighted(
+            weighted_root_tao,
+            U96F32::saturating_from_num(alpha_issuance),
+        )
+        .saturating_mul(default_validator)
+        .min(validator_cut)
+    }
+
     /// Root's share of `netuid`'s emission this block: the baseline, capped at
     /// the validator slot, `min(V, r)`. Root is paid this off the top of the
     /// validator slot and alpha validators get `V − min(V, r)`; the cap only
     /// binds when the baseline has grown past `V` since the owner set it.
     pub fn get_root_emission_share(netuid: NetUid) -> U96F32 {
-        Self::baseline_root_emission_share(netuid)
-            .min(Self::get_float_subnet_validator_emission_cut(netuid))
+        Self::root_emission_share_with(
+            Self::emission_weight_to_fixed(Self::default_validator_emission()),
+            Self::weighted_root_tao(),
+            Self::get_alpha_issuance(netuid),
+            Self::get_float_subnet_validator_emission_cut(netuid),
+        )
     }
 
     /// Whether root's baseline share exceeds the validator slot, so alpha

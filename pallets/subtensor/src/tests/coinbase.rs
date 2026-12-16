@@ -5143,3 +5143,67 @@ fn root_parent_childkey_take_is_paid_from_root_pool_without_diluting_alpha() {
         assert!(total_rao_paid <= 2);
     });
 }
+
+#[test]
+fn test_zero_dividend_and_incentive_short_circuits_preserve_state() {
+    new_test_ext(1).execute_with(|| {
+        let owner_ck = U256::from(1);
+        let owner_hk = U256::from(100);
+        let child_hk = U256::from(101);
+        let netuid = add_dynamic_network(&owner_hk, &owner_ck);
+        register_ok_neuron(netuid, child_hk, U256::from(200), 0);
+        SubtensorModule::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &child_hk,
+            &U256::from(200),
+            netuid,
+            AlphaBalance::from(5_000),
+        );
+        ParentKeys::<Test>::insert(child_hk, netuid, vec![(u64::MAX / 2, owner_hk)]);
+
+        assert_eq!(
+            SubtensorModule::get_parent_child_dividends_distribution(
+                &child_hk,
+                netuid,
+                AlphaBalance::ZERO,
+            ),
+            vec![
+                (owner_hk, AlphaBalance::ZERO),
+                (child_hk, AlphaBalance::ZERO)
+            ]
+        );
+
+        let mut inc = BTreeMap::new();
+        let mut alpha_divs = BTreeMap::new();
+        let mut root_divs = BTreeMap::new();
+        for hk in [owner_hk, child_hk] {
+            inc.insert(hk, AlphaBalance::ZERO);
+            alpha_divs.insert(hk, U96F32::from_num(0.5));
+            root_divs.insert(hk, U96F32::from_num(0.5));
+        }
+        System::reset_events();
+        SubtensorModule::distribute_dividends_and_incentives(
+            netuid,
+            AlphaBalance::ZERO,
+            inc,
+            alpha_divs,
+            root_divs,
+        );
+        let events = System::events();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0].event,
+            RuntimeEvent::SubtensorModule(Event::StakerYieldSample {
+                netuid: ev_netuid,
+                paid,
+                ..
+            }) if ev_netuid == netuid && paid.is_zero()
+        ));
+        assert!(!TotalHotkeyAlphaLastEpoch::<Test>::contains_key(
+            owner_hk, netuid
+        ));
+        assert_eq!(
+            TotalHotkeyAlphaLastEpoch::<Test>::get(child_hk, netuid),
+            TotalHotkeyAlpha::<Test>::get(child_hk, netuid)
+        );
+    });
+}

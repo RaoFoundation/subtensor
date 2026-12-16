@@ -2454,3 +2454,26 @@ fn pow_controller_zero_half_life_and_root_exclusion() {
         assert_eq!(Difficulty::<Test>::get(NetUid::ROOT), 777);
     });
 }
+
+#[test]
+fn update_registration_prices_clears_block_counter_and_skips_false_rows() {
+    new_test_ext(10).execute_with(|| {
+        let active = NetUid::from(1);
+        let dissolved = NetUid::from(99);
+        add_network(active, 100, 0);
+        MinBurn::<Test>::insert(active, TaoBalance::from(1_000));
+        MaxBurn::<Test>::insert(active, TaoBalance::from(1_000_000));
+        BurnHalfLife::<Test>::insert(active, 100);
+        Burn::<Test>::insert(active, TaoBalance::from(500_000));
+        RegistrationsThisBlock::<Test>::insert(active, 2);
+
+        NetworksAdded::<Test>::insert(dissolved, false);
+        Burn::<Test>::insert(dissolved, TaoBalance::from(500_000));
+
+        SubtensorModule::update_registration_prices_for_networks();
+
+        assert_eq!(RegistrationsThisBlock::<Test>::iter().count(), 0);
+        assert!(Burn::<Test>::get(active) < TaoBalance::from(500_000));
+        assert_eq!(Burn::<Test>::get(dissolved), TaoBalance::from(500_000));
+    });
+}

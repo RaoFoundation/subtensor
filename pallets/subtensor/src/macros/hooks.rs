@@ -16,9 +16,11 @@ mod hooks {
         // 	* 'n': (BlockNumberFor<T>):
         // 		- The number of the block we are initializing.
         fn on_initialize(block_number: BlockNumberFor<T>) -> Weight {
-            let hotkey_swap_clean_up_weight = Self::clean_up_hotkey_swap_records(block_number);
+            let all_netuids = Self::get_all_subnet_netuids();
+            let hotkey_swap_clean_up_weight =
+                Self::clean_up_hotkey_swap_records_for(block_number, &all_netuids);
 
-            let block_step_result = Self::block_step();
+            let block_step_result = Self::block_step_for(&all_netuids);
             // Advance the paged beta-index sweep right after the block step (deposit
             // queue drained), charging its bounded page into the hook weight.
             let beta_index_sweep_weight = Self::advance_beta_index_sweep_weight();
@@ -384,15 +386,21 @@ mod hooks {
     impl<T: Config> Pallet<T> {
         // This function is to clean up the old hotkey swap records
         // It just clean up for one subnet at a time, according to the block number
+        #[cfg(test)]
         pub(crate) fn clean_up_hotkey_swap_records(block_number: BlockNumberFor<T>) -> Weight {
+            Self::clean_up_hotkey_swap_records_for(block_number, &Self::get_all_subnet_netuids())
+        }
+
+        fn clean_up_hotkey_swap_records_for(
+            block_number: BlockNumberFor<T>,
+            netuids: &[NetUid],
+        ) -> Weight {
             let mut weight = Weight::from_parts(0, 0);
             let hotkey_swap_on_subnet_interval = T::HotkeySwapOnSubnetInterval::get();
             let block_number: u64 = TryInto::try_into(block_number)
                 .ok()
                 .expect("blockchain will not exceed 2^64 blocks; QED.");
             weight.saturating_accrue(T::DbWeight::get().reads(2_u64));
-
-            let netuids = Self::get_all_subnet_netuids();
             weight.saturating_accrue(T::DbWeight::get().reads(netuids.len() as u64));
 
             if let Some(slot) = block_number.checked_rem(hotkey_swap_on_subnet_interval) {
