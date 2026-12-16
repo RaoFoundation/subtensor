@@ -619,6 +619,11 @@ class Client:
         genesis hash. Pass the returned proof to submit_signature(), which
         rechecks finalized authority and runtime versions under normal policy.
         Existing hardware/extension apps require explicit support for this format.
+
+        Optional ``nonce`` and ``era_start``/``era_start_hash`` pin the request,
+        e.g. to prepare a Shield carrier at ``N`` and its inner extrinsic at
+        ``N + 1`` in one era. A nonce ahead of the current one is accepted only
+        for fixed-key accounts, and it is not reserved.
         """
         composed = call if hasattr(call, "data") else await self._substrate.compose(call)
         return await self._substrate.prepare_mldsa(composed, descriptor=descriptor, **kwargs)

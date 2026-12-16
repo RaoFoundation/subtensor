@@ -1906,26 +1906,55 @@ class SubstrateConnection:
         *,
         descriptor: bytes,
         era=None,
+        nonce: Optional[int] = None,
         tip=0,
         tip_asset_id=None,
         metadata_hash=None,
     ):
-        """Prepare a full-payload versioned request for a post-quantum-capable signer."""
+        """Prepare a full-payload versioned request for a post-quantum-capable signer.
+
+        ``nonce`` pins the request's nonce instead of taking the account's next
+        index. Only fixed-key (stateless) accounts accept a nonce other than the
+        current one, such as ``N + 1`` for a Shield inner extrinsic whose
+        carrier is signed at ``N``; a rotating account's inner proof also needs
+        the next key generation, which a descriptor cannot authorize. The
+        nonce is not reserved: another submission from the account can consume
+        it before this request is attached.
+        """
         from ..mldsa_signing import prepare_mldsa_extrinsic
         from ..sp_core import Keypair
 
         public = Keypair.from_hashed_descriptor(bytes(descriptor))
         if public.crypto_type not in PQ_CRYPTO_TYPES:
             raise ValueError("offline post-quantum preparation requires a post-quantum descriptor")
+        if nonce is not None and (
+            isinstance(nonce, bool) or not isinstance(nonce, int) or nonce < 0
+        ):
+            raise ValueError("nonce must be a non-negative integer")
         if is_stateless_pq(public):
             snapshot = await self._hashed_snapshot_at(
                 public, await self.get_chain_finalised_head(), call=call
             )
+            if nonce is not None and nonce < snapshot.nonce:
+                raise ValueError(
+                    f"nonce {nonce} has already been consumed; the account's "
+                    f"finalized nonce is {snapshot.nonce}"
+                )
             snapshot = replace(
-                snapshot, nonce=await self._nonces.next_for(public.ss58_address, use_cache=False)
+                snapshot,
+                nonce=(
+                    nonce
+                    if nonce is not None
+                    else await self._nonces.next_for(public.ss58_address, use_cache=False)
+                ),
             )
         else:
             snapshot = await self.prepare_hashed_snapshot(public, call=call)
+            if nonce is not None and nonce != snapshot.nonce:
+                raise ValueError(
+                    "a rotating post-quantum account signs only at its current on-chain "
+                    f"nonce {snapshot.nonce}"
+                )
         codec = await self._runtimes.codec_at(snapshot.block_hash)
         era, era_block_hash = (
             await self._normalize_era_at(era, snapshot.block_hash, codec)
