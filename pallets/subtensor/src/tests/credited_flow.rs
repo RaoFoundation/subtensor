@@ -124,36 +124,98 @@ fn gamma_burn_and_short_proceeds_are_immediate() {
         assert_eq!(mass(n), 0.0);
     });
 }
+
+fn gate_subnets() -> [NetUid; 3] {
+    let nets = [11, 12, 13].map(NetUid::from);
+    for (net, price) in nets.into_iter().zip([1, 2, 4]) {
+        NetworksAdded::<Test>::insert(net, true);
+        SubnetMechanism::<Test>::insert(net, 1);
+        SubnetMovingPrice::<Test>::insert(net, I96F32::from_num(price));
+    }
+    System::set_block_number(1);
+    SubtensorModule::set_emission_bar_rank(2);
+    nets
+}
+
 #[test]
-fn disabled_parity_signed_gate_and_tied_price_weights() {
+fn disabled_and_matching_flow_ranks_reproduce_price_emissions() {
     new_test_ext(1).execute_with(|| {
-        let a = NetUid::from(11);
-        let b = NetUid::from(12);
-        let c = NetUid::from(13);
-        let nets = [a, b, c];
-        for (n, p) in [(a, 1), (b, 2), (c, 3)] {
-            NetworksAdded::<Test>::insert(n, true);
-            SubnetMechanism::<Test>::insert(n, 1);
-            SubnetMovingPrice::<Test>::insert(n, I96F32::from_num(p));
-        }
+        let nets @ [low, mid, high] = gate_subnets();
         let emit = || SubtensorModule::get_subnet_block_emissions(&nets, U96F32::from_num(1000));
-        let before = emit();
+        let price = emit();
+        let bar = EmissionGateBar::<Test>::get();
+        assert_eq!(bar, U64F64::from_num(2) / U64F64::from_num(7));
         SubtensorModule::start_flow();
-        SubtensorModule::flow_out(c, 100.into());
-        assert_eq!(emit(), before);
-        SubtensorModule::flow_in(c, 100.into());
+        SubtensorModule::flow_out(high, 100.into());
+        assert_eq!(emit(), price);
+
+        // Entirely negative, unevenly spaced flows in price order.
+        SubtensorModule::flow_out(mid, 101.into());
+        SubtensorModule::flow_out(low, 10000.into());
         FlowGateEnabled::<Test>::put(true);
         EmissionGateBar::<Test>::kill();
-        assert_eq!(
-            SubtensorModule::get_shares(&nets),
-            SubtensorModule::get_shares_price_ema(&nets)
-        );
-        SubtensorModule::flow_out(c, 100.into());
-        SubtensorModule::flow_in(a, 100.into());
-        SubtensorModule::flow_in(b, 100.into());
-        let shares = SubtensorModule::get_shares(&nets);
-        assert_eq!(shares[&c], U64F64::default());
-        assert!((shares[&a].to_num::<f64>() - 1.0 / 3.0).abs() < 0.00001);
+        assert_eq!(emit(), price);
+        assert_eq!(EmissionGateBar::<Test>::get(), bar);
+    });
+}
+
+#[test]
+fn flow_reverses_rank_but_keeps_each_subnets_own_price_weight() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [low, mid, high] = gate_subnets();
+        let price = SubtensorModule::get_shares(&nets);
+        SubtensorModule::start_flow();
+        SubtensorModule::flow_in(low, 1.into());
+        // The largest net inflow is still unmatured, so high ranks last.
+        SubtensorModule::flow_buy(high, &U256::from(23), 1000.into());
+        SubtensorModule::flow_out(high, 1.into());
+        FlowGateEnabled::<Test>::put(true);
+        let flow = SubtensorModule::get_shares(&nets);
+        assert!(flow[&low] > price[&low]);
+        assert!(flow[&high] < price[&high]);
+        // At h=3 the price slots 4:2:1 pass 8/9, 1/2, 1/9 respectively.
+        // Apply those factors to 1:2:4 and renormalize.
+        for (net, expected) in [(low, 8.0 / 21.0), (mid, 9.0 / 21.0), (high, 4.0 / 21.0)] {
+            assert!((flow[&net].to_num::<f64>() - expected).abs() < 1e-6);
+        }
+    });
+}
+
+#[test]
+fn tied_and_zero_flows_rank_by_ascending_netuid() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [low, mid, high] = gate_subnets();
+        SubtensorModule::start_flow();
+        FlowGateEnabled::<Test>::put(true);
+        let tied = SubtensorModule::get_shares(&[high, mid, low]);
+        assert!(tied[&low] > tied[&high]);
+        for net in nets {
+            SubtensorModule::flow_out(net, 10.into());
+        }
+        assert_eq!(SubtensorModule::get_shares(&nets), tied);
+        SubtensorModule::flow_in(low, 2.into());
+        SubtensorModule::flow_in(mid, 1.into());
+        assert_eq!(SubtensorModule::get_shares(&nets), tied);
+    });
+}
+
+#[test]
+fn flow_ranks_use_the_same_quantile_bar_and_refresh_interval() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [_, _, high] = gate_subnets();
+        SubtensorModule::set_emission_bar_rank(0);
+        SubtensorModule::set_emission_bar_quantile(U64F64::from_num(0.75));
+        FlowGateEnabled::<Test>::put(true);
+        SubtensorModule::get_shares(&nets);
+        let bar = EmissionGateBar::<Test>::get();
+        assert_eq!(bar, U64F64::from_num(2) / U64F64::from_num(7));
+        SubnetMovingPrice::<Test>::insert(high, I96F32::from_num(13));
+        System::set_block_number(359);
+        SubtensorModule::get_shares(&nets);
+        assert_eq!(EmissionGateBar::<Test>::get(), bar);
+        System::set_block_number(360);
+        SubtensorModule::get_shares(&nets);
+        assert_eq!(EmissionGateBar::<Test>::get(), U64F64::from_num(0.8125));
     });
 }
 
