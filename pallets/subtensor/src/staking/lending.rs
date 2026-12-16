@@ -784,6 +784,9 @@ pub trait LendingInterface<AccountId> {
     /// hotkey stays on the list of staking hotkeys of `coldkey`, also with no stake left
     /// on it, so that a coldkey swap counts it among the hotkeys it moves. Read-only.
     fn uses_staking_hotkey(coldkey: &AccountId, hotkey: &AccountId) -> bool;
+    /// Alpha currently held outside `TotalAlphaStaked` by open longs (collateral plus
+    /// lifted alpha) per subnet, together with the storage reads spent counting it.
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64);
     /// The root stake of `coldkey` on `hotkey` that open shorts hold locked as their
     /// collateral, in rao: it stays staked and earns, and cannot leave the position.
     fn root_stake_locked(coldkey: &AccountId, hotkey: &AccountId) -> u64;
@@ -825,6 +828,10 @@ impl<AccountId> LendingInterface<AccountId> for () {
 
     fn uses_staking_hotkey(_coldkey: &AccountId, _hotkey: &AccountId) -> bool {
         false
+    }
+
+    fn alpha_held_per_subnet() -> (alloc::collections::BTreeMap<NetUid, u128>, u64) {
+        (alloc::collections::BTreeMap::new(), 0)
     }
 
     fn root_stake_locked(_coldkey: &AccountId, _hotkey: &AccountId) -> u64 {

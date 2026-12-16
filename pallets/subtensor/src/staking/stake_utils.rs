@@ -1151,6 +1151,9 @@ impl<T: Config> Pallet<T> {
         netuid: NetUid,
         fee: AlphaBalance,
     ) -> Result<TaoBalance, DispatchError> {
+        if fee.is_zero() {
+            return Ok(TaoBalance::ZERO);
+        }
         match T::AuthorshipProvider::author() {
             Some(block_author) => {
                 let fee_swap = Self::swap_alpha_for_tao(
@@ -1159,11 +1162,14 @@ impl<T: Config> Pallet<T> {
                     T::SwapInterface::min_price::<TaoBalance>(),
                     true,
                 )?;
-                Self::transfer_tao_from_subnet(
-                    netuid,
-                    &block_author,
-                    fee_swap.amount_paid_out.into(),
-                )?;
+                Self::burn_subnet_alpha(netuid, fee.saturating_sub(fee_swap.amount_paid_in));
+                if !fee_swap.amount_paid_out.is_zero() {
+                    Self::transfer_tao_from_subnet(
+                        netuid,
+                        &block_author,
+                        fee_swap.amount_paid_out.into(),
+                    )?;
+                }
                 Ok(fee_swap.amount_paid_out)
             }
             None => {

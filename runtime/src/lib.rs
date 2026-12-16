@@ -2256,6 +2256,8 @@ type Migrations = (
     pallet_subtensor::migrations::migrate_resync_basket_sell_cap_v3::resync_basket_sell_cap_v3::Migration<
         Runtime,
     >,
+    // One-shot reconciliation of SubnetAlphaOut against live alpha claims plus AlphaBurned.
+    pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::Migration<Runtime>,
 );
 
 // Unchecked extrinsic type as expected by this runtime.

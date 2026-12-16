@@ -3,6 +3,7 @@ use crate::coinbase::tao::CreditOf;
 use alloc::collections::{BTreeMap, BTreeSet};
 use frame_support::traits::Imbalance;
 use safe_math::*;
+use sp_core::U256;
 use substrate_fixed::types::{U64F64, U96F32};
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
@@ -26,6 +27,48 @@ struct DividendSlice<AccountId> {
     root: U96F32,
     root_take: U96F32,
     total: U96F32,
+}
+
+/// Apportion `budget` across `shares` by largest remainder in `U256`
+/// (tie-break: larger share, then index). Zero shares get zero; outputs sum to `budget`
+/// whenever `sum(shares) > 0`.
+fn apportion_largest_remainder(shares: &[u128], budget: u64) -> Vec<AlphaBalance> {
+    let mut payouts = alloc::vec![AlphaBalance::ZERO; shares.len()];
+    let total = shares
+        .iter()
+        .fold(U256::zero(), |sum, &s| sum.saturating_add(U256::from(s)));
+    if total.is_zero() || budget == 0 {
+        return payouts;
+    }
+    let budget_u256 = U256::from(budget);
+    let mut remainders = Vec::with_capacity(shares.len());
+    let mut allocated = 0u64;
+    for (idx, &share) in shares.iter().enumerate() {
+        if share == 0 {
+            continue;
+        }
+        let (quotient, rem) = U256::from(share).saturating_mul(budget_u256).div_mod(total);
+        let q = quotient.low_u64();
+        if let Some(cell) = payouts.get_mut(idx) {
+            *cell = AlphaBalance::from(q);
+        }
+        allocated = allocated.saturating_add(q);
+        if !rem.is_zero() {
+            remainders.push((idx, rem, share));
+        }
+    }
+    let leftover = usize::try_from(budget.saturating_sub(allocated)).unwrap_or(remainders.len());
+    if leftover > 0 {
+        remainders.sort_unstable_by_key(|&(idx, rem, share)| {
+            (core::cmp::Reverse(rem), core::cmp::Reverse(share), idx)
+        });
+        for (idx, _, _) in remainders.into_iter().take(leftover) {
+            if let Some(cell) = payouts.get_mut(idx) {
+                *cell = cell.saturating_add(AlphaBalance::from(1u64));
+            }
+        }
+    }
+    payouts
 }
 
 impl<T: Config> Pallet<T> {
@@ -330,37 +373,36 @@ impl<T: Config> Pallet<T> {
             // Get alpha_out for this block.
             let alpha_out_i: U96F32 = *alpha_out.get(netuid_i).unwrap_or(&asfloat!(0));
 
-            let alpha_created: AlphaBalance = AlphaBalance::from(tou64!(alpha_out_i));
+            // Apportion whole rao across `[burn, recycle, owner, validator, miner, gamma]` so
+            // minted alpha equals the exact sum of routed shares.
+            let [burn_w, recycle_w, owner_w, validator_w, miner_w] =
+                Self::get_subnet_emission_weights(*netuid_i);
+            let gamma_w = SubnetGammaEmission::<T>::get(*netuid_i)
+                .iter()
+                .fold(0u64, |total, (_, share)| total.saturating_add(*share));
+            let shares =
+                [burn_w, recycle_w, owner_w, validator_w, miner_w, gamma_w].map(u128::from);
+            let payouts = apportion_largest_remainder(&shares, tou64!(alpha_out_i));
+            let alpha_created = payouts
+                .iter()
+                .fold(AlphaBalance::ZERO, |sum, &x| sum.saturating_add(x));
+            let [
+                burn_alpha,
+                recycle_alpha,
+                owner_cut_alpha,
+                total_validator_alpha,
+                pending_server_alpha,
+                gamma_alpha,
+            ]: [AlphaBalance; 6] = payouts.try_into().unwrap_or_default();
             SubnetAlphaOutEmission::<T>::insert(*netuid_i, alpha_created);
 
-            // Mint and resolve outstanding alpha
             Self::resolve_to_alpha_out(Self::mint_alpha(*netuid_i, alpha_created));
-
-            // Every share below is a fraction of the *total* alpha_out, read from the
-            // subnet's emission weight vector `[burn, recycle, owner, validator, miner]`.
-            // Burn destroys alpha (counts toward issuance); recycle removes it from
-            // SubnetAlphaOut and TotalAlphaIssuance.
-            let weights = Self::get_subnet_emission_weights(*netuid_i);
-            let share = |index: EmissionIndex| -> U96F32 {
-                alpha_out_i.saturating_mul(Self::emission_weight_to_fixed(
-                    weights.get(index.position()).copied().unwrap_or(0),
-                ))
-            };
-
-            let burn_alpha = share(EmissionIndex::Burn);
-            if burn_alpha > asfloat!(0) {
-                Self::burn_subnet_alpha(*netuid_i, AlphaBalance::from(tou64!(burn_alpha)));
-            }
-            let recycle_alpha = share(EmissionIndex::Recycle);
-            if recycle_alpha > asfloat!(0) {
-                Self::recycle_subnet_alpha(*netuid_i, AlphaBalance::from(tou64!(recycle_alpha)));
-            }
+            Self::burn_subnet_alpha(*netuid_i, burn_alpha);
+            Self::recycle_subnet_alpha(*netuid_i, recycle_alpha);
 
             // Owner cut: slot 2, zero means disabled.
-            let owner_cut_i = share(EmissionIndex::Owner);
-            log::debug!("owner_cut_i: {owner_cut_i:?}");
-            if owner_cut_i > asfloat!(0) {
-                let owner_cut_alpha: AlphaBalance = tou64!(owner_cut_i).into();
+            log::debug!("owner_cut_alpha: {owner_cut_alpha:?}");
+            if !owner_cut_alpha.is_zero() {
                 PendingOwnerCut::<T>::mutate(*netuid_i, |total| {
                     *total = total.saturating_add(owner_cut_alpha);
                 });
@@ -369,45 +411,37 @@ impl<T: Config> Pallet<T> {
                 });
             }
 
-            // Validator slot: exactly what validator dividends draw from, before the root
-            // carve-out. Miner slot: exactly what miner incentive draws from.
-            let total_validator_alpha = share(EmissionIndex::Validator);
-            let pending_server_alpha = share(EmissionIndex::Miner);
             log::debug!("total_validator_alpha: {total_validator_alpha:?}");
             log::debug!("pending_server_alpha: {pending_server_alpha:?}");
 
-            // Root is paid off the top of the validator slot: its baseline share of the
-            // emission (default validator share × root proportion with the global
-            // `TaoWeight`, recomputed from live state every block), capped at the whole
-            // slot. This is what a subnet on the default split pays root, independent of
-            // the validator share the owner chose.
-            let root_share = Self::get_root_emission_share(*netuid_i);
-            log::debug!("root_share: {root_share:?}");
-            let root_alpha: U96F32 = alpha_out_i
-                .saturating_mul(root_share)
-                .min(total_validator_alpha);
+            // Root takes its baseline share off the top of the validator slot, capped at the
+            // whole slot; any sub-rao remainder stays with local alpha validators.
+            let baseline_root = Self::baseline_root_emission_share(*netuid_i);
+            let root_alpha = if validator_w
+                <= crate::subnets::emission_weights::emission_share_to_parts(baseline_root)
+            {
+                total_validator_alpha
+            } else {
+                AlphaBalance::from(tou64!(alpha_out_i.saturating_mul(baseline_root)))
+                    .min(total_validator_alpha)
+            };
             log::debug!("root_alpha: {root_alpha:?}");
             let pending_validator_alpha = total_validator_alpha.saturating_sub(root_alpha);
             log::debug!("pending_validator_alpha: {pending_validator_alpha:?}");
 
             // Accumulate the server alpha emission.
             PendingServerEmission::<T>::mutate(*netuid_i, |total| {
-                *total = total.saturating_add(tou64!(pending_server_alpha).into());
+                *total = total.saturating_add(pending_server_alpha);
             });
             // Accumulate the gamma shares together, allotted and converted at the subnet's epoch.
-            let gamma_share = SubnetGammaEmission::<T>::get(*netuid_i)
-                .iter()
-                .fold(0u64, |total, (_, share)| total.saturating_add(*share));
-            if gamma_share > 0 {
-                let gamma_alpha =
-                    alpha_out_i.saturating_mul(Self::emission_weight_to_fixed(gamma_share));
+            if !gamma_alpha.is_zero() {
                 PendingGammaEmission::<T>::mutate(*netuid_i, |total| {
-                    *total = total.saturating_add(tou64!(gamma_alpha).into());
+                    *total = total.saturating_add(gamma_alpha);
                 });
             }
             // Accumulate the validator alpha emission.
             PendingValidatorEmission::<T>::mutate(*netuid_i, |total| {
-                *total = total.saturating_add(tou64!(pending_validator_alpha).into());
+                *total = total.saturating_add(pending_validator_alpha);
             });
             // Peak TotalAlphaStaked over the tempo for the measured-yield denominator.
             Self::track_staker_yield_stake_peak(*netuid_i);
@@ -415,11 +449,11 @@ impl<T: Config> Pallet<T> {
             if root_sell_flag {
                 // Only accumulate root alpha divs if root sell is allowed.
                 PendingRootAlphaDivs::<T>::mutate(*netuid_i, |total| {
-                    *total = total.saturating_add(tou64!(root_alpha).into());
+                    *total = total.saturating_add(root_alpha);
                 });
             } else {
                 // If we are not selling the root alpha, we should recycle it.
-                Self::recycle_subnet_alpha(*netuid_i, AlphaBalance::from(tou64!(root_alpha)));
+                Self::recycle_subnet_alpha(*netuid_i, root_alpha);
             }
         }
     }
@@ -672,6 +706,8 @@ impl<T: Config> Pallet<T> {
 
             // Auto-lock owner's cut
             Self::auto_lock_owner_cut(netuid, retained_cut);
+        } else {
+            Self::recycle_subnet_alpha(netuid, owner_cut);
         }
 
         // Distribute mining incentives.
@@ -755,30 +791,30 @@ impl<T: Config> Pallet<T> {
             .unwrap_or_else(|| U96F32::saturating_from_num(0));
         MinerBurned::<T>::insert(netuid, withheld_proportion);
 
-        // Distribute alpha divs. Split take vs nominators first so nominator
-        // shares can never be floor-captured into owner collateral. Full
-        // dividend emission still drives release rate / earned; only the
-        // validator take is capturable.
+        // Split validator take vs delegator/root remainder with `remainder = total - floor(take)`.
+        let split_dividend_take = |hotkey: &T::AccountId, owner: &T::AccountId, divs: U96F32| {
+            let total: AlphaBalance = tou64!(divs).into();
+            let take: AlphaBalance =
+                tou64!(Self::get_hotkey_take_float(hotkey).saturating_mul(divs)).into();
+            let captured = Self::settle_miner_collateral(netuid, hotkey, owner, total, take);
+            (take.saturating_sub(captured), total.saturating_sub(take))
+        };
+
+        // Distribute alpha divs. Full dividend drives collateral release; only validator
+        // take is capturable.
         let _ = AlphaDividendsPerSubnet::<T>::clear_prefix(netuid, u32::MAX, None);
         // Measured staker yield: sum nominator alpha after take (what staked
         // alpha holders receive). Peak stake over the tempo is the denominator.
         let mut staker_alpha_paid = AlphaBalance::ZERO;
         for (hotkey, alpha_divs) in alpha_dividends {
             let owner: T::AccountId = Owner::<T>::get(&hotkey);
-            let total: AlphaBalance = tou64!(alpha_divs).into();
-            let alpha_take: U96F32 =
-                Self::get_hotkey_take_float(&hotkey).saturating_mul(alpha_divs);
-            let nominator_divs: U96F32 = alpha_divs.saturating_sub(alpha_take);
-            let take: AlphaBalance = tou64!(alpha_take).into();
-            let captured = Self::settle_miner_collateral(netuid, &hotkey, &owner, total, take);
-            let liquid_take = take.saturating_sub(captured);
+            let (liquid_take, nominator_alpha) = split_dividend_take(&hotkey, &owner, alpha_divs);
             if !liquid_take.is_zero() {
                 log::debug!("hotkey: {hotkey:?} alpha_take: {liquid_take:?}");
                 Self::credit_epoch_owner_emission(&hotkey, &owner, netuid, liquid_take);
             }
-            let nominator_alpha: AlphaBalance = tou64!(nominator_divs).into();
             if !nominator_alpha.is_zero() {
-                log::debug!("hotkey: {hotkey:?} alpha_divs: {nominator_divs:?}");
+                log::debug!("hotkey: {hotkey:?} alpha_divs: {nominator_alpha:?}");
                 staker_alpha_paid = staker_alpha_paid.saturating_add(nominator_alpha);
                 if Self::hotkey_share_pool_has_members(&hotkey, netuid) {
                     // The beta escrow can hold shares in this pool: its part of the credit
@@ -810,19 +846,12 @@ impl<T: Config> Pallet<T> {
         }
         Self::record_staker_yield_sample(netuid, staker_alpha_paid);
 
-        // Distribute root alpha divs. Same ownership rule: full root emission
-        // for release/earned; only validator take is capturable.
+        // Distribute root alpha divs.
         let _ = RootAlphaDividendsPerSubnet::<T>::clear_prefix(netuid, u32::MAX, None);
-
         for (hotkey, root_alpha) in root_alpha_dividends {
             let owner: T::AccountId = Owner::<T>::get(&hotkey);
-            let total: AlphaBalance = tou64!(root_alpha).into();
-            let alpha_take: U96F32 =
-                Self::get_hotkey_take_float(&hotkey).saturating_mul(root_alpha);
-            let root_claimable: U96F32 = root_alpha.saturating_sub(alpha_take);
-            let take: AlphaBalance = tou64!(alpha_take).into();
-            let captured = Self::settle_miner_collateral(netuid, &hotkey, &owner, total, take);
-            let liquid_take = take.saturating_sub(captured);
+            let (liquid_take, root_claimable_alpha) =
+                split_dividend_take(&hotkey, &owner, root_alpha);
             if !liquid_take.is_zero() {
                 log::debug!("hotkey: {hotkey:?} alpha_take: {liquid_take:?}");
                 Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
@@ -833,7 +862,6 @@ impl<T: Config> Pallet<T> {
                 );
             }
 
-            let root_claimable_alpha: AlphaBalance = tou64!(root_claimable).into();
             if !root_claimable_alpha.is_zero() {
                 // Queue the validator's root dividend for its beta basket. The deposit
                 // itself (share mint priced against the fund's full NAV — one AMM quote
@@ -858,16 +886,14 @@ impl<T: Config> Pallet<T> {
         BTreeMap<T::AccountId, AlphaBalance>,
         BTreeMap<T::AccountId, U96F32>,
         BTreeMap<T::AccountId, U96F32>,
-        bool,
-        bool,
-        bool,
+        AlphaBalance,
     ) {
         let zero = asfloat!(0.0);
         let skip_zero_dividends = Self::get_epoch_consensus(netuid) == EpochConsensus::Null;
         let mut incentives: BTreeMap<T::AccountId, AlphaBalance> = BTreeMap::new();
         let mut units: BTreeMap<T::AccountId, [U96F32; 3]> = BTreeMap::new();
-        let mut total_alpha = zero;
-        let mut total_root = zero;
+        let mut ck_burn_alpha = zero;
+        let mut ck_burn_root = zero;
 
         for (hotkey, incentive, dividend) in hotkey_emission {
             incentives
@@ -877,53 +903,61 @@ impl<T: Config> Pallet<T> {
             if skip_zero_dividends && dividend.is_zero() {
                 continue;
             }
-            for s in Self::split_parent_child_dividends(&hotkey, netuid, dividend, tao_weight) {
+            let (slices, burn_alpha, burn_root) =
+                Self::split_parent_child_dividends(&hotkey, netuid, dividend, tao_weight);
+            ck_burn_alpha = ck_burn_alpha.saturating_add(burn_alpha);
+            ck_burn_root = ck_burn_root.saturating_add(burn_root);
+            for s in slices {
                 let entry = units.entry(s.recipient).or_insert([zero; 3]);
                 entry[0] = entry[0].saturating_add(s.alpha);
                 entry[1] = entry[1].saturating_add(s.root);
                 entry[2] = entry[2].saturating_add(s.root_take);
-                total_alpha = total_alpha.saturating_add(s.alpha);
-                total_root = total_root
-                    .saturating_add(s.root)
-                    .saturating_add(s.root_take);
             }
         }
 
+        let mut alpha_shares: Vec<u128> = Vec::with_capacity(units.len().saturating_add(1));
+        for [alpha_u, _, _] in units.values() {
+            alpha_shares.push(alpha_u.to_bits());
+        }
+        alpha_shares.push(ck_burn_alpha.to_bits());
+        let alpha_payouts =
+            apportion_largest_remainder(&alpha_shares, pending_validator_alpha.to_u64());
+
+        let mut root_shares: Vec<u128> =
+            Vec::with_capacity(units.len().saturating_mul(2).saturating_add(1));
+        for [_, root_u, take_u] in units.values() {
+            root_shares.push(root_u.to_bits());
+            root_shares.push(take_u.to_bits());
+        }
+        root_shares.push(ck_burn_root.to_bits());
+        let root_payouts = apportion_largest_remainder(&root_shares, pending_root_alpha.to_u64());
+
+        // Subtract recipient payouts from funded budgets; the residual is the exact
+        // amount to recycle (childkey burn plus any budget with no eligible recipient).
         let mut prop_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
         let mut root_alpha_dividends: BTreeMap<T::AccountId, U96F32> = BTreeMap::new();
-        let mut alpha_paid = false;
-        let mut root_paid = false;
-        for (hotkey, [alpha_u, root_u, take_u]) in units {
-            let alpha_payout = asfloat!(pending_validator_alpha)
-                .saturating_mul(alpha_u.checked_div(total_alpha).unwrap_or(zero));
-            if alpha_payout.saturating_to_num::<u64>() > 0 {
-                alpha_paid = true;
+        let mut unallocated_alpha = pending_validator_alpha;
+        let mut unallocated_root = pending_root_alpha;
+        for ((hotkey, _), (alpha_rao, root_pair)) in units
+            .into_iter()
+            .zip(alpha_payouts.into_iter().zip(root_payouts.chunks_exact(2)))
+        {
+            if let [root_rao, take_rao] = *root_pair {
+                unallocated_alpha = unallocated_alpha.saturating_sub(alpha_rao);
+                unallocated_root = unallocated_root
+                    .saturating_sub(root_rao)
+                    .saturating_sub(take_rao);
+                prop_alpha_dividends
+                    .insert(hotkey.clone(), asfloat!(alpha_rao.saturating_add(take_rao)));
+                root_alpha_dividends.insert(hotkey, asfloat!(root_rao));
             }
-            let root_payout = asfloat!(pending_root_alpha)
-                .saturating_mul(root_u.checked_div(total_root).unwrap_or(zero));
-            // Root-earned childkey take is priced strictly from `pending_root_alpha` and
-            // floored to whole rao before merging onto the child's subnet-alpha payout path,
-            // preserving exact per-pool conservation without creating non-root baskets.
-            let take_rao = asfloat!(pending_root_alpha)
-                .saturating_mul(take_u.checked_div(total_root).unwrap_or(zero))
-                .saturating_to_num::<u64>();
-            if root_payout.saturating_to_num::<u64>() > 0 || take_rao > 0 {
-                root_paid = true;
-            }
-            prop_alpha_dividends.insert(
-                hotkey.clone(),
-                alpha_payout.saturating_add(asfloat!(take_rao)),
-            );
-            root_alpha_dividends.insert(hotkey, root_payout);
         }
 
         (
             incentives,
             prop_alpha_dividends,
             root_alpha_dividends,
-            total_alpha == zero && total_root != zero,
-            alpha_paid,
-            root_paid,
+            unallocated_alpha.saturating_add(unallocated_root),
         )
     }
 
@@ -940,7 +974,7 @@ impl<T: Config> Pallet<T> {
             BTreeMap<T::AccountId, U96F32>,
         ),
     ) {
-        let (incentives, alpha_dividends, root_alpha_dividends, _, _, _) =
+        let (incentives, alpha_dividends, root_alpha_dividends, _) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 pending_root_alpha,
@@ -963,22 +997,14 @@ impl<T: Config> Pallet<T> {
         );
 
         let tao_weight = Self::get_tao_weight();
-
-        // Run the epoch, using the alpha going to both the servers and the validators.
-        let hotkey_emission: Vec<(T::AccountId, AlphaBalance, AlphaBalance)> =
-            Self::epoch_with_mechanism_budgets(
-                netuid,
-                pending_server_alpha,
-                pending_validator_alpha,
-                pending_root_alpha,
-            );
+        let hotkey_emission = Self::epoch_with_mechanism_budgets(
+            netuid,
+            pending_server_alpha,
+            pending_validator_alpha,
+            pending_root_alpha,
+        );
         log::debug!("hotkey_emission: {hotkey_emission:?}");
 
-        // Compute the pending validator alpha.
-        // This is the total alpha being injected,
-        // minus the the alpha for the miners, (50%)
-        // and minus the alpha swapped for TAO (pending_swapped).
-        // Important! If the incentives are 0, then Validators get 100% of the alpha.
         let incentive_sum = hotkey_emission
             .iter()
             .fold(AlphaBalance::default(), |acc, (_, incentive, _)| {
@@ -986,54 +1012,25 @@ impl<T: Config> Pallet<T> {
             });
         log::debug!("incentive_sum: {incentive_sum:?}");
 
-        let validator_alpha = if !incentive_sum.is_zero() {
-            pending_validator_alpha
-        } else {
-            // If the incentive is 0, then Alpha Validators get both the server and validator alpha.
-            pending_validator_alpha.saturating_add(pending_server_alpha)
-        };
-        let root_alpha = pending_root_alpha;
-        let owner_cut = pending_owner_cut;
+        // Any local budget not paid out as miner incentives goes to local alpha validators
+        // (or is recycled below if none qualify).
+        let validator_alpha = pending_server_alpha
+            .saturating_add(pending_validator_alpha)
+            .saturating_sub(incentive_sum);
 
-        let (incentives, alpha_dividends, root_alpha_dividends, root_only, alpha_paid, root_paid) =
+        let (incentives, alpha_dividends, root_alpha_dividends, unallocated) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
-                root_alpha,
+                pending_root_alpha,
                 validator_alpha,
                 hotkey_emission,
                 tao_weight,
             );
-
-        // Recycle local validator budget that still has no recipient.
-        //
-        // `alpha_paid` covers dividend payouts. Null's (and the shared) no-validator
-        // fallback redirects that same local budget into miner incentives, so the
-        // surplus of `incentive_sum` above the pure mining budget already assigns
-        // `pending_validator_alpha` and must not be recycled again.
-        // `root_only` implies `!alpha_paid` and no such redirect, so it recycles once.
-        let local_paid_via_incentives = incentive_sum.saturating_sub(pending_server_alpha);
-        let unassigned_validator_alpha = if root_only {
-            validator_alpha
-        } else if !alpha_paid {
-            validator_alpha.saturating_sub(local_paid_via_incentives.min(pending_validator_alpha))
-        } else {
-            AlphaBalance::ZERO
-        };
-        if !unassigned_validator_alpha.is_zero() {
-            Self::recycle_subnet_alpha(netuid, unassigned_validator_alpha);
-        }
-
-        // If no dividend earner qualifies for root dividends (none is registered on the
-        // root network, or eligible root-weighted slices are all zero), the whole root
-        // allocation is unassignable: recycle it instead of leaving it counted in
-        // `SubnetAlphaOut` with no owner.
-        if !root_alpha.is_zero() && !root_paid {
-            Self::recycle_subnet_alpha(netuid, root_alpha);
-        }
+        Self::recycle_subnet_alpha(netuid, unallocated);
 
         Self::distribute_dividends_and_incentives(
             netuid,
-            owner_cut,
+            pending_owner_cut,
             incentives,
             alpha_dividends,
             root_alpha_dividends,
@@ -1061,13 +1058,14 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Split a hotkey's epoch dividend across parents and self while preserving
-    /// each source's `(alpha, root)` stake provenance.
+    /// each source's `(alpha, root)` stake provenance, and return any `(burn_alpha, burn_root)`
+    /// childkey-burn shares to be apportioned and recycled from the funded budgets.
     fn split_parent_child_dividends(
         hotkey: &T::AccountId,
         netuid: NetUid,
         dividends: AlphaBalance,
         tao_weight: U96F32,
-    ) -> Vec<DividendSlice<T::AccountId>> {
+    ) -> (Vec<DividendSlice<T::AccountId>>, U96F32, U96F32) {
         let zero = U96F32::saturating_from_num(0);
         let validating_emission: U96F32 = U96F32::saturating_from_num(dividends);
         let mut remaining_emission: U96F32 = validating_emission;
@@ -1108,6 +1106,8 @@ impl<T: Config> Pallet<T> {
         let mut total_child_take = zero;
         let mut child_take_alpha = zero;
         let mut child_take_root = zero;
+        let mut ck_burn_alpha = zero;
+        let mut ck_burn_root = zero;
 
         for (parent, combined_contrib, alpha_prop) in parent_contributions {
             let emission_factor = combined_contrib
@@ -1117,31 +1117,33 @@ impl<T: Config> Pallet<T> {
             remaining_emission = remaining_emission.saturating_sub(parent_emission);
 
             let mut child_take = zero;
+            let mut burn_take = zero;
             if Self::get_owning_coldkey_for_hotkey(&parent) != childkey_owner {
-                let burn_take = burn_take_proportion.saturating_mul(parent_emission);
+                burn_take = burn_take_proportion.saturating_mul(parent_emission);
                 child_take = child_take_proportion.saturating_mul(parent_emission);
                 parent_emission = parent_emission
                     .saturating_sub(burn_take)
                     .saturating_sub(child_take);
                 total_child_take = total_child_take.saturating_add(child_take);
-                Self::recycle_subnet_alpha(
-                    netuid,
-                    AlphaBalance::from(burn_take.saturating_to_num::<u64>()),
-                );
             }
 
             let parent_alpha = parent_emission.saturating_mul(alpha_prop);
             let take_alpha = child_take.saturating_mul(alpha_prop);
-            let (parent_root, take_root) = if Uids::<T>::contains_key(NetUid::ROOT, &parent) {
-                (
-                    parent_emission.saturating_sub(parent_alpha),
-                    child_take.saturating_sub(take_alpha),
-                )
-            } else {
-                (zero, zero)
-            };
+            let burn_alpha = burn_take.saturating_mul(alpha_prop);
+            let (parent_root, take_root, burn_root) =
+                if Uids::<T>::contains_key(NetUid::ROOT, &parent) {
+                    (
+                        parent_emission.saturating_sub(parent_alpha),
+                        child_take.saturating_sub(take_alpha),
+                        burn_take.saturating_sub(burn_alpha),
+                    )
+                } else {
+                    (zero, zero, zero)
+                };
             child_take_alpha = child_take_alpha.saturating_add(take_alpha);
             child_take_root = child_take_root.saturating_add(take_root);
+            ck_burn_alpha = ck_burn_alpha.saturating_add(burn_alpha);
+            ck_burn_root = ck_burn_root.saturating_add(burn_root);
 
             slices.push(DividendSlice {
                 recipient: parent,
@@ -1177,7 +1179,7 @@ impl<T: Config> Pallet<T> {
             root_take: child_take_root,
             total: remaining_emission.saturating_add(total_child_take),
         });
-        slices
+        (slices, ck_burn_alpha, ck_burn_root)
     }
 
     /// Returns a list of tuples for each parent associated with this hotkey including self
@@ -1190,6 +1192,7 @@ impl<T: Config> Pallet<T> {
         dividends: AlphaBalance,
     ) -> Vec<(T::AccountId, AlphaBalance)> {
         Self::split_parent_child_dividends(hotkey, netuid, dividends, Self::get_tao_weight())
+            .0
             .into_iter()
             .map(|s| (s.recipient, s.total.saturating_to_num::<u64>().into()))
             .collect()

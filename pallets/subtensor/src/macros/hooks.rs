@@ -258,7 +258,8 @@ mod hooks {
             // Disabled: https://github.com/RaoFoundation/subtensor/pull/1166
             // Self::check_total_stake()?;
             migrations::migrate_subnet_state::subnet_state::try_state::<T>()?;
-            migrations::migrate_resync_basket_sell_cap_v3::try_state::<T>()
+            migrations::migrate_resync_basket_sell_cap_v3::try_state::<T>()?;
+            migrations::migrate_reconcile_alpha_accounting::try_state::<T>()
         }
 
         fn on_idle(_block: BlockNumberFor<T>, limit: Weight) -> Weight {

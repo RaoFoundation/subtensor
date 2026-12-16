@@ -236,13 +236,8 @@ impl<T: Config> Pallet<T> {
         );
         // Invariant 2 of the longs: the alpha the longs of a subnet hold (collateral and
         // lifted alpha) is part of the subnet's alpha outside the pool. A long locks no TAO.
-        let mut held = BTreeMap::<NetUid, u128>::new();
-        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
-            let alpha = held.entry(netuid).or_default();
-            *alpha = alpha
-                .saturating_add(u128::from(pos.collateral))
-                .saturating_add(u128::from(pos.lifted_alpha));
-        }
+        let (held, _) =
+            <Self as pallet_subtensor::LendingInterface<T::AccountId>>::alpha_held_per_subnet();
         for (netuid, alpha) in held {
             ensure!(
                 alpha <= u128::from(SubnetAlphaOut::<T>::get(netuid).to_u64()),
