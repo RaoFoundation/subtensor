@@ -23,7 +23,9 @@ fn fund_pool(netuid: NetUid, tao: u64, alpha: u64) {
     SubnetTAO::<Test>::insert(netuid, TaoBalance::from(tao));
     SubnetAlphaIn::<Test>::insert(netuid, AlphaBalance::from(alpha));
     SubnetAlphaOut::<Test>::insert(netuid, AlphaBalance::from(1_000_000_000_000u64));
-    let account = SubtensorModule::get_subnet_account_id(netuid).unwrap();
+    let Some(account) = SubtensorModule::get_subnet_account_id(netuid) else {
+        panic!("subnet account missing for {netuid:?}");
+    };
     add_balance_to_coldkey_account(&account, TaoBalance::from(tao + 1_000_000));
     TotalStake::<Test>::mutate(|t| *t = t.saturating_add(TaoBalance::from(tao)));
     TotalIssuance::<Test>::mutate(|t| *t = t.saturating_add(TaoBalance::from(tao)));
