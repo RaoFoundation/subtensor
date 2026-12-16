@@ -16,7 +16,7 @@ use pallet_subtensor::{
 };
 use sp_core::U256;
 use substrate_fixed::types::I96F32;
-use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance};
+use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 
 use super::{mock::*, setup::*};
 use crate::{

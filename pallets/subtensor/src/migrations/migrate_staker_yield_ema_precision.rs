@@ -57,6 +57,9 @@ pub fn migrate_staker_yield_ema_precision<T: Config>() -> Weight {
 /// No leftover whole-bps rows under the old map name.
 #[cfg(feature = "try-runtime")]
 pub(crate) fn try_state<T: Config>() -> Result<(), sp_runtime::TryRuntimeError> {
+    if !HasMigrationRun::<T>::get(MIGRATION_NAME) {
+        return Ok(());
+    }
     let leftover =
         storage_key_iter::<NetUid, u32, frame_support::Identity>(PALLET, OLD_MAP).count();
     ensure!(

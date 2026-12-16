@@ -2759,10 +2759,9 @@ fn transfer_stake_cannot_bypass_conviction_lock_via_root_short_lock() {
                 // Lock followed the transferred stake.
                 assert!(Lock::<Test>::get((a, netuid, hk1)).is_none());
                 assert_eq!(
-                    Lock::<Test>::get((b, netuid, hk1))
-                        .expect("destination must receive the conviction lock")
-                        .locked_mass,
-                    each
+                    Lock::<Test>::get((b, netuid, hk1)).map(|lock| lock.locked_mass),
+                    Some(each),
+                    "destination must receive the conviction lock"
                 );
                 // A still holds the short-locked stake on hk2; no conviction lock remains on A.
                 assert_eq!(
@@ -2789,10 +2788,9 @@ fn transfer_stake_cannot_bypass_conviction_lock_via_root_short_lock() {
                     AlphaBalance::ZERO
                 );
                 assert_eq!(
-                    Lock::<Test>::get((a, netuid, hk1))
-                        .expect("origin conviction lock remains")
-                        .locked_mass,
-                    each
+                    Lock::<Test>::get((a, netuid, hk1)).map(|lock| lock.locked_mass),
+                    Some(each),
+                    "origin conviction lock remains"
                 );
                 assert!(Lock::<Test>::get((b, netuid, hk1)).is_none());
             }

@@ -30,9 +30,8 @@ use crate::{
     DEFAULT_BASKET_DAILY_TURNOVER_CAP, DefaultMinStake, DissolveCleanupQueue, Error, Event,
     HasMigrationRun, MAX_BASKET_SWAP_LEGS, MIN_BASKET_TRADE_TAO, NetworksAdded, Owner,
     PendingBasketDeposits, SubnetAlphaIn, SubnetAlphaOut, SubnetBasketLiveAlpha,
-    SubnetBasketSellRate, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetLifecycleState,
-    SubnetMovingPrice, SubnetProtocolFlow, SubnetState, SubnetTAO, SubnetTaoFlow, SubtokenEnabled,
-    TotalStake, Uids,
+    SubnetBasketSellRate, SubnetCumulativeTaoEmission, SubnetFastMovingPrice, SubnetMovingPrice,
+    SubnetProtocolFlow, SubnetTAO, SubnetTaoFlow, SubtokenEnabled, TotalStake, Uids,
 };
 use codec::Encode;
 use frame_support::assert_ok;
@@ -2675,6 +2674,7 @@ fn basket_sell_cap_try_state_skips_mid_dissolution_between_phases() {
     new_test_ext(1).execute_with(|| {
         use crate::migrations::migrate_resync_basket_sell_cap_v3::{MIGRATION_NAME, try_state};
         use crate::subnets::dissolution::{DissolveCleanupPhase, DissolveCleanupStatus};
+        use crate::{SubnetLifecycleState, SubnetState};
 
         let fund = setup_fund();
         let netuid = fund.netuid_a;
@@ -2697,7 +2697,8 @@ fn basket_sell_cap_try_state_skips_mid_dissolution_between_phases() {
         SubnetState::<Test>::insert(netuid, SubnetLifecycleState::Dissolving);
         let mut status = DissolveCleanupStatus::new(netuid);
         status.set_phase(DissolveCleanupPhase::NetworkPendingBasketDeposits);
-        CurrentDissolveCleanupStatus::<Test>::put(Some(status));
+        // OptionQuery storage: set(Some(...)), not put(Some(...)).
+        CurrentDissolveCleanupStatus::<Test>::set(Some(status));
 
         assert_ok!(try_state::<Test>());
     });
