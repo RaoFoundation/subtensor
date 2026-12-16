@@ -3455,7 +3455,8 @@ fn test_stake_overflow() {
         register_ok_neuron(netuid, hotkey_account_id, coldkey_account_id, 192213123);
 
         // Maximum possible: Max TAO supply less already-issued balance.
-        let amount = 21_000_000_000_000_000_u64 - u64::from(Balances::total_issuance());
+        // mint_tao caps the 21M supply against Subtensor TotalIssuance.
+        let amount = 21_000_000_000_000_000_u64 - u64::from(TotalIssuance::<Test>::get());
 
         // Give it some $$$ in his coldkey balance
         add_balance_to_coldkey_account(&coldkey_account_id, amount.into());
