@@ -1,15 +1,15 @@
 //! One-shot reconciliation of per-subnet ALPHA accounting counters.
 //!
-//! For every live non-root subnet, reconciles [`crate::SubnetAlphaOut`] and
-//! [`pallet_alpha_assets::AlphaBurned`] against live on-chain alpha claims so
+//! For every live non-root subnet, reconciles [`crate::SubnetAlphaOut`] against
+//! live on-chain alpha claims plus [`pallet_alpha_assets::AlphaBurned`] so
 //!
 //! `SubnetAlphaOut == TotalAlphaStaked + SubnetProtocolAlpha + AlphaBurned
 //!                  + Pending{Server,Validator,RootAlphaDivs,OwnerCut,Gamma}Emission
 //!                  + sum(UnconvertedGammaEmission) + sum(PendingBasketDeposits)
 //!                  + lending_long_alpha`
 //!
-//! holds to the exact rao without modifying any user stake, protocol balance,
-//! pending emission, basket deposit, gamma holding, or lending position.
+//! holds to the exact rao without modifying `AlphaBurned`, user stake, protocol
+//! balance, pending emissions, basket deposits, gamma holdings, or lending positions.
 
 use crate::{
     Config, HasMigrationRun, LendingInterface, NetworksAdded, Pallet, PendingBasketDeposits,
@@ -78,8 +78,8 @@ pub fn live_claims_per_subnet<T: Config>() -> (BTreeMap<NetUid, u128>, u64) {
     (claims, reads)
 }
 
-/// One-shot reconciliation of `SubnetAlphaOut` and `AlphaAssets::AlphaBurned`
-/// against live claims for every live non-root subnet.
+/// One-shot reconciliation of `SubnetAlphaOut` against live claims plus
+/// `AlphaAssets::AlphaBurned` for every live non-root subnet.
 pub fn migrate_reconcile_alpha_accounting<T: Config>() -> Weight {
     let migration_name = MIGRATION_NAME.to_vec();
     let mut reads = 1u64;
@@ -102,7 +102,6 @@ pub fn migrate_reconcile_alpha_accounting<T: Config>() -> Weight {
     let (claims, claim_reads) = live_claims_per_subnet::<T>();
     reads = reads.saturating_add(claim_reads);
 
-    let mut rebased = 0u64;
     let mut recycled = 0u64;
     let mut minted = 0u64;
 
@@ -111,10 +110,10 @@ pub fn migrate_reconcile_alpha_accounting<T: Config>() -> Weight {
         let burned = u128::from(T::AlphaAssets::alpha_burned(netuid).to_u64());
         reads = reads.saturating_add(2);
 
-        let accounted = live_claims.saturating_add(burned);
-        if alpha_out > accounted {
+        let target = live_claims.saturating_add(burned);
+        if alpha_out > target {
             let surplus = AlphaBalance::from(
-                u64::try_from(alpha_out.saturating_sub(accounted)).unwrap_or(u64::MAX),
+                u64::try_from(alpha_out.saturating_sub(target)).unwrap_or(u64::MAX),
             );
             Pallet::<T>::recycle_subnet_alpha(netuid, surplus);
             // SubnetAlphaOut + AlphaRecycled + TotalAlphaIssuance
@@ -122,48 +121,18 @@ pub fn migrate_reconcile_alpha_accounting<T: Config>() -> Weight {
             writes = writes.saturating_add(3);
             recycled = recycled.saturating_add(1);
             log::info!("reconcile_alpha_accounting_v1: netuid={netuid} recycled_surplus={surplus}");
-        } else if alpha_out < accounted {
-            if alpha_out >= live_claims {
-                let excess_burned = AlphaBalance::from(
-                    u64::try_from(accounted.saturating_sub(alpha_out)).unwrap_or(u64::MAX),
-                );
-                T::AlphaAssets::rebase_alpha_counters(
-                    netuid,
-                    AlphaBalance::ZERO,
-                    excess_burned,
-                    AlphaBalance::ZERO,
-                );
-                reads = reads.saturating_add(1);
-                writes = writes.saturating_add(1);
-                rebased = rebased.saturating_add(1);
-                log::info!(
-                    "reconcile_alpha_accounting_v1: netuid={netuid} rebased_burned={excess_burned}"
-                );
-            } else {
-                if burned > 0 {
-                    let burned_balance =
-                        AlphaBalance::from(u64::try_from(burned).unwrap_or(u64::MAX));
-                    T::AlphaAssets::rebase_alpha_counters(
-                        netuid,
-                        AlphaBalance::ZERO,
-                        burned_balance,
-                        AlphaBalance::ZERO,
-                    );
-                    reads = reads.saturating_add(1);
-                    writes = writes.saturating_add(1);
-                }
-                let shortfall = AlphaBalance::from(
-                    u64::try_from(live_claims.saturating_sub(alpha_out)).unwrap_or(u64::MAX),
-                );
-                Pallet::<T>::resolve_to_alpha_out(Pallet::<T>::mint_alpha(netuid, shortfall));
-                // TotalAlphaIssuance + SubnetAlphaOut
-                reads = reads.saturating_add(2);
-                writes = writes.saturating_add(2);
-                minted = minted.saturating_add(1);
-                log::info!(
-                    "reconcile_alpha_accounting_v1: netuid={netuid} cleared_burned={burned} minted_shortfall={shortfall}"
-                );
-            }
+        } else if alpha_out < target {
+            let shortfall = AlphaBalance::from(
+                u64::try_from(target.saturating_sub(alpha_out)).unwrap_or(u64::MAX),
+            );
+            Pallet::<T>::resolve_to_alpha_out(Pallet::<T>::mint_alpha(netuid, shortfall));
+            // TotalAlphaIssuance + SubnetAlphaOut
+            reads = reads.saturating_add(2);
+            writes = writes.saturating_add(2);
+            minted = minted.saturating_add(1);
+            log::info!(
+                "reconcile_alpha_accounting_v1: netuid={netuid} minted_shortfall={shortfall}"
+            );
         }
     }
 
@@ -171,7 +140,7 @@ pub fn migrate_reconcile_alpha_accounting<T: Config>() -> Weight {
     writes = writes.saturating_add(1);
 
     log::info!(
-        "reconcile_alpha_accounting_v1: rebased_burned={rebased}, recycled_surplus={recycled}, minted_shortfall={minted}"
+        "reconcile_alpha_accounting_v1: recycled_surplus={recycled}, minted_shortfall={minted}"
     );
     T::DbWeight::get().reads_writes(reads, writes)
 }
@@ -195,8 +164,8 @@ pub mod reconcile_alpha_accounting {
     #[cfg(feature = "try-runtime")]
     #[derive(Encode, Decode)]
     struct PreUpgradeState {
-        live_claims: Vec<(NetUid, u128)>,
-        already_ran: bool,
+        /// `(netuid, live_claims, alpha_burned)` snapshot before the upgrade.
+        subnets: Vec<(NetUid, u128, u64)>,
     }
 
     #[cfg(feature = "try-runtime")]
@@ -239,11 +208,11 @@ pub mod reconcile_alpha_accounting {
                 "TotalAlphaStaked backfill must complete before reconciling alpha accounting"
             );
             let (claims, _) = live_claims_per_subnet::<T>();
-            Ok(PreUpgradeState {
-                live_claims: claims.into_iter().collect(),
-                already_ran: HasMigrationRun::<T>::get(MIGRATION_NAME.to_vec()),
-            }
-            .encode())
+            let subnets = claims
+                .into_iter()
+                .map(|(netuid, live)| (netuid, live, T::AlphaAssets::alpha_burned(netuid).to_u64()))
+                .collect();
+            Ok(PreUpgradeState { subnets }.encode())
         }
 
         #[cfg(feature = "try-runtime")]
@@ -255,15 +224,25 @@ pub mod reconcile_alpha_accounting {
                 "alpha accounting reconciliation marker must be set"
             );
             let (after_claims, _) = live_claims_per_subnet::<T>();
-            let before_claims: BTreeMap<NetUid, u128> = before.live_claims.into_iter().collect();
+            let after_subnets: BTreeMap<NetUid, (u128, u64)> = after_claims
+                .iter()
+                .map(|(&netuid, &live)| {
+                    (
+                        netuid,
+                        (live, T::AlphaAssets::alpha_burned(netuid).to_u64()),
+                    )
+                })
+                .collect();
+            let before_subnets: BTreeMap<NetUid, (u128, u64)> = before
+                .subnets
+                .into_iter()
+                .map(|(netuid, live, burned)| (netuid, (live, burned)))
+                .collect();
             ensure!(
-                after_claims == before_claims,
-                "reconciliation must not modify live alpha claims"
+                after_subnets == before_subnets,
+                "reconciliation must not modify live alpha claims or AlphaBurned"
             );
-            if !before.already_ran {
-                validate_reconciled::<T>(&after_claims)?;
-            }
-            Ok(())
+            validate_reconciled::<T>(&after_claims)
         }
     }
 }
@@ -273,46 +252,46 @@ mod try_runtime_tests {
     use super::*;
     use crate::tests::mock::{Test, new_test_ext};
     use frame_support::traits::OnRuntimeUpgrade;
+    use sp_runtime::TryRuntimeError;
 
     type Migration = reconcile_alpha_accounting::Migration<Test>;
 
     #[test]
-    fn try_runtime_hooks_verify_reconciled_alpha_accounting() {
+    fn try_runtime_hooks_verify_reconciled_alpha_accounting() -> Result<(), TryRuntimeError> {
         new_test_ext(1).execute_with(|| {
-            let sn_over_burned = NetUid::from(1u16);
+            let sn_shortfall = NetUid::from(1u16);
             let sn_surplus = NetUid::from(2u16);
-            NetworksAdded::<Test>::insert(sn_over_burned, true);
+            NetworksAdded::<Test>::insert(sn_shortfall, true);
             NetworksAdded::<Test>::insert(sn_surplus, true);
 
-            TotalAlphaStaked::<Test>::insert(sn_over_burned, AlphaBalance::from(1_000u64));
-            SubnetAlphaOut::<Test>::insert(sn_over_burned, AlphaBalance::from(1_500u64));
-            let _ = <Test as Config>::AlphaAssets::burn_alpha(
-                sn_over_burned,
-                AlphaBalance::from(800u64),
-            );
+            TotalAlphaStaked::<Test>::insert(sn_shortfall, AlphaBalance::from(1_000u64));
+            SubnetAlphaOut::<Test>::insert(sn_shortfall, AlphaBalance::from(1_500u64));
+            let _ =
+                <Test as Config>::AlphaAssets::burn_alpha(sn_shortfall, AlphaBalance::from(800u64));
 
             TotalAlphaStaked::<Test>::insert(sn_surplus, AlphaBalance::from(1_000u64));
             SubnetAlphaOut::<Test>::insert(sn_surplus, AlphaBalance::from(1_250u64));
             let _ =
                 <Test as Config>::AlphaAssets::burn_alpha(sn_surplus, AlphaBalance::from(100u64));
 
-            let state = Migration::pre_upgrade().expect("pre_upgrade succeeds");
+            let state = Migration::pre_upgrade()?;
             let _ = Migration::on_runtime_upgrade();
-            Migration::post_upgrade(state).expect("post_upgrade succeeds");
-            reconcile_alpha_accounting::try_state::<Test>().expect("try_state succeeds");
+            Migration::post_upgrade(state)?;
+            reconcile_alpha_accounting::try_state::<Test>()?;
 
             // Second run after stamp is a no-op and still passes hooks.
-            let state2 = Migration::pre_upgrade().expect("second pre_upgrade succeeds");
+            let state2 = Migration::pre_upgrade()?;
             let weight2 = Migration::on_runtime_upgrade();
             assert_eq!(
                 weight2,
                 <Test as frame_system::Config>::DbWeight::get().reads(1)
             );
-            Migration::post_upgrade(state2).expect("second post_upgrade succeeds");
+            Migration::post_upgrade(state2)?;
 
             // Introducing a 1-rao leak after reconciliation must fail try_state.
             SubnetAlphaOut::<Test>::insert(sn_surplus, AlphaBalance::from(1_101u64));
             assert!(reconcile_alpha_accounting::try_state::<Test>().is_err());
-        });
+            Ok(())
+        })
     }
 }

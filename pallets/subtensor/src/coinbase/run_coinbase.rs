@@ -435,13 +435,18 @@ impl<T: Config> Pallet<T> {
             // Root is paid off the top of the validator slot: its baseline share of the
             // emission (default validator share × root proportion with the global
             // `TaoWeight`, recomputed from live state every block), capped at the whole
-            // slot. Floor root's share to whole rao and give the sub-rao remainder to
-            // local alpha validators so root_alpha + pending_validator_alpha == total_validator_alpha.
-            let root_share = Self::get_root_emission_share(*netuid_i);
-            log::debug!("root_share: {root_share:?}");
-            let root_alpha: AlphaBalance =
-                AlphaBalance::from(tou64!(alpha_out_i.saturating_mul(root_share)))
-                    .min(total_validator_alpha);
+            // slot. When capped, root takes the entire apportioned validator slot so no
+            // rounding rao leaks to local validators; otherwise floor root's share and
+            // give the sub-rao remainder to local alpha validators so
+            // root_alpha + pending_validator_alpha == total_validator_alpha.
+            let validator_cut = Self::get_float_subnet_validator_emission_cut(*netuid_i);
+            let baseline_root = Self::baseline_root_emission_share(*netuid_i);
+            let root_alpha: AlphaBalance = if baseline_root >= validator_cut {
+                total_validator_alpha
+            } else {
+                AlphaBalance::from(tou64!(alpha_out_i.saturating_mul(baseline_root)))
+                    .min(total_validator_alpha)
+            };
             log::debug!("root_alpha: {root_alpha:?}");
             let pending_validator_alpha = total_validator_alpha.saturating_sub(root_alpha);
             log::debug!("pending_validator_alpha: {pending_validator_alpha:?}");
@@ -902,14 +907,11 @@ impl<T: Config> Pallet<T> {
         BTreeMap<T::AccountId, U96F32>,
         bool,
         bool,
-        bool,
     ) {
         let zero = asfloat!(0.0);
         let skip_zero_dividends = Self::get_epoch_consensus(netuid) == EpochConsensus::Null;
         let mut incentives: BTreeMap<T::AccountId, AlphaBalance> = BTreeMap::new();
         let mut units: BTreeMap<T::AccountId, [U96F32; 3]> = BTreeMap::new();
-        let mut total_alpha = zero;
-        let mut total_root = zero;
 
         for (hotkey, incentive, dividend) in hotkey_emission {
             incentives
@@ -924,10 +926,6 @@ impl<T: Config> Pallet<T> {
                 entry[0] = entry[0].saturating_add(s.alpha);
                 entry[1] = entry[1].saturating_add(s.root);
                 entry[2] = entry[2].saturating_add(s.root_take);
-                total_alpha = total_alpha.saturating_add(s.alpha);
-                total_root = total_root
-                    .saturating_add(s.root)
-                    .saturating_add(s.root_take);
             }
         }
 
@@ -939,7 +937,7 @@ impl<T: Config> Pallet<T> {
             apportion_largest_remainder(&alpha_shares, pending_validator_alpha.to_u64());
         // Root dividends and root-earned childkey take draw from the same
         // `pending_root_alpha` pool; apportion them together in whole rao so their
-        // sum equals `pending_root_alpha` whenever `total_root != 0`.
+        // sum equals `pending_root_alpha` whenever any root share is nonzero.
         let mut root_shares: Vec<u128> = Vec::with_capacity(units.len().saturating_mul(2));
         for [_, root_u, take_u] in units.values() {
             root_shares.push(root_u.to_bits());
@@ -977,7 +975,6 @@ impl<T: Config> Pallet<T> {
             incentives,
             prop_alpha_dividends,
             root_alpha_dividends,
-            total_alpha == zero && total_root != zero,
             alpha_paid,
             root_paid,
         )
@@ -996,7 +993,7 @@ impl<T: Config> Pallet<T> {
             BTreeMap<T::AccountId, U96F32>,
         ),
     ) {
-        let (incentives, alpha_dividends, root_alpha_dividends, _, _, _) =
+        let (incentives, alpha_dividends, root_alpha_dividends, _, _) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 pending_root_alpha,
@@ -1042,15 +1039,17 @@ impl<T: Config> Pallet<T> {
             });
         log::debug!("incentive_sum: {incentive_sum:?}");
 
-        // Any miner budget that went unassigned across mechanisms (for example when
-        // one mechanism has an all-zero weight vector while another emits) falls back
-        // to local alpha validators, or is recycled below if none qualify.
-        let unassigned_server_alpha = pending_server_alpha.saturating_sub(incentive_sum);
-        let validator_alpha = pending_validator_alpha.saturating_add(unassigned_server_alpha);
+        // Any local budget (server + validator) not paid out as miner incentives goes to
+        // local alpha validators, or is recycled below if none qualify. When Null's
+        // no-validator fallback redirects local validator alpha into miner incentives,
+        // `incentive_sum` equals the combined local budget and `validator_alpha` is zero.
+        let validator_alpha = pending_server_alpha
+            .saturating_add(pending_validator_alpha)
+            .saturating_sub(incentive_sum);
         let root_alpha = pending_root_alpha;
         let owner_cut = pending_owner_cut;
 
-        let (incentives, alpha_dividends, root_alpha_dividends, root_only, alpha_paid, root_paid) =
+        let (incentives, alpha_dividends, root_alpha_dividends, alpha_paid, root_paid) =
             Self::calculate_dividend_and_incentive_distribution_inner(
                 netuid,
                 root_alpha,
@@ -1059,23 +1058,9 @@ impl<T: Config> Pallet<T> {
                 tao_weight,
             );
 
-        // Recycle local validator budget that still has no recipient.
-        //
-        // `alpha_paid` covers dividend payouts. Null's (and the shared) no-validator
-        // fallback redirects that same local budget into miner incentives, so the
-        // surplus of `incentive_sum` above the pure mining budget already assigns
-        // `pending_validator_alpha` and must not be recycled again.
-        // `root_only` implies `!alpha_paid` and no such redirect, so it recycles once.
-        let local_paid_via_incentives = incentive_sum.saturating_sub(pending_server_alpha);
-        let unassigned_validator_alpha = if root_only {
-            validator_alpha
-        } else if !alpha_paid {
-            validator_alpha.saturating_sub(local_paid_via_incentives.min(pending_validator_alpha))
-        } else {
-            AlphaBalance::ZERO
-        };
-        if !unassigned_validator_alpha.is_zero() {
-            Self::recycle_subnet_alpha(netuid, unassigned_validator_alpha);
+        // Recycle any remaining local validator budget that has no recipient.
+        if !validator_alpha.is_zero() && !alpha_paid {
+            Self::recycle_subnet_alpha(netuid, validator_alpha);
         }
 
         // If no dividend earner qualifies for root dividends (none is registered on the

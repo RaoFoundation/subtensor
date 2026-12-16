@@ -8070,31 +8070,36 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         NetworksAdded::<Test>::insert(sn_dissolved, false);
         SubnetAlphaOut::<Test>::insert(sn_dissolved, AlphaBalance::from(777u64));
 
-        // SN 1: overstated AlphaBurned (live_claims <= alpha_out < live_claims + burned).
+        // SN 1: SubnetAlphaOut shortfall with every live claim bucket populated.
         // live_claims = 1000 + 200 + 50 + 60 + 70 + 80 + 90 + 110 (basket) + 40 (ugamma) = 1700
-        // alpha_out = 2500, burned = 1150 -> accounted = 2850 -> excess_burned = 350 -> burned = 800.
-        let sn_over_burned = NetUid::from(1u16);
-        NetworksAdded::<Test>::insert(sn_over_burned, true);
-        TotalAlphaStaked::<Test>::insert(sn_over_burned, AlphaBalance::from(1_000u64));
-        SubnetProtocolAlpha::<Test>::insert(sn_over_burned, AlphaBalance::from(200u64));
-        PendingServerEmission::<Test>::insert(sn_over_burned, AlphaBalance::from(50u64));
-        PendingValidatorEmission::<Test>::insert(sn_over_burned, AlphaBalance::from(60u64));
-        PendingRootAlphaDivs::<Test>::insert(sn_over_burned, AlphaBalance::from(70u64));
-        PendingOwnerCut::<Test>::insert(sn_over_burned, AlphaBalance::from(80u64));
-        PendingGammaEmission::<Test>::insert(sn_over_burned, AlphaBalance::from(90u64));
+        // burned = 1150 -> target = 2850; alpha_out = 2500 -> mint shortfall 350 -> alpha_out = 2850,
+        // AlphaBurned untouched at 1150.
+        let sn_shortfall = NetUid::from(1u16);
+        NetworksAdded::<Test>::insert(sn_shortfall, true);
+        TotalAlphaStaked::<Test>::insert(sn_shortfall, AlphaBalance::from(1_000u64));
+        SubnetProtocolAlpha::<Test>::insert(sn_shortfall, AlphaBalance::from(200u64));
+        PendingServerEmission::<Test>::insert(sn_shortfall, AlphaBalance::from(50u64));
+        PendingValidatorEmission::<Test>::insert(sn_shortfall, AlphaBalance::from(60u64));
+        PendingRootAlphaDivs::<Test>::insert(sn_shortfall, AlphaBalance::from(70u64));
+        PendingOwnerCut::<Test>::insert(sn_shortfall, AlphaBalance::from(80u64));
+        PendingGammaEmission::<Test>::insert(sn_shortfall, AlphaBalance::from(90u64));
         PendingBasketDeposits::<Test>::insert(
             U256::from(1),
-            sn_over_burned,
+            sn_shortfall,
             AlphaBalance::from(110u64),
         );
         UnconvertedGammaEmission::<Test>::insert(
-            sn_over_burned,
+            sn_shortfall,
             NetUid::from(2u16),
             AlphaBalance::from(40u64),
         );
-        SubnetAlphaOut::<Test>::insert(sn_over_burned, AlphaBalance::from(2_500u64));
+        let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
+            sn_shortfall,
+            AlphaBalance::from(2_500u64),
+        );
+        SubnetAlphaOut::<Test>::insert(sn_shortfall, AlphaBalance::from(2_500u64));
         let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
-            sn_over_burned,
+            sn_shortfall,
             AlphaBalance::from(1_150u64),
         );
 
@@ -8113,17 +8118,19 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
             AlphaBalance::from(100u64),
         );
 
-        // SN 3: alpha_out < live_claims -> rebase burned to 0 and mint shortfall via mint_alpha.
-        let sn_short = NetUid::from(3u16);
-        NetworksAdded::<Test>::insert(sn_short, true);
-        TotalAlphaStaked::<Test>::insert(sn_short, AlphaBalance::from(2_000u64));
+        // SN 3: alpha_out < live_claims -> AlphaBurned still untouched, mint full shortfall (500).
+        let sn_deep_short = NetUid::from(3u16);
+        NetworksAdded::<Test>::insert(sn_deep_short, true);
+        TotalAlphaStaked::<Test>::insert(sn_deep_short, AlphaBalance::from(2_000u64));
         let _ = <Test as crate::Config>::AlphaAssets::mint_alpha(
-            sn_short,
+            sn_deep_short,
             AlphaBalance::from(1_800u64),
         );
-        SubnetAlphaOut::<Test>::insert(sn_short, AlphaBalance::from(1_800u64));
-        let _ =
-            <Test as crate::Config>::AlphaAssets::burn_alpha(sn_short, AlphaBalance::from(300u64));
+        SubnetAlphaOut::<Test>::insert(sn_deep_short, AlphaBalance::from(1_800u64));
+        let _ = <Test as crate::Config>::AlphaAssets::burn_alpha(
+            sn_deep_short,
+            AlphaBalance::from(300u64),
+        );
 
         // SN 4: already exact -> untouched.
         let sn_exact = NetUid::from(4u16);
@@ -8158,17 +8165,21 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
             AlphaBalance::from(777u64)
         );
 
-        // SN 1: AlphaBurned rebased 1150 -> 800; SubnetAlphaOut untouched at 2500.
+        // SN 1: shortfall 350 minted into SubnetAlphaOut and TotalAlphaIssuance; AlphaBurned untouched.
         assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_over_burned),
-            AlphaBalance::from(2_500u64)
+            SubnetAlphaOut::<Test>::get(sn_shortfall),
+            AlphaBalance::from(2_850u64)
         );
         assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_over_burned),
-            AlphaBalance::from(800u64)
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_shortfall),
+            AlphaBalance::from(2_850u64)
         );
         assert_eq!(
-            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_over_burned),
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_shortfall),
+            AlphaBalance::from(1_150u64)
+        );
+        assert_eq!(
+            pallet_alpha_assets::AlphaRecycled::<Test>::get(sn_shortfall),
             AlphaBalance::ZERO
         );
 
@@ -8190,18 +8201,18 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
             AlphaBalance::from(1_100u64)
         );
 
-        // SN 3: AlphaBurned cleared to 0; 200 shortfall minted via mint_alpha.
+        // SN 3: AlphaBurned untouched at 300; 500 shortfall minted via mint_alpha.
         assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_short),
-            AlphaBalance::from(2_000u64)
+            SubnetAlphaOut::<Test>::get(sn_deep_short),
+            AlphaBalance::from(2_300u64)
         );
         assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_short),
-            AlphaBalance::ZERO
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_deep_short),
+            AlphaBalance::from(300u64)
         );
         assert_eq!(
-            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_short),
-            AlphaBalance::from(2_000u64)
+            pallet_alpha_assets::TotalAlphaIssuance::<Test>::get(sn_deep_short),
+            AlphaBalance::from(2_300u64)
         );
 
         // SN 4: exact subnet untouched.
@@ -8219,22 +8230,16 @@ fn test_migrate_reconcile_alpha_accounting_repairs_all_regimes_and_is_idempotent
         HasMigrationRun::<Test>::remove(MIGRATION_NAME.to_vec());
         let fixed_point_weight = migrate_reconcile_alpha_accounting::<Test>();
         assert_eq!(
-            fixed_point_weight.ref_time()
-                % <Test as Config>::DbWeight::get()
-                    .reads_writes(1, 0)
-                    .ref_time(),
-            <Test as Config>::DbWeight::get().writes(1).ref_time()
-                % <Test as Config>::DbWeight::get()
-                    .reads_writes(1, 0)
-                    .ref_time()
+            fixed_point_weight,
+            <Test as Config>::DbWeight::get().reads_writes(49, 1)
         );
         assert_eq!(
-            SubnetAlphaOut::<Test>::get(sn_over_burned),
-            AlphaBalance::from(2_500u64)
+            SubnetAlphaOut::<Test>::get(sn_shortfall),
+            AlphaBalance::from(2_850u64)
         );
         assert_eq!(
-            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_over_burned),
-            AlphaBalance::from(800u64)
+            pallet_alpha_assets::AlphaBurned::<Test>::get(sn_shortfall),
+            AlphaBalance::from(1_150u64)
         );
         assert_eq!(
             SubnetAlphaOut::<Test>::get(sn_surplus),

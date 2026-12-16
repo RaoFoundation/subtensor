@@ -2251,9 +2251,10 @@ type Migrations = (
     pallet_subtensor::migrations::migrate_seed_basket_sell_cap_v2::seed_basket_sell_cap_v2::Migration<
         Runtime,
     >,
-    // One-shot reconciliation of SubnetAlphaOut and AlphaAssets::AlphaBurned against live
-    // alpha claims (including PendingBasketDeposits, UnconvertedGammaEmission, and open
-    // lending longs) so SubnetAlphaOut == live_claims + AlphaBurned holds to exact rao.
+    // One-shot reconciliation of SubnetAlphaOut against live alpha claims (including
+    // PendingBasketDeposits, UnconvertedGammaEmission, and open lending longs) plus
+    // AlphaAssets::AlphaBurned so SubnetAlphaOut == live_claims + AlphaBurned holds to
+    // the exact rao.
     pallet_subtensor::migrations::migrate_reconcile_alpha_accounting::reconcile_alpha_accounting::Migration<
         Runtime,
     >,
