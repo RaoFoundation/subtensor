@@ -83,10 +83,16 @@ pub struct EthConfiguration {
     #[arg(long, default_value = "4")]
     pub frontier_sql_backend_thread_count: u32,
 
-    /// Sets the SQL backend's query timeout in number of VM ops.
-    /// Default value is 200MB.
+    /// Sets the SQL backend's cache size in bytes.
+    /// Default value is 200 MiB (209715200 bytes).
     #[arg(long, default_value = "209715200")]
     pub frontier_sql_backend_cache_size: u64,
+}
+
+/// Convert the CLI byte cache size to the KiB magnitude expected by Frontier's
+/// `PRAGMA cache_size = -<kib>` SQLite configuration, rounding non-zero byte counts up.
+pub(crate) fn sql_backend_cache_size_kib(bytes: u64) -> u64 {
+    bytes.div_ceil(1024)
 }
 
 pub fn db_config_dir(config: &Configuration) -> PathBuf {
@@ -417,4 +423,21 @@ where
     extend_rpc_debug::<P, CT, CIDP>(&mut io, &deps)?;
 
     Ok(io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EthConfiguration, sql_backend_cache_size_kib};
+    use clap::Parser;
+
+    #[test]
+    fn sql_backend_cache_size_converts_bytes_to_kib() {
+        let default_cfg = EthConfiguration::parse_from(["node-subtensor"]);
+        assert_eq!(
+            sql_backend_cache_size_kib(default_cfg.frontier_sql_backend_cache_size),
+            204_800
+        );
+        assert_eq!(sql_backend_cache_size_kib(0), 0);
+        assert_eq!(sql_backend_cache_size_kib(1), 1);
+    }
 }
