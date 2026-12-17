@@ -23,13 +23,13 @@ type Release = {
 // Newest first. Add new releases to the top.
 const releases: Release[] = [
   {
-    tag: 'v509',
+    tag: 'v510',
     date: 'Proposed',
     title: 'The Flow Gate',
     summary:
       'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call. ' +
-      'Raises the runtime spec from 508 to 509 and ships Python SDK 11.3.15 / bittensor-core 0.1.22.',
-    href: '/releases/v509-upgrade',
+      'Raises the runtime spec from 508 to 510 and ships Python SDK 11.3.15 / bittensor-core 0.1.22.',
+    href: '/releases/v510-upgrade',
   },
   {
     tag: 'v508',

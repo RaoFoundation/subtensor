@@ -5,10 +5,10 @@ import styles from '../v436-upgrade/page.module.css';
 import {FlowGate} from './FlowGate';
 
 export const metadata: Metadata = {
-  title: 'The V509 Upgrade — The Flow Gate',
+  title: 'The V510 Upgrade — The Flow Gate',
   description:
     'How Bittensor measures demand for subnet alpha and uses credited flow to scale price-based emissions.',
-  alternates: {canonical: '/releases/v509-upgrade'},
+  alternates: {canonical: '/releases/v510-upgrade'},
 };
 
 export default function Page() {
@@ -16,7 +16,7 @@ export default function Page() {
     <Suspense fallback={<div style={{minHeight: '100vh'}} />}>
       <FadeInWrapper className={styles.page_container}>
         <section className={styles.title_section}>
-          <h1 className={styles.paper_title}>The V509 Upgrade</h1>
+          <h1 className={styles.paper_title}>The V510 Upgrade</h1>
           <p className={styles.subtitle} style={{fontSize: '10px'}}>
             The Flow Gate · Proposed
           </p>
@@ -29,7 +29,7 @@ export default function Page() {
             <a className={styles.inline_link} href='/releases/v440-upgrade'>
               price gate introduced in V440
             </a>{' '}
-            gives both the same weight. V509 brings flow back into Bittensor’s incentives so the two
+            gives both the same weight. V510 brings flow back into Bittensor’s incentives so the two
             can earn different shares of emission.
           </p>
           <p>
@@ -159,13 +159,13 @@ Emission share = weight / sum of all eligible weights`}</pre>
             className={styles.paper_link}
             href='https://github.com/RaoFoundation/subtensor/pull/3501'
           >
-            Read the V509 proposal
+            Read the V510 proposal
           </a>
         </section>
         <section className={styles.section} id='compatibility'>
           <h2 className={styles.subtitle}>Runtime compatibility</h2>
           <p>
-            V509 raises <code>spec_version</code> from <strong>508</strong> to <strong>509</strong>.
+            V510 raises <code>spec_version</code> from <strong>508</strong> to <strong>510</strong>.
             The <code>transaction_version</code> stays at <strong>3</strong>.
           </p>
           <p>
@@ -184,7 +184,7 @@ Emission share = weight / sum of all eligible weights`}</pre>
           <h2 className={styles.subtitle}>SDK</h2>
           <p>
             Python SDK <strong>11.3.15</strong> and bittensor-core <strong>0.1.22</strong> are the
-            paired releases for runtime 509. The TypeScript SDK intent and policy catalogs are
+            paired releases for runtime 510. The TypeScript SDK intent and policy catalogs are
             regenerated from the Rust core so <code>open_short_with_root_stake</code> is a typed
             intent.
           </p>

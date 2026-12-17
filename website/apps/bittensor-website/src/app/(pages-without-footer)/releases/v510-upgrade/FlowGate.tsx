@@ -4,7 +4,7 @@ import {useRef, useState} from 'react';
 import replay from './replay.json';
 import s from './flow.module.css';
 
-// End-of-window values projected using the 509 clocks. Only aggregate amounts leave the replay.
+// End-of-window values projected using the 510 clocks. Only aggregate amounts leave the replay.
 // Rows: subnet, price, base credit, burn, decaying lock, perpetual lock, liquid stake.
 // The final four columns are the incremental TAO at a 100% bonus held throughout the window.
 const {rows: sample, midpoint, emissionRao: priceWeights} = replay;
