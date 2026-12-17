@@ -1114,7 +1114,7 @@ class AdminUtils:
 
     @staticmethod
     def sudo_enable_flow_gate() -> Call:
-        'Cut over to credited flow, preserving the history collected since upgrade. Recompute the bar on the next block because its units have changed.'
+        'Cut over to credited flow, preserving the history collected since upgrade. Clear the cached price bar. Flow ranking uses K directly.'
         return Call('AdminUtils', 'sudo_enable_flow_gate', {})
 
     @staticmethod
@@ -1338,9 +1338,54 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_evm_chain_id', {'chain_id': chain_id})
 
     @staticmethod
+    def sudo_set_flow_burn_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_burn_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_cover_cap_bps(value: 'u64') -> Call:
+        'Set the scale of the surviving opening debit eligible for cover.'
+        return Call('AdminUtils', 'sudo_set_flow_cover_cap_bps', {'value': value})
+
+    @staticmethod
     def sudo_set_flow_decay_rate(blocks: 'u64') -> Call:
-        'Set the time constant for credited flow forgetting and liquid maturity.'
+        'Set the time constant for credited flow forgetting.'
         return Call('AdminUtils', 'sudo_set_flow_decay_rate', {'blocks': blocks})
+
+    @staticmethod
+    def sudo_set_flow_decaying_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the decaying lock bonus in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_decaying_lock_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_gate_temperature(value: 'FixedU128') -> Call:
+        'Set the flow gate temperature in ranks.'
+        return Call('AdminUtils', 'sudo_set_flow_gate_temperature', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_maturity_rate(value: 'u64') -> Call:
+        'Set the liquid purchase maturity period in blocks.'
+        return Call('AdminUtils', 'sudo_set_flow_maturity_rate', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_pending_cover_bps(value: 'u64') -> Call:
+        'Set the weight of pending short covers against open interest.'
+        return Call('AdminUtils', 'sudo_set_flow_pending_cover_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_perpetual_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the perpetual lock bonus in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_perpetual_lock_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_short_min_hold(value: 'u64') -> Call:
+        'Set the minimum interest duration in blocks on voluntary short close.'
+        return Call('AdminUtils', 'sudo_set_flow_short_min_hold', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_stake_bonus_bps(value: 'u64') -> Call:
+        'Set the stake bonus in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_stake_bonus_bps', {'value': value})
 
     @staticmethod
     def sudo_set_gamma_enabled(enabled: 'bool') -> Call:

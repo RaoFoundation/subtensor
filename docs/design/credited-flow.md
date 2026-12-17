@@ -12,8 +12,8 @@ removes totals and the metered cleanup clears positions before reuse. Re-running
 the upgrade leaves history and activation unchanged.
 
 Only a root dispatch of `AdminUtils.sudo_enable_flow_gate` enables the gate.
-It invalidates the price bar once, preserving all flow history. The next emission
-calculation recomputes the same price-share bar. There is no timer or automatic activation.
+It clears the cached price bar once, preserving all flow history. There is no
+timer or automatic activation.
 
 ## Reading a subnet
 
@@ -28,13 +28,11 @@ values. Check subnet existence separately.
 
 ## Emission gate
 
-Release 508 divides each eligible subnet's moving price by the sum of moving
-prices. It sorts those shares from largest to smallest. With the flow gate off,
-each subnet receives the gate multiplier for its own share. With it on, **only
-the order of subnets receiving those multipliers changes**.
+With `FlowGateEnabled` off, release 508 runs unchanged (bit-for-bit):
 
-* `EmissionBarRank` sets the one-based midpoint K (default 32). The bar
-  `EmissionGateBar` is the Kth largest positive price share, or the smallest
+* Each eligible subnet's moving price is divided by the sum of moving prices.
+* `EmissionBarRank` sets the one-based midpoint K (default 32; mainnet 48). The
+  bar `EmissionGateBar` is the Kth largest positive price share, or the smallest
   positive share if there are fewer than K. With K set to zero, the bar is the
   share where cumulative descending price shares reach `EmissionBarQuantile`
   (default 0.61).
@@ -44,119 +42,153 @@ the order of subnets receiving those multipliers changes**.
   `AdminUtils.sudo_set_emission_bar_quantile`. Either clears the bar.
   `AdminUtils.sudo_set_emission_gate_exponent` controls the steepness
   `EmissionGateExponent` (h, default 3) without clearing it.
-* For the price share s at a given rank the Hill multiplier is
-  `1 / (1 + (bar / s)^h)`. At refresh, rank K passes half. Larger shares
-  pass more and smaller shares, including a strictly smaller K+1, pass less,
-  approaching zero gradually. Equal prices have equal multipliers. This is a
-  soft step. Between refreshes the midpoint can move in rank as prices change.
+* For price share s the Hill multiplier is `1 / (1 + (bar / s)^h)`. At refresh,
+  rank K passes half. A zero bar or fixed-point underflow of every product leaves
+  shares unchanged.
 
-After activation, order subnets with positive price shares by descending signed
-credited flow `FlowNet - FlowUnmatured` projected to this block (signed i128
-Q96.32 bits). Break ties by ascending netuid, even if all flows are zero or
-negative. Release 508 sorts values alone and has no explicit subnet tie-break.
-The subnet at flow rank r gets the multiplier of the rth largest price share,
-applied to **its own** price share. Flow magnitude never weights payouts.
-Zero price shares remain zero.
+With `FlowGateEnabled` on, the gate switches to a pure rank sigmoid that depends
+only on a subnet's credited-flow rank among eligible subnets (positive moving
+price and `SubnetEmissionEnabled == true`; disabled subnets take no rank slot
+and remain at zero for the alpha output path):
 
-For example, with prices 4, 2 and 1, K = 2 and h = 3, the multipliers at
-refresh are 8/9, 1/2 and 1/9. If flow reverses the order, price 1 receives
-8/9 and price 4 receives 1/9. Both modes renormalize the products, then
-redistribute disabled subnets' emission as before. A zero bar leaves shares
-unchanged, as does fixed-point underflow of every product. Zero total moving
-price still gives zero allocation.
+```text
+emission_i = price_share_i * g(r_i) / sum_j (price_share_j * g(r_j))
+g(r)       = 1 / (1 + exp((r - K) / T))
+```
 
-## Flow accounting
+* Eligible subnets with positive price shares are ordered by descending signed
+  credited flow `FlowNet - FlowUnmatured` projected to this block (signed i128
+  Q96.32 bits), breaking ties by ascending netuid, to obtain 1-based rank `r_i`.
+* `K = EmissionBarRank` (mainnet 48) is the midpoint: `g(K) = 0.5` exactly,
+  tending to `1` for `r < K` and `0` for `r > K`. Flow magnitude never weights
+  payouts. Zero price shares remain zero.
+* `T = FlowGateTemperature` (in ranks, `U64F64`, must be nonzero) controls the
+  transition width. The sigmoid slope at `r = K` is `-1 / (4T)`. Very large `T`
+  approaches price-proportional emission; very small `T` approaches a hard top-K
+  cutoff. Fixed-point evaluation computes only `exp(-|r - K| / T)` with an
+  exponent clamp at 40 and reflects around `K`, using saturating arithmetic.
+* Default `T = 24.5942240926` ranks (`U64F64` raw bits
+  `453_683_357_526_938_288_128`), calibrated to match the release-508 Hill
+  curve's central-difference slope across ranks 47–49 on the spec-507 mainnet
+  snapshot (block 9,731,873, where 508 ranks 135 positive price shares including
+  3 emission-disabled subnets). Calibrating on the 132 enabled subnets alone
+  gives `T = 9.067716` ranks; governance can adjust `T` via
+  `AdminUtils.sudo_set_flow_gate_temperature`.
+* If all weighted prices underflow to zero (e.g. `K = 0` with tiny `T`), the
+  ungated price shares are restored so no emission is stranded. Zero total
+  moving price still gives zero allocation.
 
-* A position spans the coldkey's hotkeys on one subnet, matching conviction.
-  Transfers move a proportional slice of the purchase mass. Hotkey changes
-  leave the position intact. Cross-subnet swaps are an exit and a fresh entry.
-  A sale retires the fraction of the seller's live alpha debited, including the
-  alpha fee, after any unfilled amount is refunded. Pre-upgrade alpha shares the
-  denominator but contributes no initial mass.
-* Use actual pool fills excluding fees. Ordinary and basket purchases add equal
-  amounts to net and unmatured balances. Basket positions belong to escrow.
-  Registration collateral matures. The burned portion and gamma burns count
-  immediately. Short sales debit proceeds immediately. Covers mature as
-  described below.
-  Gamma conversions between pools count both real swap legs. Direct emission
-  injections, taxes, fee conversions and simulated trades add nothing.
+## Exposure accounting
 
-## Monthly decay and maturity
+N is the signed net in RAO and U is the sum still awaiting maturity. The RPC
+and gate both use R = N − U. Raw `FlowNet` includes outside fills and
+irreversible burn bonuses. The read projection adds earned reversible
+bonuses to N. A fill excludes fees and unspent input.
 
-Root sets `FlowDecayRate` with `AdminUtils.sudo_set_flow_decay_rate(blocks)`
-(call 141). The value is **1/μ in blocks**, defaults to 216,000 (30 days at
-12 seconds per block), and must be positive. The call emits
-`FlowDecayRateSet { blocks }`. One parameter keeps the forgetting and liquid
-maturity time constants equal when root tunes them. It does not set either
-conviction rate.
+For a fresh purchase A, let d = exp(−t / τd) and m = exp(−t / τm). At
+the defaults τd is 432,000 blocks (60 days) and τm is 216,000 blocks (30 days).
+If f is the fraction guaranteed up front, base N = A d, U = A (1 − f) d m
+and R = A d [1 − (1 − f) m]. A held position approaches 100% of its
+**remaining** exposure. Its absolute credit still decays.
 
-For an elapsed interval of x time constants, let d = exp(−x).
+Each rate change checkpoints the old integrated clock in
+`FlowDecayCheckpoint` or `FlowMaturityCheckpoint`. Untouched positions and
+subnet totals advance lazily across any number of changes. Signed decay uses
+a widened product and rounds toward zero to whole RAO. Fixed-point precision,
+exponential underflow and 10,000 basis points per unit are arithmetic conventions.
 
-* The signed net N and **all** unmatured mass U forget history by the same
-  factor d. Net is rounded toward zero to whole RAO on projection or update.
-  An immediate outflow of 1,000,000 RAO alone leaves N = −367,879 after
-  one period. No new purchases are required for negative flow to recover.
-* Liquid U also matures by d. A purchase of amount A initially has N = U = A.
-  Without other activity, N ≈ A d, U ≈ A d² and credited flow R ≈ A d (1 − d).
-  After 30 days at the default rate those are about 36.79%, 13.53% and
-  23.25% of A. A later sale debits full current proceeds, so selling after a
-  long hold can leave negative flow even at an unchanged price.
-* Locking adds **zero** upfront flow credit. A purchase of 1,000 RAO starts
-  at zero credited flow and has about 232 RAO of credit after one period,
-  whether the resulting alpha is unlocked, locked for conviction or locked
-  perpetually. There is no longer an upfront term discount, held tranche or
-  pause in maturity. Actual conviction and stake availability remain separate.
+| Source | Guaranteed exposure and up-front credit | Remaining ramp and bonus |
+| --- | --- | --- |
+| Stake buy or root basket buy | Sellable immediately, 0% | Full fill ramps with `FlowStakeBonusBps`. Basket alpha remains withdrawable. |
+| Decaying conviction | Unlock schedule guarantees f = τu / (τu + τd) | (1 − f) ramps with `FlowDecayingLockBonusBps` on the locked exposure. |
+| Perpetual conviction | Can switch off immediately, same f | Same ramp with `FlowPerpetualLockBonusBps`. Switching modes replaces the bonus only. |
+| Gamma direct mint or target buy of emission conversion | Irreversible alpha burn, 100% of the actual TAO fill | `FlowBurnBonusBps` immediately. Debit the conversion source separately. |
+| Alpha burn, mint gamma from stake or recycle | 100% of the decayed purchase slice | Remove the slice’s U and replace any reversible bonus with `FlowBurnBonusBps`. No second principal credit. |
+| Registration | Burn 100%, bonded share 0% | `FlowBurnBonusBps` on burn, `FlowStakeBonusBps` on the ramping bond. Zero total alpha or zero lock alpha counts entirely as burn. |
+| Gamma moves, deposit, withdrawal or bridge | No new pool fill | No new credit. Gamma can pay for services and cannot be redeemed for pool stake. |
+| Sell, unstake or cross-subnet swap | Immediate debit of payout | Retire sold share of U and bonus. A swap records a purchase on the destination. |
+| Buy long | Pool-financed, zero principal flow on open, close or default | Interest sales debit the payout. No principal bonus. |
+| Cash borrow long | Debit lifted TAO paid to holder at once | Repayment ramps from 0% under the decayed cap. Default earns no repayment credit. |
+| Mint or Lift short | Debit sale proceeds at once | Close and default ramp from 0% under the cap. Neither short nor loan repayment attracts a bonus. |
+| Lending collateral | No new exposure | Move proportional mass into separate custody buckets, retire interest and default slices, return the rest. |
+| Transfers and swaps of coldkeys | No new exposure | Move proportional or complete purchase buckets, rebase incoming lock bonuses to destination mode. Coldkey swaps also move lending opening clocks. Hotkey moves under one coldkey have no effect. |
+| Subnet lifecycle | Begin at zero | Clear on dissolution and before reuse. |
 
-### Short covers
+### Conviction and bonuses
 
-Mint and Lift openings debit their actual sale proceeds immediately.
-`Lending.ShortFlowOpened` records the flow clock per subnet and holder,
-follows a coldkey swap and is deleted at retirement. A short that predates
-flow collection has no matching debit and earns no cover credit.
+Integrating the guaranteed locked fraction exp(−t / τu) against the
+forgetting kernel exp(−t / τd), then dividing by the kernel integral τd,
+gives f = τu / (τu + τd). The runtime reads live `UnlockRate` and
+`FlowDecayRate` for each lock. With 934,866 and 432,000 blocks, 1,000 RAO
+of fresh liquid U earns about 684 RAO immediately. Natural unlock and expiry
+have no extra event. Only the holder's liquid U can be accelerated. Already
+earned stake keeps its stake bonus. Owner-cut auto-locks earn nothing and
+relocking unlocked alpha cannot accelerate the same purchase twice.
 
-A successful buy-back, including a fee-free default, adds pending mass to
-`FlowUnmatured`. Eligibility is the smaller of the actual fill excluding fees
-and the opening proceeds remaining after decay. This cap is necessary because
-a later or more expensive buy-back could otherwise outweigh the original
-debit. Lifted principal, refunds and unspent custody are excluded. The alpha
-is burned or returned to the pool, so the pending mass belongs to the subnet
-and cannot be retired by a holder's stake sale.
+A bonus b adds b / 10,000 times earned base credit. Separate principal and
+pending bonus masses age with d and d m respectively. Products use widened
+saturating arithmetic. Sales and early exits retire both proportionally.
+New settings apply to new purchases or locks. A mode switch rebases the
+surviving lock bonus at the destination setting without changing base N or U.
+A same-block stake purchase and full sale at equal fills earn zero even at
+the largest stake bonus.
 
-The cover uses the same forgetting and maturity factors as a purchase.
-Only matured cover flow enters N. At close N is unchanged by the fill and
-R falls by the pending amount. For an isolated short with remaining debit B,
-eligible cover C ≤ B and d measured since close, ignoring whole-RAO rounding,
+**Governance advisory.** Selling X and immediately buying X back into either
+lock mode yields X [(1 + b / 10,000) f − 1] before fees. This becomes
+positive above τd / τu, about 46.21% at defaults (4,621 bps is the first
+whole-bps value above break-even). It requires committing real stake.
 
-* U = C d²
-* N = −B d + C d (1 − d)
-* R = N − U = (C − B) d − 2 C d² ≤ 0
+Advisory (break-even sim, 60d/30d, mainnet replay): gamma burns already buy and hold a near-cutoff gate slot for less than the slot's emission at bonus 0 (top-48 R spread ~1,050 TAO; ~17.5 TAO/day of burn reaches rank 1 for ~37 TAO/day of emission), so any positive bonus is a pure subsidy. Not enforced; root is trusted.
 
-This prevents a positive round trip even if the opening debit has aged.
-Neither the short open-interest cap nor collateral requirements change.
+### Covers and short churn
 
-The runtime integrates elapsed blocks divided by the applicable rate. A rate
-change checkpoints the block and elapsed periods in `FlowDecayCheckpoint`,
-so prior time keeps its old rate without scanning subnets or accounts.
-`FlowNetLast` records the clock at each subnet's last net and pending cover
-update. Aggregate and individual purchase mass store their own clock in
-Q64.64 periods. These timestamps
-replace raw block numbers in the pre-release flow format. Release 508 has
-no credited-flow history to convert. Reads project without writing, including
-the RPC and the emission gate. Only updates persist the projected balances.
+For a tracked opening debit B, C = min(payment, B × d since open ×
+FlowCoverCapBps / 10,000). Add C to both N and U. Closing leaves R unchanged.
+At default scale an equal same-block round trip leaves R = −B d m. A
+pre-collection position has no opening debit and earns no cover. Raising
+the scale above 10,000 can credit more than the surviving debit.
 
-## Existing conviction locks
+Pending short covers count toward open interest from the following block.
+The existing same-block reservation already includes the full opening
+principal. Loans never consume short capacity. A tracked voluntary close
+pays base APR on opening principal for the unserved part of the minimum
+term, rounded up and burned from custody. Accrued interest still applies.
+Forced closes and defaults pay no surcharge. The quote uses the same rules.
 
-`UnlockRate` controls exponential loss of locked mass. `MaturityRate` controls
-conviction growth and decay. Both defaults change from 934,866 to 216,000
-blocks. The one-time `conviction_rates_30_days` migration sets both live
-storage values, including explicit overrides. It leaves lock records intact.
+### Root parameters
 
-The existing lock projection uses the current rates for the entire interval
-since each record's last update, including time before the upgrade. A decaying
-lock untouched for 30 days therefore goes from about 79.37% remaining under
-the old rate to 36.79% under the new rate, even on the first post-upgrade
-read. Its half-life falls from about 90 days to 20.79 days. Individual and
-aggregate records can have different last updates. Perpetual locks retain
-their principal. A non-owner perpetual lock starting at zero conviction
-reaches about 63.21% after one month. Owner locks still receive immediate
-conviction. The minimum subnet age for ownership changes is unchanged.
+All indices are local to AdminUtils unless marked Lending. Unsigned ranges
+include zero except where indicated. Only zero clock denominators are
+rejected. Very high rates can effectively freeze decay and very small ones
+can erase history. Extreme charges or reserve settings can make lending
+unusable. Position checks for balances, nonzero lifts and pool reserves
+still apply. A zero charge interval schedules every block.
+
+| Storage | Default | Mathematical limit | Index | Extrinsic |
+| --- | ---: | --- | ---: | --- |
+| FlowNormExponent (legacy) | 1 | U64F64 | 82 | sudo_set_tao_flow_normalization_exponent |
+| EmissionBarQuantile | 0.61 | U64F64 | 100 | sudo_set_emission_bar_quantile |
+| EmissionGateExponent | 3 | U64F64 | 101 | sudo_set_emission_gate_exponent |
+| EmissionBarRank | 32 | u16 | 102 | sudo_set_emission_bar_rank |
+| FlowGateEnabled | false | enable once | 140 | sudo_enable_flow_gate |
+| FlowDecayRate | 432,000 | nonzero u64 | 141 | sudo_set_flow_decay_rate |
+| FlowMaturityRate | 216,000 | nonzero u64 | 142 | sudo_set_flow_maturity_rate |
+| FlowPerpetualLockBonusBps | 0 | u64 | 143 | sudo_set_flow_perpetual_lock_bonus_bps |
+| FlowDecayingLockBonusBps | 0 | u64 | 144 | sudo_set_flow_decaying_lock_bonus_bps |
+| FlowCoverCapBps | 10,000 | u64 | 145 | sudo_set_flow_cover_cap_bps |
+| FlowShortMinHold | 50,400 | u64 | 146 | sudo_set_flow_short_min_hold |
+| FlowPendingCoverBps | 10,000 | u64 | 147 | sudo_set_flow_pending_cover_bps |
+| FlowBurnBonusBps | 0 | u64 | 148 | sudo_set_flow_burn_bonus_bps |
+| FlowStakeBonusBps | 0 | u64 | 149 | sudo_set_flow_stake_bonus_bps |
+| FlowGateTemperature | 24.594224 ranks (`453_683_357_526_938_288_128` Q64.64 bits) | nonzero U64F64 | 150 | sudo_set_flow_gate_temperature |
+| ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | u32 each | Lending 11 | set_short_params |
+| LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
+| LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |
+| ShortYieldPerRootProportion | 2 | u32 | Lending 18 | set_short_yield_per_root_proportion |
+| LongYieldPerRootProportion | 2 | u32 | Lending 19 | set_long_yield_per_root_proportion |
+
+The conviction defaults are 934,866 blocks for `UnlockRate` and 311,622 for
+`MaturityRate`. No migration rewrites live conviction settings or lock records.
+The flow storage layout assumes an upgrade from a runtime without credited
+flow state. Earlier development builds with populated flow maps would need
+conversion before reuse.
