@@ -9,7 +9,7 @@ import s from './flow.module.css';
 // The final four columns are the incremental TAO at a 100% bonus held throughout the window.
 const {rows: sample, midpoint, emissionRao: priceWeights} = replay;
 const count = sample.length;
-const labels = ['Gamma & alpha burns', 'Decaying locks', 'Perpetual locks', 'Liquid stake'];
+
 // SubnetTaoInEmission + SubnetExcessTao at replay.block, aligned with sample.
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const priceTotal = sum(priceWeights);
@@ -28,7 +28,7 @@ const columns = [
 ] as const;
 type SortKey = (typeof columns)[number][0];
 
-const zero = labels.map(() => 0);
+const zero = [0, 0, 0, 0];
 const initialT = 50;
 
 // Registration funding ages on the same two clocks as pending purchases.
@@ -62,7 +62,6 @@ function calculate(bonus: number[], temperature: number, matureOnly: boolean) {
   return sorted.map((r, i) => ({...r, rank: i + 1, share: weighted[i] / total}));
 }
 const baseline = calculate(zero, initialT, true);
-const original = new Map(baseline.map((r) => [r.id, r]));
 export function FlowGate() {
   const [subnet, setSubnet] = useState(baseline[midpoint - 1].id);
   const [temperature, setTemperature] = useState(initialT);
@@ -83,9 +82,6 @@ export function FlowGate() {
   const current = rows.find((r) => r.id === subnet)!;
   const rank = current.rank;
   const select = (position: number) => setSubnet(rows[position - 1].id);
-  const before = original.get(subnet)!;
-  const changed = rows.filter((r) => original.get(r.id)!.rank !== r.rank).length;
-  const rescored = rows.filter((r) => original.get(r.id)!.flow !== r.flow).length;
   const gate = (r: number) => 1 / (1 + Math.exp((r - midpoint) / temperature));
   const curve = rows.map((r) => x(r.rank) + ',' + (100 - 100 * gate(r.rank))).join(' ');
   const visible = (
@@ -93,112 +89,59 @@ export function FlowGate() {
   ).sort((a, b) => (sort.ascending ? 1 : -1) * (a[sort.key] - b[sort.key]) || a.id - b.id);
   return (
     <figure className={s.panel}>
-      <figcaption>How much price weight passes?</figcaption>
-      <div className={s.controls}>
-        <label>
-          Subnet{' '}
-          <select value={rank} onChange={(e) => select(Number(e.target.value))}>
-            {[...rows]
-              .sort((a, b) => a.id - b.id)
-              .map((r) => (
-                <option value={r.rank} key={r.id}>
-                  SN{r.id}
-                </option>
-              ))}
-          </select>
-        </label>
-        <div className={s.temperature}>
-          <label>
-            Temperature (T) · {temperature.toFixed(2)} ranks
-            <input
-              aria-label='Gate temperature'
-              type='range'
-              min={1}
-              max={50}
-              step={0.01}
-              value={temperature}
-              onChange={(e) => setTemperature(Number(e.target.value))}
-            />
-          </label>
-          <div>
-            <span>Sharper</span>
-            {[9.07, 24.59].map((t) => (
-              <button
-                type='button'
-                key={t}
-                aria-pressed={temperature === t}
-                onClick={() => setTemperature(t)}
-              >
-                T = {t}
-              </button>
+      <figcaption>
+        Flow gate
+        <select aria-label='Subnet' value={rank} onChange={(e) => select(Number(e.target.value))}>
+          {[...rows]
+            .sort((a, b) => a.id - b.id)
+            .map((r) => (
+              <option value={r.rank} key={r.id}>
+                SN{r.id}
+              </option>
             ))}
-            <span>Softer</span>
-          </div>
+        </select>
+      </figcaption>
+      <div className={s.stats} aria-live='polite'>
+        <div>
+          Current → proposed share
+          <strong>
+            {pct(current.price)} <span aria-hidden='true'>→</span>{' '}
+            <b aria-label='Proposed'>{pct(current.share)}</b>
+          </strong>
+        </div>
+        <div>
+          Credited TAO
+          <strong>{current.flow.toLocaleString('en-US', {maximumFractionDigits: 1})}</strong>
+        </div>
+        <div>
+          Flow rank<strong>#{rank}</strong>
         </div>
       </div>
-      <div className={s.adjustment}>
-        <label>
-          <input
-            type='checkbox'
-            checked={matureOnly}
-            onChange={(e) => setMatureOnly(e.target.checked)}
-          />{' '}
-          Use mature-only price
-        </label>
-        <div>SN{current.id} · TAO per alpha</div>
-        <div>
-          Moving price <strong>{current.p.toFixed(6)}</strong>
-        </div>
-        <div>
-          Emission price <strong>{current.effective.toFixed(6)}</strong>
-        </div>
-        <div>
-          Pending purchases <strong>{current.pendingBuys.toFixed(2)} TAO</strong>
-        </div>
-        <div>
-          Pending initial funding <strong>{current.pendingSeed.toFixed(2)} TAO</strong>
-        </div>
-      </div>
-      <div className={s.examples}>
-        <button
-          type='button'
-          onClick={() => {
-            setBonus([50, 0, 0, 0]);
-            setTemperature(initialT);
-            setSubnet(132);
-          }}
-        >
-          Try a burn bonus (+50%)
-        </button>
-        <button
-          type='button'
-          onClick={() => {
-            setBonus([0, 0, 50, 0]);
-            setTemperature(initialT);
-            setSubnet(9);
-          }}
-        >
-          Try a perpetual lock bonus (+50%)
-        </button>
-        <button
-          type='button'
-          onClick={() => {
-            setBonus(zero);
-            setMatureOnly(true);
-            setTemperature(initialT);
-          }}
-        >
-          Reset settings
-        </button>
-      </div>
-      <div className={s.plot} aria-hidden='true'>
+      <div className={s.plot}>
+        <input
+          type='range'
+          aria-label='Credited flow rank'
+          aria-valuetext={
+            'Rank ' + rank + ', SN' + current.id + ', ' + pct(gate(rank)) + ' of price weight'
+          }
+          min={1}
+          max={count}
+          value={rank}
+          onChange={(e) => select(Number(e.target.value))}
+        />
         {[0, 50, 100].map((v) => (
           <div key={v} className={s.grid} style={{bottom: v + '%'}}>
             <span>{v}%</span>
           </div>
         ))}
-        <svg viewBox='0 0 100 100' preserveAspectRatio='none'>
-          <polygon points={'0,100 ' + curve + ' 100,100'} fill='#d1516812' />
+        <svg aria-hidden='true' viewBox='0 0 100 100' preserveAspectRatio='none'>
+          <defs>
+            <linearGradient id='gateWash' x1='0' x2='0' y1='0' y2='1'>
+              <stop stopColor='#be3452' stopOpacity='.14' />
+              <stop offset='1' stopColor='#be3452' stopOpacity='.015' />
+            </linearGradient>
+          </defs>
+          <polygon points={'0,100 ' + curve + ' 100,100'} fill='url(#gateWash)' />
           <polyline
             points={curve}
             stroke='#bf3953'
@@ -209,50 +152,105 @@ export function FlowGate() {
         </svg>
         <span className={s.mid} style={{left: x(midpoint) + '%'}} />
         <span className={s.line} style={{left: x(rank) + '%', height: 100 * gate(rank) + '%'}} />
+        <span
+          className={s.tag}
+          style={{
+            left: 'clamp(46px, ' + x(rank) + '%, 100% - 46px)',
+            bottom: 100 * gate(rank) + '%',
+          }}
+        >
+          {Number((100 * gate(rank)).toFixed(1))}% passes
+        </span>
         {ranks.map((r) => (
-          <span className={s.tick} key={r} style={{left: x(r) + '%'}}>
+          <span key={r} className={s.tick} style={{left: x(r) + '%'}}>
             {r}
           </span>
         ))}
       </div>
-      <label className={s.slider}>
-        Credited flow rank · {rank} of {count}
-        <input
-          type='range'
-          min={1}
-          max={count}
-          value={rank}
-          onChange={(e) => select(Number(e.target.value))}
-        />
-      </label>
-      <div className={s.stats} aria-live='polite'>
-        <div>
-          SN{current.id} · TAO<strong>{current.flow.toFixed(1)}</strong>
-        </div>
-        <div>
-          Passes<strong>{(100 * gate(rank)).toFixed(1)}%</strong>
-        </div>
-        <div>
-          Current emission<strong>{pct(current.price)}</strong>
-        </div>
-        <div>
-          Proposed emission<strong>{pct(current.share)}</strong>
-        </div>
+      <div className={s.controls}>
+        <label>
+          Temperature
+          <input
+            aria-label='Gate temperature'
+            type='range'
+            min={1}
+            max={50}
+            step={0.01}
+            value={temperature}
+            onChange={(e) => setTemperature(Number(e.target.value))}
+          />
+          <output>{temperature}</output>
+        </label>
+        <label>
+          <input
+            type='checkbox'
+            aria-label='Use mature-only price'
+            checked={matureOnly}
+            onChange={(e) => setMatureOnly(e.target.checked)}
+          />
+          Mature-only price
+        </label>
       </div>
-      <p className={s.comparison}>
-        Initial → selected · SN{current.id} · Rank {before.rank} → {rank} · Flow gate share{' '}
-        {pct(before.share)} → {pct(current.share)}
-      </p>
-      <p>
-        Across {count} subnets, {rescored} change credited flow and {changed} change rank compared
-        with the initial settings. A bonus changes the gate only when it changes the order.
-        Temperature changes the curve while keeping the order fixed.
-      </p>
+      <details className={s.settings}>
+        <summary>
+          Price details &amp; scenarios
+          {bonus[0] ? ' · Burn +50%' : bonus[2] ? ' · Perpetual lock +50%' : ''}
+        </summary>
+        <div className={s.adjustment}>
+          <div>
+            Moving price <strong>{current.p.toFixed(6)}</strong>
+          </div>
+          <div>
+            Emission price <strong>{current.effective.toFixed(6)}</strong>
+          </div>
+          <div>
+            Pending purchases <strong>{current.pendingBuys.toFixed(2)} TAO</strong>
+          </div>
+          <div>
+            Pending initial funding <strong>{current.pendingSeed.toFixed(2)} TAO</strong>
+          </div>
+        </div>
+        <div className={s.examples}>
+          {[9.07, 24.59].map((t) => (
+            <button
+              type='button'
+              key={t}
+              aria-pressed={temperature === t}
+              onClick={() => setTemperature(t)}
+            >
+              T = {t}
+            </button>
+          ))}
+          <button
+            type='button'
+            aria-pressed={!!bonus[0]}
+            onClick={() => setBonus(bonus[0] ? zero : [50, 0, 0, 0])}
+          >
+            Burn +50%
+          </button>
+          <button
+            type='button'
+            aria-pressed={!!bonus[2]}
+            onClick={() => setBonus(bonus[2] ? zero : [0, 0, 50, 0])}
+          >
+            Perpetual lock +50%
+          </button>
+          <button
+            type='button'
+            onClick={() => {
+              setBonus(zero);
+              setMatureOnly(true);
+              setTemperature(initialT);
+            }}
+          >
+            Reset
+          </button>
+        </div>
+      </details>
       <div className={s.tableBox} ref={tableBox}>
         <table>
           <caption>
-            Share of subnet emission per block · December 17, 2026. Proposed shares use up to 376
-            days of history. Select a column to sort all subnets.
+            <span>Estimated shares · Dec 17, 2026</span>
           </caption>
           <thead>
             <tr>
@@ -300,13 +298,14 @@ export function FlowGate() {
       <details>
         <summary>Method and limitations</summary>
         <p>
-          We replay purchases and sales indexed by TaoStats from block 7,036,201 through 9,743,586.
-          For newer subnets, the replay starts at their latest registration. Each subnet starts with
-          zero flow credit. This estimates how the gate looks after history builds. The upgrade
-          itself starts with empty counters. Current shares use each subnet’s recorded TAO injection
-          plus excess TAO, divided by the total across all 133 subnets at the final block. Proposed
-          shares use the same eligible subnets and moving prices with the simulated flow gate
-          centered at rank 48. Each column sums to 100% before rounding.
+          This illustration uses the earlier account-based maturity model. We replay purchases and
+          sales indexed by TaoStats from block 7,036,201 through 9,743,586. For newer subnets, the
+          replay starts at their latest registration. Each subnet starts with zero flow credit. This
+          estimates how the gate looks after history builds. The upgrade itself starts with empty
+          counters. Current shares use each subnet’s recorded TAO injection plus excess TAO, divided
+          by the total across all 133 subnets at the final block. Proposed shares use the same
+          eligible subnets and moving prices with the simulated flow gate centered at rank 48. Each
+          column sums to 100% before rounding.
         </p>
         <p>
           The examples hold each bonus constant throughout the period. A 10% bonus adds 10 credited
