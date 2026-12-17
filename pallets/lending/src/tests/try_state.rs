@@ -315,29 +315,15 @@ fn invariant_11_the_positions_of_a_flagged_subnet_wait_for_the_one_settlement() 
 
 #[test]
 fn invariant_13_the_parameters() {
-    fails_with(
-        |_| {
-            ShortParamsStore::<Test>::put(ShortParams {
-                cover_bps: 9_999,
-                ..ShortParams::default()
-            });
-        },
-        "13: ShortParams out of bounds",
-    );
-    fails_with(
-        |_| {
-            LendingParamsStore::<Test>::put(LendingParams {
-                rate_cap_bps: 1_799,
-                ..LendingParams::default()
-            });
-        },
-        "13: LendingParams out of bounds",
-    );
-    // The cap of the rate may be as high as 10,000,000 bps.
     assert_eq!(
         broken(|_| {
+            ShortParamsStore::<Test>::put(ShortParams {
+                cover_bps: crate::params::MIN_SHORT_COVER_BPS,
+                max_short_share_bps: u32::MAX,
+                max_short_duration_blocks: u32::MAX,
+            });
             LendingParamsStore::<Test>::put(LendingParams {
-                rate_cap_bps: 10_000_000,
+                rate_cap_bps: u32::MAX,
                 ..LendingParams::default()
             });
         }),
@@ -345,12 +331,24 @@ fn invariant_13_the_parameters() {
     );
     fails_with(
         |_| {
-            LendingParamsStore::<Test>::put(LendingParams {
-                rate_cap_bps: 10_000_001,
-                ..LendingParams::default()
+            ShortParamsStore::<Test>::put(ShortParams {
+                cover_bps: crate::params::MIN_SHORT_COVER_BPS - 1,
+                ..ShortParams::default()
             });
         },
-        "13: LendingParams out of bounds",
+        "13: ShortParams absent, undecodable, or cover_bps below minimum",
+    );
+    fails_with(
+        |_| {
+            ShortParamsStore::<Test>::kill();
+        },
+        "13: ShortParams absent, undecodable, or cover_bps below minimum",
+    );
+    fails_with(
+        |_| {
+            LendingParamsStore::<Test>::kill();
+        },
+        "13: LendingParams absent or undecodable",
     );
 }
 
@@ -585,16 +583,19 @@ fn long_invariant_14_the_collateral_total() {
 
 #[test]
 fn long_invariant_11_the_long_parameters() {
-    long_fails_with(
-        |_| {
-            LongParamsStore::<Test>::mutate(|params| params.dump_cover_bps = 100_001);
-        },
-        "L11: LongParams out of bounds",
+    assert_eq!(
+        broken_long(|_| {
+            LongParamsStore::<Test>::mutate(|params| {
+                params.dump_cover_bps = u32::MAX;
+                params.max_long_duration_blocks = 1;
+            });
+        }),
+        Ok(())
     );
     long_fails_with(
         |_| {
-            LongParamsStore::<Test>::mutate(|params| params.max_long_duration_blocks = 1);
+            LongParamsStore::<Test>::kill();
         },
-        "L11: LongParams out of bounds",
+        "L11: LongParams absent or undecodable",
     );
 }

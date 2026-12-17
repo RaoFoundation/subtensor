@@ -475,6 +475,7 @@ impl<T: Config> Pallet<T> {
 
         // Core pool + ownership
         SubnetTAO::<T>::insert(netuid_to_register, total_pool_tao);
+        Self::record_initial_pool_funding(netuid_to_register, total_pool_tao);
         SubnetAlphaIn::<T>::insert(netuid_to_register, total_pool_alpha);
         SubnetGammaPrice::<T>::insert(netuid_to_register, median_subnet_alpha_price);
         SubnetOwner::<T>::insert(netuid_to_register, coldkey.clone());
@@ -545,6 +546,7 @@ impl<T: Config> Pallet<T> {
 
         // --- 2. Set this network uid to alive.
         NetworksAdded::<T>::insert(netuid, true);
+        Self::init_flow(netuid);
         SubnetState::<T>::insert(netuid, SubnetLifecycleState::Registered);
 
         // --- 3. Fill tempo memory item.

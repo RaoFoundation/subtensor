@@ -2577,16 +2577,19 @@ pub mod pallet {
     pub type OwnerCutAutoLockEnabled<T: Config> =
         StorageMap<_, Identity, NetUid, bool, ValueQuery, DefaultOwnerCutAutoLockEnabled<T>>;
 
-    /// Default unlock timescale: 50% lock back in ~90 days.
+    /// Thirty days at twelve seconds per block.
+    pub const MONTH_BLOCKS: u64 = 216_000;
+
+    /// Default locked mass e-folding time.
     #[pallet::type_value]
     pub fn DefaultUnlockRate<T: Config>() -> u64 {
         934_866
     }
 
-    /// Default maturity timescale: 50% conviction in ~90 days.
+    /// Default conviction growth time constant.
     #[pallet::type_value]
     pub fn DefaultMaturityRate<T: Config>() -> u64 {
-        934_866
+        311_622
     }
 
     /// ITEM( maturity_rate ) | Decay timescale in blocks for lock conviction.
@@ -2698,6 +2701,165 @@ pub mod pallet {
     /// same EMA-price shares that drive emission. Zero means "not yet computed"
     /// and disables the gate.
     pub type EmissionGateBar<T: Config> = StorageValue<_, U64F64, ValueQuery>;
+
+    /// First block of forward-only flow accounting.
+    #[pallet::storage]
+    pub type FlowStartBlock<T: Config> = StorageValue<_, u64>;
+    /// Root-controlled cutover. Collection is independent of this flag.
+    #[pallet::storage]
+    pub type FlowGateEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
+    #[pallet::type_value]
+    /// Default time constant for forgetting credited flow.
+    pub fn DefaultFlowDecayRate<T: Config>() -> u64 {
+        432_000
+    }
+
+    /// Credited flow forgetting time constant, in blocks.
+    #[pallet::storage]
+    pub type FlowDecayRate<T: Config> = StorageValue<_, u64, ValueQuery, DefaultFlowDecayRate<T>>;
+
+    /// Block and cumulative elapsed time in decay periods at the last rate change.
+    #[pallet::storage]
+    pub type FlowDecayCheckpoint<T: Config> = StorageValue<_, (u64, U64F64), ValueQuery>;
+
+    /// Block and integrated maturity periods at the last rate change.
+    #[pallet::storage]
+    pub type FlowMaturityCheckpoint<T: Config> = StorageValue<_, (u64, U64F64), ValueQuery>;
+    /// Default temperature of the credited-flow rank sigmoid: 50 ranks.
+    #[pallet::type_value]
+    pub fn DefaultFlowGateTemperature<T: Config>() -> U64F64 {
+        U64F64::from_num(50)
+    }
+
+    /// Temperature of the credited-flow sigmoid, in ranks.
+    #[pallet::storage]
+    pub type FlowGateTemperature<T: Config> =
+        StorageValue<_, U64F64, ValueQuery, DefaultFlowGateTemperature<T>>;
+
+    /// Initial value of PriceGateEnabled (true for 508 parity).
+    #[pallet::type_value]
+    pub fn DefaultPriceGateEnabled<T: Config>() -> bool {
+        true
+    }
+
+    /// Stage 2 of the emission gate pipeline: when true, applies the 508 Hill price gate.
+    #[pallet::storage]
+    pub type PriceGateEnabled<T: Config> =
+        StorageValue<_, bool, ValueQuery, DefaultPriceGateEnabled<T>>;
+
+    /// Maturity discount strength on EMA prices in `get_shares_price_ema` (0 = dormant).
+    #[pallet::storage]
+    pub type FlowPriceMaturityLambda<T: Config> = StorageValue<_, U64F64, ValueQuery>;
+
+    /// Price-only pending initial pool funding recorded at subnet registration:
+    /// `(amount_rao, (decay_clock, maturity_clock))`. Never enters CreditedFlow.
+    #[pallet::storage]
+    pub type SubnetInitialFunding<T: Config> =
+        StorageMap<_, Identity, NetUid, (u64, (U64F64, U64F64)), OptionQuery>;
+
+    /// Initial value of FlowMaturityRate.
+    #[pallet::type_value]
+    pub fn DefaultFlowMaturityRate<T: Config>() -> u64 {
+        216_000
+    }
+    /// Liquid purchase maturity period in blocks.
+    #[pallet::storage]
+    pub type FlowMaturityRate<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowMaturityRate<T>>;
+    /// Perpetual lock bonus in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowPerpetualLockBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Perpetual lock bonus in basis points.
+    #[pallet::storage]
+    pub type FlowPerpetualLockBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowPerpetualLockBonusBps<T>>;
+
+    /// Decaying lock bonus in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowDecayingLockBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Decaying lock bonus in basis points.
+    #[pallet::storage]
+    pub type FlowDecayingLockBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowDecayingLockBonusBps<T>>;
+
+    /// Scale of the surviving opening debit eligible for cover.
+    #[pallet::type_value]
+    pub fn DefaultFlowCoverCapBps<T: Config>() -> u64 {
+        10_000
+    }
+    /// Scale of the surviving opening debit eligible for cover.
+    #[pallet::storage]
+    pub type FlowCoverCapBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowCoverCapBps<T>>;
+
+    /// Minimum interest duration in blocks on voluntary short close.
+    #[pallet::type_value]
+    pub fn DefaultFlowShortMinHold<T: Config>() -> u64 {
+        50_400
+    }
+    /// Minimum interest duration in blocks on voluntary short close.
+    #[pallet::storage]
+    pub type FlowShortMinHold<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowShortMinHold<T>>;
+
+    /// Weight of pending short covers against open interest.
+    #[pallet::type_value]
+    pub fn DefaultFlowPendingCoverBps<T: Config>() -> u64 {
+        10_000
+    }
+    /// Weight of pending short covers against open interest.
+    #[pallet::storage]
+    pub type FlowPendingCoverBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowPendingCoverBps<T>>;
+
+    /// Bonus for gamma, registration burns, alpha burns and recycling in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowBurnBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Bonus for gamma, registration burns, alpha burns and recycling in basis points.
+    #[pallet::storage]
+    pub type FlowBurnBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowBurnBonusBps<T>>;
+
+    /// Stake bonus in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowStakeBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Stake bonus in basis points.
+    #[pallet::storage]
+    pub type FlowStakeBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowStakeBonusBps<T>>;
+
+    /// Cumulative decay periods when the signed net was last written.
+    #[pallet::storage]
+    pub type FlowNetLast<T: Config> = StorageMap<_, Identity, NetUid, U64F64, ValueQuery>;
+
+    /// Signed decaying net traded RAO at the last update.
+    #[pallet::storage]
+    pub type FlowNet<T: Config> = StorageMap<_, Identity, NetUid, i128, ValueQuery>;
+    /// Aggregate unmatured RAO, projected lazily.
+    #[pallet::storage]
+    #[pallet::unbounded]
+    pub type FlowUnmatured<T: Config> =
+        StorageMap<_, Identity, NetUid, crate::coinbase::credited_flow::Unmatured, ValueQuery>;
+    /// Coldkey-wide, like conviction. Hotkey changes require no migration.
+    #[pallet::storage]
+    #[pallet::unbounded]
+    pub type FlowPosition<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        T::AccountId,
+        crate::coinbase::credited_flow::Purchase,
+        ValueQuery,
+    >;
     #[pallet::type_value]
     /// Default value for flow EMA smoothing.
     pub fn DefaultFlowEmaSmoothingFactor<T: Config>() -> u64 {

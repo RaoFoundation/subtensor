@@ -1114,6 +1114,11 @@ class AdminUtils:
         return Call('AdminUtils', 'schedule_legacy_grandpa_change', {'next_authorities': next_authorities, 'in_blocks': in_blocks, 'forced': forced})
 
     @staticmethod
+    def sudo_enable_flow_gate() -> Call:
+        'Cut over to credited flow, preserving the history collected since upgrade. Clear the cached price bar. Flow ranking uses K directly.'
+        return Call('AdminUtils', 'sudo_enable_flow_gate', {})
+
+    @staticmethod
     def sudo_set_activity_cutoff(netuid: 'NetUid', activity_cutoff: 'u16') -> Call:
         'The extrinsic sets the activity cutoff for a subnet. It is only callable by the root account or subnet owner. The extrinsic will call the Subtensor pallet to set the activity cutoff.'
         return Call('AdminUtils', 'sudo_set_activity_cutoff', {'netuid': netuid, 'activity_cutoff': activity_cutoff})
@@ -1334,6 +1339,61 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_evm_chain_id', {'chain_id': chain_id})
 
     @staticmethod
+    def sudo_set_flow_burn_bonus_bps(value: 'u64') -> Call:
+        'Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_burn_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_cover_cap_bps(value: 'u64') -> Call:
+        'Set the scale of the surviving opening debit eligible for cover.'
+        return Call('AdminUtils', 'sudo_set_flow_cover_cap_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_decay_rate(blocks: 'u64') -> Call:
+        'Set the time constant for credited flow forgetting.'
+        return Call('AdminUtils', 'sudo_set_flow_decay_rate', {'blocks': blocks})
+
+    @staticmethod
+    def sudo_set_flow_decaying_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the decaying lock bonus in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_decaying_lock_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_gate_temperature(value: 'FixedU128') -> Call:
+        'Set the flow gate temperature in ranks.'
+        return Call('AdminUtils', 'sudo_set_flow_gate_temperature', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_maturity_rate(value: 'u64') -> Call:
+        'Set the liquid purchase maturity period in blocks.'
+        return Call('AdminUtils', 'sudo_set_flow_maturity_rate', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_pending_cover_bps(value: 'u64') -> Call:
+        'Set the weight of pending short covers against open interest.'
+        return Call('AdminUtils', 'sudo_set_flow_pending_cover_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_perpetual_lock_bonus_bps(value: 'u64') -> Call:
+        'Set the perpetual lock bonus in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_perpetual_lock_bonus_bps', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_price_maturity_lambda(value: 'FixedU128') -> Call:
+        'Set the maturity discount strength on emission EMA prices (0 disables it).'
+        return Call('AdminUtils', 'sudo_set_flow_price_maturity_lambda', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_short_min_hold(value: 'u64') -> Call:
+        'Set the minimum interest duration in blocks on voluntary short close.'
+        return Call('AdminUtils', 'sudo_set_flow_short_min_hold', {'value': value})
+
+    @staticmethod
+    def sudo_set_flow_stake_bonus_bps(value: 'u64') -> Call:
+        'Set the stake bonus in basis points.'
+        return Call('AdminUtils', 'sudo_set_flow_stake_bonus_bps', {'value': value})
+
+    @staticmethod
     def sudo_set_gamma_enabled(enabled: 'bool') -> Call:
         'Enables or disables gamma minting network-wide; a subnet also needs its own flag. Root-only.'
         return Call('AdminUtils', 'sudo_set_gamma_enabled', {'enabled': enabled})
@@ -1517,6 +1577,11 @@ class AdminUtils:
     def sudo_set_pool_liquidity_tax_bps(bps: 'u16') -> Call:
         "Sets the annual pool liquidity tax in basis points (default 0 = off). Applied each block to every non-root subnet's TAO and alpha reserves at a matched fraction so the pool price does not change. Root only. `bps` must be at most 5_000."
         return Call('AdminUtils', 'sudo_set_pool_liquidity_tax_bps', {'bps': bps})
+
+    @staticmethod
+    def sudo_set_price_gate_enabled(enabled: 'bool') -> Call:
+        'Enable or disable the Stage-2 Hill price gate independently of the flow gate.'
+        return Call('AdminUtils', 'sudo_set_price_gate_enabled', {'enabled': enabled})
 
     @staticmethod
     def sudo_set_rao_recycled(netuid: 'NetUid', rao_recycled: 'TaoBalance') -> Call:

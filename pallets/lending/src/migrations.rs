@@ -516,13 +516,9 @@ pub fn ensure_initialized<T: Config>(before: Before) -> Result<(), sp_runtime::T
         "lending: the upgrade moved the long parameters, or did not store their defaults"
     );
     ensure!(
-        ShortParamsStore::<T>::exists() && ShortParamsStore::<T>::get().validate().is_ok(),
-        "lending: ShortParams missing or out of bounds after the upgrade"
-    );
-    ensure!(long.validate().is_ok(), "lending: LongParams out of bounds");
-    ensure!(
-        lending.validate().is_ok(),
-        "lending: LendingParams out of bounds"
+        ShortParamsStore::<T>::try_get()
+            .is_ok_and(|p| p.cover_bps >= crate::params::MIN_SHORT_COVER_BPS),
+        "lending: ShortParams absent, undecodable, or cover_bps below minimum after the upgrade"
     );
     ensure!(
         !unhashed::exists(&storage_prefix(

@@ -760,7 +760,8 @@ mod api_mocks {
             fn get_metagraph(_netuid: NetUid) -> Option<Metagraph<AccountId32>> { None }
             fn get_all_mechagraphs() -> Vec<Option<Metagraph<AccountId32>>> { Vec::new() }
             fn get_mechagraph(_netuid: NetUid, _mecid: MechId) -> Option<Metagraph<AccountId32>> { None }
-            fn get_dynamic_info(_netuid: NetUid) -> Option<DynamicInfo<AccountId32>> { None }
+            fn get_credited_flow(netuid: NetUid) -> (Option<u64>, bool, i128, u128, i128) { Default::default() }
+        fn get_dynamic_info(_netuid: NetUid) -> Option<DynamicInfo<AccountId32>> { None }
             fn get_subnet_state(_netuid: NetUid) -> Option<SubnetState<AccountId32>> { None }
             fn get_selective_metagraph(_netuid: NetUid, _metagraph_indexes: Vec<u16>) -> Option<SelectiveMetagraph<AccountId32>> { None }
             fn get_coldkey_auto_stake_hotkey(_coldkey: AccountId32, _netuid: NetUid) -> Option<AccountId32> { None }

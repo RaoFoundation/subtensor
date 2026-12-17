@@ -145,11 +145,12 @@ impl<T: Config> Pallet<T> {
 
         let lending = LendingParamsStore::<T>::get();
         let now = frame_system::Pallet::<T>::block_number();
-        pallet_subtensor::Pallet::<T>::lending_take_stake(
+        pallet_subtensor::Pallet::<T>::lending_take_stake_for(
             netuid,
             who,
             hotkey,
             AlphaBalance::from(collateral),
+            true,
         )
         .map_err(|_| Error::<T>::InsufficientStake)?;
         let pot = Self::buy_pot(who, netuid, now);
@@ -216,8 +217,14 @@ impl<T: Config> Pallet<T> {
         let now = frame_system::Pallet::<T>::block_number();
         let lending = LendingParamsStore::<T>::get();
         let rates = Self::rate_sums(netuid, now, &lending);
-        let interest =
-            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
+        let interest = Self::settle_long_interest(
+            netuid,
+            who,
+            &mut pos,
+            &rates,
+            &LongParamsStore::<T>::get(),
+            true,
+        );
         // The close is refused when all the locked alpha would sell for less than the
         // lifted TAO, by the swap's own simulation.
         let worth = Self::sale_value(netuid, pos.collateral);
@@ -238,8 +245,17 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         );
         let left = pos.collateral.saturating_sub(alpha_sold);
-        // The rest goes back to a stake the holder can use, or the close is refused.
-        Self::return_collateral(netuid, who, &pos.hotkey, left)?;
+        // The principal sale unwinds a pool-funded purchase. Detach the sold
+        // collateral slice into FlowUnmatured (preserving U and bonus) so it
+        // keeps ramping and cannot be matured by a 1-RAO dust sell, and return
+        // only the refunded slice with `left`.
+        pallet_subtensor::Pallet::<T>::flow_detach_buy_long_slice(
+            netuid,
+            who,
+            alpha_sold,
+            pos.collateral,
+        );
+        Self::return_collateral(netuid, who, &pos.hotkey, left, true)?;
         Self::lower_collateral_total(netuid, alpha_sold);
         pos.collateral = left;
         Self::retire_buy_long(netuid, who, &pos);
@@ -276,8 +292,14 @@ impl<T: Config> Pallet<T> {
             return false;
         }
         let rates = Self::rate_sums(netuid, now, lending);
-        let interest =
-            Self::settle_long_interest(netuid, who, &mut pos, &rates, &LongParamsStore::<T>::get());
+        let interest = Self::settle_long_interest(
+            netuid,
+            who,
+            &mut pos,
+            &rates,
+            &LongParamsStore::<T>::get(),
+            true,
+        );
         // As for a borrow: a buying long with no locked alpha left defaults, and one whose
         // expiry was refused is tried again.
         if (pos.collateral == 0 || Self::expiry_was_refused(Side::BuyLong, netuid, who, &pos, now))
@@ -321,6 +343,7 @@ impl<T: Config> Pallet<T> {
                 &mut pos,
                 &rates,
                 &LongParamsStore::<T>::get(),
+                true,
             );
             Self::default_buy_long(netuid, who, &pos, &interest, DefaultCause::Expiry)
         });
@@ -350,7 +373,16 @@ impl<T: Config> Pallet<T> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded)?;
+        // Pool-kept alpha unwinds a pool-funded purchase without a flow_out debit:
+        // detach its proportional slice into FlowUnmatured so it keeps ramping
+        // instead of retiring U and prematurely maturing the holder's stake.
+        pallet_subtensor::Pallet::<T>::flow_detach_buy_long_slice(
+            netuid,
+            who,
+            alpha_kept,
+            pos.collateral,
+        );
+        Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, true)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
             AlphaBalance::from(pos.lifted_alpha.saturating_add(alpha_kept)),

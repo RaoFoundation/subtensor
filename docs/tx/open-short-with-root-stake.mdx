@@ -13,7 +13,7 @@ free-TAO call `open_short` is unchanged.
 
 | Signer | Origin | Pallet | Wraps |
 | --- | --- | --- | --- |
-| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short_with_root_stake`](/code/pallets/lending/src/lib.rs#L1110-L1122) |
+| `coldkey` | signed account (pallet role may apply) | Lending | [`Lending.open_short_with_root_stake`](/code/pallets/lending/src/lib.rs#L1135-L1147) |
 
 ## Parameters
 
@@ -70,7 +70,7 @@ result = sub.execute_tool("open_short_with_root_stake", {...}, wallet)
 
 ## On-chain implementation
 
-`Lending.open_short_with_root_stake` — [`pallets/lending/src/lib.rs#L1112`](/code/pallets/lending/src/lib.rs#L1110-L1122):
+`Lending.open_short_with_root_stake` — [`pallets/lending/src/lib.rs#L1137`](/code/pallets/lending/src/lib.rs#L1135-L1147):
 
 ```rust
 #[pallet::call_index(20)]
@@ -88,6 +88,6 @@ pub fn open_short_with_root_stake(
 }
 ```
 
-Delegates to [`do_open_short_with_root_stake`](/code/pallets/lending/src/positions.rs#L797).
+Delegates to [`do_open_short_with_root_stake`](/code/pallets/lending/src/positions.rs#L809).
 
 Every file is browsable under [/code](/code) exactly as built into the runtime, or as plain text under `/code/raw/<path>` (index: [`/code/index.json`](/code/index.json)).

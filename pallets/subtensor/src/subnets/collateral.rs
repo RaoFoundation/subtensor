@@ -341,6 +341,7 @@ impl<T: Config> Pallet<T> {
 
         let total_alpha: AlphaBalance = swap_result.amount_paid_out.into();
         if total_alpha.is_zero() {
+            Self::flow_registration(netuid, swap_result.amount_paid_in.into());
             // Dust: payment already settled via the single swap; nothing to
             // stake or remove from AlphaOut.
             if resnapshot_drain {
@@ -354,6 +355,8 @@ impl<T: Config> Pallet<T> {
         let burn_w = u64::from(burned_share) as u128;
         let lock_w = u64::from(collateral_topup) as u128;
         let total_w = burn_w.saturating_add(lock_w).max(1);
+        let paid = u64::from(swap_result.amount_paid_in);
+        let collateral_paid = Self::mul_div_u64(paid, lock_w as u64, total_w as u64);
         let lock_alpha = if lock_w == 0 {
             AlphaBalance::ZERO
         } else if burn_w == 0 {
@@ -366,6 +369,12 @@ impl<T: Config> Pallet<T> {
                     .unwrap_or(0) as u64,
             )
         };
+        if lock_alpha.is_zero() {
+            Self::flow_registration(netuid, paid);
+        } else {
+            Self::flow_registration(netuid, paid.saturating_sub(collateral_paid));
+            Self::flow_bond(netuid, coldkey, collateral_paid.into());
+        }
         let burn_alpha = total_alpha.saturating_sub(lock_alpha);
 
         if !burn_alpha.is_zero() {
@@ -576,6 +585,14 @@ impl<T: Config> Pallet<T> {
             });
         let new_locked = Self::get_miner_collateral_locked(netuid, hotkey, owner);
         Self::adjust_coldkey_miner_collateral(owner, netuid, old_locked, new_locked);
+        if old_locked > new_locked {
+            Self::flow_unbond(
+                netuid,
+                owner,
+                old_locked.saturating_sub(new_locked),
+                old_locked,
+            );
+        }
         // Settle only updates / removes existing rows; index shrink cannot fail.
         let _ = Self::sync_coldkey_collateral_hotkey_index(netuid, hotkey, owner);
         captured

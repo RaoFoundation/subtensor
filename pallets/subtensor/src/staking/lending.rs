@@ -148,6 +148,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price::<TaoBalance>(),
             false,
         )?;
+        Self::flow_out(netuid, swap.amount_paid_out);
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == alpha,
             Error::<T>::LendingSwapNotFilled
@@ -184,6 +185,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price::<TaoBalance>(),
             false,
         )?;
+        Self::flow_out(netuid, swap.amount_paid_out);
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == alpha,
             Error::<T>::LendingSwapNotFilled
@@ -212,18 +214,20 @@ impl<T: Config> Pallet<T> {
             Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         Self::transfer_tao(from, &subnet_account, tao)?;
         Self::lending_buy_and_return_deposited(netuid, tao, max_alpha, fee_free)
+            .map(|(alpha, _)| alpha)
     }
 
     /// The swap of [`Self::lending_buy_and_return`] once `tao` is already on the subnet
     /// account.
+    /// Returns the alpha settled and the actual TAO fill excluding fees.
     pub fn lending_buy_and_return_deposited(
         netuid: NetUid,
         tao: TaoBalance,
         max_alpha: AlphaBalance,
         fee_free: bool,
-    ) -> Result<AlphaBalance, DispatchError> {
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
         if tao.is_zero() {
-            return Ok(AlphaBalance::ZERO);
+            return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
         }
         let swap = Self::swap_tao_for_alpha(
             netuid,
@@ -240,7 +244,7 @@ impl<T: Config> Pallet<T> {
         if !swap.fee_to_block_author.is_zero() {
             Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
         }
-        Ok(swap.amount_paid_out.min(max_alpha))
+        Ok((swap.amount_paid_out.min(max_alpha), swap.amount_paid_in))
     }
 
     /// The buying leg of a short: buys alpha with `tao` of `from` through the swap a stake
@@ -266,6 +270,7 @@ impl<T: Config> Pallet<T> {
             Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         Self::transfer_tao(from, &subnet_account, tao)?;
         Self::lending_buy_and_burn_deposited(netuid, tao, max_alpha, fee_free)
+            .map(|(alpha, _)| alpha)
     }
 
     /// Buys alpha with `tao` of `from` and leaves the alpha in the subnet's outstanding
@@ -290,6 +295,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::max_price::<TaoBalance>(),
             fee_free,
         )?;
+        // Buy-long principal came from this pool.
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
             Error::<T>::LendingSwapNotFilled
@@ -303,14 +309,15 @@ impl<T: Config> Pallet<T> {
     /// The swap and burn of [`Self::lending_buy_and_burn`] once `tao` is already on the
     /// subnet account. A close uses it after emptying custody in one withdrawal, so no
     /// remainder below the existential deposit is left in custody for a second transfer.
+    /// Returns the alpha settled and the actual TAO fill excluding fees.
     pub fn lending_buy_and_burn_deposited(
         netuid: NetUid,
         tao: TaoBalance,
         max_alpha: AlphaBalance,
         fee_free: bool,
-    ) -> Result<AlphaBalance, DispatchError> {
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
         if tao.is_zero() {
-            return Ok(AlphaBalance::ZERO);
+            return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
         }
         let swap = Self::swap_tao_for_alpha(
             netuid,
@@ -332,7 +339,7 @@ impl<T: Config> Pallet<T> {
         if !swap.fee_to_block_author.is_zero() {
             Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
         }
-        Ok(burned)
+        Ok((burned, swap.amount_paid_in))
     }
 
     /// Burns residual minted short alpha from the subnet's alpha reserve (`SubnetAlphaIn`)
@@ -438,6 +445,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price::<TaoBalance>(),
             true,
         )?;
+        // Only the interest caller spends this payout outside the pool.
         Ok((
             swap.amount_paid_in.saturating_add(swap.fee_paid),
             swap.amount_paid_out,
@@ -460,11 +468,23 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
     ) -> DispatchResult {
-        Self::ensure_available_to_unstake(coldkey, netuid, alpha)?;
+        Self::lending_take_stake_for(netuid, coldkey, hotkey, alpha, false)
+    }
+    /// Select the custody bucket for a borrow or buy long.
+    pub fn lending_take_stake_for(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+        buy: bool,
+    ) -> DispatchResult {
+        let (total, _, available) = Self::stake_availability(coldkey, netuid);
+        ensure!(available >= alpha, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
         let removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
         ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
+        Self::flow_pledge(netuid, coldkey, alpha, total, buy);
         Self::cleanup_lock_if_zero(coldkey, netuid);
         Ok(())
     }
@@ -504,7 +524,20 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
     ) -> Result<T::AccountId, DispatchError> {
+        Self::lending_return_stake_for(netuid, coldkey, hotkey, alpha, false)
+    }
+    /// Select the custody bucket for a borrow or buy long.
+    pub fn lending_return_stake_for(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+        buy: bool,
+    ) -> Result<T::AccountId, DispatchError> {
         if alpha.is_zero() {
+            if buy {
+                Self::flow_detach_buy_long(netuid, coldkey);
+            }
             return Ok(hotkey.clone());
         }
         // A retired hotkey becomes the holder's again, if the holder's list admits it and
@@ -521,6 +554,7 @@ impl<T: Config> Pallet<T> {
                 .ok_or(Error::<T>::HotKeyAccountNotExists)?
         };
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(&destination, coldkey, netuid, alpha);
+        Self::flow_release(netuid, coldkey, buy);
         Ok(destination)
     }
 

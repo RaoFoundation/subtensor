@@ -19,9 +19,7 @@ use super::{mock::*, setup::*};
 use crate::{
     Error, Event, LongParamsStore, ShortParamsStore, TotalPositions,
     math::{interest_at_cap, value_floor, within_share},
-    params::{
-        LongParams, MAX_DURATION_BLOCKS, MAX_LONG_SHARE_BPS, MAX_SHORT_SHARE_BPS, ShortParams,
-    },
+    params::{LongParams, MAX_DURATION_BLOCKS, MAX_SHORT_SHARE_BPS, ShortParams},
     schedule::{END_WINDOW_BLOCKS, Stage},
 };
 
@@ -53,7 +51,7 @@ fn open_short(who: U256, netuid: NetUid, q: u64, collateral: u64) -> sp_runtime:
 fn the_setters_take_the_largest_values_and_the_launch_values_are_as_they_were() {
     new_test_ext().execute_with(|| {
         assert_eq!(MAX_SHORT_SHARE_BPS, u32::MAX);
-        assert_eq!(MAX_LONG_SHARE_BPS, 90_000);
+
         assert_eq!(MAX_DURATION_BLOCKS, u32::MAX);
         let short = ShortParams::default();
         assert_eq!(
@@ -83,18 +81,9 @@ fn the_setters_take_the_largest_values_and_the_launch_values_are_as_they_were() 
             p.max_long_duration_blocks = 2_628_001;
         });
         assert_ok!(Lending::do_try_state());
-        // The lift cap of the longs keeps a hard bound.
         for share in [90_001, 1_000_000, u32::MAX] {
-            assert_noop!(
-                Lending::set_long_params(
-                    RuntimeOrigin::root(),
-                    LongParams {
-                        max_long_share_bps: share,
-                        ..LongParamsStore::<Test>::get()
-                    }
-                ),
-                Error::<Test>::InvalidParams
-            );
+            set_long(|p| p.max_long_share_bps = share);
+            assert_eq!(LongParamsStore::<Test>::get().max_long_share_bps, share);
         }
     });
 }
@@ -181,11 +170,11 @@ fn the_share_check_does_not_overflow_at_the_largest_share() {
 // and the cap at its bound, the longs lift nine tenths of the pool and not one rao more:
 // the pool keeps a tenth of its TAO and of its alpha, and still trades.
 #[test]
-fn the_lift_cap_at_its_bound_leaves_a_tenth_of_the_pool() {
+fn the_lift_cap_at_nine_hundred_percent_leaves_a_tenth_of_the_pool() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
         uncover_longs();
-        set_long(|p| p.max_long_share_bps = MAX_LONG_SHARE_BPS);
+        set_long(|p| p.max_long_share_bps = 90_000);
         let price = spot(netuid);
         assert_eq!(
             (pool_tao(netuid), pool_alpha(netuid)),
@@ -225,7 +214,7 @@ fn the_lift_cap_at_its_bound_leaves_a_tenth_of_the_pool() {
 fn the_dump_cover_limits_a_large_lift_before_the_cap_does() {
     new_test_ext().execute_with(|| {
         let netuid = long_subnet();
-        set_long(|p| p.max_long_share_bps = MAX_LONG_SHARE_BPS);
+        set_long(|p| p.max_long_share_bps = 90_000);
         ensure_block_began(netuid);
         let half = POOL_TAO / 2;
         let quote = Lending::quote_open_long(netuid, half, START_STAKE).unwrap();

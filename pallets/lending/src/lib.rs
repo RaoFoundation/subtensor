@@ -245,6 +245,31 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Flow clock at short open. Absent for shorts predating collection,
+    /// whose proceeds were never debited. Removed with the position.
+    #[pallet::storage]
+    pub type ShortFlowOpened<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        substrate_fixed::types::U64F64,
+        OptionQuery,
+    >;
+
+    /// Decay clock at a tracked external borrow.
+    #[pallet::storage]
+    pub type LongFlowOpened<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        substrate_fixed::types::U64F64,
+        OptionQuery,
+    >;
+
     /// The root-stake lock backing the collateral `C` of a short, by subnet and holder.
     /// Present exactly while the short, opened with `open_short_with_root_stake`, has
     /// locked stake left; its `locked` is the short's `C`, and its custody holds `P + L`.

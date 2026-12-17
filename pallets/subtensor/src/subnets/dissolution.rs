@@ -187,6 +187,10 @@ impl<T: Config> Pallet<T> {
 
         // Just remove the network from the added networks, it is used to check if the network is existed.
         NetworksAdded::<T>::remove(netuid);
+        FlowNet::<T>::remove(netuid);
+        FlowNetLast::<T>::remove(netuid);
+        FlowUnmatured::<T>::remove(netuid);
+        SubnetInitialFunding::<T>::remove(netuid);
         // No split may name it while its cleanup removes it from every split, and only live
         // subnets have splits.
         SubnetGammaEmissionWhitelisted::<T>::remove(netuid);
@@ -211,6 +215,8 @@ impl<T: Config> Pallet<T> {
         let write_weight = T::DbWeight::get().writes(1);
 
         let result = clear_prefix_with_meter(weight_meter, write_weight, |limit| {
+            FlowPosition::<T>::clear_prefix(netuid, limit, None)
+        }) && clear_prefix_with_meter(weight_meter, write_weight, |limit| {
             Keys::<T>::clear_prefix(netuid, limit, None)
         }) && clear_prefix_with_meter(weight_meter, write_weight, |limit| {
             Uids::<T>::clear_prefix(netuid, limit, None)

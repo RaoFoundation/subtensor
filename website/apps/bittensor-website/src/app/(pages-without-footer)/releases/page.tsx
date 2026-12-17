@@ -25,11 +25,10 @@ const releases: Release[] = [
   {
     tag: 'v509',
     date: 'Proposed',
-    title: 'Runtime and Python SDK',
+    title: 'The Flow Gate',
     summary:
-      'Raises the runtime spec from 508 to 509, carrying the V508 runtime forward with ' +
-      'refreshed metadata and regenerated SDK catalogs. Ships Python SDK 11.3.15 / ' +
-      'bittensor-core 0.1.22.',
+      'Credited flow ranks subnets at the emission gate. Moving price sets the weight that passes through it. Measurement starts at upgrade, with activation by a separate root call. ' +
+      'Raises the runtime spec from 508 to 509 and ships Python SDK 11.3.15 / bittensor-core 0.1.22.',
     href: '/releases/v509-upgrade',
   },
   {

@@ -134,6 +134,7 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
     ) -> DispatchResult {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         Self::ensure_subtoken_enabled(netuid)?;
+        let mut sender_total = None;
         if validate_sender {
             ensure!(
                 Self::hotkey_account_exists(from_hotkey),
@@ -147,7 +148,9 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
                 TaoBalance::from(tao_equiv) >= DefaultMinStake::<T>::get(),
                 Error::<T>::AmountTooLow
             );
-            Self::ensure_available_to_unstake(from_coldkey, netuid, amount)?;
+            let (total, _, alpha_available) = Self::stake_availability(from_coldkey, netuid);
+            ensure!(alpha_available >= amount, Error::<T>::StakeUnavailable);
+            sender_total = Some(total);
             Self::ensure_hotkey_covers_collateral(from_coldkey, from_hotkey, netuid, amount)?;
         }
 
@@ -168,6 +171,14 @@ impl<T: Config> OrderSwapInterface<T::AccountId> for Pallet<T> {
             amount,
         );
         ensure!(removed == amount, Error::<T>::NotEnoughStakeToWithdraw);
+        let total_before = sender_total.unwrap_or(available);
+        Self::flow_transfer_from_total(
+            netuid,
+            from_coldkey,
+            to_coldkey,
+            Some(removed),
+            Some(total_before),
+        );
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(
             to_hotkey, to_coldkey, netuid, removed,
         );

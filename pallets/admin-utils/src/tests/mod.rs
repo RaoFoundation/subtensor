@@ -6277,3 +6277,280 @@ fn classical_grandpa_schedule_followed_by_classical_aura_swap_in_same_block_succ
         Ok(())
     })
 }
+
+#[test]
+fn credited_flow_cutover_requires_root_and_preserves_history() {
+    new_test_ext().execute_with(|| {
+        let net = NetUid::from(1);
+        FlowNet::<Test>::insert(net, -123);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_enable_flow_gate(origin),
+                DispatchError::BadOrigin
+            );
+        }
+        assert!(!FlowGateEnabled::<Test>::get());
+        assert_ok!(AdminUtils::sudo_enable_flow_gate(RuntimeOrigin::root()));
+        assert!(FlowGateEnabled::<Test>::get());
+        assert_eq!(FlowNet::<Test>::get(net), -123);
+    });
+}
+
+#[test]
+fn flow_decay_setter_requires_root_and_emits_event() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(FlowDecayRate::<Test>::get(), 432_000);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_flow_decay_rate(origin, 72_000),
+                DispatchError::BadOrigin
+            );
+        }
+        assert_noop!(
+            AdminUtils::sudo_set_flow_decay_rate(RuntimeOrigin::root(), 0),
+            Error::<Test>::InvalidValue
+        );
+        for rate in [1, u64::MAX] {
+            assert_ok!(AdminUtils::sudo_set_flow_decay_rate(
+                RuntimeOrigin::root(),
+                rate
+            ));
+            assert_eq!(FlowDecayRate::<Test>::get(), rate);
+        }
+        assert_ok!(AdminUtils::sudo_set_flow_decay_rate(
+            RuntimeOrigin::root(),
+            72_000
+        ));
+        assert_eq!(FlowDecayRate::<Test>::get(), 72_000);
+        assert_eq!(FlowDecayCheckpoint::<Test>::get().0, 100);
+        System::assert_last_event(RuntimeEvent::AdminUtils(crate::Event::FlowDecayRateSet {
+            blocks: 72_000,
+        }));
+    });
+}
+
+macro_rules! check_flow_parameter {
+    ($call:ident, $storage:ident, $event:ident, $default:expr, $value:expr, [$($bad:expr),*]) => {
+        #[test]
+        fn $call() {
+            new_test_ext().execute_with(|| {
+                System::set_block_number(100);
+                assert_eq!(pallet_subtensor::$storage::<Test>::get(), $default);
+                for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+                    assert_noop!(AdminUtils::$call(origin, $value), DispatchError::BadOrigin);
+                }
+                $(
+                    assert_noop!(AdminUtils::$call(RuntimeOrigin::root(), $bad), Error::<Test>::InvalidValue);
+                )*
+                assert_ok!(AdminUtils::$call(RuntimeOrigin::root(), u64::MAX));
+                assert_eq!(pallet_subtensor::$storage::<Test>::get(), u64::MAX);
+                assert_ok!(AdminUtils::$call(RuntimeOrigin::root(), $value));
+                assert_eq!(pallet_subtensor::$storage::<Test>::get(), $value);
+                System::assert_last_event(RuntimeEvent::AdminUtils(
+                    crate::Event::$event { value: $value },
+                ));
+            });
+        }
+    };
+}
+
+check_flow_parameter!(
+    sudo_set_flow_maturity_rate,
+    FlowMaturityRate,
+    FlowMaturityRateSet,
+    216_000,
+    72_000,
+    [0]
+);
+check_flow_parameter!(
+    sudo_set_flow_perpetual_lock_bonus_bps,
+    FlowPerpetualLockBonusBps,
+    FlowPerpetualLockBonusBpsSet,
+    0,
+    5_000,
+    []
+);
+check_flow_parameter!(
+    sudo_set_flow_decaying_lock_bonus_bps,
+    FlowDecayingLockBonusBps,
+    FlowDecayingLockBonusBpsSet,
+    0,
+    5_000,
+    []
+);
+check_flow_parameter!(
+    sudo_set_flow_cover_cap_bps,
+    FlowCoverCapBps,
+    FlowCoverCapBpsSet,
+    10_000,
+    5_000,
+    []
+);
+check_flow_parameter!(
+    sudo_set_flow_short_min_hold,
+    FlowShortMinHold,
+    FlowShortMinHoldSet,
+    50_400,
+    5_000,
+    []
+);
+check_flow_parameter!(
+    sudo_set_flow_pending_cover_bps,
+    FlowPendingCoverBps,
+    FlowPendingCoverBpsSet,
+    10_000,
+    5_000,
+    []
+);
+check_flow_parameter!(
+    sudo_set_flow_burn_bonus_bps,
+    FlowBurnBonusBps,
+    FlowBurnBonusBpsSet,
+    0,
+    5_000,
+    []
+);
+check_flow_parameter!(
+    sudo_set_flow_stake_bonus_bps,
+    FlowStakeBonusBps,
+    FlowStakeBonusBpsSet,
+    0,
+    5_000,
+    []
+);
+
+#[test]
+fn sudo_set_flow_gate_temperature() {
+    use substrate_fixed::types::U64F64;
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(
+            pallet_subtensor::FlowGateTemperature::<Test>::get(),
+            U64F64::from_num(50)
+        );
+        let value = U64F64::from_num(10);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_flow_gate_temperature(origin, value),
+                DispatchError::BadOrigin
+            );
+        }
+        assert_noop!(
+            AdminUtils::sudo_set_flow_gate_temperature(RuntimeOrigin::root(), U64F64::default()),
+            Error::<Test>::InvalidValue
+        );
+        assert_ok!(AdminUtils::sudo_set_flow_gate_temperature(
+            RuntimeOrigin::root(),
+            U64F64::max_value()
+        ));
+        assert_eq!(
+            pallet_subtensor::FlowGateTemperature::<Test>::get(),
+            U64F64::max_value()
+        );
+        assert_ok!(AdminUtils::sudo_set_flow_gate_temperature(
+            RuntimeOrigin::root(),
+            value
+        ));
+        assert_eq!(pallet_subtensor::FlowGateTemperature::<Test>::get(), value);
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::FlowGateTemperatureSet { value },
+        ));
+    });
+}
+
+#[test]
+fn sudo_set_flow_price_maturity_lambda() {
+    use substrate_fixed::types::U64F64;
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(
+            pallet_subtensor::FlowPriceMaturityLambda::<Test>::get(),
+            U64F64::default()
+        );
+        let value = U64F64::from_num(1);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_flow_price_maturity_lambda(origin, value),
+                DispatchError::BadOrigin
+            );
+        }
+        for extreme in [U64F64::default(), U64F64::max_value(), value] {
+            assert_ok!(AdminUtils::sudo_set_flow_price_maturity_lambda(
+                RuntimeOrigin::root(),
+                extreme
+            ));
+            assert_eq!(
+                pallet_subtensor::FlowPriceMaturityLambda::<Test>::get(),
+                extreme
+            );
+        }
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::FlowPriceMaturityLambdaSet { value },
+        ));
+    });
+}
+
+#[test]
+fn sudo_set_price_gate_enabled() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert!(pallet_subtensor::PriceGateEnabled::<Test>::get());
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_price_gate_enabled(origin, false),
+                DispatchError::BadOrigin
+            );
+        }
+        assert_ok!(AdminUtils::sudo_set_price_gate_enabled(
+            RuntimeOrigin::root(),
+            false
+        ));
+        assert!(!pallet_subtensor::PriceGateEnabled::<Test>::get());
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::PriceGateEnabledSet { enabled: false },
+        ));
+        assert_ok!(AdminUtils::sudo_set_price_gate_enabled(
+            RuntimeOrigin::root(),
+            true
+        ));
+        assert!(pallet_subtensor::PriceGateEnabled::<Test>::get());
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::PriceGateEnabledSet { enabled: true },
+        ));
+    });
+}
+
+#[test]
+fn gate_and_flow_setters_accept_extreme_values_only_from_root() {
+    use substrate_fixed::types::U64F64;
+    new_test_ext().execute_with(|| {
+        macro_rules! check {
+            ($call:ident,$storage:ident,$max:expr) => {{
+                for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+                    assert_noop!(AdminUtils::$call(origin, $max), DispatchError::BadOrigin);
+                }
+                for value in [Default::default(), $max] {
+                    assert_ok!(AdminUtils::$call(RuntimeOrigin::root(), value));
+                    assert_eq!($storage::<Test>::get(), value);
+                }
+            }};
+        }
+        check!(sudo_set_emission_bar_rank, EmissionBarRank, u16::MAX);
+        check!(
+            sudo_set_emission_bar_quantile,
+            EmissionBarQuantile,
+            U64F64::max_value()
+        );
+        check!(
+            sudo_set_emission_gate_exponent,
+            EmissionGateExponent,
+            U64F64::max_value()
+        );
+        check!(
+            sudo_set_tao_flow_normalization_exponent,
+            FlowNormExponent,
+            U64F64::max_value()
+        );
+    });
+}

@@ -370,6 +370,8 @@ impl<T: Config> Pallet<T> {
         // removed. Buy-back already moves unspent custody TAO into the pool (`tao_to_pool`).
         let pool_tao_before = SubnetTAO::<T>::get(netuid).to_u64();
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
+        // The default swap is fee-free and tao_spent excludes unspent custody.
+        Self::record_cover(netuid, who, pos.proceeds, bought.tao_spent);
         let restored = SubnetTAO::<T>::get(netuid)
             .to_u64()
             .saturating_sub(pool_tao_before);
