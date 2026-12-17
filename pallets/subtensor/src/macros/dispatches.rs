@@ -3210,8 +3210,9 @@ mod dispatches {
             origin: OriginFor<T>,
             hotkey: T::AccountId,
             netuid: NetUid,
-        ) -> DispatchResult {
-            Self::do_close_gamma_deposit(origin, hotkey, netuid)
+        ) -> DispatchResultWithPostInfo {
+            Self::do_close_gamma_deposit(origin, hotkey, netuid)?;
+            Ok(Pays::No.into())
         }
 
         // Call indices 158 (`mint_gamma`), 159 (`mint_gamma_with_stake`), 164 (`spend_gamma`) and
