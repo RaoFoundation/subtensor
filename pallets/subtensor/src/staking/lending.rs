@@ -476,15 +476,14 @@ impl<T: Config> Pallet<T> {
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
-        buy: bool,
+        _buy: bool,
     ) -> DispatchResult {
-        let (total, _, available) = Self::stake_availability(coldkey, netuid);
+        let (_, _, available) = Self::stake_availability(coldkey, netuid);
         ensure!(available >= alpha, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
         let removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
         ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
-        Self::flow_pledge(netuid, coldkey, alpha, total, buy);
         Self::cleanup_lock_if_zero(coldkey, netuid);
         Ok(())
     }
@@ -532,12 +531,9 @@ impl<T: Config> Pallet<T> {
         coldkey: &T::AccountId,
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
-        buy: bool,
+        _buy: bool,
     ) -> Result<T::AccountId, DispatchError> {
         if alpha.is_zero() {
-            if buy {
-                Self::flow_detach_buy_long(netuid, coldkey);
-            }
             return Ok(hotkey.clone());
         }
         // A retired hotkey becomes the holder's again, if the holder's list admits it and
@@ -554,7 +550,6 @@ impl<T: Config> Pallet<T> {
                 .ok_or(Error::<T>::HotKeyAccountNotExists)?
         };
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(&destination, coldkey, netuid, alpha);
-        Self::flow_release(netuid, coldkey, buy);
         Ok(destination)
     }
 

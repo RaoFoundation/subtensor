@@ -581,9 +581,6 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        if current_enabled != enabled {
-            Self::flow_set_perpetual(netuid, coldkey, enabled);
-        }
         if enabled {
             DecayingLock::<T>::insert(coldkey, netuid, false);
         } else {
@@ -761,12 +758,7 @@ impl<T: Config> Pallet<T> {
         );
 
         if user_purchase {
-            Self::flow_lock(
-                netuid,
-                coldkey,
-                amount,
-                lockable.saturating_sub(before.locked_mass),
-            );
+            Self::flow_lock(netuid, coldkey, amount);
         }
         let conviction_delta = if model.owner_lock {
             U64F64::saturating_from_num(u64::from(amount))

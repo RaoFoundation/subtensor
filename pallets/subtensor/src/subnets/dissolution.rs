@@ -215,8 +215,6 @@ impl<T: Config> Pallet<T> {
         let write_weight = T::DbWeight::get().writes(1);
 
         let result = clear_prefix_with_meter(weight_meter, write_weight, |limit| {
-            FlowPosition::<T>::clear_prefix(netuid, limit, None)
-        }) && clear_prefix_with_meter(weight_meter, write_weight, |limit| {
             Keys::<T>::clear_prefix(netuid, limit, None)
         }) && clear_prefix_with_meter(weight_meter, write_weight, |limit| {
             Uids::<T>::clear_prefix(netuid, limit, None)

@@ -712,7 +712,7 @@ fn buy_long_principal_cannot_print_flow_at_open_close_or_expiry() {
 }
 
 #[test]
-fn cash_borrow_debits_lift_and_repayment_ramps_outside_short_budget() {
+fn cash_borrow_debits_lift_and_repayment_does_not_touch_unmatured_u() {
     new_test_ext().execute_with(|| {
         let net = long_subnet();
         SubtensorModule::start_flow();
@@ -723,9 +723,55 @@ fn cash_borrow_debits_lift_and_repayment_ramps_outside_short_budget() {
         assert!(!crate::LongFlowOpened::<Test>::contains_key(net, alice()));
         let (n, u, r) = SubtensorModule::credited_flow(net);
         assert_eq!(n, 0);
-        assert_eq!(u.to_num::<u64>(), LIFT);
-        assert_eq!(r.to_num::<i128>(), -i128::from(LIFT));
+        assert_eq!(u.to_num::<u64>(), 0);
+        assert_eq!(r.to_num::<i128>(), 0);
         assert_eq!(SubtensorModule::pending_short_covers(net), 0);
+    });
+}
+
+#[test]
+fn finding3_cash_borrow_long_churn_100x_and_held_close_never_shrink_u_or_pump_r() {
+    use substrate_fixed::types::{I96F32, U64F64};
+    // (a) & (c): 100x same-block open_long + close_long leaves DeltaN = 0, DeltaU = 0, DeltaR = 0
+    // both when U = 0 and when U > 0 (never shrinks someone else's U).
+    for with_u in [false, true] {
+        new_test_ext().execute_with(|| {
+            let net = long_subnet();
+            SubtensorModule::start_flow();
+            if with_u {
+                assert_ok!(SubtensorModule::add_stake(
+                    RuntimeOrigin::signed(bob()),
+                    long_hotkey(),
+                    net,
+                    TaoBalance::from(50 * RAO),
+                ));
+            }
+            let before = SubtensorModule::credited_flow(net);
+            if with_u {
+                assert!(before.1 > U64F64::default());
+            }
+            for _ in 0..100 {
+                open_standard_long(alice(), net);
+                let during = SubtensorModule::credited_flow(net);
+                assert_eq!(during.0, before.0 - i128::from(LIFT));
+                assert_eq!(during.1, before.1);
+                assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), net));
+                assert_eq!(SubtensorModule::credited_flow(net), before);
+            }
+        });
+    }
+
+    // (b): holding a cash-borrow long for dt > 0 and closing gives DeltaR <= 0 (never pumps R).
+    new_test_ext().execute_with(|| {
+        let net = long_subnet();
+        SubtensorModule::start_flow();
+        open_standard_long(alice(), net);
+        run_lending_to(1_000);
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), net));
+        let (n, u, r) = SubtensorModule::credited_flow(net);
+        assert_eq!(u, U64F64::default());
+        assert!(n <= 0);
+        assert!(r <= I96F32::default());
     });
 }
 

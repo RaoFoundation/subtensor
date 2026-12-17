@@ -1,4 +1,5 @@
-//! Forward-only credited demand. No account scan on block production.
+//! Forward-only credited demand with subnet-level LIFO unmatured mass.
+//! No per-account flow storage and no account scan on block production.
 use super::*;
 use crate::staking::lock::ConvictionModel;
 use frame_support::{traits::Get, weights::Weight};
@@ -8,7 +9,7 @@ use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, TaoBalance};
 
 // One clock tick is one time constant. Checkpointing this integral on rate
-// changes keeps untouched positions and frequently updated totals in sync.
+// changes keeps untouched totals and frequently updated totals in sync.
 fn periods(blocks: u64, rate: u64) -> U64F64 {
     U64F64::saturating_from_num(blocks).safe_div(U64F64::saturating_from_num(rate))
 }
@@ -145,103 +146,28 @@ impl Unmatured {
         self.withheld = self.withheld.saturating_mul(factor);
         self.covers = self.covers.saturating_mul(factor);
     }
-}
 
-#[crate::freeze_struct("9c5c7176aca038ae")]
-#[derive(
-    Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
-)]
-struct Exposure {
-    principal: U64F64,
-    pending: U64F64,
-    bonus: Bonus,
-}
-impl Exposure {
-    fn new(principal: U64F64, pending: U64F64, bps: u64) -> Self {
-        Self {
-            principal,
-            pending,
-            bonus: Bonus::new(principal, pending, bps),
+    /// Retire `amount` LIFO from `self.withheld`, cancelling only the proportional
+    /// unmatured bonus (`pending`) on both `principal` and `pending` without clawing
+    /// back already-matured bonus. Returns the retired amount.
+    fn retire_lifo(&mut self, amount: U64F64) -> U64F64 {
+        let retired = self.withheld.min(amount);
+        if retired > U64F64::default() {
+            let before = self.withheld;
+            self.withheld = before.saturating_sub(retired);
+            let frac = retired
+                .checked_div(before)
+                .unwrap_or_else(|| U64F64::saturating_from_num(1));
+            let cancel = self
+                .bonus
+                .pending
+                .saturating_mul(U256::from(frac.to_bits()))
+                .checked_div(U256::from(1u128 << 64))
+                .unwrap_or_default();
+            self.bonus.principal = self.bonus.principal.saturating_sub(cancel);
+            self.bonus.pending = self.bonus.pending.saturating_sub(cancel);
         }
-    }
-    fn combine(&mut self, other: &Self, add: bool) {
-        let apply = |a: U64F64, b| {
-            if add {
-                a.saturating_add(b)
-            } else {
-                a.saturating_sub(b)
-            }
-        };
-        self.principal = apply(self.principal, other.principal);
-        self.pending = apply(self.pending, other.pending);
-        self.bonus.combine(&other.bonus, add);
-    }
-    fn scale(&mut self, d: U64F64, dm: U64F64) {
-        self.principal = self.principal.saturating_mul(d);
-        self.pending = self.pending.saturating_mul(dm);
-        self.bonus.scale(d, dm);
-    }
-}
-
-// Once accelerated, a purchase cannot return to the liquid bucket on unlock.
-#[crate::freeze_struct("8c68be543eedf702")]
-#[derive(
-    Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
-)]
-struct Slice {
-    liquid: Exposure,
-    decaying: Exposure,
-    perpetual: Exposure,
-}
-impl Slice {
-    fn total(&self) -> Exposure {
-        let mut sum = self.liquid.clone();
-        sum.combine(&self.decaying, true);
-        sum.combine(&self.perpetual, true);
-        sum
-    }
-    fn combine(&mut self, other: &Self, add: bool) {
-        self.liquid.combine(&other.liquid, add);
-        self.decaying.combine(&other.decaying, add);
-        self.perpetual.combine(&other.perpetual, add);
-    }
-    fn advance(&mut self, d: U64F64, dm: U64F64) {
-        self.liquid.scale(d, dm);
-        self.decaying.scale(d, dm);
-        self.perpetual.scale(d, dm);
-    }
-    fn scale(&mut self, f: U64F64) {
-        self.advance(f, f);
-    }
-}
-
-#[crate::freeze_struct("1b77975772e51b91")]
-#[derive(
-    Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
-)]
-pub struct Purchase {
-    last: Clocks,
-    stake: Slice,
-    borrow: Slice,
-    buy_long: Slice,
-    bonded: Exposure,
-}
-impl Purchase {
-    fn advance(&mut self, now: Clocks) {
-        let f = aging(now, self.last);
-        let d = decay(now.0.saturating_sub(self.last.0));
-        self.last = now;
-        self.stake.advance(d, f);
-        self.borrow.advance(d, f);
-        self.buy_long.advance(d, f);
-        self.bonded.scale(d, f);
-    }
-    fn total(&self) -> Slice {
-        let mut s = self.stake.clone();
-        s.combine(&self.borrow, true);
-        s.combine(&self.buy_long, true);
-        s.liquid.combine(&self.bonded, true);
-        s
+        retired
     }
 }
 
@@ -369,11 +295,55 @@ impl<T: Config> Pallet<T> {
             }
         });
     }
+    fn edit_unmatured(net: NetUid, f: impl FnOnce(&mut Unmatured)) {
+        let now = Self::flow_clocks();
+        FlowUnmatured::<T>::mutate(net, |u| {
+            u.advance(now);
+            f(u);
+        });
+    }
     pub(crate) fn flow_in(net: NetUid, c: TaoBalance) {
         Self::update_net(net, i128::from(u64::from(c)));
     }
+    /// Subnet-level LIFO outflow: debits `N -= c` and retires `min(U.withheld, c)`
+    /// along with its proportional unmatured stake bonus.
     pub fn flow_out(net: NetUid, c: TaoBalance) {
-        Self::update_net(net, i128::from(u64::from(c)).saturating_neg());
+        let amount = u64::from(c);
+        if amount == 0 || !FlowNet::<T>::contains_key(net) {
+            return;
+        }
+        Self::update_net(net, i128::from(amount).saturating_neg());
+        let a = U64F64::saturating_from_num(amount);
+        Self::edit_unmatured(net, |u| {
+            u.retire_lifo(a);
+        });
+    }
+    pub(crate) fn flow_sell(net: NetUid, c: TaoBalance) {
+        Self::flow_out(net, c);
+    }
+    /// Cash-borrow long lift: debits `FlowNet` by `-L` ONLY without shrinking `U`,
+    /// so open + close churn cannot prematurely mature anyone else's `U`.
+    pub fn flow_borrow_out(net: NetUid, c: TaoBalance) {
+        let amount = u64::from(c);
+        if amount > 0 && FlowNet::<T>::contains_key(net) {
+            Self::update_net(net, i128::from(amount).saturating_neg());
+        }
+    }
+    /// Cash-borrow long repayment: credits `FlowNet` by `min(paid, scaled(decayed_principal,
+    /// FlowCoverCapBps))` ONLY without touching `U`.
+    pub fn flow_borrow_repay(net: NetUid, paid: u64, principal: u64, opened: U64F64) {
+        if !FlowNet::<T>::contains_key(net) {
+            return;
+        }
+        let now = Self::flow_clock();
+        let remaining = decay_net(i128::from(principal), now.saturating_sub(opened));
+        let credit = paid.min(scaled(
+            u64::try_from(remaining).unwrap_or_default(),
+            FlowCoverCapBps::<T>::get(),
+        ));
+        if credit > 0 {
+            Self::update_net(net, i128::from(credit));
+        }
     }
     pub(crate) fn flow_gamma(net: NetUid, c: TaoBalance) {
         Self::flow_registration(net, c.into());
@@ -393,10 +363,9 @@ impl<T: Config> Pallet<T> {
             FlowPendingCoverBps::<T>::get(),
         )
     }
+    /// Short cover/default: buy-like `+C` to `N` and `+C` to `U.covers` under the
+    /// decayed opening-proceeds cap.
     pub fn flow_cover(net: NetUid, paid: u64, proceeds: u64, opened: U64F64) {
-        Self::record_flow_cover(net, paid, proceeds, opened, true);
-    }
-    pub fn record_flow_cover(net: NetUid, paid: u64, proceeds: u64, opened: U64F64, short: bool) {
         if !FlowNet::<T>::contains_key(net) {
             return;
         }
@@ -409,326 +378,92 @@ impl<T: Config> Pallet<T> {
         Self::flow_in(net, credit.into());
         FlowUnmatured::<T>::mutate(net, |a| {
             a.advance(now);
-            let bucket = if short {
-                a.new_covers = a.new_covers.saturating_add(credit);
-                &mut a.covers
-            } else {
-                &mut a.withheld
-            };
-            *bucket = bucket.saturating_add(U64F64::saturating_from_num(credit));
+            a.new_covers = a.new_covers.saturating_add(credit);
+            a.covers = a.covers.saturating_add(U64F64::saturating_from_num(credit));
         });
     }
 
-    // Apply only the change in holder liabilities to the subnet. Moving
-    // collateral between custody and stake never changes the total.
-    fn edit_purchase(net: NetUid, owner: &T::AccountId, f: impl FnOnce(&mut Purchase)) {
-        let now = Self::flow_clocks();
-        FlowPosition::<T>::mutate_exists(net, owner, |slot| {
-            let p = slot.get_or_insert_default();
-            p.advance(now);
-            let before = p.total().total();
-            f(p);
-            let after = p.total().total();
-            if before != after {
-                FlowUnmatured::<T>::mutate(net, |a| {
-                    a.advance(now);
-                    a.withheld = a
-                        .withheld
-                        .saturating_sub(before.pending)
-                        .saturating_add(after.pending);
-                    a.bonus.combine(&before.bonus, false);
-                    a.bonus.combine(&after.bonus, true);
-                });
-            }
-            if after == Exposure::default() {
-                *slot = None;
-            }
-        });
-    }
-    pub(crate) fn flow_buy(net: NetUid, owner: &T::AccountId, c: TaoBalance) {
-        if !FlowNet::<T>::contains_key(net) {
+    /// Subnet-level buy: `N += c`, `U.withheld += c`, and stake bonus `(c, c)` (`DeltaR = 0`).
+    pub(crate) fn flow_buy(net: NetUid, c: TaoBalance) {
+        let amount = u64::from(c);
+        if amount == 0 || !FlowNet::<T>::contains_key(net) {
             return;
         }
-        Self::flow_in(net, c);
-        let fill = U64F64::saturating_from_num(u64::from(c));
-        let buy = Exposure::new(fill, fill, FlowStakeBonusBps::<T>::get());
-        Self::edit_purchase(net, owner, |p| p.stake.liquid.combine(&buy, true));
+        Self::update_net(net, i128::from(amount));
+        let a = U64F64::saturating_from_num(amount);
+        let bonus = Bonus::new(a, a, FlowStakeBonusBps::<T>::get());
+        Self::edit_unmatured(net, |u| {
+            u.withheld = u.withheld.saturating_add(a);
+            u.bonus.combine(&bonus, true);
+        });
     }
 
-    fn lock_bonus(perpetual: bool) -> u64 {
-        if perpetual {
+    /// Current-value alpha burn / recycle / terminal basket write-off:
+    /// values `alpha` at the current pool's realizable TAO (`v`), retires `min(U.withheld, v)`
+    /// LIFO (cancelling proportional unmatured stake bonus), and credits
+    /// `Bonus::new(v, 0, FlowBurnBonusBps).earned()` immediately into `FlowNet`.
+    pub(crate) fn flow_burn(net: NetUid, alpha: AlphaBalance) {
+        if alpha.is_zero() || !FlowNet::<T>::contains_key(net) {
+            return;
+        }
+        let v = u64::from(Self::lending_sim_sell(net, alpha));
+        if v == 0 {
+            return;
+        }
+        let v_fp = U64F64::saturating_from_num(v);
+        Self::edit_unmatured(net, |u| {
+            u.retire_lifo(v_fp);
+        });
+        let bonus = Bonus::new(v_fp, U64F64::default(), FlowBurnBonusBps::<T>::get()).earned();
+        if bonus > 0 {
+            Self::update_net(net, bonus);
+        }
+    }
+
+    /// Current-value conviction lock:
+    /// values newly locked `alpha` at the current pool's realizable TAO (`v`),
+    /// accelerates `accel = min(U.withheld, v) * f_L` where
+    /// `f_L = UnlockRate / (UnlockRate + FlowDecayRate)`, cancels `eligible`'s
+    /// proportional unmatured stake bonus, and adds the lock bonus for `(eligible, eligible - accel)`.
+    pub(crate) fn flow_lock(net: NetUid, owner: &T::AccountId, alpha: AlphaBalance) {
+        if alpha.is_zero() || !FlowNet::<T>::contains_key(net) {
+            return;
+        }
+        let v = u64::from(Self::lending_sim_sell(net, alpha));
+        if v == 0 {
+            return;
+        }
+        let v_fp = U64F64::saturating_from_num(v);
+        let rate = UnlockRate::<T>::get();
+        let f_l = periods(rate, rate.saturating_add(FlowDecayRate::<T>::get()));
+        let bonus_bps = if Self::is_perpetual_lock(owner, net) {
             FlowPerpetualLockBonusBps::<T>::get()
         } else {
             FlowDecayingLockBonusBps::<T>::get()
-        }
-    }
-
-    fn reconcile(s: &mut Slice, perpetual: bool) {
-        let (from, to) = if perpetual {
-            (&mut s.decaying, &mut s.perpetual)
-        } else {
-            (&mut s.perpetual, &mut s.decaying)
         };
-        if *from != Exposure::default() {
-            let mut moved = core::mem::take(from);
-            moved.bonus = Bonus::new(moved.principal, moved.pending, Self::lock_bonus(perpetual));
-            to.combine(&moved, true);
-        }
-    }
-    pub(crate) fn flow_set_perpetual(net: NetUid, owner: &T::AccountId, enabled: bool) {
-        if FlowPosition::<T>::contains_key(net, owner) {
-            Self::edit_purchase(net, owner, |p| {
-                for bucket in [&mut p.stake, &mut p.borrow, &mut p.buy_long] {
-                    Self::reconcile(bucket, enabled);
-                }
-            });
-        }
-    }
-    pub(crate) fn flow_lock(
-        net: NetUid,
-        owner: &T::AccountId,
-        alpha: AlphaBalance,
-        available: AlphaBalance,
-    ) {
-        if !FlowPosition::<T>::contains_key(net, owner) {
-            return;
-        }
-        Self::edit_purchase(net, owner, |p| {
-            let s = &mut p.stake;
-            let fraction =
-                periods(alpha.into(), available.into()).min(U64F64::from_bits(1u128 << 64));
-            // Only unearned exposure moves. Already earned stake credit
-            // and its bonus are unaffected by locking mature alpha.
-            let mut moved = s.liquid.clone();
-            moved.scale(fraction, fraction);
-            moved.principal = moved.pending;
-            moved.bonus.principal = moved.bonus.pending;
-            if moved.pending == U64F64::default() {
+        Self::edit_unmatured(net, |u| {
+            let eligible = u.withheld.min(v_fp);
+            if eligible == U64F64::default() {
                 return;
             }
-            s.liquid.combine(&moved, false);
-
-            // A holder can turn perpetual off immediately. Both modes
-            // guarantee exactly the same decay-weighted exposure.
-            let unlock = u128::from(UnlockRate::<T>::get());
-            let total = unlock.saturating_add(u128::from(FlowDecayRate::<T>::get()));
-            let guaranteed =
-                U64F64::from_bits((unlock << 64).checked_div(total).unwrap_or_default());
-            let pending = moved
+            let before = u.withheld;
+            let accel = eligible.saturating_mul(f_l);
+            let frac = eligible
+                .checked_div(before)
+                .unwrap_or_else(|| U64F64::saturating_from_num(1));
+            let cancel = u
+                .bonus
                 .pending
-                .saturating_sub(moved.pending.saturating_mul(guaranteed));
-            let perpetual = Self::is_perpetual_lock(owner, net);
-            let bucket = if perpetual {
-                &mut s.perpetual
-            } else {
-                &mut s.decaying
-            };
-            bucket.combine(
-                &Exposure::new(moved.principal, pending, Self::lock_bonus(perpetual)),
+                .saturating_mul(U256::from(frac.to_bits()))
+                .checked_div(U256::from(1u128 << 64))
+                .unwrap_or_default();
+            u.bonus.principal = u.bonus.principal.saturating_sub(cancel);
+            u.bonus.pending = u.bonus.pending.saturating_sub(cancel);
+            u.withheld = before.saturating_sub(accel);
+            u.bonus.combine(
+                &Bonus::new(eligible, eligible.saturating_sub(accel), bonus_bps),
                 true,
             );
         });
-    }
-
-    // Source already debited. Basket accounting maintains the post-sale
-    // denominator even for escrow with thousands of historical validators.
-    pub(crate) fn flow_bond(net: NetUid, owner: &T::AccountId, c: TaoBalance) {
-        let c = u64::from(c);
-        if c > 0 && FlowNet::<T>::contains_key(net) {
-            Self::update_net(net, i128::from(c));
-            let a = U64F64::saturating_from_num(c);
-            let add = Exposure::new(a, a, FlowStakeBonusBps::<T>::get());
-            Self::edit_purchase(net, owner, |p| p.bonded.combine(&add, true));
-        }
-    }
-
-    pub(crate) fn flow_unbond(
-        net: NetUid,
-        owner: &T::AccountId,
-        released: AlphaBalance,
-        old_locked: AlphaBalance,
-    ) {
-        let released = u64::from(released);
-        let old_locked = u64::from(old_locked);
-        if released > 0 && old_locked > 0 && FlowPosition::<T>::contains_key(net, owner) {
-            Self::edit_purchase(net, owner, |p| {
-                let mut part = p.bonded.clone();
-                let frac = periods(released, old_locked);
-                part.scale(frac, frac);
-                p.bonded.combine(&part, false);
-                p.stake.liquid.combine(&part, true);
-            });
-        }
-    }
-
-    fn flow_take(
-        net: NetUid,
-        owner: &T::AccountId,
-        alpha: Option<AlphaBalance>,
-        total_before: Option<AlphaBalance>,
-    ) -> Option<Purchase> {
-        if !FlowNet::<T>::contains_key(net)
-            || !NetworksAdded::<T>::get(net)
-            || Self::lending_is_dissolving(net)
-            || !FlowPosition::<T>::contains_key(net, owner)
-        {
-            return None;
-        }
-        let mut part = Purchase::default();
-        Self::edit_purchase(net, owner, |p| {
-            if let Some(sold) = alpha {
-                let sold_u64: u64 = sold.into();
-                let total = if owner == &Self::get_beta_escrow_account_id() {
-                    SubnetBasketLiveAlpha::<T>::get(net).saturating_add(sold_u64)
-                } else {
-                    let raw: u64 = total_before
-                        .unwrap_or_else(|| {
-                            Self::total_coldkey_alpha_on_subnet(owner, net).saturating_add(sold)
-                        })
-                        .into();
-                    let bonded: u64 = Self::total_miner_collateral_for_coldkey(owner, net).into();
-                    raw.saturating_sub(bonded).max(sold_u64)
-                };
-                part.stake = p.stake.clone();
-                part.stake.scale(periods(sold_u64, total));
-                p.stake.combine(&part.stake, false);
-            } else {
-                part = core::mem::take(p);
-            }
-        });
-        Some(part)
-    }
-    pub(crate) fn flow_sell(net: NetUid, owner: &T::AccountId, sold: AlphaBalance, c: TaoBalance) {
-        Self::flow_out(net, c);
-        Self::flow_take(net, owner, Some(sold), None);
-    }
-    pub(crate) fn flow_unstake(
-        net: NetUid,
-        owner: &T::AccountId,
-        sold: AlphaBalance,
-        total: AlphaBalance,
-    ) {
-        Self::flow_take(net, owner, Some(sold), Some(total));
-    }
-    pub(crate) fn flow_burn(
-        net: NetUid,
-        owner: &T::AccountId,
-        amount: AlphaBalance,
-        total: AlphaBalance,
-    ) {
-        if let Some(part) = Self::flow_take(net, owner, Some(amount), Some(total)) {
-            // The original purchase is already in N. Its reversible
-            // bonus leaves with the position. Only the burn bonus is new.
-            let bonus = Bonus::new(
-                part.stake.total().principal,
-                U64F64::default(),
-                FlowBurnBonusBps::<T>::get(),
-            )
-            .earned();
-            if bonus > 0 {
-                Self::update_net(net, bonus);
-            }
-        }
-    }
-    pub(crate) fn flow_transfer(
-        net: NetUid,
-        owner: &T::AccountId,
-        to: &T::AccountId,
-        alpha: Option<AlphaBalance>,
-    ) {
-        Self::flow_transfer_from_total(net, owner, to, alpha, None)
-    }
-    pub(crate) fn flow_transfer_from_total(
-        net: NetUid,
-        owner: &T::AccountId,
-        to: &T::AccountId,
-        alpha: Option<AlphaBalance>,
-        total_before: Option<AlphaBalance>,
-    ) {
-        if owner != to
-            && let Some(mut part) = Self::flow_take(net, owner, alpha, total_before)
-        {
-            let perpetual = Self::is_perpetual_lock(to, net);
-            for bucket in [&mut part.stake, &mut part.borrow, &mut part.buy_long] {
-                Self::reconcile(bucket, perpetual);
-            }
-            Self::edit_purchase(net, to, |p| {
-                p.stake.combine(&part.stake, true);
-                p.borrow.combine(&part.borrow, true);
-                p.buy_long.combine(&part.buy_long, true);
-                p.bonded.combine(&part.bonded, true);
-            });
-        }
-    }
-    pub(crate) fn flow_pledge(
-        net: NetUid,
-        owner: &T::AccountId,
-        amount: AlphaBalance,
-        total: AlphaBalance,
-        buy: bool,
-    ) {
-        if let Some(part) = Self::flow_take(net, owner, Some(amount), Some(total)) {
-            Self::edit_purchase(net, owner, |p| {
-                let bucket = if buy { &mut p.buy_long } else { &mut p.borrow };
-                bucket.combine(&part.stake, true);
-            });
-        }
-    }
-    pub fn flow_retire_collateral(
-        net: NetUid,
-        owner: &T::AccountId,
-        sold: u64,
-        total: u64,
-        buy: bool,
-    ) {
-        if sold > 0 && FlowPosition::<T>::contains_key(net, owner) {
-            Self::edit_purchase(net, owner, |p| {
-                let bucket = if buy { &mut p.buy_long } else { &mut p.borrow };
-                bucket.scale(periods(total.saturating_sub(sold), total));
-            });
-        }
-    }
-    // A buy-long principal sale or default can consume part or all of the
-    // collateral without a flow_out debit. Detach that proportional slice into
-    // `FlowUnmatured` (preserving both withheld U and bonus) so it continues
-    // ramping cleanly without being matured by a dust sell and without any
-    // boundary discontinuity between 0 and 1 RAO remaining.
-    pub fn flow_detach_buy_long_slice(
-        net: NetUid,
-        owner: &T::AccountId,
-        detached: u64,
-        total: u64,
-    ) {
-        if detached == 0 || total == 0 || !FlowPosition::<T>::contains_key(net, owner) {
-            return;
-        }
-        let mut detached_slice = Slice::default();
-        Self::edit_purchase(net, owner, |p| {
-            detached_slice = p.buy_long.clone();
-            detached_slice.scale(periods(detached, total));
-            p.buy_long.combine(&detached_slice, false);
-        });
-        let exposure = detached_slice.total();
-        if exposure.pending > U64F64::default()
-            || exposure.bonus.principal > U256::zero()
-            || exposure.bonus.pending > U256::zero()
-        {
-            FlowUnmatured::<T>::mutate(net, |a| {
-                a.withheld = a.withheld.saturating_add(exposure.pending);
-                a.bonus.combine(&exposure.bonus, true);
-            });
-        }
-    }
-    pub(crate) fn flow_detach_buy_long(net: NetUid, owner: &T::AccountId) {
-        Self::flow_detach_buy_long_slice(net, owner, 1, 1);
-    }
-    pub(crate) fn flow_release(net: NetUid, owner: &T::AccountId, buy: bool) {
-        if FlowPosition::<T>::contains_key(net, owner) {
-            Self::edit_purchase(net, owner, |p| {
-                let mut part = core::mem::take(if buy { &mut p.buy_long } else { &mut p.borrow });
-                Self::reconcile(&mut part, Self::is_perpetual_lock(owner, net));
-                p.stake.combine(&part, true);
-            });
-        }
     }
 }

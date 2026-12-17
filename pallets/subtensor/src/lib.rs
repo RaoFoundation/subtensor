@@ -2848,18 +2848,6 @@ pub mod pallet {
     #[pallet::unbounded]
     pub type FlowUnmatured<T: Config> =
         StorageMap<_, Identity, NetUid, crate::coinbase::credited_flow::Unmatured, ValueQuery>;
-    /// Coldkey-wide, like conviction. Hotkey changes require no migration.
-    #[pallet::storage]
-    #[pallet::unbounded]
-    pub type FlowPosition<T: Config> = StorageDoubleMap<
-        _,
-        Identity,
-        NetUid,
-        Blake2_128Concat,
-        T::AccountId,
-        crate::coinbase::credited_flow::Purchase,
-        ValueQuery,
-    >;
     #[pallet::type_value]
     /// Default value for flow EMA smoothing.
     pub fn DefaultFlowEmaSmoothingFactor<T: Config>() -> u64 {

@@ -245,16 +245,6 @@ impl<T: Config> Pallet<T> {
             AlphaBalance::from(pos.lifted_alpha),
         );
         let left = pos.collateral.saturating_sub(alpha_sold);
-        // The principal sale unwinds a pool-funded purchase. Detach the sold
-        // collateral slice into FlowUnmatured (preserving U and bonus) so it
-        // keeps ramping and cannot be matured by a 1-RAO dust sell, and return
-        // only the refunded slice with `left`.
-        pallet_subtensor::Pallet::<T>::flow_detach_buy_long_slice(
-            netuid,
-            who,
-            alpha_sold,
-            pos.collateral,
-        );
         Self::return_collateral(netuid, who, &pos.hotkey, left, true)?;
         Self::lower_collateral_total(netuid, alpha_sold);
         pos.collateral = left;
@@ -373,15 +363,6 @@ impl<T: Config> Pallet<T> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        // Pool-kept alpha unwinds a pool-funded purchase without a flow_out debit:
-        // detach its proportional slice into FlowUnmatured so it keeps ramping
-        // instead of retiring U and prematurely maturing the holder's stake.
-        pallet_subtensor::Pallet::<T>::flow_detach_buy_long_slice(
-            netuid,
-            who,
-            alpha_kept,
-            pos.collateral,
-        );
         Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, true)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,

@@ -52,13 +52,13 @@ impl<T: Config> Pallet<T> {
         );
 
         // Ensure that recycled amount is not greater than available to unstake (due to locks)
-        let (total, _, available) = Self::stake_availability(&coldkey, netuid);
+        let (_, _, available) = Self::stake_availability(&coldkey, netuid);
         ensure!(available >= amount, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(&coldkey, &hotkey, netuid, amount)?;
 
         // Deduct from the coldkey's stake.
         Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid, amount);
-        Self::flow_burn(netuid, &coldkey, amount, total);
+        Self::flow_burn(netuid, amount);
 
         // Recycle means we should decrease the alpha issuance tracker.
         Self::recycle_subnet_alpha(netuid, amount);
@@ -116,13 +116,13 @@ impl<T: Config> Pallet<T> {
         );
 
         // Ensure that burned amount is not greater than available to unstake (due to locks)
-        let (total, _, available) = Self::stake_availability(&coldkey, netuid);
+        let (_, _, available) = Self::stake_availability(&coldkey, netuid);
         ensure!(available >= amount, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(&coldkey, &hotkey, netuid, amount)?;
 
         // Deduct from the coldkey's stake.
         Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(&hotkey, &coldkey, netuid, amount);
-        Self::flow_burn(netuid, &coldkey, amount, total);
+        Self::flow_burn(netuid, amount);
 
         Self::burn_subnet_alpha(netuid, amount);
 

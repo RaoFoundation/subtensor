@@ -1052,12 +1052,7 @@ impl<T: Config> Pallet<T> {
                 // hotkey), then the per-subnet ownership, auto-stake, collateral and gamma
                 // state.
                 Self::transfer_coldkey_positions(old_coldkey, new_coldkey)?;
-                let tracking = FlowStartBlock::<T>::exists();
-                let mut flow_nets = Vec::new();
                 for netuid in Self::get_all_subnet_netuids() {
-                    if tracking && FlowPosition::<T>::contains_key(netuid, old_coldkey) {
-                        flow_nets.push(netuid);
-                    }
                     Self::transfer_subnet_ownership(netuid, old_coldkey, new_coldkey);
                     Self::transfer_auto_stake_destination(
                         netuid,
@@ -1083,10 +1078,6 @@ impl<T: Config> Pallet<T> {
                     reject_conflicting_lock_modes,
                 )?;
 
-                // Reconcile the incoming purchase against the final lock mode.
-                for netuid in flow_nets {
-                    Self::flow_transfer(netuid, old_coldkey, new_coldkey, None);
-                }
                 // Clear source; restore the winning flags (dest when preserved).
                 AccountFlags::<T>::remove(old_coldkey);
                 let final_flags = if preserve_destination_flags {

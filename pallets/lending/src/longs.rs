@@ -410,7 +410,7 @@ impl<T: Config> Pallet<T> {
         pos: &mut LongOf<T>,
         rates: &RateSums,
         long: &LongParams,
-        buy: bool,
+        _buy: bool,
     ) -> LongInterest {
         let worth = Self::sale_value(netuid, pos.collateral);
         let rate_bps = pos.rate_bps(worth, Self::long_base_rate_bps(netuid), long.rate_cap_bps);
@@ -423,13 +423,6 @@ impl<T: Config> Pallet<T> {
         // The formula was rounded up and sold once. There is no second sale to chase a
         // few rao. The alpha offered goes into the pool either way, and the interest of
         // these blocks counts as paid.
-        pallet_subtensor::Pallet::<T>::flow_retire_collateral(
-            netuid,
-            who,
-            alpha_sold,
-            pos.collateral,
-            buy,
-        );
         pos.collateral = pos.collateral.saturating_sub(alpha_sold);
         Self::lower_collateral_total(netuid, alpha_sold);
         if alpha_sold > 0 {
@@ -525,13 +518,6 @@ impl<T: Config> Pallet<T> {
         let worth = Self::sale_value(netuid, pos.collateral);
         let alpha_kept = Self::alpha_to_raise(netuid, pos.collateral, worth, pos.lifted_tao);
         let alpha_refunded = pos.collateral.saturating_sub(alpha_kept);
-        pallet_subtensor::Pallet::<T>::flow_retire_collateral(
-            netuid,
-            who,
-            alpha_kept,
-            pos.collateral,
-            false,
-        );
         Self::return_collateral(netuid, who, &pos.hotkey, alpha_refunded, false)?;
         pallet_subtensor::Pallet::<T>::lending_deposit_alpha(
             netuid,
@@ -723,7 +709,7 @@ impl<T: Config> Pallet<T> {
         )?;
 
         if pallet_subtensor::FlowNet::<T>::contains_key(netuid) {
-            pallet_subtensor::Pallet::<T>::flow_out(netuid, lifted_tao.into());
+            pallet_subtensor::Pallet::<T>::flow_borrow_out(netuid, lifted_tao.into());
             crate::LongFlowOpened::<T>::insert(
                 netuid,
                 who,
@@ -811,12 +797,11 @@ impl<T: Config> Pallet<T> {
         )
         .map_err(|_| Error::<T>::InsufficientBalance)?;
         if let Some(opened) = crate::LongFlowOpened::<T>::get(netuid, who) {
-            pallet_subtensor::Pallet::<T>::record_flow_cover(
+            pallet_subtensor::Pallet::<T>::flow_borrow_repay(
                 netuid,
                 pos.lifted_tao,
                 pos.lifted_tao,
                 opened,
-                false,
             );
         }
         // The collateral goes back to a stake the holder can use, or the close is refused.

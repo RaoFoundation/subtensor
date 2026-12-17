@@ -207,7 +207,6 @@ class SubtensorModule:
     FlowNetLast = Item('SubtensorModule', 'FlowNetLast', 'FixedU128')
     FlowNet = Item('SubtensorModule', 'FlowNet', 'i128')
     FlowUnmatured = Item('SubtensorModule', 'FlowUnmatured', 'Unmatured')
-    FlowPosition = Item('SubtensorModule', 'FlowPosition', 'Purchase')
     FlowEmaSmoothingFactor = Item('SubtensorModule', 'FlowEmaSmoothingFactor', 'u64')
     UsedWork = Item('SubtensorModule', 'UsedWork', 'u64')
     MaxRegistrationsPerBlock = Item('SubtensorModule', 'MaxRegistrationsPerBlock', 'u16')
