@@ -298,6 +298,12 @@ impl<T: Config> Pallet<T> {
         (Self::flow_clock(), Self::maturity_clock())
     }
 
+    pub(super) fn unmatured_liquid_at(net: NetUid, now: Clocks) -> U64F64 {
+        let mut aggregate = FlowUnmatured::<T>::get(net);
+        aggregate.advance(now);
+        aggregate.withheld
+    }
+
     pub fn credited_flow(net: NetUid) -> (i128, U64F64, I96F32) {
         Self::credited_flow_at(net, Self::flow_clocks())
     }

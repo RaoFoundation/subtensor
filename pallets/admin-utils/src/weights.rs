@@ -187,6 +187,9 @@ pub trait WeightInfo {
     fn sudo_set_flow_gate_temperature() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }
+    fn sudo_set_flow_price_maturity_lambda() -> Weight {
+        Self::sudo_set_flow_decay_rate()
+    }
     fn sudo_set_flow_stake_bonus_bps() -> Weight {
         Self::sudo_set_flow_decay_rate()
     }

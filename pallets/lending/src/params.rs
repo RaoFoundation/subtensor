@@ -9,14 +9,18 @@
 //! value in this file never moves a live chain.
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
-use frame_support::dispatch::DispatchResult;
+use frame_support::{dispatch::DispatchResult, ensure};
 use scale_info::TypeInfo;
 use subtensor_macros::freeze_struct;
 
 use crate::{
-    Config, Event, LendingParamsStore, LongParamsStore, LongYieldPerRootProportion, Pallet,
+    Config, Error, Event, LendingParamsStore, LongParamsStore, LongYieldPerRootProportion, Pallet,
     ShortParamsStore, ShortYieldPerRootProportion, math::RAO,
 };
+
+/// Solvency floor for `ShortParams::cover_bps` (100% = 10,000 bps, restored from release-508):
+/// guarantees custody holds at least `max(P, q * spot)` at open.
+pub const MIN_SHORT_COVER_BPS: u32 = 10_000;
 
 /// Default multiplier: today's hardcoded `YIELD_PER_ROOT_PROPORTION = 2`.
 pub const DEFAULT_YIELD_PER_ROOT_PROPORTION: u32 = 2;
@@ -161,8 +165,12 @@ impl LendingParams {
 }
 
 impl<T: Config> Pallet<T> {
-    /// `set_short_params`: replaces the live group at once.
+    /// `set_short_params`: enforces the `cover_bps >= MIN_SHORT_COVER_BPS` floor and replaces the live group at once.
     pub(crate) fn do_set_short_params(new: ShortParams) -> DispatchResult {
+        ensure!(
+            new.cover_bps >= MIN_SHORT_COVER_BPS,
+            Error::<T>::InvalidParams
+        );
         let old = ShortParamsStore::<T>::get();
         ShortParamsStore::<T>::put(new.clone());
         Self::deposit_event(Event::ShortParamsSet { old, new });

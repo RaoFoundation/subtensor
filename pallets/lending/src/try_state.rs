@@ -73,11 +73,12 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Invariant 13: live parameter groups decode.
+    /// Invariant 13: live parameter groups decode and `cover_bps` satisfies its solvency floor.
     fn check_params() -> Result<(), TryRuntimeError> {
         ensure!(
-            ShortParamsStore::<T>::try_get().is_ok(),
-            "13: ShortParams absent or undecodable"
+            ShortParamsStore::<T>::try_get()
+                .is_ok_and(|p| p.cover_bps >= crate::params::MIN_SHORT_COVER_BPS),
+            "13: ShortParams absent, undecodable, or cover_bps below minimum"
         );
         ensure!(
             LongParamsStore::<T>::try_get().is_ok(),

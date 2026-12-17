@@ -1264,6 +1264,16 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_flow_price_maturity_lambda() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, U64F64::from_num(1));
+        assert_eq!(
+            pallet_subtensor::FlowPriceMaturityLambda::<T>::get(),
+            U64F64::from_num(1)
+        );
+    }
+
+    #[benchmark]
     fn sudo_set_flow_stake_bonus_bps() {
         #[extrinsic_call]
         _(RawOrigin::Root, u64::MAX);

@@ -546,30 +546,63 @@ impl<T: Config> Pallet<T> {
     }
 
     // Implementation of shares that uses subnet EMA prices (SubnetMovingPrice),
-    // not the active/spot alpha price.
+    // not the active/spot alpha price. When `FlowPriceMaturityLambda` is nonzero,
+    // each subnet's EMA price output is discounted by
+    // `max(0, 1 - lambda * min(U_i, tau_i) / tau_i)` where `U_i` is decayed
+    // unmatured liquid stake (excluding covers and burns) and `tau_i` is `SubnetTAO`.
+    // When `lambda == 0`, returns via the original path with no extra storage reads.
     pub(crate) fn get_shares_price_ema(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
-        // Get sum of alpha moving prices
-        let total_moving_prices = subnets_to_emit_to
-            .iter()
-            .map(|netuid| U64F64::saturating_from_num(Self::get_moving_alpha_price(*netuid)))
-            .fold(U64F64::saturating_from_num(0.0), |acc, ema| {
-                acc.saturating_add(ema)
-            });
-        log::debug!("total_moving_prices: {total_moving_prices:?}");
+        let zero = U64F64::saturating_from_num(0);
+        let lambda = FlowPriceMaturityLambda::<T>::get();
+        if lambda == zero {
+            // Get sum of alpha moving prices
+            let total_moving_prices = subnets_to_emit_to
+                .iter()
+                .map(|netuid| U64F64::saturating_from_num(Self::get_moving_alpha_price(*netuid)))
+                .fold(U64F64::saturating_from_num(0.0), |acc, ema| {
+                    acc.saturating_add(ema)
+                });
+            log::debug!("total_moving_prices: {total_moving_prices:?}");
 
-        // Calculate shares.
-        subnets_to_emit_to
-            .iter()
-            .map(|netuid| {
-                let moving_price =
-                    U64F64::saturating_from_num(Self::get_moving_alpha_price(*netuid));
-                log::debug!("moving_price_i: {moving_price:?}");
+            // Calculate shares.
+            return subnets_to_emit_to
+                .iter()
+                .map(|netuid| {
+                    let moving_price =
+                        U64F64::saturating_from_num(Self::get_moving_alpha_price(*netuid));
+                    log::debug!("moving_price_i: {moving_price:?}");
 
-                let share = moving_price
-                    .checked_div(total_moving_prices)
-                    .unwrap_or(U64F64::saturating_from_num(0));
+                    let share = moving_price
+                        .checked_div(total_moving_prices)
+                        .unwrap_or(zero);
 
-                (*netuid, share)
+                    (*netuid, share)
+                })
+                .collect::<BTreeMap<NetUid, U64F64>>();
+        }
+
+        let one = U64F64::saturating_from_num(1);
+        let now = Self::flow_clocks();
+        let mut effective_prices = Vec::with_capacity(subnets_to_emit_to.len());
+        let mut total_moving_prices = zero;
+        for &netuid in subnets_to_emit_to {
+            let moving_price = U64F64::saturating_from_num(Self::get_moving_alpha_price(netuid));
+            let u = Self::unmatured_liquid_at(netuid, now);
+            let tau = U64F64::saturating_from_num(SubnetTAO::<T>::get(netuid).to_u64());
+            // A failed division (e.g. tau == 0) treats the unmatured ratio as 1.
+            let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
+            let factor = one.saturating_sub(lambda.saturating_mul(ratio));
+            let p_eff = moving_price.saturating_mul(factor);
+            total_moving_prices = total_moving_prices.saturating_add(p_eff);
+            effective_prices.push((netuid, p_eff));
+        }
+        log::debug!("total_moving_prices (maturity-discounted): {total_moving_prices:?}");
+
+        effective_prices
+            .into_iter()
+            .map(|(netuid, p_eff)| {
+                let share = p_eff.checked_div(total_moving_prices).unwrap_or(zero);
+                (netuid, share)
             })
             .collect::<BTreeMap<NetUid, U64F64>>()
     }

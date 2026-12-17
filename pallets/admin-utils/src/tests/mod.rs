@@ -6427,7 +6427,7 @@ fn sudo_set_flow_gate_temperature() {
         System::set_block_number(100);
         assert_eq!(
             pallet_subtensor::FlowGateTemperature::<Test>::get(),
-            U64F64::from_bits(453_683_357_526_938_288_128)
+            U64F64::from_bits(167_269_828_089_235_472_384)
         );
         let value = U64F64::from_num(10);
         for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
@@ -6455,6 +6455,38 @@ fn sudo_set_flow_gate_temperature() {
         assert_eq!(pallet_subtensor::FlowGateTemperature::<Test>::get(), value);
         System::assert_last_event(RuntimeEvent::AdminUtils(
             crate::Event::FlowGateTemperatureSet { value },
+        ));
+    });
+}
+
+#[test]
+fn sudo_set_flow_price_maturity_lambda() {
+    use substrate_fixed::types::U64F64;
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(
+            pallet_subtensor::FlowPriceMaturityLambda::<Test>::get(),
+            U64F64::default()
+        );
+        let value = U64F64::from_num(1);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_flow_price_maturity_lambda(origin, value),
+                DispatchError::BadOrigin
+            );
+        }
+        for extreme in [U64F64::default(), U64F64::max_value(), value] {
+            assert_ok!(AdminUtils::sudo_set_flow_price_maturity_lambda(
+                RuntimeOrigin::root(),
+                extreme
+            ));
+            assert_eq!(
+                pallet_subtensor::FlowPriceMaturityLambda::<Test>::get(),
+                extreme
+            );
+        }
+        System::assert_last_event(RuntimeEvent::AdminUtils(
+            crate::Event::FlowPriceMaturityLambdaSet { value },
         ));
     });
 }

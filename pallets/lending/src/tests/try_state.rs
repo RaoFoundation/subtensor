@@ -353,7 +353,7 @@ fn invariant_13_the_parameters() {
     assert_eq!(
         broken(|_| {
             ShortParamsStore::<Test>::put(ShortParams {
-                cover_bps: 0,
+                cover_bps: crate::params::MIN_SHORT_COVER_BPS,
                 max_short_share_bps: u32::MAX,
                 max_short_duration_blocks: u32::MAX,
             });
@@ -366,9 +366,18 @@ fn invariant_13_the_parameters() {
     );
     fails_with(
         |_| {
+            ShortParamsStore::<Test>::put(ShortParams {
+                cover_bps: crate::params::MIN_SHORT_COVER_BPS - 1,
+                ..ShortParams::default()
+            });
+        },
+        "13: ShortParams absent, undecodable, or cover_bps below minimum",
+    );
+    fails_with(
+        |_| {
             ShortParamsStore::<Test>::kill();
         },
-        "13: ShortParams absent or undecodable",
+        "13: ShortParams absent, undecodable, or cover_bps below minimum",
     );
     fails_with(
         |_| {

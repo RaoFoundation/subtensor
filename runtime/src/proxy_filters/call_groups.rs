@@ -883,6 +883,7 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_burn_bonus_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_stake_bonus_bps),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_gate_temperature),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_price_maturity_lambda),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_decay_rate),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_gate_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_smoothing_factor),

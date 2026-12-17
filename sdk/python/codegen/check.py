@@ -265,6 +265,7 @@ RAW_ONLY: dict[str, set[str]] = {
         "sudo_set_flow_burn_bonus_bps",
         "sudo_set_flow_stake_bonus_bps",
         "sudo_set_flow_gate_temperature",
+        "sudo_set_flow_price_maturity_lambda",
         "sudo_set_flow_decay_rate",
         "sudo_set_emission_gate_exponent",
         "sudo_set_evm_chain_id",

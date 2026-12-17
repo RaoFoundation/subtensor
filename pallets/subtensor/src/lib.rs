@@ -2642,16 +2642,20 @@ pub mod pallet {
     /// Block and integrated maturity periods at the last rate change.
     #[pallet::storage]
     pub type FlowMaturityCheckpoint<T: Config> = StorageValue<_, (u64, U64F64), ValueQuery>;
-    /// Central difference of the rank-48 Hill curve on mainnet block 9,731,873.
+    /// Central difference of the rank-48 Hill curve over the 132 enabled subnets on mainnet block 9,731,873.
     #[pallet::type_value]
     pub fn DefaultFlowGateTemperature<T: Config>() -> U64F64 {
-        U64F64::from_bits(453_683_357_526_938_288_128)
+        U64F64::from_bits(167_269_828_089_235_472_384)
     }
 
     /// Temperature of the credited-flow sigmoid, in ranks.
     #[pallet::storage]
     pub type FlowGateTemperature<T: Config> =
         StorageValue<_, U64F64, ValueQuery, DefaultFlowGateTemperature<T>>;
+
+    /// Maturity discount strength on EMA prices in `get_shares_price_ema` (0 = dormant).
+    #[pallet::storage]
+    pub type FlowPriceMaturityLambda<T: Config> = StorageValue<_, U64F64, ValueQuery>;
 
     /// Initial value of FlowMaturityRate.
     #[pallet::type_value]

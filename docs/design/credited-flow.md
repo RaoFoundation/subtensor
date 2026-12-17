@@ -67,16 +67,35 @@ g(r)       = 1 / (1 + exp((r - K) / T))
   approaches price-proportional emission; very small `T` approaches a hard top-K
   cutoff. Fixed-point evaluation computes only `exp(-|r - K| / T)` with an
   exponent clamp at 40 and reflects around `K`, using saturating arithmetic.
-* Default `T = 24.5942240926` ranks (`U64F64` raw bits
-  `453_683_357_526_938_288_128`), calibrated to match the release-508 Hill
-  curve's central-difference slope across ranks 47–49 on the spec-507 mainnet
-  snapshot (block 9,731,873, where 508 ranks 135 positive price shares including
-  3 emission-disabled subnets). Calibrating on the 132 enabled subnets alone
-  gives `T = 9.067716` ranks; governance can adjust `T` via
-  `AdminUtils.sudo_set_flow_gate_temperature`.
+* Default `T = 9.0677155503` ranks (`U64F64` raw bits
+  `167_269_828_089_235_472_384`, slope `-1 / (4T) = -0.027570`), calibrated to
+  match the release-508 Hill (`h = 3`) curve's central-difference slope across
+  ranks 47–49 over the 132 emission-enabled subnets on the spec-507 mainnet
+  snapshot (block 9,731,873). At `K = 48`: `g(1) = 0.9944`, `g(32) = 0.8538`,
+  `g(48) = 0.5000`, `g(64) = 0.1462`, `g(96) = 0.0050`, `g(132) = 0.0001`.
+  Governance can adjust `T` via `AdminUtils.sudo_set_flow_gate_temperature`.
 * If all weighted prices underflow to zero (e.g. `K = 0` with tiny `T`), the
   ungated price shares are restored so no emission is stranded. Zero total
   moving price still gives zero allocation.
+
+### Maturity-weighted emission price discount (dormant)
+
+`FlowPriceMaturityLambda` (`U64F64`, default `0`) optionally discounts each
+subnet's EMA price output inside `get_shares_price_ema` before normalization:
+
+```text
+p_eff_i = p_i * max(0, 1 - lambda * min(U_i, tau_i) / tau_i)
+```
+
+where `tau_i = SubnetTAO(i)` and `U_i` is the subnet's decayed unmatured liquid
+stake (`FlowUnmatured.withheld`, excluding pending covers and irreversible
+burns). `SubnetMovingPrice` storage and all other `get_moving_alpha_price`
+consumers are untouched. A failed division (`tau_i == 0`) treats the ratio as
+`1`. When `lambda == 0` (the launch default), `get_shares_price_ema` returns
+via the original path before reading any flow or reserve storage, keeping
+emissions bit-for-bit unchanged. Root sets `lambda` via
+`AdminUtils.sudo_set_flow_price_maturity_lambda` (`call_index 151`, full
+`U64F64` range with saturating arithmetic).
 
 ## Exposure accounting
 
@@ -102,7 +121,7 @@ exponential underflow and 10,000 basis points per unit are arithmetic convention
 | Stake buy or root basket buy | Sellable immediately, 0% | Full fill ramps with `FlowStakeBonusBps`. Basket alpha remains withdrawable. |
 | Decaying conviction | Unlock schedule guarantees f = τu / (τu + τd) | (1 − f) ramps with `FlowDecayingLockBonusBps` on the locked exposure. |
 | Perpetual conviction | Can switch off immediately, same f | Same ramp with `FlowPerpetualLockBonusBps`. Switching modes replaces the bonus only. |
-| Gamma direct mint or target buy of emission conversion | Irreversible alpha burn, 100% of the actual TAO fill | `FlowBurnBonusBps` immediately. Debit the conversion source separately. |
+| Gamma direct mint or target buy of emission conversion | Irreversible alpha burn (`buy_and_burn_alpha`, zero withdrawable stake), 100% of the actual TAO fill | `FlowBurnBonusBps` immediately. Debit the conversion source separately. |
 | Alpha burn, mint gamma from stake or recycle | 100% of the decayed purchase slice | Remove the slice’s U and replace any reversible bonus with `FlowBurnBonusBps`. No second principal credit. |
 | Registration | Burn 100%, bonded share 0% | `FlowBurnBonusBps` on burn, `FlowStakeBonusBps` on the ramping bond. Zero total alpha or zero lock alpha counts entirely as burn. |
 | Gamma moves, deposit, withdrawal or bridge | No new pool fill | No new credit. Gamma can pay for services and cannot be redeemed for pool stake. |
@@ -180,8 +199,9 @@ still apply. A zero charge interval schedules every block.
 | FlowPendingCoverBps | 10,000 | u64 | 147 | sudo_set_flow_pending_cover_bps |
 | FlowBurnBonusBps | 0 | u64 | 148 | sudo_set_flow_burn_bonus_bps |
 | FlowStakeBonusBps | 0 | u64 | 149 | sudo_set_flow_stake_bonus_bps |
-| FlowGateTemperature | 24.594224 ranks (`453_683_357_526_938_288_128` Q64.64 bits) | nonzero U64F64 | 150 | sudo_set_flow_gate_temperature |
-| ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | u32 each | Lending 11 | set_short_params |
+| FlowGateTemperature | 9.067716 ranks (`167_269_828_089_235_472_384` Q64.64 bits) | nonzero U64F64 | 150 | sudo_set_flow_gate_temperature |
+| FlowPriceMaturityLambda | 0 (dormant) | U64F64 | 151 | sudo_set_flow_price_maturity_lambda |
+| ShortParamsStore.cover_bps, max_short_share_bps, max_short_duration_blocks | 40,000 / 100 / 50,400 | `cover_bps >= 10,000`; `u32` for rest | Lending 11 | set_short_params |
 | LendingParamsStore.min_notional, apr_bps, yield_margin_bps, rate_cap_bps, charge_interval_blocks | 10 billion RAO / 1,800 / 500 / 20,000 / 1,800 | u64 then u32 each | Lending 12 | set_lending_params |
 | LongParamsStore.dump_cover_bps, max_long_share_bps, max_long_duration_blocks, apr_bps, rate_cap_bps | 10,000 / 100 / 50,400 / 1,800 / 20,000 | u32 each | Lending 15 | set_long_params |
 | ShortYieldPerRootProportion | 2 | u32 | Lending 18 | set_short_yield_per_root_proportion |

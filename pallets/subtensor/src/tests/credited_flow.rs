@@ -967,3 +967,227 @@ fn transfer_and_partial_exit_move_earned_and_pending_bonuses_together() {
         });
     }
 }
+
+#[test]
+fn price_maturity_discount_dormant_cap_fresh_zero_and_convergence() {
+    use frame_support::weights::constants::RocksDbWeight;
+    new_test_ext(1).execute_with(|| {
+        let nets @ [low, mid, high] = gate_subnets();
+        SubtensorModule::start_flow();
+        for net in nets {
+            SubnetTAO::<Test>::insert(net, TaoBalance::from(1_000_000u64));
+        }
+        let owner = U256::from(91);
+        let moving_before = SubnetMovingPrice::<Test>::get(high);
+
+        // Lambda == 0 is dormant and bit-for-bit unchanged even with U > 0 and tau == 0.
+        assert_eq!(FlowPriceMaturityLambda::<Test>::get(), U64F64::default());
+        let baseline = SubtensorModule::get_shares_price_ema(&nets);
+        SubtensorModule::flow_buy(high, &owner, 2_000_000.into());
+        assert_eq!(SubtensorModule::get_shares_price_ema(&nets), baseline);
+
+        // Covers and burns do not enter U_liquid and do not discount effective price.
+        SubtensorModule::flow_cover(mid, 1_000_000, 1_000_000, SubtensorModule::flow_clock());
+        SubtensorModule::flow_gamma(low, 1_000_000.into());
+        FlowPriceMaturityLambda::<Test>::put(U64F64::from_num(1));
+        let discounted = SubtensorModule::get_shares_price_ema(&nets);
+        // High has U = 2M > tau = 1M -> ratio capped at 1 -> factor = 1 - 1*1 = 0 -> share 0.
+        assert_eq!(discounted[&high], U64F64::default());
+        // Low (1) and mid (2) have U_liquid = 0 -> shares 1/3 and 2/3.
+        assert!((discounted[&low].to_num::<f64>() - 1.0 / 3.0).abs() < 1e-9);
+        assert!((discounted[&mid].to_num::<f64>() - 2.0 / 3.0).abs() < 1e-9);
+        // SubnetMovingPrice storage is untouched.
+        assert_eq!(SubnetMovingPrice::<Test>::get(high), moving_before);
+
+        // Failed division (tau == 0) treats ratio as 1 -> factor = max(0, 1 - lambda).
+        SubnetTAO::<Test>::insert(low, TaoBalance::ZERO);
+        let zero_tau = SubtensorModule::get_shares_price_ema(&nets);
+        assert_eq!(zero_tau[&low], U64F64::default());
+        assert_eq!(zero_tau[&mid], U64F64::from_num(1));
+        SubnetTAO::<Test>::insert(low, TaoBalance::from(1_000_000u64));
+
+        // Fresh pool (U == tau) at lambda = 1 goes to 0, then converges back toward baseline as it matures.
+        FlowUnmatured::<Test>::remove(high);
+        FlowPosition::<Test>::remove(high, owner);
+        SubtensorModule::flow_buy(high, &owner, 1_000_000.into());
+        assert_eq!(
+            SubtensorModule::get_shares_price_ema(&nets)[&high],
+            U64F64::default()
+        );
+        System::set_block_number(1 + MONTH_BLOCKS);
+        let aged = SubtensorModule::get_shares_price_ema(&nets)[&high];
+        assert!(aged > U64F64::default() && aged < baseline[&high]);
+        System::set_block_number(1 + 60 * MONTH_BLOCKS);
+        let matured = SubtensorModule::get_shares_price_ema(&nets);
+        assert!((matured[&high].to_num::<f64>() - baseline[&high].to_num::<f64>()).abs() < 1e-9);
+
+        // Weight accounts for active FlowPriceMaturityLambda reads.
+        let db = RocksDbWeight::get();
+        TotalNetworks::<Test>::put(128);
+        FlowGateEnabled::<Test>::put(false);
+        let active_weight = SubtensorModule::flow_gate_weight();
+        FlowPriceMaturityLambda::<Test>::put(U64F64::default());
+        let dormant_weight = SubtensorModule::flow_gate_weight();
+        assert!(active_weight.all_gte(dormant_weight.saturating_add(db.reads(2 * 128))));
+    });
+}
+
+#[test]
+fn gamma_emission_conversion_and_mint_with_stake_leave_no_withdrawable_stake() {
+    new_test_ext(1).execute_with(|| {
+        let src = gamma::gamma_subnet();
+        let target = gamma::gamma_subnet();
+        SubnetFastMovingPrice::<Test>::insert(target, U64F64::from_num(1));
+        SubnetFastMovingPrice::<Test>::insert(src, U64F64::from_num(1));
+        let owner = SubnetOwner::<Test>::get(src);
+        let hotkey = SubnetOwnerHotkey::<Test>::get(src);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner, &hotkey
+        ));
+        UnconvertedGammaEmission::<Test>::insert(src, target, AlphaBalance::from(gamma::TAO));
+        SubtensorModule::start_flow();
+        FlowBurnBonusBps::<Test>::put(5_000);
+
+        let stake_before = SubtensorModule::total_coldkey_alpha_on_subnet(&owner, target);
+        assert_ok!(SubtensorModule::mint_gamma_emission_share(src, target));
+        // Target receives pure burn credit + FlowBurnBonusBps, zero unmatured U, and zero withdrawable stake.
+        assert_eq!(
+            SubtensorModule::total_coldkey_alpha_on_subnet(&owner, target),
+            stake_before
+        );
+        assert!(SubtensorModule::credited_flow(src).0 < 0);
+        let (target_n, target_u, _) = SubtensorModule::credited_flow(target);
+        assert!(target_n > 0);
+        assert_eq!(target_u, U64F64::default());
+        assert!(GammaDeposits::<Test>::get(target, hotkey).is_some());
+
+        // Minting gamma with stake retires U via burn_alpha, leaves zero stake, and adds no second principal.
+        let a = U256::from(3);
+        let h = U256::from(4);
+        let dest_hk = U256::from(5);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(&a, &h));
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(&h, &a, src, gamma::TAO.into());
+        SubtensorModule::flow_buy(src, &a, 1_000_000.into());
+        let before = SubtensorModule::credited_flow(src);
+        assert_ok!(SubtensorModule::do_mint_gamma_with_stake(
+            RuntimeOrigin::signed(a),
+            h,
+            dest_hk,
+            src,
+            gamma::TAO.into(),
+            0.into(),
+            None
+        ));
+        assert_eq!(
+            SubtensorModule::total_coldkey_alpha_on_subnet(&a, src),
+            AlphaBalance::ZERO
+        );
+        let after = SubtensorModule::credited_flow(src);
+        assert_eq!(after.1, U64F64::default());
+        // Principal already counted at buy; burn replaces stake bonus with 50% burn bonus (+500_000).
+        assert_eq!(after.0, before.0 + 500_000);
+        let moved_gamma = GammaDeposits::<Test>::get(src, dest_hk).unwrap().balance;
+        assert_ok!(SubtensorModule::do_move_gamma(
+            RuntimeOrigin::signed(a),
+            dest_hk,
+            h,
+            src,
+            moved_gamma
+        ));
+        assert_eq!(SubtensorModule::credited_flow(src), after);
+    });
+}
+
+#[test]
+fn order_swap_transfer_staked_alpha_passes_pre_transfer_total_without_walking_hotkeys() {
+    use subtensor_swap_interface::OrderSwapInterface;
+    new_test_ext(1).execute_with(|| {
+        let net = gamma::gamma_subnet();
+        SubtensorModule::start_flow();
+        let seller = U256::from(101);
+        let seller_hk1 = U256::from(102);
+        let seller_hk2 = U256::from(103);
+        let escrow = U256::from(104);
+        let escrow_hk = U256::from(105);
+        let buyer = U256::from(106);
+        let buyer_hk = U256::from(107);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &seller,
+            &seller_hk1
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &seller,
+            &seller_hk2
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &escrow, &escrow_hk
+        ));
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &buyer, &buyer_hk
+        ));
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &seller_hk1,
+            &seller,
+            net,
+            (2 * gamma::TAO).into(),
+        );
+        mock_increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &seller_hk2,
+            &seller,
+            net,
+            (2 * gamma::TAO).into(),
+        );
+        SubtensorModule::flow_buy(net, &seller, (4 * gamma::TAO).into());
+
+        // validate_sender = true: transfers 1/4 of seller's total stake (1 TAO out of 4 TAO across 2 hotkeys).
+        assert_ok!(
+            <SubtensorModule as OrderSwapInterface<U256>>::transfer_staked_alpha(
+                &seller,
+                &seller_hk1,
+                &escrow,
+                &escrow_hk,
+                net,
+                gamma::TAO.into(),
+                true,
+                false,
+            )
+        );
+        assert!(FlowPosition::<Test>::contains_key(net, seller));
+        assert!(FlowPosition::<Test>::contains_key(net, escrow));
+        // Total unmatured mass is conserved (4 TAO).
+        assert!((mass(net) - (4 * gamma::TAO) as f64).abs() < 1.0);
+
+        // validate_sender = false (escrow -> buyer): uses pre-transfer `available` in O(1) without walking StakingHotkeys.
+        // Transferring half of escrow's balance moves half of escrow's FlowPosition to buyer.
+        assert_ok!(
+            <SubtensorModule as OrderSwapInterface<U256>>::transfer_staked_alpha(
+                &escrow,
+                &escrow_hk,
+                &buyer,
+                &buyer_hk,
+                net,
+                (gamma::TAO / 2).into(),
+                false,
+                true,
+            )
+        );
+        assert!(FlowPosition::<Test>::contains_key(net, escrow));
+        assert!(FlowPosition::<Test>::contains_key(net, buyer));
+        // Transferring the remaining half empties escrow's FlowPosition completely.
+        assert_ok!(
+            <SubtensorModule as OrderSwapInterface<U256>>::transfer_staked_alpha(
+                &escrow,
+                &escrow_hk,
+                &buyer,
+                &buyer_hk,
+                net,
+                (gamma::TAO / 2).into(),
+                false,
+                true,
+            )
+        );
+        assert!(!FlowPosition::<Test>::contains_key(net, escrow));
+        assert!(FlowPosition::<Test>::contains_key(net, buyer));
+        assert!((mass(net) - (4 * gamma::TAO) as f64).abs() < 1.0);
+    });
+}

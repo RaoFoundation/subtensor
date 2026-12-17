@@ -766,11 +766,26 @@ fn set_short_params_applies_at_once_and_emits_its_event() {
 }
 
 #[test]
-fn set_short_params_accepts_full_range() {
+fn set_short_params_enforces_cover_bps_floor_and_accepts_full_range_otherwise() {
     new_test_ext().execute_with(|| {
-        for v in [0, u32::MAX] {
+        let before = ShortParamsStore::<Test>::get();
+        for bad_cover in [0, crate::params::MIN_SHORT_COVER_BPS - 1] {
             let params = ShortParams {
-                cover_bps: v,
+                cover_bps: bad_cover,
+                ..before.clone()
+            };
+            assert_noop!(
+                Lending::set_short_params(RuntimeOrigin::root(), params),
+                Error::<Test>::InvalidParams
+            );
+            assert_eq!(ShortParamsStore::<Test>::get(), before);
+        }
+        for (cover, v) in [
+            (crate::params::MIN_SHORT_COVER_BPS, 0),
+            (u32::MAX, u32::MAX),
+        ] {
+            let params = ShortParams {
+                cover_bps: cover,
                 max_short_share_bps: v,
                 max_short_duration_blocks: v,
             };

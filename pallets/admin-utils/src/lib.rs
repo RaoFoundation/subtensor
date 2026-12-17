@@ -707,6 +707,11 @@ pub mod pallet {
             /// Temperature in ranks.
             value: U64F64,
         },
+        /// Changed the maturity discount strength on emission EMA prices.
+        FlowPriceMaturityLambdaSet {
+            /// Discount strength lambda.
+            value: U64F64,
+        },
         /// Changed the stake bonus in basis points.
         FlowStakeBonusBpsSet {
             /// New setting.
@@ -3137,6 +3142,19 @@ pub mod pallet {
             ensure!(value > U64F64::default(), Error::<T>::InvalidValue);
             pallet_subtensor::FlowGateTemperature::<T>::put(value);
             Self::deposit_event(Event::FlowGateTemperatureSet { value });
+            Ok(())
+        }
+
+        /// Set the maturity discount strength on emission EMA prices (0 disables it).
+        #[pallet::call_index(151)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_price_maturity_lambda())]
+        pub fn sudo_set_flow_price_maturity_lambda(
+            origin: OriginFor<T>,
+            value: U64F64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPriceMaturityLambda::<T>::put(value);
+            Self::deposit_event(Event::FlowPriceMaturityLambdaSet { value });
             Ok(())
         }
 
