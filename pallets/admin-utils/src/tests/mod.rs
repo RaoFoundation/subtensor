@@ -6295,3 +6295,30 @@ fn credited_flow_cutover_requires_root_and_preserves_history() {
         assert_eq!(FlowNet::<Test>::get(net), -123);
     });
 }
+
+#[test]
+fn flow_decay_setter_requires_root_and_emits_event() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(100);
+        assert_eq!(FlowDecayRate::<Test>::get(), 216_000);
+        for origin in [RuntimeOrigin::signed(U256::from(1)), RuntimeOrigin::none()] {
+            assert_noop!(
+                AdminUtils::sudo_set_flow_decay_rate(origin, 72_000),
+                DispatchError::BadOrigin
+            );
+        }
+        assert_noop!(
+            AdminUtils::sudo_set_flow_decay_rate(RuntimeOrigin::root(), 0),
+            Error::<Test>::InvalidValue
+        );
+        assert_ok!(AdminUtils::sudo_set_flow_decay_rate(
+            RuntimeOrigin::root(),
+            72_000
+        ));
+        assert_eq!(FlowDecayRate::<Test>::get(), 72_000);
+        assert_eq!(FlowDecayCheckpoint::<Test>::get().0, 100);
+        System::assert_last_event(RuntimeEvent::AdminUtils(crate::Event::FlowDecayRateSet {
+            blocks: 72_000,
+        }));
+    });
+}

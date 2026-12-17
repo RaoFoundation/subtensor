@@ -874,6 +874,7 @@ call_filter_group!(
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_bar_quantile),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_bar_rank),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_enable_flow_gate),
+        RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_flow_decay_rate),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_emission_gate_exponent),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_tao_flow_smoothing_factor),
         RuntimeCall::AdminUtils(AdminUtilsCall::sudo_set_net_tao_flow_enabled),

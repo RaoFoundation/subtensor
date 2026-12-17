@@ -2494,16 +2494,19 @@ pub mod pallet {
     pub type OwnerCutAutoLockEnabled<T: Config> =
         StorageMap<_, Identity, NetUid, bool, ValueQuery, DefaultOwnerCutAutoLockEnabled<T>>;
 
-    /// Default unlock timescale: 50% lock back in ~90 days.
+    /// Thirty days at twelve seconds per block.
+    pub const MONTH_BLOCKS: u64 = 216_000;
+
+    /// Default locked mass e-folding time.
     #[pallet::type_value]
     pub fn DefaultUnlockRate<T: Config>() -> u64 {
-        934_866
+        MONTH_BLOCKS
     }
 
-    /// Default maturity timescale: 50% conviction in ~90 days.
+    /// Default conviction growth time constant.
     #[pallet::type_value]
     pub fn DefaultMaturityRate<T: Config>() -> u64 {
-        934_866
+        MONTH_BLOCKS
     }
 
     /// ITEM( maturity_rate ) | Decay timescale in blocks for lock conviction.
@@ -2622,7 +2625,25 @@ pub mod pallet {
     /// Root-controlled cutover. Collection is independent of this flag.
     #[pallet::storage]
     pub type FlowGateEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
-    /// Signed cumulative net traded RAO.
+    #[pallet::type_value]
+    /// Default time constant for both forgetting and liquid maturity.
+    pub fn DefaultFlowDecayRate<T: Config>() -> u64 {
+        MONTH_BLOCKS
+    }
+
+    /// Shared forgetting and liquid maturity time constant, in blocks.
+    #[pallet::storage]
+    pub type FlowDecayRate<T: Config> = StorageValue<_, u64, ValueQuery, DefaultFlowDecayRate<T>>;
+
+    /// Block and cumulative elapsed time in decay periods at the last rate change.
+    #[pallet::storage]
+    pub type FlowDecayCheckpoint<T: Config> = StorageValue<_, (u64, U64F64), ValueQuery>;
+
+    /// Cumulative decay periods when the signed net was last written.
+    #[pallet::storage]
+    pub type FlowNetLast<T: Config> = StorageMap<_, Identity, NetUid, U64F64, ValueQuery>;
+
+    /// Signed decaying net traded RAO at the last update.
     #[pallet::storage]
     pub type FlowNet<T: Config> = StorageMap<_, Identity, NetUid, i128, ValueQuery>;
     /// Aggregate unmatured RAO, projected lazily.

@@ -7,45 +7,78 @@ use safe_math::FixedExt;
 use substrate_fixed::types::{I96F32, U64F64};
 use subtensor_runtime_common::{AlphaBalance, TaoBalance};
 
-const DAY: u64 = 7200;
-pub const FLOW_TAU: u64 = 7 * DAY;
-
-fn decay(age: u64) -> U64F64 {
-    if age > FLOW_TAU.saturating_mul(44) {
-        return U64F64::default();
-    }
-    ConvictionModel::exp_decay(age, FLOW_TAU)
+// One clock tick is one time constant. Checkpointing this integral on rate
+// changes keeps untouched positions and frequently updated totals in sync.
+fn periods(blocks: u64, rate: u64) -> U64F64 {
+    U64F64::saturating_from_num(blocks).safe_div(U64F64::saturating_from_num(rate))
 }
 
-/// Liquid mass plus fixed-credit tranches grouped by UTC-independent chain day.
-/// At most 309 future days can have a representable discount.
+fn decay(elapsed: U64F64) -> U64F64 {
+    if elapsed > U64F64::saturating_from_num(44) {
+        return U64F64::default();
+    }
+    // Express the ratio in Q8.56 to reuse conviction's integer-argument helper.
+    ConvictionModel::exp_decay((elapsed.to_bits() >> 8) as u64, 1 << 56)
+}
+
+fn decay_net(net: i128, elapsed: U64F64) -> i128 {
+    if net == 0 || elapsed == U64F64::default() {
+        return net;
+    }
+    // Widen the product before division, including for i128::MIN. Round
+    // toward zero for either sign. Never squeeze net through a fixed-point type.
+    let factor = decay(elapsed);
+    if factor >= U64F64::saturating_from_num(1) {
+        return net;
+    }
+    let magnitude = sp_runtime::helpers_128bit::multiply_by_rational_with_rounding(
+        net.unsigned_abs(),
+        factor.to_bits(),
+        1u128 << 64,
+        sp_runtime::Rounding::Down,
+    )
+    .unwrap_or_default();
+    let amount = i128::try_from(magnitude).unwrap_or(i128::MAX);
+    if net < 0 {
+        amount.saturating_neg()
+    } else {
+        amount
+    }
+}
+
+/// Liquid mass plus prepaid maturity tranches. Expiry buckets span 1/30
+/// of a period (one chain day at the default rate).
 #[derive(
     Default, Clone, codec::Encode, codec::Decode, scale_info::TypeInfo, Debug, PartialEq, Eq,
 )]
 pub struct Unmatured {
-    last: u64,
+    last: U64F64,
     liquid: U64F64,
     held: BTreeMap<u64, U64F64>,
 }
 
 impl Unmatured {
-    fn advance(&mut self, now: u64) {
-        if self.last == now {
+    fn advance(&mut self, now: U64F64) {
+        if now <= self.last {
             return;
         }
-        self.liquid = self
-            .liquid
-            .saturating_mul(decay(now.saturating_sub(self.last)));
+        let shared = decay(now.saturating_sub(self.last));
         self.last = now;
-        while let Some((&end, &mass)) = self.held.first_key_value() {
-            if end > now {
-                break;
+        // All mass forgets at the net rate. Liquid mass additionally matures
+        // at that rate. Locked mass already received its maturity discount.
+        self.liquid = self.liquid.saturating_mul(shared).saturating_mul(shared);
+        self.held.retain(|day, mass| {
+            *mass = mass.saturating_mul(shared);
+            let end = periods(*day, 30);
+            if end <= now {
+                self.liquid = self
+                    .liquid
+                    .saturating_add(mass.saturating_mul(decay(now.saturating_sub(end))));
+                false
+            } else {
+                *mass > U64F64::default()
             }
-            self.liquid = self
-                .liquid
-                .saturating_add(mass.saturating_mul(decay(now.saturating_sub(end))));
-            self.held.remove(&end);
-        }
+        });
     }
     fn total(&self) -> U64F64 {
         self.held
@@ -69,9 +102,10 @@ impl Unmatured {
             }
         }
     }
-    fn lock(&mut self, amount: U64F64, end: u64) {
+    fn lock(&mut self, amount: U64F64, end: Option<u64>) {
         self.liquid = self.liquid.saturating_sub(amount);
-        let discounted = amount.saturating_mul(decay(end.saturating_sub(self.last)));
+        let Some(end) = end else { return };
+        let discounted = amount.saturating_mul(decay(periods(end, 30).saturating_sub(self.last)));
         if discounted > U64F64::default() {
             let entry = self.held.entry(end).or_default();
             *entry = entry.saturating_add(discounted);
@@ -80,6 +114,17 @@ impl Unmatured {
 }
 
 impl<T: Config> Pallet<T> {
+    fn flow_clock() -> U64F64 {
+        let (block, elapsed) = FlowDecayCheckpoint::<T>::get();
+        let dt = Self::get_current_block_as_u64().saturating_sub(block);
+        elapsed.saturating_add(periods(dt, FlowDecayRate::<T>::get()))
+    }
+
+    pub fn set_flow_decay_rate(blocks: u64) {
+        FlowDecayCheckpoint::<T>::put((Self::get_current_block_as_u64(), Self::flow_clock()));
+        FlowDecayRate::<T>::put(blocks);
+    }
+
     pub fn start_flow() -> Weight {
         let db = T::DbWeight::get();
         if FlowStartBlock::<T>::exists() {
@@ -94,20 +139,25 @@ impl<T: Config> Pallet<T> {
             Self::init_flow(net);
         }
         db.reads_writes(
-            n.saturating_mul(2).saturating_add(2),
-            n.saturating_mul(2).saturating_add(2),
+            n.saturating_mul(4).saturating_add(2),
+            n.saturating_mul(3).saturating_add(2),
         )
     }
     pub(crate) fn init_flow(net: NetUid) {
         if !net.is_root() && FlowStartBlock::<T>::exists() {
             FlowNet::<T>::insert(net, 0);
+            FlowNetLast::<T>::insert(net, Self::flow_clock());
             FlowUnmatured::<T>::insert(net, Unmatured::default());
         }
     }
     pub fn credited_flow(net: NetUid) -> (i128, U64F64, I96F32) {
-        let n = FlowNet::<T>::get(net);
+        let now = Self::flow_clock();
+        let n = decay_net(
+            FlowNet::<T>::get(net),
+            now.saturating_sub(FlowNetLast::<T>::get(net)),
+        );
         let mut aggregate = FlowUnmatured::<T>::get(net);
-        aggregate.advance(Self::get_current_block_as_u64());
+        aggregate.advance(now);
         let u = aggregate.total();
         (
             n,
@@ -115,18 +165,27 @@ impl<T: Config> Pallet<T> {
             I96F32::saturating_from_num(n).saturating_sub(I96F32::saturating_from_num(u)),
         )
     }
-    pub(crate) fn flow_in(net: NetUid, c: TaoBalance) {
-        if FlowNet::<T>::contains_key(net) {
-            FlowNet::<T>::mutate(net, |n| *n = n.saturating_add(i128::from(u64::from(c))));
+    fn update_net(net: NetUid, delta: i128) {
+        if delta == 0 {
+            return;
         }
+        FlowNet::<T>::mutate_exists(net, |stored| {
+            if let Some(value) = stored {
+                let now = Self::flow_clock();
+                let elapsed = now.saturating_sub(FlowNetLast::<T>::get(net));
+                *value = decay_net(*value, elapsed).saturating_add(delta);
+                FlowNetLast::<T>::insert(net, now);
+            }
+        });
+    }
+    pub(crate) fn flow_in(net: NetUid, c: TaoBalance) {
+        Self::update_net(net, i128::from(u64::from(c)));
     }
     pub(crate) fn flow_out(net: NetUid, c: TaoBalance) {
-        if FlowNet::<T>::contains_key(net) {
-            FlowNet::<T>::mutate(net, |n| *n = n.saturating_sub(i128::from(u64::from(c))));
-        }
+        Self::update_net(net, i128::from(u64::from(c)).saturating_neg());
     }
     fn update_mass(net: NetUid, owner: &T::AccountId, mut f: impl FnMut(&mut Unmatured)) {
-        let now = Self::get_current_block_as_u64();
+        let now = Self::flow_clock();
         FlowPosition::<T>::mutate_exists(net, owner, |slot| {
             let mass = slot.get_or_insert_default();
             mass.advance(now);
@@ -160,18 +219,19 @@ impl<T: Config> Pallet<T> {
         let Ok(mut m) = FlowPosition::<T>::try_get(net, owner) else {
             return;
         };
-        let now = Self::get_current_block_as_u64();
+        let now = Self::flow_clock();
         m.advance(now);
         let part = m
             .liquid
             .saturating_mul(Self::flow_fraction(amount, available));
         // Equivalent fixed term = area under the exponential locked-fraction curve.
-        let term = if Self::is_perpetual_lock(owner, net) {
-            u64::MAX
-        } else {
-            UnlockRate::<T>::get()
-        };
-        let end = now.saturating_add(term).div_ceil(DAY).saturating_mul(DAY);
+        let end = (!Self::is_perpetual_lock(owner, net)).then(|| {
+            let term = periods(UnlockRate::<T>::get(), FlowDecayRate::<T>::get());
+            now.saturating_add(term)
+                .saturating_mul(U64F64::saturating_from_num(30))
+                .saturating_ceil()
+                .saturating_to_num::<u64>()
+        });
         Self::update_mass(net, owner, |m| m.lock(part, end));
     }
     fn flow_fraction(part: AlphaBalance, total: AlphaBalance) -> U64F64 {
@@ -185,7 +245,7 @@ impl<T: Config> Pallet<T> {
         alpha: Option<AlphaBalance>,
     ) -> Option<Unmatured> {
         let mut part = FlowPosition::<T>::try_get(net, owner).ok()?;
-        part.advance(Self::get_current_block_as_u64());
+        part.advance(Self::flow_clock());
         if let Some(sold) = alpha {
             let total = Self::total_coldkey_alpha_on_subnet(owner, net).saturating_add(sold);
             let fraction = Self::flow_fraction(sold, total);

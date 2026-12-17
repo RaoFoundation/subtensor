@@ -662,6 +662,11 @@ pub mod pallet {
             /// Channel within that mechanism.
             channel: u8,
         },
+        /// Shared credited-flow decay and maturity time constant changed.
+        FlowDecayRateSet {
+            /// Blocks per decay period.
+            blocks: u64,
+        },
     }
 
     // Errors inform users that something went wrong.
@@ -2991,6 +2996,17 @@ pub mod pallet {
                 pallet_subtensor::FlowGateEnabled::<T>::put(true);
                 pallet_subtensor::EmissionGateBar::<T>::kill();
             }
+            Ok(())
+        }
+
+        /// Set the time constant for credited flow forgetting and liquid maturity.
+        #[pallet::call_index(141)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decay_rate())]
+        pub fn sudo_set_flow_decay_rate(origin: OriginFor<T>, blocks: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(blocks > 0, Error::<T>::InvalidValue);
+            pallet_subtensor::Pallet::<T>::set_flow_decay_rate(blocks);
+            Self::deposit_event(Event::FlowDecayRateSet { blocks });
             Ok(())
         }
 

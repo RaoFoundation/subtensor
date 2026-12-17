@@ -18,6 +18,7 @@ pub mod migrate_coldkey_swap_scheduled;
 pub mod migrate_coldkey_swap_scheduled_to_announcements;
 pub mod migrate_commit_reveal_settings;
 pub mod migrate_commit_reveal_v2;
+pub mod migrate_conviction_rates;
 pub mod migrate_create_root_network;
 pub mod migrate_crv3_commits_add_block;
 pub mod migrate_crv3_v2_to_timelocked;

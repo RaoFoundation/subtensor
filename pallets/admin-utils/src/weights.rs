@@ -159,6 +159,10 @@ pub trait WeightInfo {
 	fn sudo_set_tao_flow_normalization_exponent() -> Weight;
 	fn sudo_set_emission_bar_quantile() -> Weight;
 	fn sudo_set_emission_bar_rank() -> Weight;
+    // Reuse the measured two-write burn time setter until CI benchmarks this call.
+    fn sudo_set_flow_decay_rate() -> Weight {
+        Self::sudo_set_burn_half_life()
+    }
     // Same two writes as the rank setter plus the idempotence read.
     fn sudo_enable_flow_gate() -> Weight {
         Self::sudo_set_emission_bar_rank().saturating_add(RocksDbWeight::get().reads(1))

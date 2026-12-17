@@ -1338,6 +1338,11 @@ class AdminUtils:
         return Call('AdminUtils', 'sudo_set_evm_chain_id', {'chain_id': chain_id})
 
     @staticmethod
+    def sudo_set_flow_decay_rate(blocks: 'u64') -> Call:
+        'Set the time constant for credited flow forgetting and liquid maturity.'
+        return Call('AdminUtils', 'sudo_set_flow_decay_rate', {'blocks': blocks})
+
+    @staticmethod
     def sudo_set_gamma_enabled(enabled: 'bool') -> Call:
         'Enables or disables gamma minting network-wide; a subnet also needs its own flag. Root-only.'
         return Call('AdminUtils', 'sudo_set_gamma_enabled', {'enabled': enabled})

@@ -1192,6 +1192,13 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_flow_decay_rate() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, 72_000);
+        assert_eq!(pallet_subtensor::FlowDecayRate::<T>::get(), 72_000);
+    }
+
+    #[benchmark]
     fn sudo_enable_flow_gate() {
         #[extrinsic_call]
         _(RawOrigin::Root);

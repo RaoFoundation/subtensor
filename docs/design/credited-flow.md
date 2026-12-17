@@ -20,7 +20,7 @@ calculation recomputes the same price-share bar. There is no timer or automatic 
 `SubnetInfoRuntimeApi_get_credited_flow` and JSON-RPC
 `subnetInfo_getCreditedFlow(netuid, at?)` return the SCALE tuple
 `(Option<u64>, bool, i128, u128, i128)`. Fields are start block, enabled flag,
-net RAO, unmatured RAO in unsigned Q64.64 bits and signed credited RAO in
+decayed net RAO, unmatured RAO in unsigned Q64.64 bits and signed credited RAO in
 Q96.32 bits. The view projects to the queried block without writing. Raw
 `FlowNet`, `FlowUnmatured` and `FlowPosition(netuid, coldkey)` store net,
 aggregate and individual values at their last touch. A missing net has zero
@@ -79,11 +79,56 @@ price still gives zero allocation.
   short covers count immediately. Short sales debit proceeds immediately.
   Gamma conversions between pools count both real swap legs. Direct emission
   injections, taxes, fee conversions and simulated trades add nothing.
-* Seven days means 50,400 twelve-second blocks. Liquid balances decay
-  exponentially. Release 508 unlocks continuously. For flow only, use the
-  configured unlock time constant at lock entry as a fixed term, equal to the
-  area under its remaining locked fraction curve. Round expiry up to a chain day
-  to bound the number of expiry buckets. Perpetual locks get full credit.
-  Locking discounts the proportional liquid balance immediately and freezes that
-  discounted amount until expiry. Then liquid decay resumes. Changes in lock
-  settings affect subsequent locks. No withdrawal restriction changes.
+
+## Monthly decay and maturity
+
+Root sets `FlowDecayRate` with `AdminUtils.sudo_set_flow_decay_rate(blocks)`
+(call 141). The value is **1/μ in blocks**, defaults to 216,000 (30 days at
+12 seconds per block), and must be positive. The call emits
+`FlowDecayRateSet { blocks }`. One parameter keeps the forgetting and liquid
+maturity time constants equal when root tunes them. It does not set either
+conviction rate.
+
+For an elapsed interval of x time constants, let d = exp(−x).
+
+* The signed net N and **all** unmatured mass U forget history by the same
+  factor d. Net is rounded toward zero to whole RAO on projection or update.
+  An immediate outflow of 1,000,000 RAO alone leaves N = −367,879 after
+  one period. No new purchases are required for negative flow to recover.
+* Liquid U also matures by d. A purchase of amount A initially has N = U = A.
+  Without other activity, N ≈ A d, U ≈ A d² and credited flow R ≈ A d (1 − d).
+  After 30 days at the default rate those are about 36.79%, 13.53% and
+  23.25% of A. A later sale debits full current proceeds, so selling after a
+  long hold can leave negative flow even at an unchanged price.
+* For flow accounting, locking prepays maturity for the configured unlock
+  time constant at entry, rounded up to a bucket boundary. Buckets span
+  1/30 of a flow period (one day by default). Held mass still forgets by d.
+  Additional liquid maturity resumes only after expiry. Perpetual locking
+  immediately clears the corresponding unmatured mass.
+
+The runtime integrates elapsed blocks divided by the applicable rate. A rate
+change checkpoints the block and elapsed periods in `FlowDecayCheckpoint`,
+so prior time keeps its old rate without scanning subnets or accounts.
+Remaining flow bucket time advances at the new rate. `FlowNetLast` records
+the clock at each subnet's last net update. Aggregate and individual
+unmatured values store their own clock in Q64.64 periods. These timestamps
+replace raw block numbers in the pre-release flow format. Release 508 has
+no credited-flow history to convert. Reads project without writing, including
+the RPC and the emission gate. Only updates persist the projected balances.
+
+## Existing conviction locks
+
+`UnlockRate` controls exponential loss of locked mass. `MaturityRate` controls
+conviction growth and decay. Both defaults change from 934,866 to 216,000
+blocks. The one-time `conviction_rates_30_days` migration sets both live
+storage values, including explicit overrides. It leaves lock records intact.
+
+The existing lock projection uses the current rates for the entire interval
+since each record's last update, including time before the upgrade. A decaying
+lock untouched for 30 days therefore goes from about 79.37% remaining under
+the old rate to 36.79% under the new rate, even on the first post-upgrade
+read. Its half-life falls from about 90 days to 20.79 days. Individual and
+aggregate records can have different last updates. Perpetual locks retain
+their principal. A non-owner perpetual lock starting at zero conviction
+reaches about 63.21% after one month. Owner locks still receive immediate
+conviction. The minimum subnet age for ownership changes is unchanged.
