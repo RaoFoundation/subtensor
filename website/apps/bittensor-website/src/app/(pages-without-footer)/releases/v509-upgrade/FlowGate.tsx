@@ -27,7 +27,7 @@ const columns = [
 type SortKey = (typeof columns)[number][0];
 
 const zero = labels.map(() => 0);
-const initialT = 9.07;
+const initialT = 50;
 
 function calculate(bonus: number[], temperature: number) {
   const sorted = sample
@@ -221,8 +221,8 @@ export function FlowGate() {
       </p>
       <p>
         Across {count} subnets, {rescored} change credited flow and {changed} change rank compared
-        with zero bonuses and T = 9.07. A bonus changes the gate only when it changes the order.
-        Temperature changes the curve while keeping the order fixed.
+        with zero bonuses and T = {initialT}. A bonus changes the gate only when it changes the
+        order. Temperature changes the curve while keeping the order fixed.
       </p>
       <div className={s.tableBox} ref={tableBox}>
         <table>

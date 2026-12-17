@@ -50,9 +50,10 @@ export default function Page() {
           <h2 className={styles.subtitle}>Where the gate sits</h2>
           <p>
             Rank eligible subnets by credited TAO, highest first. The chain uses the existing gate
-            rank, <i>K</i>, as the midpoint. At that rank half the subnet’s price weight passes.
-            Above it, more passes. Far below it, the weight approaches zero. With a midpoint of 48
-            and a width of 9.07 ranks, the gate passes about 90% at rank 28 and 10% at rank 68.
+            rank, <i>K</i>, as the midpoint. At that rank half the subnet’s price weight passes. At
+            the proposed starting temperature of 50 and midpoint of 48, the gate passes about 60% at
+            rank 28 and 40% at rank 68. Even at rank 133, about 15% of the price weight passes
+            before normalization.
           </p>
           <p>
             The competition is relative. When capital leaves the network, a subnet with negative
