@@ -615,15 +615,14 @@ impl<T: Config> Pallet<T> {
     /// A coldkey's display-denominated β portfolio: one position per validator on
     /// which it has owed β, all against the same published index snapshot.
     ///
-    /// Explicitly capped at [`BETA_PRICING_PAGE_FUNDS`] staking relationships visited,
-    /// so one call's work is bounded by the cap times one fund's holdings scan even
-    /// for a coldkey with a pathologically long `StakingHotkeys` list.
+    /// Explicitly capped at [`BETA_PRICING_PAGE_FUNDS`] entries each from `StakingHotkeys`
+    /// and `HotkeySwapBasketCredits`, so one call's work is bounded by the cap times one
+    /// fund's holdings scan even for a coldkey with a pathologically long list.
     pub fn get_beta_portfolio(coldkey: &T::AccountId) -> Vec<BetaPosition<T::AccountId>> {
         let mut cache = SpotPriceCache::new();
         let (bag, stake) = Self::get_beta_index_levels();
-        StakingHotkeys::<T>::get(coldkey)
+        Self::basket_hotkeys_for_coldkey(coldkey, Some(BETA_PRICING_PAGE_FUNDS as usize))
             .into_iter()
-            .take(BETA_PRICING_PAGE_FUNDS as usize)
             .filter_map(|hotkey| {
                 Self::beta_position_against(&hotkey, coldkey, bag, stake, &mut cache)
             })

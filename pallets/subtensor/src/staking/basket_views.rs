@@ -152,11 +152,36 @@ impl<T: Config> Pallet<T> {
         Self::basket_payout_from(owed_shares, slot_nav, shares_total)
     }
 
+    /// Deduplicated union of `StakingHotkeys` (optionally capped at `staking_limit`) and
+    /// `HotkeySwapBasketCredits` (capped independently at
+    /// [`super::beta_pricing::BETA_PRICING_PAGE_FUNDS`]), so full ordinary staking lists
+    /// cannot starve swap-credit discovery while keeping the prefix scan bounded.
+    pub(crate) fn basket_hotkeys_for_coldkey(
+        coldkey: &T::AccountId,
+        staking_limit: Option<usize>,
+    ) -> Vec<T::AccountId> {
+        let credit_cap = super::beta_pricing::BETA_PRICING_PAGE_FUNDS as usize;
+        let staking = StakingHotkeys::<T>::get(coldkey);
+        let staking_count = staking_limit.unwrap_or(staking.len());
+        let mut seen = sp_std::collections::btree_set::BTreeSet::new();
+        let mut hotkeys = Vec::new();
+        for hotkey in staking
+            .into_iter()
+            .take(staking_count)
+            .chain(HotkeySwapBasketCredits::<T>::iter_key_prefix(coldkey).take(credit_cap))
+        {
+            if seen.insert(hotkey.clone()) {
+                hotkeys.push(hotkey);
+            }
+        }
+        hotkeys
+    }
+
     /// Total TAO a coldkey would realize by redeeming every beta basket it holds across all of
     /// its validators (mark-to-market). This is the "pending TAO owed" figure for a staker.
     pub fn get_root_basket_owed_tao(coldkey: &T::AccountId) -> TaoBalance {
         let mut total: u64 = 0;
-        for hotkey in StakingHotkeys::<T>::get(coldkey) {
+        for hotkey in Self::basket_hotkeys_for_coldkey(coldkey, None) {
             total = total.saturating_add(Self::get_basket_payout_tao(&hotkey, coldkey));
         }
         total.into()

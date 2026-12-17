@@ -719,6 +719,20 @@ impl<T: Config> Pallet<T> {
         Ok(outcome)
     }
 
+    /// Whether a basket claim with `estimated_payout` clears the redemption gate shared by
+    /// `root_claim_for_hotkey_into` and `preview_basket_claim`.
+    pub(crate) fn basket_claim_redeems(
+        estimated_payout: u64,
+        has_terminal_garbage: bool,
+        ignore_minimum_condition: bool,
+    ) -> bool {
+        has_terminal_garbage
+            || (estimated_payout > 0
+                && (ignore_minimum_condition
+                    || I96F32::saturating_from_num(estimated_payout)
+                        >= RootClaimableThreshold::<T>::get(NetUid::ROOT)))
+    }
+
     /// [`Self::root_claim_for_hotkey`] writing its work counters into `outcome` as it goes,
     /// so a claim that fails still reports the flush, scan and swaps it performed.
     fn root_claim_for_hotkey_into(
@@ -797,18 +811,15 @@ impl<T: Config> Pallet<T> {
             .fold(0u64, |acc, row| acc.saturating_add(row.value));
         let estimated_payout: u64 =
             Self::basket_payout_from(owed_shares, redeemable_nav, shares_total);
-        if !ignore_minimum_condition
-            && !has_terminal_garbage
-            && I96F32::saturating_from_num(estimated_payout)
-                < RootClaimableThreshold::<T>::get(NetUid::ROOT)
-        {
+        if !Self::basket_claim_redeems(
+            estimated_payout,
+            has_terminal_garbage,
+            ignore_minimum_condition,
+        ) {
             log::debug!(
                 "root claim skipped (below threshold): payout={estimated_payout:?} h={hotkey:?} c={coldkey:?}"
             );
             return Ok(()); // no-op
-        }
-        if estimated_payout == 0 && !has_terminal_garbage {
-            return Ok(());
         }
 
         let escrow = Self::get_beta_escrow_account_id();
