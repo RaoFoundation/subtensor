@@ -199,6 +199,8 @@ export const CHAIN_ERROR_CODES = {
   "BasketTurnoverBudgetExceeded": "rate_limited",
   "BasketSameSubnet": "invalid_argument",
   "BasketSellAllowanceExceeded": "policy_violation",
+  "InvalidPoolLiquidityTaxBps": "invalid_argument",
+  "InvalidStakerYieldHalfLife": "invalid_argument",
   "BasketLiquidityCapExceeded": "limit_exceeded",
   "BasketSwapBatchEmpty": "invalid_argument",
   "BasketMinOutNotMet": "insufficient_liquidity",
@@ -2393,6 +2395,20 @@ export const CHAIN_ERROR_CATALOG = [
     "pallet": "SubtensorModule",
     "name": "BasketSellAllowanceExceeded",
     "docs": "A validator `swap_basket` sale of this subnet's alpha would extract more TAO than the fund's remaining inflation-matched sell allowance (banked while the fund held live alpha as subnet inflation accrued; see `SubnetBasketSellRate`). Wait for more inflation TAO to accrue on the subnet, or sell a smaller amount. Staker `claim_root` claims are not blocked by this allowance (they still debit realized TAO from it, saturating at 0); dissolution is exempt."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 215,
+    "pallet": "SubtensorModule",
+    "name": "InvalidPoolLiquidityTaxBps",
+    "docs": "Pool liquidity tax bps exceeds 10_000 (100%/yr)."
+  },
+  {
+    "palletIndex": 7,
+    "errorIndex": 216,
+    "pallet": "SubtensorModule",
+    "name": "InvalidStakerYieldHalfLife",
+    "docs": "Staker-yield EMA half-life must be at least one block."
   },
   {
     "palletIndex": 11,

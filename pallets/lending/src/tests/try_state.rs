@@ -588,6 +588,8 @@ fn long_invariant_11_the_long_parameters() {
             LongParamsStore::<Test>::mutate(|params| {
                 params.dump_cover_bps = u32::MAX;
                 params.max_long_duration_blocks = 1;
+                params.apr_bps = 5_000;
+                params.rate_cap_bps = 1_000;
             });
         }),
         Ok(())

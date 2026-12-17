@@ -297,8 +297,8 @@ impl<T: Config> Pallet<T> {
                 long.rate_cap_bps,
             );
             ensure!(
-                long.apr_bps <= base && base <= rate && rate <= long.rate_cap_bps,
-                "L8: apr <= base <= rate <= cap does not hold"
+                base <= rate && rate <= long.rate_cap_bps,
+                "L8: base <= rate <= cap does not hold"
             );
         }
         for (netuid, _, pos) in Positions::<T>::iter() {

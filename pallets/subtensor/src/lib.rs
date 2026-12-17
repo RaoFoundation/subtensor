@@ -2586,10 +2586,10 @@ pub mod pallet {
         934_866
     }
 
-    /// Default conviction growth time constant.
+    /// Default maturity timescale: 50% conviction in ~90 days.
     #[pallet::type_value]
     pub fn DefaultMaturityRate<T: Config>() -> u64 {
-        311_622
+        934_866
     }
 
     /// ITEM( maturity_rate ) | Decay timescale in blocks for lock conviction.

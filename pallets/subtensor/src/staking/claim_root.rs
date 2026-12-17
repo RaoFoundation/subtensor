@@ -881,6 +881,7 @@ impl<T: Config> Pallet<T> {
                 }
 
                 if *terminal_garbage {
+                    Self::flow_burn(*netuid, take.into());
                     Self::burn_subnet_alpha(*netuid, take.into());
                     Self::deposit_event(Event::BasketAlphaWrittenOff {
                         hotkey: hotkey.clone(),
@@ -901,6 +902,7 @@ impl<T: Config> Pallet<T> {
                         // The sale helper rolls back all of its chunks on failure. The stake
                         // decrease above remains in this outer transaction, so the exact slice
                         // can be written off without disturbing any healthy slot.
+                        Self::flow_burn(*netuid, take.into());
                         Self::burn_subnet_alpha(*netuid, take.into());
                         Self::deposit_event(Event::BasketAlphaWrittenOff {
                             hotkey: hotkey.clone(),

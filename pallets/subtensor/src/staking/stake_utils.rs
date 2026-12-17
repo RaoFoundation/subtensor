@@ -1152,6 +1152,9 @@ impl<T: Config> Pallet<T> {
                         &block_author,
                         fee_swap.amount_paid_out.into(),
                     )?;
+                    if !netuid.is_root() {
+                        Self::flow_out(netuid, fee_swap.amount_paid_out);
+                    }
                 }
                 Ok(fee_swap.amount_paid_out)
             }

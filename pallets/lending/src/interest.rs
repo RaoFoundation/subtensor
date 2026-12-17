@@ -356,6 +356,7 @@ impl<T: Config> Pallet<T> {
         // A root-backed short moves all of its locked stake into custody first: a default
         // spends all of its collateral. Stake that is no longer there is not collateral.
         let mut pos = *pos;
+        let proceeds_before = pos.proceeds;
         let mut flush_weight = Weight::zero();
         if Self::is_root_backed(netuid, who) {
             let (collateral, weight) =
@@ -371,7 +372,7 @@ impl<T: Config> Pallet<T> {
         let pool_tao_before = SubnetTAO::<T>::get(netuid).to_u64();
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, funds);
         // The default swap is fee-free and tao_spent excludes unspent custody.
-        Self::record_cover(netuid, who, pos.proceeds, bought.tao_spent);
+        Self::record_cover(netuid, who, proceeds_before, bought.tao_spent);
         let restored = SubnetTAO::<T>::get(netuid)
             .to_u64()
             .saturating_sub(pool_tao_before);

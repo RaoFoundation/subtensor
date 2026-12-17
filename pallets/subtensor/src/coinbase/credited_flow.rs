@@ -190,16 +190,34 @@ impl<T: Config> Pallet<T> {
             return db.reads(1);
         }
         // Executive runs runtime migrations before System initializes the new block.
-        FlowStartBlock::<T>::put(Self::get_current_block_as_u64().saturating_add(1));
+        let now_block = Self::get_current_block_as_u64();
+        FlowStartBlock::<T>::put(now_block.saturating_add(1));
         FlowGateEnabled::<T>::put(false);
+        let clocks = Self::flow_clocks();
+        let decay_rate = FlowDecayRate::<T>::get();
+        let maturity_rate = FlowMaturityRate::<T>::get();
         let nets = Self::get_all_subnet_netuids();
         let n = nets.len() as u64;
         for net in nets {
             Self::init_flow(net);
+            if !net.is_root() && !SubnetInitialFunding::<T>::contains_key(net) {
+                let locked = u64::from(SubnetLocked::<T>::get(net));
+                if locked > 0 {
+                    let age = now_block.saturating_sub(NetworkRegisteredAt::<T>::get(net));
+                    let factor = decay(periods(age, decay_rate))
+                        .saturating_mul(decay(periods(age, maturity_rate)));
+                    let aged = U64F64::saturating_from_num(locked)
+                        .saturating_mul(factor)
+                        .saturating_to_num::<u64>();
+                    if aged > 0 {
+                        SubnetInitialFunding::<T>::insert(net, (aged, clocks));
+                    }
+                }
+            }
         }
         db.reads_writes(
+            n.saturating_mul(7).saturating_add(4),
             n.saturating_mul(4).saturating_add(2),
-            n.saturating_mul(3).saturating_add(2),
         )
     }
     pub(crate) fn init_flow(net: NetUid) {
@@ -223,7 +241,7 @@ impl<T: Config> Pallet<T> {
         ));
         FlowMaturityRate::<T>::put(blocks);
     }
-    pub(super) fn flow_clocks() -> Clocks {
+    pub(crate) fn flow_clocks() -> Clocks {
         (Self::flow_clock(), Self::maturity_clock())
     }
 
@@ -245,32 +263,20 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Price-only pending initial pool funding for `net` at `now`, aged on the exact
-    /// same decay and maturity clocks as `FlowUnmatured.withheld`.
-    /// For subnets registered before this upgrade (`SubnetInitialFunding` absent),
-    /// lazily ages `SubnetLocked(net)` from `NetworkRegisteredAt(net)` using the
-    /// live `FlowDecayRate` and `FlowMaturityRate` so old established pools start
-    /// fully matured (~0) while recently registered pools carry their real remaining
-    /// pending seed without any migration.
+    /// same checkpointed decay and maturity clocks as `FlowUnmatured.withheld`.
+    /// Pre-upgrade subnets are snapshotted once in `start_flow()` so subsequent rate
+    /// changes never cause a step jump.
     pub(super) fn pending_initial_funding_at(net: NetUid, now: Clocks) -> U64F64 {
-        if let Some((amount, registered_at)) = SubnetInitialFunding::<T>::get(net) {
-            return U64F64::saturating_from_num(amount).saturating_mul(aging(now, registered_at));
-        }
-        let locked = u64::from(SubnetLocked::<T>::get(net));
-        if locked == 0 {
+        let Some((amount, registered_at)) = SubnetInitialFunding::<T>::get(net) else {
             return U64F64::default();
-        }
-        let reg_block = NetworkRegisteredAt::<T>::get(net);
-        let age = Self::get_current_block_as_u64().saturating_sub(reg_block);
-        let d_elapsed = periods(age, FlowDecayRate::<T>::get());
-        let m_elapsed = periods(age, FlowMaturityRate::<T>::get());
-        let factor = decay(d_elapsed).saturating_mul(decay(m_elapsed));
-        U64F64::saturating_from_num(locked).saturating_mul(factor)
+        };
+        U64F64::saturating_from_num(amount).saturating_mul(aging(now, registered_at))
     }
 
     pub fn credited_flow(net: NetUid) -> (i128, U64F64, I96F32) {
         Self::credited_flow_at(net, Self::flow_clocks())
     }
-    pub(super) fn credited_flow_at(net: NetUid, now: Clocks) -> (i128, U64F64, I96F32) {
+    pub(crate) fn credited_flow_at(net: NetUid, now: Clocks) -> (i128, U64F64, I96F32) {
         let mut aggregate = FlowUnmatured::<T>::get(net);
         aggregate.advance(now);
         let n = decay_net(

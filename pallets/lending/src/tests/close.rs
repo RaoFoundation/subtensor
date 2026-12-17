@@ -665,7 +665,8 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                 open_standard(alice(), net);
                 let proceeds = position(alice(), net).unwrap().proceeds;
                 let (n, u, r) = SubtensorModule::credited_flow(net);
-                assert_eq!(n, -i128::from(proceeds));
+                // Short open debits both `proceeds` and the block-author alpha-fee swap outflow.
+                assert!(n <= -i128::from(proceeds));
                 assert_eq!(u, U64F64::default());
                 assert_eq!(r, I96F32::from_num(n));
                 let now = System::block_number() + delay;
@@ -692,6 +693,7 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                     System::set_block_number(now + day * (MONTH_BLOCKS / 30));
                     assert!(SubtensorModule::credited_flow(net).2 <= I96F32::default());
                 }
+                System::set_block_number(now + 90 * MONTH_BLOCKS);
                 assert_eq!(SubtensorModule::credited_flow(net).2, I96F32::default());
             });
         }
@@ -757,5 +759,27 @@ fn minimum_interest_and_pending_covers_limit_consecutive_short_churn() {
             Lending::quote_close_short(&alice(), net).unwrap().interest,
             0
         );
+    });
+}
+
+#[test]
+fn maciej_1_closed_shorts_pending_covers_count_in_oi_cap_never_in_short_rate_bps() {
+    new_test_ext().execute_with(|| {
+        let net = lending_subnet();
+        SubtensorModule::start_flow();
+        let lending = crate::LendingParamsStore::<Test>::get();
+        let short = crate::ShortParamsStore::<Test>::get();
+        let rate_before = Lending::short_rate_bps(net, &lending, &short);
+
+        open_standard(alice(), net);
+        assert_ok!(close(alice(), net, u64::MAX));
+        // Advance to next block so pending_short_covers is live and ShortClosedCountedThisBlock is cleared.
+        step_lending(1);
+        let pending = SubtensorModule::pending_short_covers(net);
+        assert!(pending > 0);
+        // OI cap counts pending covers, but short_rate_bps utilisation does NOT.
+        assert_eq!(Lending::short_cap_counted(net), u128::from(pending));
+        assert_eq!(Lending::short_utilisation_counted(net), 0);
+        assert_eq!(Lending::short_rate_bps(net, &lending, &short), rate_before);
     });
 }

@@ -17,14 +17,30 @@ timer or automatic activation.
 
 ## Reading a subnet
 
-`SubnetInfoRuntimeApi_get_credited_flow` and JSON-RPC
-`subnetInfo_getCreditedFlow(netuid, at?)` return the SCALE tuple
-`(Option<u64>, bool, i128, u128, i128)`. Fields are start block, enabled flag,
-decayed net RAO, unmatured RAO in unsigned Q64.64 bits and signed credited RAO in
-Q96.32 bits. The view projects to the queried block without writing. Raw
-`FlowNet`, `FlowUnmatured` and `FlowPosition(netuid, coldkey)` store net,
-aggregate and individual values at their last touch. A missing net has zero
-values. Check subnet existence separately.
+`SubnetInfoRuntimeApi` (`#[api_version(5)]`) exposes four read-only queries (all
+also exposed via JSON-RPC `subnetInfo_*`):
+
+* `get_credited_flow(netuid)` / `subnetInfo_getCreditedFlow(netuid, at?)` →
+  `(Option<u64>, bool, i128, u128, i128)`: start block, `FlowGateEnabled`,
+  decayed net RAO, unmatured RAO (`U64F64` bits), and signed credited RAO
+  (`I96F32` bits).
+* `get_all_credited_flow()` / `subnetInfo_getAllCreditedFlow(at?)` →
+  `Vec<(NetUid, i128, u128, i128, u16)>`: batch `(netuid, N, U_bits, R_bits, flow_rank)`
+  for every active non-root subnet using the exact on-chain ranking and
+  ascending-`NetUid` tie-breaking.
+* `get_emission_gate_info(netuid)` / `get_all_emission_gate_info()` →
+  `Option<EmissionGateInfo>` / `Vec<EmissionGateInfo>`: pure read-only per-stage
+  inspection of all 3 pipeline stages (`raw_price`, `unmatured_u`,
+  `initial_funding_u`, `effective_price`, `price_gate_mult`, `flow_rank`,
+  `flow_gate_mult`, `final_weight`), sharing the exact computation helper as
+  `get_shares` without mutating `EmissionGateBar`.
+* `get_flow_params()` / `subnetInfo_getFlowParams(at?)` → `FlowParams`:
+  single-call snapshot of all live flow and gate knobs.
+
+All views project lazily without writing. Raw `FlowNet`, `FlowUnmatured`, and
+`SubnetInitialFunding` store subnet-level state at their last touch (there is
+no per-wallet `FlowPosition` map). A missing net has zero values. Check subnet
+existence separately.
 
 ## Emission gate (composable 3-stage pipeline)
 
@@ -229,8 +245,10 @@ still apply. A zero charge interval schedules every block.
 | ShortYieldPerRootProportion | 2 | u32 | Lending 18 | set_short_yield_per_root_proportion |
 | LongYieldPerRootProportion | 2 | u32 | Lending 19 | set_long_yield_per_root_proportion |
 
-The conviction defaults are 934,866 blocks for `UnlockRate` and 311,622 for
-`MaturityRate`. No migration rewrites live conviction settings or lock records.
-The flow storage layout assumes an upgrade from a runtime without credited
-flow state. Earlier development builds with populated flow maps would need
-conversion before reuse.
+The conviction defaults are `934,866` blocks for `UnlockRate` and `934,866` for
+`MaturityRate` (matching `main` and release 508; mainnet already stores
+`311,622` on-chain for `MaturityRate`). No migration rewrites live conviction
+settings or lock records. At upgrade (`spec_version = 509`), `start_flow()`
+initializes `FlowNet` / `FlowUnmatured` for live non-root subnets and snapshots
+each pre-upgrade subnet's aged `SubnetLocked` from `NetworkRegisteredAt` once
+into `SubnetInitialFunding` on checkpointed clocks.

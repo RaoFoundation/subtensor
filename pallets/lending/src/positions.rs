@@ -203,13 +203,14 @@ impl<T: Config> Pallet<T> {
 
     /// Short interest rate on `netuid` under `lending` and `short`: the utilisation-scaled
     /// rate every open short of the subnet accrues at (before per-position stretch).
-    /// `u` uses [`Self::short_cap_counted`] and the same share/pool as the open cap check.
+    /// `u` uses [`Self::short_utilisation_counted`] (excluding `pending_short_covers`) so
+    /// closed shorts never raise rates on open shorts.
     #[must_use]
     pub fn short_rate_bps(netuid: NetUid, lending: &LendingParams, short: &ShortParams) -> u32 {
         utilisation_scaled_rate_bps(
             Self::base_rate_bps(netuid, lending),
             lending.rate_cap_bps,
-            Self::short_cap_counted(netuid),
+            Self::short_utilisation_counted(netuid),
             Self::short_cap_pool_tao(netuid),
             short.max_short_share_bps,
         )
@@ -326,18 +327,24 @@ impl<T: Config> Pallet<T> {
         let _ = ShortClosedCountedThisBlock::<T>::clear(u32::MAX, None);
     }
 
-    /// The open-interest amount the cap counts for `netuid` now, before any new open: the
-    /// open shorts' protected opening principal plus their `L`, plus what shorts closed
-    /// earlier in this block counted. The open check and the public market view both read
-    /// this.
+    /// Open-interest principal used for utilisation-scaled short interest rates:
+    /// excludes `pending_short_covers` so closed shorts never raise rates on open shorts.
     #[must_use]
-    pub fn short_cap_counted(netuid: NetUid) -> u128 {
+    pub fn short_utilisation_counted(netuid: NetUid) -> u128 {
         u128::from(ShortCapPrincipalTotal::<T>::get(netuid))
             .saturating_add(u128::from(ShortLiftTotal::<T>::get(netuid)))
-            .saturating_add(u128::from(
-                pallet_subtensor::Pallet::<T>::pending_short_covers(netuid),
-            ))
             .saturating_add(u128::from(ShortClosedCountedThisBlock::<T>::get(netuid)))
+    }
+
+    /// The open-interest amount the cap counts for `netuid` now, before any new open: the
+    /// open shorts' protected opening principal plus their `L`, plus pending short covers
+    /// (counted only for the open-interest cap, never for interest-rate utilisation), plus
+    /// what shorts closed earlier in this block counted.
+    #[must_use]
+    pub fn short_cap_counted(netuid: NetUid) -> u128 {
+        Self::short_utilisation_counted(netuid).saturating_add(u128::from(
+            pallet_subtensor::Pallet::<T>::pending_short_covers(netuid),
+        ))
     }
 
     /// The open-interest amount the cap counts for `netuid` with one more open:

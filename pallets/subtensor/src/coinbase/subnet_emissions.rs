@@ -378,32 +378,221 @@ impl<T: Config> Pallet<T> {
     fn get_shares_with_total_price(
         subnets_to_emit_to: &[NetUid],
     ) -> (BTreeMap<NetUid, U64F64>, U64F64) {
+        let (shares, raw_total_moving_prices, _) =
+            Self::evaluate_emission_gate(subnets_to_emit_to, true);
+        (shares, raw_total_moving_prices)
+    }
+
+    /// Shared implementation of the composable 3-stage emission pipeline used by both
+    /// `get_shares_with_total_price` (`mutate_bar = true`) and the read-only runtime API
+    /// `get_all_emission_gate_info` (`mutate_bar = false`, zero storage writes).
+    ///
+    /// Returns `(final_shares, raw_total_moving_prices, per_subnet_info)`.
+    /// `raw_total_moving_prices` is always the undiscounted, unfiltered sum of
+    /// `get_moving_alpha_price` over `subnets_to_emit_to` (for `root_sell_flag`).
+    pub(crate) fn evaluate_emission_gate(
+        subnets_to_emit_to: &[NetUid],
+        mutate_bar: bool,
+    ) -> (
+        BTreeMap<NetUid, U64F64>,
+        U64F64,
+        Vec<crate::rpc_info::flow_info::EmissionGateInfo>,
+    ) {
+        let zero = U64F64::saturating_from_num(0);
+        let one = U64F64::saturating_from_num(1);
         let flow_gate = FlowGateEnabled::<T>::get();
         let price_gate = PriceGateEnabled::<T>::get();
-        if flow_gate {
-            let enabled: Vec<_> = subnets_to_emit_to
+        let lambda = FlowPriceMaturityLambda::<T>::get();
+
+        // Always accumulate the raw, undiscounted, unfiltered moving-price sum over
+        // `subnets_to_emit_to` for `root_sell_flag` (Spiigot re-audit #1).
+        let mut raw_total_moving_prices = zero;
+        let mut raw_prices: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        for &netuid in subnets_to_emit_to {
+            let p = Self::get_moving_alpha_price(netuid);
+            raw_total_moving_prices = raw_total_moving_prices.saturating_add(p);
+            raw_prices.insert(netuid, p);
+        }
+
+        // Fast path for live emission (`mutate_bar = true`) when `lambda == 0` and
+        // `FlowGateEnabled == false`: zero extra flow/funding/reserve reads (bit-for-bit 508).
+        if mutate_bar && lambda == zero && !flow_gate {
+            let mut shares: BTreeMap<NetUid, U64F64> = subnets_to_emit_to
                 .iter()
-                .copied()
-                .filter(|n| SubnetEmissionEnabled::<T>::get(n))
+                .map(|&netuid| {
+                    let p = raw_prices.get(&netuid).copied().unwrap_or(zero);
+                    (
+                        netuid,
+                        p.checked_div(raw_total_moving_prices).unwrap_or(zero),
+                    )
+                })
                 .collect();
-            let (mut shares, total_moving_prices) = Self::get_shares_price_ema_with_total(&enabled);
             if price_gate {
                 Self::maybe_update_emission_gate_bar(&shares);
                 Self::apply_emission_gate(&mut shares);
             }
-            Self::apply_flow_gate(&mut shares);
-            for net in subnets_to_emit_to {
-                shares.entry(*net).or_default();
-            }
-            return (shares, total_moving_prices);
+            return (shares, raw_total_moving_prices, Vec::new());
         }
-        let (mut shares, total_moving_prices) =
-            Self::get_shares_price_ema_with_total(subnets_to_emit_to);
+
+        let active_nets: Vec<NetUid> = if flow_gate {
+            subnets_to_emit_to
+                .iter()
+                .copied()
+                .filter(|n| SubnetEmissionEnabled::<T>::get(n))
+                .collect()
+        } else {
+            subnets_to_emit_to.to_vec()
+        };
+
+        // Stage 1: maybe_matured(price).
+        let need_flow_clocks = lambda > zero || flow_gate || !mutate_bar;
+        let now = if need_flow_clocks {
+            Self::flow_clocks()
+        } else {
+            (zero, zero)
+        };
+        let mut unmatured_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        let mut funding_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        let mut eff_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        let mut eff_total = zero;
+
+        for &netuid in &active_nets {
+            let p = raw_prices.get(&netuid).copied().unwrap_or(zero);
+            let p_eff = if lambda == zero {
+                if !mutate_bar {
+                    unmatured_map.insert(netuid, Self::unmatured_liquid_at(netuid, now));
+                    funding_map.insert(netuid, Self::pending_initial_funding_at(netuid, now));
+                }
+                p
+            } else {
+                let u_liq = Self::unmatured_liquid_at(netuid, now);
+                let u_seed = Self::pending_initial_funding_at(netuid, now);
+                let u = u_liq.saturating_add(u_seed);
+                let tau = U64F64::saturating_from_num(SubnetTAO::<T>::get(netuid).to_u64());
+                let ratio = u.min(tau).checked_div(tau).unwrap_or(one);
+                let factor = one.saturating_sub(lambda.saturating_mul(ratio));
+                if !mutate_bar {
+                    unmatured_map.insert(netuid, u_liq);
+                    funding_map.insert(netuid, u_seed);
+                }
+                p.saturating_mul(factor)
+            };
+            eff_total = eff_total.saturating_add(p_eff);
+            eff_map.insert(netuid, p_eff);
+        }
+
+        let mut shares: BTreeMap<NetUid, U64F64> = active_nets
+            .iter()
+            .map(|&netuid| {
+                let p_eff = eff_map.get(&netuid).copied().unwrap_or(zero);
+                (netuid, p_eff.checked_div(eff_total).unwrap_or(zero))
+            })
+            .collect();
+
+        // Stage 2: maybe_gated_price(p_eff).
+        let mut price_mult_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
         if price_gate {
-            Self::maybe_update_emission_gate_bar(&shares);
+            let theta = if mutate_bar {
+                Self::maybe_update_emission_gate_bar(&shares);
+                EmissionGateBar::<T>::get()
+            } else {
+                EmissionGateBar::<T>::get()
+            };
+            if theta > zero {
+                let h = EmissionGateExponent::<T>::get();
+                for (&netuid, &share) in &shares {
+                    let mult = if share > zero {
+                        let ratio = theta.checked_div(share).unwrap_or_else(U64F64::max_value);
+                        one.safe_div(one.saturating_add(Self::safe_pow(ratio, h)))
+                    } else {
+                        zero
+                    };
+                    price_mult_map.insert(netuid, mult);
+                }
+            }
             Self::apply_emission_gate(&mut shares);
         }
-        (shares, total_moving_prices)
+
+        // Stage 3: maybe_gated_flow(flow).
+        let mut flow_rank_map: BTreeMap<NetUid, u16> = BTreeMap::new();
+        let mut flow_mult_map: BTreeMap<NetUid, U64F64> = BTreeMap::new();
+        if flow_gate {
+            let k = u64::from(EmissionBarRank::<T>::get());
+            let temperature = FlowGateTemperature::<T>::get();
+            let mut ranked: Vec<_> = shares
+                .iter()
+                .filter(|(_, s)| **s > zero)
+                .map(|(&net, &price)| {
+                    let flow = Self::credited_flow_at(net, now).2.to_bits();
+                    ((core::cmp::Reverse(flow), net), price)
+                })
+                .collect();
+            ranked.sort_unstable_by_key(|(key, _)| *key);
+            let mut total = zero;
+            for (i, ((_, net), price)) in ranked.iter_mut().enumerate() {
+                let rank = (i as u64).saturating_add(1);
+                let mult = Self::flow_multiplier(rank, k, temperature);
+                if !mutate_bar {
+                    flow_rank_map.insert(*net, u16::try_from(rank).unwrap_or(u16::MAX));
+                    flow_mult_map.insert(*net, mult);
+                }
+                *price = price.saturating_mul(mult);
+                total = total.saturating_add(*price);
+            }
+            if total > zero {
+                for ((_, net), weighted) in ranked {
+                    shares.insert(net, weighted.safe_div(total));
+                }
+            }
+            for &net in subnets_to_emit_to {
+                shares.entry(net).or_default();
+            }
+        } else if !mutate_bar {
+            // Even when FlowGateEnabled is false, report each eligible subnet's flow rank for inspection.
+            let mut ranked: Vec<_> = shares
+                .iter()
+                .filter(|(_, s)| **s > zero)
+                .map(|(&net, _)| {
+                    (
+                        core::cmp::Reverse(Self::credited_flow_at(net, now).2.to_bits()),
+                        net,
+                    )
+                })
+                .collect();
+            ranked.sort_unstable();
+            for (i, (_, net)) in ranked.into_iter().enumerate() {
+                flow_rank_map.insert(net, u16::try_from(i.saturating_add(1)).unwrap_or(u16::MAX));
+            }
+        }
+
+        let infos = if mutate_bar {
+            Vec::new()
+        } else {
+            subnets_to_emit_to
+                .iter()
+                .map(|&netuid| crate::rpc_info::flow_info::EmissionGateInfo {
+                    netuid,
+                    raw_price: raw_prices.get(&netuid).copied().unwrap_or(zero).to_bits(),
+                    unmatured_u: unmatured_map
+                        .get(&netuid)
+                        .copied()
+                        .unwrap_or(zero)
+                        .to_bits(),
+                    initial_funding_u: funding_map.get(&netuid).copied().unwrap_or(zero).to_bits(),
+                    effective_price: eff_map.get(&netuid).copied().unwrap_or(zero).to_bits(),
+                    price_gate_mult: price_mult_map
+                        .get(&netuid)
+                        .copied()
+                        .unwrap_or(one)
+                        .to_bits(),
+                    flow_rank: flow_rank_map.get(&netuid).copied().unwrap_or(0),
+                    flow_gate_mult: flow_mult_map.get(&netuid).copied().unwrap_or(one).to_bits(),
+                    final_weight: shares.get(&netuid).copied().unwrap_or(zero).to_bits(),
+                })
+                .collect()
+        };
+
+        (shares, raw_total_moving_prices, infos)
     }
 
     /// Evaluate only the non-positive exponential and reflect around K.
@@ -429,34 +618,6 @@ impl<T: Config> Pallet<T> {
             one.saturating_sub(tail)
         } else {
             tail
-        }
-    }
-
-    fn apply_flow_gate(shares: &mut BTreeMap<NetUid, U64F64>) {
-        let now = Self::flow_clocks();
-        let k = u64::from(EmissionBarRank::<T>::get());
-        let temperature = FlowGateTemperature::<T>::get();
-        let zero = U64F64::default();
-        let mut ranked: Vec<_> = shares
-            .iter()
-            .filter(|(_, s)| **s > zero)
-            .map(|(&net, &price)| {
-                let flow = Self::credited_flow_at(net, now).2.to_bits();
-                ((core::cmp::Reverse(flow), net), price)
-            })
-            .collect();
-        ranked.sort_unstable_by_key(|(key, _)| *key);
-        let mut total = zero;
-        for (i, (_, price)) in ranked.iter_mut().enumerate() {
-            let rank = (i as u64).saturating_add(1);
-            *price = price.saturating_mul(Self::flow_multiplier(rank, k, temperature));
-            total = total.saturating_add(*price);
-        }
-        // Leave the original shares intact if all weighted prices underflow.
-        if total > zero {
-            for ((_, net), weighted) in ranked {
-                shares.insert(net, weighted.safe_div(total));
-            }
         }
     }
 
@@ -586,6 +747,7 @@ impl<T: Config> Pallet<T> {
         Self::get_shares_price_ema_with_total(subnets_to_emit_to).0
     }
 
+    #[cfg(test)]
     fn get_shares_price_ema_with_total(
         subnets_to_emit_to: &[NetUid],
     ) -> (BTreeMap<NetUid, U64F64>, U64F64) {

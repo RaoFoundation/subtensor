@@ -46,7 +46,7 @@ fn lock_exposure_toggle_transfer_and_relock_follow_the_purchase() {
     new_test_ext(1).execute_with(|| {
         let net = start();
         assert_eq!(UnlockRate::<Test>::get(), 934_866);
-        assert_eq!(MaturityRate::<Test>::get(), 311_622);
+        assert_eq!(MaturityRate::<Test>::get(), 934_866);
         let a = U256::from(23);
         let h = U256::from(77);
         assert_ok!(SubtensorModule::create_account_if_non_existent(&a, &h));
@@ -211,10 +211,9 @@ fn gamma_burn_and_short_proceeds_are_immediate() {
         assert_eq!(mass(n), 0.0);
         let proceeds = SubtensorModule::lending_mint_and_sell(n, gamma::TAO.into()).unwrap();
         assert!(u64::from(proceeds) > 0);
-        assert_eq!(
-            FlowNet::<Test>::get(n),
-            paid - i128::from(u64::from(proceeds))
-        );
+        // `lending_mint_and_sell` debits both `proceeds` and the block-author alpha-fee swap outflow.
+        let after_short = FlowNet::<Test>::get(n);
+        assert!(after_short < paid - i128::from(u64::from(proceeds)));
         let opened = SubtensorModule::flow_clock();
         let (_, fill) =
             SubtensorModule::lending_buy_and_burn_deposited(n, proceeds, gamma::TAO.into(), true)
@@ -222,7 +221,7 @@ fn gamma_burn_and_short_proceeds_are_immediate() {
         SubtensorModule::flow_cover(n, u64::from(fill), u64::from(proceeds), opened);
         assert_eq!(
             FlowNet::<Test>::get(n),
-            paid - i128::from(u64::from(proceeds)) + i128::from(u64::from(fill.min(proceeds)))
+            after_short + i128::from(u64::from(fill.min(proceeds)))
         );
         assert_eq!(mass(n), u64::from(fill) as f64);
     });
@@ -1029,20 +1028,34 @@ fn price_maturity_lambda_and_flow_gate_four_independent_combinations() {
 fn initial_pool_funding_discounts_new_pools_ages_clears_and_respects_existing_age() {
     new_test_ext(1).execute_with(|| {
         let nets @ [old_net, recent_net, new_net] = gate_subnets();
-        SubtensorModule::start_flow();
-        // Advance chain to block 5_000_000 (established mainnet age).
+        // (d) Existing subnets at upgrade: seed SubnetLocked + NetworkRegisteredAt BEFORE start_flow()
+        // so start_flow() snapshots each pre-upgrade subnet's aged initial funding once onto checkpointed clocks.
         System::set_block_number(5_000_000);
         for net in nets {
             SubnetTAO::<Test>::insert(net, TaoBalance::from(1_000_000u64));
         }
-
-        // (d) Existing subnets at upgrade (SubnetInitialFunding absent):
         // - old_net registered at block 100 (~5M blocks ago) -> fully matured (~0 pending).
         SubnetLocked::<Test>::insert(old_net, TaoBalance::from(1_000_000u64));
         NetworkRegisteredAt::<Test>::insert(old_net, 100);
         // - recent_net registered 1 month (216_000 blocks) ago -> carries exp(-1.5) * 1M pending.
         SubnetLocked::<Test>::insert(recent_net, TaoBalance::from(1_000_000u64));
         NetworkRegisteredAt::<Test>::insert(recent_net, 5_000_000 - MONTH_BLOCKS);
+        SubtensorModule::start_flow();
+        assert!(!SubnetInitialFunding::<Test>::contains_key(old_net));
+        assert!(SubnetInitialFunding::<Test>::contains_key(recent_net));
+
+        // Rate change after upgrade causes NO step jump in recent_net's pending initial funding (Spiigot re-audit #3).
+        FlowPriceMaturityLambda::<Test>::put(U64F64::from_num(1));
+        let before_rate_change = SubtensorModule::get_shares_price_ema(&nets);
+        SubtensorModule::set_flow_decay_rate(100_000);
+        SubtensorModule::set_flow_maturity_rate(50_000);
+        assert_eq!(
+            SubtensorModule::get_shares_price_ema(&nets),
+            before_rate_change
+        );
+        // Restore default rates for the rest of the assertions.
+        SubtensorModule::set_flow_decay_rate(432_000);
+        SubtensorModule::set_flow_maturity_rate(216_000);
 
         // (a) Newly registered subnet (SN135-style): actual initial pool TAO recorded at block 5_000_000.
         SubtensorModule::record_initial_pool_funding(new_net, TaoBalance::from(1_000_000u64));
@@ -1501,5 +1514,150 @@ fn spiigot_terminal_write_off_and_deferred_claim_retire_current_value() {
         // Deferred claim sell of 600_000 TAO retires remaining 600_000 from U.
         SubtensorModule::flow_sell(net, 600_000.into());
         assert_eq!(mass(net), 0.0);
+    });
+}
+
+#[test]
+fn spiigot_reaudit_1_root_sell_flag_uses_raw_undiscounted_moving_price_sum() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [low, mid, high] = gate_subnets();
+        SubtensorModule::start_flow();
+        for net in nets {
+            SubnetTAO::<Test>::insert(net, TaoBalance::from(1_000_000u64));
+        }
+        // Give `high` (price 4) 100% unmatured liquid stake and disable `low` (price 1).
+        SubtensorModule::flow_buy(high, 1_000_000.into());
+        SubnetEmissionEnabled::<Test>::insert(low, false);
+        FlowPriceMaturityLambda::<Test>::put(U64F64::from_num(1));
+        FlowGateEnabled::<Test>::put(true);
+
+        // Raw moving-price sum over `nets` is 1 + 2 + 4 = 7, even though `high` is discounted
+        // to p_eff = 0 and `low` is emission-disabled.
+        let (_emissions, raw_total) = SubtensorModule::get_subnet_block_emissions_with_total_price(
+            &nets,
+            U96F32::from_num(1000),
+        );
+        assert_eq!(raw_total, U64F64::from_num(7));
+        let _ = mid;
+    });
+}
+
+#[test]
+fn maciej_3_settle_alpha_fee_to_author_accounts_for_pool_tao_outflow() {
+    use subtensor_swap_interface::SwapHandler;
+    new_test_ext(1).execute_with(|| {
+        let net = gamma::gamma_subnet();
+        SubtensorModule::start_flow();
+        let owner = U256::from(401);
+        let hot = U256::from(402);
+        assert_ok!(SubtensorModule::create_account_if_non_existent(
+            &owner, &hot
+        ));
+        add_balance_to_coldkey_account(&owner, (5 * gamma::TAO).into());
+        let alpha = SubtensorModule::stake_into_subnet(
+            &hot,
+            &owner,
+            net,
+            gamma::TAO.into(),
+            <Test as Config>::SwapInterface::max_price(),
+            true,
+        )
+        .unwrap();
+        let _ = SubtensorModule::unstake_from_subnet(
+            &hot,
+            &owner,
+            &owner,
+            net,
+            alpha,
+            <Test as Config>::SwapInterface::min_price(),
+            true,
+            false,
+        )
+        .unwrap();
+        // With a block author receiving the alpha-fee swap outflow (~500,000 RAO on 1 TAO),
+        // balanced buy+sell leaves FlowNet within 2 RAO rounding (no +0.05% = +500,000 RAO leak).
+        assert!(
+            FlowNet::<Test>::get(net) <= 2,
+            "0.05% fee leak: FlowNet={}",
+            FlowNet::<Test>::get(net)
+        );
+        assert!(SubtensorModule::credited_flow(net).2 <= I96F32::from_num(2));
+    });
+}
+
+#[test]
+fn runtime_api_v5_read_only_flow_gate_and_params_match_live_pipeline_without_writes() {
+    new_test_ext(1).execute_with(|| {
+        let nets @ [low, mid, high] = gate_subnets();
+        for net in nets {
+            FirstEmissionBlockNumber::<Test>::insert(net, 1);
+            SubtokenEnabled::<Test>::insert(net, true);
+            NetworkRegistrationAllowed::<Test>::insert(net, true);
+            SubnetTAO::<Test>::insert(net, TaoBalance::from(1_000_000u64));
+        }
+        SubtensorModule::start_flow();
+        SubtensorModule::flow_buy(high, 500_000.into());
+        SubtensorModule::flow_in(low, 1_000.into());
+        SubtensorModule::flow_in(mid, 500.into());
+
+        // 1. get_all_credited_flow matches get_credited_flow and ranks descending by R (low=1, mid=2, high=3).
+        let all_flow = SubtensorModule::get_all_credited_flow();
+        assert_eq!(all_flow.len(), 3);
+        assert_eq!(all_flow[0].0, low);
+        assert_eq!(all_flow[0].4, 1);
+        assert_eq!(all_flow[1].0, mid);
+        assert_eq!(all_flow[1].4, 2);
+        assert_eq!(all_flow[2].0, high);
+        assert_eq!(all_flow[2].4, 3);
+        for &(net, n, u_bits, r_bits, _) in &all_flow {
+            let (sn, su, sr) = SubtensorModule::credited_flow(net);
+            assert_eq!((n, u_bits, r_bits), (sn, su.to_bits(), sr.to_bits()));
+        }
+
+        // 2. get_flow_params returns live defaults accurately.
+        let params = SubtensorModule::get_flow_params();
+        assert_eq!(params.start_block, FlowStartBlock::<Test>::get());
+        assert!(params.price_gate_enabled);
+        assert!(!params.flow_gate_enabled);
+        assert_eq!(params.price_maturity_lambda, 0);
+        assert_eq!(params.decay_rate, 432_000);
+        assert_eq!(params.maturity_rate, 216_000);
+        assert_eq!(params.bar_rank, 2);
+        assert_eq!(params.temperature, U64F64::from_num(50).to_bits());
+
+        // 3. get_all_emission_gate_info / get_emission_gate_info:
+        //    - NEVER mutates EmissionGateBar (pure read-only)
+        //    - final_weight matches get_shares across all 8 combinations of (lambda, price_gate, flow_gate)
+        //    - single-subnet call equals batch entry.
+        for lambda in [0u64, 1] {
+            for price_gate in [false, true] {
+                for flow_gate in [false, true] {
+                    FlowPriceMaturityLambda::<Test>::put(U64F64::from_num(lambda));
+                    PriceGateEnabled::<Test>::put(price_gate);
+                    FlowGateEnabled::<Test>::put(flow_gate);
+                    // First populate bar if price_gate is on so both read-only and live see the same bar,
+                    // then verify read-only call does not mutate a cleared bar.
+                    EmissionGateBar::<Test>::kill();
+                    let ro_before_bar = SubtensorModule::get_all_emission_gate_info();
+                    assert_eq!(EmissionGateBar::<Test>::get(), U64F64::default());
+                    assert_eq!(ro_before_bar.len(), 3);
+
+                    let live = SubtensorModule::get_shares(&nets);
+                    let ro = SubtensorModule::get_all_emission_gate_info();
+                    for info in &ro {
+                        assert_eq!(
+                            U64F64::from_bits(info.final_weight),
+                            live[&info.netuid],
+                            "mismatch at lambda={lambda} price_gate={price_gate} flow_gate={flow_gate} net={:?}",
+                            info.netuid
+                        );
+                        assert_eq!(
+                            SubtensorModule::get_emission_gate_info(info.netuid),
+                            Some(info.clone())
+                        );
+                    }
+                }
+            }
+        }
     });
 }
