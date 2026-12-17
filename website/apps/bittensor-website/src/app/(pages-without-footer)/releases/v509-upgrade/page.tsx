@@ -62,7 +62,7 @@ export default function Page() {
             effect.
           </p>
           <pre className={styles.code_block}>{`Gate at rank r = 1 / (1 + exp((r − K) / T))
-Emission price = moving price × max(0, 1 − unmatured purchase TAO / pool TAO)
+Emission price = moving price × max(0, 1 − pending TAO / pool TAO)
 Weight         = emission price × gate at rank r
 Emission share = weight / sum of all eligible weights`}</pre>
           <p>
@@ -139,8 +139,10 @@ Emission share = weight / sum of all eligible weights`}</pre>
           </p>
           <p>
             When the mature-only price is enabled, the chain discounts the moving price by the share
-            of the pool’s TAO still waiting to mature. If 40 of 100 TAO are pending, a moving price
-            of 0.010 TAO per alpha contributes 0.006 to the emission calculation. The adjustment can
+            of the pool’s TAO still waiting to mature. The initial TAO deposited to open the pool
+            starts maturing at registration on the same schedule as an ordinary stake. It never adds
+            to or subtracts from credited flow. If 40 of 100 TAO are pending, a moving price of
+            0.010 TAO per alpha contributes 0.006 to the emission calculation. The adjustment can
             take the price weight down to zero. It leaves the market price and its moving average
             intact. Turn it off in the chart to isolate the effect of flow rank.
           </p>

@@ -31,9 +31,16 @@ type SortKey = (typeof columns)[number][0];
 const zero = labels.map(() => 0);
 const initialT = 50;
 
+// Registration funding ages on the same two clocks as pending purchases.
+// It only affects the emission price, never the credited-flow score.
+function pendingFunding(i: number) {
+  const [funding, registered] = replay.funding[i];
+  const age = replay.block - registered;
+  return funding * Math.exp(-age / 432000 - age / 216000);
+}
 function matureFraction(i: number) {
   const [pending, reserve] = replay.poolBalances[i];
-  return reserve > 0 ? Math.max(0, 1 - pending / reserve) : 0;
+  return reserve > 0 ? Math.max(0, 1 - (pending + pendingFunding(i)) / reserve) : 0;
 }
 function calculate(bonus: number[], temperature: number, matureOnly: boolean) {
   const sorted = sample
@@ -41,6 +48,8 @@ function calculate(bonus: number[], temperature: number, matureOnly: boolean) {
       id,
       p,
       // Pending purchase TAO and the TAO reserve at the same block, in TAO.
+      pendingSeed: pendingFunding(i),
+      pendingBuys: replay.poolBalances[i][0],
       effective: matureOnly ? p * matureFraction(i) : p,
       flow: base + exposures.reduce((v, x, j) => v + (x * bonus[j]) / 100, 0),
       price: priceWeights[i] / priceTotal,
@@ -142,6 +151,12 @@ export function FlowGate() {
         </div>
         <div>
           Emission price <strong>{current.effective.toFixed(6)}</strong>
+        </div>
+        <div>
+          Pending purchases <strong>{current.pendingBuys.toFixed(2)} TAO</strong>
+        </div>
+        <div>
+          Pending initial funding <strong>{current.pendingSeed.toFixed(2)} TAO</strong>
         </div>
       </div>
       <div className={s.examples}>
@@ -296,8 +311,9 @@ export function FlowGate() {
           TAO per 100 eligible TAO. Gamma purchases and eligible burns share a setting. Gamma minted
           from stake counts once through its burn. The illustration follows the proposal’s 30-day
           maturity and 60-day decay constants. The price switch discounts moving prices by the
-          estimated share of pool TAO still maturing from purchases, capped at 100%. It leaves the
-          flow ranking unchanged.
+          estimated share of pool TAO still maturing from purchases and initial funding, capped at
+          100%. Initial funding ages from the registration block, even when registration predates
+          this replay. It leaves the flow ranking unchanged.
         </p>
         <p>
           We use recorded lock events, mode changes, short proceeds and covers. Reconstructed
