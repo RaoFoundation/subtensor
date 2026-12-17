@@ -420,22 +420,34 @@ fn basket_portfolios_include_hotkey_swap_credits_and_respect_cap() {
         HotkeySwapBasketCredits::<Test>::remove(replacement, new);
         check_views(&replacement, false);
 
-        // Credit enumeration stays bounded to `BETA_PRICING_PAGE_FUNDS` when more credits exist.
+        // Credit enumeration stays bounded to `BETA_PRICING_PAGE_FUNDS`, and mixed disjoint
+        // sources still cap `get_beta_portfolio` at `BETA_PRICING_PAGE_FUNDS` priced funds.
         let heavy = U256::from(730);
+        let mut staked = Vec::new();
+        for i in 0..cap {
+            let hk = U256::from(30_000u64.saturating_add(u64::from(i)));
+            BasketShares::<Test>::insert(hk, 100);
+            BasketClaimed::<Test>::insert(hk, heavy, -10);
+            staked.push(hk);
+        }
+        StakingHotkeys::<Test>::insert(heavy, staked);
         for i in 0..cap.saturating_add(5) {
-            HotkeySwapBasketCredits::<Test>::insert(
-                heavy,
-                U256::from(10_000u64.saturating_add(u64::from(i))),
-                (),
-            );
+            let hk = U256::from(10_000u64.saturating_add(u64::from(i)));
+            BasketShares::<Test>::insert(hk, 100);
+            BasketClaimed::<Test>::insert(hk, heavy, -10);
+            HotkeySwapBasketCredits::<Test>::insert(heavy, hk, ());
         }
         assert_eq!(
             SubtensorModule::basket_hotkeys_for_coldkey(&heavy, None).len(),
+            (cap as usize).saturating_mul(2)
+        );
+        assert_eq!(
+            SubtensorModule::get_beta_portfolio(&heavy).len(),
             cap as usize
         );
         assert_eq!(
-            SubtensorModule::basket_hotkeys_for_coldkey(&heavy, Some(cap as usize)).len(),
-            cap as usize
+            SubtensorModule::get_root_basket_portfolio(&heavy).len(),
+            (cap as usize).saturating_mul(2)
         );
     });
 }
