@@ -251,8 +251,8 @@ export function FlowGate() {
       <div className={s.tableBox} ref={tableBox}>
         <table>
           <caption>
-            Share of subnet emission per block · December 17, 2026. Select a column to sort all
-            subnets.
+            Share of subnet emission per block · December 17, 2026. Proposed shares use up to 376
+            days of history. Select a column to sort all subnets.
           </caption>
           <thead>
             <tr>
@@ -300,11 +300,13 @@ export function FlowGate() {
       <details>
         <summary>Method and limitations</summary>
         <p>
-          We replay 30 days of historical events indexed by TaoStats between finalized blocks
-          9,527,587 and 9,743,586, starting the counters at zero. Current shares use each subnet’s
-          recorded TAO injection plus excess TAO, divided by the total across all 133 subnets at the
-          final block. Proposed shares use the same eligible subnets and moving prices with the
-          simulated flow gate centered at rank 48. Each column sums to 100% before rounding.
+          We replay purchases and sales indexed by TaoStats from block 7,036,201 through 9,743,586.
+          For newer subnets, the replay starts at their latest registration. Each subnet starts with
+          zero flow credit. This estimates how the gate looks after history builds. The upgrade
+          itself starts with empty counters. Current shares use each subnet’s recorded TAO injection
+          plus excess TAO, divided by the total across all 133 subnets at the final block. Proposed
+          shares use the same eligible subnets and moving prices with the simulated flow gate
+          centered at rank 48. Each column sums to 100% before rounding.
         </p>
         <p>
           The examples hold each bonus constant throughout the period. A 10% bonus adds 10 credited
@@ -316,11 +318,12 @@ export function FlowGate() {
           this replay. It leaves the flow ranking unchanged.
         </p>
         <p>
-          We use recorded lock events, mode changes, short proceeds and covers. Reconstructed
-          balances, unmatched transfers, same-block ordering and fees introduce uncertainty. The
-          replay excludes unobserved registration payments, some collateral changes and protocol
-          trades. Small differences near the gate can change ranks. These controls never submit
-          transactions.
+          We include recorded burns, gamma purchases, lock changes, short sales and repayments. We
+          reconstruct account balances from a stake snapshot and track transfers between accounts
+          for the last 90 days. Older transfers, sales that exceed reconstructed balances,
+          same-block ordering and fees make these estimates approximate. The replay excludes
+          unobserved registration payments, some collateral changes and protocol trades. Small
+          differences near the gate can change ranks. These controls never submit transactions.
         </p>
       </details>
     </figure>
