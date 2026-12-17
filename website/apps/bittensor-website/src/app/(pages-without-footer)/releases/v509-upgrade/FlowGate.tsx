@@ -58,10 +58,10 @@ export function FlowGate() {
   const [subnet, setSubnet] = useState(baseline[midpoint - 1].id);
   const [temperature, setTemperature] = useState(initialT);
   const [bonus, setBonus] = useState(zero);
-  const [all, expand] = useState(false);
+  const [all, expand] = useState(true);
   const [sort, setSort] = useState<{key: SortKey; ascending: boolean}>({
-    key: 'rank',
-    ascending: true,
+    key: 'price',
+    ascending: false,
   });
   const tableBox = useRef<HTMLDivElement>(null);
   function sortBy(key: SortKey) {
