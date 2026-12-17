@@ -189,3 +189,42 @@
     flex-direction: column;
   }
 }
+
+.temperature {
+  flex: 1 1 300px;
+  min-width: 0;
+  max-width: 460px;
+}
+.temperature label {
+  display: grid;
+  gap: 6px;
+}
+.temperature input {
+  width: 100%;
+  margin: 0;
+  accent-color: #bf3953;
+  cursor: pointer;
+}
+.temperature > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  gap: 4px;
+  margin-top: 6px;
+}
+.temperature button {
+  padding: 1px 5px;
+}
+.temperature button[aria-pressed='true'] {
+  border-color: #ad2844;
+  color: #ad2844;
+}
+@media (max-width: 400px) {
+  .temperature > div {
+    font-size: 10px;
+  }
+  .temperature button {
+    padding: 1px 3px;
+  }
+}

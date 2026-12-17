@@ -64,10 +64,10 @@ export default function Page() {
 Weight         = moving price × gate at rank r
 Emission share = weight / sum of all eligible weights`}</pre>
           <p>
-            The width <i>T</i> controls how quickly emission falls around the midpoint. A smaller
-            value makes a one-place change more consequential. Once two subnets sit well above the
-            gate, their relative prices again explain most of the difference in their payouts. The
-            final division allocates the full budget across the network.
+            The temperature <i>T</i> controls how quickly emission falls around the midpoint. A
+            smaller value makes a one-place change more consequential. Once two subnets sit well
+            above the gate, their relative prices again explain most of the difference in their
+            payouts. The final division allocates the full budget across the network.
           </p>
         </section>
         <section className={styles.section}>

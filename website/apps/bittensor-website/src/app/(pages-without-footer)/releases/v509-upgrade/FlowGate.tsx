@@ -17,9 +17,9 @@ const ranks = [1, 28, 48, 68, 100, count];
 
 export function FlowGate() {
   const [rank, select] = useState(midpoint);
-  const [width, setWidth] = useState(9.07);
+  const [temperature, setTemperature] = useState(9.07);
   const [all, expand] = useState(false);
-  const gate = (r: number) => 1 / (1 + Math.exp((r - midpoint) / width));
+  const gate = (r: number) => 1 / (1 + Math.exp((r - midpoint) / temperature));
   const weights = replay.map(([, , p], i) => p * gate(i + 1));
   const total = sum(weights);
   const rows = replay.map(([id, flow], i) => ({
@@ -48,13 +48,34 @@ export function FlowGate() {
               ))}
           </select>
         </label>
-        <label>
-          Gate width{' '}
-          <select value={width} onChange={(e) => setWidth(Number(e.target.value))}>
-            <option value={9.07}>9.07 ranks</option>
-            <option value={24.5942240926}>24.59 ranks</option>
-          </select>
-        </label>
+        <div className={s.temperature}>
+          <label>
+            Temperature (T) · {temperature.toFixed(2)} ranks
+            <input
+              aria-label='Gate temperature'
+              type='range'
+              min={1}
+              max={50}
+              step={0.01}
+              value={temperature}
+              onChange={(e) => setTemperature(Number(e.target.value))}
+            />
+          </label>
+          <div>
+            <span>Sharper</span>
+            {[9.07, 24.59].map((t) => (
+              <button
+                type='button'
+                key={t}
+                aria-pressed={temperature === t}
+                onClick={() => setTemperature(t)}
+              >
+                T = {t}
+              </button>
+            ))}
+            <span>Softer</span>
+          </div>
+        </div>
       </div>
       <div className={s.plot} aria-hidden='true'>
         {[0, 50, 100].map((v) => (
@@ -105,9 +126,10 @@ export function FlowGate() {
         </div>
       </div>
       <p>
-        Drag through the ranked subnets or pick one by number. The curve shows the fraction of its
-        price weight that passes. The last two columns compare its share of total emission under
-        each rule.
+        Lower the temperature for a sharper cutoff. Raise it for a gentler slope. Rank 48 always
+        passes half its price weight. Select a subnet or drag through the ranks. The curve shows the
+        fraction of its price weight that passes. The last two columns compare its share of total
+        emission under each rule.
       </p>
       <table>
         <caption>Stake trades only · 30-day estimate ending December 15, 2026</caption>
@@ -145,7 +167,7 @@ export function FlowGate() {
           This illustration uses historical stake trades from blocks 9,515,821 through 9,731,771,
           with a fixed moving price and eligibility snapshot. Both columns divide the same budget
           among the same 132 subnets. The price gate uses the 48th price and exponent 3. The flow
-          gate uses rank 48, the selected width and no price discount.
+          gate uses rank 48, the selected temperature and no price discount.
         </p>
         <p>
           Each purchase starts pending. We decay net trades over 60 days and mature purchases over
