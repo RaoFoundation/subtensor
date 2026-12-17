@@ -228,3 +228,48 @@
     padding: 1px 3px;
   }
 }
+
+.bonuses {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 32px;
+  border-top: 1px solid #ddd;
+  padding-top: 16px;
+}
+.bonuses label {
+  display: grid;
+  gap: 5px;
+}
+.bonuses span {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+}
+.bonuses strong {
+  color: #a12942;
+  font-weight: 500;
+}
+.bonuses input {
+  width: 100%;
+  accent-color: #bf3953;
+  cursor: pointer;
+  margin: 0;
+}
+.examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  margin: 18px 0;
+}
+.comparison {
+  background: #fcf1f3;
+  padding: 12px;
+  color: #8a2439;
+  margin: 0 0 12px;
+}
+@media (max-width: 600px) {
+  .bonuses {
+    grid-template-columns: 1fr;
+  }
+}

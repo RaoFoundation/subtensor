@@ -4,32 +4,50 @@ import {useState} from 'react';
 import replay from './replay.json';
 import s from './flow.module.css';
 
-// Frozen, aggregate inputs only. Rows are [netuid, credited TAO estimate, moving price] in flow order.
-const count = replay.length;
-const midpoint = 48;
-const bar = replay.map((row) => row[2]).sort((a, b) => b - a)[midpoint - 1];
-const priceWeights = replay.map(([, , p]) => p / (1 + (bar / p) ** 3));
+// End-of-window values projected using the 509 clocks. Only aggregate amounts leave the replay.
+// Rows: subnet, price, base credit, burn, decaying lock, perpetual lock, liquid stake.
+// The final four columns are the incremental TAO at a 100% bonus held throughout the window.
+const {rows: sample, midpoint, bar, exponent} = replay;
+const count = sample.length;
+const labels = ['Gamma & alpha burns', 'Decaying locks', 'Perpetual locks', 'Liquid stake'];
+const priceWeights = sample.map(([, p]) => p / (1 + (bar / p) ** exponent));
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const priceTotal = sum(priceWeights);
 const pct = (x: number) => (x > 0 && x < 0.0001 ? '<0.01%' : (100 * x).toFixed(2) + '%');
 const x = (rank: number) => (100 * (rank - 1)) / (count - 1);
 const ranks = [1, 28, 48, 68, 100, count];
 
+const zero = labels.map(() => 0);
+const initialT = 9.07;
+
+function calculate(bonus: number[], temperature: number) {
+  const sorted = sample
+    .map(([id, p, base, ...exposures], i) => ({
+      id,
+      p,
+      flow: base + exposures.reduce((v, x, j) => v + (x * bonus[j]) / 100, 0),
+      price: priceWeights[i] / priceTotal,
+    }))
+    .sort((a, b) => b.flow - a.flow || a.id - b.id);
+  const weighted = sorted.map((r, i) => r.p / (1 + Math.exp((i + 1 - midpoint) / temperature)));
+  const total = sum(weighted);
+  return sorted.map((r, i) => ({...r, rank: i + 1, share: weighted[i] / total}));
+}
+const baseline = calculate(zero, initialT);
+const original = new Map(baseline.map((r) => [r.id, r]));
 export function FlowGate() {
-  const [rank, select] = useState(midpoint);
-  const [temperature, setTemperature] = useState(9.07);
+  const [subnet, setSubnet] = useState(baseline[midpoint - 1].id);
+  const [temperature, setTemperature] = useState(initialT);
+  const [bonus, setBonus] = useState(zero);
   const [all, expand] = useState(false);
+  const rows = calculate(bonus, temperature);
+  const current = rows.find((r) => r.id === subnet)!;
+  const rank = current.rank;
+  const select = (position: number) => setSubnet(rows[position - 1].id);
+  const before = original.get(subnet)!;
+  const changed = rows.filter((r) => original.get(r.id)!.rank !== r.rank).length;
+  const rescored = rows.filter((r) => original.get(r.id)!.flow !== r.flow).length;
   const gate = (r: number) => 1 / (1 + Math.exp((r - midpoint) / temperature));
-  const weights = replay.map(([, , p], i) => p * gate(i + 1));
-  const total = sum(weights);
-  const rows = replay.map(([id, flow], i) => ({
-    id,
-    flow,
-    rank: i + 1,
-    price: priceWeights[i] / priceTotal,
-    share: weights[i] / total,
-  }));
-  const current = rows[rank - 1];
   const curve = rows.map((r) => x(r.rank) + ',' + (100 - 100 * gate(r.rank))).join(' ');
   const visible = all ? rows : rows.filter((r) => ranks.includes(r.rank) || r.rank === rank);
   return (
@@ -76,6 +94,57 @@ export function FlowGate() {
             <span>Softer</span>
           </div>
         </div>
+      </div>
+      <div className={s.bonuses}>
+        {labels.map((label, i) => (
+          <label key={label}>
+            <span>
+              {label} <strong>+{bonus[i]}%</strong>
+            </span>
+            <input
+              type='range'
+              aria-label={label}
+              min={0}
+              max={100}
+              step={1}
+              value={bonus[i]}
+              onChange={(e) =>
+                setBonus(bonus.map((v, j) => (i === j ? Number(e.target.value) : v)))
+              }
+            />
+          </label>
+        ))}
+      </div>
+      <div className={s.examples}>
+        <button
+          type='button'
+          onClick={() => {
+            setBonus([50, 0, 0, 0]);
+            setTemperature(initialT);
+            setSubnet(132);
+          }}
+        >
+          Try a burn bonus
+        </button>
+        <button
+          type='button'
+          onClick={() => {
+            setBonus([0, 0, 50, 0]);
+            setTemperature(initialT);
+            setSubnet(9);
+          }}
+        >
+          Try a perpetual lock bonus
+        </button>
+        <button
+          type='button'
+          onClick={() => {
+            setBonus(zero);
+            setTemperature(initialT);
+          }}
+        >
+          Reset settings
+        </button>
       </div>
       <div className={s.plot} aria-hidden='true'>
         {[0, 50, 100].map((v) => (
@@ -125,14 +194,17 @@ export function FlowGate() {
           Flow gate<strong>{pct(current.share)}</strong>
         </div>
       </div>
+      <p className={s.comparison}>
+        SN{current.id} · Rank {before.rank} → {rank} · Flow gate share {pct(before.share)} →{' '}
+        {pct(current.share)}
+      </p>
       <p>
-        Lower the temperature for a sharper cutoff. Raise it for a gentler slope. Rank 48 always
-        passes half its price weight. Select a subnet or drag through the ranks. The curve shows the
-        fraction of its price weight that passes. The last two columns compare its share of total
-        emission under each rule.
+        Across {count} subnets, {rescored} change credited flow and {changed} change rank compared
+        with zero bonuses and T = 9.07. A bonus changes the gate only when it changes the order.
+        Temperature changes the curve while keeping the order fixed.
       </p>
       <table>
-        <caption>Stake trades only · 30-day estimate ending December 15, 2026</caption>
+        <caption>Estimated emission shares · 30 days ending December 17, 2026</caption>
         <thead>
           <tr>
             <th>Rank</th>
@@ -164,18 +236,23 @@ export function FlowGate() {
       <details>
         <summary>Method and limitations</summary>
         <p>
-          This illustration uses historical stake trades from blocks 9,515,821 through 9,731,771,
-          with a fixed moving price and eligibility snapshot. Both columns divide the same budget
-          among the same 132 subnets. The price gate uses the 48th price and exponent 3. The flow
-          gate uses rank 48, the selected temperature and no price discount.
+          We replay historical events indexed by TaoStats between finalized blocks 9,527,587 and
+          9,743,586, starting the counters at zero. The snapshot fixes eligibility, moving prices,
+          the price bar and rank 48 at the end of the window. Shares represent that moment under
+          each rule. They are estimates, not observed payouts.
         </p>
         <p>
-          Each purchase starts pending. We decay net trades over 60 days and mature purchases over
-          30 days, using exponential time constants. Sales remove pending amounts in proportion to
-          alpha sold. We reconstruct balances and carry pending amounts across matched transfers.
-          Incomplete matches and balance estimates can shift ranks. The sample omits separate gamma,
-          burn, conviction and lending adjustments. It illustrates the mechanism and cannot predict
-          live payouts.
+          Each slider simulates a root setting held for the entire period. A 10% bonus adds 10
+          credited TAO per 100 eligible TAO. Gamma purchases and eligible burns share a setting.
+          Gamma minted from stake counts once through its burn. The illustration follows the
+          proposal’s 30-day maturity and 60-day decay constants and leaves the price discount off.
+        </p>
+        <p>
+          We use recorded lock events, mode changes, short proceeds and covers. Reconstructed
+          balances, unmatched transfers, same-block ordering and fees introduce uncertainty. The
+          replay excludes unobserved registration payments, some collateral changes and protocol
+          trades. Small differences near the gate can change ranks. These controls never submit
+          transactions.
         </p>
       </details>
     </figure>
