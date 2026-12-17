@@ -179,14 +179,20 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
 
     fn reveal_crv3_commits_for(subnets: &[NetUid], current_block: u64) {
         // Subnets whose epoch is due this block but deferred by the per-block cap.
-        let deferred = Self::epochs_deferred_this_block(subnets, current_block);
+        let (due, deferred) = Self::epoch_due_and_deferred_this_block(subnets, current_block);
+        let mut pulse_cache = super::reveal_commits::DrandPulseCache::default();
 
         for &netuid in subnets {
             if deferred.contains(&netuid) {
                 continue;
             }
             // Reveal matured weights.
-            if let Err(e) = Self::reveal_crv3_commits_for_subnet(netuid) {
+            if let Err(e) = Self::reveal_crv3_commits_for_subnet_cached(
+                netuid,
+                current_block,
+                Some(due.contains(&netuid)),
+                &mut pulse_cache,
+            ) {
                 log::warn!("Failed to reveal commits for subnet {netuid} due to error: {e:?}");
             };
         }

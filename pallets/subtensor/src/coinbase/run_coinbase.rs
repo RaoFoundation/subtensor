@@ -506,15 +506,27 @@ impl<T: Config> Pallet<T> {
     /// Subnets whose epoch slot is due *this* block but is deferred by the per-block
     /// cap. Mirrors `drain_pending`, including its slot order.
     pub fn epochs_deferred_this_block(subnets: &[NetUid], current_block: u64) -> BTreeSet<NetUid> {
+        Self::epoch_due_and_deferred_this_block(subnets, current_block).1
+    }
+
+    /// Returns `(due_this_block, deferred_this_block)` for `subnets` at `current_block`.
+    pub(crate) fn epoch_due_and_deferred_this_block(
+        subnets: &[NetUid],
+        current_block: u64,
+    ) -> (BTreeSet<NetUid>, BTreeSet<NetUid>) {
         let (cap, slot_order) = Self::epoch_schedule_for_block(subnets, current_block);
         let due: Vec<NetUid> = slot_order
             .into_iter()
             .filter(|netuid| Self::should_run_epoch(*netuid, current_block))
             .collect();
+        if due.is_empty() {
+            return (BTreeSet::new(), BTreeSet::new());
+        }
+        let due_set: BTreeSet<NetUid> = due.iter().copied().collect();
         // When total due subnets fit within the per-block cap, none can be deferred,
         // so skip the expensive `Keys::iter_prefix` consistency scan here (drain_pending checks it).
         if u32::try_from(due.len()).is_ok_and(|n| n <= cap) {
-            return BTreeSet::new();
+            return (due_set, BTreeSet::new());
         }
         let mut deferred: BTreeSet<NetUid> = BTreeSet::new();
         let mut epochs_run_this_block: u32 = 0;
@@ -529,7 +541,7 @@ impl<T: Config> Pallet<T> {
                 epochs_run_this_block = epochs_run_this_block.saturating_add(1);
             }
         }
-        deferred
+        (due_set, deferred)
     }
 
     pub fn drain_pending(
