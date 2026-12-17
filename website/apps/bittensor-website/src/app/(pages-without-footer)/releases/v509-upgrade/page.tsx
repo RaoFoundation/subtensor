@@ -33,43 +33,52 @@ export default function Page() {
             can earn different shares of emission.
           </p>
           <p>
-            The flow gate asks how much TAO each subnet attracts and keeps relative to its peers.
-            That determines how much of its price weight passes through the gate. A subnet with a
-            high price can lose most of its emission as capital leaves. A subnet that attracts a
-            sudden inflow still needs a competitive price to earn a large share.
+            V509 keeps the price gate and adds a second gate for credited flow. A high price still
+            matters. So does the subnet’s ability to attract and retain TAO. A strong flow rank can
+            only scale the weight that passes the price gate.
           </p>
           <p>
-            <strong>Activation.</strong> The upgrade starts every subnet’s counters at zero. The
-            existing price gate stays in effect while history builds. We will turn on the flow gate
-            through a root call. A separate root call enables the matured price. Both controls
-            preserve the recorded history. The chart starts with both enabled.
+            <strong>Activation.</strong> At upgrade, the price gate stays on, the maturity discount
+            starts at zero and the flow gate stays off. The chain begins recording flow immediately.
+            Separate root calls control each stage without resetting that history. We will enable
+            the flow gate separately. The preview shows all three stages active, with the full
+            maturity discount.
           </p>
           <FlowGate />
         </section>
         <section className={styles.section}>
-          <h2 className={styles.subtitle}>Where the gate sits</h2>
+          <h2 className={styles.subtitle}>How the two gates work together</h2>
           <p>
-            Rank eligible subnets by credited TAO, highest first. The chain uses the existing gate
-            rank, <i>K</i>, as the midpoint. At that rank half the subnet’s price weight passes. At
-            the proposed starting temperature of 50 and midpoint of 48, the gate passes about 60% at
-            rank 28 and 40% at rank 68. Even at rank 133, about 15% of the price weight passes
-            before normalization.
+            <strong>1. Matured price.</strong> Start with the subnet’s moving price. The maturity
+            setting, λ, determines how much to discount for recent purchases and initial pool
+            funding still waiting to mature. At λ = 0 the price is unchanged. At λ = 1 the full
+            pending fraction comes off, up to 100%. For existing pools, initial funding ages from
+            registration.
           </p>
           <p>
-            The competition is relative. When capital leaves the network, a subnet with negative
-            flow can still rank well by retaining more stake than its peers. When many teams attract
-            capital, even positive flow can fall below the midpoint. Crossing zero has no special
-            effect.
+            <strong>2. Price gate.</strong> Every 360 blocks, the chain sets the bar at the
+            48th-highest positive price share. A subnet at the bar keeps half its weight. At twice
+            the bar it keeps about 89%. At half the bar it keeps about 11%. The gate uses the price
+            after the maturity adjustment.
           </p>
-          <pre className={styles.code_block}>{`Gate at rank r = 1 / (1 + exp((r − K) / T))
-Matured price  = moving price × max(0, 1 − pending TAO / pool TAO)
-Weight         = matured price × gate at rank r
-Emission share = weight / sum of all eligible weights`}</pre>
           <p>
-            The temperature <i>T</i> controls how quickly emission falls around the midpoint. A
-            smaller value makes a one-place change more consequential. Once two subnets sit well
-            above the gate, their relative prices again explain most of the difference in their
-            payouts. The final division allocates the full budget across the network.
+            <strong>3. Flow gate.</strong> Rank the subnets that still have weight by credited TAO,
+            highest first. At rank 48, half of the remaining weight passes. With temperature 50,
+            about 60% passes at rank 28 and 40% at rank 68. Lower temperatures sharpen the
+            transition. A subnet can rank well even with negative flow if others lose more TAO.
+          </p>
+          <pre className={styles.code_block}>{`Pending fraction = min(pending TAO / pool TAO, 1)
+Matured price    = moving price × max(0, 1 − λ × pending fraction)
+Price gate       = 1 / (1 + (bar / price share)³)
+Flow gate        = 1 / (1 + exp((flow rank − 48) / T))
+
+Weight           = matured price × price gate × flow gate
+Emission share   = weight / sum of all eligible weights`}</pre>
+          <p>
+            Price share is the matured price divided by the sum of eligible matured prices. A
+            disabled gate passes all its input. If a subnet sits at both midpoints, half times half
+            leaves 25% of its starting weight. The chain then divides each weight by the total so
+            the emission shares add up to 100%.
           </p>
         </section>
         <section className={styles.section}>
@@ -95,10 +104,9 @@ Emission share = weight / sum of all eligible weights`}</pre>
             are exponential time constants. Neither is a deadline.
           </p>
           <p>
-            <strong>Unstaking.</strong> The TAO paid out counts against flow immediately. Sell a
-            quarter of your alpha and a quarter of your pending credit comes off the books too. Buy
-            and immediately sell for the same amount and the two trades cancel. Transferring stake
-            carries its history along.
+            <strong>Unstaking.</strong> The TAO paid out counts against flow immediately. Sales
+            reduce the subnet’s pending purchases first, up to the TAO paid out. A purchase followed
+            by an immediate sale at the same value adds no credit.
           </p>
           <p>
             <strong>Conviction.</strong> A lock limits how quickly the holder can leave. The gate
@@ -144,11 +152,17 @@ Emission share = weight / sum of all eligible weights`}</pre>
             to or subtracts from credited flow. If 40 of 100 TAO are pending, a moving price of
             0.010 TAO per alpha contributes 0.006 to the emission calculation. The adjustment can
             take the price weight down to zero. It leaves the market price and its moving average
-            intact. Turn it off in the chart to isolate the effect of flow rank.
+            intact. Turn it off in the chart to compare both gates using the original moving price.
           </p>
         </section>
         <section className={styles.section}>
           <h2 className={styles.subtitle}>Following the rollout</h2>
+          <p>
+            The three controls are <code>FlowPriceMaturityLambda</code> (initially 0),{' '}
+            <code>PriceGateEnabled</code> (on) and <code>FlowGateEnabled</code> (off). The design
+            keeps the root selling decision separate, using the sum of undiscounted moving prices
+            for that check.
+          </p>
           <p>
             Subnet teams can track their rank alongside their moving price. Indexers can read{' '}
             <code>subnetInfo_getCreditedFlow</code> for the start block, activation flag, net flow,
