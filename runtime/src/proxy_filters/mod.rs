@@ -74,7 +74,8 @@ type ValidateAllowed = (WeightCalls, NeuronServingCalls, CommitmentCalls);
 /// owner-key rotation, deferred order approvals, protected-account creation,
 /// crediting gamma to a coldkey's balance or deposit, lifting a gamma
 /// deposit's daily spend cap, or listing a service, basket trading (which
-/// needs the explicit `BasketTrading` grant) and gamma spending (only `Any`).
+/// needs the explicit `BasketTrading` grant), lending positions (which need
+/// the explicit `Lending` grant) and gamma spending (only `Any`).
 /// Sudo is excluded because a sudo-key principal would otherwise hand the
 /// delegate root, including forced transfers.
 /// `SudoCalls` and `TaoUsdPriceFeedCalls` are inventory-only: no restricted
@@ -176,7 +177,8 @@ type NonFungibleAllowed = (
 /// wrappers (they re-dispatch a caller-supplied call as the real coldkey),
 /// Multisig wrappers, `store_encrypted`, owner-key rotation, deferred order approvals,
 /// protected-account creation, basket trading (which needs the explicit
-/// `BasketTrading` grant) or gamma spending (only `Any`). EVM execution can
+/// `BasketTrading` grant), lending positions (which need the explicit
+/// `Lending` grant) or gamma spending (only `Any`). EVM execution can
 /// reconstruct an unrestricted native origin through precompiles, so it requires
 /// full authority even when the requested target is an ordinary contract.
 type NonCriticalAllowed = (
@@ -241,6 +243,7 @@ pub(crate) fn proxy_type_filter(proxy_type: &ProxyType, call: &RuntimeCall) -> b
         ProxyType::Validate => ValidateAllowed::contains(call),
         ProxyType::Weights => WeightsAllowed::contains(call),
         ProxyType::Lock => LockAllowed::contains(call),
+        ProxyType::Lending => LendingCalls::contains(call),
         ProxyType::SudoUncheckedSetCode => SudoSetCodeCalls::contains(call),
         ProxyType::Triumvirate
         | ProxyType::Senate
@@ -317,6 +320,7 @@ fn proxy_filter_mode(proxy_type: ProxyType) -> FilterMode {
         ProxyType::Validate => FilterMode::Allow(ValidateAllowed::call_infos()),
         ProxyType::Weights => FilterMode::Allow(WeightsAllowed::call_infos()),
         ProxyType::Lock => FilterMode::Allow(LockAllowed::call_infos()),
+        ProxyType::Lending => FilterMode::Allow(LendingCalls::call_infos()),
         ProxyType::SudoUncheckedSetCode => FilterMode::Allow(SudoSetCodeCalls::call_infos()),
         ProxyType::Triumvirate
         | ProxyType::Senate
@@ -1984,6 +1988,7 @@ mod tests {
             ProxyType::Validate,
             ProxyType::Weights,
             ProxyType::Lock,
+            ProxyType::Lending,
         ] {
             assert!(
                 !proxy_type_filter(&narrow, &swap_basket),
@@ -2056,6 +2061,151 @@ mod tests {
             &ProxyType::BasketTrading,
             &swap_basket_many
         ));
+    }
+
+    /// `Lending` admits only the seven open/close position calls, never root
+    /// lending admin calls, transfers, staking, or anything else. Only `Any`
+    /// and `Lending` itself are supersets; broad proxies keep the group denied.
+    #[test]
+    fn lending_proxy_grants_exactly_lending_calls() {
+        use frame_system::Call as SystemCall;
+        use pallet_balances::Call as BalancesCall;
+        use pallet_lending::Call as LendingCall;
+        use pallet_subtensor::Call as SubtensorCall;
+        use subtensor_runtime_common::{AccountId, NetUid, TaoBalance};
+
+        let hotkey = AccountId::new([7u8; 32]);
+        let netuid = NetUid::from(1);
+        let open_short = RuntimeCall::Lending(LendingCall::open_short {
+            netuid,
+            q: 1,
+            collateral: 1,
+            min_tao_out: 0,
+        });
+        let open_short_with_root_stake =
+            RuntimeCall::Lending(LendingCall::open_short_with_root_stake {
+                netuid,
+                q: 1,
+                collateral: 1,
+                min_tao_out: 0,
+                hotkey: hotkey.clone(),
+            });
+        let close_short = RuntimeCall::Lending(LendingCall::close_short {
+            netuid,
+            max_tao_in: 1,
+        });
+        let open_long = RuntimeCall::Lending(LendingCall::open_long {
+            netuid,
+            lifted_tao: 1,
+            collateral_alpha: 1,
+            hotkey: hotkey.clone(),
+        });
+        let close_long = RuntimeCall::Lending(LendingCall::close_long { netuid });
+        let open_buy_long = RuntimeCall::Lending(LendingCall::open_buy_long {
+            netuid,
+            lifted_tao: 1,
+            collateral_alpha: 1,
+            hotkey: hotkey.clone(),
+            min_alpha_out: 0,
+        });
+        let close_buy_long = RuntimeCall::Lending(LendingCall::close_buy_long { netuid });
+        let set_is_shorting_enabled =
+            RuntimeCall::Lending(LendingCall::set_is_shorting_enabled { enabled: true });
+        let transfer = RuntimeCall::Balances(BalancesCall::transfer_keep_alive {
+            dest: hotkey.clone().into(),
+            value: TaoBalance::from(1),
+        });
+        let add_stake = RuntimeCall::SubtensorModule(SubtensorCall::add_stake {
+            hotkey: hotkey.clone(),
+            netuid,
+            amount_staked: TaoBalance::from(1),
+        });
+        let claim = RuntimeCall::SubtensorModule(SubtensorCall::claim_root_with_hotkey {
+            hotkey: hotkey.clone(),
+        });
+        let remark = RuntimeCall::System(SystemCall::remark { remark: vec![] });
+
+        let allowed = [
+            &open_short,
+            &open_short_with_root_stake,
+            &close_short,
+            &open_long,
+            &close_long,
+            &open_buy_long,
+            &close_buy_long,
+        ];
+        for call in allowed {
+            assert!(
+                proxy_type_filter(&ProxyType::Lending, call),
+                "Lending must admit {call:?}"
+            );
+            assert!(proxy_type_filter(&ProxyType::Any, call));
+        }
+        for denied in [
+            &set_is_shorting_enabled,
+            &transfer,
+            &add_stake,
+            &claim,
+            &remark,
+        ] {
+            assert!(
+                !proxy_type_filter(&ProxyType::Lending, denied),
+                "Lending must deny {denied:?}"
+            );
+        }
+
+        for narrow in [
+            ProxyType::Owner,
+            ProxyType::Staking,
+            ProxyType::Registration,
+            ProxyType::Transfer,
+            ProxyType::SmallTransfer,
+            ProxyType::RootClaim,
+            ProxyType::ChildKeys,
+            ProxyType::SwapHotkey,
+            ProxyType::SubnetLeaseBeneficiary,
+            ProxyType::SudoUncheckedSetCode,
+            ProxyType::RootWeights,
+            ProxyType::BasketTrading,
+            ProxyType::Validate,
+            ProxyType::Weights,
+            ProxyType::Lock,
+            ProxyType::GammaSpend,
+        ] {
+            for call in allowed {
+                assert!(
+                    !proxy_type_filter(&narrow, call),
+                    "{narrow:?} must not admit {call:?}"
+                );
+            }
+        }
+
+        for broad in [
+            ProxyType::NonTransfer,
+            ProxyType::NonCritical,
+            ProxyType::NonFungible,
+        ] {
+            for call in allowed {
+                assert!(
+                    !proxy_type_filter(&broad, call),
+                    "{broad:?} must not admit {call:?}"
+                );
+            }
+            assert!(!allowed_calls(broad).contains("Lending::open_short"));
+            assert!(!allowed_calls(broad).contains("Lending::open_short_with_root_stake"));
+            assert!(!allowed_calls(broad).contains("Lending::set_is_shorting_enabled"));
+        }
+
+        let supersets = all_proxy_types()
+            .into_iter()
+            .filter(|proxy_type| proxy_type.is_superset(&ProxyType::Lending))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            supersets,
+            [ProxyType::Any, ProxyType::Lending]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
     }
 
     #[test]
@@ -2159,7 +2309,7 @@ mod pow_proxy_tests {
             }),
         ];
         for call in calls {
-            for value in 0..=u8::from(ProxyType::GammaSpend) {
+            for value in 0..=u8::from(ProxyType::Lending) {
                 let proxy_type = ProxyType::try_from(value).expect("known proxy type");
                 assert!(!proxy_type.filter(&call), "{proxy_type:?} allowed {call:?}");
             }

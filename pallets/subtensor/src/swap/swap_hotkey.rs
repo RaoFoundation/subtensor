@@ -248,15 +248,22 @@ impl<T: Config> Pallet<T> {
         // 5.1 Bonded actors may rename (`keep_stake=false` migrates collateral
         // with the UID; lineage maps track the alias). `keep_stake` would leave
         // the lock on the old hotkey while the UID moves — reject that split.
+        // The same split for a short's root-stake collateral: stake (and its
+        // lending lock) would stay on the old hotkey while the identity moves.
         if keep_stake {
             ensure!(
                 !Self::has_miner_collateral(old_hotkey, &coldkey, netuid),
                 Error::<T>::KeepStakeBlockedByCollateral
             );
+            ensure!(
+                T::Lending::root_stake_locked(&coldkey, old_hotkey) == 0,
+                Error::<T>::KeepStakeBlockedByCollateral
+            );
             weight.saturating_accrue(match netuid {
-                Some(_) => T::DbWeight::get().reads(1),
+                Some(_) => T::DbWeight::get().reads(2),
                 None => T::DbWeight::get()
-                    .reads(Self::get_all_subnet_netuids().len().saturating_mul(1) as u64),
+                    .reads(Self::get_all_subnet_netuids().len().saturating_mul(1) as u64)
+                    .saturating_add(T::DbWeight::get().reads(1)),
             });
         }
 
@@ -523,7 +530,7 @@ impl<T: Config> Pallet<T> {
                 );
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 0));
 
-                Self::recycle_tao(&coldkey, swap_cost.into())?;
+                Self::recycle_or_burn_tao(&coldkey, swap_cost.into())?;
                 weight.saturating_accrue(T::DbWeight::get().reads_writes(0, 2));
 
                 Self::perform_hotkey_swap_on_all_subnets_prepared(
@@ -817,7 +824,7 @@ impl<T: Config> Pallet<T> {
         );
 
         // 5. Remove the swap cost from the coldkey's account + Recycle the tokens
-        Self::recycle_tao(coldkey, swap_cost)?;
+        Self::recycle_or_burn_tao(coldkey, swap_cost)?;
         weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 
         // 7. Swap owner.
@@ -1319,6 +1326,10 @@ impl<T: Config> Pallet<T> {
                 if netuid == NetUid::ROOT {
                     Self::migrate_root_stake_age(coldkey, old_hotkey, coldkey, new_hotkey);
                     weight.saturating_accrue(T::DbWeight::get().reads_writes(2, 2));
+                    // Lending locks on this root stake move with it, before the old
+                    // hotkey's listing is re-checked.
+                    T::Lending::on_hotkey_swap(coldkey, old_hotkey, new_hotkey);
+                    weight.saturating_accrue(T::DbWeight::get().reads_writes(3, 2));
                 }
 
                 Self::maybe_remove_staking_hotkey(old_hotkey, coldkey);

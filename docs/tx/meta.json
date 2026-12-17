@@ -37,6 +37,7 @@
     "open-buy-long",
     "open-long",
     "open-short",
+    "open-short-with-root-stake",
     "set-buy-longing-enabled",
     "set-lending-params",
     "set-long-params",

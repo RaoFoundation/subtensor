@@ -19,11 +19,12 @@ latest chain-decrypted payload; null while sealed or failed.
 | Parameter | Type | Description |
 | --- | --- | --- |
 | `netuid` | integer | Subnet whose commitments to list. |
+| `revealed_encoding` | string | How to decode revealed timelock payloads: 'raw' (default) preserves plaintext verbatim; 'scale' unwraps legacy SCALE-encoded byte vectors. |
 
 ## CLI
 
 ```bash
-btcli query commitments --netuid <integer> --json
+btcli query commitments --netuid <integer> --revealed-encoding <string> --json
 ```
 
 ## Python
@@ -34,13 +35,13 @@ Namespace method (autocomplete, signature help):
 import bittensor as bt
 
 sub = bt.Subtensor()
-result = sub.identity.commitments(netuid=1)
+result = sub.identity.commitments(netuid=1, revealed_encoding="...")
 ```
 
 Or dispatch by name, as an agent would:
 
 ```python
-result = sub.read("commitments", netuid=1)
+result = sub.read("commitments", netuid=1, revealed_encoding="...")
 ```
 
 Async is the same surface awaited: `async with bt.Subtensor() as client:`.

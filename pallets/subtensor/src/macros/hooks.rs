@@ -16,9 +16,13 @@ mod hooks {
         // 	* 'n': (BlockNumberFor<T>):
         // 		- The number of the block we are initializing.
         fn on_initialize(block_number: BlockNumberFor<T>) -> Weight {
-            let hotkey_swap_clean_up_weight = Self::clean_up_hotkey_swap_records(block_number);
+            // Finalize prior-block burn/recycle rates before any extrinsic can add more.
+            let tao_removal_roll_weight = Self::roll_tao_removal_block_counters();
+            let all_netuids = Self::get_all_subnet_netuids();
+            let hotkey_swap_clean_up_weight =
+                Self::clean_up_hotkey_swap_records_for(block_number, &all_netuids);
 
-            let block_step_result = Self::block_step();
+            let block_step_result = Self::block_step_for(&all_netuids);
             // Advance the paged beta-index sweep right after the block step (deposit
             // queue drained), charging its bounded page into the hook weight.
             let beta_index_sweep_weight = Self::advance_beta_index_sweep_weight();
@@ -42,6 +46,7 @@ mod hooks {
                         .saturating_add(metered_weight)
                         .saturating_add(hotkey_swap_clean_up_weight)
                         .saturating_add(beta_index_sweep_weight)
+                        .saturating_add(tao_removal_roll_weight)
                 }
                 Err(e) => {
                     // --- If the block step was unsuccessful, return the weight anyway.
@@ -49,6 +54,7 @@ mod hooks {
                     block_step_weight
                         .saturating_add(hotkey_swap_clean_up_weight)
                         .saturating_add(beta_index_sweep_weight)
+                        .saturating_add(tao_removal_roll_weight)
                 }
             }
         }
@@ -179,6 +185,10 @@ mod hooks {
                 .saturating_add(migrations::migrate_subnet_balances::migrate_subnet_balances::<T>())
                 // Fix testnet Subtensor TotalIssuance after the EVM fees issue.
                 .saturating_add(migrations::migrate_fix_total_issuance_evm_fees::migrate_fix_total_issuance_evm_fees::<T>())
+                // Freeze Balances↔Subtensor gap and enable burn/recycle counters (default Burn).
+                .saturating_add(migrations::migrate_tao_removal_accounting::migrate_tao_removal_accounting::<T>())
+                // Scale staker-yield EMA from whole bps to nano-bps (no upward deadzone).
+                .saturating_add(migrations::migrate_staker_yield_ema_precision::migrate_staker_yield_ema_precision::<T>())
                 // Remove deprecated conviction lock storage.
                 .saturating_add(migrations::migrate_remove_deprecated_conviction_maps::migrate_remove_deprecated_conviction_maps::<T>())
                 // Reset testnet conviction lock storage before deploying the current design.
@@ -257,7 +267,11 @@ mod hooks {
             );
             // Disabled: https://github.com/RaoFoundation/subtensor/pull/1166
             // Self::check_total_stake()?;
-            migrations::migrate_subnet_state::subnet_state::try_state::<T>()
+            migrations::migrate_subnet_state::subnet_state::try_state::<T>()?;
+            migrations::migrate_resync_basket_sell_cap_v3::try_state::<T>()?;
+            migrations::migrate_reconcile_alpha_accounting::try_state::<T>()?;
+            migrations::migrate_tao_removal_accounting::try_state::<T>()?;
+            migrations::migrate_staker_yield_ema_precision::try_state::<T>()
         }
 
         fn on_idle(_block: BlockNumberFor<T>, limit: Weight) -> Weight {
@@ -383,15 +397,21 @@ mod hooks {
     impl<T: Config> Pallet<T> {
         // This function is to clean up the old hotkey swap records
         // It just clean up for one subnet at a time, according to the block number
+        #[cfg(test)]
         pub(crate) fn clean_up_hotkey_swap_records(block_number: BlockNumberFor<T>) -> Weight {
+            Self::clean_up_hotkey_swap_records_for(block_number, &Self::get_all_subnet_netuids())
+        }
+
+        fn clean_up_hotkey_swap_records_for(
+            block_number: BlockNumberFor<T>,
+            netuids: &[NetUid],
+        ) -> Weight {
             let mut weight = Weight::from_parts(0, 0);
             let hotkey_swap_on_subnet_interval = T::HotkeySwapOnSubnetInterval::get();
             let block_number: u64 = TryInto::try_into(block_number)
                 .ok()
                 .expect("blockchain will not exceed 2^64 blocks; QED.");
             weight.saturating_accrue(T::DbWeight::get().reads(2_u64));
-
-            let netuids = Self::get_all_subnet_netuids();
             weight.saturating_accrue(T::DbWeight::get().reads(netuids.len() as u64));
 
             if let Some(slot) = block_number.checked_rem(hotkey_swap_on_subnet_interval) {

@@ -385,7 +385,7 @@ impl<T: Config> Pallet<T> {
         // Flat write charge for the `::remove(netuid)` list below. Bump this when
         // adding or removing entries from that list so the weight stays in step.
         let removal_weight = T::DbWeight::get()
-            .writes(98)
+            .writes(100)
             .saturating_add(Self::remove_gamma_emission_target_weight());
         if !weight_meter.can_consume(removal_weight) {
             return false;
@@ -494,6 +494,8 @@ impl<T: Config> Pallet<T> {
         VotingPowerDisableAtBlock::<T>::remove(netuid);
         VotingPowerEmaAlpha::<T>::remove(netuid);
         TotalAlphaStaked::<T>::remove(netuid);
+        SubnetStakerYieldEma::<T>::remove(netuid);
+        SubnetStakerYieldStakePeak::<T>::remove(netuid);
         SubnetEmissionWeights::<T>::remove(netuid);
         SubnetCreatedViaLease::<T>::remove(netuid);
         SubnetOwnerCutAccrued::<T>::remove(netuid);

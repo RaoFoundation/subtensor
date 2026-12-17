@@ -92,7 +92,7 @@
         },
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -475,9 +475,9 @@
         "pallet": "LimitOrders",
         "call": "authorize_order",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 787,
-        "end_line": 811,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L784-L811",
+        "line": 794,
+        "end_line": 818,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L791-L818",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -631,9 +631,9 @@
         "pallet": "LimitOrders",
         "call": "cancel_order",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 704,
-        "end_line": 728,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L702-L728",
+        "line": 711,
+        "end_line": 735,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L709-L735",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -758,9 +758,9 @@
         "pallet": "Lending",
         "call": "close_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 983,
-        "end_line": 986,
-        "url": "/code/pallets/lending/src/lib.rs#L981-L986",
+        "line": 1055,
+        "end_line": 1058,
+        "url": "/code/pallets/lending/src/lib.rs#L1053-L1058",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -847,9 +847,9 @@
         "pallet": "Lending",
         "call": "close_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 900,
-        "end_line": 903,
-        "url": "/code/pallets/lending/src/lib.rs#L898-L903",
+        "line": 972,
+        "end_line": 975,
+        "url": "/code/pallets/lending/src/lib.rs#L970-L975",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -893,9 +893,9 @@
         "pallet": "Lending",
         "call": "close_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 869,
-        "end_line": 876,
-        "url": "/code/pallets/lending/src/lib.rs#L867-L876",
+        "line": 941,
+        "end_line": 948,
+        "url": "/code/pallets/lending/src/lib.rs#L939-L948",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -1238,7 +1238,7 @@
       "properties": {
         "proxy_type": {
           "type": "string",
-          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
+          "description": "Scope of calls the delegation covers. One of: Any, Owner, NonCritical, NonTransfer, Senate, NonFungible, Triumvirate, Governance, Staking, Registration, Transfer, SmallTransfer, RootWeights, ChildKeys, SudoUncheckedSetCode, SwapHotkey, SubnetLeaseBeneficiary, RootClaim, BasketTrading, Validate, Weights, Lock, GammaSpend, Lending. Triumvirate, Senate, Governance, RootWeights and GammaSpend are deprecated on the current runtime: they deny all calls, so a proxy of those types can dispatch nothing. Prefer the narrowest type that covers your use; Any can do everything the account can, including transfers."
         },
         "delay": {
           "type": "integer",
@@ -1590,9 +1590,9 @@
         "pallet": "LimitOrders",
         "call": "execute_batched_orders",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 682,
-        "end_line": 695,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L680-L695",
+        "line": 689,
+        "end_line": 702,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L687-L702",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -1636,9 +1636,9 @@
         "pallet": "LimitOrders",
         "call": "execute_orders",
         "path": "pallets/limit-orders/src/lib.rs",
-        "line": 630,
-        "end_line": 655,
-        "url": "/code/pallets/limit-orders/src/lib.rs#L628-L655",
+        "line": 637,
+        "end_line": 662,
+        "url": "/code/pallets/limit-orders/src/lib.rs#L635-L662",
         "raw_url": "/code/raw/pallets/limit-orders/src/lib.rs"
       }
     ]
@@ -2594,6 +2594,18 @@
         "timepoint": {
           "type": "object",
           "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Omit on the first approval; required on every later one (read it with the multisig query)."
+        },
+        "call_data": {
+          "type": "string",
+          "description": "Original prepared SCALE call bytes from multisig_call_data; reuse for every later approval."
+        },
+        "call_hash": {
+          "type": "string",
+          "description": "Original prepared call hash; reject any change before signing."
+        },
+        "call_spec_version": {
+          "type": "integer",
+          "description": "Runtime spec version used to prepare the original call bytes."
         }
       },
       "required": [
@@ -2610,7 +2622,7 @@
   {
     "name": "multisig_cancel",
     "summary": "Cancel an ongoing multisig operation (only the original depositor may).",
-    "description": "Cancel an ongoing multisig operation (only the original depositor may).\n\nAbandons a pending operation before it collects enough approvals: the\nstored approvals are discarded and the deposit reserved at opening is\nreturned. Only the signatory who opened the operation (and paid the\ndeposit) may cancel it. The threshold, signatory set, call, and opening\n`timepoint` must all match the pending operation exactly.",
+    "description": "Cancel an ongoing multisig operation (only the original depositor may).\n\nAbandons a pending operation before it collects enough approvals: the\nstored approvals are discarded and the deposit reserved at opening is\nreturned. Only the signatory who opened the operation (and paid the\ndeposit) may cancel it. The threshold, signatory set, original call hash,\nand opening `timepoint` must all match the pending operation exactly.\nThe original `call` is retained for display, never rebuilt. Pass its\ncommitted `call_hash` or let the SDK find it by the opening timepoint.",
     "signer": "coldkey",
     "origin": "signed",
     "verify": null,
@@ -2636,28 +2648,31 @@
           "type": "array",
           "description": "The other members of the multisig (every signatory except the signer), as a JSON list of addresses. The same set must be given on every approval; order does not matter (sorted automatically)."
         },
+        "timepoint": {
+          "type": "object",
+          "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Required \u2014 it identifies which pending operation to cancel."
+        },
         "call": {
           "type": "object",
-          "description": "The inner call to dispatch from the multisig account, as a JSON object {\"op\": <intent name>, ...args}. All approvals must describe the identical call \u2014 it is matched by hash. Its arguments must be fully explicit, since it runs as the multisig account, not the signer's wallet."
+          "description": "Original intent, retained for display only; never rebuilt to cancel."
         },
         "account_mode": {
           "type": "string",
           "description": "Account derivation mode: legacy or safe; must match every approval."
         },
-        "timepoint": {
-          "type": "object",
-          "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Required \u2014 it identifies which pending operation to cancel."
+        "call_hash": {
+          "type": "string",
+          "description": "Original committed 32-byte call hash as 0x-prefixed hex. When omitted, find the pending operation by its opening timepoint; never rebuild the inner call."
         }
       },
       "required": [
         "threshold",
         "other_signatories",
-        "call",
         "timepoint"
       ],
       "additionalProperties": false
     },
-    "cli": "btcli tx multisig-cancel --threshold <int> --other-signatories <a,b,c> --call '<json>' --timepoint '<json>'",
+    "cli": "btcli tx multisig-cancel --threshold <int> --other-signatories <a,b,c> --timepoint '<json>'",
     "python_class": "MultisigCancel",
     "markdown_url": "/llms.mdx/docs/tx/multisig-cancel/content.md"
   },
@@ -2701,6 +2716,18 @@
         "timepoint": {
           "type": "object",
           "description": "Block height and extrinsic index of the approval that opened the operation, as a JSON object {\"height\": ..., \"index\": ...}. Omit on the first approval; required on every later one (read it with the multisig query)."
+        },
+        "call_data": {
+          "type": "string",
+          "description": "Original prepared SCALE call bytes from multisig_call_data; reuse for every later approval."
+        },
+        "call_hash": {
+          "type": "string",
+          "description": "Original prepared call hash; reject any change before signing."
+        },
+        "call_spec_version": {
+          "type": "integer",
+          "description": "Runtime spec version used to prepare the original call bytes."
         }
       },
       "required": [
@@ -2841,9 +2868,9 @@
         "pallet": "Lending",
         "call": "open_buy_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 959,
-        "end_line": 976,
-        "url": "/code/pallets/lending/src/lib.rs#L957-L976",
+        "line": 1031,
+        "end_line": 1048,
+        "url": "/code/pallets/lending/src/lib.rs#L1029-L1048",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -2931,9 +2958,9 @@
         "pallet": "Lending",
         "call": "open_long",
         "path": "pallets/lending/src/lib.rs",
-        "line": 883,
-        "end_line": 892,
-        "url": "/code/pallets/lending/src/lib.rs#L881-L892",
+        "line": 955,
+        "end_line": 964,
+        "url": "/code/pallets/lending/src/lib.rs#L953-L964",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -3004,9 +3031,87 @@
         "pallet": "Lending",
         "call": "open_short",
         "path": "pallets/lending/src/lib.rs",
-        "line": 853,
-        "end_line": 862,
-        "url": "/code/pallets/lending/src/lib.rs#L851-L862",
+        "line": 925,
+        "end_line": 934,
+        "url": "/code/pallets/lending/src/lib.rs#L923-L934",
+        "raw_url": "/code/raw/pallets/lending/src/lib.rs"
+      }
+    ]
+  },
+  {
+    "name": "open_short_with_root_stake",
+    "summary": "Open a short whose collateral is a lock on your root stake.",
+    "description": "Open a short whose collateral is a lock on your root stake.\n\nSame economics as :class:`OpenShort`, except the collateral `C` is not taken from\nfree TAO: it locks `C` of your existing stake on root (netuid 0) on `hotkey_ss58`.\nThat stake stays staked and keeps earning root dividends; only the locked amount cannot\nbe unstaked, moved, transferred, or swapped. Sale proceeds stay in lending custody. The\nfree-TAO call `open_short` is unchanged.",
+    "signer": "coldkey",
+    "origin": "signed",
+    "verify": null,
+    "wraps": [
+      [
+        "Lending",
+        "open_short_with_root_stake"
+      ]
+    ],
+    "docs_url": "/docs/tx/open-short-with-root-stake",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "netuid": {
+          "type": "integer",
+          "description": "Subnet whose alpha the short borrows and sells."
+        },
+        "alpha": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "Alpha to sell. The chain mints or lifts it and sells it into the pool. Your root stake on --hotkey must cover the collateral."
+        },
+        "hotkey_ss58": {
+          "type": "string",
+          "description": "Hotkey whose root stake is locked as collateral. The stake stays on root."
+        },
+        "rate_tolerance": {
+          "type": "number",
+          "description": "How far the pool may move between the quote and the open, as a fraction (0.05 = 5%). The open fails with `SlippageExceeded` instead of selling for more than this below the quote. The command also locks a cushion of collateral for it: enough to meet the cover at the worst price this allows."
+        },
+        "collateral": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\d+(\\.\\d+)?$",
+              "description": "decimal string, for amounts too large for an exact float"
+            }
+          ],
+          "description": "TAO collateral to lock. Omit it and the command locks what the cover needs now plus the cushion of --rate-tolerance. With it, the command locks exactly this amount and adds no cushion."
+        }
+      },
+      "required": [
+        "netuid",
+        "alpha",
+        "hotkey_ss58"
+      ],
+      "additionalProperties": false
+    },
+    "cli": "btcli tx open-short-with-root-stake --netuid <int> --alpha <amount> --hotkey <ss58|name>",
+    "python_class": "OpenShortWithRootStake",
+    "markdown_url": "/llms.mdx/docs/tx/open-short-with-root-stake/content.md",
+    "sources": [
+      {
+        "pallet": "Lending",
+        "call": "open_short_with_root_stake",
+        "path": "pallets/lending/src/lib.rs",
+        "line": 1112,
+        "end_line": 1122,
+        "url": "/code/pallets/lending/src/lib.rs#L1110-L1122",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -4123,9 +4228,9 @@
         "pallet": "Lending",
         "call": "set_is_buy_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 992,
-        "end_line": 997,
-        "url": "/code/pallets/lending/src/lib.rs#L990-L997",
+        "line": 1064,
+        "end_line": 1069,
+        "url": "/code/pallets/lending/src/lib.rs#L1062-L1069",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5151,9 +5256,9 @@
         "pallet": "Lending",
         "call": "set_lending_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 928,
-        "end_line": 931,
-        "url": "/code/pallets/lending/src/lib.rs#L926-L931",
+        "line": 1000,
+        "end_line": 1003,
+        "url": "/code/pallets/lending/src/lib.rs#L998-L1003",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5211,9 +5316,9 @@
         "pallet": "Lending",
         "call": "set_long_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 948,
-        "end_line": 951,
-        "url": "/code/pallets/lending/src/lib.rs#L946-L951",
+        "line": 1020,
+        "end_line": 1023,
+        "url": "/code/pallets/lending/src/lib.rs#L1018-L1023",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5257,9 +5362,9 @@
         "pallet": "Lending",
         "call": "set_long_yield_per_root_proportion",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1026,
-        "end_line": 1032,
-        "url": "/code/pallets/lending/src/lib.rs#L1024-L1032",
+        "line": 1098,
+        "end_line": 1104,
+        "url": "/code/pallets/lending/src/lib.rs#L1096-L1104",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5303,9 +5408,9 @@
         "pallet": "Lending",
         "call": "set_is_longing_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 938,
-        "end_line": 943,
-        "url": "/code/pallets/lending/src/lib.rs#L936-L943",
+        "line": 1010,
+        "end_line": 1015,
+        "url": "/code/pallets/lending/src/lib.rs#L1008-L1015",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5743,9 +5848,9 @@
         "pallet": "Lending",
         "call": "set_short_funding",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1003,
-        "end_line": 1008,
-        "url": "/code/pallets/lending/src/lib.rs#L1001-L1008",
+        "line": 1075,
+        "end_line": 1080,
+        "url": "/code/pallets/lending/src/lib.rs#L1073-L1080",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5795,9 +5900,9 @@
         "pallet": "Lending",
         "call": "set_short_params",
         "path": "pallets/lending/src/lib.rs",
-        "line": 920,
-        "end_line": 923,
-        "url": "/code/pallets/lending/src/lib.rs#L918-L923",
+        "line": 992,
+        "end_line": 995,
+        "url": "/code/pallets/lending/src/lib.rs#L990-L995",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5841,9 +5946,9 @@
         "pallet": "Lending",
         "call": "set_short_yield_per_root_proportion",
         "path": "pallets/lending/src/lib.rs",
-        "line": 1014,
-        "end_line": 1020,
-        "url": "/code/pallets/lending/src/lib.rs#L1012-L1020",
+        "line": 1086,
+        "end_line": 1092,
+        "url": "/code/pallets/lending/src/lib.rs#L1084-L1092",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]
@@ -5887,9 +5992,9 @@
         "pallet": "Lending",
         "call": "set_is_shorting_enabled",
         "path": "pallets/lending/src/lib.rs",
-        "line": 910,
-        "end_line": 915,
-        "url": "/code/pallets/lending/src/lib.rs#L908-L915",
+        "line": 982,
+        "end_line": 987,
+        "url": "/code/pallets/lending/src/lib.rs#L980-L987",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       }
     ]

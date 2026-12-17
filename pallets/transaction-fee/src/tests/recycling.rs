@@ -5,8 +5,9 @@ use sp_runtime::traits::{AccountIdConversion, DispatchTransaction};
 use subtensor_runtime_common::AlphaBalance;
 
 #[test]
-fn tao_transaction_fees_are_recycled() {
+fn tao_transaction_fees_follow_tao_removal_mode() {
     new_test_ext().execute_with(|| {
+        // Default mode is Burn: Balances TI falls; Subtensor TI stays; TotalTaoBurned rises.
         let payer = U256::from(42u64);
         let block_builder = U256::from(MOCK_BLOCK_BUILDER);
         add_balance_to_coldkey_account(&payer, TaoBalance::from(TAO));
@@ -15,6 +16,7 @@ fn tao_transaction_fees_are_recycled() {
         let block_builder_balance_before = Balances::free_balance(block_builder);
         let balances_issuance_before = Balances::total_issuance();
         let subtensor_issuance_before = SubtensorModule::get_total_issuance();
+        let burned_before = pallet_subtensor::TotalTaoBurned::<Test>::get();
         assert_eq!(balances_issuance_before, subtensor_issuance_before);
 
         let call = RuntimeCall::System(frame_system::Call::remark {
@@ -43,14 +45,19 @@ fn tao_transaction_fees_are_recycled() {
             charged
         );
         assert_eq!(
-            subtensor_issuance_before.saturating_sub(SubtensorModule::get_total_issuance()),
-            charged
+            SubtensorModule::get_total_issuance(),
+            subtensor_issuance_before
         );
+        assert_eq!(
+            pallet_subtensor::TotalTaoBurned::<Test>::get(),
+            burned_before.saturating_add(charged)
+        );
+        assert!(SubtensorModule::issuance_accounting_holds());
     });
 }
 
 #[test]
-fn alpha_transaction_fees_are_recycled_without_a_block_author() {
+fn alpha_transaction_fees_counted_once_under_burn_mode() {
     new_test_ext().execute_with(|| {
         let stake_amount = TAO;
         let unstake_amount = AlphaBalance::from(TAO / 50);
@@ -69,6 +76,7 @@ fn alpha_transaction_fees_are_recycled_without_a_block_author() {
         let burn_balance_before = Balances::free_balance(burn_account);
         let balances_issuance_before = Balances::total_issuance();
         let subtensor_issuance_before = SubtensorModule::get_total_issuance();
+        let burned_before = pallet_subtensor::TotalTaoBurned::<Test>::get();
         assert_eq!(balances_issuance_before, subtensor_issuance_before);
         let alpha_before = SubtensorModule::get_stake_for_hotkey_and_coldkey_on_subnet(
             &hotkey,
@@ -128,13 +136,55 @@ fn alpha_transaction_fees_are_recycled_without_a_block_author() {
             balances_issuance_before - Balances::total_issuance(),
             recycled_tao
         );
+        // Alpha fee path goes through recycle_or_burn_tao once (not also OnUnbalanced).
         assert_eq!(
-            subtensor_issuance_before - SubtensorModule::get_total_issuance(),
-            recycled_tao
+            SubtensorModule::get_total_issuance(),
+            subtensor_issuance_before
         );
         assert_eq!(
-            Balances::total_issuance(),
-            SubtensorModule::get_total_issuance()
+            pallet_subtensor::TotalTaoBurned::<Test>::get(),
+            burned_before.saturating_add(recycled_tao)
         );
+        assert!(SubtensorModule::issuance_accounting_holds());
+    });
+}
+
+#[test]
+fn tao_fees_lower_both_tis_in_recycle_mode() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(SubtensorModule::set_tao_removal_mode(
+            pallet_subtensor::TaoRemovalMode::Recycle
+        ));
+        let payer = U256::from(42u64);
+        add_balance_to_coldkey_account(&payer, TaoBalance::from(TAO));
+        let payer_balance_before = Balances::free_balance(payer);
+        let balances_issuance_before = Balances::total_issuance();
+        let subtensor_issuance_before = SubtensorModule::get_total_issuance();
+
+        let call = RuntimeCall::System(frame_system::Call::remark {
+            remark: vec![0; 32],
+        });
+        let info = call.get_dispatch_info();
+        let ext = pallet_transaction_payment::ChargeTransactionPayment::<Test>::from(
+            TaoBalance::from(1_000u64),
+        );
+        assert_ok!(ext.dispatch_transaction(
+            RuntimeOrigin::signed(payer).into(),
+            call,
+            &info,
+            0,
+            0,
+        ));
+
+        let charged = payer_balance_before.saturating_sub(Balances::free_balance(payer));
+        assert_eq!(
+            balances_issuance_before.saturating_sub(Balances::total_issuance()),
+            charged
+        );
+        assert_eq!(
+            subtensor_issuance_before.saturating_sub(SubtensorModule::get_total_issuance()),
+            charged
+        );
+        assert_eq!(pallet_subtensor::TotalTaoRecycled::<Test>::get(), charged);
     });
 }

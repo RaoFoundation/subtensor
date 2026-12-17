@@ -128,10 +128,11 @@ where
     <T as pallet_balances::Config>::Balance: Into<TaoBalance> + Copy,
 {
     fn on_nonzero_unbalanced(imbalance: BalancesImbalanceOf<T>) {
-        let amount = imbalance.peek().into();
-        pallet_subtensor::TotalIssuance::<T>::mutate(|total| {
-            *total = total.saturating_sub(amount);
-        });
+        // Imbalance drop already lowers Balances issuance; route Subtensor TI +
+        // counters through the global burn/recycle switch (counted once). Alpha fee
+        // path must not also call this — it already goes through recycle_or_burn_tao.
+        let amount: TaoBalance = imbalance.peek().into();
+        pallet_subtensor::Pallet::<T>::note_tao_removal(amount);
         drop(imbalance);
     }
 }
@@ -251,7 +252,7 @@ where
                         true,
                     ) {
                         Ok(tao_amount) => {
-                            match pallet_subtensor::Pallet::<T>::recycle_tao(
+                            match pallet_subtensor::Pallet::<T>::recycle_or_burn_tao(
                                 &subnet_account,
                                 tao_amount,
                             ) {

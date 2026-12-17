@@ -502,6 +502,16 @@ DESCRIPTIONS: dict[str, str] = {
         "same hotkey, a `transfer_gamma` to the signer's own coldkey, or a gamma share naming its "
         "own subnet."
     ),
+    "InvalidPoolLiquidityTaxBps": (
+        "The annual pool liquidity tax in basis points exceeds 10_000 (100%/yr). "
+        "`AdminUtils.sudo_set_pool_liquidity_tax_bps` refuses any `bps` above that; the "
+        "live rate is in `PoolLiquidityTaxBps` (default 0 = off)."
+    ),
+    "InvalidStakerYieldHalfLife": (
+        "The measured alpha-staker yield EMA half-life must be at least one block. "
+        "`AdminUtils.sudo_set_staker_yield_half_life_blocks` refuses `blocks < 1`; the "
+        "live value is in `StakerYieldHalfLifeBlocks` (default 50_400 ≈ 7 days)."
+    ),
     "InvalidVotingPowerEmaAlpha": (
         "The alpha passed to set the voting power EMA exceeds 10^18, which represents 1.0. "
         "Check the `alpha` argument to sudo_set_voting_power_ema_alpha; it must be at most "

@@ -19,8 +19,8 @@
         "container": "SubtensorModule",
         "name": "AccountFlags",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1862,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1862",
+        "line": 1903,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1903",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -68,9 +68,9 @@
         "container": "SwapRuntimeApi",
         "name": "current_alpha_price_all",
         "path": "runtime/src/lib.rs",
-        "line": 3397,
-        "end_line": 3407,
-        "url": "/code/runtime/src/lib.rs#L3397-L3407",
+        "line": 3425,
+        "end_line": 3435,
+        "url": "/code/runtime/src/lib.rs#L3425-L3435",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -97,8 +97,8 @@
         "container": "SubtensorModule",
         "name": "AssociatedEvmAddress",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3977,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3977",
+        "line": 4096,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4096",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -125,8 +125,8 @@
         "container": "SubtensorModule",
         "name": "AutoStakeDestination",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2270,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2270",
+        "line": 2353,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2353",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -151,8 +151,8 @@
         "container": "SubtensorModule",
         "name": "AutoStakeDestination",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2270,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2270",
+        "line": 2353,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2353",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -279,23 +279,25 @@
         "container": "SubtensorModule",
         "name": "BlocksSinceLastStep",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2889,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2889",
+        "line": 2972,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2972",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
   },
   {
     "name": "blocks_since_last_update",
-    "summary": "Blocks since a neuron last set or committed weights on a subnet",
-    "description": "Blocks since a neuron last set or committed weights on a subnet\n(mechanism 0), or None.\n\nOn commit-reveal subnets LastUpdate is bumped at commit time, not when\nthe weights are revealed and applied. None means the subnet has no\nLastUpdate vector or the uid does not exist. The standard \"is this\nvalidator still setting weights\" health check.",
+    "summary": "Blocks since a neuron last set or committed weights on a subnet mechanism, or None.",
+    "description": "Blocks since a neuron last set or committed weights on a subnet mechanism, or None.\n\nOn commit-reveal subnets LastUpdate is bumped at commit time, not when\nthe weights are revealed and applied. None means the subnet has no\nLastUpdate vector or the uid does not exist. The standard \"is this\nvalidator still setting weights\" health check.",
     "params": {
       "netuid": "integer",
-      "uid": "integer"
+      "uid": "integer",
+      "mechid": "integer"
     },
     "param_docs": {
       "netuid": "Subnet to query.",
-      "uid": "UID of the neuron on that subnet."
+      "uid": "UID of the neuron on that subnet.",
+      "mechid": "Mechanism ID (0 by default)."
     },
     "category": "Epochs & timing",
     "docs_url": "/docs/query/blocks-since-last-update",
@@ -307,8 +309,8 @@
         "container": "SubtensorModule",
         "name": "LastUpdate",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3315,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3315",
+        "line": 3398,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3398",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -333,9 +335,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_next_epoch_start_block",
         "path": "pallets/subtensor/src/coinbase/run_coinbase.rs",
-        "line": 1239,
-        "end_line": 1253,
-        "url": "/code/pallets/subtensor/src/coinbase/run_coinbase.rs#L1239-L1253",
+        "line": 1305,
+        "end_line": 1319,
+        "url": "/code/pallets/subtensor/src/coinbase/run_coinbase.rs#L1305-L1319",
         "raw_url": "/code/raw/pallets/subtensor/src/coinbase/run_coinbase.rs"
       }
     ]
@@ -362,8 +364,8 @@
         "container": "SubtensorModule",
         "name": "Bonds",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3343,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3343",
+        "line": 3426,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3426",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -388,8 +390,8 @@
         "container": "SubtensorModule",
         "name": "Burn",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3060,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3060",
+        "line": 3143,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3143",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -416,9 +418,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_long_position",
         "path": "runtime/src/lib.rs",
-        "line": 3361,
-        "end_line": 3366,
-        "url": "/code/runtime/src/lib.rs#L3361-L3366",
+        "line": 3389,
+        "end_line": 3394,
+        "url": "/code/runtime/src/lib.rs#L3389-L3394",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -443,9 +445,9 @@
         "container": "LendingRuntimeApi",
         "name": "buy_longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 445,
-        "end_line": 453,
-        "url": "/code/pallets/lending/src/views.rs#L445-L453",
+        "line": 447,
+        "end_line": 455,
+        "url": "/code/pallets/lending/src/views.rs#L447-L455",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -511,8 +513,8 @@
         "container": "SubtensorModule",
         "name": "ChildkeyThresholdSuspended",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1907,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1907",
+        "line": 1948,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1948",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -539,8 +541,8 @@
         "container": "SubtensorModule",
         "name": "ChildKeys",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1925,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1925",
+        "line": 1966,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1966",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -567,8 +569,8 @@
         "container": "SubtensorModule",
         "name": "Lock",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2379,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2379",
+        "line": 2462,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2462",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -627,8 +629,8 @@
         "container": "SubtensorModule",
         "name": "CommitRevealWeightsEnabled",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3055,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3055",
+        "line": 3138,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3138",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -666,10 +668,12 @@
     "summary": "Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state.",
     "description": "Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state.\n\nOne row per hotkey that has (or had) a commitment \u2014 including sealed\ntimelocked payloads waiting on drand (`status` `sealed`), terminal\non-chain reveal failures retained for audit (`status` `failed`), and\nfully-revealed ones whose live storage entry the chain already dropped.\n`commitment` is the currently visible content: the plaintext, or the\nlatest chain-decrypted payload; null while sealed or failed.",
     "params": {
-      "netuid": "integer"
+      "netuid": "integer",
+      "revealed_encoding": "string"
     },
     "param_docs": {
-      "netuid": "Subnet whose commitments to list."
+      "netuid": "Subnet whose commitments to list.",
+      "revealed_encoding": "How to decode revealed timelock payloads: 'raw' (default) preserves plaintext verbatim; 'scale' unwraps legacy SCALE-encoded byte vectors."
     },
     "category": "Identity & commitments",
     "docs_url": "/docs/query/commitments",
@@ -797,8 +801,8 @@
         "container": "SubtensorModule",
         "name": "Delegates",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1881,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1881",
+        "line": 1922,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1922",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -806,8 +810,8 @@
         "container": "SubtensorModule",
         "name": "MinDelegateTake",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1840,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1840",
+        "line": 1881,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1881",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -815,8 +819,8 @@
         "container": "SubtensorModule",
         "name": "MaxDelegateTake",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1836,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1836",
+        "line": 1877,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1877",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -891,8 +895,8 @@
         "container": "SubtensorModule",
         "name": "Difficulty",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3064,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3064",
+        "line": 3147,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3147",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -917,8 +921,8 @@
         "container": "SubtensorModule",
         "name": "Tempo",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2707,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2707",
+        "line": 2790,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2790",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -926,8 +930,8 @@
         "container": "SubtensorModule",
         "name": "LastEpochBlock",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2732,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2732",
+        "line": 2815,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2815",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -935,8 +939,8 @@
         "container": "SubtensorModule",
         "name": "BlocksSinceLastStep",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2889,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2889",
+        "line": 2972,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2972",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -944,8 +948,8 @@
         "container": "SubtensorModule",
         "name": "PendingEpochAt",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2738,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2738",
+        "line": 2821,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2821",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -953,8 +957,8 @@
         "container": "SubtensorModule",
         "name": "SubnetEpochIndex",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2744,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2744",
+        "line": 2827,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2827",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -962,9 +966,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_next_epoch_start_block",
         "path": "pallets/subtensor/src/coinbase/run_coinbase.rs",
-        "line": 1239,
-        "end_line": 1253,
-        "url": "/code/pallets/subtensor/src/coinbase/run_coinbase.rs#L1239-L1253",
+        "line": 1305,
+        "end_line": 1319,
+        "url": "/code/pallets/subtensor/src/coinbase/run_coinbase.rs#L1305-L1319",
         "raw_url": "/code/raw/pallets/subtensor/src/coinbase/run_coinbase.rs"
       }
     ]
@@ -1098,8 +1102,8 @@
         "container": "SubtensorModule",
         "name": "GammaSpent",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4324,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4324",
+        "line": 4443,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4443",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1126,9 +1130,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_hotkey_conviction",
         "path": "runtime/src/lib.rs",
-        "line": 3120,
-        "end_line": 3122,
-        "url": "/code/runtime/src/lib.rs#L3120-L3122",
+        "line": 3127,
+        "end_line": 3129,
+        "url": "/code/runtime/src/lib.rs#L3127-L3129",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1153,8 +1157,8 @@
         "container": "SubtensorModule",
         "name": "Owner",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1857,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1857",
+        "line": 1898,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1898",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -1162,8 +1166,8 @@
         "container": "SubtensorModule",
         "name": "IdentitiesV2",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3417,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3417",
+        "line": 3500,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3500",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1188,8 +1192,8 @@
         "container": "SubtensorModule",
         "name": "Owner",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1857,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1857",
+        "line": 1898,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1898",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1214,8 +1218,8 @@
         "container": "SubtensorModule",
         "name": "IdentitiesV2",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3417,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3417",
+        "line": 3500,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3500",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1240,8 +1244,8 @@
         "container": "SubtensorModule",
         "name": "ImmunityPeriod",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2969,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2969",
+        "line": 3052,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3052",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1304,8 +1308,8 @@
         "container": "SubtensorModule",
         "name": "SubnetLeases",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3995,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3995",
+        "line": 4114,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4114",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1326,8 +1330,8 @@
         "container": "SubtensorModule",
         "name": "SubnetLeases",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3995,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3995",
+        "line": 4114,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4114",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1335,7 +1339,7 @@
   {
     "name": "lending_market",
     "summary": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.",
-    "description": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.\n\nNone when the subnet does not exist. Positions open only on non-root,\ndynamic-mechanism subnets that are not dissolving. `in_emission_set` reports\nwhether the chain emits to the subnet; it is not an admission requirement.\n\n- `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.\n- `staker_yield_bps`: the short-side yearly yield as lending reads it, in bps:\n  `X_short \u00d7 root_proportion` (default `X_short = 2`).\n- `long_staker_yield_bps`: the long-side yearly yield, in bps:\n  `X_long \u00d7 root_proportion` (default `X_long = 2`).\n- Shorts: `short_base_rate_bps` (the yearly rate of a short before its\n  utilisation), `short_alpha_owed` (the alpha the open shorts owe),\n  `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most\n  proceeds one more short can add under the cap) and `residual_alpha`\n  (minted alpha that defaulted shorts did not buy back).\n- Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs\n  borrowed) and `long_room_tao` (the most TAO one more long can borrow under\n  the cap).",
+    "description": "A subnet's lending market: its pool, what is borrowed, the room left, and the rates.\n\nNone when the subnet does not exist. Positions open only on non-root,\ndynamic-mechanism subnets that are not dissolving. `in_emission_set` reports\nwhether the chain emits to the subnet; it is not an admission requirement.\n\n- `pool_tao`, `pool_alpha` and `spot_price` (TAO per alpha): the subnet pool now.\n- `staker_yield_bps`: the short-side yearly yield as lending reads it, in bps:\n  `X_short \u00d7 root_proportion` (default `X_short = 2`).\n- `long_staker_yield_bps`: the long-side yearly yield, in bps:\n  `X_long \u00d7 root_proportion` (default `X_long = 2`).\n- Shorts: `short_base_rate_bps` (the yearly util-scaled short rate before\n  per-position stretch: floor base scaled linearly by open-interest\n  utilisation of the short cap up to `rate_cap_bps`), `short_alpha_owed`\n  (the alpha the open shorts owe), `short_proceeds_tao` (the TAO their sales\n  paid), `short_room_tao` (the most proceeds one more short can add under the\n  cap) and `residual_alpha` (minted alpha that defaulted shorts did not buy\n  back).\n- Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs\n  borrowed) and `long_room_tao` (the most TAO one more long can borrow under\n  the cap).",
     "params": {
       "netuid": "integer"
     },
@@ -1352,9 +1356,9 @@
         "container": "LendingRuntimeApi",
         "name": "market_v2",
         "path": "runtime/src/lib.rs",
-        "line": 3298,
-        "end_line": 3300,
-        "url": "/code/runtime/src/lib.rs#L3298-L3300",
+        "line": 3326,
+        "end_line": 3328,
+        "url": "/code/runtime/src/lib.rs#L3326-L3328",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       },
       {
@@ -1362,9 +1366,9 @@
         "container": "LendingRuntimeApi",
         "name": "market",
         "path": "runtime/src/lib.rs",
-        "line": 3294,
-        "end_line": 3296,
-        "url": "/code/runtime/src/lib.rs#L3294-L3296",
+        "line": 3322,
+        "end_line": 3324,
+        "url": "/code/runtime/src/lib.rs#L3322-L3324",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1385,8 +1389,8 @@
         "container": "Lending",
         "name": "ShortYieldPerRootProportion",
         "path": "pallets/lending/src/lib.rs",
-        "line": 201,
-        "url": "/code/pallets/lending/src/lib.rs#L201",
+        "line": 209,
+        "url": "/code/pallets/lending/src/lib.rs#L209",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       },
       {
@@ -1394,8 +1398,8 @@
         "container": "Lending",
         "name": "LongYieldPerRootProportion",
         "path": "pallets/lending/src/lib.rs",
-        "line": 208,
-        "url": "/code/pallets/lending/src/lib.rs#L208",
+        "line": 216,
+        "url": "/code/pallets/lending/src/lib.rs#L216",
         "raw_url": "/code/raw/pallets/lending/src/lib.rs"
       },
       {
@@ -1403,9 +1407,9 @@
         "container": "LendingRuntimeApi",
         "name": "params",
         "path": "runtime/src/lib.rs",
-        "line": 3290,
-        "end_line": 3292,
-        "url": "/code/runtime/src/lib.rs#L3290-L3292",
+        "line": 3318,
+        "end_line": 3320,
+        "url": "/code/runtime/src/lib.rs#L3318-L3320",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       },
       {
@@ -1413,9 +1417,9 @@
         "container": "LendingRuntimeApi",
         "name": "long_params",
         "path": "runtime/src/lib.rs",
-        "line": 3329,
-        "end_line": 3331,
-        "url": "/code/runtime/src/lib.rs#L3329-L3331",
+        "line": 3357,
+        "end_line": 3359,
+        "url": "/code/runtime/src/lib.rs#L3357-L3359",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1440,8 +1444,8 @@
         "container": "SubtensorModule",
         "name": "Lock",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2379,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2379",
+        "line": 2462,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2462",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1468,8 +1472,8 @@
         "container": "SubtensorModule",
         "name": "LockingColdkeys",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2392,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2392",
+        "line": 2475,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2475",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1496,9 +1500,9 @@
         "container": "LendingRuntimeApi",
         "name": "long_position",
         "path": "runtime/src/lib.rs",
-        "line": 3333,
-        "end_line": 3338,
-        "url": "/code/runtime/src/lib.rs#L3333-L3338",
+        "line": 3361,
+        "end_line": 3366,
+        "url": "/code/runtime/src/lib.rs#L3361-L3366",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1523,9 +1527,9 @@
         "container": "LendingRuntimeApi",
         "name": "longs_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 478,
-        "end_line": 484,
-        "url": "/code/pallets/lending/src/views.rs#L478-L484",
+        "line": 480,
+        "end_line": 486,
+        "url": "/code/pallets/lending/src/views.rs#L480-L486",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -1550,8 +1554,8 @@
         "container": "SubtensorModule",
         "name": "MaxWeightsLimit",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2985,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2985",
+        "line": 3068,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3068",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1595,8 +1599,8 @@
         "container": "SubtensorModule",
         "name": "MechanismCountCurrent",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4104,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4104",
+        "line": 4223,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4223",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1621,8 +1625,8 @@
         "container": "SubtensorModule",
         "name": "MechanismEmissionSplit",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4109,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4109",
+        "line": 4228,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4228",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1695,8 +1699,8 @@
         "container": "SubtensorModule",
         "name": "MinAllowedWeights",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2995,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2995",
+        "line": 3078,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3078",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1725,8 +1729,8 @@
         "container": "SubtensorModule",
         "name": "Owner",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1857,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1857",
+        "line": 1898,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1898",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1751,9 +1755,9 @@
         "container": "StakeInfoRuntimeApi",
         "name": "get_most_convicted_hotkey_on_subnet",
         "path": "runtime/src/lib.rs",
-        "line": 3124,
-        "end_line": 3126,
-        "url": "/code/runtime/src/lib.rs#L3124-L3126",
+        "line": 3131,
+        "end_line": 3133,
+        "url": "/code/runtime/src/lib.rs#L3131-L3133",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -1802,8 +1806,8 @@
         "container": "SubtensorModule",
         "name": "IsNetworkMember",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2783,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2783",
+        "line": 2866,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2866",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1867,9 +1871,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_next_epoch_start_block",
         "path": "pallets/subtensor/src/coinbase/run_coinbase.rs",
-        "line": 1239,
-        "end_line": 1253,
-        "url": "/code/pallets/subtensor/src/coinbase/run_coinbase.rs#L1239-L1253",
+        "line": 1305,
+        "end_line": 1319,
+        "url": "/code/pallets/subtensor/src/coinbase/run_coinbase.rs#L1305-L1319",
         "raw_url": "/code/raw/pallets/subtensor/src/coinbase/run_coinbase.rs"
       }
     ]
@@ -1894,8 +1898,8 @@
         "container": "SubtensorModule",
         "name": "OwnedHotkeys",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2265,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2265",
+        "line": 2348,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2348",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1922,8 +1926,8 @@
         "container": "SubtensorModule",
         "name": "ParentKeys",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1938,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1938",
+        "line": 1979,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1979",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -1950,8 +1954,8 @@
         "container": "SubtensorModule",
         "name": "PendingChildKeys",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1912,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1912",
+        "line": 1953,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1953",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -2030,9 +2034,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 545,
-        "end_line": 560,
-        "url": "/code/pallets/lending/src/views.rs#L545-L560",
+        "line": 547,
+        "end_line": 562,
+        "url": "/code/pallets/lending/src/views.rs#L547-L562",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2059,9 +2063,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 566,
-        "end_line": 597,
-        "url": "/code/pallets/lending/src/views.rs#L566-L597",
+        "line": 568,
+        "end_line": 599,
+        "url": "/code/pallets/lending/src/views.rs#L568-L599",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2088,9 +2092,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_close_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 634,
-        "end_line": 649,
-        "url": "/code/pallets/lending/src/views.rs#L634-L649",
+        "line": 636,
+        "end_line": 651,
+        "url": "/code/pallets/lending/src/views.rs#L636-L651",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2177,9 +2181,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_buy_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 513,
-        "end_line": 541,
-        "url": "/code/pallets/lending/src/views.rs#L513-L541",
+        "line": 515,
+        "end_line": 543,
+        "url": "/code/pallets/lending/src/views.rs#L515-L543",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2208,9 +2212,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_long",
         "path": "pallets/lending/src/views.rs",
-        "line": 491,
-        "end_line": 507,
-        "url": "/code/pallets/lending/src/views.rs#L491-L507",
+        "line": 493,
+        "end_line": 509,
+        "url": "/code/pallets/lending/src/views.rs#L493-L509",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2237,9 +2241,9 @@
         "container": "LendingRuntimeApi",
         "name": "quote_open_short",
         "path": "pallets/lending/src/views.rs",
-        "line": 604,
-        "end_line": 630,
-        "url": "/code/pallets/lending/src/views.rs#L604-L630",
+        "line": 606,
+        "end_line": 632,
+        "url": "/code/pallets/lending/src/views.rs#L606-L632",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2266,9 +2270,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_tao_for_alpha",
         "path": "runtime/src/lib.rs",
-        "line": 3409,
-        "end_line": 3437,
-        "url": "/code/runtime/src/lib.rs#L3409-L3437",
+        "line": 3437,
+        "end_line": 3465,
+        "url": "/code/runtime/src/lib.rs#L3437-L3465",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2295,9 +2299,9 @@
         "container": "SwapRuntimeApi",
         "name": "sim_swap_alpha_for_tao",
         "path": "runtime/src/lib.rs",
-        "line": 3439,
-        "end_line": 3467,
-        "url": "/code/runtime/src/lib.rs#L3439-L3467",
+        "line": 3467,
+        "end_line": 3495,
+        "url": "/code/runtime/src/lib.rs#L3467-L3495",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2322,8 +2326,8 @@
         "container": "SubtensorModule",
         "name": "RevealPeriodEpochs",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3530,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3530",
+        "line": 3649,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3649",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -2376,9 +2380,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_owed",
         "path": "runtime/src/lib.rs",
-        "line": 3148,
-        "end_line": 3150,
-        "url": "/code/runtime/src/lib.rs#L3148-L3150",
+        "line": 3155,
+        "end_line": 3157,
+        "url": "/code/runtime/src/lib.rs#L3155-L3157",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2441,9 +2445,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_root_basket_total_nav",
         "path": "runtime/src/lib.rs",
-        "line": 3160,
-        "end_line": 3162,
-        "url": "/code/runtime/src/lib.rs#L3160-L3162",
+        "line": 3167,
+        "end_line": 3169,
+        "url": "/code/runtime/src/lib.rs#L3167-L3169",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2464,8 +2468,8 @@
         "container": "SubtensorModule",
         "name": "BasketRate",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3857,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3857",
+        "line": 3976,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3976",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2511,8 +2515,8 @@
         "container": "SubtensorModule",
         "name": "Services",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3405,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3405",
+        "line": 3488,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3488",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2520,8 +2524,8 @@
         "container": "SubtensorModule",
         "name": "SubnetOwnerHotkey",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2916,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2916",
+        "line": 2999,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2999",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2529,8 +2533,8 @@
         "container": "SubtensorModule",
         "name": "SubnetOwner",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2911,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2911",
+        "line": 2994,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2994",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2538,8 +2542,8 @@
         "container": "SubtensorModule",
         "name": "Owner",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 1857,
-        "url": "/code/pallets/subtensor/src/lib.rs#L1857",
+        "line": 1898,
+        "url": "/code/pallets/subtensor/src/lib.rs#L1898",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -2547,7 +2551,7 @@
   {
     "name": "short_position",
     "summary": "The short a coldkey holds on a subnet, or None.",
-    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `kind` is `lift` (the alpha it\nsold was lifted out of the pool with `lifted_tao` of TAO, which custody holds\nfor the pool and every end returns) or `mint` (the alpha was minted).\n`amount_alpha` is the alpha the short owes. `proceeds_tao` (the TAO its sale\npaid) and `collateral_tao` are locked in the `custody` account; interest is\ntaken from the collateral, so it falls. The interest is burned as TAO; it does\nnot touch the pool and does not lower `amount_alpha`. `debt_value_tao` is the\nalpha owed at the spot price now. `rate_bps` is its yearly rate now, in bps.\n`opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers. The next\ninterest charge is at a random block, at the latest `charge_by`; no one knows\nthe block ahead of time. The chain does not end the short before `ends_from`.\nFrom that block to `ends_by`, at a random block, the chain closes the short in\nfull with no price bound, if the locked TAO can pay for the whole buy-back. If\nit cannot, the short stays open and `overdue` is true: the short then pays the\nhighest rate, and the chain tries the close again at each interest charge, until\nthe close goes through or the short defaults.",
+    "description": "The short a coldkey holds on a subnet, or None.\n\nA coldkey holds at most one short on a subnet. `kind` is `lift` (the alpha it\nsold was lifted out of the pool with `lifted_tao` of TAO, which custody holds\nfor the pool and every end returns) or `mint` (the alpha was minted).\n`amount_alpha` is the alpha the short owes. `proceeds_tao` (the TAO its sale\npaid) and `collateral_tao` are locked in the `custody` account; interest is\ntaken from the collateral, so it falls. The interest is burned as TAO; it does\nnot touch the pool and does not lower `amount_alpha`. `debt_value_tao` is the\nalpha owed at the spot price now. `rate_bps` is its yearly rate now, in bps.\n`opened_at`, `charge_by`, `ends_from` and `ends_by` are block numbers. The next\ninterest charge is at a random block, at the latest `charge_by`; no one knows\nthe block ahead of time. The chain does not end the short before `ends_from`.\nFrom that block to `ends_by`, at a random block, the chain closes the short in\nfull with no price bound, if the locked TAO can pay for the whole buy-back. If\nit cannot, the short is force-settled in that same block as a default: interest\nis charged, the locked TAO buys back what it can, the rest of the alpha is\nwritten off, and the position is removed.",
     "params": {
       "netuid": "integer",
       "coldkey_ss58": "string"
@@ -2566,9 +2570,9 @@
         "container": "LendingRuntimeApi",
         "name": "position",
         "path": "runtime/src/lib.rs",
-        "line": 3302,
-        "end_line": 3307,
-        "url": "/code/runtime/src/lib.rs#L3302-L3307",
+        "line": 3330,
+        "end_line": 3335,
+        "url": "/code/runtime/src/lib.rs#L3330-L3335",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -2593,9 +2597,9 @@
         "container": "LendingRuntimeApi",
         "name": "positions_of",
         "path": "pallets/lending/src/views.rs",
-        "line": 410,
-        "end_line": 416,
-        "url": "/code/pallets/lending/src/views.rs#L410-L416",
+        "line": 412,
+        "end_line": 418,
+        "url": "/code/pallets/lending/src/views.rs#L412-L418",
         "raw_url": "/code/raw/pallets/lending/src/views.rs"
       }
     ]
@@ -2817,8 +2821,8 @@
         "container": "SubtensorModule",
         "name": "StakingHotkeys",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2260,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2260",
+        "line": 2343,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2343",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -2843,8 +2847,8 @@
         "container": "SubtensorModule",
         "name": "Tempo",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2707,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2707",
+        "line": 2790,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2790",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2852,8 +2856,8 @@
         "container": "SubtensorModule",
         "name": "Burn",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3060,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3060",
+        "line": 3143,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3143",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2861,8 +2865,8 @@
         "container": "SubtensorModule",
         "name": "SubnetworkN",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2766,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2766",
+        "line": 2849,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2849",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2870,8 +2874,8 @@
         "container": "SubtensorModule",
         "name": "SubnetEmissionEnabled",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2163,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2163",
+        "line": 2246,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2246",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -2896,8 +2900,8 @@
         "container": "SubtensorModule",
         "name": "Uids",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3263,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3263",
+        "line": 3346,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3346",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -2922,8 +2926,8 @@
         "container": "SubtensorModule",
         "name": "HotkeyLock",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2405,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2405",
+        "line": 2488,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2488",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2931,8 +2935,8 @@
         "container": "SubtensorModule",
         "name": "DecayingHotkeyLock",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2417,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2417",
+        "line": 2500,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2500",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2940,8 +2944,8 @@
         "container": "SubtensorModule",
         "name": "SubnetOwnerHotkey",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2916,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2916",
+        "line": 2999,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2999",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2949,8 +2953,8 @@
         "container": "SubtensorModule",
         "name": "SubnetAlphaOut",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2251,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2251",
+        "line": 2334,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2334",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2958,8 +2962,8 @@
         "container": "SubtensorModule",
         "name": "SubnetProtocolAlpha",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2255,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2255",
+        "line": 2338,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2338",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2972,8 +2976,8 @@
         "container": "SubtensorModule",
         "name": "UnlockRate",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2463,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2463",
+        "line": 2546,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2546",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2981,8 +2985,8 @@
         "container": "SubtensorModule",
         "name": "MaturityRate",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2459,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2459",
+        "line": 2542,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2542",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -2990,8 +2994,8 @@
         "container": "SubtensorModule",
         "name": "NetworkRegisteredAt",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2812,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2812",
+        "line": 2895,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2895",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3016,8 +3020,8 @@
         "container": "SubtensorModule",
         "name": "SubnetEmissionEnabled",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2163,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2163",
+        "line": 2246,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2246",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3042,8 +3046,8 @@
         "container": "SubtensorModule",
         "name": "LastRateLimitedBlock",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2685,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2685",
+        "line": 2768,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2768",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3051,8 +3055,8 @@
         "container": "SubtensorModule",
         "name": "SubnetUidToLeaseId",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4011,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4011",
+        "line": 4130,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4130",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3060,9 +3064,9 @@
         "container": "SubnetInfoRuntimeApi",
         "name": "get_subnet_emission_weights_v2",
         "path": "runtime/src/lib.rs",
-        "line": 3090,
-        "end_line": 3092,
-        "url": "/code/runtime/src/lib.rs#L3090-L3092",
+        "line": 3097,
+        "end_line": 3099,
+        "url": "/code/runtime/src/lib.rs#L3097-L3099",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3087,8 +3091,8 @@
         "container": "SubtensorModule",
         "name": "SubnetGammaEmissionWhitelisted",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4381,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4381",
+        "line": 4500,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4500",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3140,8 +3144,8 @@
         "container": "SubtensorModule",
         "name": "SubnetIdentitiesV3",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3422,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3422",
+        "line": 3505,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3505",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3162,8 +3166,8 @@
         "container": "SubtensorModule",
         "name": "SubnetIdentitiesV3",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3422,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3422",
+        "line": 3505,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3505",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3184,9 +3188,9 @@
         "container": "SubnetRegistrationRuntimeApi",
         "name": "get_network_registration_cost",
         "path": "runtime/src/lib.rs",
-        "line": 3131,
-        "end_line": 3133,
-        "url": "/code/runtime/src/lib.rs#L3131-L3133",
+        "line": 3138,
+        "end_line": 3140,
+        "url": "/code/runtime/src/lib.rs#L3138-L3140",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3211,8 +3215,8 @@
         "container": "SubtensorModule",
         "name": "NetworkRegisteredAt",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2812,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2812",
+        "line": 2895,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2895",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3246,8 +3250,8 @@
         "container": "SubtensorModule",
         "name": "SubnetState",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2778,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2778",
+        "line": 2861,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2861",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3268,8 +3272,8 @@
         "container": "SubtensorModule",
         "name": "SubnetState",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2778,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2778",
+        "line": 2861,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2861",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3277,8 +3281,8 @@
         "container": "SubtensorModule",
         "name": "NetworksAdded",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2770,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2770",
+        "line": 2853,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2853",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3286,8 +3290,8 @@
         "container": "SubtensorModule",
         "name": "DissolveCleanupQueue",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3161,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3161",
+        "line": 3244,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3244",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3295,8 +3299,8 @@
         "container": "SubtensorModule",
         "name": "CurrentDissolveCleanupStatus",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3165,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3165",
+        "line": 3248,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3248",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3317,8 +3321,8 @@
         "container": "SubtensorModule",
         "name": "SubnetEmaTaoFlow",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2482,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2482",
+        "line": 2565,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2565",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3339,8 +3343,8 @@
         "container": "SubtensorModule",
         "name": "Tempo",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2707,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2707",
+        "line": 2790,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2790",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3348,8 +3352,8 @@
         "container": "SubtensorModule",
         "name": "Burn",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3060,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3060",
+        "line": 3143,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3143",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3357,8 +3361,8 @@
         "container": "SubtensorModule",
         "name": "SubnetworkN",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2766,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2766",
+        "line": 2849,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2849",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3366,8 +3370,8 @@
         "container": "SubtensorModule",
         "name": "SubnetEmissionEnabled",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2163,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2163",
+        "line": 2246,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2246",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3388,8 +3392,8 @@
         "container": "SubtensorModule",
         "name": "TaoUsdPriceOracle",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4386,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4386",
+        "line": 4505,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4505",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3397,8 +3401,8 @@
         "container": "SubtensorModule",
         "name": "TaoUsdPrice",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 4390,
-        "url": "/code/pallets/subtensor/src/lib.rs#L4390",
+        "line": 4509,
+        "url": "/code/pallets/subtensor/src/lib.rs#L4509",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3425,8 +3429,8 @@
         "container": "SubtensorModule",
         "name": "TimelockedWeightCommits",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3478,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3478",
+        "line": 3597,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3597",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3458,8 +3462,8 @@
         "container": "SubtensorModule",
         "name": "TokenSymbol",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2472,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2472",
+        "line": 2555,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2555",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3484,8 +3488,8 @@
         "container": "SubtensorModule",
         "name": "TotalAlphaStaked",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 2307,
-        "url": "/code/pallets/subtensor/src/lib.rs#L2307",
+        "line": 2390,
+        "url": "/code/pallets/subtensor/src/lib.rs#L2390",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3506,8 +3510,8 @@
         "container": "SubtensorModule",
         "name": "TxRateLimit",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3118,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3118",
+        "line": 3201,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3201",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3534,8 +3538,8 @@
         "container": "SubtensorModule",
         "name": "Uids",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3263,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3263",
+        "line": 3346,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3346",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3587,9 +3591,9 @@
         "container": "BetaBasketRuntimeApi",
         "name": "get_validator_basket_nav",
         "path": "runtime/src/lib.rs",
-        "line": 3154,
-        "end_line": 3156,
-        "url": "/code/runtime/src/lib.rs#L3154-L3156",
+        "line": 3161,
+        "end_line": 3163,
+        "url": "/code/runtime/src/lib.rs#L3161-L3163",
         "raw_url": "/code/raw/runtime/src/lib.rs"
       }
     ]
@@ -3614,8 +3618,8 @@
         "container": "SubtensorModule",
         "name": "BasketRate",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3857,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3857",
+        "line": 3976,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3976",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       },
       {
@@ -3652,8 +3656,8 @@
         "container": "SubtensorModule",
         "name": "Weights",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3330,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3330",
+        "line": 3413,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3413",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]
@@ -3678,8 +3682,8 @@
         "container": "SubtensorModule",
         "name": "WeightsSetRateLimit",
         "path": "pallets/subtensor/src/lib.rs",
-        "line": 3025,
-        "url": "/code/pallets/subtensor/src/lib.rs#L3025",
+        "line": 3108,
+        "url": "/code/pallets/subtensor/src/lib.rs#L3108",
         "raw_url": "/code/raw/pallets/subtensor/src/lib.rs"
       }
     ]

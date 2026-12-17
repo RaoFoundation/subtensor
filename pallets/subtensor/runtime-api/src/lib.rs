@@ -112,6 +112,17 @@ sp_api::decl_runtime_apis! {
         fn get_proxy_filters(proxy_types: Option<Vec<u8>>) -> Vec<ProxyFilterInfo>;
     }
 
+    /// Burn/recycle TAO accounting: cumulative totals, last-block rates, and the
+    /// global TAO removal mode (`0` = Burn, `1` = Recycle).
+    pub trait TaoRemovalRuntimeApi {
+        fn get_total_tao_burned() -> TaoBalance;
+        fn get_total_tao_recycled() -> TaoBalance;
+        fn get_tao_burned_last_block() -> TaoBalance;
+        fn get_tao_recycled_last_block() -> TaoBalance;
+        /// `0` = Burn (default), `1` = Recycle.
+        fn get_tao_removal_mode() -> u8;
+    }
+
     pub trait BetaBasketRuntimeApi {
         /// Total TAO a coldkey would realize by redeeming all its root beta baskets (marked).
         fn get_root_basket_owed(coldkey: AccountId32) -> TaoBalance;

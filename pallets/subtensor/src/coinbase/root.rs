@@ -219,7 +219,7 @@ impl<T: Config> Pallet<T> {
         // deposit, so an underfunded caller fails here before any mutation.
         let burn_cost: TaoBalance = Self::get_burn(NetUid::ROOT);
         if !burn_cost.is_zero() {
-            Self::recycle_tao(&coldkey, burn_cost.into())?;
+            Self::recycle_or_burn_tao(&coldkey, burn_cost.into())?;
             Self::increase_rao_recycled(NetUid::ROOT, burn_cost);
         }
         Self::bump_registration_price_after_registration(NetUid::ROOT);

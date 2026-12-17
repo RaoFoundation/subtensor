@@ -9,7 +9,7 @@ that dispatches any registry read).
 
 from typing import Any, Optional
 from .balance import Balance
-from .metagraph import Metagraph, NeuronCommitment
+from .metagraph import CommitmentEncoding, Metagraph, NeuronCommitment
 from .reads.delegation import DelegateInfo, DelegatedStake
 from .reads.identity import ChannelCommitment, Commitment
 from .reads.neurons import Neuron
@@ -186,9 +186,8 @@ class Epochs(_ReadNamespace):
     async def blocks_since_last_step(self, netuid: Optional[int] = None, *, block: Optional[int] = None) -> int:
         """Blocks since the subnet's last epoch step ran."""
 
-    async def blocks_since_last_update(self, netuid: int, uid: int, *, block: Optional[int] = None) -> Optional[int]:
-        """Blocks since a neuron last set or committed weights on a subnet
-        (mechanism 0), or None.
+    async def blocks_since_last_update(self, netuid: int, uid: int, mechid: int = 0, *, block: Optional[int] = None) -> Optional[int]:
+        """Blocks since a neuron last set or committed weights on a subnet mechanism, or None.
 
         On commit-reveal subnets LastUpdate is bumped at commit time, not when
         the weights are revealed and applied. None means the subnet has no
@@ -330,7 +329,7 @@ class Identity(_ReadNamespace):
     async def commitment(self, netuid: int, hotkey_ss58: str, *, block: Optional[int] = None) -> Optional[Commitment]:
         """The commitment a hotkey has published on a subnet, or None."""
 
-    async def commitments(self, netuid: int, *, block: Optional[int] = None) -> list[dict]:
+    async def commitments(self, netuid: int, revealed_encoding: str = 'raw', *, block: Optional[int] = None) -> list[dict]:
         """Every commitment on a subnet, newest first: hotkey, uid, content, block, age, reveal state.
 
         One row per hotkey that has (or had) a commitment — including sealed
@@ -409,11 +408,13 @@ class Lending(_ReadNamespace):
           `X_short × root_proportion` (default `X_short = 2`).
         - `long_staker_yield_bps`: the long-side yearly yield, in bps:
           `X_long × root_proportion` (default `X_long = 2`).
-        - Shorts: `short_base_rate_bps` (the yearly rate of a short before its
-          utilisation), `short_alpha_owed` (the alpha the open shorts owe),
-          `short_proceeds_tao` (the TAO their sales paid), `short_room_tao` (the most
-          proceeds one more short can add under the cap) and `residual_alpha`
-          (minted alpha that defaulted shorts did not buy back).
+        - Shorts: `short_base_rate_bps` (the yearly util-scaled short rate before
+          per-position stretch: floor base scaled linearly by open-interest
+          utilisation of the short cap up to `rate_cap_bps`), `short_alpha_owed`
+          (the alpha the open shorts owe), `short_proceeds_tao` (the TAO their sales
+          paid), `short_room_tao` (the most proceeds one more short can add under the
+          cap) and `residual_alpha` (minted alpha that defaulted shorts did not buy
+          back).
         - Longs: `long_base_rate_bps`, `long_borrowed_tao` (the TAO the open longs
           borrowed) and `long_room_tao` (the most TAO one more long can borrow under
           the cap).
@@ -570,9 +571,9 @@ class Lending(_ReadNamespace):
         the block ahead of time. The chain does not end the short before `ends_from`.
         From that block to `ends_by`, at a random block, the chain closes the short in
         full with no price bound, if the locked TAO can pay for the whole buy-back. If
-        it cannot, the short stays open and `overdue` is true: the short then pays the
-        highest rate, and the chain tries the close again at each interest charge, until
-        the close goes through or the short defaults.
+        it cannot, the short is force-settled in that same block as a default: interest
+        is charged, the locked TAO buys back what it can, the rest of the alpha is
+        written off, and the position is removed.
         """
 
     async def short_positions(self, coldkey_ss58: str, *, block: Optional[int] = None) -> list[dict]:
@@ -887,16 +888,18 @@ class Subnets(_ReadNamespace):
     async def commit_reveal_enabled(self, netuid: int, block: Optional[int] = None) -> bool:
         """Whether commit-reveal weights are enabled on a subnet."""
 
-    async def metagraph(self, netuid: int, block: Optional[int] = None, *, commitments: bool = True) -> Optional[Metagraph]:
+    async def metagraph(self, netuid: int, block: Optional[int] = None, *, commitments: bool = True, revealed_encoding: CommitmentEncoding = 'raw') -> Optional[Metagraph]:
         """The typed metagraph for a subnet, or None when it does not exist.
 
         Every neuron with stakes, scores, axon endpoint, identity, and (unless
         ``commitments=False``) its on-chain commitment with timelock/decryption
         status. See :class:`Metagraph`. (This shadows the registry's raw
         ``metagraph`` read, which stays reachable via ``client.read("metagraph")``.)
+        Set ``revealed_encoding="scale"`` only for known legacy SCALE payloads;
+        the default preserves raw revealed plaintext.
         """
 
-    async def commitments(self, netuid: int, block: Optional[int] = None) -> dict[str, NeuronCommitment]:
+    async def commitments(self, netuid: int, block: Optional[int] = None, *, revealed_encoding: CommitmentEncoding = 'raw') -> dict[str, NeuronCommitment]:
         """Every commitment on a subnet, keyed by hotkey, newest first.
 
         The bulk view a subnet owner polls: each entry carries the hotkey, its
@@ -905,6 +908,8 @@ class Subnets(_ReadNamespace):
         ``.age_blocks``), and its reveal state (``.is_revealed`` / ``.status``
         / ``.reveals_at``), plus the chain-decrypted history (``.revealed``).
         Much cheaper than ``metagraph()`` when commitments are all you need.
+        Set ``revealed_encoding="scale"`` only for known legacy SCALE payloads;
+        the default preserves raw revealed plaintext.
         """
 
     async def info(self, netuid: int, block: Optional[int] = None) -> SubnetInfo:

@@ -315,15 +315,6 @@ fn sink_short<T: Config>(netuid: NetUid) {
     );
 }
 
-/// Makes the short of `who` on `netuid` overdue, as an expiry the chain could not close
-/// leaves it: flagged, and with no scheduled end.
-fn make_overdue<T: Config>(netuid: NetUid, who: &T::AccountId) {
-    let mut pos = Positions::<T>::get(netuid, who).expect("the short is open");
-    pos.overdue = true;
-    Positions::<T>::insert(netuid, who, pos);
-    Pallet::<T>::unschedule_end(Side::Short, netuid, who, pos.opened_at);
-}
-
 /// Stores a short of `who` on `netuid` with its custody funded and its index entries, without
 /// a pool: what the re-key of a coldkey swap moves.
 fn insert_position<T: Config>(who: &T::AccountId, netuid: NetUid) {
@@ -413,6 +404,42 @@ mod benchmarks {
         );
 
         assert!(Positions::<T>::contains_key(netuid, &caller));
+    }
+
+    /// `open_short` with the collateral locked out of the caller's root stake on a hotkey
+    /// the caller owns, on a holder list one short of full.
+    #[benchmark]
+    fn open_short_with_root_stake() {
+        let netuid = NetUid::from(1);
+        setup_market::<T>(netuid);
+        let caller = holder::<T>(0);
+        let hotkey = long_hotkey::<T>();
+        pallet_subtensor::Pallet::<T>::create_account_if_non_existent(&caller, &hotkey)
+            .expect("the benchmark hotkey is created");
+        pallet_subtensor::Pallet::<T>::increase_stake_for_hotkey_and_coldkey_on_subnet(
+            &hotkey,
+            &caller,
+            NetUid::ROOT,
+            AlphaBalance::from(SHORT_COLLATERAL),
+        );
+        let held: Vec<(Side, NetUid)> = (2..=T::MaxPositionsPerHolder::get().saturating_sub(1))
+            .map(|raw| (Side::Short, NetUid::from(raw as u16)))
+            .collect();
+        HolderPositions::<T>::insert(&caller, BoundedVec::truncate_from(held));
+
+        #[extrinsic_call]
+        _(
+            RawOrigin::Signed(caller.clone()),
+            netuid,
+            SHORT_Q,
+            SHORT_COLLATERAL,
+            0,
+            hotkey,
+        );
+
+        assert!(crate::ShortRootCollateral::<T>::contains_key(
+            netuid, &caller
+        ));
     }
 
     #[benchmark]
@@ -673,17 +700,12 @@ mod benchmarks {
         assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
-    /// `n` scheduled charges of overdue shorts in one block, each of them the costliest
-    /// kind that does not default: the charge burns its interest at the rate cap, the short
-    /// is stored and scheduled again, and then the chain's full close of it goes through:
-    /// all of `q` bought back and burned, the rest of custody refunded. A charge that
-    /// defaults is [`charge_due`]. Each short is on a subnet of its own.
+    /// Kept for the `WeightInfo` surface after the overdue path was removed. Measures the
+    /// same work as a non-defaulting [`charge_due`]: a scheduled charge that burns interest
+    /// and is scheduled again. Each short is on a subnet of its own.
     #[benchmark]
     fn charge_due_overdue(n: Linear<1, MAX_BENCHED_CHARGES>) {
-        let holders = open_shorts_on_own_subnets::<T>(n);
-        for (index, who) in (0u32..).zip(&holders) {
-            make_overdue::<T>(subnet_of(index), who);
-        }
+        open_shorts_on_own_subnets::<T>(n);
         let now = advance_to_charges::<T>();
         let collected;
 
@@ -693,7 +715,7 @@ mod benchmarks {
         }
 
         assert_eq!((collected.charges, collected.defaults), (n, 0));
-        assert_eq!(TotalPositions::<T>::get(), 0);
+        assert_eq!(TotalPositions::<T>::get(), n);
     }
 
     /// `n` scheduled charges of longs in one block, each of which sells collateral into the
@@ -753,11 +775,11 @@ mod benchmarks {
     }
 
     /// `n` expiries in one block, each of a short the chain cannot close in full: the close
-    /// is tried and rolled back, the interest is burned and the short becomes overdue.
-    /// Each short is on a subnet of its own.
+    /// is tried and rolled back, interest is burned, and the short is force-settled as a
+    /// default in the same block. Each short is on a subnet of its own.
     #[benchmark]
     fn expire_shorts_underwater(n: Linear<1, MAX_BENCHED_EXPIRIES>) {
-        let holders = open_shorts_on_own_subnets::<T>(n);
+        open_shorts_on_own_subnets::<T>(n);
         for index in 0..n {
             sink_short::<T>(subnet_of(index));
         }
@@ -770,11 +792,7 @@ mod benchmarks {
         }
 
         assert_eq!(taken.shorts, n);
-        assert_eq!(TotalPositions::<T>::get(), n);
-        for (index, who) in (0u32..).zip(&holders) {
-            let pos = Positions::<T>::get(subnet_of(index), who).expect("the short is open");
-            assert!(pos.overdue && pos.collateral > 0);
-        }
+        assert_eq!(TotalPositions::<T>::get(), 0);
     }
 
     /// `n` expiries of longs in one block. Each sells collateral for the interest of its

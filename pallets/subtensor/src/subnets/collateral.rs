@@ -159,7 +159,9 @@ impl<T: Config> Pallet<T> {
     ) -> AlphaBalance {
         let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid);
         let collateral = Self::get_miner_collateral_locked(netuid, hotkey, coldkey);
-        let position_free = stake.saturating_sub(collateral);
+        let position_free = stake
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_pair(coldkey, hotkey, netuid));
         position_free.min(Self::available_to_unstake(coldkey, netuid))
     }
 
@@ -176,7 +178,9 @@ impl<T: Config> Pallet<T> {
     ) -> Result<(), Error<T>> {
         let stake = Self::get_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid);
         let collateral = Self::get_miner_collateral_locked(netuid, hotkey, coldkey);
-        let removable = stake.saturating_sub(collateral);
+        let removable = stake
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_pair(coldkey, hotkey, netuid));
         ensure!(amount <= removable, Error::<T>::StakeUnavailable);
         Ok(())
     }
@@ -200,7 +204,9 @@ impl<T: Config> Pallet<T> {
     ) -> Result<(), Error<T>> {
         let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
         let collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid);
-        let transferable = total.saturating_sub(collateral);
+        let transferable = total
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_coldkey(coldkey, netuid));
         ensure!(amount <= transferable, Error::<T>::StakeUnavailable);
         Ok(())
     }

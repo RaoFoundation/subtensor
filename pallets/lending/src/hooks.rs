@@ -2,13 +2,14 @@
 //! of positions at a coldkey swap, the settlement of a dissolved subnet's positions, and
 //! seeding dissolve-settle averages when a subnet starts trading.
 
+use alloc::collections::BTreeMap;
 use frame_support::{pallet_prelude::Weight, traits::Get};
 use pallet_subtensor::{DestinationHoldsLendingPositions, LendingInterface};
 use subtensor_runtime_common::NetUid;
 
 use crate::{
-    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions, WeightInfo,
-    types::Side,
+    BuyLongPositions, Config, Event, HolderPositions, LongPositions, Pallet, Positions,
+    RootStakeLockedTotal, ShortRootCollateral, WeightInfo, types::Side,
 };
 
 impl<T: Config> Pallet<T> {
@@ -52,7 +53,10 @@ impl<T: Config> Pallet<T> {
                     let from = Self::custody_of(old, netuid, pos.opened_at);
                     let to = Self::custody_of(new, netuid, pos.opened_at);
                     Self::sweep(&from, &to);
-                    Self::write_down_books(netuid, &mut pos, &to);
+                    // The swap moves the root stake under a lock to `new` on the same
+                    // hotkey; the lock follows.
+                    Self::rekey_root_collateral(netuid, old, new);
+                    Self::write_down_books(netuid, new, &mut pos, &to);
                     Positions::<T>::insert(netuid, new, pos);
                     (pos.charge_by, pos.opened_at)
                 }
@@ -143,17 +147,51 @@ impl<T: Config> LendingInterface<T::AccountId> for Pallet<T> {
     }
 
     /// One read of the holder's list of positions, at most `MaxPositionsPerHolder`
-    /// entries, and one read for each long on it. A holder with no position costs the
+    /// entries, and one read for each position on it. A holder with no position costs the
     /// one read.
     fn uses_staking_hotkey(coldkey: &T::AccountId, hotkey: &T::AccountId) -> bool {
         HolderPositions::<T>::get(coldkey)
             .into_iter()
             .any(|(side, netuid)| match side {
-                Side::Short => false,
+                Side::Short => ShortRootCollateral::<T>::get(netuid, coldkey)
+                    .is_some_and(|lock| lock.hotkey == *hotkey),
                 Side::Long => LongPositions::<T>::get(netuid, coldkey)
                     .is_some_and(|pos| pos.hotkey == *hotkey),
                 Side::BuyLong => BuyLongPositions::<T>::get(netuid, coldkey)
                     .is_some_and(|pos| pos.hotkey == *hotkey),
             })
+    }
+
+    fn alpha_held_per_subnet() -> (BTreeMap<NetUid, u128>, u64) {
+        let mut held = BTreeMap::<NetUid, u128>::new();
+        let mut reads = 2u64;
+        for (netuid, _, pos) in LongPositions::<T>::iter().chain(BuyLongPositions::<T>::iter()) {
+            reads = reads.saturating_add(1);
+            let entry = held.entry(netuid).or_default();
+            *entry = entry
+                .saturating_add(u128::from(pos.collateral))
+                .saturating_add(u128::from(pos.lifted_alpha));
+        }
+        (held, reads)
+    }
+
+    /// One read of [`RootStakeLockedTotal`].
+    fn root_stake_locked(coldkey: &T::AccountId, hotkey: &T::AccountId) -> u64 {
+        RootStakeLockedTotal::<T>::get(coldkey, hotkey)
+    }
+
+    /// The coldkey's entries of [`RootStakeLockedTotal`]: one per hotkey its shorts lock
+    /// stake on, so at most `MaxPositionsPerHolder`.
+    fn total_root_stake_locked(coldkey: &T::AccountId) -> u64 {
+        RootStakeLockedTotal::<T>::iter_prefix_values(coldkey)
+            .fold(0u64, |total, locked| total.saturating_add(locked))
+    }
+
+    fn on_hotkey_swap(
+        coldkey: &T::AccountId,
+        old_hotkey: &T::AccountId,
+        new_hotkey: &T::AccountId,
+    ) {
+        Self::swap_root_collateral_hotkey(coldkey, old_hotkey, new_hotkey);
     }
 }

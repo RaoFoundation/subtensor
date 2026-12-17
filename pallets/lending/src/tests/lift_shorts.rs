@@ -491,13 +491,21 @@ fn a_lift_funded_default_returns_its_lift_and_leaves_no_residual() {
                         tao_spent,
                         tao_to_pool,
                         residual_alpha,
+                        residual_burned,
                         ..
-                    } => Some((*alpha_bought, *tao_spent, *tao_to_pool, *residual_alpha)),
+                    } => Some((
+                        *alpha_bought,
+                        *tao_spent,
+                        *tao_to_pool,
+                        *residual_alpha,
+                        *residual_burned,
+                    )),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{events:?}"));
-            let (alpha_bought, tao_spent, tao_to_pool, residual_alpha) = defaulted;
+            let (alpha_bought, tao_spent, tao_to_pool, residual_alpha, residual_burned) = defaulted;
             assert_eq!(residual_alpha, 0);
+            assert_eq!(residual_burned, 0);
             if pump {
                 assert!(alpha_bought < Q, "{events:?}");
             } else {
@@ -588,7 +596,7 @@ fn the_migration_marks_every_old_short_minted_and_keeps_the_switch() {
         let key = Positions::<Test>::hashed_key_for(netuid, bob());
         unhashed::put_raw(
             &key,
-            &legacy_bytes(Q, 99 * RAO, COLLATERAL, 5, accrual, 1_799, true),
+            &legacy_bytes(Q, 99 * RAO, COLLATERAL, 5, accrual, 1_799, false),
         );
         StorageVersion::new(2).put::<Lending>();
         ShortFunding::<Test>::kill();
@@ -608,7 +616,6 @@ fn the_migration_marks_every_old_short_minted_and_keeps_the_switch() {
                 opened_at: 5,
                 accrual,
                 charge_by: 1_799,
-                overdue: true,
                 kind: ShortKind::Mint,
                 lifted_tao: 0,
                 interest_base: None,

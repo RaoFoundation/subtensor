@@ -802,7 +802,7 @@ pub(super) fn setup_null_epoch_benchmark<T: Config>(
         );
     }
 
-    let (stakes, _, _) = Subtensor::<T>::get_null_stake_weights_for_network(netuid);
+    let (stakes, _, _) = Subtensor::<T>::get_stake_weights_for_network(netuid);
     let winner = Subtensor::<T>::null_validator_winner(&stakes).unwrap() as u16;
     let winner_hotkey = ring(winner, 0);
     ValidatorPermit::<T>::insert(netuid, (0..n).map(|uid| uid == winner).collect::<Vec<_>>());

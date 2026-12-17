@@ -1098,6 +1098,12 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn sudo_set_tao_removal_mode() {
+        #[extrinsic_call]
+        _(RawOrigin::Root, pallet_subtensor::TaoRemovalMode::Recycle);
+    }
+
+    #[benchmark]
     fn sudo_set_ck_burn() {
         #[extrinsic_call]
         _(RawOrigin::Root, u64::MAX);

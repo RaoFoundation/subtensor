@@ -648,7 +648,8 @@ impl<T: Config> Pallet<T> {
     /// collateral is also subtracted here as a coldkey-wide residual; call sites
     /// that know the origin hotkey must additionally call
     /// `ensure_hotkey_covers_collateral` so the bond cannot be covered by free
-    /// stake on a sibling hotkey.
+    /// stake on a sibling hotkey. On root, the root stake that lending shorts lock
+    /// as collateral is taken off as well.
     pub fn stake_availability(
         coldkey: &T::AccountId,
         netuid: NetUid,
@@ -656,8 +657,34 @@ impl<T: Config> Pallet<T> {
         let total = Self::total_coldkey_alpha_on_subnet(coldkey, netuid);
         let locked = Self::get_current_locked(coldkey, netuid);
         let collateral = Self::total_miner_collateral_for_coldkey(coldkey, netuid);
-        let available = total.saturating_sub(locked).saturating_sub(collateral);
+        let available = total
+            .saturating_sub(locked)
+            .saturating_sub(collateral)
+            .saturating_sub(Self::lending_root_lock_for_coldkey(coldkey, netuid));
         (total, locked, available)
+    }
+
+    /// The root stake of `coldkey` that lending shorts lock, on root; zero elsewhere.
+    pub fn lending_root_lock_for_coldkey(coldkey: &T::AccountId, netuid: NetUid) -> AlphaBalance {
+        if netuid.is_root() {
+            AlphaBalance::from(T::Lending::total_root_stake_locked(coldkey))
+        } else {
+            AlphaBalance::ZERO
+        }
+    }
+
+    /// The root stake of `(coldkey, hotkey)` that lending shorts lock, on root; zero
+    /// elsewhere.
+    pub fn lending_root_lock_for_pair(
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        netuid: NetUid,
+    ) -> AlphaBalance {
+        if netuid.is_root() {
+            AlphaBalance::from(T::Lending::root_stake_locked(coldkey, hotkey))
+        } else {
+            AlphaBalance::ZERO
+        }
     }
 
     /// Alpha the coldkey can still unstake on this subnet right now.
@@ -694,7 +721,8 @@ impl<T: Config> Pallet<T> {
         );
 
         let lockable = Self::total_coldkey_alpha_on_subnet(coldkey, netuid)
-            .saturating_sub(Self::total_miner_collateral_for_coldkey(coldkey, netuid));
+            .saturating_sub(Self::total_miner_collateral_for_coldkey(coldkey, netuid))
+            .saturating_sub(Self::lending_root_lock_for_coldkey(coldkey, netuid));
         let now = Self::get_current_block_as_u64();
 
         let mut model = match Self::read_conviction_model(coldkey, netuid, now) {
@@ -1774,9 +1802,16 @@ impl<T: Config> Pallet<T> {
                 last_update: now,
             });
 
-        // Exclude both locked mass and bonded miner collateral from transferable free stake.
+        // Exclude locked mass, bonded miner collateral, and lending root-stake short
+        // collateral from transferable free stake (same set as stake_availability /
+        // do_lock_stake / ensure_transfer_respects_collateral). Omitting the short lock
+        // would treat short-locked root as free and leave the conviction lock behind
+        // while unlocked stake moves to the destination.
         let collateral = Self::total_miner_collateral_for_coldkey(origin_coldkey, netuid);
-        let unavailable = source_lock.locked_mass.saturating_add(collateral);
+        let unavailable = source_lock
+            .locked_mass
+            .saturating_add(collateral)
+            .saturating_add(Self::lending_root_lock_for_coldkey(origin_coldkey, netuid));
         let available_stake = total_alpha.saturating_sub(unavailable);
 
         // Reduce remaining_to_transfer by min(remaining_to_transfer, available stake)

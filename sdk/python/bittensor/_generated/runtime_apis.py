@@ -217,6 +217,13 @@ class SwapRuntimeApi:
 class TaggedTransactionQueue:
     validate_transaction = Method('TaggedTransactionQueue', 'validate_transaction')
 
+class TaoRemovalRuntimeApi:
+    get_total_tao_burned = Method('TaoRemovalRuntimeApi', 'get_total_tao_burned')
+    get_total_tao_recycled = Method('TaoRemovalRuntimeApi', 'get_total_tao_recycled')
+    get_tao_burned_last_block = Method('TaoRemovalRuntimeApi', 'get_tao_burned_last_block')
+    get_tao_recycled_last_block = Method('TaoRemovalRuntimeApi', 'get_tao_recycled_last_block')
+    get_tao_removal_mode = Method('TaoRemovalRuntimeApi', 'get_tao_removal_mode')
+
 class TransactionPaymentApi:
     query_info = Method('TransactionPaymentApi', 'query_info')
     query_fee_details = Method('TransactionPaymentApi', 'query_fee_details')
