@@ -21,6 +21,8 @@ const columns = [
   ['rank', 'Rank', ''],
   ['id', 'Subnet', ''],
   ['flow', 'Credited TAO', ''],
+  ['p', 'Moving price', 'TAO / alpha'],
+  ['effective', 'Emission price', 'TAO / alpha'],
   ['price', 'Current emission %', 'Price gate'],
   ['share', 'Proposed emission %', 'Flow gate'],
 ] as const;
@@ -29,20 +31,28 @@ type SortKey = (typeof columns)[number][0];
 const zero = labels.map(() => 0);
 const initialT = 50;
 
-function calculate(bonus: number[], temperature: number) {
+function matureFraction(i: number) {
+  const [pending, reserve] = replay.poolBalances[i];
+  return reserve > 0 ? Math.max(0, 1 - pending / reserve) : 0;
+}
+function calculate(bonus: number[], temperature: number, matureOnly: boolean) {
   const sorted = sample
     .map(([id, p, base, ...exposures], i) => ({
       id,
       p,
+      // Pending purchase TAO and the TAO reserve at the same block, in TAO.
+      effective: matureOnly ? p * matureFraction(i) : p,
       flow: base + exposures.reduce((v, x, j) => v + (x * bonus[j]) / 100, 0),
       price: priceWeights[i] / priceTotal,
     }))
     .sort((a, b) => b.flow - a.flow || a.id - b.id);
-  const weighted = sorted.map((r, i) => r.p / (1 + Math.exp((i + 1 - midpoint) / temperature)));
+  const weighted = sorted.map(
+    (r, i) => r.effective / (1 + Math.exp((i + 1 - midpoint) / temperature)),
+  );
   const total = sum(weighted);
   return sorted.map((r, i) => ({...r, rank: i + 1, share: weighted[i] / total}));
 }
-const baseline = calculate(zero, initialT);
+const baseline = calculate(zero, initialT, true);
 const original = new Map(baseline.map((r) => [r.id, r]));
 export function FlowGate() {
   const [subnet, setSubnet] = useState(baseline[midpoint - 1].id);
@@ -59,7 +69,8 @@ export function FlowGate() {
     expand(true);
     if (tableBox.current) tableBox.current.scrollTop = 0;
   }
-  const rows = calculate(bonus, temperature);
+  const [matureOnly, setMatureOnly] = useState(true);
+  const rows = calculate(bonus, temperature, matureOnly);
   const current = rows.find((r) => r.id === subnet)!;
   const rank = current.rank;
   const select = (position: number) => setSubnet(rows[position - 1].id);
@@ -116,25 +127,22 @@ export function FlowGate() {
           </div>
         </div>
       </div>
-      <div className={s.bonuses}>
-        {labels.map((label, i) => (
-          <label key={label}>
-            <span>
-              {label} <strong>+{bonus[i]}%</strong>
-            </span>
-            <input
-              type='range'
-              aria-label={label}
-              min={0}
-              max={100}
-              step={1}
-              value={bonus[i]}
-              onChange={(e) =>
-                setBonus(bonus.map((v, j) => (i === j ? Number(e.target.value) : v)))
-              }
-            />
-          </label>
-        ))}
+      <div className={s.adjustment}>
+        <label>
+          <input
+            type='checkbox'
+            checked={matureOnly}
+            onChange={(e) => setMatureOnly(e.target.checked)}
+          />{' '}
+          Use mature-only price
+        </label>
+        <div>SN{current.id} · TAO per alpha</div>
+        <div>
+          Moving price <strong>{current.p.toFixed(6)}</strong>
+        </div>
+        <div>
+          Emission price <strong>{current.effective.toFixed(6)}</strong>
+        </div>
       </div>
       <div className={s.examples}>
         <button
@@ -145,7 +153,7 @@ export function FlowGate() {
             setSubnet(132);
           }}
         >
-          Try a burn bonus
+          Try a burn bonus (+50%)
         </button>
         <button
           type='button'
@@ -155,12 +163,13 @@ export function FlowGate() {
             setSubnet(9);
           }}
         >
-          Try a perpetual lock bonus
+          Try a perpetual lock bonus (+50%)
         </button>
         <button
           type='button'
           onClick={() => {
             setBonus(zero);
+            setMatureOnly(true);
             setTemperature(initialT);
           }}
         >
@@ -216,13 +225,13 @@ export function FlowGate() {
         </div>
       </div>
       <p className={s.comparison}>
-        SN{current.id} · Rank {before.rank} → {rank} · Flow gate share {pct(before.share)} →{' '}
-        {pct(current.share)}
+        Initial → selected · SN{current.id} · Rank {before.rank} → {rank} · Flow gate share{' '}
+        {pct(before.share)} → {pct(current.share)}
       </p>
       <p>
         Across {count} subnets, {rescored} change credited flow and {changed} change rank compared
-        with zero bonuses and T = {initialT}. A bonus changes the gate only when it changes the
-        order. Temperature changes the curve while keeping the order fixed.
+        with the initial settings. A bonus changes the gate only when it changes the order.
+        Temperature changes the curve while keeping the order fixed.
       </p>
       <div className={s.tableBox} ref={tableBox}>
         <table>
@@ -261,6 +270,8 @@ export function FlowGate() {
                   </button>
                 </th>
                 <td>{r.flow.toFixed(1)}</td>
+                <td>{r.p.toFixed(6)}</td>
+                <td>{r.effective.toFixed(6)}</td>
                 <td>{pct(r.price)}</td>
                 <td>{pct(r.share)}</td>
               </tr>
@@ -281,10 +292,12 @@ export function FlowGate() {
           simulated flow gate centered at rank 48. Each column sums to 100% before rounding.
         </p>
         <p>
-          Each slider simulates a root setting held for the entire period. A 10% bonus adds 10
-          credited TAO per 100 eligible TAO. Gamma purchases and eligible burns share a setting.
-          Gamma minted from stake counts once through its burn. The illustration follows the
-          proposal’s 30-day maturity and 60-day decay constants and leaves the price discount off.
+          The examples hold each bonus constant throughout the period. A 10% bonus adds 10 credited
+          TAO per 100 eligible TAO. Gamma purchases and eligible burns share a setting. Gamma minted
+          from stake counts once through its burn. The illustration follows the proposal’s 30-day
+          maturity and 60-day decay constants. The price switch discounts moving prices by the
+          estimated share of pool TAO still maturing from purchases, capped at 100%. It leaves the
+          flow ranking unchanged.
         </p>
         <p>
           We use recorded lock events, mode changes, short proceeds and covers. Reconstructed

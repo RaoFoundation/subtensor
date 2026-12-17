@@ -229,31 +229,27 @@
   }
 }
 
-.bonuses {
+.adjustment {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 32px;
-  border-top: 1px solid #ddd;
-  padding-top: 16px;
+  gap: 10px 18px;
+  border-block: 1px solid #ddd;
+  padding: 14px 0;
+  font-size: 13px;
 }
-.bonuses label {
-  display: grid;
-  gap: 5px;
+.adjustment input {
+  accent-color: #a12942;
+  vertical-align: middle;
 }
-.bonuses span {
-  display: flex;
-  justify-content: space-between;
-  gap: 5px;
-}
-.bonuses strong {
-  color: #a12942;
+.adjustment strong {
   font-weight: 500;
+  color: #a12942;
 }
-.bonuses input {
-  width: 100%;
-  accent-color: #bf3953;
-  cursor: pointer;
-  margin: 0;
+@media (max-width: 600px) {
+  .adjustment {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
 }
 .examples {
   display: flex;
@@ -267,11 +263,6 @@
   padding: 12px;
   color: #8a2439;
   margin: 0 0 12px;
-}
-@media (max-width: 600px) {
-  .bonuses {
-    grid-template-columns: 1fr;
-  }
 }
 
 .panel thead small {
@@ -325,4 +316,28 @@
   .tableBox th:first-child {
     width: 12%;
   }
+}
+.panel .tableBox table {
+  min-width: 690px;
+  table-layout: auto;
+  font-size: 13px;
+}
+.panel .tableBox th {
+  width: auto;
+  overflow-wrap: normal;
+}
+.tableBox th:nth-child(2) {
+  position: sticky;
+  left: 0;
+  background: white;
+  box-shadow: 1px 0 #ddd;
+}
+.tableBox thead th {
+  z-index: 1;
+}
+.tableBox thead th:nth-child(2) {
+  z-index: 2;
+}
+.tableBox .selected th {
+  background: #fcf1f3;
 }

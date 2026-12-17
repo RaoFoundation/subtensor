@@ -41,8 +41,8 @@ export default function Page() {
           <p>
             <strong>Activation.</strong> The upgrade starts every subnet’s counters at zero. The
             existing price gate stays in effect while history builds. We will turn on the flow gate
-            separately through a root call. That switch preserves the history collected since the
-            upgrade.
+            through a root call. A separate root call enables the mature-only price. Both controls
+            preserve the recorded history. The chart starts with both enabled.
           </p>
           <FlowGate />
         </section>
@@ -62,7 +62,8 @@ export default function Page() {
             effect.
           </p>
           <pre className={styles.code_block}>{`Gate at rank r = 1 / (1 + exp((r − K) / T))
-Weight         = moving price × gate at rank r
+Emission price = moving price × max(0, 1 − unmatured purchase TAO / pool TAO)
+Weight         = emission price × gate at rank r
 Emission share = weight / sum of all eligible weights`}</pre>
           <p>
             The temperature <i>T</i> controls how quickly emission falls around the midpoint. A
@@ -137,11 +138,11 @@ Emission share = weight / sum of all eligible weights`}</pre>
             That leaves a second question. How much of the price rests on capital that just arrived?
           </p>
           <p>
-            A proposed additional discount compares unmatured TAO with the pool’s TAO balance. If
-            40% is still maturing and the discount strength is one half, the gate uses 80% of the
-            moving price. The adjustment affects only emission calculations. Traders still see the
-            same pool price. <strong>The proposed strength starts at zero</strong>, so the example
-            illustrates a separate control that is off at launch.
+            When the mature-only price is enabled, the chain discounts the moving price by the share
+            of the pool’s TAO still waiting to mature. If 40 of 100 TAO are pending, a moving price
+            of 0.010 TAO per alpha contributes 0.006 to the emission calculation. The adjustment can
+            take the price weight down to zero. It leaves the market price and its moving average
+            intact. Turn it off in the chart to isolate the effect of flow rank.
           </p>
         </section>
         <section className={styles.section}>
