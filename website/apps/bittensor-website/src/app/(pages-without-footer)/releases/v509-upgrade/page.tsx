@@ -105,22 +105,23 @@ Emission share   = weight / sum of all eligible weights`}</pre>
           </p>
           <p>
             <strong>Unstaking.</strong> The TAO paid out counts against flow immediately. Sales
-            reduce the subnet’s pending purchases first, up to the TAO paid out. A purchase followed
-            by an immediate sale at the same value adds no credit.
+            reduce the subnet’s pending purchases first, up to the TAO paid out. When a validator
+            sells alpha from a basket, the subnet loses flow. A purchase for another subnet starts
+            maturing there. Transfers within the same subnet leave its total unchanged.
           </p>
           <p>
             <strong>Conviction.</strong> A lock limits how quickly the holder can leave. The gate
-            recognizes that commitment up front. At the proposed settings, locking a fresh 100 TAO
-            purchase credits about 68 TAO immediately. Even a perpetual lock can enter the unlock
-            schedule, so both lock types use that schedule for their base credit. Only the remaining
-            uncredited portion can accelerate.
+            recognizes some of that commitment up front, up to the pending balance. At the proposed
+            settings, locking a fresh 100 TAO purchase credits about 68 TAO immediately. Even a
+            perpetual lock can enter the unlock schedule, so both lock types use that schedule for
+            their base credit. Only the remaining uncredited portion can accelerate.
           </p>
           <p>
             <strong>Alpha burns and gamma.</strong> Burning purchased alpha removes the option to
-            sell it later. The remaining purchase credit matures immediately. A direct gamma
-            purchase that buys and burns alpha counts the actual TAO spent once. Converting existing
-            stake to gamma releases its pending credit without counting a second purchase. Sending
-            or spending that gamma adds no further credit.
+            sell it later. The burn releases pending credit up to the TAO the alpha could fetch in
+            the pool. A direct gamma purchase that buys and burns alpha counts the actual TAO spent
+            once. Converting existing stake to gamma releases its pending credit without counting a
+            second purchase. Sending or spending that gamma adds no further credit.
           </p>
         </section>
         <section className={styles.section}>

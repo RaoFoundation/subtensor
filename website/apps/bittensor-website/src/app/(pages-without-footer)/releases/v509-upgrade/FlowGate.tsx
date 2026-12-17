@@ -343,33 +343,33 @@ export function FlowGate() {
       <details>
         <summary>Method and limitations</summary>
         <p>
-          This illustration uses the earlier account-based maturity model. We replay purchases and
-          sales indexed by TaoStats from block 7,036,201 through 9,743,586. For newer subnets, the
-          replay starts at their latest registration. Each subnet starts with zero flow credit. This
-          estimates how the gate looks after history builds. The upgrade itself starts with empty
-          counters. Current shares use each subnet’s recorded TAO injection plus excess TAO, divided
-          by the total across all 133 subnets at the final block. The proposed column models a price
-          bar refresh with the same eligible subnets. The price gate uses the 48th highest positive
-          effective price and exponent 3. The flow gate ranks only subnets with positive weight
-          after this step. A dash indicates no rank. The gate columns show fractions passed before
-          normalization. Only the two emission columns each sum to 100% before rounding.
+          The current column shows each subnet’s share of recorded TAO injection and excess TAO at
+          block 9,743,586. The proposed column estimates how the same 133 eligible subnets would
+          share that budget after collecting history. At upgrade the flow counters start at zero.
         </p>
         <p>
-          The examples hold each bonus constant throughout the period. A 10% bonus adds 10 credited
-          TAO per 100 eligible TAO. Gamma purchases and eligible burns share a setting. Gamma minted
-          from stake counts once through its burn. The illustration follows the proposal’s 30-day
-          maturity and 60-day decay constants. The price switch discounts moving prices by the
-          estimated share of pool TAO still maturing from purchases and initial funding, capped at
-          100%. Initial funding ages from the registration block, even when registration predates
-          this replay. A zero matured price removes a subnet from the ranking.
+          The replay uses TaoStats transactions and archived Finney state from block 7,036,201 or
+          the subnet’s latest registration, whichever comes later. It tracks one pending balance per
+          subnet. Purchases mature over time and sales reduce that balance first. The maturity and
+          decay time constants are 30 and 60 days. Initial funding affects only the matured price.
         </p>
         <p>
-          We include recorded burns, gamma purchases, lock changes, short sales and repayments. We
-          reconstruct account balances from a stake snapshot and track transfers between accounts
-          for the last 90 days. Older transfers, sales that exceed reconstructed balances,
-          same-block ordering and fees make these estimates approximate. The replay excludes
-          unobserved registration payments, some collateral changes and protocol trades. Small
-          differences near the gate can change ranks. These controls never submit transactions.
+          We count both sides of validator basket swaps. To estimate other basket activity, we
+          subtract TAO issuance and the swaps already counted from changes in the protocol flow
+          counter. We spread the remainder across each interval. Historical issuance uses hourly
+          samples where cumulative totals are unavailable.
+        </p>
+        <p>
+          Historical pool prices approximate the TAO value of locks and burns. Fees, missing
+          transaction order and the timing of redemptions can shift ranks. Bonus examples apply the
+          selected rate throughout the replay. Gamma purchased with stake counts once through the
+          burn.
+        </p>
+        <p>
+          The model refreshes the price bar at the 48th-highest positive price, with exponent 3.
+          Only subnets with remaining weight enter the flow ranking. A dash means no rank. Each gate
+          shows the percentage of weight it passes. Each emission column sums to 100% before
+          rounding.
         </p>
       </details>
     </figure>
