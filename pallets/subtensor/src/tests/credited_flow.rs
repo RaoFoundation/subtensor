@@ -49,35 +49,107 @@ fn mixed_ages_partial_exit_and_round_trip() {
     });
 }
 #[test]
-fn conviction_holds_then_resumes_and_follows_ownership() {
-    new_test_ext(1).execute_with(|| {
-        let net = start();
-        let a = U256::from(23);
-        let b = U256::from(24);
-        assert_eq!(UnlockRate::<Test>::get(), MONTH_BLOCKS);
-        SubtensorModule::flow_buy(net, &a, 1000.into());
-        SubtensorModule::flow_lock(net, &a, 500.into(), 500.into());
-        let held = mass(net);
-        assert!((held - 367.8794).abs() < 0.01);
-        System::set_block_number(MONTH_BLOCKS / 2);
-        // The maturity discount is prepaid. Only shared decay applies here.
-        let d = (-0.5_f64).exp();
-        let (n, u, _) = SubtensorModule::credited_flow(net);
-        assert_eq!(n, (1000.0 * d) as i128);
-        assert!((u.to_num::<f64>() - held * d).abs() < 0.01);
-        assert_eq!(FlowNet::<Test>::get(net), 1000);
-        SubtensorModule::flow_transfer(net, &a, &b, None);
-        assert!(!FlowPosition::<Test>::contains_key(net, a));
-        assert_eq!(SubtensorModule::credited_flow(net).1, u);
-        System::set_block_number(MONTH_BLOCKS);
-        assert!((mass(net) - held * (-1.0_f64).exp()).abs() < 0.01);
-        System::set_block_number(2 * MONTH_BLOCKS);
-        assert!((mass(net) - 18.3156).abs() < 0.01);
-        SubtensorModule::flow_sell(net, &b, 500.into(), 1100.into());
-        assert_eq!(mass(net), 0.0);
-        assert_eq!(FlowNet::<Test>::get(net), -965);
-    });
+fn locking_neither_prepays_nor_pauses_purchase_maturity() {
+    for perpetual in [false, true] {
+        new_test_ext(1).execute_with(|| {
+            let net = start();
+            let a = U256::from(23);
+            let h = U256::from(77);
+            let b = U256::from(24);
+            assert_ok!(SubtensorModule::create_account_if_non_existent(&a, &h));
+            mock_increase_stake_for_hotkey_and_coldkey_on_subnet(&h, &a, net, 1_000_000.into());
+            DecayingLock::<Test>::insert(a, net, !perpetual);
+            SubtensorModule::flow_buy(net, &a, 1000.into());
+            let before = SubtensorModule::credited_flow(net);
+            assert_ok!(SubtensorModule::do_lock_stake(
+                &a,
+                net,
+                &h,
+                1_000_000.into()
+            ));
+            assert_eq!(SubtensorModule::credited_flow(net), before);
+            assert_eq!(before.2, I96F32::default());
+            System::set_block_number(MONTH_BLOCKS / 2);
+            let (n, u, _) = SubtensorModule::credited_flow(net);
+            assert_eq!(n, 606);
+            assert!((u.to_num::<f64>() - 367.8794).abs() < 0.01);
+            SubtensorModule::flow_transfer(net, &a, &b, None);
+            assert!(!FlowPosition::<Test>::contains_key(net, a));
+            assert_eq!(SubtensorModule::credited_flow(net).1, u);
+            System::set_block_number(MONTH_BLOCKS);
+            assert!((mass(net) - 135.3353).abs() < 0.01);
+            System::set_block_number(2 * MONTH_BLOCKS);
+            assert!((mass(net) - 18.3156).abs() < 0.01);
+            SubtensorModule::flow_sell(net, &b, 500.into(), 1100.into());
+            assert_eq!(mass(net), 0.0);
+            assert_eq!(FlowNet::<Test>::get(net), -965);
+        });
+    }
 }
+
+#[test]
+fn dump_then_rebuy_and_lock_cannot_beat_holding() {
+    use subtensor_swap_interface::SwapHandler;
+    let timeline = |rebuy: bool| {
+        new_test_ext(1).execute_with(|| {
+            let net = gamma::gamma_subnet();
+            let owner = U256::from(3);
+            let hot = U256::from(4);
+            add_balance_to_coldkey_account(&owner, (2 * gamma::TAO).into());
+            SubtensorModule::start_flow();
+            let buy = |paid| {
+                SubtensorModule::stake_into_subnet(
+                    &hot,
+                    &owner,
+                    net,
+                    paid,
+                    <Test as Config>::SwapInterface::max_price(),
+                    true,
+                )
+                .unwrap()
+            };
+            let alpha = buy(gamma::TAO.into());
+            let dump_at = System::block_number() + MONTH_BLOCKS;
+            System::set_block_number(dump_at);
+            if rebuy {
+                let proceeds = SubtensorModule::unstake_from_subnet(
+                    &hot,
+                    &owner,
+                    &owner,
+                    net,
+                    alpha,
+                    <Test as Config>::SwapInterface::min_price(),
+                    true,
+                    false,
+                )
+                .unwrap();
+                let bought = buy(proceeds);
+                let before = SubtensorModule::credited_flow(net);
+                assert_ok!(SubtensorModule::do_lock_stake(&owner, net, &hot, bought));
+                assert_eq!(SubtensorModule::credited_flow(net), before);
+            }
+            [
+                0,
+                1,
+                MONTH_BLOCKS / 2,
+                MONTH_BLOCKS,
+                2 * MONTH_BLOCKS,
+                30 * MONTH_BLOCKS,
+            ]
+            .map(|dt| {
+                System::set_block_number(dump_at + dt);
+                SubtensorModule::credited_flow(net).2
+            })
+        })
+    };
+    let held = timeline(false);
+    let traded = timeline(true);
+    assert!(traded[0] < held[0]);
+    for (actual, control) in traded.into_iter().zip(held) {
+        assert!(actual <= control, "{actual:?} > {control:?}");
+    }
+}
+
 #[test]
 fn migration_registration_reuse_and_no_timer() {
     new_test_ext(1).execute_with(|| {
@@ -122,14 +194,16 @@ fn gamma_burn_and_short_proceeds_are_immediate() {
             FlowNet::<Test>::get(n),
             paid - i128::from(u64::from(proceeds))
         );
-        assert_ok!(SubtensorModule::lending_buy_and_burn_deposited(
-            n,
-            proceeds,
-            gamma::TAO.into(),
-            true
-        ));
-        assert_eq!(FlowNet::<Test>::get(n), paid);
-        assert_eq!(mass(n), 0.0);
+        let opened = SubtensorModule::flow_clock();
+        let (_, fill) =
+            SubtensorModule::lending_buy_and_burn_deposited(n, proceeds, gamma::TAO.into(), true)
+                .unwrap();
+        SubtensorModule::flow_cover(n, u64::from(fill), u64::from(proceeds), opened);
+        assert_eq!(
+            FlowNet::<Test>::get(n),
+            paid - i128::from(u64::from(proceeds))
+        );
+        assert_eq!(mass(n), u64::from(fill) as f64);
     });
 }
 

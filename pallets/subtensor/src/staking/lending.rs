@@ -212,18 +212,20 @@ impl<T: Config> Pallet<T> {
             Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         Self::transfer_tao(from, &subnet_account, tao)?;
         Self::lending_buy_and_return_deposited(netuid, tao, max_alpha, fee_free)
+            .map(|(alpha, _)| alpha)
     }
 
     /// The swap of [`Self::lending_buy_and_return`] once `tao` is already on the subnet
     /// account.
+    /// Returns the alpha settled and the actual TAO fill excluding fees.
     pub fn lending_buy_and_return_deposited(
         netuid: NetUid,
         tao: TaoBalance,
         max_alpha: AlphaBalance,
         fee_free: bool,
-    ) -> Result<AlphaBalance, DispatchError> {
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
         if tao.is_zero() {
-            return Ok(AlphaBalance::ZERO);
+            return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
         }
         let swap = Self::swap_tao_for_alpha(
             netuid,
@@ -231,7 +233,6 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::max_price::<TaoBalance>(),
             fee_free,
         )?;
-        Self::flow_in(netuid, swap.amount_paid_in);
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
             Error::<T>::LendingSwapNotFilled
@@ -241,7 +242,7 @@ impl<T: Config> Pallet<T> {
         if !swap.fee_to_block_author.is_zero() {
             Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
         }
-        Ok(swap.amount_paid_out.min(max_alpha))
+        Ok((swap.amount_paid_out.min(max_alpha), swap.amount_paid_in))
     }
 
     /// The buying leg of a short: buys alpha with `tao` of `from` through the swap a stake
@@ -267,6 +268,7 @@ impl<T: Config> Pallet<T> {
             Self::get_subnet_account_id(netuid).ok_or(Error::<T>::SubnetNotExists)?;
         Self::transfer_tao(from, &subnet_account, tao)?;
         Self::lending_buy_and_burn_deposited(netuid, tao, max_alpha, fee_free)
+            .map(|(alpha, _)| alpha)
     }
 
     /// Buys alpha with `tao` of `from` and leaves the alpha in the subnet's outstanding
@@ -305,14 +307,15 @@ impl<T: Config> Pallet<T> {
     /// The swap and burn of [`Self::lending_buy_and_burn`] once `tao` is already on the
     /// subnet account. A close uses it after emptying custody in one withdrawal, so no
     /// remainder below the existential deposit is left in custody for a second transfer.
+    /// Returns the alpha settled and the actual TAO fill excluding fees.
     pub fn lending_buy_and_burn_deposited(
         netuid: NetUid,
         tao: TaoBalance,
         max_alpha: AlphaBalance,
         fee_free: bool,
-    ) -> Result<AlphaBalance, DispatchError> {
+    ) -> Result<(AlphaBalance, TaoBalance), DispatchError> {
         if tao.is_zero() {
-            return Ok(AlphaBalance::ZERO);
+            return Ok((AlphaBalance::ZERO, TaoBalance::ZERO));
         }
         let swap = Self::swap_tao_for_alpha(
             netuid,
@@ -320,7 +323,6 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::max_price::<TaoBalance>(),
             fee_free,
         )?;
-        Self::flow_in(netuid, swap.amount_paid_in);
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
             Error::<T>::LendingSwapNotFilled
@@ -335,7 +337,7 @@ impl<T: Config> Pallet<T> {
         if !swap.fee_to_block_author.is_zero() {
             Self::settle_tao_fee_to_author(netuid, swap.fee_to_block_author)?;
         }
-        Ok(burned)
+        Ok((burned, swap.amount_paid_in))
     }
 
     /// Counts `tao` that is already on the subnet account as pool reserve, with no alpha

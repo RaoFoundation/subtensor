@@ -68,15 +68,16 @@ price still gives zero allocation.
 ## Flow accounting
 
 * A position spans the coldkey's hotkeys on one subnet, matching conviction.
-  Transfers move a proportional slice of each maturity bucket. Hotkey changes
+  Transfers move a proportional slice of the purchase mass. Hotkey changes
   leave the position intact. Cross-subnet swaps are an exit and a fresh entry.
   A sale retires the fraction of the seller's live alpha debited, including the
   alpha fee, after any unfilled amount is refunded. Pre-upgrade alpha shares the
   denominator but contributes no initial mass.
 * Use actual pool fills excluding fees. Ordinary and basket purchases add equal
   amounts to net and unmatured balances. Basket positions belong to escrow.
-  Registration collateral matures, while the burned portion, gamma burns and
-  short covers count immediately. Short sales debit proceeds immediately.
+  Registration collateral matures. The burned portion and gamma burns count
+  immediately. Short sales debit proceeds immediately. Covers mature as
+  described below.
   Gamma conversions between pools count both real swap legs. Direct emission
   injections, taxes, fee conversions and simulated trades add nothing.
 
@@ -100,18 +101,45 @@ For an elapsed interval of x time constants, let d = exp(−x).
   After 30 days at the default rate those are about 36.79%, 13.53% and
   23.25% of A. A later sale debits full current proceeds, so selling after a
   long hold can leave negative flow even at an unchanged price.
-* For flow accounting, locking prepays maturity for the configured unlock
-  time constant at entry, rounded up to a bucket boundary. Buckets span
-  1/30 of a flow period (one day by default). Held mass still forgets by d.
-  Additional liquid maturity resumes only after expiry. Perpetual locking
-  immediately clears the corresponding unmatured mass.
+* Locking adds **zero** upfront flow credit. A purchase of 1,000 RAO starts
+  at zero credited flow and has about 232 RAO of credit after one period,
+  whether the resulting alpha is unlocked, locked for conviction or locked
+  perpetually. There is no longer an upfront term discount, held tranche or
+  pause in maturity. Actual conviction and stake availability remain separate.
+
+### Short covers
+
+Mint and Lift openings debit their actual sale proceeds immediately.
+`Lending.ShortFlowOpened` records the flow clock per subnet and holder,
+follows a coldkey swap and is deleted at retirement. A short that predates
+flow collection has no matching debit and earns no cover credit.
+
+A successful buy-back, including a fee-free default, adds pending mass to
+`FlowUnmatured`. Eligibility is the smaller of the actual fill excluding fees
+and the opening proceeds remaining after decay. This cap is necessary because
+a later or more expensive buy-back could otherwise outweigh the original
+debit. Lifted principal, refunds and unspent custody are excluded. The alpha
+is burned or returned to the pool, so the pending mass belongs to the subnet
+and cannot be retired by a holder's stake sale.
+
+The cover uses the same forgetting and maturity factors as a purchase.
+Only matured cover flow enters N. At close N is unchanged by the fill and
+R falls by the pending amount. For an isolated short with remaining debit B,
+eligible cover C ≤ B and d measured since close, ignoring whole-RAO rounding,
+
+* U = C d²
+* N = −B d + C d (1 − d)
+* R = N − U = (C − B) d − 2 C d² ≤ 0
+
+This prevents a positive round trip even if the opening debit has aged.
+Neither the short open-interest cap nor collateral requirements change.
 
 The runtime integrates elapsed blocks divided by the applicable rate. A rate
 change checkpoints the block and elapsed periods in `FlowDecayCheckpoint`,
 so prior time keeps its old rate without scanning subnets or accounts.
-Remaining flow bucket time advances at the new rate. `FlowNetLast` records
-the clock at each subnet's last net update. Aggregate and individual
-unmatured values store their own clock in Q64.64 periods. These timestamps
+`FlowNetLast` records the clock at each subnet's last net and pending cover
+update. Aggregate and individual purchase mass store their own clock in
+Q64.64 periods. These timestamps
 replace raw block numbers in the pre-release flow format. Release 508 has
 no credited-flow history to convert. Reads project without writing, including
 the RPC and the emission gate. Only updates persist the projected balances.

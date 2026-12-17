@@ -659,3 +659,76 @@ fn a_surplus_sent_to_custody_goes_back_to_the_holder_at_the_close() {
         assert_invariants();
     });
 }
+
+#[test]
+fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
+    use crate::{ShortFlowOpened, ShortFunding, types::ShortKind};
+    use pallet_subtensor::{FlowNet, MONTH_BLOCKS};
+    use substrate_fixed::types::{I96F32, U64F64};
+
+    for kind in [ShortKind::Mint, ShortKind::Lift] {
+        for delay in [0, MONTH_BLOCKS] {
+            new_test_ext().execute_with(|| {
+                ShortFunding::<Test>::put(kind);
+                let net = lending_subnet();
+                SubtensorModule::start_flow();
+                open_standard(alice(), net);
+                let proceeds = position(alice(), net).unwrap().proceeds;
+                let (n, u, r) = SubtensorModule::credited_flow(net);
+                assert_eq!(n, -i128::from(proceeds));
+                assert_eq!(u, U64F64::default());
+                assert_eq!(r, I96F32::from_num(n));
+                let now = System::block_number() + delay;
+                System::set_block_number(now);
+                let debit = SubtensorModule::credited_flow(net).0;
+                assert!(debit < 0);
+                assert_ok!(close(alice(), net, u64::MAX));
+                assert!(!ShortFlowOpened::<Test>::contains_key(net, alice()));
+                let (after, pending, credit) = SubtensorModule::credited_flow(net);
+                assert_eq!(after, debit);
+                assert_eq!(FlowNet::<Test>::get(net), debit);
+                assert!(pending > U64F64::default());
+                assert!(pending <= U64F64::from_num(-debit));
+                assert!(credit < I96F32::default());
+                System::set_block_number(now + MONTH_BLOCKS);
+                let (matured, left, _) = SubtensorModule::credited_flow(net);
+                let d = (-1.0_f64).exp();
+                let p = pending.to_num::<f64>();
+                assert!((left.to_num::<f64>() - p * d * d).abs() < 0.01);
+                assert!((matured as f64 - (debit as f64 * d + p * d * (1.0 - d))).abs() < 2.0);
+                assert!(matured as f64 > debit as f64 * d);
+                for day in 1..=900 {
+                    System::set_block_number(now + day * (MONTH_BLOCKS / 30));
+                    assert!(SubtensorModule::credited_flow(net).2 <= I96F32::default());
+                }
+                assert_eq!(SubtensorModule::credited_flow(net).2, I96F32::default());
+            });
+        }
+    }
+}
+
+#[test]
+fn default_buy_backs_leave_pending_cover_mass_for_both_funding_modes() {
+    use crate::{ShortFlowOpened, ShortFunding, types::ShortKind};
+    use substrate_fixed::types::{I96F32, U64F64};
+
+    for kind in [ShortKind::Mint, ShortKind::Lift] {
+        new_test_ext().execute_with(|| {
+            ShortFunding::<Test>::put(kind);
+            let net = lending_subnet();
+            SubtensorModule::start_flow();
+            open_standard(alice(), net);
+            let opened = position(alice(), net).unwrap();
+            let at = short_charge_block(alice(), net);
+            let due = flat_interest(&opened, net, 2_000, at - 1).owed;
+            leave_collateral(alice(), net, due / 2);
+            run_lending_to(at);
+            assert!(position(alice(), net).is_none());
+            assert!(!ShortFlowOpened::<Test>::contains_key(net, alice()));
+            let (net_flow, pending, credit) = SubtensorModule::credited_flow(net);
+            assert!(net_flow < 0);
+            assert!(pending > U64F64::default());
+            assert!(credit < I96F32::from_num(net_flow));
+        });
+    }
+}

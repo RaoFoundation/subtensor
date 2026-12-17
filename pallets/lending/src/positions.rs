@@ -372,6 +372,14 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Only a tracked opening debit can earn a maturing cover. No stake
+    /// position is created for the alpha burned or returned by the swap.
+    pub(crate) fn record_cover(netuid: NetUid, who: &T::AccountId, proceeds: u64, paid: u64) {
+        if let Some(opened) = crate::ShortFlowOpened::<T>::get(netuid, who) {
+            pallet_subtensor::Pallet::<T>::flow_cover(netuid, paid, proceeds, opened);
+        }
+    }
+
     /// Removes every record of a short that ended (a close by its holder or by the chain,
     /// a default or a dissolution settlement): the position, its scheduled charge, its
     /// expiry entry, the holder's entry and the count, and takes it off the subnet's books.
@@ -384,6 +392,7 @@ impl<T: Config> Pallet<T> {
         residual: u64,
     ) {
         Positions::<T>::remove(netuid, who);
+        crate::ShortFlowOpened::<T>::remove(netuid, who);
         Self::drop_position_records(Side::Short, netuid, who, pos.charge_by, pos.opened_at);
         let outstanding = SyntheticOutstanding::<T>::get(netuid).saturating_sub(pos.q);
         Self::set_book::<SyntheticOutstanding<T>>(netuid, outstanding);
@@ -792,6 +801,13 @@ impl<T: Config> Pallet<T> {
             seen,
         );
         Positions::<T>::insert(netuid, who, pos);
+        if pallet_subtensor::FlowNet::<T>::contains_key(netuid) {
+            crate::ShortFlowOpened::<T>::insert(
+                netuid,
+                who,
+                pallet_subtensor::Pallet::<T>::flow_clock(),
+            );
+        }
         Self::add_position_records(Side::Short, netuid, who, charge_by, now)?;
         SyntheticOutstanding::<T>::insert(
             netuid,
@@ -901,7 +917,7 @@ impl<T: Config> Pallet<T> {
             ShortKind::Mint => pallet_subtensor::Pallet::<T>::lending_buy_and_burn_deposited,
             ShortKind::Lift => pallet_subtensor::Pallet::<T>::lending_buy_and_return_deposited,
         };
-        let bought = buy(
+        let (bought, paid_in) = buy(
             netuid,
             TaoBalance::from(cost),
             AlphaBalance::from(pos.q),
@@ -909,6 +925,7 @@ impl<T: Config> Pallet<T> {
         )?;
         // One swap. It must return at least `q`. Alpha above `q` stays in the pool.
         Self::ensure_buy_back_filled(pos.q, bought.to_u64())?;
+        Self::record_cover(netuid, who, pos.proceeds, paid_in.to_u64());
         if pos.kind == ShortKind::Lift {
             pallet_subtensor::Pallet::<T>::lending_deposit_tao(
                 netuid,

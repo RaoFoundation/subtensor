@@ -605,6 +605,7 @@ class Lending:
     LongParamsStore = Item('Lending', 'LongParamsStore', 'LongParams')
     LendingParamsStore = Item('Lending', 'LendingParamsStore', 'LendingParams')
     Positions = Item('Lending', 'Positions', 'Position')
+    ShortFlowOpened = Item('Lending', 'ShortFlowOpened', 'FixedU128')
     LongPositions = Item('Lending', 'LongPositions', 'LongPosition')
     BuyLongPositions = Item('Lending', 'BuyLongPositions', 'LongPosition')
     HolderPositions = Item('Lending', 'HolderPositions', 'BoundedVec')

@@ -54,6 +54,9 @@ impl<T: Config> Pallet<T> {
                     Self::sweep(&from, &to);
                     Self::write_down_books(netuid, &mut pos, &to);
                     Positions::<T>::insert(netuid, new, pos);
+                    if let Some(opened) = crate::ShortFlowOpened::<T>::take(netuid, old) {
+                        crate::ShortFlowOpened::<T>::insert(netuid, new, opened);
+                    }
                     (pos.charge_by, pos.opened_at)
                 }
                 Side::Long => {

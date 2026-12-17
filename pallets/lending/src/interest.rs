@@ -328,6 +328,8 @@ impl<T: Config> Pallet<T> {
         custody: &T::AccountId,
     ) {
         let bought = Self::buy_back(netuid, pos.kind, custody, pos.q, pos.proceeds);
+        // The default swap is fee-free and tao_spent excludes unspent custody.
+        Self::record_cover(netuid, who, pos.proceeds, bought.tao_spent);
         // A lift-funded short minted nothing: alpha it did not buy back is no synthetic
         // alpha left outstanding, and its lifted TAO went into the pool with the rest.
         let residual_alpha = match pos.kind {
