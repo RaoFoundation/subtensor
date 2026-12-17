@@ -4,12 +4,12 @@
 use super::claim_root::{fund_pool, register_on_root};
 use super::mock::*;
 use crate::{
-    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT, BasketRate, BasketShares, BurnIncreaseMult,
-    ChainIdentityV2, DecayingLock, Error, FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember,
-    Lock, MechanismCountCurrent, PendingBasketDeposits, PendingValidatorEmission,
-    RootClaimableThreshold, StakingHotkeys, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit,
-    SubnetMechanism, SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
-    MAX_STAKING_HOTKEYS,
+    BasketRate, BasketShares, BurnIncreaseMult, ChainIdentityV2, DecayingLock, Error,
+    FirstEmissionBlockNumber, IdentitiesV2, IsNetworkMember, Lock, MAX_STAKING_HOTKEYS,
+    MechanismCountCurrent, PendingBasketDeposits, PendingValidatorEmission, RootClaimableThreshold,
+    StakingHotkeys, SubnetAlphaOut, SubnetEpochIndex, SubnetLimit, SubnetMechanism,
+    SubnetOwnerHotkey, SubtokenEnabled, TotalNetworks, WeightCommits, Weights,
+    subnets::mechanism::GLOBAL_MAX_SUBNET_COUNT,
 };
 use alloc::collections::BTreeMap;
 use frame_support::{
@@ -1032,9 +1032,11 @@ fn lease_dust_debt_does_not_hold_back_locked_owner_stake() {
             Lock::<Test>::get((lease.beneficiary, lease.netuid, destination))
                 .is_some_and(|lock| lock.locked_mass > AlphaBalance::from(49_000_000_000u64))
         );
-        assert!(SubnetLeaseUnpaidDividends::<Test>::iter_prefix(id)
-            .next()
-            .is_none());
+        assert!(
+            SubnetLeaseUnpaidDividends::<Test>::iter_prefix(id)
+                .next()
+                .is_none()
+        );
         assert!(!SubnetLeases::<Test>::contains_key(id));
     });
 }
@@ -1119,8 +1121,10 @@ fn lease_termination_after_conviction_takeover_preserves_lock_buckets() {
         SubtensorModule::auto_lock_owner_cut(lease.netuid, 5_000_000_000u64.into());
         let (_winner, winner_hotkey) =
             lease_regression_conviction_winner(&lease, crate::staking::lock::ONE_YEAR + 1);
-        assert!(DecayingHotkeyLock::<Test>::get(lease.netuid, lease.hotkey)
-            .is_some_and(|lock| lock.locked_mass != AlphaBalance::ZERO));
+        assert!(
+            DecayingHotkeyLock::<Test>::get(lease.netuid, lease.hotkey)
+                .is_some_and(|lock| lock.locked_mass != AlphaBalance::ZERO)
+        );
         System::set_block_number(end + 1);
         assert_ok!(SubtensorModule::terminate_lease(
             RuntimeOrigin::signed(lease.beneficiary),
@@ -1136,8 +1140,10 @@ fn lease_termination_after_conviction_takeover_preserves_lock_buckets() {
             lease.netuid,
             lease.hotkey
         ));
-        assert!(DecayingHotkeyLock::<Test>::get(lease.netuid, winner_hotkey)
-            .is_some_and(|lock| lock.locked_mass > AlphaBalance::from(900_000_000_000u64)));
+        assert!(
+            DecayingHotkeyLock::<Test>::get(lease.netuid, winner_hotkey)
+                .is_some_and(|lock| lock.locked_mass > AlphaBalance::from(900_000_000_000u64))
+        );
         let Some(beneficiary_lock) =
             Lock::<Test>::get((lease.beneficiary, lease.netuid, destination))
         else {
@@ -1222,7 +1228,7 @@ fn coldkey_swap_after_owner_hotkey_change_keeps_the_subnet() {
 #[test]
 fn hotkey_swap_takes_gamma_spending_from_the_old_hotkey() {
     use super::gamma::{
-        deposit, gamma_subnet, mint, spend, GAMMA, OWNER_COLDKEY, OWNER_HOTKEY, TAO,
+        GAMMA, OWNER_COLDKEY, OWNER_HOTKEY, TAO, deposit, gamma_subnet, mint, spend,
     };
     for subnet_swap in [false, true] {
         new_test_ext(1).execute_with(|| {
@@ -2087,8 +2093,10 @@ fn coinbase_blocks_and_epochs_conserve_alpha_to_exact_rao() {
         }
 
         drain_and_distribute_epoch(netuid, weight_block.saturating_add(15));
-        assert!(PendingBasketDeposits::<Test>::iter()
-            .any(|(_, n, amt)| n == netuid && amt > AlphaBalance::ZERO));
+        assert!(
+            PendingBasketDeposits::<Test>::iter()
+                .any(|(_, n, amt)| n == netuid && amt > AlphaBalance::ZERO)
+        );
         assert_subnet_alpha_conserved(netuid);
     });
 }
