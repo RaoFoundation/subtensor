@@ -1,21 +1,30 @@
 'use client';
 
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 import replay from './replay.json';
 import s from './flow.module.css';
 
 // End-of-window values projected using the 509 clocks. Only aggregate amounts leave the replay.
 // Rows: subnet, price, base credit, burn, decaying lock, perpetual lock, liquid stake.
 // The final four columns are the incremental TAO at a 100% bonus held throughout the window.
-const {rows: sample, midpoint, bar, exponent} = replay;
+const {rows: sample, midpoint, emissionRao: priceWeights} = replay;
 const count = sample.length;
 const labels = ['Gamma & alpha burns', 'Decaying locks', 'Perpetual locks', 'Liquid stake'];
-const priceWeights = sample.map(([, p]) => p / (1 + (bar / p) ** exponent));
+// SubnetTaoInEmission + SubnetExcessTao at replay.block, aligned with sample.
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const priceTotal = sum(priceWeights);
 const pct = (x: number) => (x > 0 && x < 0.0001 ? '<0.01%' : (100 * x).toFixed(2) + '%');
 const x = (rank: number) => (100 * (rank - 1)) / (count - 1);
 const ranks = [1, 28, 48, 68, 100, count];
+
+const columns = [
+  ['rank', 'Rank', ''],
+  ['id', 'Subnet', ''],
+  ['flow', 'Credited TAO', ''],
+  ['price', 'Current emission %', 'Price gate'],
+  ['share', 'Proposed emission %', 'Flow gate'],
+] as const;
+type SortKey = (typeof columns)[number][0];
 
 const zero = labels.map(() => 0);
 const initialT = 9.07;
@@ -40,6 +49,16 @@ export function FlowGate() {
   const [temperature, setTemperature] = useState(initialT);
   const [bonus, setBonus] = useState(zero);
   const [all, expand] = useState(false);
+  const [sort, setSort] = useState<{key: SortKey; ascending: boolean}>({
+    key: 'rank',
+    ascending: true,
+  });
+  const tableBox = useRef<HTMLDivElement>(null);
+  function sortBy(key: SortKey) {
+    setSort({key, ascending: sort.key === key ? !sort.ascending : key === 'rank' || key === 'id'});
+    expand(true);
+    if (tableBox.current) tableBox.current.scrollTop = 0;
+  }
   const rows = calculate(bonus, temperature);
   const current = rows.find((r) => r.id === subnet)!;
   const rank = current.rank;
@@ -49,7 +68,9 @@ export function FlowGate() {
   const rescored = rows.filter((r) => original.get(r.id)!.flow !== r.flow).length;
   const gate = (r: number) => 1 / (1 + Math.exp((r - midpoint) / temperature));
   const curve = rows.map((r) => x(r.rank) + ',' + (100 - 100 * gate(r.rank))).join(' ');
-  const visible = all ? rows : rows.filter((r) => ranks.includes(r.rank) || r.rank === rank);
+  const visible = (
+    all ? [...rows] : rows.filter((r) => ranks.includes(r.rank) || r.rank === rank)
+  ).sort((a, b) => (sort.ascending ? 1 : -1) * (a[sort.key] - b[sort.key]) || a.id - b.id);
   return (
     <figure className={s.panel}>
       <figcaption>How much price weight passes?</figcaption>
@@ -188,10 +209,10 @@ export function FlowGate() {
           Passes<strong>{(100 * gate(rank)).toFixed(1)}%</strong>
         </div>
         <div>
-          Price gate<strong>{pct(current.price)}</strong>
+          Current emission<strong>{pct(current.price)}</strong>
         </div>
         <div>
-          Flow gate<strong>{pct(current.share)}</strong>
+          Proposed emission<strong>{pct(current.share)}</strong>
         </div>
       </div>
       <p className={s.comparison}>
@@ -203,43 +224,61 @@ export function FlowGate() {
         with zero bonuses and T = 9.07. A bonus changes the gate only when it changes the order.
         Temperature changes the curve while keeping the order fixed.
       </p>
-      <table>
-        <caption>Estimated emission shares · 30 days ending December 17, 2026</caption>
-        <thead>
-          <tr>
-            <th>Rank</th>
-            <th>Subnet</th>
-            <th>Credited TAO</th>
-            <th>Price gate</th>
-            <th>Flow gate</th>
-          </tr>
-        </thead>
-        <tbody>
-          {visible.map((r) => (
-            <tr key={r.id} className={r.rank === rank ? s.selected : undefined}>
-              <td>{r.rank}</td>
-              <th scope='row'>
-                <button type='button' onClick={() => select(r.rank)}>
-                  SN{r.id}
-                </button>
-              </th>
-              <td>{r.flow.toFixed(1)}</td>
-              <td>{pct(r.price)}</td>
-              <td>{pct(r.share)}</td>
+      <div className={s.tableBox} ref={tableBox}>
+        <table>
+          <caption>
+            Share of subnet emission per block · December 17, 2026. Select a column to sort all
+            subnets.
+          </caption>
+          <thead>
+            <tr>
+              {columns.map(([key, label, detail]) => (
+                <th
+                  key={key}
+                  scope='col'
+                  aria-sort={
+                    sort.key === key ? (sort.ascending ? 'ascending' : 'descending') : undefined
+                  }
+                >
+                  <button type='button' onClick={() => sortBy(key)}>
+                    {label}{' '}
+                    <span aria-hidden='true'>
+                      {sort.key === key ? (sort.ascending ? '↑' : '↓') : '↕'}
+                    </span>
+                    {detail && <small>{detail}</small>}
+                  </button>
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {visible.map((r) => (
+              <tr key={r.id} className={r.rank === rank ? s.selected : undefined}>
+                <td>{r.rank}</td>
+                <th scope='row'>
+                  <button type='button' onClick={() => select(r.rank)}>
+                    SN{r.id}
+                  </button>
+                </th>
+                <td>{r.flow.toFixed(1)}</td>
+                <td>{pct(r.price)}</td>
+                <td>{pct(r.share)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <button type='button' aria-expanded={all} onClick={() => expand(!all)}>
         {all ? 'Show sample' : 'Show all ' + count + ' subnets'}
       </button>
       <details>
         <summary>Method and limitations</summary>
         <p>
-          We replay historical events indexed by TaoStats between finalized blocks 9,527,587 and
-          9,743,586, starting the counters at zero. The snapshot fixes eligibility, moving prices,
-          the price bar and rank 48 at the end of the window. Shares represent that moment under
-          each rule. They are estimates, not observed payouts.
+          We replay 30 days of historical events indexed by TaoStats between finalized blocks
+          9,527,587 and 9,743,586, starting the counters at zero. Current shares use each subnet’s
+          recorded TAO injection plus excess TAO, divided by the total across all 133 subnets at the
+          final block. Proposed shares use the same eligible subnets and moving prices with the
+          simulated flow gate centered at rank 48. Each column sums to 100% before rounding.
         </p>
         <p>
           Each slider simulates a root setting held for the entire period. A 10% bonus adds 10
