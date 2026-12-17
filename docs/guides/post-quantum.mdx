@@ -1,0 +1,204 @@
+---
+title: Post-quantum Bittensor
+description: How Bittensor is preparing every account for future quantum computers, why most holders don't need to act today, and how to move to new keys if the emergency brake is ever used.
+---
+
+Bittensor is preparing for quantum computers at the chain level. Validators
+already sign blocks with post-quantum keys, and the network has an emergency
+brake that stops classical keys from moving funds if quantum attacks become
+practical.
+
+**Most holders don't need to do anything today.** Your address, balance, and
+stake stay where they are.
+
+<Callout type="warning">
+No team member, support agent, or website will ever need your recovery phrase.
+Only type it into btcli on your own computer, and never share it.
+</Callout>
+
+## The risk
+
+Today's wallets sign with elliptic-curve keys (Sr25519, Ed25519, or ECDSA for
+EVM `0x…` accounts). A large enough quantum computer could work out a private
+key from its public key, and for most Bittensor accounts the address *is* the
+public key. Post-quantum signatures such as ML-DSA
+([NIST FIPS 204](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf))
+are designed to resist this.
+
+AI adds pressure too: it keeps getting better at finding weaknesses in
+cryptographic software and at speeding up research into breaking it. A break
+could come sooner than expected, or from an unexpected direction. That is why
+Bittensor has built the ability to switch keys network-wide, rather than betting
+on any one algorithm.
+
+## What is changing
+
+**Block production.** Validators already sign blocks and finality votes with
+ML-DSA keys. Holders don't need to do anything here.
+
+**The emergency brake.** If quantum attacks become practical, governance can
+switch on a network-wide brake, and switch it off again. Before it can be used,
+governance's own key must move to post-quantum signing. While the brake is on,
+classical keys can't move funds:
+
+| Paused for classical keys | Keeps working |
+| --- | --- |
+| Transfers, including from EVM accounts | Setting weights and serving |
+| Staking, unstaking, and moving stake | Child keys and delegate takes |
+| Stake, hotkey, and coldkey swaps | Identity and subnet settings |
+| Paid registration | Proof-of-work registration |
+
+Balances and stake stay put, and a cracked key can't move them. It can still
+change settings such as weights, child keys, and takes, so migrate promptly once
+the brake is on. Every account can still receive funds; the brake only checks
+who signs. Validators and miners keep running without migrating their
+hotkeys. Paused actions fail in btcli with "this call is not expected by the
+runtime's transaction validation".
+
+## What to do now
+
+Keep your recovery phrase safe and offline, along with any derivation path or
+password you used. btcli wallet files made from the phrase also work. A browser
+extension's JSON backup isn't enough: it doesn't contain the phrase.
+
+That's it. You don't need to run any command on this page today, and multisig,
+proxy, and Ledger setups need no changes. To know whether the brake is on, watch
+official announcements.
+
+You can also create a brand-new post-quantum wallet
+([Wallet crypto types](/docs/guides/wallet-crypto-types)), but we don't consider
+it necessary right now. It means a new address and moving your funds, and
+upgrading in place covers the same need.
+
+## After the brake: migrate in place
+
+This section and the next two apply only once the brake is on. Migrating gives
+your account back full control:
+
+- The address, balance, stake, and registrations don't change.
+- The new key comes from your recovery phrase, which stays the master key for
+  the account. Keep protecting it.
+- Your computer makes a zero-knowledge proof that you hold the secret behind
+  the account (from your recovery phrase or btcli wallet file), without
+  revealing it. A cracked public key doesn't give an attacker that secret.
+- There's no fee or deposit. The migration is permanent, even after the brake
+  is switched off.
+
+```bash
+btcli wallet migrate --zk -w my_wallet --pq-wallet.name my_wallet_new
+```
+
+This moves the account to a **hashed key**: still a classical key, but hidden
+until it signs and replaced once each transaction is included. If a transaction
+is sent but never included, its revealed key stays active until your next one
+goes through. The hashed key is the default and keeps transactions small. Add
+`--type ml-dsa-65` for post-quantum signatures; its transactions are much
+larger.
+
+Afterward, sign with `my_wallet_new` in btcli or the Bittensor SDK. Browser
+extensions and Ledger can't sign for migrated accounts yet.
+
+Things to know:
+
+- From a btcli wallet file, the proof takes a few minutes and up to 10 GB of
+  memory. It needs Linux or an Apple-silicon Mac; on Windows, use WSL.
+- Only have the recovery phrase? Restore it first with
+  `btcli wallet regen-coldkey -w my_wallet`.
+- The network takes 4 migrations per block (about 29,000 a day), so you may need
+  to retry during a rush.
+- If `migrate` stops partway, run it again with `--overwrite`.
+- To make the proof on another machine (offline, or because yours is an Intel
+  Mac), or to retry without proving again, save the proof and submit it
+  separately:
+
+  ```bash
+  # Offline machine
+  btcli wallet migrate --zk -w my_wallet --pq-wallet.name my_wallet_new \
+    --genesis-hash 0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03 \
+    --proof-out proof.json
+  # Online machine
+  btcli wallet migrate --zk --proof-in proof.json
+  ```
+
+## Multisigs and proxies
+
+Multisigs and pure proxies have no recovery phrase, so their members and
+delegates migrate instead. The multisig or proxy address and funds stay the
+same.
+
+- **Multisigs:** during the brake, only migrated members can approve, execute,
+  or cancel, and enough members to meet the threshold must migrate. Approve
+  with your new wallet, not the old one (`my_multisig` is a multisig saved with
+  `btcli multisig add`):
+
+  ```bash
+  btcli wallet migrate --zk -w member --pq-wallet.name member_new
+  btcli wallet transfer -w my_multisig --signatory member_new \
+    --dest <address> --amount 10
+  ```
+
+- **Proxies:** migrated delegates keep working, even for accounts that haven't
+  migrated. Delegates that haven't migrated can only do things that don't move
+  funds. Once an account migrates, its delegates must migrate too. Delayed proxy
+  calls run only if both accounts have migrated.
+- **Pure proxies:** migrate the delegate that controls them.
+
+<Callout type="warning">
+Never attach a key to a multisig's own address. Its members could no longer
+approve anything.
+</Callout>
+
+## Ledger and EVM accounts (break glass)
+
+These prove from the recovery phrase itself, which is much slower than from a
+wallet file and needs a powerful machine.
+
+**Ledger.** You type the Ledger's 24-word recovery phrase into a computer, and
+afterward a btcli wallet controls the account instead of the Ledger. To keep the
+phrase offline, make the proof on an offline machine:
+
+```bash
+# Offline machine
+btcli wallet migrate --ledger --address <your address> --pq-wallet.name my_ledger_new \
+  --genesis-hash 0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03 \
+  --proof-out proof.json
+# Online machine
+btcli wallet migrate --ledger --proof-in proof.json
+```
+
+**EVM accounts.** Migrate a `0x…` account from its recovery phrase:
+
+```bash
+btcli evm migrate --address <0x address> --pq-wallet.name my_evm_new
+```
+
+## Upgrade early (optional)
+
+Most holders should wait. Exchanges, custodians, and other high-value holders
+who want post-quantum signing before any brake can attach an ML-DSA-44 key (the
+scheme validators use) to an existing account now. This works only before the
+brake. Try it on a small account first.
+
+```bash
+btcli wallet migrate -w my_wallet --pq-wallet.name my_wallet_pq --type ml-dsa-44
+btcli wallet pq-status -w my_wallet_pq
+```
+
+- The address, balance, and stake stay the same, and the key comes from your
+  recovery phrase. It costs a normal transaction fee.
+- First remove proxy delegates, and finish any pending multisig operations,
+  coldkey swaps, and limit-order approvals.
+- Afterward only `my_wallet_pq` can sign for this coldkey; hotkeys are separate.
+  This can't be undone. Browser extensions and Ledger can't sign for the account
+  until they add post-quantum support.
+- To restore on another machine, restore `my_wallet` from its recovery phrase
+  and run the same command again; it rebuilds `my_wallet_pq` without a
+  transaction. If the command fails partway, run it again with `--overwrite`.
+
+<Callout type="warning">
+Don't add `--generate-pq`. It creates a key your recovery phrase can't restore.
+</Callout>
+
+## More detail
+
+- [V500 release notes](/releases/v500-upgrade): the full technical changes.
