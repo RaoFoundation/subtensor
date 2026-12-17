@@ -41,7 +41,7 @@ export default function Page() {
           <p>
             <strong>Activation.</strong> The upgrade starts every subnet’s counters at zero. The
             existing price gate stays in effect while history builds. We will turn on the flow gate
-            through a root call. A separate root call enables the mature-only price. Both controls
+            through a root call. A separate root call enables the matured price. Both controls
             preserve the recorded history. The chart starts with both enabled.
           </p>
           <FlowGate />
@@ -62,8 +62,8 @@ export default function Page() {
             effect.
           </p>
           <pre className={styles.code_block}>{`Gate at rank r = 1 / (1 + exp((r − K) / T))
-Emission price = moving price × max(0, 1 − pending TAO / pool TAO)
-Weight         = emission price × gate at rank r
+Matured price  = moving price × max(0, 1 − pending TAO / pool TAO)
+Weight         = matured price × gate at rank r
 Emission share = weight / sum of all eligible weights`}</pre>
           <p>
             The temperature <i>T</i> controls how quickly emission falls around the midpoint. A
@@ -138,8 +138,8 @@ Emission share = weight / sum of all eligible weights`}</pre>
             That leaves a second question. How much of the price rests on capital that just arrived?
           </p>
           <p>
-            When the mature-only price is enabled, the chain discounts the moving price by the share
-            of the pool’s TAO still waiting to mature. The initial TAO deposited to open the pool
+            When the matured price is enabled, the chain discounts the moving price by the share of
+            the pool’s TAO still waiting to mature. The initial TAO deposited to open the pool
             starts maturing at registration on the same schedule as an ordinary stake. It never adds
             to or subtracts from credited flow. If 40 of 100 TAO are pending, a moving price of
             0.010 TAO per alpha contributes 0.006 to the emission calculation. The adjustment can

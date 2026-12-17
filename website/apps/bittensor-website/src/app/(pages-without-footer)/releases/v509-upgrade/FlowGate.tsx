@@ -22,7 +22,7 @@ const columns = [
   ['id', 'Subnet', ''],
   ['flow', 'Credited TAO', ''],
   ['p', 'Moving price', 'TAO / alpha'],
-  ['effective', 'Emission price', 'TAO / alpha'],
+  ['effective', 'Matured price', 'TAO / alpha'],
   ['price', 'Current emission %', 'Price gate'],
   ['share', 'Proposed emission %', 'Flow gate'],
 ] as const;
@@ -32,7 +32,7 @@ const zero = [0, 0, 0, 0];
 const initialT = 50;
 
 // Registration funding ages on the same two clocks as pending purchases.
-// It only affects the emission price, never the credited-flow score.
+// It only affects the matured price, never the credited-flow score.
 function pendingFunding(i: number) {
   const [funding, registered] = replay.funding[i];
   const age = replay.block - registered;
@@ -89,18 +89,7 @@ export function FlowGate() {
   ).sort((a, b) => (sort.ascending ? 1 : -1) * (a[sort.key] - b[sort.key]) || a.id - b.id);
   return (
     <figure className={s.panel}>
-      <figcaption>
-        Flow gate
-        <select aria-label='Subnet' value={rank} onChange={(e) => select(Number(e.target.value))}>
-          {[...rows]
-            .sort((a, b) => a.id - b.id)
-            .map((r) => (
-              <option value={r.rank} key={r.id}>
-                SN{r.id}
-              </option>
-            ))}
-        </select>
-      </figcaption>
+      <figcaption>Flow gate · SN{current.id}</figcaption>
       <div className={s.stats} aria-live='polite'>
         <div>
           Current → proposed share
@@ -184,11 +173,11 @@ export function FlowGate() {
         <label>
           <input
             type='checkbox'
-            aria-label='Use mature-only price'
+            aria-label='Use matured price'
             checked={matureOnly}
             onChange={(e) => setMatureOnly(e.target.checked)}
           />
-          Mature-only price
+          Matured price
         </label>
       </div>
       <details className={s.settings}>
@@ -201,7 +190,7 @@ export function FlowGate() {
             Moving price <strong>{current.p.toFixed(6)}</strong>
           </div>
           <div>
-            Emission price <strong>{current.effective.toFixed(6)}</strong>
+            Matured price <strong>{current.effective.toFixed(6)}</strong>
           </div>
           <div>
             Pending purchases <strong>{current.pendingBuys.toFixed(2)} TAO</strong>

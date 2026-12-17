@@ -115,7 +115,6 @@
   background: white;
   color-scheme: light;
 }
-.panel figcaption,
 .controls,
 .controls label,
 .examples {
@@ -123,7 +122,6 @@
   align-items: center;
   gap: 10px;
 }
-.panel figcaption,
 .controls {
   justify-content: space-between;
 }
@@ -131,7 +129,6 @@
   font-size: 24px;
   letter-spacing: -0.035em;
 }
-.panel select,
 .panel button {
   background: white;
   color: inherit;
@@ -140,9 +137,6 @@
   border: 1px solid #dedede;
   border-radius: 6px;
   padding: 5px 10px;
-}
-.panel select {
-  font-size: 15px;
 }
 .panel button:hover,
 .panel summary:hover,
