@@ -1,0 +1,13 @@
+{
+  "kind": "runtime",
+  "spec_version": 509,
+  "page_path": "website/apps/bittensor-website/src/app/(pages-without-footer)/releases/v509-upgrade/page.tsx",
+  "public_path": "/releases/v509-upgrade",
+  "audiences": [
+    "subnet owners",
+    "stakers",
+    "validators",
+    "wallets and indexers"
+  ],
+  "summary": "V509 starts measuring credited TAO flow on each subnet. Emissions keep the existing price gate until root enables the flow gate. After activation, credited flow determines rank and moving price determines the weight scaled by the gate."
+}
