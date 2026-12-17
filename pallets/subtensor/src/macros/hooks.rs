@@ -237,8 +237,7 @@ mod hooks {
                 .saturating_add(migrations::migrate_storage_bloat_v2::kickoff_storage_bloat_cleanup::<T>())
                 // Schedule stale StakingHotkeys relationship cleanup. It runs after storage GC
                 // and uses only otherwise-unused on_idle weight; normal operations stay enabled.
-                .saturating_add(migrations::migrate_cleanup_staking_hotkeys::kickoff_staking_hotkeys_cleanup::<T>())
-                .saturating_add(migrations::migrate_conviction_rates::migrate_conviction_rates::<T>());
+                .saturating_add(migrations::migrate_cleanup_staking_hotkeys::kickoff_staking_hotkeys_cleanup::<T>());
             // The beta-baseline seed (`migrate_stamp_beta_baselines`), the root pot
             // reconciliation (`migrate_fix_root_pot_shortfall`), the TotalStake resync
             // (`migrate_resync_total_stake`, issue #3156), the share-pool reconciliation,

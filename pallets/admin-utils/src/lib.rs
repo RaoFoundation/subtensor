@@ -662,10 +662,55 @@ pub mod pallet {
             /// Channel within that mechanism.
             channel: u8,
         },
-        /// Shared credited-flow decay and maturity time constant changed.
+        /// Credited-flow decay time constant changed.
         FlowDecayRateSet {
             /// Blocks per decay period.
             blocks: u64,
+        },
+        /// Changed the liquid purchase maturity period in blocks.
+        FlowMaturityRateSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the perpetual lock bonus in basis points.
+        FlowPerpetualLockBonusBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the decaying lock bonus in basis points.
+        FlowDecayingLockBonusBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the scale of the surviving opening debit eligible for cover.
+        FlowCoverCapBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the minimum interest duration in blocks on voluntary short close.
+        FlowShortMinHoldSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the weight of pending short covers against open interest.
+        FlowPendingCoverBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the bonus for gamma, registration burns, alpha burns and recycling in basis points.
+        FlowBurnBonusBpsSet {
+            /// New setting.
+            value: u64,
+        },
+        /// Changed the temperature of the flow gate.
+        FlowGateTemperatureSet {
+            /// Temperature in ranks.
+            value: U64F64,
+        },
+        /// Changed the stake bonus in basis points.
+        FlowStakeBonusBpsSet {
+            /// New setting.
+            value: u64,
         },
     }
 
@@ -2934,14 +2979,6 @@ pub mod pallet {
             exponent: U64F64,
         ) -> DispatchResult {
             ensure_root(origin)?;
-
-            let one = U64F64::saturating_from_num(1);
-            let two = U64F64::saturating_from_num(2);
-            ensure!(
-                (one <= exponent) && (exponent <= two),
-                Error::<T>::InvalidValue
-            );
-
             pallet_subtensor::Pallet::<T>::set_tao_flow_normalization_exponent(exponent);
             log::debug!("set_tao_flow_normalization_exponent( {exponent:?} ) ");
             Ok(())
@@ -2957,14 +2994,6 @@ pub mod pallet {
             quantile: U64F64,
         ) -> DispatchResult {
             ensure_root(origin)?;
-
-            let zero = U64F64::saturating_from_num(0);
-            let one = U64F64::saturating_from_num(1);
-            ensure!(
-                (zero < quantile) && (quantile < one),
-                Error::<T>::InvalidValue
-            );
-
             pallet_subtensor::Pallet::<T>::set_emission_bar_quantile(quantile);
             log::debug!("set_emission_bar_quantile( {quantile:?} ) ");
             Ok(())
@@ -2987,7 +3016,7 @@ pub mod pallet {
         }
 
         /// Cut over to credited flow, preserving the history collected since upgrade.
-        /// Recompute the bar on the next block because its units have changed.
+        /// Clear the cached price bar. Flow ranking uses K directly.
         #[pallet::call_index(140)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_enable_flow_gate())]
         pub fn sudo_enable_flow_gate(origin: OriginFor<T>) -> DispatchResult {
@@ -2999,14 +3028,115 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Set the time constant for credited flow forgetting and liquid maturity.
+        /// Set the time constant for credited flow forgetting.
         #[pallet::call_index(141)]
         #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decay_rate())]
         pub fn sudo_set_flow_decay_rate(origin: OriginFor<T>, blocks: u64) -> DispatchResult {
             ensure_root(origin)?;
-            ensure!(blocks > 0, Error::<T>::InvalidValue);
+            ensure!(blocks != 0, Error::<T>::InvalidValue);
             pallet_subtensor::Pallet::<T>::set_flow_decay_rate(blocks);
             Self::deposit_event(Event::FlowDecayRateSet { blocks });
+            Ok(())
+        }
+
+        /// Set the liquid purchase maturity period in blocks.
+        #[pallet::call_index(142)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_maturity_rate())]
+        pub fn sudo_set_flow_maturity_rate(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(value != 0, Error::<T>::InvalidValue);
+            pallet_subtensor::Pallet::<T>::set_flow_maturity_rate(value);
+            Self::deposit_event(Event::FlowMaturityRateSet { value });
+            Ok(())
+        }
+
+        /// Set the perpetual lock bonus in basis points.
+        #[pallet::call_index(143)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_perpetual_lock_bonus_bps())]
+        pub fn sudo_set_flow_perpetual_lock_bonus_bps(
+            origin: OriginFor<T>,
+            value: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPerpetualLockBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowPerpetualLockBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the decaying lock bonus in basis points.
+        #[pallet::call_index(144)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_decaying_lock_bonus_bps())]
+        pub fn sudo_set_flow_decaying_lock_bonus_bps(
+            origin: OriginFor<T>,
+            value: u64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowDecayingLockBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowDecayingLockBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the scale of the surviving opening debit eligible for cover.
+        #[pallet::call_index(145)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_cover_cap_bps())]
+        pub fn sudo_set_flow_cover_cap_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowCoverCapBps::<T>::put(value);
+            Self::deposit_event(Event::FlowCoverCapBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the minimum interest duration in blocks on voluntary short close.
+        #[pallet::call_index(146)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_short_min_hold())]
+        pub fn sudo_set_flow_short_min_hold(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowShortMinHold::<T>::put(value);
+            Self::deposit_event(Event::FlowShortMinHoldSet { value });
+            Ok(())
+        }
+
+        /// Set the weight of pending short covers against open interest.
+        #[pallet::call_index(147)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_pending_cover_bps())]
+        pub fn sudo_set_flow_pending_cover_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowPendingCoverBps::<T>::put(value);
+            Self::deposit_event(Event::FlowPendingCoverBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the bonus for gamma, registration burns, alpha burns and recycling in basis points.
+        #[pallet::call_index(148)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_burn_bonus_bps())]
+        pub fn sudo_set_flow_burn_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowBurnBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowBurnBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the stake bonus in basis points.
+        #[pallet::call_index(149)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_stake_bonus_bps())]
+        pub fn sudo_set_flow_stake_bonus_bps(origin: OriginFor<T>, value: u64) -> DispatchResult {
+            ensure_root(origin)?;
+            pallet_subtensor::FlowStakeBonusBps::<T>::put(value);
+            Self::deposit_event(Event::FlowStakeBonusBpsSet { value });
+            Ok(())
+        }
+
+        /// Set the flow gate temperature in ranks.
+        #[pallet::call_index(150)]
+        #[pallet::weight(<T as Config>::WeightInfo::sudo_set_flow_gate_temperature())]
+        pub fn sudo_set_flow_gate_temperature(
+            origin: OriginFor<T>,
+            value: U64F64,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(value > U64F64::default(), Error::<T>::InvalidValue);
+            pallet_subtensor::FlowGateTemperature::<T>::put(value);
+            Self::deposit_event(Event::FlowGateTemperatureSet { value });
             Ok(())
         }
 
@@ -3018,14 +3148,6 @@ pub mod pallet {
             exponent: U64F64,
         ) -> DispatchResult {
             ensure_root(origin)?;
-
-            let one = U64F64::saturating_from_num(1);
-            let eight = U64F64::saturating_from_num(8);
-            ensure!(
-                (one <= exponent) && (exponent <= eight),
-                Error::<T>::InvalidValue
-            );
-
             pallet_subtensor::Pallet::<T>::set_emission_gate_exponent(exponent);
             log::debug!("set_emission_gate_exponent( {exponent:?} ) ");
             Ok(())

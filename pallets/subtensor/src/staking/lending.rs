@@ -293,7 +293,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::max_price::<TaoBalance>(),
             fee_free,
         )?;
-        Self::flow_in(netuid, swap.amount_paid_in);
+        // Buy-long principal came from this pool.
         ensure!(
             swap.amount_paid_in.saturating_add(swap.fee_paid) == tao,
             Error::<T>::LendingSwapNotFilled
@@ -414,7 +414,7 @@ impl<T: Config> Pallet<T> {
             T::SwapInterface::min_price::<TaoBalance>(),
             true,
         )?;
-        Self::flow_out(netuid, swap.amount_paid_out);
+        // Only the interest caller spends this payout outside the pool.
         Ok((
             swap.amount_paid_in.saturating_add(swap.fee_paid),
             swap.amount_paid_out,
@@ -437,11 +437,23 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
     ) -> DispatchResult {
-        Self::ensure_available_to_unstake(coldkey, netuid, alpha)?;
+        Self::lending_take_stake_for(netuid, coldkey, hotkey, alpha, false)
+    }
+    /// Select the custody bucket for a borrow or buy long.
+    pub fn lending_take_stake_for(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+        buy: bool,
+    ) -> DispatchResult {
+        let (total, _, available) = Self::stake_availability(coldkey, netuid);
+        ensure!(available >= alpha, Error::<T>::StakeUnavailable);
         Self::ensure_hotkey_covers_collateral(coldkey, hotkey, netuid, alpha)?;
         let removed =
             Self::decrease_stake_for_hotkey_and_coldkey_on_subnet(hotkey, coldkey, netuid, alpha);
         ensure!(removed == alpha, Error::<T>::NotEnoughStakeToWithdraw);
+        Self::flow_pledge(netuid, coldkey, alpha, total, buy);
         Self::cleanup_lock_if_zero(coldkey, netuid);
         Ok(())
     }
@@ -481,7 +493,20 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         alpha: AlphaBalance,
     ) -> Result<T::AccountId, DispatchError> {
+        Self::lending_return_stake_for(netuid, coldkey, hotkey, alpha, false)
+    }
+    /// Select the custody bucket for a borrow or buy long.
+    pub fn lending_return_stake_for(
+        netuid: NetUid,
+        coldkey: &T::AccountId,
+        hotkey: &T::AccountId,
+        alpha: AlphaBalance,
+        buy: bool,
+    ) -> Result<T::AccountId, DispatchError> {
         if alpha.is_zero() {
+            if buy {
+                Self::flow_detach_buy_long(netuid, coldkey);
+            }
             return Ok(hotkey.clone());
         }
         // A retired hotkey becomes the holder's again, if the holder's list admits it and
@@ -498,6 +523,7 @@ impl<T: Config> Pallet<T> {
                 .ok_or(Error::<T>::HotKeyAccountNotExists)?
         };
         Self::increase_stake_for_hotkey_and_coldkey_on_subnet(&destination, coldkey, netuid, alpha);
+        Self::flow_release(netuid, coldkey, buy);
         Ok(destination)
     }
 

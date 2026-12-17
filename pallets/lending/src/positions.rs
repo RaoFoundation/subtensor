@@ -44,7 +44,7 @@ use frame_support::{
 };
 use frame_system::pallet_prelude::BlockNumberFor;
 use pallet_subtensor::{SubnetAlphaIn, SubnetMechanism, SubnetTAO};
-use sp_runtime::DispatchError;
+use sp_runtime::{DispatchError, traits::SaturatedConversion};
 use substrate_fixed::types::U64F64;
 use subtensor_runtime_common::{AlphaBalance, NetUid, TaoBalance, Token};
 use subtensor_swap_interface::SwapHandler;
@@ -298,6 +298,9 @@ impl<T: Config> Pallet<T> {
     pub fn short_cap_counted(netuid: NetUid) -> u128 {
         u128::from(ShortCapPrincipalTotal::<T>::get(netuid))
             .saturating_add(u128::from(ShortLiftTotal::<T>::get(netuid)))
+            .saturating_add(u128::from(
+                pallet_subtensor::Pallet::<T>::pending_short_covers(netuid),
+            ))
             .saturating_add(u128::from(ShortClosedCountedThisBlock::<T>::get(netuid)))
     }
 
@@ -886,7 +889,35 @@ impl<T: Config> Pallet<T> {
         let lending = LendingParamsStore::<T>::get();
         let custody = Self::custody_of(who, netuid, pos.opened_at);
         let sums = Self::debt_sums(netuid, now, &lending);
-        let interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
+        let mut interest = Self::settle_interest(netuid, who, &mut pos, &custody, &sums, &lending);
+        // Only new positions agreed to the minimum term. Charge the
+        // unserved blocks at the base APR, never the squeeze premium.
+        if by == CloseBy::Holder && crate::ShortFlowOpened::<T>::contains_key(netuid, who) {
+            let age = now
+                .saturated_into::<u64>()
+                .saturating_sub(pos.opened_at.saturated_into::<u64>());
+            let remaining = pallet_subtensor::FlowShortMinHold::<T>::get().saturating_sub(age);
+            let rate_bps = Self::base_rate_bps(netuid, &lending).min(lending.rate_cap_bps);
+            let due = crate::math::mul_div_ceil(
+                u128::from(pos.opening_tao()),
+                u128::from(rate_bps).saturating_mul(u128::from(remaining)),
+                crate::math::RATE_DEN,
+            )
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(u64::MAX);
+            if due > 0 {
+                let tao = Self::burn_short_interest(&custody, due);
+                ensure!(tao == due, Error::<T>::CloseInsolvent);
+                Self::write_down_books(netuid, &mut pos, &custody);
+                interest = interest.saturating_add(tao);
+                Self::deposit_event(Event::InterestCharged {
+                    who: who.clone(),
+                    netuid,
+                    tao,
+                    rate_bps,
+                });
+            }
+        }
         let formula =
             Self::buy_cost(netuid, pos.q, by.fee()).ok_or(Error::<T>::SlippageExceeded)?;
         // The rounded-up cost plus the safety margin. Custody that cannot pay the margin

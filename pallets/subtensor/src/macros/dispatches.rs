@@ -597,6 +597,7 @@ mod dispatches {
         #[pallet::call_index(3)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::remove_stake()
+                    .saturating_sub(Pallet::<T>::unused_root_flow_weight(*netuid))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -611,6 +612,7 @@ mod dispatches {
             Self::with_actual_weight(
                 Self::do_remove_stake(origin, hotkey, netuid, amount_unstaked),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake()
+                    .saturating_sub(Self::unused_root_flow_weight(netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1414,6 +1416,7 @@ mod dispatches {
         #[pallet::call_index(86)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::transfer_stake()
+                .saturating_add(crate::weights::flow_exit(T::DbWeight::get()))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -1437,7 +1440,14 @@ mod dispatches {
                     alpha_amount,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::transfer_stake()
-                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
+                    .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey))
+                    // The base includes the collection check. A coldkey swap
+                    // also uses that base, but moves flow only once per subnet.
+                    .saturating_add(if FlowStartBlock::<T>::exists() {
+                        crate::weights::flow_exit(T::DbWeight::get())
+                    } else {
+                        Weight::zero()
+                    }),
             )
         }
 
@@ -1582,6 +1592,7 @@ mod dispatches {
         #[pallet::call_index(89)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::remove_stake_limit()
+                    .saturating_sub(Pallet::<T>::unused_root_flow_weight(*netuid))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -1605,6 +1616,7 @@ mod dispatches {
                     allow_partial,
                 ),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake_limit()
+                    .saturating_sub(Self::unused_root_flow_weight(netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }
@@ -1871,6 +1883,7 @@ mod dispatches {
         #[pallet::call_index(103)]
         #[pallet::weight((
             <T as crate::pallet::Config>::WeightInfo::remove_stake_full_limit()
+                    .saturating_sub(Pallet::<T>::unused_root_flow_weight(*netuid))
                 .saturating_add(Pallet::<T>::staking_hotkeys_walk_bound()),
             DispatchClass::Normal,
             Pays::Yes
@@ -1885,6 +1898,7 @@ mod dispatches {
             Self::with_actual_weight(
                 Self::do_remove_stake_full_limit(origin, hotkey, netuid, limit_price),
                 <T as crate::pallet::Config>::WeightInfo::remove_stake_full_limit()
+                    .saturating_sub(Self::unused_root_flow_weight(netuid))
                     .saturating_add(Self::staking_hotkeys_walk_actual(&coldkey)),
             )
         }

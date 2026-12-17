@@ -688,3 +688,63 @@ fn the_sale_of_a_close_misses_the_lifted_tao_by_rounding_only() {
         );
     });
 }
+
+#[test]
+fn buy_long_principal_cannot_print_flow_at_open_close_or_expiry() {
+    for expire in [true, false] {
+        new_test_ext().execute_with(|| {
+            let net = buy_long_subnet();
+            set_long_duration(7200);
+            SubtensorModule::start_flow();
+            assert_ok!(open_buy_long(alice(), net, LIFT, LONG_COLLATERAL));
+            assert_eq!(SubtensorModule::credited_flow(net), Default::default());
+            if expire {
+                run_lending_to(7201);
+                assert!(buy_long(alice(), net).is_none());
+                // Only the sale paying interest can debit the pool.
+                assert!(SubtensorModule::credited_flow(net).0 <= 0);
+            } else {
+                assert_ok!(close(alice(), net));
+                assert_eq!(SubtensorModule::credited_flow(net), Default::default());
+            }
+        });
+    }
+}
+
+#[test]
+fn cash_borrow_debits_lift_and_repayment_ramps_outside_short_budget() {
+    new_test_ext().execute_with(|| {
+        let net = long_subnet();
+        SubtensorModule::start_flow();
+        open_standard_long(alice(), net);
+        assert_eq!(SubtensorModule::credited_flow(net).0, -i128::from(LIFT));
+        assert!(crate::LongFlowOpened::<Test>::contains_key(net, alice()));
+        assert_ok!(Lending::close_long(RuntimeOrigin::signed(alice()), net));
+        assert!(!crate::LongFlowOpened::<Test>::contains_key(net, alice()));
+        let (n, u, r) = SubtensorModule::credited_flow(net);
+        assert_eq!(n, 0);
+        assert_eq!(u.to_num::<u64>(), LIFT);
+        assert_eq!(r.to_num::<i128>(), -i128::from(LIFT));
+        assert_eq!(SubtensorModule::pending_short_covers(net), 0);
+    });
+}
+
+#[test]
+fn buy_long_unwind_cannot_mature_an_external_purchase() {
+    new_test_ext().execute_with(|| {
+        let net = buy_long_subnet();
+        SubtensorModule::start_flow();
+        assert_ok!(SubtensorModule::add_stake(
+            RuntimeOrigin::signed(alice()),
+            long_hotkey(),
+            net,
+            TaoBalance::from(RAO)
+        ));
+        let held = SubtensorModule::credited_flow(net);
+        assert!(held.0 > 0);
+        assert_ok!(open_buy_long(alice(), net, LIFT, LONG_COLLATERAL));
+        assert_eq!(SubtensorModule::credited_flow(net), held);
+        assert_ok!(close(alice(), net));
+        assert_eq!(SubtensorModule::credited_flow(net), held);
+    });
+}

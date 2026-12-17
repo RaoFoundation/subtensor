@@ -227,7 +227,7 @@ impl<T: Config> Pallet<T> {
         if !refund.is_zero() {
             Self::transfer_tao_from_subnet(netuid, coldkey, refund)?;
         }
-        Self::flow_in(netuid, swap.amount_paid_in);
+        Self::flow_gamma(netuid, swap.amount_paid_in);
         Self::record_tao_inflow(netuid, swap.amount_paid_in);
         Self::burn_subnet_alpha(netuid, alpha);
         Ok((tao_in.saturating_sub(refund), alpha))
@@ -898,13 +898,16 @@ impl<T: Config> Pallet<T> {
     /// The gamma deposits a coldkey swap moves from `old_coldkey` and merges them with at
     /// `new_coldkey` across subnets, none when the two are the same coldkey, and whether the
     /// merged list is within [`crate::MAX_GAMMA_DEPOSITS`] on every subnet.
-    pub(crate) fn coldkey_swap_gamma_deposits(
+    /// Count flow positions in the same admission scan, including custody
+    /// with no remaining liquid stake.
+    pub(crate) fn coldkey_swap_gamma_and_flow(
         old_coldkey: &T::AccountId,
         new_coldkey: &T::AccountId,
-    ) -> (u32, u32, bool) {
-        Self::get_all_subnet_netuids()
-            .into_iter()
-            .fold((0, 0, true), |(old, new, fits), netuid| {
+        tracking: bool,
+    ) -> (u32, u32, bool, u32) {
+        Self::get_all_subnet_netuids().into_iter().fold(
+            (0, 0, true, 0),
+            |(old, new, fits, flows), netuid| {
                 let on_old =
                     ColdkeyGammaHotkeys::<T>::decode_len(netuid, old_coldkey).unwrap_or(0) as u32;
                 let on_new = if old_coldkey == new_coldkey {
@@ -916,8 +919,12 @@ impl<T: Config> Pallet<T> {
                     old.saturating_add(on_old),
                     new.saturating_add(on_new),
                     fits && on_old.saturating_add(on_new) <= crate::MAX_GAMMA_DEPOSITS,
+                    flows.saturating_add(u32::from(
+                        tracking && FlowPosition::<T>::contains_key(netuid, old_coldkey),
+                    )),
                 )
-            })
+            },
+        )
     }
 
     /// Moves the gamma balance `from` holds on `netuid` to `to`.

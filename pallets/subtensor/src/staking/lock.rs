@@ -581,6 +581,9 @@ impl<T: Config> Pallet<T> {
             }
         }
 
+        if current_enabled != enabled {
+            Self::flow_set_perpetual(netuid, coldkey, enabled);
+        }
         if enabled {
             DecayingLock::<T>::insert(coldkey, netuid, false);
         } else {
@@ -686,6 +689,15 @@ impl<T: Config> Pallet<T> {
         hotkey: &T::AccountId,
         amount: AlphaBalance,
     ) -> dispatch::DispatchResult {
+        Self::lock_stake_inner(coldkey, netuid, hotkey, amount, true)
+    }
+    fn lock_stake_inner(
+        coldkey: &T::AccountId,
+        netuid: NetUid,
+        hotkey: &T::AccountId,
+        amount: AlphaBalance,
+        user_purchase: bool,
+    ) -> dispatch::DispatchResult {
         ensure!(Self::if_subnet_exist(netuid), Error::<T>::SubnetNotExists);
         ensure!(!amount.is_zero(), Error::<T>::AmountTooLow);
         ensure!(
@@ -720,6 +732,14 @@ impl<T: Config> Pallet<T> {
             Error::<T>::InsufficientStakeForLock
         );
 
+        if user_purchase {
+            Self::flow_lock(
+                netuid,
+                coldkey,
+                amount,
+                lockable.saturating_sub(before.locked_mass),
+            );
+        }
         let conviction_delta = if model.owner_lock {
             U64F64::saturating_from_num(u64::from(amount))
         } else {
@@ -1660,7 +1680,7 @@ impl<T: Config> Pallet<T> {
 
         // Ignore the result. It may only fail if amount is zero, which is OK to ignore because nothing
         // needs to happen in that case
-        let _ = Self::do_lock_stake(&subnet_owner_coldkey, netuid, &lock_hotkey, amount);
+        let _ = Self::lock_stake_inner(&subnet_owner_coldkey, netuid, &lock_hotkey, amount, false);
     }
 
     /// When locked stake is transfered, the lock should follow the stake
@@ -1689,32 +1709,12 @@ impl<T: Config> Pallet<T> {
             None,
             false,
         )
+        .map(|_| ())
     }
 
-    /// Transfer a lease's lock after subnet ownership has moved away from its synthetic
-    /// coldkey. The owner transition has already rolled the aggregate buckets, so
-    /// roll the source lock under its actual current role. The beneficiary consents to receive
-    /// locked alpha by signing `terminate_lease`, so the account-level unsolicited-transfer
-    /// preference does not apply to this protocol hand-over.
-    pub(crate) fn transfer_former_owner_lock_with_consent(
-        origin_coldkey: &T::AccountId,
-        destination_coldkey: &T::AccountId,
-        destination_hotkey: &T::AccountId,
-        netuid: NetUid,
-        amount: AlphaBalance,
-    ) -> DispatchResult {
-        Self::transfer_lock_with_policy(
-            origin_coldkey,
-            destination_coldkey,
-            destination_hotkey,
-            netuid,
-            amount,
-            None,
-            true,
-        )
-    }
-
-    fn transfer_lock_with_policy(
+    /// Return the pre-transfer total so flow attribution needs no third walk.
+    /// Lease beneficiaries consent to locked alpha by signing terminate_lease.
+    pub(super) fn transfer_lock_with_policy(
         origin_coldkey: &T::AccountId,
         destination_coldkey: &T::AccountId,
         destination_hotkey: &T::AccountId,
@@ -1722,12 +1722,12 @@ impl<T: Config> Pallet<T> {
         amount: AlphaBalance,
         source_owner_lock: Option<bool>,
         destination_consented_to_locked_alpha: bool,
-    ) -> DispatchResult {
+    ) -> Result<AlphaBalance, DispatchError> {
         let now = Self::get_current_block_as_u64();
 
         // If no actual transfer happens, this is ok
         if origin_coldkey == destination_coldkey || amount.is_zero() {
-            return Ok(());
+            return Ok(AlphaBalance::ZERO);
         }
 
         // Defense in depth: reserved swap destinations cannot receive locks from
@@ -1745,7 +1745,7 @@ impl<T: Config> Pallet<T> {
         // Read the locks for source and destination coldkey (if exist) and roll forward
         let Some((source_hotkey, _)) = Lock::<T>::iter_prefix((origin_coldkey, netuid)).next()
         else {
-            return Ok(());
+            return Ok(total_alpha);
         };
         let source_owner_lock = source_owner_lock
             .unwrap_or_else(|| Self::is_subnet_owner_hotkey(netuid, &source_hotkey));
@@ -1902,7 +1902,7 @@ impl<T: Config> Pallet<T> {
             );
         }
 
-        Ok(())
+        Ok(total_alpha)
     }
 
     /// Removes `Lock` entries for `netuid`, resuming from `LastKeptRawKey` when weight is limited.

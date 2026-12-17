@@ -250,6 +250,18 @@ pub mod pallet {
         OptionQuery,
     >;
 
+    /// Decay clock at a tracked external borrow.
+    #[pallet::storage]
+    pub type LongFlowOpened<T: Config> = StorageDoubleMap<
+        _,
+        Identity,
+        NetUid,
+        Blake2_128Concat,
+        <T as frame_system::Config>::AccountId,
+        substrate_fixed::types::U64F64,
+        OptionQuery,
+    >;
+
     /// Every open long, by subnet and holder: one per coldkey per subnet. Keyed by the
     /// subnet first, as `Positions` is.
     #[pallet::storage]

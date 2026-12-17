@@ -685,17 +685,18 @@ fn mint_and_lift_covers_mature_without_positive_round_trip_flow() {
                 assert_ok!(close(alice(), net, u64::MAX));
                 assert!(!ShortFlowOpened::<Test>::contains_key(net, alice()));
                 let (after, pending, credit) = SubtensorModule::credited_flow(net);
-                assert_eq!(after, debit);
-                assert_eq!(FlowNet::<Test>::get(net), debit);
+                assert_eq!(after, debit + pending.to_num::<i128>());
+                assert_eq!(credit, I96F32::from_num(debit));
+                assert_eq!(FlowNet::<Test>::get(net), after);
                 assert!(pending > U64F64::default());
                 assert!(pending <= U64F64::from_num(-debit));
                 assert!(credit < I96F32::default());
                 System::set_block_number(now + MONTH_BLOCKS);
                 let (matured, left, _) = SubtensorModule::credited_flow(net);
-                let d = (-1.0_f64).exp();
+                let d = (-0.5_f64).exp();
                 let p = pending.to_num::<f64>();
-                assert!((left.to_num::<f64>() - p * d * d).abs() < 0.01);
-                assert!((matured as f64 - (debit as f64 * d + p * d * (1.0 - d))).abs() < 2.0);
+                assert!((left.to_num::<f64>() - p * d * d * d).abs() < 0.01);
+                assert!((matured as f64 - (after as f64 * d)).abs() < 2.0);
                 assert!(matured as f64 > debit as f64 * d);
                 for day in 1..=900 {
                     System::set_block_number(now + day * (MONTH_BLOCKS / 30));
@@ -726,9 +727,45 @@ fn default_buy_backs_leave_pending_cover_mass_for_both_funding_modes() {
             assert!(position(alice(), net).is_none());
             assert!(!ShortFlowOpened::<Test>::contains_key(net, alice()));
             let (net_flow, pending, credit) = SubtensorModule::credited_flow(net);
-            assert!(net_flow < 0);
+            assert!(net_flow <= 0);
             assert!(pending > U64F64::default());
             assert!(credit < I96F32::from_num(net_flow));
         });
     }
+}
+
+#[test]
+fn minimum_interest_and_pending_covers_limit_consecutive_short_churn() {
+    new_test_ext().execute_with(|| {
+        minted_shorts();
+        let net = lending_subnet();
+        SubtensorModule::start_flow();
+        let open = || {
+            Lending::open_short(
+                RuntimeOrigin::signed(alice()),
+                net,
+                1200 * RAO,
+                COLLATERAL,
+                0,
+            )
+        };
+        for _ in 0..4 {
+            assert_ok!(open());
+            let quote = Lending::quote_close_short(&alice(), net).unwrap();
+            assert!(quote.interest > 0);
+            let before = SubtensorModule::credited_flow(net).2;
+            assert_ok!(close(alice(), net, u64::MAX));
+            assert_eq!(SubtensorModule::credited_flow(net).2, before);
+            step_lending(1);
+            assert!(Lending::short_cap_counted(net) > 0);
+        }
+        assert_noop!(open(), Error::<Test>::ShortInterestCapExceeded);
+        pallet_subtensor::FlowPendingCoverBps::<Test>::put(0);
+        pallet_subtensor::FlowShortMinHold::<Test>::put(0);
+        assert_ok!(open());
+        assert_eq!(
+            Lending::quote_close_short(&alice(), net).unwrap().interest,
+            0
+        );
+    });
 }

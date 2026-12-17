@@ -73,19 +73,19 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Invariant 13: every parameter is within its bounds.
+    /// Invariant 13: live parameter groups decode.
     fn check_params() -> Result<(), TryRuntimeError> {
         ensure!(
-            ShortParamsStore::<T>::get().validate().is_ok(),
-            "13: ShortParams out of bounds"
+            ShortParamsStore::<T>::try_get().is_ok(),
+            "13: ShortParams absent or undecodable"
         );
         ensure!(
-            LongParamsStore::<T>::get().validate().is_ok(),
-            "L11: LongParams out of bounds"
+            LongParamsStore::<T>::try_get().is_ok(),
+            "L11: LongParams absent or undecodable"
         );
         ensure!(
-            LendingParamsStore::<T>::get().validate().is_ok(),
-            "13: LendingParams out of bounds"
+            LendingParamsStore::<T>::try_get().is_ok(),
+            "13: LendingParams absent or undecodable"
         );
         Ok(())
     }

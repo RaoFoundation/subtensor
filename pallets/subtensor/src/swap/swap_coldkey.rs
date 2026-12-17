@@ -104,7 +104,10 @@ impl<T: Config> Pallet<T> {
     /// per position moved plus the per-hotkey bookkeeping reads (watermark, unlock age,
     /// root stake) for every admitted hotkey in the combined source∪destination set.
     fn coldkey_swap_weight(base: Weight, work: ColdkeySwapWork, subnets: u16) -> Weight {
+        let tracking = subnets != 0 && FlowStartBlock::<T>::exists();
         base.saturating_add(Self::hotkey_owner_policy_weight())
+            // Flow collection checks on admission, execution and weight projection.
+            .saturating_add(T::DbWeight::get().reads(4))
             // Successor checks, reversal preferences, and lock consent (including pre-v492 swaps).
             .saturating_add(T::DbWeight::get().reads(18))
             .saturating_add(
@@ -142,8 +145,19 @@ impl<T: Config> Pallet<T> {
             // deposit index.
             .saturating_add(
                 T::DbWeight::get()
-                    .reads_writes(8, 2)
+                    // Flow presence at admission and execution.
+                    .reads_writes(if tracking { 10 } else { 8 }, 2)
                     .saturating_mul(u64::from(subnets)),
+            )
+            // Only populated subnets require a full position transfer.
+            .saturating_add(
+                crate::weights::flow_exit(T::DbWeight::get()).saturating_mul(u64::from(
+                    if tracking {
+                        work.positions.min(u32::from(subnets))
+                    } else {
+                        0
+                    },
+                )),
             )
     }
 
@@ -766,13 +780,20 @@ impl<T: Config> Pallet<T> {
         // source association and would not early-return).
         let mut work = Self::coldkey_swap_work(old_coldkey, new_coldkey);
         work.dest_locks = dest_locks;
-        let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit) =
-            Self::coldkey_swap_gamma_deposits(old_coldkey, new_coldkey);
+        let tracking = FlowStartBlock::<T>::exists();
+        let (gamma_deposits, destination_gamma_deposits, gamma_deposits_fit, flows) =
+            Self::coldkey_swap_gamma_and_flow(old_coldkey, new_coldkey, tracking);
+        // Bound both kinds of work even if collateral left no live share row.
+        work.positions = work.positions.max(flows);
         // Per subnet: the subnet list and both coldkeys' index lengths, then the subnet list
         // and the destination's gamma balance.
         let gamma_reads = |per_subnet: u64| {
-            T::DbWeight::get()
-                .reads(u64::from(TotalNetworks::<T>::get()).saturating_mul(per_subnet))
+            T::DbWeight::get().reads(
+                1u64.saturating_add(
+                    u64::from(TotalNetworks::<T>::get())
+                        .saturating_mul(per_subnet.saturating_add(u64::from(tracking))),
+                ),
+            )
         };
         work.gamma_deposits = gamma_deposits;
         work.destination_gamma_deposits = destination_gamma_deposits;
@@ -1031,8 +1052,12 @@ impl<T: Config> Pallet<T> {
                 // hotkey), then the per-subnet ownership, auto-stake, collateral and gamma
                 // state.
                 Self::transfer_coldkey_positions(old_coldkey, new_coldkey)?;
+                let tracking = FlowStartBlock::<T>::exists();
+                let mut flow_nets = Vec::new();
                 for netuid in Self::get_all_subnet_netuids() {
-                    Self::flow_transfer(netuid, old_coldkey, new_coldkey, None);
+                    if tracking && FlowPosition::<T>::contains_key(netuid, old_coldkey) {
+                        flow_nets.push(netuid);
+                    }
                     Self::transfer_subnet_ownership(netuid, old_coldkey, new_coldkey);
                     Self::transfer_auto_stake_destination(
                         netuid,
@@ -1058,6 +1083,10 @@ impl<T: Config> Pallet<T> {
                     reject_conflicting_lock_modes,
                 )?;
 
+                // Reconcile the incoming purchase against the final lock mode.
+                for netuid in flow_nets {
+                    Self::flow_transfer(netuid, old_coldkey, new_coldkey, None);
+                }
                 // Clear source; restore the winning flags (dest when preserved).
                 AccountFlags::<T>::remove(old_coldkey);
                 let final_flags = if preserve_destination_flags {

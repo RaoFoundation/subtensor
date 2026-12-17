@@ -2500,13 +2500,13 @@ pub mod pallet {
     /// Default locked mass e-folding time.
     #[pallet::type_value]
     pub fn DefaultUnlockRate<T: Config>() -> u64 {
-        MONTH_BLOCKS
+        934_866
     }
 
     /// Default conviction growth time constant.
     #[pallet::type_value]
     pub fn DefaultMaturityRate<T: Config>() -> u64 {
-        MONTH_BLOCKS
+        311_622
     }
 
     /// ITEM( maturity_rate ) | Decay timescale in blocks for lock conviction.
@@ -2626,18 +2626,111 @@ pub mod pallet {
     #[pallet::storage]
     pub type FlowGateEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
     #[pallet::type_value]
-    /// Default time constant for both forgetting and liquid maturity.
+    /// Default time constant for forgetting credited flow.
     pub fn DefaultFlowDecayRate<T: Config>() -> u64 {
-        MONTH_BLOCKS
+        432_000
     }
 
-    /// Shared forgetting and liquid maturity time constant, in blocks.
+    /// Credited flow forgetting time constant, in blocks.
     #[pallet::storage]
     pub type FlowDecayRate<T: Config> = StorageValue<_, u64, ValueQuery, DefaultFlowDecayRate<T>>;
 
     /// Block and cumulative elapsed time in decay periods at the last rate change.
     #[pallet::storage]
     pub type FlowDecayCheckpoint<T: Config> = StorageValue<_, (u64, U64F64), ValueQuery>;
+
+    /// Block and integrated maturity periods at the last rate change.
+    #[pallet::storage]
+    pub type FlowMaturityCheckpoint<T: Config> = StorageValue<_, (u64, U64F64), ValueQuery>;
+    /// Central difference of the rank-48 Hill curve on mainnet block 9,731,873.
+    #[pallet::type_value]
+    pub fn DefaultFlowGateTemperature<T: Config>() -> U64F64 {
+        U64F64::from_bits(453_683_357_526_938_288_128)
+    }
+
+    /// Temperature of the credited-flow sigmoid, in ranks.
+    #[pallet::storage]
+    pub type FlowGateTemperature<T: Config> =
+        StorageValue<_, U64F64, ValueQuery, DefaultFlowGateTemperature<T>>;
+
+    /// Initial value of FlowMaturityRate.
+    #[pallet::type_value]
+    pub fn DefaultFlowMaturityRate<T: Config>() -> u64 {
+        216_000
+    }
+    /// Liquid purchase maturity period in blocks.
+    #[pallet::storage]
+    pub type FlowMaturityRate<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowMaturityRate<T>>;
+    /// Perpetual lock bonus in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowPerpetualLockBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Perpetual lock bonus in basis points.
+    #[pallet::storage]
+    pub type FlowPerpetualLockBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowPerpetualLockBonusBps<T>>;
+
+    /// Decaying lock bonus in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowDecayingLockBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Decaying lock bonus in basis points.
+    #[pallet::storage]
+    pub type FlowDecayingLockBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowDecayingLockBonusBps<T>>;
+
+    /// Scale of the surviving opening debit eligible for cover.
+    #[pallet::type_value]
+    pub fn DefaultFlowCoverCapBps<T: Config>() -> u64 {
+        10_000
+    }
+    /// Scale of the surviving opening debit eligible for cover.
+    #[pallet::storage]
+    pub type FlowCoverCapBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowCoverCapBps<T>>;
+
+    /// Minimum interest duration in blocks on voluntary short close.
+    #[pallet::type_value]
+    pub fn DefaultFlowShortMinHold<T: Config>() -> u64 {
+        50_400
+    }
+    /// Minimum interest duration in blocks on voluntary short close.
+    #[pallet::storage]
+    pub type FlowShortMinHold<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowShortMinHold<T>>;
+
+    /// Weight of pending short covers against open interest.
+    #[pallet::type_value]
+    pub fn DefaultFlowPendingCoverBps<T: Config>() -> u64 {
+        10_000
+    }
+    /// Weight of pending short covers against open interest.
+    #[pallet::storage]
+    pub type FlowPendingCoverBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowPendingCoverBps<T>>;
+
+    /// Bonus for gamma, registration burns, alpha burns and recycling in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowBurnBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Bonus for gamma, registration burns, alpha burns and recycling in basis points.
+    #[pallet::storage]
+    pub type FlowBurnBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowBurnBonusBps<T>>;
+
+    /// Stake bonus in basis points.
+    #[pallet::type_value]
+    pub fn DefaultFlowStakeBonusBps<T: Config>() -> u64 {
+        0
+    }
+    /// Stake bonus in basis points.
+    #[pallet::storage]
+    pub type FlowStakeBonusBps<T: Config> =
+        StorageValue<_, u64, ValueQuery, DefaultFlowStakeBonusBps<T>>;
 
     /// Cumulative decay periods when the signed net was last written.
     #[pallet::storage]
@@ -2660,7 +2753,7 @@ pub mod pallet {
         NetUid,
         Blake2_128Concat,
         T::AccountId,
-        crate::coinbase::credited_flow::Unmatured,
+        crate::coinbase::credited_flow::Purchase,
         ValueQuery,
     >;
     #[pallet::type_value]

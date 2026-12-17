@@ -64,6 +64,9 @@ impl<T: Config> Pallet<T> {
                         continue;
                     };
                     let moved = (pos.charge_by, pos.opened_at);
+                    if let Some(opened) = crate::LongFlowOpened::<T>::take(netuid, old) {
+                        crate::LongFlowOpened::<T>::insert(netuid, new, opened);
+                    }
                     LongPositions::<T>::insert(netuid, new, pos);
                     moved
                 }

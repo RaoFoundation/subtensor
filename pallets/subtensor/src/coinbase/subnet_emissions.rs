@@ -348,23 +348,86 @@ impl<T: Config> Pallet<T> {
     }
 
     // Price-based emission shares: normalize EMA prices, then pass the result
-    // through the emission gate. After cutover, flow determines only the order
-    // in which subnets receive price gate factors. Withholding miner emission
-    // via `MinerBurned` does not lower a subnet's share.
+    // through the emission gate. With `FlowGateEnabled` off, the 508 price-based
+    // Hill gate runs unchanged. With `FlowGateEnabled` on, emission-disabled
+    // subnets are excluded from ranking and each eligible subnet's price share
+    // is multiplied by the pure rank sigmoid `g(r) = 1 / (1 + exp((r - K) / T))`
+    // using its 1-based credited-flow rank `r`, then renormalized. Withholding
+    // miner emission via `MinerBurned` does not lower a subnet's share.
     // Emit-disabled subnets are zeroed and their share redistributed to enabled
     // subnets in `get_subnet_block_emissions`.
     pub(crate) fn get_shares(subnets_to_emit_to: &[NetUid]) -> BTreeMap<NetUid, U64F64> {
+        if FlowGateEnabled::<T>::get() {
+            let enabled: Vec<_> = subnets_to_emit_to
+                .iter()
+                .copied()
+                .filter(|n| SubnetEmissionEnabled::<T>::get(n))
+                .collect();
+            let mut shares = Self::get_shares_price_ema(&enabled);
+            Self::apply_flow_gate(&mut shares);
+            for net in subnets_to_emit_to {
+                shares.entry(*net).or_default();
+            }
+            return shares;
+        }
         let mut shares = Self::get_shares_price_ema(subnets_to_emit_to);
-
         Self::maybe_update_emission_gate_bar(&shares);
         Self::apply_emission_gate(&mut shares);
         shares
     }
 
-    fn descending_prices(shares: &BTreeMap<NetUid, U64F64>) -> Vec<U64F64> {
-        let mut sorted: Vec<U64F64> = shares.values().copied().collect();
-        sorted.sort_unstable_by(|a, b| b.cmp(a));
-        sorted
+    /// Evaluate only the non-positive exponential and reflect around K.
+    /// Outside the safe I64F64 exponential range use the limiting values.
+    pub(crate) fn flow_multiplier(rank: u64, k: u64, temperature: U64F64) -> U64F64 {
+        let one = U64F64::saturating_from_num(1);
+        if rank == k {
+            return U64F64::from_bits(1u128 << 63);
+        }
+        let distance = U64F64::saturating_from_num(rank.abs_diff(k));
+        let x = distance
+            .checked_div(temperature)
+            .unwrap_or_else(U64F64::max_value);
+        let tail = if x >= U64F64::saturating_from_num(40) {
+            U64F64::default()
+        } else {
+            let negative = I64F64::default().saturating_sub(I64F64::saturating_from_num(x));
+            let e: I64F64 = exp(negative).unwrap_or_default();
+            let e = U64F64::saturating_from_num(e).min(one);
+            e.safe_div(one.saturating_add(e))
+        };
+        if rank < k {
+            one.saturating_sub(tail)
+        } else {
+            tail
+        }
+    }
+
+    fn apply_flow_gate(shares: &mut BTreeMap<NetUid, U64F64>) {
+        let now = Self::flow_clocks();
+        let k = u64::from(EmissionBarRank::<T>::get());
+        let temperature = FlowGateTemperature::<T>::get();
+        let zero = U64F64::default();
+        let mut ranked: Vec<_> = shares
+            .iter()
+            .filter(|(_, s)| **s > zero)
+            .map(|(&net, &price)| {
+                let flow = Self::credited_flow_at(net, now).2.to_bits();
+                ((core::cmp::Reverse(flow), net), price)
+            })
+            .collect();
+        ranked.sort_unstable_by_key(|(key, _)| *key);
+        let mut total = zero;
+        for (i, (_, price)) in ranked.iter_mut().enumerate() {
+            let rank = (i as u64).saturating_add(1);
+            *price = price.saturating_mul(Self::flow_multiplier(rank, k, temperature));
+            total = total.saturating_add(*price);
+        }
+        // Leave the original shares intact if all weighted prices underflow.
+        if total > zero {
+            for ((_, net), weighted) in ranked {
+                shares.insert(net, weighted.safe_div(total));
+            }
+        }
     }
 
     /// Blocks between emission gate bar recomputations. Matching the standard
@@ -398,7 +461,9 @@ impl<T: Config> Pallet<T> {
             return;
         }
 
-        let sorted = Self::descending_prices(shares);
+        let mut sorted: Vec<U64F64> = shares.values().copied().collect();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+
         let rank = EmissionBarRank::<T>::get();
         let theta = if rank > 0 {
             sorted
@@ -451,36 +516,16 @@ impl<T: Config> Pallet<T> {
 
         let ungated = shares.clone();
 
-        let gate = |input: U64F64| {
-            let ratio = theta.safe_div(input);
+        for share in shares.values_mut() {
+            if *share <= zero {
+                continue;
+            }
+            let ratio = theta.checked_div(*share).unwrap_or_else(U64F64::max_value);
             // For s << theta, safe_pow saturates and the gate goes to ~0;
             // for s >> theta, the ratio underflows ln and safe_pow returns 0,
             // so the gate goes to 1. Both limits are the intended behavior.
-            one.safe_div(one.saturating_add(Self::safe_pow(ratio, h)))
-        };
-
-        if FlowGateEnabled::<T>::get() {
-            // Assign the price curve's factors by signed Q96.32 flow rank.
-            // Only positive price shares occupy ranks. Break ties by netuid.
-            let mut ranked: Vec<_> = shares
-                .iter_mut()
-                .filter(|(_, share)| **share > zero)
-                .map(|(&net, share)| {
-                    let flow = Self::credited_flow(net).2.to_bits();
-                    ((core::cmp::Reverse(flow), net), share)
-                })
-                .collect();
-            ranked.sort_unstable_by_key(|(key, _)| *key);
-            for ((_, share), input) in ranked.into_iter().zip(Self::descending_prices(&ungated)) {
-                *share = share.saturating_mul(gate(input));
-            }
-        } else {
-            for share in shares.values_mut() {
-                if *share <= zero {
-                    continue;
-                }
-                *share = share.saturating_mul(gate(*share));
-            }
+            let gate = one.safe_div(one.saturating_add(Self::safe_pow(ratio, h)));
+            *share = share.saturating_mul(gate);
         }
 
         let total = shares

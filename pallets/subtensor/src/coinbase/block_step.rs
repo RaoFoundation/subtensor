@@ -39,7 +39,20 @@ impl<T: Config + pallet_drand::Config> Pallet<T> {
         }
 
         // Return the weight that the fixed block-step envelope does not include.
-        Ok(basket_flush_weight.saturating_add(null_epoch_weight))
+        Ok(basket_flush_weight
+            .saturating_add(null_epoch_weight)
+            .saturating_add(Self::flow_gate_weight()))
+    }
+
+    pub(crate) fn flow_gate_weight() -> Weight {
+        // Gate flags, count, K, temperature and both clocks, then eligibility
+        // and three flow reads for each live subnet.
+        let reads = if FlowGateEnabled::<T>::get() {
+            11u64.saturating_add(u64::from(TotalNetworks::<T>::get()).saturating_mul(4))
+        } else {
+            3
+        };
+        T::DbWeight::get().reads(reads)
     }
 
     fn try_set_pending_children(block_number: u64) {
